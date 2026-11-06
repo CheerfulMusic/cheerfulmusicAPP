@@ -10,4 +10,4 @@ const layout = computed(() => platform.kind === 'web' ? WebLayout : AppLayout)
 const route = useRoute()
 const standalonePreview = computed(() => import.meta.env.DEV && route.name === 'payment-preview')
 </script>
-<template><BetaAccessGate><RouterView v-if="standalonePreview" /><component :is="layout" v-else><RouterView /></component><LoginModal v-if="!standalonePreview" /></BetaAccessGate></template>
+<template><BetaAccessGate :public-access="route.name === 'gift'"><RouterView v-if="standalonePreview" /><component :is="layout" v-else><RouterView /></component><LoginModal v-if="!standalonePreview" /></BetaAccessGate></template>

@@ -42,12 +42,12 @@ watch(menuOpen, async value => {
 })
 watch(() => route.fullPath, () => { menuOpen.value = false })
 watch(() => !!player.current, value => document.body.classList.toggle('has-preview', value), { immediate: true })
-function refreshAccount() { void refreshAccountState().catch(() => undefined); void refreshLogtoState().catch(() => undefined) }
+function refreshAccount() { if (isGift.value) return; void refreshAccountState().catch(() => undefined); void refreshLogtoState().catch(() => undefined) }
 function visibleAccount() { if (document.visibilityState === 'visible') refreshAccount() }
 onMounted(() => {
   screen.addEventListener('change', resize); document.addEventListener('keydown', onKey)
   // The account page owns its initial read after ensuring the creator session.
-  if (route.name !== 'identity') { void ensureAccountState().catch(() => undefined); void refreshLogtoState().catch(() => undefined) }
+  if (route.name !== 'identity' && !isGift.value) { void ensureAccountState().catch(() => undefined); void refreshLogtoState().catch(() => undefined) }
   window.addEventListener('qingfeng:identity-changed', refreshAccount)
   document.addEventListener('visibilitychange', visibleAccount)
 })
@@ -69,7 +69,7 @@ onBeforeUnmount(() => {
           <LanguageSwitcher/>
           <RouterLink v-if="!isGift" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works"><NavIcon name="music"/><span>{{ t('我的音乐') }}</span></RouterLink>
           <RouterLink v-if="!isGift" class="consumer-recharge" to="/recharge">{{ locale === 'en' ? 'Credits' : '充值' }}</RouterLink>
-          <UserAccountMenu :navigation-open="menuOpen" @opened="menuOpen=false" />
+          <UserAccountMenu v-if="!isGift" :navigation-open="menuOpen" @opened="menuOpen=false" />
           <button v-if="!isGift" ref="menuButton" class="mobile-menu-toggle" :aria-expanded="menuOpen" aria-controls="consumer-navigation" :aria-label="menuOpen?t('关闭导航'):t('打开导航')" @click="menuOpen=!menuOpen"><NavIcon name="menu"/></button>
         </div>
       </div>

@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../shared/i18n'
 import LanguageSwitcher from '../../shared/i18n/LanguageSwitcher.vue'
 import { enterInvite, InviteError, readInviteStatus, type InviteStatus } from './api'
 
+const props = defineProps<{ publicAccess?: boolean }>()
 const dialog = ref<HTMLDialogElement>(), input = ref<HTMLInputElement>()
 const everAdmitted = ref(false), admitted = ref(false), checking = ref(true), submitting = ref(false)
 const status = ref<InviteStatus>(), code = ref(''), error = ref('')
 const busy = computed(() => checking.value || submitting.value)
+const accessible = computed(() => admitted.value || props.publicAccess)
 let disposed = false, lastCheck = 0, expiryTimer: ReturnType<typeof setTimeout> | undefined
 
-async function show() { await nextTick(); if (!disposed && !admitted.value && !dialog.value?.open) dialog.value?.showModal() }
+async function show() { await nextTick(); if (!disposed && !accessible.value && !dialog.value?.open) dialog.value?.showModal() }
 async function apply(value: InviteStatus) {
   if (disposed) return
   status.value = value; admitted.value = value.admitted
@@ -18,14 +20,14 @@ async function apply(value: InviteStatus) {
   if (value.admitted) {
     everAdmitted.value = true; dialog.value?.close(); code.value = ''; error.value = ''
     if (value.enabled) expiryTimer = setTimeout(required, Math.min(2147000000, Math.max(1000, Date.parse(value.expiresAt) - Date.now() + 1000)))
-  } else { await show(); await nextTick(); input.value?.focus() }
+  } else if (!props.publicAccess) { await show(); await nextTick(); input.value?.focus() }
 }
 async function check() {
   if (busy.value && !checking.value) return
   checking.value = true; error.value = ''; lastCheck = Date.now()
   try { await apply(await readInviteStatus()) }
   catch { admitted.value = false; error.value = '暂时无法验证内测资格，请检查网络后重试。'; await show() }
-  finally { checking.value = false; await nextTick(); if (!admitted.value) input.value?.focus() }
+  finally { checking.value = false; await nextTick(); if (!accessible.value) input.value?.focus() }
 }
 async function submit() {
   if (busy.value || !status.value) return
@@ -42,16 +44,20 @@ async function submit() {
   } finally { submitting.value = false }
 }
 function required() { admitted.value = false; void show(); if (!busy.value) void check() }
-function focus() { if (!busy.value && Date.now() - lastCheck > 60000) void check() }
-onMounted(() => { void show(); void check(); window.addEventListener('qingfeng:invite-required', required); window.addEventListener('focus', focus) })
+function focus() { if (!props.publicAccess && !busy.value && Date.now() - lastCheck > 60000) void check() }
+watch(() => props.publicAccess, value => {
+  if (value) dialog.value?.close()
+  else { void show(); void check() }
+})
+onMounted(() => { if (!props.publicAccess) { void show(); void check() } else checking.value = false; window.addEventListener('qingfeng:invite-required', required); window.addEventListener('focus', focus) })
 onBeforeUnmount(() => { disposed = true; clearTimeout(expiryTimer); window.removeEventListener('qingfeng:invite-required', required); window.removeEventListener('focus', focus) })
 </script>
 
 <template>
   <!-- Keep an open editor mounted if an invitation expires; never resend its API requests. -->
-  <div v-if="everAdmitted" :inert="!admitted || undefined"><slot /></div>
+  <div v-if="everAdmitted || publicAccess" :inert="!accessible || undefined"><slot /></div>
   <div v-else class="beta-access-screen" aria-hidden="true"></div>
-  <dialog ref="dialog" class="beta-access-dialog" aria-labelledby="beta-access-title" aria-describedby="beta-access-description" @cancel.prevent @close="!admitted && show()">
+  <dialog ref="dialog" class="beta-access-dialog" aria-labelledby="beta-access-title" aria-describedby="beta-access-description" @cancel.prevent @close="!accessible && show()">
     <section class="beta-access-card" :aria-busy="busy">
       <div class="beta-access-top"><span class="beta-access-label">{{ t('内测体验') }}</span><LanguageSwitcher/></div>
       <img class="beta-access-logo" src="/brand/logo-symbol.svg" alt="" width="56" height="56">

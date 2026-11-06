@@ -1,5 +1,23 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  "关闭分享": "Close sharing",
+  "分享你的歌曲": "Share your song",
+  "朋友打开链接即可查看封面、歌词并试听，无需登录或邀请码。": "Anyone with this link can see the artwork and lyrics and listen. No sign-in or invitation needed.",
+  "正在创建分享链接…": "Creating your share link…",
+  "正在读取歌曲对应的歌词，请稍候…": "Loading the lyrics for this song…",
+  "歌曲分享链接": "Song share link",
+  "复制分享链接": "Copy share link",
+  "预览收听页": "Preview listening page",
+  "重试创建分享链接": "Try creating the link again",
+  "创建歌曲分享链接": "Create share link",
+  "分享链接暂时无法创建，请重试。": "Could not create the share link. Please try again.",
+  "已复制分享链接，发给朋友即可收听。": "Link copied. Send it to a friend to listen.",
+  "请分享这里的链接，不要复制浏览器里的作品编辑地址。原始故事和编辑权限不会公开。": "Share this link rather than the editor address in your browser. Your original story and editing access stay private.",
+  "管理分享": "Manage sharing",
+  "听见这首歌里的故事。": "Hear the story in this song.",
+  "我也要创作一首歌": "Create my own song",
+  "这是私人作品编辑页。如果你是收到分享的朋友，请向作者索取“分享歌曲”中复制的收听链接。": "This is a private song editor. If someone shared this song with you, ask them for the listening link from Share song.",
+
   '这是界面预览，不会产生订单或扣款。': 'This is a preview. No order or payment will be created.',
   '下次生成的音乐设置': 'Settings for the next version',
   '音乐生成暂不可用，可以先编辑并保存歌词，稍后再试。': 'Music generation is unavailable. You can edit and save your lyrics, then try again later.',

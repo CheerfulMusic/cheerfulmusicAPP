@@ -15,7 +15,10 @@ public final class InviteGateFilter extends OncePerRequestFilter {
     @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
         String path = request.getServletPath();
         boolean protectedPath = path.startsWith("/api/") || path.startsWith("/media/");
-        if (!gate.settings().enabled() || !protectedPath || ENTRANCES.contains(path) || ("POST".equals(request.getMethod()) && WEBHOOKS.contains(path)) || gate.expiresAt(request) > 0) {
+        // A share token authorizes only this immutable snapshot, never the owner's editor.
+        boolean publicGift = ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))
+            && path.matches("/api/public/gifts/[A-Za-z0-9_-]{43}(?:/audio|/cover)?");
+        if (!gate.settings().enabled() || !protectedPath || publicGift || ENTRANCES.contains(path) || ("POST".equals(request.getMethod()) && WEBHOOKS.contains(path)) || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response); return;
         }
         response.setHeader("Cache-Control", "no-store");
