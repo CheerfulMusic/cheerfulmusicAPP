@@ -2,22 +2,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { DiscoverSong } from '../src/modules/artist/api/artist'
+import { houseSelections } from '../src/modules/home/model/published-recommendations'
 import type { PlayableTrack } from '../src/shared/player/store'
 
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(), record: vi.fn(), queue: vi.fn(), toggle: vi.fn(),
+  list: vi.fn(), profile: vi.fn(), record: vi.fn(), queue: vi.fn(), toggle: vi.fn(),
   player: { current: null as PlayableTrack | null, playing: false, starting: false, duration: 0 },
 }))
 vi.mock('../src/modules/artist/api/artist', async original => ({
   ...await original<typeof import('../src/modules/artist/api/artist')>(),
-  listDiscoverSongs: mocks.list, recordDiscoverPlay: mocks.record,
+  listDiscoverSongs: mocks.list, getPublicArtist: mocks.profile, recordDiscoverPlay: mocks.record,
 }))
 vi.mock('../src/shared/player/store', () => ({
   usePlayer: () => Object.assign(mocks.player, { setQueue: mocks.queue, toggle: mocks.toggle }),
 }))
 vi.mock('../src/shared/ui/BrandLogo.vue', () => ({ default: { template: '<span>CHEERFUL MUSIC</span>' } }))
 vi.mock('../src/modules/home/components/PlaylistDetails.vue', () => ({
-  default: { props: ['playlist'], emits: ['close'], template: '<div class="test-playlist">{{ playlist.title }}<button @click="$emit(\'close\')">close</button></div>' },
+  default: { props: ['playlist'], emits: ['close'], template: '<div class="test-playlist">{{ playlist.title }}<span v-for="track in playlist.tracks" :key="track.id">{{ track.title }}</span><button @click="$emit(\'close\')">close</button></div>' },
 }))
 
 import DiscoverPage from '../src/modules/artist/pages/DiscoverPage.vue'
@@ -41,6 +42,12 @@ beforeEach(() => {
   vi.resetAllMocks()
   Object.assign(mocks.player, { current: null, playing: false, starting: false, duration: 0 })
   mocks.record.mockResolvedValue(undefined)
+  mocks.profile.mockResolvedValue({
+    stageName: 'SergioBeats',
+    songs: houseSelections.map(({ songId }, index) => ({
+      id: songId, version: 1, title: index === 0 ? 'Gravity' : 'Static Bloom', hasCover: true,
+    })),
+  })
   mocks.toggle.mockImplementation(async (track: PlayableTrack) => {
     mocks.player.playing = !(mocks.player.current?.audio === track.audio && mocks.player.playing)
     mocks.player.current = track
@@ -54,6 +61,28 @@ afterEach(() => {
 })
 
 describe('Discover editorial layout with real content', () => {
+  it('shows five populated playlists and up to seven featured songs', async () => {
+    const featured = Array.from({ length: 8 }, (_, i) => song(`精选${i + 1}`))
+    mocks.list.mockImplementation(async (tab: string) => page(tab === 'featured' ? featured : [song(tab)]))
+    const wrapper = await open()
+    expect(wrapper.findAll('.discover-featured .discover-song')).toHaveLength(7)
+    const tiles = wrapper.findAll('.discover-playlist-tiles button')
+    expect(tiles.map(tile => tile.get('strong').text())).toEqual(['华语流行', '电子', '欧美流行', 'Disco', 'House'])
+    await tiles[4]!.trigger('click')
+    expect(wrapper.get('.test-playlist').text()).toContain('Gravity')
+    expect(wrapper.get('.test-playlist').text()).toContain('Static Bloom')
+  })
+
+  it('fills the fifth slot with a playable folk playlist when House is unavailable', async () => {
+    mocks.profile.mockRejectedValue(new Error('unavailable'))
+    const wrapper = await open()
+    const tiles = wrapper.findAll('.discover-playlist-tiles button')
+    expect(tiles).toHaveLength(5)
+    expect(tiles[4]!.get('strong').text()).toBe('民谣')
+    await tiles[4]!.trigger('click')
+    expect(wrapper.get('.test-playlist').text()).toContain('最美的风景')
+  })
+
   it('keeps the introduction first and cycles through the top five songs from the global popular feed', async () => {
     const popular = Array.from({ length: 6 }, (_, i) => song(`热门${i + 1}`, 600 - i * 100))
     mocks.list.mockImplementation(async (tab: string) => page(tab === 'featured' ? [song('精选一')] : tab === 'popular' ? popular : [song(tab)]))
@@ -62,6 +91,7 @@ describe('Discover editorial layout with real content', () => {
       ['latest', 0, '', ''], ['featured', 0, '', ''], ['popular', 0, '', ''],
     ])
     expect(wrapper.get('.discover-hero h2').text()).toBe('让好音乐，被更多人听见')
+    const introductionBackground = wrapper.get('.discover-hero-background').attributes('src')
     expect(wrapper.find('.discover-hero-cover').exists()).toBe(false)
     expect(wrapper.findAll('.discover-hero-dots button')).toHaveLength(6)
     expect(wrapper.get('[aria-label="查看音乐广场介绍"]').attributes('aria-pressed')).toBe('true')
@@ -70,12 +100,18 @@ describe('Discover editorial layout with real content', () => {
     expect(wrapper.get('.discover-hero h2').text()).toBe('歌曲热门1')
     expect(wrapper.get('.discover-hero-label').text()).toBe('热门作品')
     expect(wrapper.findAll('.discover-hero img').map(image => image.classes())).toEqual([['discover-hero-background']])
-    await wrapper.get('[aria-label="下一张推荐"]').trigger('click')
-    expect(wrapper.get('.discover-hero h2').text()).toBe('歌曲热门2')
-    await wrapper.get('[aria-label="查看推荐：歌曲热门5"]').trigger('click')
-    expect(wrapper.get('.discover-hero h2').text()).toBe('歌曲热门5')
+    const songBackgrounds = new Set<string>()
+    for (let i = 1; i <= 5; i++) {
+      await wrapper.get(`[aria-label="查看推荐：歌曲热门${i}"]`).trigger('click')
+      expect(wrapper.get('.discover-hero-song-title').text()).toBe(`歌曲热门${i}`)
+      songBackgrounds.add(wrapper.get('.discover-hero-background').attributes('src')!)
+    }
+    expect(songBackgrounds.size).toBe(5)
+    expect(songBackgrounds.has(introductionBackground!)).toBe(false)
     await wrapper.get('[aria-label="下一张推荐"]').trigger('click')
     expect(wrapper.get('.discover-hero h2').text()).toBe('让好音乐，被更多人听见')
+    expect(wrapper.get('.discover-hero-background').attributes('src')).toBe(introductionBackground)
+    expect(wrapper.find('.discover-hero-song-title').exists()).toBe(false)
     await wrapper.get('[aria-label="上一张推荐"]').trigger('click')
     expect(wrapper.get('.discover-hero h2').text()).toBe('歌曲热门5')
     expect(wrapper.find('[aria-label="查看推荐：歌曲热门6"]').exists()).toBe(false)
