@@ -20,7 +20,7 @@ export function lyricsSource(audio: string) {
 }
 
 export function useCurrentLyrics() {
-  const player = usePlayer(), data = ref<PlaybackLyrics>(), loading = ref(false)
+  const player = usePlayer(), data = ref<PlaybackLyrics>(), loading = ref(false), readFailed = ref(false)
   let generation = 0, timer: ReturnType<typeof setTimeout> | undefined, disposed = false
   let attempted = false, deadline = 0, failures = 0
   function clear() { clearTimeout(timer); timer = undefined }
@@ -44,10 +44,11 @@ export function useCurrentLyrics() {
         ? await getPlaybackLyrics(source.work, source.asset)
         : await requestJson<PlaybackLyrics>(source.path)
       if (turn !== generation || disposed) return
-      data.value = value; failures = 0
+      data.value = value; failures = 0; readFailed.value = false
     } catch {
       if (turn !== generation || disposed) return
       failures++
+      readFailed.value = true
       // A lost POST response may still be processing. Read its state; never submit a second job.
       if (sync) data.value = { status: 'UNKNOWN', text: data.value?.text || '', lines: [], canSync: false }
     } finally {
@@ -66,7 +67,7 @@ export function useCurrentLyrics() {
   }
   watch(() => [player.current?.id, player.current?.audio, player.current?.lyricLines] as const, () => {
     const turn = ++generation
-    clear(); data.value = undefined; loading.value = false; attempted = false; failures = 0; deadline = Date.now() + 180000
+    clear(); data.value = undefined; loading.value = false; readFailed.value = false; attempted = false; failures = 0; deadline = Date.now() + 180000
     const lines = player.current?.lyricLines
     if (lines?.length) { data.value = { status: 'READY', text: '', lines: [...lines], canSync: false }; return }
     void load(turn)
@@ -80,6 +81,10 @@ export function useCurrentLyrics() {
     if (lines.length) return { text: player.time < lines[0]!.start ? '前奏…' : player.time >= lines[lines.length - 1]!.end ? '尾奏…' : '间奏…', literal: false }
     if (data.value?.status === 'PREPARING') return { text: '歌词准备中…', literal: false }
     if (loading.value || data.value?.status === 'FETCHING') return { text: '歌词加载中…', literal: false }
+    if (readFailed.value) return { text: '歌词暂时加载失败', literal: false }
+    if (data.value?.status === 'REVIEW') return { text: '歌词时间轴待校验', literal: false }
+    if (data.value?.status === 'UNKNOWN') return { text: '歌词准备结果待确认', literal: false }
+    if (data.value?.status === 'FAILED') return { text: '歌词暂未准备成功', literal: false }
     return { text: data.value?.text ? '暂无同步歌词' : '暂无歌词', literal: false }
   })
   return { line }

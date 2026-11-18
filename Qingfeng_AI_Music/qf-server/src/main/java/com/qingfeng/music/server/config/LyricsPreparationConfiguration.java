@@ -2,6 +2,8 @@ package com.qingfeng.music.server.config;
 
 import com.qingfeng.music.infrastructure.provider.KieAudioTranscriptionProvider;
 import com.qingfeng.music.infrastructure.provider.KieRequestLimiter;
+import com.qingfeng.music.infrastructure.provider.ArkAudioLyricsProvider;
+import com.qingfeng.music.infrastructure.provider.DoubaoSubtitleProvider;
 import com.qingfeng.music.lyrics.playback.*;
 import com.qingfeng.music.server.lyrics.LyricsPreparation;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -15,14 +17,30 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Profile({"mysql","test"})
 public class LyricsPreparationConfiguration {
     @Bean AudioTranscriptionProvider audioTranscriptionProvider(Environment env,KieRequestLimiter limiter) {
+        String provider=env.getProperty("qingfeng.lyrics.preparation.fallback-provider","kie");
+        if(provider.equals("doubao-subtitle"))return new DoubaoSubtitleProvider(
+                env.getProperty("qingfeng.lyrics.preparation.doubao.app-id",""),env.getProperty("qingfeng.lyrics.preparation.doubao.access-token",""));
+        if(provider.equals("ark"))return new ArkAudioLyricsProvider(env.getProperty("qingfeng.providers.ark.api-key",""),
+                env.getProperty("qingfeng.lyrics.preparation.ark.model","doubao-seed-2-1-lite-260915"));
+        if(!provider.equals("kie"))throw new IllegalArgumentException("未知的歌词自动兜底通道");
         return new KieAudioTranscriptionProvider(env.getProperty("qingfeng.lyrics.preparation.transcription-api-key",
                 env.getProperty("qingfeng.providers.kie.api-key","")),limiter::beforeCreate,limiter::beforeRead);
     }
     @Bean LyricsPreparation lyricsPreparation(JdbcTemplate db,PlatformTransactionManager manager,
-            PlaybackLyricsRepository timelines,LyricsTimingProvider original,AudioTranscriptionProvider transcription,Environment env) {
+            PlaybackLyricsRepository timelines,LyricsTimingProvider original,AudioTranscriptionProvider transcription,Environment env,
+            com.qingfeng.music.media.api.MediaApi media,KieRequestLimiter limiter) {
         var tx=new TransactionTemplate(manager);tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         return new LyricsPreparation(db,tx,timelines,original,transcription,
-                env.getProperty("qingfeng.lyrics.preparation.daily-limit",Integer.class,40));
+                env.getProperty("qingfeng.lyrics.preparation.daily-limit",Integer.class,40))
+                .withDailySeconds(env.getProperty("qingfeng.lyrics.preparation.daily-audio-seconds",Double.class,7200D))
+                .withFallbackProviders(java.util.List.of(
+                        new KieAudioTranscriptionProvider(env.getProperty("qingfeng.lyrics.preparation.transcription-api-key",env.getProperty("qingfeng.providers.kie.api-key","")),limiter::beforeCreate,limiter::beforeRead),
+                        new DoubaoSubtitleProvider(env.getProperty("qingfeng.lyrics.preparation.doubao.app-id",""),env.getProperty("qingfeng.lyrics.preparation.doubao.access-token",""))))
+                .withArchivedAudio((work,asset)->{
+                    String owner=db.queryForObject("SELECT owner_id FROM music_work WHERE id=? AND deleted_at IS NULL",String.class,work);
+                    return media.open(owner,work,asset);
+                });
     }
     @Bean
     @ConditionalOnProperty(name={"qingfeng.lyrics.preparation.enabled","qingfeng.lyrics.preparation.scheduler-enabled"},havingValue="true")

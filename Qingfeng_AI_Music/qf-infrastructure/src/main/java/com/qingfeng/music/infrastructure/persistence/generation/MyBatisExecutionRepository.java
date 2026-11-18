@@ -13,6 +13,8 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     private com.qingfeng.music.credits.CreditsLedger credits;
     private com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance;
     private java.util.function.Consumer<String> automaticCover = task -> {};
+    private java.util.function.Consumer<String> archivedLyrics = task -> {};
+    public MyBatisExecutionRepository withArchivedLyrics(java.util.function.Consumer<String> callback){this.archivedLyrics=callback;return this;}
     public MyBatisExecutionRepository withCredits(org.springframework.jdbc.core.JdbcTemplate jdbc, org.springframework.transaction.support.TransactionTemplate transactions, com.qingfeng.music.credits.CreditsLedger credits){
         this.jdbc=jdbc;this.transactions=transactions;this.credits=credits;
         this.claimTransactions=new org.springframework.transaction.support.TransactionTemplate(transactions.getTransactionManager());
@@ -65,6 +67,12 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             if(mapper.succeeded(task,token,asset,now)==1){
                 lyricFreeAllowance.grantMusic(row[0],row[1],task);
                 automaticCover.accept(task);
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){
+                    public void afterCommit(){
+                        try{archivedLyrics.accept(task);}
+                        catch(RuntimeException error){org.slf4j.LoggerFactory.getLogger(MyBatisExecutionRepository.class).warn("Lyrics enqueue deferred to recovery scan: {}",error.getClass().getSimpleName());}
+                    }
+                });
             }
         });
     }
