@@ -1,5 +1,4 @@
-@font-face { font-family: Admin Sans; src: local("Microsoft YaHei UI"); font-display: swap; }
-:root { font-family: Inter, Admin Sans, "PingFang SC", system-ui, sans-serif; color: #252422; background: #f7f6f3; font-synthesis: none; --ink: #252422; --quiet: #6c665f; --line: #e6e2dc; --accent: #cb432f; --wash: #fbe9e2; }
+:root { font-family: Inter, "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; color: #252422; background: #f7f6f3; font-synthesis: none; --ink: #252422; --quiet: #6c665f; --line: #e6e2dc; --accent: #cb432f; --wash: #fbe9e2; }
 * { box-sizing: border-box; }
 body { margin: 0; }
 a { color: inherit; text-decoration: none; }
@@ -50,13 +49,7 @@ nav a.selected { font-weight: 750; }
 input:not([type=checkbox]), select { padding: 8px 10px; border: 1px solid #dcd6ce; border-radius: 6px; background: white; color: var(--ink); min-height: 39px; min-width: 0; }
 input[type=checkbox] { accent-color: var(--accent); }
 .panel { background: white; border: 1px solid var(--line); border-radius: 10px; min-width: 0; overflow: hidden; }
-.panel-head, .panel-meta, .tools, .distribution-detail { margin-top: 15px; }
-.distribution-detail .summary { margin-top: 0; }
-.field { display: grid; gap: 7px; margin: 13px 0; font-size: 14px; }
-.field textarea { font: inherit; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
-.platform-row { display: flex; align-items: center; justify-content: space-between; padding: 9px; margin-bottom: 6px; text-align: left; color: var(--ink); border: 1px solid var(--line); background: white; border-radius: 6px; }
-.platform-row[aria-pressed=true] { background: var(--wash); }
-.pager { padding: 16px 18px; }
+.panel-head, .panel-meta, .tools, .pager { padding: 16px 18px; }
 .panel-meta { padding-top: 0; font-size: 13px; color: var(--quiet); }
 .editor-grid, .workbench { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(275px, 1fr); gap: 16px; align-items: start; }
 .table-wrap { overflow: auto; }
