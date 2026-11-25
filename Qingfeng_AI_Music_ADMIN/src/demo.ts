@@ -35,6 +35,7 @@ export function demoClient(): OperationsClient {
     id: 'DEMO-GD-00217', revision: 1, review: 'SUBMITTED', audio: previewAudio, cover: coast,
     recording: { title: '去有海风的地方', version: 1 },
     draft: { title: '去有海风的地方', artist: '渠道演示', applicant: '示例申请人', language: '中文', genre: '流行',
+      email: 'artist@example.test', country: 'CN', explicit: false, requestedDate: '', rights: 'owned', coverRights: 'owned',
       lyricist: '示例署名', composer: '示例署名', recordingOwner: '示例权利人', compositionOwner: '示例权利人',
       authorizationVersion: '演示授权', aiUses: ['制作'] },
     platforms: ['spotify', 'apple', 'qq'].map(id => ({ id, progress: 'WAITING_REVIEW', note: '', url: '' })),

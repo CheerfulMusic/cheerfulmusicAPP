@@ -12,6 +12,7 @@ export type Distribution = {
   id: string; revision: number; review: Review; reviewNote?: string; audio: string; cover?: string; evidence?: string
   recording: { title: string; version: number | null }
   draft: { title: string; artist: string; applicant: string; language: string; genre: string; lyricist: string; composer: string
+    email: string; country: string; explicit: boolean | null; requestedDate: string; rights: string; coverRights: string
     recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[] }
   platforms: { id: string; progress: Progress; note: string; url: string }[]
 }

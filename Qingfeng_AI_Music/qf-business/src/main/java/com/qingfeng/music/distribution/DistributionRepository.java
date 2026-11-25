@@ -7,6 +7,12 @@ import static com.qingfeng.music.distribution.DistributionOrder.*;
 
 public interface DistributionRepository {
     record Binary(Attachment attachment, byte[] bytes) {}
+    record ReviewEntry(String owner, DistributionOrder order, DistributionOrder submission) {}
+
+    List<DistributionOrder> previewReviewQueue(int page);
+    Optional<ReviewEntry> previewReviewEntry(String id);
+    Optional<Binary> previewReviewFile(String id, long submission, FileKind kind);
+    boolean updateReview(String owner, DistributionOrder order, String staff, String action, String platform);
 
     Optional<DistributionOrder> find(String owner, String id);
     Optional<DistributionOrder> findRequest(String owner, String requestKey);

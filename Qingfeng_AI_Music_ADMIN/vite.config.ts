@@ -1,10 +1,13 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-export default defineConfig({
-  plugins: [vue()],
-  server: {
-    host: '127.0.0.1', port: 5174, strictPort: true,
-    proxy: { '/api': 'http://127.0.0.1:8080', '/media': 'http://127.0.0.1:8080' },
-  },
+export default defineConfig(({ mode }) => {
+  const target = mode === 'integration' ? 'http://127.0.0.1:18082' : 'http://127.0.0.1:8080'
+  return {
+    plugins: [vue()],
+    server: {
+      host: '127.0.0.1', port: mode === 'integration' ? 15176 : 5174, strictPort: true,
+      proxy: { '/api': { target, changeOrigin: false }, '/media': target },
+    },
+  }
 })

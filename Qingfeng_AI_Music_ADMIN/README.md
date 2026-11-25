@@ -6,10 +6,26 @@
 
 在 D 盘工作树的本目录运行 `npm ci`、`npm test`、`npm run build`。运行 `npm run dev -- --mode demo` 打开 http://127.0.0.1:5174/。演示只用当前浏览器的数据，生产构建不会打包演示入口。Vite 的普通开发模式将请求转发至本机 Java 服务。
 
+## 隔离联调
+
+后端测试启动类 `com.qingfeng.preview.OperationsPreviewLauncher` 只监听本机 18082，参数为创作者前端的 `public/media` 绝对路径。可在 D 盘工作树使用 IntelliJ 的 **Operations Integration - Backend** 启动。它为推荐、发行和员工账号初始化同一个 H2 内存数据库。重启会重置数据。
+
+1. 运营后台运行 `npm run dev -- --mode integration`，打开 [员工后台](http://127.0.0.1:15176/)。点击「使用公司账号登录」通过本地身份服务登录为演示运营员工。
+2. 创作者前端在 `Qingfeng_AI_Music_VUE` 运行：
+
+   ```powershell
+   $env:VITE_DISTRIBUTION_PREVIEW = 'true'
+   $env:VITE_API_BASE_URL = '/api'
+   $env:VITE_API_PROXY_TARGET = 'http://127.0.0.1:18082'
+   npm run dev -- --port 15177
+   ```
+
+   打开 [全球发行](http://127.0.0.1:15177/distribution)，载入预览歌曲，通过模拟支付填写并提交发行资料。员工可审核这笔申请，逐渠道更新处理状态，创作者可在「我的发行」中查看进度。
+
 ## Java 接入
 
 - 运营模块默认关闭。获准启用时核对主库基线，再单独执行 `db/operations/V1__editorial.sql` 准备运营表，再配置 `qingfeng.operations.enabled=true`。
 - 在员工身份平台登记独立 OIDC 客户端，Spring 注册名为 `operations`，回调地址为 `https://admin.cheerfulmusic.com/api/admin/auth/callback/operations`。公司身份平台负责多因素认证。员工首次开通时，在 `ops_staff` 登记其稳定标识。identity_key 是 UTF-8 编码的 issuer、换行符和 subject 拼接后的 SHA-256 小写十六进制。
 - 反向代理将后台域名下的 `/api/admin/**` 及试听所需的公开媒体路由转给 Java。用户域名只公开用户端和公共配置接口。员工应用使用后台同源 API。
 - 运营发布在一个事务中记录不可变版本和操作者。未发布过的栏目继续使用现有展示规则。已发布的空栏目保留其版本，公开接口按空配置返回。
-- 发行审核和渠道处理可在本地演示中操作。真实申请接口待与创作者发行流程联调。正式收款、退款执行、渠道定价，以及后台生产账号开通依赖单独确认。支付查询读取现有订单状态。
+- 发行审核接口在隔离联调中读取创作者实际提交的版本，记录审核与逐平台状态变化。正式发行申请、收款、退款执行、渠道定价及员工生产账号仍需接入。支付查询读取现有订单状态。

@@ -21,3 +21,14 @@ CREATE TABLE IF NOT EXISTS distribution_submission (
     PRIMARY KEY (order_id, revision),
     FOREIGN KEY (order_id) REFERENCES distribution_order (id)
 );
+
+CREATE TABLE IF NOT EXISTS distribution_review_audit (
+    order_id VARCHAR(36) NOT NULL,
+    revision BIGINT NOT NULL,
+    staff_id VARCHAR(36) NOT NULL,
+    action VARCHAR(24) NOT NULL,
+    platform_id VARCHAR(32),
+    created_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (order_id, revision),
+    FOREIGN KEY (order_id) REFERENCES distribution_order (id)
+);
