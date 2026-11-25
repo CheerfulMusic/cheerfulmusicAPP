@@ -1,0 +1,156 @@
+package com.qingfeng.music.server;
+
+import com.qingfeng.music.distribution.DistributionOrder;
+import com.qingfeng.music.distribution.DistributionService;
+import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.work.api.WorkApi;
+import java.io.ByteArrayInputStream;
+import java.net.CookieManager;
+import java.net.CookiePolicy;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.datasource.url=jdbc:h2:mem:distribution_creator;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "qingfeng.distribution.preview-enabled=true"
+})
+@ActiveProfiles("test")
+class DistributionCreatorHttpTest {
+    private static final String ROOT = "/api/app/distribution";
+    private final ObjectMapper json = new ObjectMapper();
+    @Autowired WorkApi works;
+    @Autowired MediaApi media;
+    @Autowired JdbcTemplate jdbc;
+    @Value("${local.server.port}") int port;
+
+    @Test
+    void paidOrderKeepsItsSongAndPriceThroughDraftReloadAndSubmission() throws Exception {
+        var owner = browser();
+        var other = browser();
+        var work = works.create(owner.creator(), new WorkApi.Draft("", "", "Story", "", "", "Recording one"));
+        byte[] audio = new GiftWorkflowIntegrationTest().wav();
+        var imported = media.importAudio(owner.creator(), work.id(), new ByteArrayInputStream(audio));
+        assertTrue(send(owner, "GET", ROOT + "/songs", null).body().contains("\"recordings\":[]"));
+        jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", imported.id());
+        assertTrue(send(owner, "GET", ROOT + "/songs", null).body().contains(imported.id()));
+        assertFalse(send(other, "GET", ROOT + "/songs", null).body().contains(imported.id()));
+
+        var key = UUID.randomUUID().toString();
+        var spec = Map.of("requestKey", key, "workId", work.id(), "assetId", imported.id(),
+                "platforms", List.of("spotify", "apple", "qq"), "termsVersion", DistributionService.TERMS);
+        assertEquals(404, send(other, "POST", ROOT + "/orders", spec).statusCode());
+        var order = order(send(owner, "POST", ROOT + "/orders", spec));
+        String path = ROOT + "/orders/" + order.id();
+        assertEquals(15_000, order.totalMinor());
+        assertEquals("CNY", order.currency());
+        assertEquals(3, order.platforms().size());
+        assertEquals(order.id(), order(send(owner, "POST", ROOT + "/orders", spec)).id());
+        assertEquals(409, send(owner, "POST", ROOT + "/orders", Map.of("requestKey", key, "workId", work.id(),
+                "assetId", imported.id(), "platforms", List.of("amazon"), "termsVersion", DistributionService.TERMS)).statusCode());
+        assertEquals(404, send(other, "GET", path, null).statusCode());
+        assertEquals(404, send(other, "GET", path + "/files/AUDIO", null).statusCode());
+        assertEquals(409, send(owner, "POST", path + "/submit", Map.of("revision", 0)).statusCode());
+
+        var paidA = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/simulate-payment", null));
+        var paidB = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/simulate-payment", null));
+        var paid = paidA.get();
+        assertEquals(paid.revision(), paidB.get().revision());
+        assertEquals(DistributionOrder.Payment.SIMULATED_PAID, paid.payment());
+        assertEquals(409, send(owner, "POST", path + "/cancel-payment", null).statusCode());
+
+        var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", false,
+                "", "Applicant", "artist@example.com", "CN", "licensed", "owned", "Applicant", "Applicant",
+                List.of("production"), DistributionService.AUTHORIZATION);
+        var saved = order(send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", draft)));
+        assertEquals(draft, order(send(owner, "GET", path, null)).draft());
+        assertEquals(409, send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", draft)).statusCode());
+        assertEquals(400, send(owner, "POST", path + "/submit", Map.of("revision", saved.revision())).statusCode());
+        var proof = upload(owner, path + "/files/EVIDENCE?revision=" + saved.revision(), "%PDF-1.4\n");
+        assertEquals("authorization.pdf", proof.evidence().name());
+        assertEquals(404, send(other, "GET", path + "/files/EVIDENCE", null).statusCode());
+        assertEquals("attachment; filename=\"authorization.pdf\"", send(owner, "GET", path + "/files/EVIDENCE", null)
+                .headers().firstValue("Content-Disposition").orElseThrow());
+        var submit = Map.of("revision", proof.revision());
+        var submitA = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/submit", submit));
+        var submitB = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/submit", submit));
+        var submitted = submitA.get();
+        assertEquals(submitted.revision(), submitB.get().revision());
+        assertEquals(DistributionOrder.Review.SUBMITTED, submitted.review());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM distribution_submission WHERE order_id=?", Integer.class, order.id()));
+        assertEquals(409, send(owner, "PUT", path + "/draft", Map.of("revision", submitted.revision(), "draft", draft)).statusCode());
+        works.delete(owner.creator(), work.id(), true);
+        var snapshot = owner.client().send(HttpRequest.newBuilder(uri(path + "/files/AUDIO")).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, snapshot.statusCode());
+        assertArrayEquals(audio, snapshot.body());
+    }
+
+    @Test
+    void allPlatformsCost350AndCancelledOrderCannotBePaid() throws Exception {
+        var owner = browser();
+        var work = works.create(owner.creator(), new WorkApi.Draft("", "", "Story", "", "", "Recording two"));
+        var asset = media.importAudio(owner.creator(), work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+        jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
+        var keys = List.of("spotify", "apple", "youtube", "amazon", "tiktok", "qq", "netease");
+        var order = order(send(owner, "POST", ROOT + "/orders", Map.of("requestKey", UUID.randomUUID().toString(),
+                "workId", work.id(), "assetId", asset.id(), "platforms", keys, "termsVersion", DistributionService.TERMS)));
+        assertEquals(35_000, order.totalMinor());
+        String path = ROOT + "/orders/" + order.id();
+        assertEquals(DistributionOrder.Payment.CANCELLED, order(send(owner, "POST", path + "/cancel-payment", null)).payment());
+        assertEquals(409, send(owner, "POST", path + "/simulate-payment", null).statusCode());
+    }
+
+    private record Browser(HttpClient client, String csrf, String creator) {}
+
+    private Browser browser() throws Exception {
+        var client = HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+        var csrf = send(new Browser(client, null, null), "GET", "/api/public/csrf", null);
+        var token = json.readTree(csrf.body()).path("token").asText();
+        var session = send(new Browser(client, token, null), "POST", "/api/public/session", Map.of());
+        assertEquals(200, session.statusCode(), session.body());
+        return new Browser(client, token, json.readTree(session.body()).path("creatorId").asText());
+    }
+
+    private URI uri(String path) { return URI.create("http://127.0.0.1:" + port + path); }
+
+    private HttpResponse<String> send(Browser browser, String method, String path, Object body) throws Exception {
+        var request = HttpRequest.newBuilder(uri(path));
+        if (browser.csrf() != null) request.header("X-XSRF-TOKEN", browser.csrf());
+        if (body != null) request.header("Content-Type", "application/json");
+        return browser.client().send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private DistributionOrder upload(Browser browser, String path, String content) throws Exception {
+        String body = "--proof\r\nContent-Disposition: form-data; name=\"file\"; filename=\"proof.pdf\"\r\n"
+                + "Content-Type: application/pdf\r\n\r\n" + content + "\r\n--proof--\r\n";
+        var request = HttpRequest.newBuilder(uri(path)).header("X-XSRF-TOKEN", browser.csrf())
+                .header("Content-Type", "multipart/form-data; boundary=proof").POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        return order(browser.client().send(request, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    private DistributionOrder postOrder(Browser browser, String path, Object body) {
+        try { return order(send(browser, "POST", path, body)); }
+        catch (Exception failure) { throw new IllegalStateException(failure); }
+    }
+
+    private DistributionOrder order(HttpResponse<String> response) {
+        assertEquals(200, response.statusCode(), response.body());
+        return json.readValue(response.body(), DistributionOrder.class);
+    }
+}

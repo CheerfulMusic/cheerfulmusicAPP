@@ -1,0 +1,127 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { copy as c, type Draft, type Order } from './api'
+
+const draft = defineModel<Draft>({ required: true })
+const props = defineProps<{ order: Order; authorizationVersion: string; busy: boolean }>()
+const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File] }>()
+const sections = computed(() => [c('歌曲信息', 'Song details'), c('申请人信息', 'Applicant'), c('版权与发行授权', 'Rights and authorization')])
+const section = ref(0)
+const error = ref('')
+const form = ref<HTMLFormElement>()
+const aiOptions = computed(() => ([
+  ['writing', c('词曲', 'Writing')], ['voice', c('人声', 'Vocals')],
+  ['production', c('制作', 'Production')], ['artwork', c('封面', 'Artwork')],
+]))
+const needsEvidence = computed(() => ['licensed', 'cover'].includes(draft.value.rights) || draft.value.coverRights === 'licensed')
+const targetSection = computed(() => {
+  const d = draft.value
+  if (![d.title, d.artist, d.language, d.genre].every(value => value?.trim()) || d.explicit === null) return 0
+  if (![d.applicant, d.email, d.country].every(value => value?.trim()) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return 1
+  if (![d.rights, d.coverRights, d.recordingOwner, d.compositionOwner].every(value => value?.trim())
+      || d.authorizationVersion !== props.authorizationVersion || (needsEvidence.value && !props.order.evidence)) return 2
+  return -1
+})
+function select(index: number) { section.value = index; error.value = '' }
+function next() {
+  if (!form.value?.reportValidity()) return
+  if (section.value < 2) { select(section.value + 1); return }
+  if (targetSection.value >= 0) {
+    section.value = targetSection.value
+    error.value = c('请补全此页所需资料。', 'Complete the required details on this tab.')
+    return
+  }
+  emit('review')
+}
+function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (file) emit('upload', kind, file)
+  input.value = ''
+}
+</script>
+
+<template>
+  <form ref="form" class="distribution-panel" :inert="busy || undefined" :aria-busy="busy" @submit.prevent="next">
+    <nav class="distribution-tabs" :aria-label="c('资料类别', 'Application sections')">
+      <button v-for="(label, index) in sections" :key="index" type="button"
+        :aria-current="section === index ? 'step' : undefined" :disabled="busy" @click="select(index)">{{ label }}</button>
+    </nav>
+    <div v-if="section === 0" class="distribution-fields">
+      <label>{{ c('发行歌名', 'Release title') }}<input v-model.trim="draft.title" maxlength="100" required></label>
+      <label>{{ c('主要艺人', 'Main artist') }}<input v-model.trim="draft.artist" maxlength="100" required></label>
+      <label>{{ c('歌词语言', 'Lyrics language') }}
+        <select v-model="draft.language" :aria-label="c('歌词语言', 'Lyrics language')" required>
+          <option disabled value="">{{ c('选择语言', 'Select language') }}</option>
+          <option value="zh">{{ c('中文', 'Chinese') }}</option><option value="en">{{ c('英文', 'English') }}</option>
+          <option value="instrumental">{{ c('纯音乐', 'Instrumental') }}</option><option value="other">{{ c('其他 / 多语言', 'Other / multilingual') }}</option>
+        </select>
+      </label>
+      <label>{{ c('曲风', 'Genre') }}
+        <select v-model="draft.genre" :aria-label="c('曲风', 'Genre')" required>
+          <option disabled value="">{{ c('选择曲风', 'Select genre') }}</option>
+          <option v-for="[value, label] in [['pop', c('流行', 'Pop')], ['rock', c('摇滚', 'Rock')], ['electronic', c('电子', 'Electronic')], ['hip-hop', c('嘻哈', 'Hip-hop')], ['other', c('其他', 'Other')]]" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </label>
+      <label>{{ c('作词署名', 'Lyricist') }}<input v-model.trim="draft.lyricist" maxlength="100" :placeholder="c('按实际贡献填写', 'Credit actual contributions')"></label>
+      <label>{{ c('作曲署名', 'Composer') }}<input v-model.trim="draft.composer" maxlength="100" :placeholder="c('按实际贡献填写', 'Credit actual contributions')"></label>
+      <label>{{ c('显式内容', 'Explicit content') }}
+        <select v-model="draft.explicit" :aria-label="c('显式内容', 'Explicit content')" required>
+          <option disabled :value="null">{{ c('请选择', 'Select') }}</option>
+          <option :value="false">{{ c('无', 'No') }}</option><option :value="true">{{ c('有', 'Yes') }}</option>
+        </select>
+      </label>
+      <label>{{ c('期望发行日（选填）', 'Desired release date (optional)') }}<input v-model="draft.requestedDate" type="date"></label>
+      <label class="distribution-wide">{{ c('发行封面', 'Release artwork') }}
+        <small>{{ order.cover ? order.cover.name : c('可上传 JPG 或 PNG', 'Upload a JPG or PNG') }}</small>
+        <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="choose('COVER', $event)">
+      </label>
+    </div>
+    <div v-else-if="section === 1" class="distribution-fields">
+      <label class="distribution-wide">{{ c('申请人姓名 / 主体名称', 'Applicant or entity name') }}<input v-model.trim="draft.applicant" maxlength="100" required></label>
+      <label>{{ c('联系邮箱', 'Contact email') }}<input v-model.trim="draft.email" type="email" maxlength="200" autocomplete="email" required></label>
+      <label>{{ c('国家或地区', 'Country or region') }}<input v-model.trim="draft.country" maxlength="80" autocomplete="country-name" required></label>
+    </div>
+    <div v-else class="distribution-fields">
+      <label>{{ c('权利来源', 'Rights source') }}
+        <select v-model="draft.rights" :aria-label="c('权利来源', 'Rights source')" required><option disabled value="">{{ c('请选择', 'Select') }}</option>
+          <option value="owned">{{ c('自有 / 满足发行授权', 'Owned or cleared for distribution') }}</option>
+          <option value="licensed">{{ c('使用第三方授权素材', 'Licensed third-party material') }}</option>
+          <option value="cover">{{ c('翻唱或改编', 'Cover or adaptation') }}</option>
+        </select>
+      </label>
+      <label>{{ c('封面权利来源', 'Artwork rights') }}
+        <select v-model="draft.coverRights" :aria-label="c('封面权利来源', 'Artwork rights')" required><option disabled value="">{{ c('请选择', 'Select') }}</option>
+          <option value="owned">{{ c('自有或无需单独授权', 'Owned or separately cleared') }}</option>
+          <option value="licensed">{{ c('第三方授权', 'Third-party license') }}</option>
+        </select>
+      </label>
+      <label>{{ c('录音权利人', 'Recording rights holder') }}<input v-model.trim="draft.recordingOwner" maxlength="100" required></label>
+      <label>{{ c('词曲权利人', 'Composition rights holder') }}<input v-model.trim="draft.compositionOwner" maxlength="100" required></label>
+      <label class="distribution-wide">{{ c('授权证明', 'Proof of rights') }}
+        <small>{{ order.evidence?.name ?? c('涉及第三方授权、翻唱或改编时上传', 'Required for third-party licenses, covers or adaptations') }}</small>
+        <input type="file" accept="application/pdf,image/png,image/jpeg" :disabled="busy" @change="choose('EVIDENCE', $event)">
+      </label>
+      <fieldset class="distribution-wide distribution-checks">
+        <legend>{{ c('AI 参与（可多选）', 'AI contributions (select all that apply)') }}</legend>
+        <label v-for="[id, label] in aiOptions" :key="id"><input v-model="draft.aiUses" type="checkbox" :value="id">{{ label }}</label>
+      </fieldset>
+      <details class="distribution-wide">
+        <summary>{{ c('查看发行授权声明（测试）', 'View authorization statement (preview)') }}</summary>
+        <p>{{ c('此勾选用于验证所选平台的授权确认流程。预览申请仅用于测试，不会交付任何平台。', 'This confirms the authorization step for the selected platforms. Preview applications are used for testing only and are never delivered.') }}</p>
+      </details>
+      <label class="distribution-wide distribution-check">
+        <input v-model="draft.authorizationVersion" type="checkbox" :true-value="authorizationVersion" false-value="" required>
+        {{ c('我确认已具备所需发行权利，并同意发行授权声明', 'I confirm that I hold the required rights and accept the authorization statement') }}
+      </label>
+    </div>
+    <p v-if="error" class="distribution-error" role="alert">{{ error }}</p>
+    <div class="distribution-actions">
+      <button type="button" class="distribution-button distribution-save" :disabled="busy" @click="$emit('save')">{{ c('保存草稿', 'Save draft') }}</button>
+      <button v-if="section > 0" type="button" class="distribution-button" :disabled="busy" @click="select(section - 1)">{{ c('上一项', 'Previous') }}</button>
+      <button class="distribution-button primary" type="submit" :disabled="busy">
+        {{ section < 2 ? c('继续填写', 'Continue') : c('核对资料', 'Review details') }}
+      </button>
+    </div>
+  </form>
+</template>
