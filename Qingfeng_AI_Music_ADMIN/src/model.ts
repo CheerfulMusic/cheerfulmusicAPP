@@ -4,12 +4,12 @@ export type Layout = { enabled: boolean; items: Ref[] }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
 export type Release = { key: string; version: number; actor: string; publishedAt: string; restoredFrom: number | null; layout: Layout }
 export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean }
-export type Payment = { orderId: string; userId: string; channel: string; status: string; amount: number; currency: string; failureCode?: string; createdAt: string }
+export type Payment = { orderId: string; userId: string; channel: string; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null }
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
 export type DistributionSummary = { id: string; title: string; version: number | null; payment: string; review: Review; currency: string; totalMinor: number; platformCount: number }
 export type Distribution = {
-  id: string; revision: number; review: Review; reviewNote?: string; audio: string; cover?: string; evidence?: string
+  id: string; revision: number; payment?: string; review: Review; reviewNote?: string; audio: string; cover?: string; evidence?: string
   recording: { title: string; version: number | null }
   draft: { title: string; artist: string; applicant: string; language: string; genre: string; lyricist: string; composer: string
     email: string; country: string; explicit: boolean | null; requestedDate: string; rights: string; coverRights: string
@@ -26,7 +26,7 @@ export interface OperationsClient {
   save(key: string, version: Version, layout: Layout): Promise<Placement>
   publish(key: string, version: Version, requestId: string, targetVersion?: number): Promise<Release>
   history(key: string, page?: number): Promise<Release[]>
-  payments(query: string, status: string, page: number): Promise<Payment[]>
+  payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string): Promise<Payment[]>
   distribution(page: number): Promise<DistributionSummary[]>
   distributionOrder(id: string): Promise<Distribution>
   reviewDistribution(id: string, revision: number, review: Review, note: string): Promise<Distribution>

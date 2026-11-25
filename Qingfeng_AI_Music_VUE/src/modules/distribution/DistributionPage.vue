@@ -7,8 +7,8 @@ import { audioUrl } from '../works/api/detail'
 import DistributionDraft from './DistributionDraft.vue'
 import PlatformMark from './PlatformMark.vue'
 import {
-  copy as c, distributionApi, distributionBrowserPreview, distributionFile, distributionSampleMedia,
-  platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
+  copy as c, distributionApi, distributionBrowserPreview, distributionCheckout, distributionFile, distributionFormal, distributionSampleMedia,
+  paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
   type Catalog, type Draft, type Order, type Recording,
 } from './api'
 import './distribution.css'
@@ -52,7 +52,8 @@ const total = computed(() => order.value?.totalMinor ?? selectedOffers.value.red
 const availableSongs = computed(() => songs.value.filter(song => song.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 const allPlatforms = computed(() => !!catalog.value?.platforms.length && platforms.value.length === catalog.value.platforms.length)
 const readyPlatforms = computed(() => order.value?.platforms.filter(p => order.value?.review === 'APPROVED' && p.progress === 'LIVE').length ?? 0)
-const editable = computed(() => order.value?.payment === 'SIMULATED_PAID' && ['DRAFT', 'NEEDS_CHANGES'].includes(order.value.review))
+const editable = computed(() => order.value && ['PAID', 'SIMULATED_PAID'].includes(order.value.payment)
+  && ['DRAFT', 'NEEDS_CHANGES'].includes(order.value.review))
 const title = computed(() => {
   if (screen.value === 'list') return c('我的发行', 'My releases')
   if (screen.value === 'detail') return c('发行详情', 'Release details')
@@ -156,10 +157,9 @@ async function load() {
         step.value = 2
         if (autoPayId === id) {
           autoPayId = ''
-          const paid = await distributionApi.pay(id)
-          if (turn !== loadSequence) return
-          assignOrder(paid)
-          step.value = 3
+          await startPayment(id, () => turn === loadSequence)
+        } else if (distributionFormal && route.query.checkout) {
+          feedback.value = c('支付结果仍在核对，请刷新支付状态。', 'Payment is still being verified. Refresh the payment status.')
         }
       }
       else if (editable.value) step.value = 3
@@ -243,18 +243,45 @@ function createAndPay() {
     }
   })
 }
+async function startPayment(id: string, current: () => boolean) {
+  const checkout = distributionFormal
+    ? await distributionCheckout(id)
+    : { order: await distributionApi.pay(id), checkoutUrl: null }
+  if (!current()) return
+  assignOrder(checkout.order)
+  if (checkout.checkoutUrl) {
+    const url = new URL(checkout.checkoutUrl)
+    if (url.origin !== 'https://checkout.stripe.com' || url.username || url.password)
+      throw new Error('Invalid Checkout URL')
+    window.location.assign(url.href)
+  } else if (editable.value) {
+    advance(3)
+  } else if (checkout.order.payment === 'PENDING') {
+    feedback.value = c('支付结果仍在核对，请刷新支付状态。', 'Payment is still being verified. Refresh the payment status.')
+  } else {
+    await router.replace(detailRoute(id))
+  }
+}
+
 function payOrder() {
+  return run(current => order.value ? startPayment(order.value.id, current) : Promise.resolve())
+}
+
+function refreshPayment() {
   return run(async current => {
     if (!order.value) return
-    const paid = await distributionApi.pay(order.value.id)
+    const result = await distributionApi.get(order.value.id)
     if (!current()) return
-    assignOrder(paid)
-    advance(3)
+    assignOrder(result)
+    if (editable.value) advance(3)
+    else if (result.payment !== 'PENDING') await router.replace(detailRoute(result.id))
+    else feedback.value = c('暂未收到支付确认。', 'Payment confirmation has not arrived yet.')
   })
 }
 function cancel() {
   return run(async current => {
     if (!order.value) { await router.push({ name: 'distribution-list' }); return }
+    if (distributionFormal) { await router.push(detailRoute(order.value.id)); return }
     const result = await distributionApi.cancel(order.value.id)
     if (current()) await router.replace(detailRoute(result.id))
   })
@@ -307,7 +334,7 @@ const reviewFields = computed(() => {
 function eventName(type: string) {
   if (type === 'CREATED') return c('订单已创建', 'Order created')
   if (type === 'SIMULATED_PAID') return c('模拟支付已确认', 'Simulated payment confirmed')
-  if (type === 'CANCELLED') return c('支付已取消', 'Payment canceled')
+  if (['PAID', 'FAILED', 'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'].includes(type)) return paymentLabel(type as Order['payment'])
   if (type === 'SUBMITTED') return c('已提交发行申请', 'Application submitted')
   return c('进度已更新', 'Progress updated')
 }
@@ -360,7 +387,7 @@ function eventName(type: string) {
           <button v-if="more" type="button" class="distribution-button" :disabled="busy" @click="loadMore">{{ c('加载更多歌曲', 'Load more songs') }}</button>
           <div v-if="!songs.length && !more" class="distribution-actions">
             <RouterLink class="distribution-button" :to="{ name: 'works' }">{{ c('返回我的音乐', 'Back to My music') }}</RouterLink>
-            <button type="button" class="distribution-button" :disabled="busy" @click="loadSamples">{{ c('载入预览歌曲', 'Load preview songs') }}</button>
+            <button v-if="!distributionFormal" type="button" class="distribution-button" :disabled="busy" @click="loadSamples">{{ c('载入预览歌曲', 'Load preview songs') }}</button>
           </div>
         </section>
         <section v-else-if="step === 1" class="distribution-panel">
@@ -397,7 +424,7 @@ function eventName(type: string) {
           </ul>
         </section>
         <DistributionDraft v-else-if="step === 3 && order && draft" v-model="draft" :order="order" :authorization-version="catalog.authorizationVersion"
-          :busy="busy" @save="save(false)" @review="save(true)" @upload="upload"/>
+          :authorization-url="catalog.authorizationUrl" :busy="busy" @save="save(false)" @review="save(true)" @upload="upload"/>
         <section v-else-if="step === 4 && order" class="distribution-panel">
           <h2>{{ c('提交前核对', 'Check before submitting') }}</h2>
           <dl class="distribution-review">
@@ -416,12 +443,16 @@ function eventName(type: string) {
           <p class="distribution-subtitle">{{ c('共 {n} 个平台', '{n} platforms').replace('{n}', String(selectedOffers.length)) }}</p>
           <div class="distribution-row distribution-price"><span>{{ c('应付金额', 'Total in CNY') }}</span><strong>{{ yuan(total) }}</strong></div>
           <label v-if="!order" class="distribution-check"><input v-model="termsAccepted" type="checkbox">{{ c('我已阅读发行服务及退款说明', 'I have read the service and refund information') }}</label>
-          <details><summary>{{ c('发行服务及退款说明（测试）', 'Service and refund information (preview)') }}</summary>
+          <a v-if="catalog.paymentTermsUrl" class="distribution-link" :href="catalog.paymentTermsUrl" target="_blank" rel="noopener noreferrer">
+            {{ c('查看发行服务及退款说明', 'Read the service and refund information') }}
+          </a>
+          <details v-else><summary>{{ c('发行服务及退款说明（测试）', 'Service and refund information (preview)') }}</summary>
             <p>{{ c('模拟支付不会扣款或产生退款。此申请仅用于测试。', 'Simulated payment does not charge you or issue refunds. This application is for testing only.') }}</p>
           </details>
           <button type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted)"
-            @click="order ? payOrder() : createAndPay()">{{ c('模拟支付', 'Simulate payment') }} {{ yuan(total) }}</button>
-          <button type="button" class="distribution-button full" :disabled="busy" @click="cancel">{{ c('取消支付', 'Cancel payment') }}</button>
+            @click="order ? payOrder() : createAndPay()">{{ distributionFormal ? c('微信支付', 'WeChat Pay') : c('模拟支付', 'Simulate payment') }} {{ yuan(total) }}</button>
+          <button v-if="distributionFormal && order" type="button" class="distribution-button full" :disabled="busy" @click="refreshPayment">{{ c('刷新支付状态', 'Refresh payment status') }}</button>
+          <button type="button" class="distribution-button full" :disabled="busy" @click="cancel">{{ distributionFormal ? c('返回订单', 'Back to order') : c('取消支付', 'Cancel payment') }}</button>
         </aside>
         <aside v-else class="distribution-panel distribution-summary">
           <template v-if="currentSong">
@@ -442,7 +473,7 @@ function eventName(type: string) {
               <p class="distribution-subtitle">{{ selectedOffers.map(row => platformLabel(row.id)).join(' · ') || '—' }}</p>
             </div>
             <div class="distribution-row distribution-divider">
-              <span>{{ order ? c('模拟已支付', 'Simulated payment') : c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
+              <span>{{ order ? paymentLabel(order.payment) : c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
             </div>
           </template>
           <button v-if="step === 0" type="button" class="distribution-button primary full" :disabled="!selected" @click="advance(1)">{{ c('下一步：选择平台', 'Continue to platforms') }}</button>
@@ -500,7 +531,7 @@ function eventName(type: string) {
           <h2>{{ c('订单信息', 'Order information') }}</h2>
           <div class="distribution-row distribution-divider"><span>{{ c('申请状态', 'Application') }}</span><strong>{{ reviewLabel(order) }}</strong></div>
           <div class="distribution-row"><span>{{ c('订单金额', 'Order total') }}</span><strong>{{ yuan(order.totalMinor) }}</strong></div>
-          <div class="distribution-row"><span>{{ c('支付状态', 'Payment') }}</span><strong>{{ order.payment === 'SIMULATED_PAID' ? c('模拟已支付', 'Simulated payment confirmed') : reviewLabel(order) }}</strong></div>
+          <div class="distribution-row"><span>{{ c('支付状态', 'Payment') }}</span><strong>{{ paymentLabel(order.payment) }}</strong></div>
           <p v-if="order.reviewNote" class="distribution-subtitle">{{ order.reviewNote }}</p>
           <RouterLink v-if="editable || order.payment === 'PENDING'" class="distribution-button primary full" :to="applyRoute(order.id)">
             {{ order.payment === 'PENDING' ? c('继续支付', 'Continue to payment') : order.review === 'NEEDS_CHANGES' ? c('补充资料', 'Update details') : c('继续填写资料', 'Continue application') }}

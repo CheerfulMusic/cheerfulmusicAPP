@@ -15,7 +15,7 @@ import { accountState, ensureAccountState, refreshAccountState } from '../../sha
 import { logtoState, refreshLogtoState } from '../../shared/identity/logto-state'
 import { creditBalance, refreshCreditBalance } from '../../shared/identity/credit-balance'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
-import { distributionPreview } from '../../modules/distribution/api'
+import { distributionAvailable } from '../../modules/distribution/api'
 
 const route = useRoute(), player = usePlayer()
 const screen = window.matchMedia('(max-width: 1200px)')
@@ -38,7 +38,7 @@ const navigation = computed(() => [
   { to: '/agent', label: '智能助手', icon: 'agent', agent: true },
   { to: '/#inspiration', label: '推荐', icon: 'music', agent: false },
   { to: discoverHref.value, label: '广场', icon: 'music', agent: false },
-  ...(distributionPreview ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
+  ...(distributionAvailable ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
   { to: '/#how', label: '如何制作', icon: 'guide', agent: false },
 ])
 const isActive = (to: string) => {

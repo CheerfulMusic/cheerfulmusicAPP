@@ -7,7 +7,7 @@ public record DistributionOrder(String id, long revision, Recording recording, L
                                 String currency, int totalMinor, Payment payment, Review review,
                                 String paymentTermsVersion, Draft draft, Attachment cover, Attachment evidence,
                                 String reviewNote, List<Event> events, Instant createdAt) {
-    public enum Payment { PENDING, SIMULATED_PAID, CANCELLED }
+    public enum Payment { PENDING, SIMULATED_PAID, CANCELLED, PAID, FAILED, EXPIRED, PARTIALLY_REFUNDED, REFUNDED }
     public enum Review { DRAFT, SUBMITTED, NEEDS_CHANGES, APPROVED, REJECTED }
     public enum Progress { WAITING_REVIEW, CHECKING, DELIVERED, LIVE, FAILED }
     public enum FileKind { AUDIO, COVER, EVIDENCE }

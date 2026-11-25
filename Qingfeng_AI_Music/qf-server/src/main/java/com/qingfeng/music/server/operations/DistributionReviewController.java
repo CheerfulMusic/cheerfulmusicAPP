@@ -8,7 +8,7 @@ import com.qingfeng.music.server.web.AudioResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.ByteArrayInputStream;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -20,9 +20,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @Validated
-@Profile("test & !mysql")
-@ConditionalOnProperty(name = {"qingfeng.operations.enabled", "qingfeng.distribution.preview-enabled"}, havingValue = "true")
-@RequestMapping("/api/admin/distribution-preview")
+@Profile({"mysql", "test"})
+@ConditionalOnExpression("${qingfeng.operations.enabled:false} and (${qingfeng.distribution.enabled:false} or ${qingfeng.distribution.preview-enabled:false})")
+@RequestMapping({"/api/admin/distribution", "/api/admin/distribution-preview"})
 public class DistributionReviewController {
     private final OpsStaff staff;
     private final DistributionService distributions;
@@ -38,7 +38,7 @@ public class DistributionReviewController {
 
     record Summary(String id, String title, Integer version, Payment payment, Review review,
                    String currency, int totalMinor, int platformCount) {}
-    record Detail(String id, long revision, Review review, String reviewNote, Recording recording, Draft draft,
+    record Detail(String id, long revision, Payment payment, Review review, String reviewNote, Recording recording, Draft draft,
                   List<Platform> platforms, String audio, String cover, String evidence) {}
 
     @GetMapping("/orders")
@@ -93,7 +93,7 @@ public class DistributionReviewController {
         var submitted = view.submission();
         String files = "/api/admin/distribution-preview/orders/" + order.id() + "/files/";
         String query = "?submission=" + submitted.revision();
-        return new Detail(order.id(), order.revision(), order.review(), order.reviewNote(), order.recording(),
+        return new Detail(order.id(), order.revision(), order.payment(), order.review(), order.reviewNote(), order.recording(),
                 submitted.draft(), order.platforms(), files + "AUDIO" + query,
                 submitted.cover() == null ? null : files + "COVER" + query,
                 submitted.evidence() == null ? null : files + "EVIDENCE" + query);

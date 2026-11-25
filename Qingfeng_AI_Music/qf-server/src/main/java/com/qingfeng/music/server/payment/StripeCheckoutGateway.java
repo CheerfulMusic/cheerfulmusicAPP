@@ -105,6 +105,18 @@ public final class StripeCheckoutGateway {
         return post("/checkout/sessions", fields, "checkout-session:" + orderId);
     }
 
+    JsonNode createDistributionSession(String orderId, long amountMinor, String currency) {
+        verifyNewPurchase("wechat_pay", currency);
+        String reference = DistributionPayments.REFERENCE_PREFIX + orderId;
+        var fields = sessionFields(reference, "Music release distribution", BigDecimal.valueOf(amountMinor, 2), currency, "wechat_pay");
+        String origin = URI.create(returnUrl(true).replace("{CHECKOUT_SESSION_ID}", "session-placeholder"))
+                .resolve("/").toString();
+        String orderPage = origin + "distribution/orders/" + orderId + "/apply";
+        fields.put("success_url", orderPage + "?checkout=return");
+        fields.put("cancel_url", orderPage + "?checkout=cancel");
+        return post("/checkout/sessions", fields, "checkout-session:" + reference);
+    }
+
     /** Reject a definitely unsupported purchase before the caller reserves a local order. */
     public void verifyNewPurchase(String checkoutMethod,String currency) {
         if(!("card".equals(checkoutMethod)||"wechat_pay".equals(checkoutMethod))

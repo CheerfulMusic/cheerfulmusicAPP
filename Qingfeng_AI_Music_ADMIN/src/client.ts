@@ -24,7 +24,7 @@ export function serverClient(): OperationsClient {
   }
 
   const placement = (key: string) => '/placements/' + encodeURIComponent(key)
-  const order = (id: string) => '/distribution-preview/orders/' + encodeURIComponent(id)
+  const order = (id: string) => '/distribution/orders/' + encodeURIComponent(id)
   return {
     async session() {
       const session = await call<{ employee: Employee; csrfToken: string }>('/session')
@@ -39,8 +39,10 @@ export function serverClient(): OperationsClient {
     publish: (key, version, requestId, targetVersion) => call<Release>(
       placement(key) + (targetVersion == null ? '/publish' : '/restore'), 'POST', { ...version, requestId, targetVersion }),
     history: (key, page = 0) => call<Release[]>(placement(key) + '/releases?page=' + page),
-    payments: (q, status, page) => call<Payment[]>('/payments?' + new URLSearchParams({ q, status, page: String(page) })),
-    distribution: (page) => call<DistributionSummary[]>('/distribution-preview/orders?page=' + page),
+    payments: (q, status, page, purpose = 'credits', refund = '') => purpose === 'distribution'
+      ? call<Payment[]>('/distribution/payments?' + new URLSearchParams({ q, status, refund, page: String(page) }))
+      : call<Payment[]>('/payments?' + new URLSearchParams({ q, status, page: String(page) })),
+    distribution: (page) => call<DistributionSummary[]>('/distribution/orders?page=' + page),
     distributionOrder: (id) => call<Distribution>(order(id)),
     reviewDistribution: (id, revision, review, note) => call<Distribution>(order(id) + '/review', 'PUT', { revision, review, note }),
     updateDelivery: (id, revision, platform, progress, note, url) => call<Distribution>(

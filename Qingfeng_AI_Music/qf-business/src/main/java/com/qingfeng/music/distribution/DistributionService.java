@@ -34,21 +34,35 @@ public final class DistributionService {
     private final MediaApi media;
     private final CoverApi covers;
     private final Clock clock;
+    private final Catalog catalog;
+    private final boolean simulation;
 
     public DistributionService(DistributionRepository repository, WorkApi works, MediaApi media, CoverApi covers, Clock clock) {
+        this(repository, works, media, covers, clock, null);
+    }
+
+    public DistributionService(DistributionRepository repository, WorkApi works, MediaApi media, CoverApi covers,
+                               Clock clock, Catalog productionCatalog) {
         this.repository = repository;
         this.works = works;
         this.media = media;
         this.covers = covers;
         this.clock = clock;
+        this.simulation = productionCatalog == null;
+        this.catalog = simulation ? new Catalog("CNY", OFFERS, TERMS, AUTHORIZATION) : productionCatalog;
     }
 
     public record Offer(String id, int priceMinor) {}
-    public record Catalog(String currency, List<Offer> platforms, String paymentTermsVersion, String authorizationVersion) {}
+    public record Catalog(String currency, List<Offer> platforms, String paymentTermsVersion, String authorizationVersion,
+                          String paymentTermsUrl, String authorizationUrl) {
+        Catalog(String currency, List<Offer> platforms, String paymentTermsVersion, String authorizationVersion) {
+            this(currency, platforms, paymentTermsVersion, authorizationVersion, null, null);
+        }
+    }
     public record Songs(List<Recording> recordings, boolean hasMore) {}
 
     public Catalog catalog() {
-        return new Catalog("CNY", OFFERS, TERMS, AUTHORIZATION);
+        return catalog;
     }
 
     public Songs songs(String owner, String workId, int page) {
@@ -67,9 +81,9 @@ public final class DistributionService {
                                     List<String> platformIds, String acceptedTerms) {
         var selected = new HashSet<>(platformIds);
         if (selected.isEmpty() || selected.size() != platformIds.size()) invalid("请选择至少一个发行平台。");
-        var platforms = OFFERS.stream().filter(offer -> selected.contains(offer.id()))
+        var platforms = catalog.platforms().stream().filter(offer -> selected.contains(offer.id()))
                 .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null)).toList();
-        if (platforms.size() != selected.size() || !TERMS.equals(acceptedTerms)) invalid("请核对平台及服务说明。");
+        if (platforms.size() != selected.size() || !catalog.paymentTermsVersion().equals(acceptedTerms)) invalid("请核对平台及服务说明。");
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), workId, assetId, selected);
 
@@ -82,8 +96,8 @@ public final class DistributionService {
         if (coverId != null) files.put(FileKind.COVER, snapshot(covers.open(owner, workId, coverId), MAX_ATTACHMENT));
         var now = clock.instant();
         var order = new DistributionOrder(UUID.randomUUID().toString(), 0, recording(work, asset, coverId),
-                platforms, "CNY", platforms.stream().mapToInt(Platform::priceMinor).sum(), Payment.PENDING, Review.DRAFT,
-                TERMS, Draft.initial(work.title()), coverId == null ? null : files.get(FileKind.COVER).attachment(),
+                platforms, catalog.currency(), platforms.stream().mapToInt(Platform::priceMinor).sum(), Payment.PENDING, Review.DRAFT,
+                acceptedTerms, Draft.initial(work.title()), coverId == null ? null : files.get(FileKind.COVER).attachment(),
                 null, null, List.of(new Event("CREATED", now)), now);
         return sameRequest(repository.insertOrRead(owner, requestKey, order, files), workId, assetId, selected);
     }
@@ -101,11 +115,23 @@ public final class DistributionService {
     }
 
     public DistributionOrder simulatePayment(String owner, String id) {
+        if (!simulation) conflict();
         return transitionPayment(owner, id, Payment.SIMULATED_PAID, "SIMULATED_PAID");
     }
 
     public DistributionOrder cancelPayment(String owner, String id) {
+        if (!simulation) conflict();
         return transitionPayment(owner, id, Payment.CANCELLED, "CANCELLED");
+    }
+
+    /** Called inside the verified payment transaction. A revision conflict rolls back and retries settlement. */
+    public void recordVerifiedPayment(String owner, String id, Payment payment) {
+        if (simulation || !Set.of(Payment.PAID, Payment.FAILED, Payment.EXPIRED,
+                Payment.PARTIALLY_REFUNDED, Payment.REFUNDED).contains(payment)) conflict();
+        var before = get(owner, id);
+        if (before.payment() == payment) return;
+        var next = changed(before, payment, before.review(), before.draft(), before.cover(), before.evidence(), payment.name());
+        saveChange(owner, next, null, null);
     }
 
     private DistributionOrder transitionPayment(String owner, String id, Payment payment, String event) {
@@ -146,7 +172,7 @@ public final class DistributionService {
         validate(draft);
         if (blank(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.applicant(), draft.email(),
                 draft.country(), draft.rights(), draft.coverRights(), draft.recordingOwner(), draft.compositionOwner())
-                || draft.explicit() == null || !AUTHORIZATION.equals(draft.authorizationVersion()))
+                || draft.explicit() == null || !catalog.authorizationVersion().equals(draft.authorizationVersion()))
             invalid("请补全发行资料并确认授权声明。");
         if ((!"owned".equals(draft.rights()) || "licensed".equals(draft.coverRights())) && before.evidence() == null)
             invalid("请上传授权证明。");
@@ -175,7 +201,7 @@ public final class DistributionService {
     public ReviewView previewReview(String staff, String id, long revision, Review decision, String note) {
         var entry = previewEntry(id);
         var order = entry.order();
-        if (order.revision() != revision || order.review() != Review.SUBMITTED) conflict();
+        if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.SUBMITTED) conflict();
         if (!Set.of(Review.APPROVED, Review.NEEDS_CHANGES, Review.REJECTED).contains(decision)) invalid("审核结论无效。");
         String explanation = note == null ? "" : note.strip();
         if (decision != Review.APPROVED && explanation.isEmpty()) invalid("请填写处理原因。");
@@ -189,7 +215,7 @@ public final class DistributionService {
     public ReviewView previewPlatform(String staff, String id, long revision, String platformId, Progress progress, String note, String url) {
         var entry = previewEntry(id);
         var order = entry.order();
-        if (order.revision() != revision || order.review() != Review.APPROVED) conflict();
+        if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
         var platform = order.platforms().stream().filter(item -> item.id().equals(platformId)).findFirst()
                 .orElseThrow(() -> missing("发行平台不存在。"));
         boolean permitted = switch (progress) {
@@ -225,9 +251,7 @@ public final class DistributionService {
     }
 
     private DistributionRepository.ReviewEntry previewEntry(String id) {
-        var entry = repository.previewReviewEntry(id).orElseThrow(() -> missing("发行申请不存在。"));
-        if (entry.order().payment() != Payment.SIMULATED_PAID) conflict();
-        return entry;
+        return repository.previewReviewEntry(id).orElseThrow(() -> missing("发行申请不存在。"));
     }
 
     private DistributionOrder previewUpdate(DistributionOrder before, List<Platform> platforms, Review review,
@@ -267,12 +291,16 @@ public final class DistributionService {
         return order;
     }
 
-    private static void checkEditable(DistributionOrder order, long revision) {
-        if (order.payment() != Payment.SIMULATED_PAID || (order.review() != Review.DRAFT && order.review() != Review.NEEDS_CHANGES)
+    private boolean editablePayment(Payment payment) {
+        return payment == (simulation ? Payment.SIMULATED_PAID : Payment.PAID);
+    }
+
+    private void checkEditable(DistributionOrder order, long revision) {
+        if (!editablePayment(order.payment()) || (order.review() != Review.DRAFT && order.review() != Review.NEEDS_CHANGES)
                 || order.revision() != revision) conflict();
     }
 
-    private static void validate(Draft draft) {
+    private void validate(Draft draft) {
         for (String value : Arrays.asList(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.lyricist(),
                 draft.composer(), draft.applicant(), draft.email(), draft.country(), draft.rights(), draft.coverRights(),
                 draft.recordingOwner(), draft.compositionOwner(), draft.authorizationVersion(), draft.requestedDate())) {
@@ -285,7 +313,7 @@ public final class DistributionService {
         }
         checkOption(draft.rights(), Set.of("owned", "licensed", "cover"));
         checkOption(draft.coverRights(), Set.of("owned", "licensed"));
-        checkOption(draft.authorizationVersion(), Set.of(AUTHORIZATION));
+        checkOption(draft.authorizationVersion(), Set.of(catalog.authorizationVersion()));
         if (draft.aiUses() == null || draft.aiUses().size() > AI_USES.size()
                 || draft.aiUses().stream().anyMatch(value -> value == null || !AI_USES.contains(value))) invalid("请选择有效的 AI 参与项。");
     }
@@ -299,7 +327,7 @@ public final class DistributionService {
     }
 
     private static Binary snapshot(MediaApi.Content content, int limit) {
-        if (content.size() > limit) invalid("录音或封面超过发行预览的文件大小限制。");
+        if (content.size() > limit) invalid("录音或封面超过发行文件大小限制。");
         try (var stream = content.source().open()) {
             byte[] bytes = bounded(stream, limit);
             if (bytes.length != content.size()) invalid("录音或封面读取不完整，请重试。");

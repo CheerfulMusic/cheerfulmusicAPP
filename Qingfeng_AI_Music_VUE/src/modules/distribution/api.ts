@@ -3,18 +3,24 @@ import { locale } from '../../shared/i18n'
 import { platform } from '../../platform'
 import { browserDistributionApi, browserDistributionFile, sampleMedia } from './browser-preview'
 
+export const distributionFormal = import.meta.env.VITE_DISTRIBUTION_ENABLED === 'true' && platform.kind === 'web'
 const localWeb = import.meta.env.DEV && platform.kind === 'web' && typeof window !== 'undefined'
-export const distributionServerPreview = localWeb && import.meta.env.VITE_DISTRIBUTION_PREVIEW === 'true'
-export const distributionBrowserPreview = localWeb && !distributionServerPreview
+export const distributionServerPreview = !distributionFormal && localWeb && import.meta.env.VITE_DISTRIBUTION_PREVIEW === 'true'
+export const distributionBrowserPreview = !distributionFormal && localWeb && !distributionServerPreview
   && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
 export const distributionPreview = distributionServerPreview || distributionBrowserPreview
+export const distributionAvailable = distributionFormal || distributionPreview
 export const copy = (zh: string, en: string) => locale.value === 'en' ? en : zh
 
 export interface Recording { workId: string; assetId: string; title: string; version: number | null; coverId: string | null }
 export interface Offer { id: string; priceMinor: number }
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
 export interface Platform extends Offer { progress: Progress; note: string | null; url: string | null }
-export interface Catalog { currency: 'CNY'; platforms: Offer[]; paymentTermsVersion: string; authorizationVersion: string }
+export interface Catalog {
+  currency: 'CNY'; platforms: Offer[]; paymentTermsVersion: string; authorizationVersion: string
+  paymentTermsUrl?: string | null; authorizationUrl?: string | null
+}
+export type Payment = 'PENDING' | 'SIMULATED_PAID' | 'CANCELLED' | 'PAID' | 'FAILED' | 'EXPIRED' | 'PARTIALLY_REFUNDED' | 'REFUNDED'
 export interface Draft {
   title: string; artist: string; language: string; genre: string; lyricist: string; composer: string
   explicit: boolean | null; requestedDate: string; applicant: string; email: string; country: string
@@ -23,7 +29,7 @@ export interface Draft {
 }
 export interface Order {
   id: string; revision: number; recording: Recording; platforms: Platform[]; currency: 'CNY'; totalMinor: number
-  payment: 'PENDING' | 'SIMULATED_PAID' | 'CANCELLED'
+  payment: Payment
   review: 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
   draft: Draft; cover: { name: string } | null; evidence: { name: string } | null
   reviewNote: string | null; events: { type: string; at: string }[]; createdAt: string
@@ -61,6 +67,8 @@ const serverDistributionApi = {
 
 export const distributionApi: typeof serverDistributionApi = distributionBrowserPreview ? browserDistributionApi : serverDistributionApi
 
+export const distributionCheckout = (id: string) => call<{ order: Order; checkoutUrl: string | null }>(path(id) + '/checkout', 'POST')
+
 export const distributionFile = (order: Order, kind: 'AUDIO' | 'COVER' | 'EVIDENCE') =>
   distributionBrowserPreview ? browserDistributionFile(order, kind) : apiUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)
 
@@ -87,9 +95,21 @@ export function platformMark(id: string) {
 }
 export const yuan = (minor: number) => '¥' + (minor / 100).toLocaleString(locale.value, { maximumFractionDigits: 2 })
 
+export function paymentLabel(payment: Payment) {
+  switch (payment) {
+    case 'PENDING': return copy('待支付', 'Awaiting payment')
+    case 'CANCELLED': return copy('支付已取消', 'Payment canceled')
+    case 'PAID': return copy('支付成功', 'Payment confirmed')
+    case 'SIMULATED_PAID': return copy('模拟已支付', 'Simulated payment confirmed')
+    case 'FAILED': return copy('支付失败', 'Payment failed')
+    case 'EXPIRED': return copy('支付已过期', 'Payment expired')
+    case 'PARTIALLY_REFUNDED': return copy('已部分退款', 'Partially refunded')
+    case 'REFUNDED': return copy('已退款', 'Refunded')
+  }
+}
+
 export function reviewLabel(order: Order) {
-  if (order.payment === 'PENDING') return copy('待支付', 'Awaiting payment')
-  if (order.payment === 'CANCELLED') return copy('支付已取消', 'Payment canceled')
+  if (order.payment !== 'PAID' && order.payment !== 'SIMULATED_PAID') return paymentLabel(order.payment)
   switch (order.review) {
     case 'DRAFT': return copy('待填写资料', 'Details incomplete')
     case 'SUBMITTED': return copy('待人工审核', 'Awaiting review')

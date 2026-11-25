@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { copy as c, type Draft, type Order } from './api'
 
 const draft = defineModel<Draft>({ required: true })
-const props = defineProps<{ order: Order; authorizationVersion: string; busy: boolean }>()
+const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean }>()
 const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File] }>()
 const sections = computed(() => [c('歌曲信息', 'Song details'), c('申请人信息', 'Applicant'), c('版权与发行授权', 'Rights and authorization')])
 const section = ref(0)
@@ -106,7 +106,10 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         <legend>{{ c('AI 参与（可多选）', 'AI contributions (select all that apply)') }}</legend>
         <label v-for="[id, label] in aiOptions" :key="id"><input v-model="draft.aiUses" type="checkbox" :value="id">{{ label }}</label>
       </fieldset>
-      <details class="distribution-wide">
+      <a v-if="authorizationUrl" class="distribution-link distribution-wide" :href="authorizationUrl" target="_blank" rel="noopener noreferrer">
+        {{ c('查看发行授权声明', 'View authorization statement') }}
+      </a>
+      <details v-else class="distribution-wide">
         <summary>{{ c('查看发行授权声明（测试）', 'View authorization statement (preview)') }}</summary>
         <p>{{ c('此勾选用于验证所选平台的授权确认流程。预览申请仅用于测试，不会交付任何平台。', 'This confirms the authorization step for the selected platforms. Preview applications are used for testing only and are never delivered.') }}</p>
       </details>

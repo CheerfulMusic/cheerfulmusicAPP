@@ -82,7 +82,8 @@ export function demoClient(): OperationsClient {
       return clone(record)
     },
     async history(key) { return clone(releases[key] ?? []) },
-    async payments(q, status, page) {
+    async payments(q, status, page, purpose) {
+      if (purpose === 'distribution') return []
       return page === 0 ? payments.filter(row => (!status || row.status === status) && (!q || [row.orderId, row.userId].includes(q))) : []
     },
     async distribution(page) {

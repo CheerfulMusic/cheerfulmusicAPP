@@ -26,7 +26,12 @@ const rows = computed(() => list.value.filter(row =>
     .some(value => value.toLocaleLowerCase().includes(query.value.toLocaleLowerCase().trim())))))
 const selectedChannel = computed(() => current.value?.platforms.find(item => item.id === selected.value))
 const amount = (order: DistributionSummary) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: order.currency }).format(order.totalMinor / 100)
-const payment = (state: string) => state === 'SIMULATED_PAID' ? '模拟已付' : state === 'CANCELLED' ? '已取消' : '待支付'
+const paymentLabels: Record<string, string> = {
+  SIMULATED_PAID: '模拟已付', PAID: '支付成功', CANCELLED: '已取消', FAILED: '支付失败', EXPIRED: '已过期',
+  REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款',
+}
+const payment = (state: string) => paymentLabels[state] ?? '待支付'
+const reviewBlocked = computed(() => !!current.value?.payment && !['PAID', 'SIMULATED_PAID'].includes(current.value.payment))
 const decisions: { state: Review; label: string }[] = [
   { state: 'NEEDS_CHANGES', label: '退回补件' }, { state: 'REJECTED', label: '驳回' }, { state: 'APPROVED', label: '审核通过' },
 ]
@@ -124,7 +129,8 @@ onMounted(() => void load(0))
         <p v-if="current.reviewNote" class="quiet">审核说明为 {{ current.reviewNote }}</p>
       </section>
       <section class="panel summary">
-        <template v-if="current.review === 'SUBMITTED'">
+        <p v-if="reviewBlocked" role="status">支付状态为{{ payment(current.payment ?? '') }}，审核和渠道操作已暂停。</p>
+        <template v-else-if="current.review === 'SUBMITTED'">
           <h2>审核结论</h2>
           <label class="field">用户可见说明<textarea v-model="note" maxlength="300" rows="4"></textarea></label>
           <div class="actions"><button v-for="decision in decisions" :key="decision.state" class="button" :class="{ primary: decision.state === 'APPROVED' }"

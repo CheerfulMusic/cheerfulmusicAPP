@@ -8,7 +8,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** Read-only payment view. The payments domain remains responsible for transaction status. */
 public final class PaymentOperationsView {
     public record Order(String orderId, String userId, String channel, String status, BigDecimal amount,
-                        String currency, String failureCode, Instant createdAt) {}
+                        String currency, String failureCode, Instant createdAt, String refundStatus,
+                        BigDecimal refundedAmount) {
+        public Order(String orderId, String userId, String channel, String status, BigDecimal amount,
+                     String currency, String failureCode, Instant createdAt) {
+            this(orderId, userId, channel, status, amount, currency, failureCode, createdAt, null, null);
+        }
+    }
     private final JdbcTemplate jdbc;
 
     public PaymentOperationsView(JdbcTemplate jdbc) { this.jdbc = jdbc; }

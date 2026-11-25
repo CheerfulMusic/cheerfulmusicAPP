@@ -22,10 +22,20 @@
 
    打开 [全球发行](http://127.0.0.1:15177/distribution)，载入预览歌曲，通过模拟支付填写并提交发行资料。员工可审核这笔申请，逐渠道更新处理状态，创作者可在「我的发行」中查看进度。
 
+## 正式发行收款
+
+「支付订单」下的「全球发行订单」支持按用户编号或发行订单号查询，并分别筛选支付状态和退款状态。支付详情显示渠道失败代码和已退金额。退款状态来自 Stripe 回调，后台提供查询。
+
+正式建表脚本为 `db/distribution/V1__orders_and_payments.sql`。发行、支付、退款和审核记录独立于积分账本。正式配置默认关闭，启用时需要先准备发行表、运营表和现有 Stripe 支付回调。现有积分支付的 MySQL 账本就绪校验仍用于判断 Stripe 回调是否可用。
+
+正式模式使用已有的人民币微信支付渠道。配置 `qingfeng.distribution.enabled` 和 `qingfeng.distribution.accepting-new-payments`，通过 `qingfeng.distribution.prices` 配置平台和人民币分价，例如 `spotify=5000,apple=7500`。同时配置 `qingfeng.distribution.payment-terms-version`、`qingfeng.distribution.authorization-version` 和相应的 `payment-terms-url`、`authorization-url`。创作者前端构建使用 `VITE_DISTRIBUTION_ENABLED=true`。
+
+本地验证使用 `DistributionPaymentHttpTest`，在独立 H2 库执行发行 DDL，以离线 Stripe HTTP 响应和测试签名跑正式下单、回调处理和员工查询。测试复用现有的商户级收件箱 H2 迁移。生产的 MySQL 账本就绪检查继续由该环境的金融测试覆盖。
+
 ## Java 接入
 
 - 运营模块默认关闭。获准启用时核对主库基线，再单独执行 `db/operations/V1__editorial.sql` 准备运营表，再配置 `qingfeng.operations.enabled=true`。
 - 在员工身份平台登记独立 OIDC 客户端，Spring 注册名为 `operations`，回调地址为 `https://admin.cheerfulmusic.com/api/admin/auth/callback/operations`。公司身份平台负责多因素认证。员工首次开通时，在 `ops_staff` 登记其稳定标识。identity_key 是 UTF-8 编码的 issuer、换行符和 subject 拼接后的 SHA-256 小写十六进制。
 - 反向代理将后台域名下的 `/api/admin/**` 及试听所需的公开媒体路由转给 Java。用户域名只公开用户端和公共配置接口。员工应用使用后台同源 API。
 - 运营发布在一个事务中记录不可变版本和操作者。未发布过的栏目继续使用现有展示规则。已发布的空栏目保留其版本，公开接口按空配置返回。
-- 发行审核接口在隔离联调中读取创作者实际提交的版本，记录审核与逐平台状态变化。正式发行申请、收款、退款执行、渠道定价及员工生产账号仍需接入。支付查询读取现有订单状态。
+- 发行审核接口在隔离联调中读取创作者实际提交的版本，记录审核与逐平台状态变化。正式模式接入 Stripe 人民币微信支付，平台价格和协议由配置提供。员工生产账号和渠道投递由正式运营流程处理。

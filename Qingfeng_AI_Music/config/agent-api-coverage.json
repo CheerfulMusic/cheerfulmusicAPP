@@ -5,7 +5,7 @@
       "controller": "DistributionReviewController",
       "source": "com/qingfeng/music/server/operations/DistributionReviewController.java",
       "mappingDeclarations": [
-        "@RequestMapping(\"/api/admin/distribution-preview\")",
+        "@RequestMapping({\"/api/admin/distribution\", \"/api/admin/distribution-preview\"})",
         "@GetMapping(\"/orders\")",
         "@GetMapping(\"/orders/{id}\")",
         "@PutMapping(\"/orders/{id}/review\")",
@@ -13,7 +13,7 @@
         "@GetMapping(\"/orders/{id}/files/{kind}\")"
       ],
       "mode": "native",
-      "flows": ["Employee-only review of submitted distribution previews and snapshot files in the isolated test environment"]
+      "flows": ["Employee-only review of submitted distribution applications and versioned snapshot files"]
     },
     {
       "controller": "EditorialPublicController",
@@ -38,7 +38,8 @@
         "@GetMapping(\"/placements/{key}/releases\")",
         "@PutMapping(\"/placements/{key}/draft\")",
         "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
-        "@GetMapping(\"/payments\")"
+        "@GetMapping(\"/payments\")",
+        "@GetMapping(\"/distribution/payments\")"
       ],
       "mode": "native",
       "flows": [
@@ -55,6 +56,7 @@
         "@PostMapping(\"/orders\")",
         "@GetMapping(\"/orders\")",
         "@GetMapping(\"/orders/{id}\")",
+        "@PostMapping(\"/orders/{id}/checkout\")",
         "@PostMapping(\"/orders/{id}/simulate-payment\")",
         "@PostMapping(\"/orders/{id}/cancel-payment\")",
         "@PutMapping(\"/orders/{id}/draft\")",
@@ -64,7 +66,7 @@
       ],
       "mode": "native",
       "flows": [
-        "Creator-only distribution preview including orders, simulated payment, private attachments and submission"
+        "Creator-only distribution orders, hosted checkout, isolated preview payment, private attachments and submission"
       ]
     },
     {

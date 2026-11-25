@@ -6,7 +6,7 @@ import { homeSeo } from '../../shared/i18n/home-seo'
 import { discoverPaths } from '../../shared/i18n/site-seo'
 import { siteGuidePaths } from '../../shared/i18n/site-guides'
 import SeoLanding from '../layouts/SeoLanding.vue'
-import { distributionPreview } from '../../modules/distribution/api'
+import { distributionAvailable } from '../../modules/distribution/api'
 
 export const router = createRouter({
   history: platform.kind === 'web' ? createWebHistory() : createWebHashHistory(),
@@ -29,7 +29,7 @@ export const router = createRouter({
     { path: '/agent', name: 'agent', component: () => import('../../modules/agent/pages/AgentStudioPage.vue') },
     { path: '/works', name: 'works', component: () => import('../../modules/works/pages/WorkLibraryPage.vue') },
     { path: '/works/:id', name: 'work-detail', component: () => import('../../modules/works/pages/WorkDetailPage.vue') },
-    ...(distributionPreview ? [
+    ...(distributionAvailable ? [
       { path: '/distribution', name: 'distribution', component: () => import('../../modules/distribution/DistributionPage.vue') },
       { path: '/distribution/mine', name: 'distribution-list', component: () => import('../../modules/distribution/DistributionPage.vue') },
       { path: '/distribution/orders/:id', name: 'distribution-detail', component: () => import('../../modules/distribution/DistributionPage.vue') },

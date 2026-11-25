@@ -12,6 +12,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import com.qingfeng.music.server.payment.PaymentOperationsView;
+import com.qingfeng.music.server.payment.DistributionPayments;
+import java.util.Optional;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.validation.annotation.Validated;
@@ -29,7 +31,11 @@ public class OperationsController {
     private final OperationsCatalog catalog;
     private final PaymentOperationsView payments;
 
-    OperationsController(OpsStaff staff, EditorialService editorial, OperationsCatalog catalog, PaymentOperationsView payments) {
+    private final Optional<DistributionPayments> distributionPayments;
+
+    OperationsController(OpsStaff staff, EditorialService editorial, OperationsCatalog catalog,
+                         PaymentOperationsView payments, Optional<DistributionPayments> distributionPayments) {
+        this.distributionPayments = distributionPayments;
         this.staff = staff;
         this.editorial = editorial;
         this.catalog = catalog;
@@ -94,6 +100,18 @@ public class OperationsController {
             @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
         if (!staff.require(authentication).canViewPayments()) throw forbidden();
         return payments.search(q, status, page);
+    }
+
+    @GetMapping("/distribution/payments")
+    List<PaymentOperationsView.Order> distributionPayments(Authentication authentication,
+            @RequestParam(defaultValue = "") @Size(max = 64) String q,
+            @RequestParam(defaultValue = "") @Size(max = 32) String status,
+            @RequestParam(defaultValue = "") @Size(max = 32) String refund,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        if (!staff.require(authentication).canViewPayments()) throw forbidden();
+        if (distributionPayments.isEmpty())
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+        return distributionPayments.get().search(q.strip(), status, refund, page);
     }
 
     @ExceptionHandler(EditorialService.Rejected.class)
