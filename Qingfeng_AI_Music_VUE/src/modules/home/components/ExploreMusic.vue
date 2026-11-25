@@ -4,9 +4,18 @@ import {t,locale,discoverHref} from '../../../shared/i18n'
 import {previewFilters} from '../model/tracks'
 import {usePreviewPlaylists,filterPlaylists} from '../model/playlists'
 import {hotFailure,hotLoginHint,loadHotSongs,loadMyReactions,signedIn,sortByHeat} from '../model/hot-songs'
+import { loadEditorialPage, type EditorialPage } from '../../../shared/http/editorial'
+import { editorialPreviewTrack } from '../model/editorial-tracks'
 import PlaylistCard from './PlaylistCard.vue'
 import PlaylistDetails from './PlaylistDetails.vue'
-const playlists=usePreviewPlaylists(),filter=ref('all'),more=ref(false),gallery=ref<HTMLElement>(),selectedPlaylist=ref('')
+const originalPlaylists=usePreviewPlaylists(),filter=ref('all'),more=ref(false),gallery=ref<HTMLElement>(),selectedPlaylist=ref('')
+const placements=ref<EditorialPage>({})
+const playlists=computed(() => originalPlaylists.value.flatMap(playlist => {
+  const slot = placements.value['home.trending.' + playlist.id]
+  if (!slot) return [playlist]
+  return slot.enabled && slot.tracks.length
+    ? [{ ...playlist, tracks: slot.tracks.map(track => editorialPreviewTrack(track, playlist.tracks)) }] : []
+}))
 const englishHeading = 'Creation Inspiration'
 const moreToggle=ref<HTMLButtonElement>()
 const primaryFilters=previewFilters.slice(0,8),extraFilters=previewFilters.slice(8)
@@ -23,7 +32,11 @@ const visible=computed(()=>filterPlaylists(rankedPlaylists.value,filter.value))
 const details=computed(()=>rankedPlaylists.value.find(playlist=>playlist.id===selectedPlaylist.value))
 const resultCount=computed(()=>visible.value.reduce((total,playlist)=>total+playlist.tracks.length,0))
 async function choose(id:string){filter.value=id;more.value=false;await nextTick();gallery.value?.scrollTo({left:0,behavior:'instant'});if(extraFilters.some(option=>option.id===id))moreToggle.value?.focus({preventScroll:true})}
-onMounted(async()=>{await loadHotSongs();freezeRanking();void loadMyReactions()})
+onMounted(async()=>{const [available] = await Promise.all([loadEditorialPage('home'), loadHotSongs()])
+  placements.value = available
+  freezeRanking()
+  void loadMyReactions()
+})
 // 登录状态变化后重新读取「我的点赞 / 收藏」，避免登出后仍显示已点赞。
 watch(()=>signedIn(),()=>{void loadMyReactions()})
 </script>

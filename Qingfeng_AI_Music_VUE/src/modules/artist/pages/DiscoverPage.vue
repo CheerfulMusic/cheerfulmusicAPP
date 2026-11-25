@@ -21,6 +21,8 @@ import {
 import { vocalPerformanceRows } from '../model/vocal-performances'
 import PlaylistDetails from '../../home/components/PlaylistDetails.vue'
 import { usePreviewPlaylists, type PreviewPlaylist } from '../../home/model/playlists'
+import { editorialPreviewTrack } from '../../home/model/editorial-tracks'
+import { loadEditorialPage, type EditorialPage, type EditorialTrack } from '../../../shared/http/editorial'
 import { usePreviewTracks, type PreviewTrack } from '../../home/model/tracks'
 import { accountState } from '../../../shared/identity/account-state'
 import { logtoState } from '../../../shared/identity/logto-state'
@@ -124,9 +126,17 @@ const latestRecommendations = computed(() => {
     return true
   })
 })
-const featuredRows = computed(() => withTracks(
-  (latestRecommendations.value.length ? latestRecommendations.value : featuredSongs.value).slice(0, 7),
-))
+const placed = ref<EditorialPage>({})
+function editorialRow(item: EditorialTrack): DiscoverShelfTrack {
+  const track = editorialPreviewTrack(item, previewTracks.value)
+  return { track, stageName: item.artist, artistId: item.artistId ?? undefined,
+    song: track.publication?.song, publishedAt: track.publication ? 'published' : undefined }
+}
+const featuredRows = computed(() => {
+  const slot = placed.value['discover.featured']
+  if (slot) return slot.tracks.map(editorialRow)
+  return withTracks((latestRecommendations.value.length ? latestRecommendations.value : featuredSongs.value).slice(0, 7))
+})
 const dailySongs = computed(() => shelves.value?.today ?? [])
 const cumulativeHotSongs = computed(() => dailySongs.value.length || editorialLoading.value
   ? [] : popularSongs.value.filter(item => (item.plays ?? 0) > 0).slice(0, 10))
@@ -136,6 +146,11 @@ const vocalRows = computed(() => [...vocalPerformanceRows, ...withTracks(shelves
 const upcomingVocal = { title: '唯一的航线', cover: discoverSongArtwork[0].compact }
 const ranking = computed(() => rankingRows.value.slice(0, 5))
 const genreShelves = computed(() => discoverGenres.map(section => {
+  const slot = placed.value['discover.genre.' + section.id]
+  if (slot) {
+    const tracks = slot.tracks.map(editorialRow)
+    return { ...section, square: tracks.slice(0, 7), wide: tracks.slice(7, 11) }
+  }
   const useEditorialCover = section.id === 'electronic' || section.id === 'rock' || section.id === 'jazz-soul'
   const publicRows = withTracks(shelves.value?.genres[section.id] ?? [])
   const publishedIds = new Set(publicRows.map(row => row.song.id))
@@ -165,6 +180,10 @@ const genreShelves = computed(() => discoverGenres.map(section => {
 }))
 const walkedFarRow = vocalPerformanceRows.find(row => row.track.id === 'vocal-zou-le-na-me-yuan')!
 const heroSlides = computed(() => {
+  const slot = placed.value['discover.carousel']
+  if (slot) return slot.tracks.map(item => ({
+    row: editorialRow(item), artwork: { desktop: item.cover, compact: item.cover, position: 'center' },
+  }))
   const streetlight = popularSongs.value.find(item => item.song.id === streetlightSongId) ?? supplementalHeroSong.value
   const mascot = popularSongs.value.find(item => item.song.id === mascotSongId) ?? mascotRelease.value
   const candidates = popularSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
@@ -213,14 +232,14 @@ function heroIndexAt(step: number) {
 }
 const heroBefore = computed(() => displayedHeroArtwork(heroSlides.value[heroIndexAt(-1)]!.artwork))
 const heroAfter = computed(() => displayedHeroArtwork(heroSlides.value[heroIndexAt(1)]!.artwork))
-const heroTitleLength = computed(() => Array.from(hero.value.track.title).length)
+const heroTitleLength = computed(() => heroSlideCount.value ? Array.from(hero.value.track.title).length : 0)
 const visibleArtists = computed(() => {
   const found = artists.value ?? Array.from(new Map(latestSongs.value.map(song => [song.artistId, {
     artistId: song.artistId, stageName: song.stageName, avatarKey: null,
   }])).values())
   return showAllArtists.value ? found : found.slice(0, 3)
 })
-const playlists = computed<PreviewPlaylist[]>(() => [
+const playlists = computed<PreviewPlaylist[]>(() => ([
   ...previewPlaylists.value.map(playlist => ({
     ...playlist, tracks: playlist.tracks.map(withDiscoverPreviewCover),
   })),
@@ -228,7 +247,12 @@ const playlists = computed<PreviewPlaylist[]>(() => [
     id: 'christmas', title: t('圣诞'), subtitle: 'CHRISTMAS', cover: christmasCover,
     tracks: christmasTracks.value,
   },
-])
+] satisfies PreviewPlaylist[]).flatMap(playlist => {
+  const slot = placed.value['discover.playlist.' + playlist.id]
+  if (!slot) return [playlist]
+  return slot.enabled && slot.tracks.length
+    ? [{ ...playlist, tracks: slot.tracks.map(track => editorialPreviewTrack(track, playlist.tracks)) }] : []
+}))
 const visiblePlaylists = computed(() => {
   const keyword = query.value.toLocaleLowerCase()
   return playlists.value.filter(playlist => [playlist.title, playlist.subtitle]
@@ -434,7 +458,12 @@ async function play(row: DiscoverShelfTrack, queue: DiscoverShelfTrack[] = rows.
   }
 }
 
-onMounted(() => { initializeHeroRotation(); void loadEditorial(); void loadChristmasPlaylist() })
+onMounted(() => {
+  initializeHeroRotation()
+  void loadEditorial()
+  void loadChristmasPlaylist()
+  void loadEditorialPage('discover').then(value => { if (!disposed) placed.value = value })
+})
 onActivated(() => { inactive = false; restartHeroRotation() })
 onDeactivated(() => { inactive = true; heroHovered.value = false; heroFocused.value = false; restartHeroRotation() })
 onBeforeUnmount(() => {
@@ -471,7 +500,7 @@ onBeforeUnmount(() => {
 
     <div class="discover-width discover-body">
       <h1 class="discover-page-heading">{{ discoverSeo[locale].heading }}</h1>
-      <section class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
+      <section v-if="heroSlideCount > 0" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
         @mouseenter="heroHovered = true" @mouseleave="heroHovered = false" @focusin="heroFocused = true" @focusout="heroFocusOut">
         <div v-if="heroSlideCount > 1" class="discover-hero-preview discover-hero-preview-before">
           <picture>
@@ -568,7 +597,7 @@ onBeforeUnmount(() => {
         <div v-else class="discover-shelves">
           <section id="discover-featured" class="discover-shelf">
             <header class="discover-section-heading">
-              <div class="discover-shelf-heading"><h2>{{ t('青风音乐') }}</h2><p>{{ t(latestRecommendations.length ? '新声推荐' : '编辑精选') }}</p></div>
+              <div class="discover-shelf-heading"><h2>{{ t('青风音乐') }}</h2><p>{{ t(!placed['discover.featured'] && latestRecommendations.length ? '新声推荐' : '编辑精选') }}</p></div>
             </header>
             <DiscoverShelf :label="t('青风音乐')" :rows="featuredRows" variant="square" :loading="editorialLoading"
               :failed="featuredFailed" :empty="t('还没有精选歌曲。')" @retry="loadEditorial" @play="play($event, featuredRows)" />

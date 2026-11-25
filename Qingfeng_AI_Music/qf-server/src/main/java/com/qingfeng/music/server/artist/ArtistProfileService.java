@@ -508,6 +508,15 @@ public class ArtistProfileService {
                 .stream().findFirst().orElseThrow(ArtistProfileService::missing);
     }
 
+    public Optional<DiscoverSong> findEditorialRelease(String song, long version) {
+        try {
+            return Optional.of(discoverRecording(song, version).release());
+        } catch (DomainException error) {
+            if (!"ARTIST_NOT_FOUND".equals(error.code())) throw error;
+            return Optional.empty();
+        }
+    }
+
     String discoverLyrics(DiscoverRecording recording) {
         var lines = playbackLyrics.find(recording.asset()).filter(s -> "READY".equals(s.status()))
                 .map(s -> com.qingfeng.music.lyrics.playback.PlaybackLyrics.lines(s.words())).orElse(List.of());

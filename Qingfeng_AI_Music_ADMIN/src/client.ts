@@ -1,0 +1,49 @@
+import type { Distribution, DistributionSummary, Employee, Layout, OperationsClient, Payment, Placement, Ref, Release, Track, Version } from './model'
+
+export class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+export function serverClient(): OperationsClient {
+  let csrf = ''
+  async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const response = await fetch('/api/admin' + path, {
+      method, credentials: 'same-origin', cache: 'no-store',
+      headers: { Accept: 'application/json', ...(method === 'GET' ? {} : { 'X-CSRF-TOKEN': csrf }),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    if (!response.ok) {
+      const error = await response.json().catch(() => null)
+      const fallback = response.status === 401 ? '请重新登录' : response.status === 403 ? '当前账号没有操作权限'
+        : response.status === 409 ? '栏目版本已更新，请重新加载' : '请求失败，请重试'
+      throw new RequestError(response.status, error?.message || fallback)
+    }
+    if (method === 'POST' && path === '/auth/logout') return undefined as T
+    return response.json() as Promise<T>
+  }
+
+  const placement = (key: string) => '/placements/' + encodeURIComponent(key)
+  const order = (id: string) => '/distribution-preview/orders/' + encodeURIComponent(id)
+  return {
+    async session() {
+      const session = await call<{ employee: Employee; csrfToken: string }>('/session')
+      csrf = session.csrfToken
+      return session.employee
+    },
+    logout: () => call<void>('/auth/logout', 'POST'),
+    placements: () => call<Placement[]>('/placements'),
+    search: (query) => call<Track[]>('/catalog/tracks?q=' + encodeURIComponent(query)),
+    resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),
+    save: (key: string, version: Version, layout: Layout) => call<Placement>(placement(key) + '/draft', 'PUT', { ...version, layout }),
+    publish: (key, version, requestId, targetVersion) => call<Release>(
+      placement(key) + (targetVersion == null ? '/publish' : '/restore'), 'POST', { ...version, requestId, targetVersion }),
+    history: (key, page = 0) => call<Release[]>(placement(key) + '/releases?page=' + page),
+    payments: (q, status, page) => call<Payment[]>('/payments?' + new URLSearchParams({ q, status, page: String(page) })),
+    distribution: (page) => call<DistributionSummary[]>('/distribution-preview/orders?page=' + page),
+    distributionOrder: (id) => call<Distribution>(order(id)),
+    reviewDistribution: (id, revision, review, note) => call<Distribution>(order(id) + '/review', 'PUT', { revision, review, note }),
+    updateDelivery: (id, revision, platform, progress, note, url) => call<Distribution>(
+      order(id) + '/platforms/' + encodeURIComponent(platform), 'PUT', { revision, progress, note, url }),
+  }
+}

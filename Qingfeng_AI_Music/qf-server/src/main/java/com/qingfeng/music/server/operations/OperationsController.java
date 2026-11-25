@@ -1,0 +1,106 @@
+package com.qingfeng.music.server.operations;
+
+import com.qingfeng.music.operations.EditorialService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import com.qingfeng.music.server.payment.PaymentOperationsView;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@Validated
+@Profile({"mysql", "test"})
+@ConditionalOnProperty(name = "qingfeng.operations.enabled", havingValue = "true")
+@RequestMapping("/api/admin")
+public class OperationsController {
+    private final OpsStaff staff;
+    private final EditorialService editorial;
+    private final OperationsCatalog catalog;
+    private final PaymentOperationsView payments;
+
+    OperationsController(OpsStaff staff, EditorialService editorial, OperationsCatalog catalog, PaymentOperationsView payments) {
+        this.staff = staff;
+        this.editorial = editorial;
+        this.catalog = catalog;
+        this.payments = payments;
+    }
+
+    record Session(OpsStaff.Profile employee, String csrfToken) {}
+    record Save(long expectedDraftRevision, long expectedPublishedVersion, @NotNull EditorialService.Layout layout) {}
+    record Publish(long expectedDraftRevision, long expectedPublishedVersion, @NotNull UUID requestId, Long targetVersion) {}
+    record Problem(String message) {}
+
+    @GetMapping("/session") Session session(Authentication authentication, CsrfToken csrf) {
+        return new Session(staff.require(authentication), csrf.getToken());
+    }
+
+    @GetMapping("/placements") List<EditorialService.Placement> placements(Authentication authentication) {
+        staff.require(authentication);
+        return editorial.placements();
+    }
+
+    @GetMapping("/catalog/tracks") Object catalog(Authentication authentication,
+            @RequestParam(defaultValue = "") @Size(max = 100) String q) {
+        staff.require(authentication);
+        return catalog.search(q);
+    }
+
+    @PostMapping("/catalog/resolve")
+    Object resolve(Authentication authentication,
+            @RequestBody @Size(max = 64) List<com.qingfeng.music.operations.EditorialCatalog.TrackRef> refs) {
+        staff.require(authentication);
+        return refs.stream().filter(ref -> ref != null && ref.source() != null && ref.id() != null && ref.id().length() <= 64)
+                .flatMap(ref -> catalog.find(ref).stream()).toList();
+    }
+
+    @GetMapping("/placements/{key}/releases") Object history(Authentication authentication, @PathVariable String key,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        staff.require(authentication);
+        return editorial.history(key, page);
+    }
+
+    @PutMapping("/placements/{key}/draft") Object save(Authentication authentication, @PathVariable String key,
+            @Valid @RequestBody Save request) {
+        if (!staff.require(authentication).canEdit()) throw forbidden();
+        return editorial.save(key, request.expectedDraftRevision(), request.expectedPublishedVersion(), request.layout());
+    }
+
+    @PostMapping({"/placements/{key}/publish", "/placements/{key}/restore"})
+    Object publish(Authentication authentication, @PathVariable String key, @Valid @RequestBody Publish request,
+                   jakarta.servlet.http.HttpServletRequest http) {
+        var employee = staff.require(authentication);
+        if (!employee.canPublish()) throw forbidden();
+        boolean restore = http.getServletPath().endsWith("/restore");
+        if (restore != (request.targetVersion() != null))
+            throw EditorialService.invalid("发布操作与目标版本不匹配");
+        return editorial.publish(key, request.expectedDraftRevision(), request.expectedPublishedVersion(),
+                request.requestId(), employee.id(), request.targetVersion());
+    }
+
+    @GetMapping("/payments") List<PaymentOperationsView.Order> payments(Authentication authentication,
+            @RequestParam(defaultValue = "") @Size(max = 64) String q,
+            @RequestParam(defaultValue = "") @Size(max = 32) String status,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        if (!staff.require(authentication).canViewPayments()) throw forbidden();
+        return payments.search(q, status, page);
+    }
+
+    @ExceptionHandler(EditorialService.Rejected.class)
+    org.springframework.http.ResponseEntity<Problem> rejected(EditorialService.Rejected error) {
+        return org.springframework.http.ResponseEntity.status(error.conflict() ? HttpStatus.CONFLICT : HttpStatus.UNPROCESSABLE_ENTITY)
+                .body(new Problem(error.getMessage()));
+    }
+
+    private static ResponseStatusException forbidden() { return new ResponseStatusException(HttpStatus.FORBIDDEN); }
+}
