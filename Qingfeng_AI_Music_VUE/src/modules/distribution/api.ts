@@ -2,12 +2,15 @@ import { apiUrl, ensureCreator, requestJson, uploadForm } from '../../shared/htt
 import { locale } from '../../shared/i18n'
 import { platform } from '../../platform'
 import { browserDistributionApi, browserDistributionFile, sampleMedia } from './browser-preview'
+import { distributionPreviewApiBase } from './preview-endpoint'
 
 export const distributionFormal = import.meta.env.VITE_DISTRIBUTION_ENABLED === 'true' && platform.kind === 'web'
 const localWeb = import.meta.env.DEV && platform.kind === 'web' && typeof window !== 'undefined'
-export const distributionServerPreview = !distributionFormal && localWeb && import.meta.env.VITE_DISTRIBUTION_PREVIEW === 'true'
-export const distributionBrowserPreview = !distributionFormal && localWeb && !distributionServerPreview
-  && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+const localHost = localWeb && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+export const distributionLocalBackend = !distributionFormal && localHost && import.meta.env.VITE_DISTRIBUTION_LOCAL_BACKEND === 'true'
+export const distributionServerPreview = distributionLocalBackend
+  || (!distributionFormal && localWeb && import.meta.env.VITE_DISTRIBUTION_PREVIEW === 'true')
+export const distributionBrowserPreview = !distributionFormal && localHost && !distributionServerPreview
 export const distributionPreview = distributionServerPreview || distributionBrowserPreview
 export const distributionAvailable = distributionFormal || distributionPreview
 export const copy = (zh: string, en: string) => locale.value === 'en' ? en : zh
@@ -37,9 +40,26 @@ export interface Order {
 
 const root = 'app/distribution'
 const path = (id: string) => root + '/orders/' + encodeURIComponent(id)
+const previewScope = { apiBase: distributionPreviewApiBase, csrf: '' }
+let previewSession: Promise<void> | undefined
+
+function ensureDistributionSession() {
+  if (!distributionLocalBackend) return ensureCreator()
+  previewSession ??= (async () => {
+    previewScope.csrf = (await requestJson<{ token: string }>('public/csrf', 'GET', undefined, 10000, previewScope)).token
+    await requestJson('public/session', 'POST', {}, 10000, previewScope)
+  })().catch(error => {
+    previewSession = undefined
+    throw error
+  })
+  return previewSession
+}
+
+export const distributionMediaUrl = (path: string) => apiUrl(path, distributionLocalBackend ? distributionPreviewApiBase : undefined)
+
 async function call<T>(url: string, method = 'GET', body?: unknown) {
-  await ensureCreator()
-  return requestJson<T>(url, method, body, 30000)
+  await ensureDistributionSession()
+  return requestJson<T>(url, method, body, 30000, distributionLocalBackend ? previewScope : undefined)
 }
 
 const serverDistributionApi = {
@@ -58,10 +78,11 @@ const serverDistributionApi = {
   cancel: (id: string) => call<Order>(path(id) + '/cancel-payment', 'POST'),
   save: (id: string, revision: number, draft: Draft) => call<Order>(path(id) + '/draft', 'PUT', { revision, draft }),
   submit: (id: string, revision: number) => call<Order>(path(id) + '/submit', 'POST', { revision }),
-  upload: (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File) => {
+  upload: async (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File) => {
     const body = new FormData()
     body.set('file', file)
-    return uploadForm<Order>(path(id) + '/files/' + kind + '?revision=' + revision, body)
+    if (distributionLocalBackend) await ensureDistributionSession()
+    return uploadForm<Order>(path(id) + '/files/' + kind + '?revision=' + revision, body, distributionLocalBackend ? previewScope : undefined)
   },
 }
 
@@ -70,7 +91,7 @@ export const distributionApi: typeof serverDistributionApi = distributionBrowser
 export const distributionCheckout = (id: string) => call<{ order: Order; checkoutUrl: string | null }>(path(id) + '/checkout', 'POST')
 
 export const distributionFile = (order: Order, kind: 'AUDIO' | 'COVER' | 'EVIDENCE') =>
-  distributionBrowserPreview ? browserDistributionFile(order, kind) : apiUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)
+  distributionBrowserPreview ? browserDistributionFile(order, kind) : distributionMediaUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)
 
 export const distributionSampleMedia = (recording: Recording, kind: 'AUDIO' | 'COVER') =>
   distributionBrowserPreview ? sampleMedia(recording, kind) : undefined

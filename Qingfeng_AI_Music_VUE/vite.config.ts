@@ -5,11 +5,17 @@ import legacy from '@vitejs/plugin-legacy'
 import { fileURLToPath } from 'node:url'
 import {previewMediaPlugin} from './build/preview-media'
 import { siteSeoPlugin } from './build/site-seo'
+import { distributionPreviewApiBase } from './src/modules/distribution/preview-endpoint'
+
+const previewCookies = /^(QF_SESSION|XSRF-TOKEN)=/
+const previewCookiePrefix = 'QF_DISTRIBUTION_PREVIEW_'
 
 const posterModule = fileURLToPath(new URL('./src/modules/works/model/song-poster.ts', import.meta.url))
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command, isPreview }) => {
   const env = loadEnv(mode, process.cwd(), '')
+  const localDistributionBackend = command === 'serve' && !isPreview
+    && env.VITE_DISTRIBUTION_LOCAL_BACKEND === 'true' && env.VITE_DISTRIBUTION_ENABLED !== 'true'
   return {
     plugins: [
       vue(),
@@ -47,6 +53,34 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       strictPort: true,
       proxy: {
+        ...(localDistributionBackend ? {
+          [`^${distributionPreviewApiBase}/(?:public/(?:csrf|session)$|app/(?:distribution(?:/|$)|works/[^/]+/(?:audio|covers)/[^/?]+(?:[?]|$)))`]: {
+            target: 'http://127.0.0.1:18082',
+            changeOrigin: true,
+            rewrite: path => path.slice(distributionPreviewApiBase.length - '/api'.length),
+            cookiePathRewrite: distributionPreviewApiBase,
+            bypass: req => {
+              const remote = req.socket.remoteAddress
+              if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false
+            },
+            configure: proxy => {
+              proxy.on('proxyReq', (forwarded, req) => {
+                const cookies = (req.headers.cookie ?? '').split(';').map(cookie => cookie.trim())
+                  .filter(cookie => cookie.startsWith(previewCookiePrefix))
+                  .map(cookie => cookie.slice(previewCookiePrefix.length))
+                  .filter(cookie => previewCookies.test(cookie))
+                forwarded.removeHeader('authorization')
+                if (cookies.length) forwarded.setHeader('cookie', cookies.join('; '))
+                else forwarded.removeHeader('cookie')
+              })
+              proxy.on('proxyRes', response => {
+                const cookies = response.headers['set-cookie']
+                if (cookies) response.headers['set-cookie'] = cookies.filter(cookie => previewCookies.test(cookie))
+                  .map(cookie => previewCookiePrefix + cookie)
+              })
+            },
+          },
+        } : {}),
         '^/media/(?:sample-[a-z0-9-]+-v[12](?:-preview-128\\.mp3|-cover\\.jpg)|explore-(?:(?:love|family|travel)-v1\\.webp|(?:disco|rock|electronic|instrumental)-v1\\.jpg|guofeng-v1\\.svg)|recommendations/[a-z0-9-]+-[a-f0-9]{12}-(?:preview-128\\.mp3|cover\\.jpg))(?:[?]|$)': {
           target: env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8080',
           changeOrigin: true,

@@ -11,16 +11,9 @@
 后端测试启动类 `com.qingfeng.preview.OperationsPreviewLauncher` 只监听本机 18082，参数为创作者前端的 `public/media` 绝对路径。可在 D 盘工作树使用 IntelliJ 的 **Operations Integration - Backend** 启动。它为推荐、发行和员工账号初始化同一个 H2 内存数据库。重启会重置数据。
 
 1. 运营后台运行 `npm run dev -- --mode integration`，打开 [员工后台](http://127.0.0.1:15176/)。点击「使用公司账号登录」通过本地身份服务登录为演示运营员工。
-2. 创作者前端在 `Qingfeng_AI_Music_VUE` 运行：
+2. 在创作者前端 `Qingfeng_AI_Music_VUE/.env.development.local` 添加 `VITE_DISTRIBUTION_LOCAL_BACKEND=true`，照常启动开发前端。
 
-   ```powershell
-   $env:VITE_DISTRIBUTION_PREVIEW = 'true'
-   $env:VITE_API_BASE_URL = '/api'
-   $env:VITE_API_PROXY_TARGET = 'http://127.0.0.1:18082'
-   npm run dev -- --port 15177
-   ```
-
-   打开 [全球发行](http://127.0.0.1:15177/distribution)，载入预览歌曲，通过模拟支付填写并提交发行资料。员工可审核这笔申请，逐渠道更新处理状态，创作者可在「我的发行」中查看进度。
+   打开 [全球发行](http://127.0.0.1:5173/distribution)，载入预览歌曲，通过模拟支付填写并提交发行资料。员工可审核这笔申请，逐渠道更新处理状态，创作者可在「我的发行」中查看进度。发行联调使用单独的会话，站内其他接口继续使用开发前端原来配置的 API。
 
 ## 发行运营工作台
 

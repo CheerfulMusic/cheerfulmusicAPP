@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { apiUrl, ApiError } from '../../shared/http/api-client'
+import { ApiError } from '../../shared/http/api-client'
 import { formatDate, t } from '../../shared/i18n'
-import { audioUrl } from '../works/api/detail'
 import DistributionDraft from './DistributionDraft.vue'
 import PlatformMark from './PlatformMark.vue'
 import {
   copy as c, distributionApi, distributionBrowserPreview, distributionCheckout, distributionFile, distributionFormal, distributionSampleMedia,
+  distributionLocalBackend, distributionMediaUrl,
   paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
   type Catalog, type Draft, type Order, type Recording,
 } from './api'
@@ -44,7 +44,7 @@ const feedback = ref('')
 let loadSequence = 0
 let lastRequest = { signature: '', key: '' }
 let autoPayId = ''
-const requestStorageKey = 'qingfeng.distribution.pending-checkout'
+const requestStorageKey = 'qingfeng.distribution.pending-checkout' + (distributionLocalBackend ? '.local-backend' : '')
 
 const currentSong = computed(() => order.value?.recording ?? selected.value)
 const selectedOffers = computed(() => order.value?.platforms ?? catalog.value?.platforms.filter(row => platforms.value.includes(row.id)) ?? [])
@@ -70,8 +70,12 @@ function cover(recording: Recording, snapshot?: Order) {
   const sample = distributionSampleMedia(recording, 'COVER')
   if (sample) return sample
   return recording.coverId
-    ? apiUrl('app/works/' + encodeURIComponent(recording.workId) + '/covers/' + encodeURIComponent(recording.coverId))
+    ? distributionMediaUrl('app/works/' + encodeURIComponent(recording.workId) + '/covers/' + encodeURIComponent(recording.coverId))
     : fallbackCover
+}
+function recordingAudio(recording: Recording) {
+  return distributionSampleMedia(recording, 'AUDIO')
+    ?? distributionMediaUrl('app/works/' + encodeURIComponent(recording.workId) + '/audio/' + encodeURIComponent(recording.assetId))
 }
 function coverFallback(event: Event) {
   const image = event.target as HTMLImageElement
@@ -351,6 +355,9 @@ function eventName(type: string) {
     <p v-if="distributionBrowserPreview" class="distribution-subtitle">
       {{ c('本地模拟。请使用示例歌曲和资料，测试订单仅保存在当前浏览器。', 'Local simulation. Use sample recordings and details. Test orders stay in this browser.') }}
     </p>
+    <p v-else-if="distributionLocalBackend" class="distribution-subtitle">
+      {{ c('后端联调。使用联调作品和模拟支付，申请可在运营后台审核。', 'Backend integration. Use test recordings and simulated payment. Applications can be reviewed in the operations console.') }}
+    </p>
     <p v-if="screen === 'apply' && step === 3" class="distribution-subtitle">{{ c('所选平台共用这份发行资料。', 'The selected platforms share this application.') }}</p>
     <p v-if="loading" role="status">{{ c('正在读取发行信息…', 'Loading release information…') }}</p>
     <div v-if="error" class="distribution-error" role="alert">
@@ -461,7 +468,7 @@ function eventName(type: string) {
             <h2>{{ currentSong.title }}</h2>
             <p class="distribution-subtitle">{{ versionText(currentSong) }}</p>
             <audio v-if="step === 0" ref="previewAudio" :key="currentSong.assetId"
-              :src="distributionSampleMedia(currentSong, 'AUDIO') ?? audioUrl(currentSong.workId, currentSong.assetId)" controls preload="metadata"
+              :src="recordingAudio(currentSong)" controls preload="metadata"
               :aria-label="c('试听所选录音', 'Preview selected recording')"
               @loadedmetadata="durations[currentSong.assetId] = ($event.target as HTMLAudioElement).duration"
               @play="previewPlaying = true" @pause="previewPlaying = false" @ended="previewPlaying = false"></audio>
