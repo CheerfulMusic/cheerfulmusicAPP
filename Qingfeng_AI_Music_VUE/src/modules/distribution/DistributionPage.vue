@@ -238,6 +238,20 @@ async function run(action: (current: () => boolean) => Promise<void>) {
   finally { if (current()) busy.value = false }
 }
 
+function choosePlatforms() {
+  if (!selected.value || busy.value) return
+  if (catalog.value) {
+    advance(1)
+    return
+  }
+  return run(async current => {
+    const available = await distributionApi.catalog()
+    if (!current() || !selected.value) return
+    catalog.value = available
+    advance(1)
+  })
+}
+
 function loadMore() {
   return run(async current => {
     const next = page.value + 1
@@ -419,7 +433,7 @@ function eventName(type: string) {
             <RouterLink :to="{ name: 'distribution', query: { source: 'preview' } }" :aria-current="!accountSelection ? 'page' : undefined">{{ c('联调歌曲', 'Test recordings') }}</RouterLink>
           </nav>
           <p class="distribution-subtitle">{{ accountSelection
-            ? c('可选择并试听自己已生成的录音。测试提交请使用「联调歌曲」。', 'Select and preview your generated recordings. Use Test recordings to submit a test application.')
+            ? c('选择录音版本后，可试听并查看各平台的发行费用。', 'Select a recording version to preview it and check platform fees.')
             : c('选择一个录音版本进行发行。', 'Select one recording version to distribute.') }}</p>
           <input v-model="search" class="distribution-input distribution-search" type="search" :placeholder="c('搜索歌曲名称', 'Search song titles')" :aria-label="c('搜索歌曲名称', 'Search song titles')">
           <div v-if="availableSongs.length" class="distribution-tracks" role="group" :aria-label="c('录音版本', 'Recording versions')">
@@ -452,7 +466,9 @@ function eventName(type: string) {
             <label class="distribution-check"><input type="checkbox" :checked="allPlatforms"
               @change="platforms = allPlatforms ? [] : catalog.platforms.map(row => row.id)">{{ c('全选', 'Select all') }}</label>
           </div>
-          <p class="distribution-subtitle">{{ c('可多选，所选平台共用一份发行资料。', 'Select one or more platforms. They share a single application.') }}</p>
+          <p class="distribution-subtitle">{{ accountSelection
+            ? c('可多选，金额为预估发行费用。', 'Select one or more platforms to estimate the release fees.')
+            : c('可多选，所选平台共用一份发行资料。', 'Select one or more platforms. They share a single application.') }}</p>
           <div class="distribution-platforms">
             <label v-for="row in catalog.platforms" :key="row.id" class="distribution-platform">
               <PlatformMark :id="row.id"/>
@@ -460,10 +476,15 @@ function eventName(type: string) {
               <input v-model="platforms" type="checkbox" :value="row.id">
             </label>
           </div>
-          <button type="button" class="distribution-button" @click="advance(0)">{{ c('返回选曲', 'Back to songs') }}</button>
+          <div :class="{ 'distribution-actions': accountSelection }">
+            <button type="button" class="distribution-button" @click="advance(0)">{{ c('返回选曲', 'Back to songs') }}</button>
+            <RouterLink v-if="accountSelection" class="distribution-button" :to="{ name: 'distribution', query: { source: 'preview' } }">
+              {{ c('用联调歌曲测试下单', 'Test checkout with sample recordings') }}
+            </RouterLink>
+          </div>
           <div class="distribution-mobile-checkout distribution-row distribution-divider">
             <div><small>{{ c('预计合计', 'Estimated total') }}</small><strong>{{ yuan(total) }}</strong></div>
-            <button type="button" class="distribution-button primary" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
+            <button v-if="!accountSelection" type="button" class="distribution-button primary" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
           </div>
         </section>
         <section v-else-if="step === 2 && currentSong" class="distribution-panel">
@@ -532,8 +553,9 @@ function eventName(type: string) {
               <span>{{ order ? paymentLabel(order.payment) : c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
             </div>
           </template>
-          <button v-if="step === 0 && !accountSelection" type="button" class="distribution-button primary full" :disabled="!selected" @click="advance(1)">{{ c('下一步：选择平台', 'Continue to platforms') }}</button>
-          <button v-if="step === 1" type="button" class="distribution-button primary full distribution-desktop-checkout" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
+          <button v-if="step === 0" type="button" class="distribution-button primary full" :disabled="!selected || busy"
+            @click="choosePlatforms">{{ busy ? c('正在读取…', 'Loading…') : c('下一步：选择平台', 'Continue to platforms') }}</button>
+          <button v-if="step === 1 && !accountSelection" type="button" class="distribution-button primary full distribution-desktop-checkout" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
         </aside>
       </div>
     </template>
