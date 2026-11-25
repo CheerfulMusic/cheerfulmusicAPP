@@ -70,7 +70,7 @@ public class WebSecurityConfiguration {
                 .requestMatchers("/api/public/system/info", "/api/public/csrf", "/api/public/session", "/api/public/session/recover", "/actuator/health").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/events","/api/wechat/jssdk-error").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/hot-songs","/api/public/hot-songs/*/lyrics","/api/public/hot-songs/*/creation-reference").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/discover").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/discover","/api/public/editorial").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/discover").permitAll()
                 .requestMatchers(HttpMethod.GET,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/thumbnail.png").permitAll()
                 .requestMatchers(HttpMethod.HEAD,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/thumbnail.png").permitAll()

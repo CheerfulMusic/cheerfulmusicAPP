@@ -1,0 +1,109 @@
+import type { Distribution, DistributionSummary, OperationsClient, Payment, Placement, Release, Track, Version } from './model'
+import { refKey, shelves } from './model'
+import coast from '../../Qingfeng_AI_Music_VUE/src/assets/discover/editorial-coast.webp?url'
+import night from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/after-midnight.webp?url'
+import dream from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/dream-wings.webp?url'
+import previewAudio from '../../Qingfeng_AI_Music_VUE/public/media/sample-ocean-travel-v2-preview-128.mp3?url'
+import twilight from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/summer-on-repeat.webp?url'
+
+const tracks: Track[] = [
+  { ref: { source: 'SAMPLE', id: 'after-midnight', version: 0 }, title: 'AFTER MIDNIGHT', artist: 'Cheerful Music', cover: night, audio: '/media/sample-after-midnight-v1-preview-128.mp3' },
+  { ref: { source: 'SAMPLE', id: 'meng-de-chi-bang', version: 0 }, title: '梦的翅膀受了伤', artist: 'Cheerful Music', cover: dream, audio: '/media/sample-meng-de-chi-bang-v1-preview-128.mp3' },
+  { ref: { source: 'SAMPLE', id: 'summer-on-repeat', version: 0 }, title: 'Summer on Repeat', artist: 'Cheerful Music', cover: twilight, audio: '/media/recommendations/summer-on-repeat-68e4b531c543-preview-128.mp3' },
+  { ref: { source: 'SAMPLE', id: 'travel', version: 0 }, title: '去有海风的地方', artist: 'Cheerful Music', cover: coast, audio: previewAudio },
+]
+const playlistIds = Object.keys(shelves).slice(0, 4)
+const keys = ['discover.featured', 'discover.carousel', ...[...playlistIds, 'christmas'].map(id => 'discover.playlist.' + id),
+  ...['electronic', 'global-pop', 'folk', 'rock', 'jazz-soul'].map(id => 'discover.genre.' + id),
+  ...playlistIds.map(id => 'home.trending.' + id)]
+const storageKey = 'qf-admin-local-editorial-v1'
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+type Recordings = Record<string, (Release & { requestId: string })[]>
+
+export function demoClient(): OperationsClient {
+  let placements: Placement[] = keys.map((key) => ({
+    key, revision: 0, publishedVersion: 0,
+    draft: { enabled: true, items: key === 'discover.featured' ? tracks.slice(0, 3).map(track => track.ref) : [] },
+  }))
+  let releases: Recordings = {}
+  try {
+    const saved = localStorage.getItem(storageKey)
+    if (saved) ({ placements, releases } = JSON.parse(saved))
+  } catch { /* Preview remains usable without browser storage. */ }
+
+  const demoOrders: Distribution[] = [{
+    id: 'DEMO-GD-00217', revision: 1, review: 'SUBMITTED', audio: previewAudio, cover: coast,
+    recording: { title: '去有海风的地方', version: 1 },
+    draft: { title: '去有海风的地方', artist: '渠道演示', applicant: '示例申请人', language: '中文', genre: '流行',
+      lyricist: '示例署名', composer: '示例署名', recordingOwner: '示例权利人', compositionOwner: '示例权利人',
+      authorizationVersion: '演示授权', aiUses: ['制作'] },
+    platforms: ['spotify', 'apple', 'qq'].map(id => ({ id, progress: 'WAITING_REVIEW', note: '', url: '' })),
+  }]
+  const payments: Payment[] = [
+    { orderId: 'DEMO-PAY-00002', userId: '演示用户 A', channel: '示例渠道', status: 'PAID', amount: 150, currency: 'CNY', createdAt: '2026-11-25T09:00:00Z' },
+    { orderId: 'DEMO-PAY-00001', userId: '演示用户 B', channel: '示例渠道', status: 'FAILED', amount: 50, currency: 'CNY', failureCode: 'DEMO_DECLINED', createdAt: '2026-11-25T08:00:00Z' },
+  ]
+  function order(id: string, revision?: number) {
+    const item = demoOrders.find(entry => entry.id === id)
+    if (!item || (revision !== undefined && item.revision !== revision)) throw new Error('发行申请已变化，请刷新')
+    return item
+  }
+
+  function persist() { try { localStorage.setItem(storageKey, JSON.stringify({ placements, releases })) } catch {} }
+  function check(key: string, version: Version) {
+    const row = placements.find(row => row.key === key)
+    if (!row || row.revision !== version.expectedDraftRevision || row.publishedVersion !== version.expectedPublishedVersion)
+      throw new Error('栏目版本已变化，请重新加载')
+    return row
+  }
+  return {
+    async session() { return { id: 'local-preview', name: '内容运营', canEdit: true, canPublish: true, canViewPayments: true, canReviewDistribution: true } },
+    async logout() {},
+    async placements() { return clone(placements) },
+    async search(q) { return tracks.filter(track => track.title.toLocaleLowerCase().includes(q.toLocaleLowerCase())) },
+    async resolve(refs) { return tracks.filter(track => refs.some(ref => refKey(ref) === refKey(track.ref))) },
+    async save(key, version, layout) {
+      const row = check(key, version)
+      row.draft = clone(layout); row.revision++
+      persist()
+      return clone(row)
+    },
+    async publish(key, version, requestId, targetVersion) {
+      const row = check(key, version)
+      const history = releases[key] ??= []
+      const layout = targetVersion == null ? row.draft : history.find(record => record.version === targetVersion)?.layout
+      if (!layout) throw new Error('历史版本不存在')
+      const record = { key, actor: 'local-preview', publishedAt: new Date().toISOString(), version: ++row.publishedVersion,
+        restoredFrom: targetVersion ?? null, requestId, layout: clone(layout) }
+      row.revision++
+      history.unshift(record)
+      persist()
+      return clone(record)
+    },
+    async history(key) { return clone(releases[key] ?? []) },
+    async payments(q, status, page) {
+      return page === 0 ? payments.filter(row => (!status || row.status === status) && (!q || [row.orderId, row.userId].includes(q))) : []
+    },
+    async distribution(page) {
+      if (page) return []
+      return demoOrders.map((item): DistributionSummary => ({ id: item.id, title: item.recording.title, version: 1,
+        payment: 'SIMULATED_PAID', review: item.review, currency: 'CNY', totalMinor: 15000, platformCount: item.platforms.length }))
+    },
+    async distributionOrder(id) { return clone(order(id)) },
+    async reviewDistribution(id, revision, review, note) {
+      const item = order(id, revision)
+      item.revision++; item.review = review; item.reviewNote = note
+      if (review === 'APPROVED') item.platforms.forEach(platform => { platform.progress = 'CHECKING' })
+      return clone(item)
+    },
+    async updateDelivery(id, revision, platform, progress, note, url) {
+      const item = order(id, revision)
+      const target = item.platforms.find(entry => entry.id === platform)
+      if (!target) throw new Error('发行平台不存在')
+      if (progress === 'LIVE' && !url.startsWith('https://')) throw new Error('请填写 HTTPS 上架链接')
+      Object.assign(target, { progress, note, url })
+      item.revision++
+      return clone(item)
+    },
+  }
+}

@@ -1,0 +1,60 @@
+export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number }
+export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string }
+export type Layout = { enabled: boolean; items: Ref[] }
+export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
+export type Release = { key: string; version: number; actor: string; publishedAt: string; restoredFrom: number | null; layout: Layout }
+export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean }
+export type Payment = { orderId: string; userId: string; channel: string; status: string; amount: number; currency: string; failureCode?: string; createdAt: string }
+export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
+export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
+export type DistributionSummary = { id: string; title: string; version: number | null; payment: string; review: Review; currency: string; totalMinor: number; platformCount: number }
+export type Distribution = {
+  id: string; revision: number; review: Review; reviewNote?: string; audio: string; cover?: string; evidence?: string
+  recording: { title: string; version: number | null }
+  draft: { title: string; artist: string; applicant: string; language: string; genre: string; lyricist: string; composer: string
+    recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[] }
+  platforms: { id: string; progress: Progress; note: string; url: string }[]
+}
+export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
+export interface OperationsClient {
+  session(): Promise<Employee>
+  logout(): Promise<void>
+  placements(): Promise<Placement[]>
+  search(query: string): Promise<Track[]>
+  resolve(refs: Ref[]): Promise<Track[]>
+  save(key: string, version: Version, layout: Layout): Promise<Placement>
+  publish(key: string, version: Version, requestId: string, targetVersion?: number): Promise<Release>
+  history(key: string, page?: number): Promise<Release[]>
+  payments(query: string, status: string, page: number): Promise<Payment[]>
+  distribution(page: number): Promise<DistributionSummary[]>
+  distributionOrder(id: string): Promise<Distribution>
+  reviewDistribution(id: string, revision: number, review: Review, note: string): Promise<Distribution>
+  updateDelivery(id: string, revision: number, platform: string, progress: Progress, note: string, url: string): Promise<Distribution>
+}
+
+export const shelves: Record<string, string> = {
+  mandopop: '华语流行', electronic: '电子', 'global-pop': '欧美流行', 'hip-hop-rnb': '嘻哈与 R&B',
+  christmas: '圣诞', folk: '华语民谣', rock: '独立摇滚', 'jazz-soul': '爵士与灵魂乐',
+}
+
+export function slotLabel(key: string): string {
+  if (key === 'discover.featured') return '青风推荐'
+  if (key === 'discover.carousel') return '广场轮播'
+  const parts = key.split('.')
+  const name = shelves[parts[2] ?? ''] ?? key
+  return parts[0] === 'home' ? `首页 · ${name}` : parts[1] === 'genre' ? `风格区 · ${name}` : name
+}
+
+export const refKey = (ref: Ref) => `${ref.source}:${ref.id}:${ref.version}`
+export const placementVersion = (placement: Placement): Version => ({
+  expectedDraftRevision: placement.revision, expectedPublishedVersion: placement.publishedVersion,
+})
+
+export function move<T>(items: readonly T[], from: number, to: number): T[] {
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= items.length || to >= items.length)
+    return [...items]
+  const result = [...items]
+  const [item] = result.splice(from, 1)
+  result.splice(to, 0, item!)
+  return result
+}

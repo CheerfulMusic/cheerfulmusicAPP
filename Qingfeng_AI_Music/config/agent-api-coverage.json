@@ -2,6 +2,36 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "EditorialPublicController",
+      "source": "com/qingfeng/music/server/operations/EditorialPublicController.java",
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/public/editorial\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Public presentation data for the consumer homepage and discover pages"
+      ]
+    },
+    {
+      "controller": "OperationsController",
+      "source": "com/qingfeng/music/server/operations/OperationsController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin\")",
+        "@GetMapping(\"/session\")",
+        "@GetMapping(\"/placements\")",
+        "@GetMapping(\"/catalog/tracks\")",
+        "@PostMapping(\"/catalog/resolve\")",
+        "@GetMapping(\"/placements/{key}/releases\")",
+        "@PutMapping(\"/placements/{key}/draft\")",
+        "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
+        "@GetMapping(\"/payments\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Employee-only editorial and payment views with staff permissions"
+      ]
+    },
+    {
       "controller": "InviteGateController",
       "source": "com/qingfeng/music/server/invite/InviteGateController.java",
       "mappingDeclarations": [
