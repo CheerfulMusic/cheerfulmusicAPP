@@ -2,6 +2,20 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "DistributionReviewController",
+      "source": "com/qingfeng/music/server/operations/DistributionReviewController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/distribution-preview\")",
+        "@GetMapping(\"/orders\")",
+        "@GetMapping(\"/orders/{id}\")",
+        "@PutMapping(\"/orders/{id}/review\")",
+        "@PutMapping(\"/orders/{id}/platforms/{platform}\")",
+        "@GetMapping(\"/orders/{id}/files/{kind}\")"
+      ],
+      "mode": "native",
+      "flows": ["Employee-only review of submitted distribution previews and snapshot files in the isolated test environment"]
+    },
+    {
       "controller": "EditorialPublicController",
       "source": "com/qingfeng/music/server/operations/EditorialPublicController.java",
       "mappingDeclarations": [

@@ -20,6 +20,7 @@ const reviewNames: Record<Review, string> = { DRAFT: '待填资料', SUBMITTED: 
 const progressNames: Record<Progress, string> = { WAITING_REVIEW: '待审核', CHECKING: '待投递', DELIVERED: '已送平台', LIVE: '已上架', FAILED: '平台失败' }
 const channelNames: Record<string, string> = { spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube Music', amazon: 'Amazon Music', 'apple-music': 'Apple Music', qq: 'QQ音乐', 'qq-music': 'QQ音乐', 'youtube-music': 'YouTube Music', 'amazon-music': 'Amazon Music', tiktok: 'TikTok', netease: '网易云音乐' }
 const channel = (id: string) => channelNames[id] ?? id
+const rightsNames: Record<string, string> = { owned: '自有或已获授权', licensed: '第三方授权', cover: '翻唱或改编' }
 const rows = computed(() => list.value.filter(row =>
   (!status.value || status.value === row.review) && (!query.value || [row.title, row.id]
     .some(value => value.toLocaleLowerCase().includes(query.value.toLocaleLowerCase().trim())))))
@@ -105,10 +106,17 @@ onMounted(() => void load(0))
     <div class="editor-grid distribution-detail">
       <section class="panel summary"><h2>送审资料</h2>
         <dl><dt>主要艺人</dt><dd>{{ current.draft.artist }}</dd><dt>申请人</dt><dd>{{ current.draft.applicant }}</dd>
+          <dt>联系邮箱</dt><dd>{{ current.draft.email || '—' }}</dd>
+          <dt>国家或地区</dt><dd>{{ current.draft.country || '—' }}</dd>
           <dt>语言与曲风</dt><dd>{{ current.draft.language }} · {{ current.draft.genre }}</dd>
+          <dt>显式内容</dt><dd>{{ current.draft.explicit === null ? '—' : current.draft.explicit ? '有' : '无' }}</dd>
+          <dt>期望发行日</dt><dd>{{ current.draft.requestedDate || '—' }}</dd>
           <dt>词曲署名</dt><dd>{{ current.draft.lyricist || '—' }} / {{ current.draft.composer || '—' }}</dd>
           <dt>授权声明</dt><dd>{{ current.draft.authorizationVersion || '—' }}</dd>
-          <dt>权利人</dt><dd>{{ current.draft.recordingOwner }} / {{ current.draft.compositionOwner }}</dd>
+          <dt>录音权利人</dt><dd>{{ current.draft.recordingOwner }}</dd>
+          <dt>词曲权利人</dt><dd>{{ current.draft.compositionOwner }}</dd>
+          <dt>歌曲权利来源</dt><dd>{{ rightsNames[current.draft.rights] ?? '—' }}</dd>
+          <dt>封面权利来源</dt><dd>{{ rightsNames[current.draft.coverRights] ?? '—' }}</dd>
           <dt>AI 参与</dt><dd>{{ current.draft.aiUses.join('、') || '—' }}</dd>
           <dt>发行封面</dt><dd><a v-if="current.cover" class="link" :href="current.cover" target="_blank" rel="noopener">查看封面</a><span v-else>—</span></dd>
           <dt>授权附件</dt><dd><a v-if="current.evidence" class="link" :href="current.evidence">下载附件</a><span v-else>—</span></dd>

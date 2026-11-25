@@ -157,6 +157,88 @@ public final class DistributionService {
         return actual;
     }
 
+    public List<DistributionOrder> previewReviewQueue(int page) { return repository.previewReviewQueue(page); }
+
+    public record ReviewView(DistributionOrder current, DistributionOrder submission) {}
+
+    public ReviewView previewReviewDetail(String id) {
+        var entry = previewEntry(id);
+        return new ReviewView(entry.order(), entry.submission());
+    }
+
+    public Binary previewReviewFile(String id, long submission, FileKind kind) {
+        var entry = previewEntry(id);
+        if (entry.submission().revision() != submission) conflict();
+        return repository.previewReviewFile(id, submission, kind).orElseThrow(() -> missing("发行文件不存在。"));
+    }
+
+    public ReviewView previewReview(String staff, String id, long revision, Review decision, String note) {
+        var entry = previewEntry(id);
+        var order = entry.order();
+        if (order.revision() != revision || order.review() != Review.SUBMITTED) conflict();
+        if (!Set.of(Review.APPROVED, Review.NEEDS_CHANGES, Review.REJECTED).contains(decision)) invalid("审核结论无效。");
+        String explanation = note == null ? "" : note.strip();
+        if (decision != Review.APPROVED && explanation.isEmpty()) invalid("请填写处理原因。");
+        var platforms = decision == Review.APPROVED ? order.platforms().stream()
+                .map(platform -> new Platform(platform.id(), platform.priceMinor(), Progress.CHECKING, "", "")).toList()
+                : order.platforms();
+        var changed = previewUpdate(order, platforms, decision, explanation, decision.name());
+        return saveReview(entry, changed, staff, decision.name(), null);
+    }
+
+    public ReviewView previewPlatform(String staff, String id, long revision, String platformId, Progress progress, String note, String url) {
+        var entry = previewEntry(id);
+        var order = entry.order();
+        if (order.revision() != revision || order.review() != Review.APPROVED) conflict();
+        var platform = order.platforms().stream().filter(item -> item.id().equals(platformId)).findFirst()
+                .orElseThrow(() -> missing("发行平台不存在。"));
+        boolean permitted = switch (progress) {
+            case DELIVERED -> platform.progress() == Progress.CHECKING;
+            case LIVE -> platform.progress() == Progress.DELIVERED;
+            case FAILED -> platform.progress() == Progress.CHECKING || platform.progress() == Progress.DELIVERED;
+            case CHECKING -> platform.progress() == Progress.FAILED;
+            default -> false;
+        };
+        if (!permitted) conflict();
+        String explanation = note == null ? "" : note.strip();
+        if (progress == Progress.FAILED && explanation.isEmpty()) invalid("请填写平台失败原因。");
+        String link = progress == Progress.LIVE ? safeReleaseLink(url) : "";
+        var next = order.platforms().stream().map(item -> item.id().equals(platformId)
+                ? new Platform(item.id(), item.priceMinor(), progress, explanation, link) : item).toList();
+        var changed = previewUpdate(order, next, order.review(), order.reviewNote(), progress.name());
+        return saveReview(entry, changed, staff, progress.name(), platformId);
+    }
+
+    private ReviewView saveReview(DistributionRepository.ReviewEntry before, DistributionOrder changed,
+                                  String staff, String action, String platform) {
+        if (!repository.updateReview(before.owner(), changed, staff, action, platform)) conflict();
+        return new ReviewView(changed, before.submission());
+    }
+
+    private static String safeReleaseLink(String url) {
+        try {
+            var link = java.net.URI.create(url == null ? "" : url.strip());
+            if ("https".equalsIgnoreCase(link.getScheme()) && link.getHost() != null && link.getUserInfo() == null)
+                return link.toString();
+        } catch (IllegalArgumentException ignored) { }
+        throw new DomainException("INVALID_DISTRIBUTION", "请提供有效的 HTTPS 上架链接。");
+    }
+
+    private DistributionRepository.ReviewEntry previewEntry(String id) {
+        var entry = repository.previewReviewEntry(id).orElseThrow(() -> missing("发行申请不存在。"));
+        if (entry.order().payment() != Payment.SIMULATED_PAID) conflict();
+        return entry;
+    }
+
+    private DistributionOrder previewUpdate(DistributionOrder before, List<Platform> platforms, Review review,
+                                            String note, String event) {
+        var events = new ArrayList<>(before.events());
+        events.add(new Event(event, clock.instant()));
+        return new DistributionOrder(before.id(), before.revision() + 1, before.recording(), platforms, before.currency(),
+                before.totalMinor(), before.payment(), review, before.paymentTermsVersion(), before.draft(), before.cover(),
+                before.evidence(), note, List.copyOf(events), before.createdAt());
+    }
+
     private DistributionOrder saveChange(String owner, DistributionOrder next, FileKind kind, Binary file) {
         if (!repository.update(owner, next, kind, file)) conflict();
         return next;
