@@ -1,4 +1,4 @@
-import type { Distribution, DistributionSummary, Employee, Layout, OperationsClient, Payment, Placement, Ref, Release, Track, Version } from './model'
+import type { Distribution, DistributionPage, Employee, Layout, OperationsClient, Payment, Placement, Ref, Release, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -42,10 +42,14 @@ export function serverClient(): OperationsClient {
     payments: (q, status, page, purpose = 'credits', refund = '') => purpose === 'distribution'
       ? call<Payment[]>('/distribution/payments?' + new URLSearchParams({ q, status, refund, page: String(page) }))
       : call<Payment[]>('/payments?' + new URLSearchParams({ q, status, page: String(page) })),
-    distribution: (page) => call<DistributionSummary[]>('/distribution/orders?page=' + page),
+    distribution: (filters, page) => {
+      const query = new URLSearchParams({ q: filters.q, platform: filters.platform, page: String(page) })
+      if (filters.stage) query.set('stage', filters.stage)
+      return call<DistributionPage>('/distribution/queue?' + query)
+    },
     distributionOrder: (id) => call<Distribution>(order(id)),
     reviewDistribution: (id, revision, review, note) => call<Distribution>(order(id) + '/review', 'PUT', { revision, review, note }),
-    updateDelivery: (id, revision, platform, progress, note, url) => call<Distribution>(
-      order(id) + '/platforms/' + encodeURIComponent(platform), 'PUT', { revision, progress, note, url }),
+    updateDelivery: (id, revision, platform, update) => call<Distribution>(
+      order(id) + '/platforms/' + encodeURIComponent(platform), 'PUT', { revision, ...update }),
   }
 }

@@ -7,6 +7,7 @@
       "mappingDeclarations": [
         "@RequestMapping({\"/api/admin/distribution\", \"/api/admin/distribution-preview\"})",
         "@GetMapping(\"/orders\")",
+        "@GetMapping(\"/queue\")",
         "@GetMapping(\"/orders/{id}\")",
         "@PutMapping(\"/orders/{id}/review\")",
         "@PutMapping(\"/orders/{id}/platforms/{platform}\")",

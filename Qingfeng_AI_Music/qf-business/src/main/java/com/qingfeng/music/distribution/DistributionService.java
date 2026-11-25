@@ -8,6 +8,7 @@ import com.qingfeng.music.work.api.WorkApi;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
@@ -183,17 +184,24 @@ public final class DistributionService {
         return actual;
     }
 
-    public List<DistributionOrder> previewReviewQueue(int page) { return repository.previewReviewQueue(page); }
+    public DistributionRepository.QueuePage reviewQueue(DistributionRepository.QueueFilter filter, int page) {
+        return repository.reviewQueue(filter, page);
+    }
 
-    public record ReviewView(DistributionOrder current, DistributionOrder submission) {}
+    public List<DistributionRepository.Audit> reviewHistory(DistributionOrder order) {
+        return repository.reviewHistory(order.id(), order.revision());
+    }
+
+    public record ReviewView(String owner, DistributionOrder current, DistributionOrder submission) {}
 
     public ReviewView previewReviewDetail(String id) {
         var entry = previewEntry(id);
-        return new ReviewView(entry.order(), entry.submission());
+        return new ReviewView(entry.owner(), entry.order(), entry.submission());
     }
 
     public Binary previewReviewFile(String id, long submission, FileKind kind) {
         var entry = previewEntry(id);
+        if (entry.submission() == null) throw missing("发行资料尚未提交。");
         if (entry.submission().revision() != submission) conflict();
         return repository.previewReviewFile(id, submission, kind).orElseThrow(() -> missing("发行文件不存在。"));
     }
@@ -209,10 +217,12 @@ public final class DistributionService {
                 .map(platform -> new Platform(platform.id(), platform.priceMinor(), Progress.CHECKING, "", "")).toList()
                 : order.platforms();
         var changed = previewUpdate(order, platforms, decision, explanation, decision.name());
-        return saveReview(entry, changed, staff, decision.name(), null);
+        return saveReview(entry, changed,
+                new DistributionRepository.Action(staff, decision.name(), null, explanation, null, null, null, null));
     }
 
-    public ReviewView previewPlatform(String staff, String id, long revision, String platformId, Progress progress, String note, String url) {
+    public ReviewView previewPlatform(String staff, String id, long revision, String platformId, Progress progress,
+                                      String note, String url, String recipient, String receipt, Instant sentAt) {
         var entry = previewEntry(id);
         var order = entry.order();
         if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
@@ -229,16 +239,35 @@ public final class DistributionService {
         String explanation = note == null ? "" : note.strip();
         if (progress == Progress.FAILED && explanation.isEmpty()) invalid("请填写平台失败原因。");
         String link = progress == Progress.LIVE ? safeReleaseLink(url) : "";
+        String recipientEmail = recipient == null ? "" : recipient.strip();
+        if (progress == Progress.DELIVERED) {
+            if (recipientEmail.length() > 320 || !EMAIL.matcher(recipientEmail).matches()
+                    || recipientEmail.chars().anyMatch(Character::isISOControl))
+                invalid("请填写有效的投递收件邮箱。");
+        } else {
+            recipientEmail = "";
+        }
+        Instant actualSentAt = null;
+        if (progress == Progress.DELIVERED) {
+            var now = clock.instant();
+            actualSentAt = sentAt == null ? now : sentAt;
+            if (actualSentAt.isAfter(now) || actualSentAt.isBefore(order.createdAt().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)))
+                invalid("发送时间须介于下单后和当前时间之间。");
+        }
+        String reference = receipt == null ? "" : receipt.strip();
+        if (reference.length() > 300 || reference.chars().anyMatch(Character::isISOControl))
+            invalid("请核对平台回执。");
         var next = order.platforms().stream().map(item -> item.id().equals(platformId)
                 ? new Platform(item.id(), item.priceMinor(), progress, explanation, link) : item).toList();
         var changed = previewUpdate(order, next, order.review(), order.reviewNote(), progress.name());
-        return saveReview(entry, changed, staff, progress.name(), platformId);
+        return saveReview(entry, changed, new DistributionRepository.Action(staff, progress.name(), platformId,
+                explanation, link, recipientEmail, reference, actualSentAt));
     }
 
     private ReviewView saveReview(DistributionRepository.ReviewEntry before, DistributionOrder changed,
-                                  String staff, String action, String platform) {
-        if (!repository.updateReview(before.owner(), changed, staff, action, platform)) conflict();
-        return new ReviewView(changed, before.submission());
+                                  DistributionRepository.Action action) {
+        if (!repository.updateReview(before.owner(), changed, action)) conflict();
+        return new ReviewView(before.owner(), changed, before.submission());
     }
 
     private static String safeReleaseLink(String url) {

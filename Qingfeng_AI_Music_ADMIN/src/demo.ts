@@ -32,18 +32,24 @@ export function demoClient(): OperationsClient {
   } catch { /* Preview remains usable without browser storage. */ }
 
   const demoOrders: Distribution[] = [{
-    id: 'DEMO-GD-00217', revision: 1, review: 'SUBMITTED', audio: previewAudio, cover: coast,
+    id: 'DEMO-GD-00217', userId: '演示用户 A', revision: 1, payment: 'PAID',
+    review: 'SUBMITTED', stage: 'SUBMITTED', audio: previewAudio, cover: coast, history: [],
     recording: { title: '去有海风的地方', version: 1 },
     draft: { title: '去有海风的地方', artist: '渠道演示', applicant: '示例申请人', language: '中文', genre: '流行',
       email: 'artist@example.test', country: 'CN', explicit: false, requestedDate: '', rights: 'owned', coverRights: 'owned',
       lyricist: '示例署名', composer: '示例署名', recordingOwner: '示例权利人', compositionOwner: '示例权利人',
       authorizationVersion: '演示授权', aiUses: ['制作'] },
-    platforms: ['spotify', 'apple', 'qq'].map(id => ({ id, progress: 'WAITING_REVIEW', note: '', url: '' })),
+    platforms: ['spotify', 'apple', 'qq'].map(id => ({ id, progress: 'WAITING_REVIEW', note: '', url: '',
+      recipient: id + '@example.test' })),
   }]
   const payments: Payment[] = [
     { orderId: 'DEMO-PAY-00002', userId: '演示用户 A', channel: '示例渠道', status: 'PAID', amount: 150, currency: 'CNY', createdAt: '2026-11-25T09:00:00Z' },
     { orderId: 'DEMO-PAY-00001', userId: '演示用户 B', channel: '示例渠道', status: 'FAILED', amount: 50, currency: 'CNY', failureCode: 'DEMO_DECLINED', createdAt: '2026-11-25T08:00:00Z' },
   ]
+  const distributionPayments: Payment[] = [{
+    orderId: 'DEMO-GD-00217', userId: '演示用户 A', channel: 'STRIPE_WECHAT_PAY',
+    status: 'PAID', amount: 150, currency: 'CNY', refundStatus: 'NONE', refundedAmount: 0, createdAt: '2026-11-25T08:00:00Z',
+  }]
   function order(id: string, revision?: number) {
     const item = demoOrders.find(entry => entry.id === id)
     if (!item || (revision !== undefined && item.revision !== revision)) throw new Error('发行申请已变化，请刷新')
@@ -82,29 +88,45 @@ export function demoClient(): OperationsClient {
       return clone(record)
     },
     async history(key) { return clone(releases[key] ?? []) },
-    async payments(q, status, page, purpose) {
-      if (purpose === 'distribution') return []
-      return page === 0 ? payments.filter(row => (!status || row.status === status) && (!q || [row.orderId, row.userId].includes(q))) : []
+    async payments(q, status, page, purpose, refund) {
+      const source = purpose === 'distribution' ? distributionPayments : payments
+      return page === 0 ? source.filter(row => (!status || row.status === status) && (!refund || row.refundStatus === refund)
+        && (!q || [row.orderId, row.userId].includes(q))) : []
     },
-    async distribution(page) {
-      if (page) return []
-      return demoOrders.map((item): DistributionSummary => ({ id: item.id, title: item.recording.title, version: 1,
-        payment: 'SIMULATED_PAID', review: item.review, currency: 'CNY', totalMinor: 15000, platformCount: item.platforms.length }))
+    async distribution(filters, page) {
+      const q = filters.q.toLocaleLowerCase()
+      const items = page ? [] : demoOrders.filter(item =>
+        (!q || [item.id, item.userId, item.recording.title].some(value => value.toLocaleLowerCase().includes(q)))
+        && (!filters.stage || item.stage === filters.stage || (filters.stage === 'APPROVED' && item.stage === 'TO_DELIVER'))
+        && (!filters.platform || item.platforms.some(platform => platform.id === filters.platform
+          && (filters.stage !== 'TO_DELIVER' || platform.progress === 'CHECKING'))))
+        .map((item): DistributionSummary => ({ id: item.id, userId: item.userId, title: item.recording.title, version: 1,
+          payment: item.payment, review: item.review, stage: item.stage ?? 'SUBMITTED', currency: 'CNY',
+          totalMinor: 15000, platformCount: item.platforms.length }))
+      return { items, hasMore: false }
     },
     async distributionOrder(id) { return clone(order(id)) },
     async reviewDistribution(id, revision, review, note) {
       const item = order(id, revision)
+      if (review === 'DRAFT' || review === 'SUBMITTED') throw new Error('请选择审核结论')
       item.revision++; item.review = review; item.reviewNote = note
+      item.stage = review === 'APPROVED' ? 'TO_DELIVER' : review
       if (review === 'APPROVED') item.platforms.forEach(platform => { platform.progress = 'CHECKING' })
+      item.history.unshift({ revision: item.revision, at: new Date().toISOString(), staff: 'local-preview',
+        operator: '内容运营', type: review, note })
       return clone(item)
     },
-    async updateDelivery(id, revision, platform, progress, note, url) {
+    async updateDelivery(id, revision, platform, { progress, note, url, recipient, receipt, sentAt }) {
       const item = order(id, revision)
       const target = item.platforms.find(entry => entry.id === platform)
       if (!target) throw new Error('发行平台不存在')
       if (progress === 'LIVE' && !url.startsWith('https://')) throw new Error('请填写 HTTPS 上架链接')
+      if (progress === 'DELIVERED' && !recipient.includes('@')) throw new Error('请填写投递收件邮箱')
       Object.assign(target, { progress, note, url })
       item.revision++
+      item.stage = item.platforms.some(entry => entry.progress === 'CHECKING') ? 'TO_DELIVER' : 'APPROVED'
+      item.history.unshift({ revision: item.revision, at: new Date().toISOString(), staff: 'local-preview',
+        operator: '内容运营', type: progress, platform, note, url, recipient: progress === 'DELIVERED' ? recipient : '', receipt, sentAt })
       return clone(item)
     },
   }

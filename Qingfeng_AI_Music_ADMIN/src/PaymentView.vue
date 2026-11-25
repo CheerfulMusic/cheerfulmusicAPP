@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { RequestError } from './client'
+import { orderLink } from './model'
 import type { OperationsClient, Payment } from './model'
 
-const props = defineProps<{ client: OperationsClient }>()
+const props = defineProps<{ client: OperationsClient; orderId?: string; canReview: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const rows = ref<Payment[]>([])
 const detail = ref<Payment>()
-const query = ref('')
+const query = ref(props.orderId ?? '')
 const status = ref('')
 const refund = ref('')
-const purpose = ref<'credits' | 'distribution'>('credits')
+const purpose = ref<'credits' | 'distribution'>(props.orderId ? 'distribution' : 'credits')
 const page = ref(0)
 const error = ref('')
 const pending = ref(false)
@@ -28,13 +29,14 @@ const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'm
 const money = (row: Payment, amount = row.amount) =>
   new Intl.NumberFormat('zh-CN', { style: 'currency', currency: row.currency }).format(amount)
 
-async function load(nextPage: number) {
+async function load(nextPage: number, focusOrder?: string) {
   if (pending.value) return
   pending.value = true; error.value = ''
   rows.value = []; detail.value = undefined
   try {
     rows.value = await props.client.payments(query.value.trim(), status.value, nextPage, purpose.value, refund.value)
     page.value = nextPage
+    if (focusOrder) detail.value = rows.value.find(row => row.orderId === focusOrder)
   }
   catch (cause) {
     if (cause instanceof RequestError && cause.status === 401) emit('expired')
@@ -47,7 +49,7 @@ function switchPurpose(next: 'credits' | 'distribution') {
   purpose.value = next; status.value = ''; refund.value = ''
   void load(0)
 }
-onMounted(() => void load(0))
+onMounted(() => void load(0, props.orderId))
 </script>
 
 <template>
@@ -92,5 +94,6 @@ onMounted(() => void load(0))
         <dt>已退金额</dt><dd>{{ money(detail, detail.refundedAmount ?? 0) }}</dd>
       </template>
     </dl>
+    <a v-if="purpose === 'distribution' && canReview" class="button link" :href="orderLink('distribution', detail.orderId)">查看发行申请</a>
   </section>
 </template>

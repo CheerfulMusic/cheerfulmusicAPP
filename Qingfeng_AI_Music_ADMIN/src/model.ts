@@ -7,14 +7,30 @@ export type Employee = { id: string; name: string; canEdit: boolean; canPublish:
 export type Payment = { orderId: string; userId: string; channel: string; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null }
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
-export type DistributionSummary = { id: string; title: string; version: number | null; payment: string; review: Review; currency: string; totalMinor: number; platformCount: number }
+export type DistributionStage = 'PAID_DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'TO_DELIVER' | 'APPROVED' | 'REJECTED' | 'PAYMENT_HOLD'
+export type DistributionFilters = { q: string; stage: DistributionStage | ''; platform: string }
+export type DistributionSummary = {
+  id: string; userId: string; title: string; version: number | null; payment: string; review: Review
+  stage: DistributionStage; currency: string | null; totalMinor: number | null; platformCount: number
+}
+export type DistributionPage = { items: DistributionSummary[]; hasMore: boolean }
+export type DistributionAudit = {
+  revision: number; at: string; staff: string; operator?: string | null; type: string; platform?: string | null
+  note?: string | null; url?: string | null; recipient?: string | null; receipt?: string | null; sentAt?: string | null
+}
+export type DeliveryUpdate = { progress: Progress; note: string; url: string; recipient: string; receipt: string; sentAt?: string }
+export function orderLink(area: 'distribution' | 'payments', id: string) {
+  return '#' + area + '?order=' + encodeURIComponent(id)
+}
 export type Distribution = {
-  id: string; revision: number; payment?: string; review: Review; reviewNote?: string; audio: string; cover?: string; evidence?: string
+  id: string; userId: string; revision: number; payment: string; review: Review; stage: DistributionStage | null
+  reviewNote?: string | null; audio: string | null; cover?: string | null; evidence?: string | null
   recording: { title: string; version: number | null }
   draft: { title: string; artist: string; applicant: string; language: string; genre: string; lyricist: string; composer: string
     email: string; country: string; explicit: boolean | null; requestedDate: string; rights: string; coverRights: string
-    recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[] }
-  platforms: { id: string; progress: Progress; note: string; url: string }[]
+    recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[] } | null
+  platforms: { id: string; progress: Progress; note: string | null; url: string | null; recipient: string }[]
+  history: DistributionAudit[]
 }
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
 export interface OperationsClient {
@@ -27,10 +43,10 @@ export interface OperationsClient {
   publish(key: string, version: Version, requestId: string, targetVersion?: number): Promise<Release>
   history(key: string, page?: number): Promise<Release[]>
   payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string): Promise<Payment[]>
-  distribution(page: number): Promise<DistributionSummary[]>
+  distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>
   distributionOrder(id: string): Promise<Distribution>
   reviewDistribution(id: string, revision: number, review: Review, note: string): Promise<Distribution>
-  updateDelivery(id: string, revision: number, platform: string, progress: Progress, note: string, url: string): Promise<Distribution>
+  updateDelivery(id: string, revision: number, platform: string, update: DeliveryUpdate): Promise<Distribution>
 }
 
 export const shelves: Record<string, string> = {

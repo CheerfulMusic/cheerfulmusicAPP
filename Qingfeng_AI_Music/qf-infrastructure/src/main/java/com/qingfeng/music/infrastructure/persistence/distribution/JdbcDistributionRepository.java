@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
 import java.util.Optional;
 
 import static com.qingfeng.music.distribution.DistributionOrder.*;
@@ -24,23 +25,48 @@ public final class JdbcDistributionRepository implements DistributionRepository 
     }
 
     @Override
-    public List<DistributionOrder> previewReviewQueue(int page) {
+    public QueuePage reviewQueue(QueueFilter filter, int page) {
+        String q = filter.query().strip();
+        String match = "%" + q.toLowerCase(Locale.ROOT).replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        var rows = jdbc.query("""
+                SELECT o.creator_id, o.payload, o.submitted_title, o.workbench_stage FROM distribution_order o
+                WHERE o.workbench_stage IS NOT NULL
+                  AND (?='' OR o.id=? OR o.creator_id=?
+                    OR LOWER(o.recording_title) LIKE ? ESCAPE '!' OR LOWER(o.submitted_title) LIKE ? ESCAPE '!')
+                  AND (?='' OR o.workbench_stage=? OR (?='APPROVED' AND o.workbench_stage='TO_DELIVER'))
+                  AND (?='' OR EXISTS (SELECT 1 FROM distribution_order_channel ch
+                    WHERE ch.order_id=o.id AND ch.platform_id=? AND (?<>'TO_DELIVER' OR ch.progress='CHECKING')))
+                ORDER BY CASE o.workbench_stage WHEN 'SUBMITTED' THEN 0 WHEN 'TO_DELIVER' THEN 1
+                    WHEN 'NEEDS_CHANGES' THEN 2 WHEN 'PAID_DRAFT' THEN 3 ELSE 4 END,
+                    o.created_at DESC, o.id DESC LIMIT 21 OFFSET ?
+                """, (row, n) -> new QueueItem(row.getString(1), json.readValue(row.getString(2), DistributionOrder.class),
+                row.getString(3), row.getString(4)), q, q, q, match, match, filter.stage(), filter.stage(), filter.stage(),
+                filter.platform(), filter.platform(), filter.stage(), Math.multiplyExact(page, 20));
+        return new QueuePage(rows.size() > 20 ? List.copyOf(rows.subList(0, 20)) : rows, rows.size() > 20);
+    }
+
+    @Override
+    public List<Audit> reviewHistory(String id, long revision) {
         return jdbc.query("""
-                SELECT o.payload FROM distribution_order o
-                WHERE EXISTS (SELECT 1 FROM distribution_submission s WHERE s.order_id=o.id)
-                ORDER BY o.created_at DESC, o.id DESC LIMIT 20 OFFSET ?
-                """, (row, n) -> json.readValue(row.getString(1), DistributionOrder.class), Math.multiplyExact(page, 20));
+                SELECT a.revision, a.created_at, a.staff_id, e.display_name, a.action, a.platform_id,
+                       a.note, a.release_url, a.recipient, a.receipt, a.sent_at
+                FROM distribution_review_audit a LEFT JOIN ops_staff e ON e.id=a.staff_id
+                WHERE a.order_id=? AND a.revision<=? ORDER BY a.revision DESC
+                """, (row, n) -> new Audit(row.getLong(1), row.getTimestamp(2).toInstant(), row.getString(3),
+                row.getString(4), row.getString(5), row.getString(6), row.getString(7), row.getString(8),
+                row.getString(9), row.getString(10),
+                row.getTimestamp(11) == null ? null : row.getTimestamp(11).toInstant()), id, revision);
     }
 
     @Override
     public Optional<ReviewEntry> previewReviewEntry(String id) {
         return jdbc.query("""
                 SELECT o.creator_id, o.payload, s.payload FROM distribution_order o
-                JOIN distribution_submission s ON s.order_id=o.id
+                LEFT JOIN distribution_submission s ON s.order_id=o.id
                 WHERE o.id=? ORDER BY s.revision DESC LIMIT 1
                 """, (row, n) -> new ReviewEntry(row.getString(1),
                 json.readValue(row.getString(2), DistributionOrder.class),
-                json.readValue(row.getString(3), DistributionOrder.class)), id).stream().findFirst();
+                row.getString(3) == null ? null : json.readValue(row.getString(3), DistributionOrder.class)), id).stream().findFirst();
     }
 
     @Override
@@ -55,14 +81,17 @@ public final class JdbcDistributionRepository implements DistributionRepository 
     }
 
     @Override
-    public boolean updateReview(String owner, DistributionOrder order, String staff, String action, String platform) {
+    public boolean updateReview(String owner, DistributionOrder order, Action action) {
         return Boolean.TRUE.equals(transactions.execute(transaction -> {
             if (!update(owner, order, null, null)) return false;
             jdbc.update("""
-                    INSERT INTO distribution_review_audit (order_id, revision, staff_id, action, platform_id, created_at)
-                    VALUES (?,?,?,?,?,?)
-                    """, order.id(), order.revision(), staff, action, platform,
-                    java.sql.Timestamp.from(order.events().get(order.events().size() - 1).at()));
+                    INSERT INTO distribution_review_audit
+                      (order_id, revision, staff_id, action, platform_id, created_at, note, release_url, recipient, receipt, sent_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    """, order.id(), order.revision(), action.staff(), action.type(), action.platform(),
+                    java.sql.Timestamp.from(order.events().get(order.events().size() - 1).at()),
+                    action.note(), action.url(), action.recipient(), action.receipt(),
+                    action.sentAt() == null ? null : java.sql.Timestamp.from(action.sentAt()));
             return true;
         }));
     }
@@ -95,13 +124,18 @@ public final class JdbcDistributionRepository implements DistributionRepository 
         var audio = files.get(FileKind.AUDIO);
         var cover = files.get(FileKind.COVER);
         try {
-            jdbc.update("""
-                    INSERT INTO distribution_order
-                      (id, creator_id, request_key, created_at, revision, payload, audio_type, audio_data, cover_data)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, order.id(), owner, requestKey, java.sql.Timestamp.from(order.createdAt()), order.revision(),
-                    json.writeValueAsString(order), audio.attachment().contentType(), audio.bytes(), cover == null ? null : cover.bytes());
-            return order;
+            return transactions.execute(transaction -> {
+                jdbc.update("""
+                        INSERT INTO distribution_order
+                          (id, creator_id, request_key, created_at, revision, payload, audio_type, audio_data, cover_data, recording_title)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, order.id(), owner, requestKey, java.sql.Timestamp.from(order.createdAt()), order.revision(),
+                        json.writeValueAsString(order), audio.attachment().contentType(), audio.bytes(),
+                        cover == null ? null : cover.bytes(), order.recording().title());
+                jdbc.batchUpdate("INSERT INTO distribution_order_channel (order_id, platform_id, progress) VALUES (?, ?, ?)",
+                        order.platforms().stream().map(channel -> new Object[]{order.id(), channel.id(), channel.progress().name()}).toList());
+                return order;
+            });
         } catch (DuplicateKeyException error) {
             return findRequest(owner, requestKey).orElseThrow(() -> error);
         }
@@ -112,19 +146,29 @@ public final class JdbcDistributionRepository implements DistributionRepository 
         return Boolean.TRUE.equals(transactions.execute(transaction -> {
             String payload = json.writeValueAsString(order);
             long expected = order.revision() - 1;
+            boolean submitted = order.review() == Review.SUBMITTED && !order.events().isEmpty()
+                    && "SUBMITTED".equals(order.events().get(order.events().size() - 1).type());
+            var stage = order.workbenchStage();
+            String workbenchStage = stage == null ? null : stage.name();
             int changed;
             if (kind == null) {
                 changed = jdbc.update("""
-                        UPDATE distribution_order SET revision = ?, payload = ?
+                        UPDATE distribution_order SET revision = ?, payload = ?, workbench_stage = ?,
+                          submitted_title = COALESCE(?, submitted_title)
                         WHERE creator_id = ? AND id = ? AND revision = ?
-                        """, order.revision(), payload, owner, order.id(), expected);
+                        """, order.revision(), payload, workbenchStage, submitted ? order.draft().title() : null,
+                        owner, order.id(), expected);
             } else {
                 changed = jdbc.update("""
                         UPDATE distribution_order SET revision = ?, payload = ?, %s = ?
                         WHERE creator_id = ? AND id = ? AND revision = ?
                         """.formatted(column(kind)), order.revision(), payload, binary.bytes(), owner, order.id(), expected);
             }
-            if (changed == 1 && order.review() == Review.SUBMITTED) {
+            if (changed == 1 && kind == null && order.review() == Review.APPROVED) {
+                jdbc.batchUpdate("UPDATE distribution_order_channel SET progress=? WHERE order_id=? AND platform_id=?",
+                        order.platforms().stream().map(channel -> new Object[]{channel.progress().name(), order.id(), channel.id()}).toList());
+            }
+            if (changed == 1 && submitted) {
                 jdbc.update("""
                         INSERT INTO distribution_submission (order_id, revision, payload, cover_data, evidence_data)
                         SELECT id, revision, payload, cover_data, evidence_data FROM distribution_order

@@ -92,7 +92,13 @@ class DistributionPaymentHttpTest {
         assertEquals(401, send(browser(), "GET", ADMIN, null, null, null).statusCode());
         assertEquals(404, send(another.http(), "POST", order + "/checkout", null, "X-XSRF-TOKEN", another.csrf()).statusCode());
         assertEquals(409, post(creator, order + "/simulate-payment", null).statusCode());
-        assertEquals("PENDING", payment(staff, orderId).path("status").asString());
+        var paymentRow = payment(staff, orderId);
+        assertEquals("PENDING", paymentRow.path("status").asString());
+        String staffOrder = "/api/admin/distribution/orders/" + paymentRow.path("orderId").asString();
+        var linkedApplication = ok(get(staff, staffOrder));
+        assertEquals(creator.id(), linkedApplication.path("userId").asString());
+        assertEquals("PENDING", linkedApplication.path("payment").asString());
+        assertTrue(linkedApplication.path("draft").isNull());
         assertEquals(409, post(creator, order + "/submit", Map.of("revision", 0)).statusCode());
         assertEquals(2, ok(get(staff, ADMIN + "?q=" + creator.id() + "&status=PENDING")).size());
 
@@ -110,6 +116,7 @@ class DistributionPaymentHttpTest {
         stripe.setSession(orderId, stripe.fact(orderId, "complete", "paid", 12500, ""));
         String event = notifyAndProcess("checkout.session.async_payment_succeeded", id);
         assertEquals("PAID", payment(staff, orderId).path("status").asString());
+        assertEquals("PAID_DRAFT", ok(get(staff, staffOrder)).path("stage").asString());
         long revision = ok(get(creator.http(), order)).path("revision").asLong();
         assertEquals(1, revision);
         assertEquals(200, signedCallback(event).statusCode());
@@ -125,6 +132,9 @@ class DistributionPaymentHttpTest {
                 "X-XSRF-TOKEN", creator.csrf()));
         ok(post(creator, order + "/submit", Map.of("revision", saved.path("revision").asLong())));
         assertEquals(orderId, ok(get(staff, "/api/admin/distribution/orders")).get(0).path("id").asString());
+        var submitted = ok(get(staff, staffOrder));
+        assertEquals("SUBMITTED", submitted.path("stage").asString());
+        String audioSnapshot = submitted.path("audio").asString();
 
         ok(post(creator, ORDERS + "/" + secondOrder + "/checkout", null));
         stripe.setSession(secondOrder, stripe.fact(secondOrder, "complete", "unpaid", 12500, "insufficient_funds"));
@@ -149,6 +159,12 @@ class DistributionPaymentHttpTest {
         assertEquals("PARTIALLY_REFUNDED", payment(staff, orderId).path("refundStatus").asString());
         assertEquals(20.0, payment(staff, orderId).path("refundedAmount").asDouble());
         assertEquals("PARTIALLY_REFUNDED", ok(get(creator.http(), order)).path("payment").asString());
+        var held = ok(get(staff, staffOrder));
+        assertEquals("PAYMENT_HOLD", held.path("stage").asString());
+        assertEquals(audioSnapshot, held.path("audio").asString());
+        String staffCsrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asString();
+        assertEquals(409, send(staff, "PUT", staffOrder + "/review",
+                Map.of("revision", held.path("revision").asLong(), "review", "APPROVED"), "X-CSRF-TOKEN", staffCsrf).statusCode());
 
         String secondRefund = "re_full123456";
         stripe.setRefund(secondRefund, orderId, 10500, "succeeded");
@@ -291,7 +307,8 @@ class DistributionPaymentHttpTest {
                     if (!connection.getMetaData().getURL().startsWith("jdbc:h2:mem:formal_distribution_contract"))
                         throw new IllegalStateException("Formal payment contract tests require their isolated H2 database.");
                 }
-                new ResourceDatabasePopulator(new ClassPathResource("db/distribution/V1__orders_and_payments.sql")).execute(source);
+                new ResourceDatabasePopulator(new ClassPathResource("db/distribution/V1__orders_and_payments.sql"),
+                        new ClassPathResource("db/distribution/V2__operations_workbench.sql")).execute(source);
             };
         }
     }

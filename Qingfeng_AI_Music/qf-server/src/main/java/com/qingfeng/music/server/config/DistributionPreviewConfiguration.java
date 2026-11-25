@@ -28,7 +28,8 @@ public class DistributionPreviewConfiguration {
             if (!connection.getMetaData().getURL().startsWith("jdbc:h2:mem:"))
                 throw new IllegalStateException("Distribution simulation requires an isolated H2 memory database.");
         }
-        new ResourceDatabasePopulator(new ClassPathResource("db/preview/distribution.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("db/preview/distribution.sql"),
+                new ClassPathResource("db/distribution/V2__operations_workbench.sql")).execute(dataSource);
         return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers, Clock.systemUTC());
     }
 }

@@ -11,6 +11,16 @@ public record DistributionOrder(String id, long revision, Recording recording, L
     public enum Review { DRAFT, SUBMITTED, NEEDS_CHANGES, APPROVED, REJECTED }
     public enum Progress { WAITING_REVIEW, CHECKING, DELIVERED, LIVE, FAILED }
     public enum FileKind { AUDIO, COVER, EVIDENCE }
+    public enum WorkbenchStage { PAID_DRAFT, SUBMITTED, NEEDS_CHANGES, TO_DELIVER, APPROVED, REJECTED, PAYMENT_HOLD }
+
+    public WorkbenchStage workbenchStage() {
+        boolean funded = payment == Payment.PAID || payment == Payment.SIMULATED_PAID;
+        if (review == Review.DRAFT) return funded ? WorkbenchStage.PAID_DRAFT : null;
+        if (!funded) return WorkbenchStage.PAYMENT_HOLD;
+        if (review == Review.APPROVED && platforms.stream().anyMatch(platform -> platform.progress() == Progress.CHECKING))
+            return WorkbenchStage.TO_DELIVER;
+        return WorkbenchStage.valueOf(review.name());
+    }
 
     public record Recording(String workId, String assetId, String title, Integer version, String coverId) {}
     public record Platform(String id, int priceMinor, Progress progress, String note, String url) {}

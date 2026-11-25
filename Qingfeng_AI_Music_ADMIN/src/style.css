@@ -104,6 +104,9 @@ td:last-child { white-space: nowrap; }
 .summary dd { margin: 0; overflow-wrap: anywhere; }
 .distribution-detail { margin-top: 15px; }
 .distribution-detail .summary { margin-top: 0; }
+.distribution-history { margin: 0; padding-inline-start: 22px; }
+.distribution-history li { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.distribution-history p { margin: 4px 0; white-space: pre-wrap; }
 .field { display: grid; gap: 7px; margin: 13px 0; font-size: 14px; }
 .field textarea { font: inherit; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
 .platform-row { display: flex; align-items: center; justify-content: space-between; padding: 9px; margin-bottom: 6px; text-align: left; color: var(--ink); border: 1px solid var(--line); background: white; border-radius: 6px; }

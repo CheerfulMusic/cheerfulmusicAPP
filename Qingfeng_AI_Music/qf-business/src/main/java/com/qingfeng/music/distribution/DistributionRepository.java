@@ -1,5 +1,6 @@
 package com.qingfeng.music.distribution;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -9,10 +10,19 @@ public interface DistributionRepository {
     record Binary(Attachment attachment, byte[] bytes) {}
     record ReviewEntry(String owner, DistributionOrder order, DistributionOrder submission) {}
 
-    List<DistributionOrder> previewReviewQueue(int page);
+    record QueueFilter(String query, String stage, String platform) {}
+    record QueueItem(String owner, DistributionOrder order, String submittedTitle, String stage) {}
+    record QueuePage(List<QueueItem> items, boolean hasMore) {}
+    record Action(String staff, String type, String platform, String note, String url, String recipient, String receipt,
+                  Instant sentAt) {}
+    record Audit(long revision, Instant at, String staff, String operator, String type, String platform,
+                 String note, String url, String recipient, String receipt, Instant sentAt) {}
+
+    QueuePage reviewQueue(QueueFilter filter, int page);
+    List<Audit> reviewHistory(String id, long revision);
     Optional<ReviewEntry> previewReviewEntry(String id);
     Optional<Binary> previewReviewFile(String id, long submission, FileKind kind);
-    boolean updateReview(String owner, DistributionOrder order, String staff, String action, String platform);
+    boolean updateReview(String owner, DistributionOrder order, Action action);
 
     Optional<DistributionOrder> find(String owner, String id);
     Optional<DistributionOrder> findRequest(String owner, String requestKey);

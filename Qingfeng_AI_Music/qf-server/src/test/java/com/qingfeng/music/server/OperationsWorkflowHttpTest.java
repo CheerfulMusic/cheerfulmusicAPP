@@ -36,7 +36,8 @@ class OperationsWorkflowHttpTest {
     private static final String PUBLIC = "/api/public/editorial?surface=discover";
     private static final String FEATURED = "/api/admin/placements/discover.featured";
     private static final String DISTRIBUTION = "/api/app/distribution/orders";
-    private static final String QUEUE = "/api/admin/distribution-preview/orders";
+    private static final String STAFF_ORDERS = "/api/admin/distribution/orders";
+    private static final String QUEUE = "/api/admin/distribution/queue";
     private final ObjectMapper json = new ObjectMapper();
 
     @Autowired WorkApi works;
@@ -95,28 +96,47 @@ class OperationsWorkflowHttpTest {
         var asset = media.importAudio(owner, work.id(), new ByteArrayInputStream(audio));
         jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
         var started = ok(send(creator, "POST", DISTRIBUTION, Map.of("requestKey", UUID.randomUUID().toString(),
-                "workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify", "apple", "qq"),
+                "workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify", "apple"),
                 "termsVersion", DistributionService.TERMS), "X-XSRF-TOKEN", creatorCsrf));
         String id = started.path("id").asText();
         String creatorOrder = DISTRIBUTION + "/" + id;
-        String staffOrder = QUEUE + "/" + id;
+        String staffOrder = STAFF_ORDERS + "/" + id;
 
         var staff = loginStaff();
         String staffCsrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
         var paid = ok(send(creator, "POST", creatorOrder + "/simulate-payment", null, "X-XSRF-TOKEN", creatorCsrf));
         assertEquals("SIMULATED_PAID", paid.path("payment").asText());
-        assertTrue(ok(get(staff, QUEUE)).isEmpty());
-        assertEquals(404, get(staff, staffOrder).statusCode());
+        var draftList = ok(get(staff, QUEUE + "?q=" + id + "&stage=PAID_DRAFT")).path("items");
+        assertEquals(id, draftList.get(0).path("id").asText());
+        assertEquals(owner, draftList.get(0).path("userId").asText());
+        var unsubmitted = ok(get(staff, staffOrder));
+        assertTrue(unsubmitted.path("draft").isNull());
+        assertTrue(unsubmitted.path("audio").isNull());
+        assertEquals(404, get(staff, staffOrder + "/files/AUDIO?submission=1").statusCode());
+        jdbc.update("UPDATE ops_staff SET can_view_payments=FALSE");
+        try {
+            var redacted = ok(get(staff, QUEUE + "?q=" + id)).path("items").get(0);
+            assertTrue(redacted.path("totalMinor").isNull());
+            assertEquals("SIMULATED_PAID", redacted.path("payment").asText());
+            assertEquals(403, get(staff, "/api/admin/payments").statusCode());
+        } finally {
+            jdbc.update("UPDATE ops_staff SET can_view_payments=TRUE");
+        }
         assertEquals(401, get(creator, QUEUE).statusCode());
 
         var first = submit(creator, creatorCsrf, creatorOrder, paid.path("revision").asLong(), "第一次送审");
-        assertEquals(id, ok(get(staff, QUEUE)).get(0).path("id").asText());
+        assertEquals(id, ok(get(staff, QUEUE + "?q=" + id + "&stage=SUBMITTED")).path("items").get(0).path("id").asText());
         var detail = ok(get(staff, staffOrder));
         assertEquals("第一次送审", detail.path("draft").path("title").asText());
         String firstAudio = detail.path("audio").asText();
         var recording = staff.send(HttpRequest.newBuilder(uri(firstAudio)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, recording.statusCode());
         assertArrayEquals(audio, recording.body());
+        var download = get(staff, firstAudio + "&download=true");
+        assertEquals(200, download.statusCode());
+        var disposition = download.headers().firstValue("Content-Disposition").orElseThrow();
+        assertTrue(disposition.startsWith("attachment"));
+        assertTrue(disposition.contains("release-audio.wav"));
         assertEquals(401, get(creator, firstAudio).statusCode());
 
         var returned = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "NEEDS_CHANGES",
@@ -135,17 +155,65 @@ class OperationsWorkflowHttpTest {
         var approved = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", second, "review", "APPROVED"),
                 "X-CSRF-TOKEN", staffCsrf));
         assertEquals("补充后的资料", approved.path("draft").path("title").asText());
+        assertEquals(400, send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", approved.path("revision").asLong(),
+                "progress", "DELIVERED"), "X-CSRF-TOKEN", staffCsrf).statusCode());
+        String sentAt = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
         var delivered = ok(send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", approved.path("revision").asLong(),
-                "progress", "DELIVERED"), "X-CSRF-TOKEN", staffCsrf));
-        ok(send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", delivered.path("revision").asLong(),
+                "progress", "DELIVERED", "recipient", "spotify@example.test", "receipt", "mail-001", "sentAt", sentAt), "X-CSRF-TOKEN", staffCsrf));
+        assertTrue(ok(get(staff, QUEUE + "?q=" + id + "&stage=TO_DELIVER&platform=spotify")).path("items").isEmpty());
+        assertEquals(1, ok(get(staff, QUEUE + "?q=" + id + "&stage=TO_DELIVER&platform=apple")).path("items").size());
+        var live = ok(send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", delivered.path("revision").asLong(),
                 "progress", "LIVE", "url", "https://example.test/music/preview"), "X-CSRF-TOKEN", staffCsrf));
-
+        var failed = ok(send(staff, "PUT", staffOrder + "/platforms/apple", Map.of("revision", live.path("revision").asLong(),
+                "progress", "FAILED", "note", "封面需要补充信息", "receipt", "apple-ack-001"), "X-CSRF-TOKEN", staffCsrf));
         var visible = ok(get(creator, creatorOrder));
         assertEquals("APPROVED", visible.path("review").asText());
         assertEquals("LIVE", visible.path("platforms").get(0).path("progress").asText());
-        assertEquals("CHECKING", visible.path("platforms").get(1).path("progress").asText());
-        assertEquals("CHECKING", visible.path("platforms").get(2).path("progress").asText());
-        assertEquals(4L, jdbc.queryForObject("SELECT COUNT(*) FROM distribution_review_audit WHERE order_id=?", Long.class, id));
+        assertEquals("FAILED", visible.path("platforms").get(1).path("progress").asText());
+        assertEquals("封面需要补充信息", visible.path("platforms").get(1).path("note").asText());
+        assertFalse(visible.toString().contains("apple-ack-001"));
+        assertEquals("APPROVED", failed.path("stage").asText());
+
+        var retried = ok(send(staff, "PUT", staffOrder + "/platforms/apple", Map.of("revision", failed.path("revision").asLong(),
+                "progress", "CHECKING"), "X-CSRF-TOKEN", staffCsrf));
+        assertEquals("TO_DELIVER", retried.path("stage").asText());
+        var history = retried.path("history");
+        assertEquals(6, history.size());
+        assertEquals("CHECKING", history.get(0).path("type").asText());
+        assertEquals("apple-ack-001", history.get(1).path("receipt").asText());
+        assertEquals("封面需要补充信息", history.get(1).path("note").asText());
+        assertEquals("https://example.test/music/preview", history.get(2).path("url").asText());
+        assertEquals("spotify@example.test", history.get(3).path("recipient").asText());
+        assertEquals("mail-001", history.get(3).path("receipt").asText());
+        assertEquals(sentAt, history.get(3).path("sentAt").asText());
+        assertEquals("演示运营员工", history.get(3).path("operator").asText());
+        assertEquals(6L, jdbc.queryForObject("SELECT COUNT(*) FROM distribution_review_audit WHERE order_id=?", Long.class, id));
+    }
+
+    @Test void queueFiltersBeforePaginationByOwnerTitleAndChannel() throws Exception {
+        var creator = browser();
+        String csrf = ok(get(creator, "/api/public/csrf")).path("token").asText();
+        String owner = ok(send(creator, "POST", "/api/public/session", Map.of(), "X-XSRF-TOKEN", csrf)).path("creatorId").asText();
+        var work = works.create(owner, new WorkApi.Draft("", "", "", "", "", "Queue title 100%"));
+        var asset = media.importAudio(owner, work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+        jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
+        for (int i = 0; i < 22; i++) {
+            var order = ok(send(creator, "POST", DISTRIBUTION, Map.of("requestKey", UUID.randomUUID().toString(),
+                    "workId", work.id(), "assetId", asset.id(), "platforms", List.of(i == 0 ? "apple" : "spotify"),
+                    "termsVersion", DistributionService.TERMS), "X-XSRF-TOKEN", csrf));
+            ok(send(creator, "POST", DISTRIBUTION + "/" + order.path("id").asText() + "/simulate-payment",
+                    null, "X-XSRF-TOKEN", csrf));
+        }
+        var staff = loginStaff();
+        String scope = QUEUE + "?q=" + owner + "&stage=PAID_DRAFT&platform=spotify";
+        var first = ok(get(staff, scope));
+        assertEquals(20, first.path("items").size());
+        assertTrue(first.path("hasMore").asBoolean());
+        var second = ok(get(staff, scope + "&page=1"));
+        assertEquals(1, second.path("items").size());
+        assertFalse(second.path("hasMore").asBoolean());
+        assertEquals(1, ok(get(staff, QUEUE + "?q=100%25&platform=apple")).path("items").size());
+        assertEquals(400, get(staff, QUEUE + "?stage=INVALID").statusCode());
     }
 
     private long submit(HttpClient creator, String csrf, String order, long revision, String title) throws Exception {

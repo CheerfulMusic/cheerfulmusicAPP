@@ -12,7 +12,13 @@ const client = shallowRef<OperationsClient>(serverClient())
 const employee = ref<Employee>()
 const loading = ref(true)
 const error = ref('')
-const page = ref(location.hash.slice(1) || 'workspace')
+const hash = ref(location.hash.slice(1))
+const page = computed(() => hash.value.split('?', 1)[0] || 'workspace')
+const focusedOrder = computed(() => {
+  const query = hash.value.indexOf('?')
+  const id = query >= 0 ? new URLSearchParams(hash.value.slice(query + 1)).get('order') : null
+  return id && /^[A-Za-z0-9-]{1,64}$/.test(id) ? id : undefined
+})
 const groups = [
   { label: '', links: [{ key: 'workspace', name: '工作台', icon: '⌂' }] },
   { label: '内容运营', links: [
@@ -31,7 +37,7 @@ const groups = [
 ]
 const links = groups.flatMap(group => group.links)
 const active = computed(() => links.find(link => link.key === page.value) ?? links[0]!)
-const syncPage = () => { page.value = location.hash.slice(1) || 'workspace' }
+const syncPage = () => { hash.value = location.hash.slice(1) }
 const isEditorial = computed(() => ['featured', 'carousel', 'playlists', 'trending', 'history'].includes(active.value.key))
 
 async function load() {
@@ -88,8 +94,10 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       <div class="trail">运营后台 <span>›</span> {{ active.name }} <span v-if="demo" class="demo">本地演示</span></div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <EditorialView v-if="isEditorial" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
-      <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :client="client" @expired="sessionExpired" />
-      <DistributionView v-else-if="active.key === 'distribution' && employee.canReviewDistribution" :client="client" @expired="sessionExpired" />
+      <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="focusedOrder ?? ''"
+        :client="client" :order-id="focusedOrder" :can-review="employee.canReviewDistribution" @expired="sessionExpired" />
+      <DistributionView v-else-if="active.key === 'distribution' && employee.canReviewDistribution"
+        :client="client" :order-id="focusedOrder" :can-view-payments="employee.canViewPayments" @expired="sessionExpired" />
       <template v-else>
         <header class="page-head"><h1>{{ active.name }}</h1></header>
         <div v-if="active.key === 'workspace'" class="workbench">

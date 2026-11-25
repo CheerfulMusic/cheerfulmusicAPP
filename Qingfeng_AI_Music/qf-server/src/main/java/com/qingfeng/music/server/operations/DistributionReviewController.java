@@ -1,5 +1,8 @@
 package com.qingfeng.music.server.operations;
 
+import com.qingfeng.music.distribution.DistributionRepository.Audit;
+import com.qingfeng.music.distribution.DistributionRepository.QueueFilter;
+import com.qingfeng.music.distribution.DistributionRepository.QueueItem;
 import com.qingfeng.music.distribution.DistributionService;
 import java.util.List;
 import com.qingfeng.music.distribution.DistributionOrder.*;
@@ -8,9 +11,13 @@ import com.qingfeng.music.server.web.AudioResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.ByteArrayInputStream;
+import java.time.Instant;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -27,26 +34,49 @@ public class DistributionReviewController {
     private final OpsStaff staff;
     private final DistributionService distributions;
 
-    DistributionReviewController(OpsStaff staff, DistributionService distributions) {
+    private final Environment environment;
+
+    DistributionReviewController(OpsStaff staff, DistributionService distributions, Environment environment) {
         this.staff = staff;
         this.distributions = distributions;
+        this.environment = environment;
     }
 
     record Decision(@PositiveOrZero long revision, @NotNull Review review, @Size(max = 300) String note) {}
     record Delivery(@PositiveOrZero long revision, @NotNull Progress progress,
-                    @Size(max = 300) String note, @Size(max = 500) String url) {}
+                    @Size(max = 300) String note, @Size(max = 500) String url,
+                    @Email @Size(max = 320) String recipient, @Size(max = 300) String receipt, Instant sentAt) {}
 
-    record Summary(String id, String title, Integer version, Payment payment, Review review,
-                   String currency, int totalMinor, int platformCount) {}
-    record Detail(String id, long revision, Payment payment, Review review, String reviewNote, Recording recording, Draft draft,
-                  List<Platform> platforms, String audio, String cover, String evidence) {}
+    record Summary(String id, String userId, String title, Integer version, Payment payment, Review review,
+                   String stage, String currency, Integer totalMinor, int platformCount) {}
+    record Queue(List<Summary> items, boolean hasMore) {}
+    record RecordingView(String title, Integer version) {}
+    record Channel(String id, Progress progress, String note, String url, String recipient) {}
+    record Detail(String id, String userId, long revision, Payment payment, Review review, WorkbenchStage stage,
+                  String reviewNote, RecordingView recording, Draft draft, List<Channel> platforms,
+                  String audio, String cover, String evidence, List<Audit> history) {}
 
     @GetMapping("/orders")
     List<Summary> orders(Authentication authentication, @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
-        requireReviewer(authentication);
-        return distributions.previewReviewQueue(page).stream().map(order -> new Summary(order.id(), order.recording().title(),
-                order.recording().version(), order.payment(), order.review(), order.currency(), order.totalMinor(),
-                order.platforms().size())).toList();
+        return queue(authentication, "", null, "", page).items();
+    }
+
+    @GetMapping("/queue")
+    Queue queue(Authentication authentication,
+                @RequestParam(defaultValue = "") @Size(max = 100) String q,
+                @RequestParam(required = false) WorkbenchStage stage,
+                @RequestParam(defaultValue = "") @Pattern(regexp = "[a-z0-9-]{0,32}") String platform,
+                @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        var employee = requireReviewer(authentication);
+        var result = distributions.reviewQueue(new QueueFilter(q, stage == null ? "" : stage.name(), platform), page);
+        return new Queue(result.items().stream().map(item -> summary(item, employee.canViewPayments())).toList(), result.hasMore());
+    }
+
+    private static Summary summary(QueueItem item, boolean viewPayments) {
+        var order = item.order();
+        return new Summary(order.id(), item.owner(), item.submittedTitle() == null ? order.recording().title() : item.submittedTitle(),
+                order.recording().version(), order.payment(), order.review(), item.stage(),
+                viewPayments ? order.currency() : null, viewPayments ? order.totalMinor() : null, order.platforms().size());
     }
 
     @GetMapping("/orders/{id}")
@@ -57,51 +87,79 @@ public class DistributionReviewController {
 
     @PutMapping("/orders/{id}/review")
     Object review(Authentication authentication, @PathVariable String id, @Valid @RequestBody Decision decision) {
-        var staffId = requireReviewer(authentication);
+        var staffId = requireReviewer(authentication).id();
         return detail(distributions.previewReview(staffId, id, decision.revision(), decision.review(), decision.note()));
     }
 
     @PutMapping("/orders/{id}/platforms/{platform}")
     Object delivery(Authentication authentication, @PathVariable String id, @PathVariable String platform,
                     @Valid @RequestBody Delivery delivery) {
-        var staffId = requireReviewer(authentication);
-        return detail(distributions.previewPlatform(staffId, id, delivery.revision(), platform, delivery.progress(), delivery.note(), delivery.url()));
+        var staffId = requireReviewer(authentication).id();
+        return detail(distributions.previewPlatform(staffId, id, delivery.revision(), platform, delivery.progress(), delivery.note(), delivery.url(), delivery.recipient(), delivery.receipt(), delivery.sentAt()));
     }
 
     @GetMapping("/orders/{id}/files/{kind}")
     ResponseEntity<?> file(Authentication authentication, @PathVariable String id, @PathVariable FileKind kind,
                            @RequestParam @Positive long submission,
+                           @RequestParam(defaultValue = "false") boolean download,
                            @RequestHeader(name = "Range", required = false) String range) {
         requireReviewer(authentication);
         var file = distributions.previewReviewFile(id, submission, kind);
         if (kind == FileKind.AUDIO) {
             var media = new MediaApi.Content(file.bytes().length, file.attachment().contentType(), file.attachment().name(),
                     () -> new ByteArrayInputStream(file.bytes()));
-            var response = AudioResponse.from(media, false, range, null);
+            var response = AudioResponse.from(media, download, range,
+                    download ? downloadName(kind, file.attachment().contentType()) : null);
             return ResponseEntity.status(response.getStatusCode()).headers(response.getHeaders())
                     .cacheControl(CacheControl.noStore()).body(response.getBody());
         }
         var response = ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .contentType(org.springframework.http.MediaType.parseMediaType(file.attachment().contentType()))
                 .header("X-Content-Type-Options", "nosniff");
-        if (kind == FileKind.EVIDENCE) response.header("Content-Disposition", "attachment");
+        if (download || kind == FileKind.EVIDENCE) response.header(HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.attachment().filename(downloadName(kind, file.attachment().contentType())).build().toString());
         return response.body(file.bytes());
     }
 
-    private static Detail detail(DistributionService.ReviewView view) {
-        var order = view.current();
-        var submitted = view.submission();
-        String files = "/api/admin/distribution-preview/orders/" + order.id() + "/files/";
-        String query = "?submission=" + submitted.revision();
-        return new Detail(order.id(), order.revision(), order.payment(), order.review(), order.reviewNote(), order.recording(),
-                submitted.draft(), order.platforms(), files + "AUDIO" + query,
-                submitted.cover() == null ? null : files + "COVER" + query,
-                submitted.evidence() == null ? null : files + "EVIDENCE" + query);
+    private static String downloadName(FileKind kind, String contentType) {
+        String extension = switch (contentType) {
+            case "audio/mpeg", "audio/mp3" -> ".mp3";
+            case "audio/wav", "audio/x-wav" -> ".wav";
+            case "audio/mp4", "audio/x-m4a" -> ".m4a";
+            case "audio/aac" -> ".aac";
+            case "audio/ogg" -> ".ogg";
+            case "audio/flac" -> ".flac";
+            case "image/jpeg" -> ".jpg";
+            case "image/png" -> ".png";
+            case "image/webp" -> ".webp";
+            case "application/pdf" -> ".pdf";
+            default -> "";
+        };
+        return "release-" + kind.name().toLowerCase(java.util.Locale.ROOT) + extension;
     }
 
-    private String requireReviewer(Authentication authentication) {
+    private Detail detail(DistributionService.ReviewView view) {
+        var order = view.current();
+        var submitted = view.submission();
+        String files = "/api/admin/distribution/orders/" + order.id() + "/files/";
+        String query = submitted == null ? "" : "?submission=" + submitted.revision();
+        var channels = order.platforms().stream().map(platform -> new Channel(platform.id(), platform.progress(),
+                platform.note(), platform.url(), recipient(platform.id()))).toList();
+        return new Detail(order.id(), view.owner(), order.revision(), order.payment(), order.review(), order.workbenchStage(),
+                order.reviewNote(), new RecordingView(order.recording().title(), order.recording().version()),
+                submitted == null ? null : submitted.draft(), channels, submitted == null ? null : files + "AUDIO" + query,
+                submitted == null || submitted.cover() == null ? null : files + "COVER" + query,
+                submitted == null || submitted.evidence() == null ? null : files + "EVIDENCE" + query,
+                distributions.reviewHistory(order));
+    }
+
+    private String recipient(String platform) {
+        return environment.getProperty("qingfeng.distribution.delivery." + platform + ".recipient", "").strip();
+    }
+
+    private OpsStaff.Profile requireReviewer(Authentication authentication) {
         var employee = staff.require(authentication);
         if (!employee.canReviewDistribution()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        return employee.id();
+        return employee;
     }
 }
