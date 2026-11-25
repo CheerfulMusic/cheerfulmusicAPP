@@ -1,0 +1,255 @@
+package com.qingfeng.music.distribution;
+
+import com.qingfeng.music.common.exception.DomainException;
+import com.qingfeng.music.cover.api.CoverApi;
+import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.work.api.WorkApi;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.*;
+import java.util.regex.Pattern;
+
+import static com.qingfeng.music.distribution.DistributionOrder.*;
+import static com.qingfeng.music.distribution.DistributionRepository.Binary;
+
+public final class DistributionService {
+    public static final String TERMS = "preview-payment-v1";
+    public static final String AUTHORIZATION = "preview-authorization-v1";
+    private static final int UNIT_PRICE = 5_000;
+    private static final int MAX_AUDIO = 20 * 1024 * 1024;
+    private static final int MAX_ATTACHMENT = 5 * 1024 * 1024;
+    private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
+    private static final Set<String> AI_USES = Set.of("writing", "voice", "production", "artwork");
+    private static final List<Offer> OFFERS = List.of(
+            new Offer("spotify", UNIT_PRICE), new Offer("apple", UNIT_PRICE), new Offer("youtube", UNIT_PRICE),
+            new Offer("amazon", UNIT_PRICE), new Offer("tiktok", UNIT_PRICE), new Offer("qq", UNIT_PRICE),
+            new Offer("netease", UNIT_PRICE));
+
+    private final DistributionRepository repository;
+    private final WorkApi works;
+    private final MediaApi media;
+    private final CoverApi covers;
+    private final Clock clock;
+
+    public DistributionService(DistributionRepository repository, WorkApi works, MediaApi media, CoverApi covers, Clock clock) {
+        this.repository = repository;
+        this.works = works;
+        this.media = media;
+        this.covers = covers;
+        this.clock = clock;
+    }
+
+    public record Offer(String id, int priceMinor) {}
+    public record Catalog(String currency, List<Offer> platforms, String paymentTermsVersion, String authorizationVersion) {}
+    public record Songs(List<Recording> recordings, boolean hasMore) {}
+
+    public Catalog catalog() {
+        return new Catalog("CNY", OFFERS, TERMS, AUTHORIZATION);
+    }
+
+    public Songs songs(String owner, String workId, int page) {
+        List<WorkApi.Work> rows = workId == null ? works.list(owner, page) : List.of(works.get(owner, workId));
+        var recordings = new ArrayList<Recording>();
+        for (var work : rows) {
+            var playable = media.list(owner, work.id()).stream().filter(DistributionService::eligible).toList();
+            if (playable.isEmpty()) continue;
+            String cover = covers.state(owner, work.id()).currentCoverId();
+            for (var asset : playable) recordings.add(recording(work, asset, cover));
+        }
+        return new Songs(List.copyOf(recordings), workId == null && rows.size() == 20);
+    }
+
+    public DistributionOrder create(String owner, String requestKey, String workId, String assetId,
+                                    List<String> platformIds, String acceptedTerms) {
+        var selected = new HashSet<>(platformIds);
+        if (selected.isEmpty() || selected.size() != platformIds.size()) invalid("请选择至少一个发行平台。");
+        var platforms = OFFERS.stream().filter(offer -> selected.contains(offer.id()))
+                .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null)).toList();
+        if (platforms.size() != selected.size() || !TERMS.equals(acceptedTerms)) invalid("请核对平台及服务说明。");
+        var previous = repository.findRequest(owner, requestKey);
+        if (previous.isPresent()) return sameRequest(previous.get(), workId, assetId, selected);
+
+        var work = works.get(owner, workId);
+        var asset = media.get(owner, workId, assetId);
+        if (!eligible(asset)) invalid("请选择已生成并可试听的歌曲版本。");
+        String coverId = covers.state(owner, workId).currentCoverId();
+        var files = new EnumMap<FileKind, Binary>(FileKind.class);
+        files.put(FileKind.AUDIO, snapshot(media.open(owner, workId, assetId), MAX_AUDIO));
+        if (coverId != null) files.put(FileKind.COVER, snapshot(covers.open(owner, workId, coverId), MAX_ATTACHMENT));
+        var now = clock.instant();
+        var order = new DistributionOrder(UUID.randomUUID().toString(), 0, recording(work, asset, coverId),
+                platforms, "CNY", platforms.stream().mapToInt(Platform::priceMinor).sum(), Payment.PENDING, Review.DRAFT,
+                TERMS, Draft.initial(work.title()), coverId == null ? null : files.get(FileKind.COVER).attachment(),
+                null, null, List.of(new Event("CREATED", now)), now);
+        return sameRequest(repository.insertOrRead(owner, requestKey, order, files), workId, assetId, selected);
+    }
+
+    public DistributionOrder get(String owner, String id) {
+        return repository.find(owner, id).orElseThrow(() -> missing("发行申请不存在。"));
+    }
+
+    public List<DistributionOrder> list(String owner, int page) {
+        return repository.list(owner, page);
+    }
+
+    public Binary file(String owner, String id, FileKind kind) {
+        return repository.file(owner, id, kind).orElseThrow(() -> missing("发行文件不存在。"));
+    }
+
+    public DistributionOrder simulatePayment(String owner, String id) {
+        return transitionPayment(owner, id, Payment.SIMULATED_PAID, "SIMULATED_PAID");
+    }
+
+    public DistributionOrder cancelPayment(String owner, String id) {
+        return transitionPayment(owner, id, Payment.CANCELLED, "CANCELLED");
+    }
+
+    private DistributionOrder transitionPayment(String owner, String id, Payment payment, String event) {
+        var before = get(owner, id);
+        if (before.payment() == payment) return before;
+        if (before.payment() != Payment.PENDING) conflict();
+        var next = changed(before, payment, before.review(), before.draft(), before.cover(), before.evidence(), event);
+        if (repository.update(owner, next, null, null)) return next;
+        var actual = get(owner, id);
+        if (actual.payment() != payment) conflict();
+        return actual;
+    }
+
+    public DistributionOrder save(String owner, String id, long revision, Draft draft) {
+        var before = get(owner, id);
+        checkEditable(before, revision);
+        validate(draft);
+        return saveChange(owner, changed(before, before.payment(), before.review(), draft, before.cover(),
+                before.evidence(), null), null, null);
+    }
+
+    public DistributionOrder upload(String owner, String id, long revision, FileKind kind, InputStream input) throws IOException {
+        var before = get(owner, id);
+        checkEditable(before, revision);
+        if (kind == FileKind.AUDIO) invalid("录音版本已锁定。");
+        byte[] bytes = bounded(input, MAX_ATTACHMENT);
+        var attachment = attachment(kind, bytes);
+        return saveChange(owner, changed(before, before.payment(), before.review(), before.draft(),
+                kind == FileKind.COVER ? attachment : before.cover(),
+                kind == FileKind.EVIDENCE ? attachment : before.evidence(), null), kind, new Binary(attachment, bytes));
+    }
+
+    public DistributionOrder submit(String owner, String id, long revision) {
+        var before = get(owner, id);
+        if (before.review() == Review.SUBMITTED && before.revision() == revision + 1) return before;
+        checkEditable(before, revision);
+        var draft = before.draft();
+        validate(draft);
+        if (blank(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.applicant(), draft.email(),
+                draft.country(), draft.rights(), draft.coverRights(), draft.recordingOwner(), draft.compositionOwner())
+                || draft.explicit() == null || !AUTHORIZATION.equals(draft.authorizationVersion()))
+            invalid("请补全发行资料并确认授权声明。");
+        if ((!"owned".equals(draft.rights()) || "licensed".equals(draft.coverRights())) && before.evidence() == null)
+            invalid("请上传授权证明。");
+        var next = changed(before, before.payment(), Review.SUBMITTED, draft, before.cover(), before.evidence(), "SUBMITTED");
+        if (repository.update(owner, next, null, null)) return next;
+        var actual = get(owner, id);
+        if (actual.review() != Review.SUBMITTED || actual.revision() != revision + 1) conflict();
+        return actual;
+    }
+
+    private DistributionOrder saveChange(String owner, DistributionOrder next, FileKind kind, Binary file) {
+        if (!repository.update(owner, next, kind, file)) conflict();
+        return next;
+    }
+
+    private DistributionOrder changed(DistributionOrder order, Payment payment, Review review, Draft draft,
+                                      Attachment cover, Attachment evidence, String event) {
+        var events = new ArrayList<>(order.events());
+        if (event != null) events.add(new Event(event, clock.instant()));
+        return new DistributionOrder(order.id(), order.revision()+1, order.recording(), order.platforms(), order.currency(),
+                order.totalMinor(), payment, review, order.paymentTermsVersion(), draft, cover, evidence,
+                review == Review.NEEDS_CHANGES ? order.reviewNote() : null, List.copyOf(events), order.createdAt());
+    }
+
+    private static Recording recording(WorkApi.Work work, MediaApi.Asset asset, String cover) {
+        return new Recording(work.id(), asset.id(), work.title(), asset.versionNumber(), cover);
+    }
+
+    private static boolean eligible(MediaApi.Asset asset) {
+        return "GENERATED".equals(asset.origin()) && asset.byteSize() > 0;
+    }
+
+    private static DistributionOrder sameRequest(DistributionOrder order, String work, String asset, Set<String> platforms) {
+        if (!order.recording().workId().equals(work) || !order.recording().assetId().equals(asset)
+                || !new HashSet<>(order.platforms().stream().map(Platform::id).toList()).equals(platforms)) conflict();
+        return order;
+    }
+
+    private static void checkEditable(DistributionOrder order, long revision) {
+        if (order.payment() != Payment.SIMULATED_PAID || (order.review() != Review.DRAFT && order.review() != Review.NEEDS_CHANGES)
+                || order.revision() != revision) conflict();
+    }
+
+    private static void validate(Draft draft) {
+        for (String value : Arrays.asList(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.lyricist(),
+                draft.composer(), draft.applicant(), draft.email(), draft.country(), draft.rights(), draft.coverRights(),
+                draft.recordingOwner(), draft.compositionOwner(), draft.authorizationVersion(), draft.requestedDate())) {
+            if (value != null && (value.length() > 200 || value.chars().anyMatch(Character::isISOControl))) invalid("请核对资料长度。");
+        }
+        if (!blank(draft.email()) && !EMAIL.matcher(draft.email()).matches()) invalid("请输入有效的邮箱地址。");
+        if (!blank(draft.requestedDate())) {
+            try { LocalDate.parse(draft.requestedDate()); }
+            catch (DateTimeParseException error) { invalid("请输入有效的期望发行日。"); }
+        }
+        checkOption(draft.rights(), Set.of("owned", "licensed", "cover"));
+        checkOption(draft.coverRights(), Set.of("owned", "licensed"));
+        checkOption(draft.authorizationVersion(), Set.of(AUTHORIZATION));
+        if (draft.aiUses() == null || draft.aiUses().size() > AI_USES.size()
+                || draft.aiUses().stream().anyMatch(value -> value == null || !AI_USES.contains(value))) invalid("请选择有效的 AI 参与项。");
+    }
+
+    private static void checkOption(String value, Set<String> options) {
+        if (!blank(value) && !options.contains(value)) invalid("请选择有效的资料选项。");
+    }
+
+    private static boolean blank(String... values) {
+        return Arrays.stream(values).anyMatch(value -> value == null || value.isBlank());
+    }
+
+    private static Binary snapshot(MediaApi.Content content, int limit) {
+        if (content.size() > limit) invalid("录音或封面超过发行预览的文件大小限制。");
+        try (var stream = content.source().open()) {
+            byte[] bytes = bounded(stream, limit);
+            if (bytes.length != content.size()) invalid("录音或封面读取不完整，请重试。");
+            return new Binary(new Attachment(content.filename(), content.contentType()), bytes);
+        } catch (IOException error) {
+            throw new DomainException("DISTRIBUTION_MEDIA_UNAVAILABLE", "录音或封面暂时无法读取，请稍后重试。");
+        }
+    }
+
+    private static byte[] bounded(InputStream stream, int limit) throws IOException {
+        byte[] bytes = stream.readNBytes(limit + 1);
+        if (bytes.length == 0 || bytes.length > limit) invalid("文件为空或超过大小限制。");
+        return bytes;
+    }
+
+    private static Attachment attachment(FileKind kind, byte[] bytes) {
+        if (startsWith(bytes, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+            return new Attachment(kind == FileKind.COVER ? "cover.png" : "authorization.png", "image/png");
+        if (startsWith(bytes, 0xff, 0xd8, 0xff))
+            return new Attachment(kind == FileKind.COVER ? "cover.jpg" : "authorization.jpg", "image/jpeg");
+        if (kind == FileKind.EVIDENCE && startsWith(bytes, 0x25, 0x50, 0x44, 0x46, 0x2d))
+            return new Attachment("authorization.pdf", "application/pdf");
+        throw new DomainException("INVALID_DISTRIBUTION", "封面支持 JPG、PNG，授权材料另支持 PDF。");
+    }
+
+    private static boolean startsWith(byte[] bytes, int... prefix) {
+        if (bytes.length < prefix.length) return false;
+        for (int index = 0; index < prefix.length; index++) if (Byte.toUnsignedInt(bytes[index]) != prefix[index]) return false;
+        return true;
+    }
+
+    private static void invalid(String detail) { throw new DomainException("INVALID_DISTRIBUTION", detail); }
+    private static void conflict() { throw new DomainException("DISTRIBUTION_CONFLICT", "发行申请状态已变更，请刷新后重试。"); }
+    private static DomainException missing(String detail) { return new DomainException("DISTRIBUTION_NOT_FOUND", detail); }
+}

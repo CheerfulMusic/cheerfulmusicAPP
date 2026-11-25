@@ -2,6 +2,28 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "DistributionController",
+      "source": "com/qingfeng/music/server/web/app/DistributionController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/distribution\")",
+        "@GetMapping(\"/catalog\")",
+        "@GetMapping(\"/songs\")",
+        "@PostMapping(\"/orders\")",
+        "@GetMapping(\"/orders\")",
+        "@GetMapping(\"/orders/{id}\")",
+        "@PostMapping(\"/orders/{id}/simulate-payment\")",
+        "@PostMapping(\"/orders/{id}/cancel-payment\")",
+        "@PutMapping(\"/orders/{id}/draft\")",
+        "@PostMapping(\"/orders/{id}/submit\")",
+        "@PostMapping(path = \"/orders/{id}/files/{kind}\", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)",
+        "@GetMapping(\"/orders/{id}/files/{kind}\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Creator-only distribution preview including orders, simulated payment, private attachments and submission"
+      ]
+    },
+    {
       "controller": "InviteGateController",
       "source": "com/qingfeng/music/server/invite/InviteGateController.java",
       "mappingDeclarations": [
