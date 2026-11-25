@@ -9,13 +9,14 @@ import { setLocale } from '../src/shared/i18n'
 import type { PlayableTrack } from '../src/shared/player/store'
 
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(), shelves: vi.fn(), profile: vi.fn(), record: vi.fn(), queue: vi.fn(), toggle: vi.fn(),
+  list: vi.fn(), shelves: vi.fn(), profile: vi.fn(), record: vi.fn(), queue: vi.fn(), toggle: vi.fn(), editorial: vi.fn(),
   player: { current: null as PlayableTrack | null, playing: false, starting: false, duration: 0, time: 0 },
 }))
 vi.mock('../src/modules/artist/api/artist', async original => ({
   ...await original<typeof import('../src/modules/artist/api/artist')>(),
   listDiscoverSongs: mocks.list, getDiscoverShelves: mocks.shelves, getPublicArtist: mocks.profile, recordDiscoverPlay: mocks.record,
 }))
+vi.mock('../src/shared/http/editorial', () => ({ loadEditorialPage: mocks.editorial }))
 vi.mock('../src/shared/player/store', () => ({
   usePlayer: () => Object.assign(mocks.player, { setQueue: mocks.queue, toggle: mocks.toggle }),
 }))
@@ -48,6 +49,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   Object.assign(mocks.player, { current: null, playing: false, starting: false, duration: 0 })
   mocks.record.mockResolvedValue(undefined)
+  mocks.editorial.mockResolvedValue({})
   mocks.shelves.mockResolvedValue(shelfData([song('popular')]))
   mocks.profile.mockResolvedValue({
     stageName: 'SergioBeats',
@@ -73,6 +75,18 @@ afterEach(() => {
 })
 
 describe('Discover editorial layout with real content', () => {
+  it('preserves a published empty featured shelf and disables a published empty carousel', async () => {
+    mocks.editorial.mockResolvedValue({
+      'discover.featured': { enabled: true, version: 1, tracks: [] },
+      'discover.carousel': { enabled: false, version: 1, tracks: [] },
+    })
+    const wrapper = await open()
+    expect(mocks.editorial).toHaveBeenCalledWith('discover')
+    expect(wrapper.find('.discover-hero').exists()).toBe(false)
+    expect(wrapper.get('#discover-featured').text()).not.toContain('歌曲featured')
+    expect(wrapper.get('#discover-today').text()).toContain('歌曲popular')
+  })
+
   it('keeps covers tied to the song across shelves and uses dedicated artwork for Global Pop previews', async () => {
     const crossroads = song('0a67006e-997d-49b1-a162-a1a02f424c91')
     crossroads.song.title = '路口相逢'
