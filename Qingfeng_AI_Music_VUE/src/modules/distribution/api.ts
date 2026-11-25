@@ -1,8 +1,13 @@
 import { apiUrl, ensureCreator, requestJson, uploadForm } from '../../shared/http/api-client'
 import { locale } from '../../shared/i18n'
 import { platform } from '../../platform'
+import { browserDistributionApi, browserDistributionFile, sampleMedia } from './browser-preview'
 
-export const distributionPreview = import.meta.env.DEV && import.meta.env.VITE_DISTRIBUTION_PREVIEW === 'true' && platform.kind === 'web'
+const localWeb = import.meta.env.DEV && platform.kind === 'web' && typeof window !== 'undefined'
+export const distributionServerPreview = localWeb && import.meta.env.VITE_DISTRIBUTION_PREVIEW === 'true'
+export const distributionBrowserPreview = localWeb && !distributionServerPreview
+  && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+export const distributionPreview = distributionServerPreview || distributionBrowserPreview
 export const copy = (zh: string, en: string) => locale.value === 'en' ? en : zh
 
 export interface Recording { workId: string; assetId: string; title: string; version: number | null; coverId: string | null }
@@ -31,7 +36,7 @@ async function call<T>(url: string, method = 'GET', body?: unknown) {
   return requestJson<T>(url, method, body, 30000)
 }
 
-export const distributionApi = {
+const serverDistributionApi = {
   catalog: () => call<Catalog>(root + '/catalog'),
   samples: () => call<{ recordings: Recording[]; hasMore: boolean }>(root + '/preview-songs', 'POST'),
   songs: (page: number, workId?: string) => {
@@ -54,8 +59,13 @@ export const distributionApi = {
   },
 }
 
+export const distributionApi: typeof serverDistributionApi = distributionBrowserPreview ? browserDistributionApi : serverDistributionApi
+
 export const distributionFile = (order: Order, kind: 'AUDIO' | 'COVER' | 'EVIDENCE') =>
-  apiUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)
+  distributionBrowserPreview ? browserDistributionFile(order, kind) : apiUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)
+
+export const distributionSampleMedia = (recording: Recording, kind: 'AUDIO' | 'COVER') =>
+  distributionBrowserPreview ? sampleMedia(recording, kind) : undefined
 
 const platformDisplay: Record<string, [string, string, string, string]> = {
   spotify: ['Spotify', '≋', '#d9f8e3', '#15693a'],

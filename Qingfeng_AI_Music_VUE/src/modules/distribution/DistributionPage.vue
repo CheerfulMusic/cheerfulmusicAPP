@@ -7,7 +7,8 @@ import { audioUrl } from '../works/api/detail'
 import DistributionDraft from './DistributionDraft.vue'
 import PlatformMark from './PlatformMark.vue'
 import {
-  copy as c, distributionApi, distributionFile, platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
+  copy as c, distributionApi, distributionBrowserPreview, distributionFile, distributionSampleMedia,
+  platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
   type Catalog, type Draft, type Order, type Recording,
 } from './api'
 import './distribution.css'
@@ -65,6 +66,8 @@ function versionText(recording: Recording) {
 }
 function cover(recording: Recording, snapshot?: Order) {
   if (snapshot) return snapshot.cover ? distributionFile(snapshot, 'COVER') : fallbackCover
+  const sample = distributionSampleMedia(recording, 'COVER')
+  if (sample) return sample
   return recording.coverId
     ? apiUrl('app/works/' + encodeURIComponent(recording.workId) + '/covers/' + encodeURIComponent(recording.coverId))
     : fallbackCover
@@ -318,6 +321,9 @@ function eventName(type: string) {
     </nav>
     <RouterLink v-if="screen === 'detail'" class="distribution-back" :to="{ name: 'distribution-list' }">‹ {{ c('我的发行', 'My releases') }}</RouterLink>
     <h1 ref="heading" tabindex="-1">{{ title }}</h1>
+    <p v-if="distributionBrowserPreview" class="distribution-subtitle">
+      {{ c('本地模拟。请使用示例歌曲和资料，测试订单仅保存在当前浏览器。', 'Local simulation. Use sample recordings and details. Test orders stay in this browser.') }}
+    </p>
     <p v-if="screen === 'apply' && step === 3" class="distribution-subtitle">{{ c('所选平台共用这份发行资料。', 'The selected platforms share this application.') }}</p>
     <p v-if="loading" role="status">{{ c('正在读取发行信息…', 'Loading release information…') }}</p>
     <div v-if="error" class="distribution-error" role="alert">
@@ -423,7 +429,8 @@ function eventName(type: string) {
             <p class="distribution-subtitle">{{ c('已选歌曲', 'Selected recording') }}</p>
             <h2>{{ currentSong.title }}</h2>
             <p class="distribution-subtitle">{{ versionText(currentSong) }}</p>
-            <audio v-if="step === 0" ref="previewAudio" :key="currentSong.assetId" :src="audioUrl(currentSong.workId, currentSong.assetId)" controls preload="metadata"
+            <audio v-if="step === 0" ref="previewAudio" :key="currentSong.assetId"
+              :src="distributionSampleMedia(currentSong, 'AUDIO') ?? audioUrl(currentSong.workId, currentSong.assetId)" controls preload="metadata"
               :aria-label="c('试听所选录音', 'Preview selected recording')"
               @loadedmetadata="durations[currentSong.assetId] = ($event.target as HTMLAudioElement).duration"
               @play="previewPlaying = true" @pause="previewPlaying = false" @ended="previewPlaying = false"></audio>
