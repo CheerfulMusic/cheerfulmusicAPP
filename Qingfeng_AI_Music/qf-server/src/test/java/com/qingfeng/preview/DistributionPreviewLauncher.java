@@ -25,12 +25,14 @@ public final class DistributionPreviewLauncher {
     private DistributionPreviewLauncher() {}
 
     public static void main(String[] args) {
-        if (args.length != 1) throw new IllegalArgumentException("Pass the repository's public/media directory.");
+        if (args.length < 1 || args.length > 2)
+            throw new IllegalArgumentException("Pass the repository's public/media directory and optionally the preview port.");
+        int port = args.length == 2 ? Integer.parseInt(args[1]) : 18080;
         new SpringApplicationBuilder(MusicApplication.class, Fixture.class).run(
                 "--spring.config.location=classpath:/", "--spring.profiles.active=test",
                 "--spring.datasource.url=jdbc:h2:mem:distribution_preview;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "--spring.datasource.username=sa", "--spring.datasource.password=",
-                "--server.address=127.0.0.1", "--server.port=18080",
+                "--server.address=127.0.0.1", "--server.port=" + port,
                 "--qingfeng.invite-gate.enabled=false", "--qingfeng.distribution.preview-enabled=true",
                 "--qingfeng.distribution.preview-media-directory=" + Path.of(args[0]).toAbsolutePath());
     }

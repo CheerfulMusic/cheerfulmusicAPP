@@ -1,0 +1,19 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Distribution Preview - Frontend" type="js.build_tools.npm" factoryName="npm">
+    <package-json value="$PROJECT_DIR$/../Qingfeng_AI_Music_VUE/package.json" />
+    <command value="run" />
+    <scripts>
+      <script value="dev" />
+    </scripts>
+    <arguments value="-- --port 15175" />
+    <node-interpreter value="project" />
+    <envs>
+      <env name="VITE_DISTRIBUTION_PREVIEW" value="true" />
+      <env name="VITE_API_BASE_URL" value="/api" />
+      <env name="VITE_API_PROXY_TARGET" value="http://127.0.0.1:18081" />
+      <env name="TEMP" value="$PROJECT_DIR$/qf-server/target" />
+      <env name="TMP" value="$PROJECT_DIR$/qf-server/target" />
+    </envs>
+    <method v="2" />
+  </configuration>
+</component>
