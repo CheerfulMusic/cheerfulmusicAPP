@@ -1,14 +1,13 @@
 export const siteName = 'Cheerful Music'
 const creatorHeadline = 'Everyone Can Be a Creator'
-const chineseHomeHeadline = '青风音乐｜把你的歌词做成歌'
 const englishHomeTitle = 'Cheerful Music | Turn Your Lyrics into a Song with AI'
 
 export const homeSeo = {
   'zh-CN': {
     path: '/',
-    heading: chineseHomeHeadline,
+    heading: '青妙AI | 做自己的歌',
     invitePrompt: '输入邀请码即可开始创作。',
-    searchTitle: chineseHomeHeadline,
+    searchTitle: '青风音乐｜把你的歌词做成歌',
     description: '青风音乐（Cheerful Music）是 AI 音乐创作平台。写下歌词或故事，选好曲风和人声，就能生成、试听和分享自己的歌。',
   },
   en: {

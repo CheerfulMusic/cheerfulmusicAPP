@@ -33,7 +33,7 @@ it('automatically opens the homepage invite with the localized product name', as
  try {
   await nextTick()
   expect(show).toHaveBeenCalled()
-  expect(host.querySelector('h1')?.textContent).toBe('青风音乐｜把你的歌词做成歌')
+  expect(host.querySelector('h1')?.textContent).toBe('青妙AI | 做自己的歌')
   expect(host.querySelector('.beta-access-intro')?.textContent).toContain('青风音乐（Cheerful Music）')
   setLocale('en')
   await nextTick()
