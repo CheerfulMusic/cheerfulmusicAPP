@@ -1,0 +1,34 @@
+package com.qingfeng.music.server.config;
+
+import com.qingfeng.music.cover.api.CoverApi;
+import com.qingfeng.music.distribution.DistributionService;
+import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionRepository;
+import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.work.api.WorkApi;
+import java.sql.SQLException;
+import java.time.Clock;
+import javax.sql.DataSource;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Configuration
+@Profile("test & !mysql")
+@ConditionalOnProperty(name = "qingfeng.distribution.preview-enabled", havingValue = "true")
+public class DistributionPreviewConfiguration {
+    @Bean
+    DistributionService distributionService(DataSource dataSource, JdbcTemplate jdbc, TransactionTemplate transactions,
+                                            WorkApi works, MediaApi media, CoverApi covers) throws SQLException {
+        try (var connection = dataSource.getConnection()) {
+            if (!connection.getMetaData().getURL().startsWith("jdbc:h2:mem:"))
+                throw new IllegalStateException("Distribution simulation requires an isolated H2 memory database.");
+        }
+        new ResourceDatabasePopulator(new ClassPathResource("db/preview/distribution.sql")).execute(dataSource);
+        return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers, Clock.systemUTC());
+    }
+}

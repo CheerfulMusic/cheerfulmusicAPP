@@ -1,0 +1,512 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { apiUrl, ApiError } from '../../shared/http/api-client'
+import { formatDate, t } from '../../shared/i18n'
+import { audioUrl } from '../works/api/detail'
+import DistributionDraft from './DistributionDraft.vue'
+import PlatformMark from './PlatformMark.vue'
+import {
+  copy as c, distributionApi, distributionBrowserPreview, distributionFile, distributionSampleMedia,
+  platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
+  type Catalog, type Draft, type Order, type Recording,
+} from './api'
+import './distribution.css'
+
+const route = useRoute()
+const router = useRouter()
+const fallbackCover = '/brand/share-default-cover.png'
+const screen = computed(() => route.name === 'distribution-list' ? 'list' : route.name === 'distribution-detail' ? 'detail' : 'apply')
+const stageLabels = computed(() => [
+  c('选择歌曲', 'Choose song'), c('选择平台', 'Choose platforms'), c('确认支付', 'Payment'),
+  c('填写资料', 'Release details'), c('提交审核', 'Submit for review'),
+])
+const step = ref(0)
+const heading = ref<HTMLElement>()
+const catalog = ref<Catalog>()
+const order = ref<Order>()
+const draft = ref<Draft>()
+const songs = ref<Recording[]>([])
+const selected = ref<Recording>()
+const previewAudio = ref<HTMLAudioElement>()
+const previewPlaying = ref(false)
+const durations = ref<Record<string, number>>({})
+const platforms = ref<string[]>([])
+const orders = ref<Order[]>([])
+const page = ref(0)
+const more = ref(false)
+const search = ref('')
+const termsAccepted = ref(false)
+const loading = ref(false)
+const busy = ref(false)
+const error = ref('')
+const feedback = ref('')
+let loadSequence = 0
+let lastRequest = { signature: '', key: '' }
+let autoPayId = ''
+const requestStorageKey = 'qingfeng.distribution.pending-checkout'
+
+const currentSong = computed(() => order.value?.recording ?? selected.value)
+const selectedOffers = computed(() => order.value?.platforms ?? catalog.value?.platforms.filter(row => platforms.value.includes(row.id)) ?? [])
+const total = computed(() => order.value?.totalMinor ?? selectedOffers.value.reduce((sum, row) => sum + row.priceMinor, 0))
+const availableSongs = computed(() => songs.value.filter(song => song.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
+const allPlatforms = computed(() => !!catalog.value?.platforms.length && platforms.value.length === catalog.value.platforms.length)
+const readyPlatforms = computed(() => order.value?.platforms.filter(p => order.value?.review === 'APPROVED' && p.progress === 'LIVE').length ?? 0)
+const editable = computed(() => order.value?.payment === 'SIMULATED_PAID' && ['DRAFT', 'NEEDS_CHANGES'].includes(order.value.review))
+const title = computed(() => {
+  if (screen.value === 'list') return c('我的发行', 'My releases')
+  if (screen.value === 'detail') return c('发行详情', 'Release details')
+  return [c('全球发行', 'Worldwide distribution'), c('全球发行', 'Worldwide distribution'),
+    c('确认订单', 'Confirm order'), c('填写发行资料', 'Release application'), c('核对资料', 'Review application')][step.value]
+})
+
+function routeValue(value: unknown) { return typeof value === 'string' ? value : undefined }
+function versionText(recording: Recording) {
+  return recording.version == null ? c('录音版本', 'Recording version') : c('版本 ', 'Version ') + recording.version
+}
+function cover(recording: Recording, snapshot?: Order) {
+  if (snapshot) return snapshot.cover ? distributionFile(snapshot, 'COVER') : fallbackCover
+  const sample = distributionSampleMedia(recording, 'COVER')
+  if (sample) return sample
+  return recording.coverId
+    ? apiUrl('app/works/' + encodeURIComponent(recording.workId) + '/covers/' + encodeURIComponent(recording.coverId))
+    : fallbackCover
+}
+function coverFallback(event: Event) {
+  const image = event.target as HTMLImageElement
+  if (!image.src.endsWith(fallbackCover)) image.src = fallbackCover
+}
+function applyRoute(id: string) { return { name: 'distribution-apply', params: { id } } }
+function detailRoute(id: string) { return { name: 'distribution-detail', params: { id } } }
+function message(cause: unknown) {
+  return cause instanceof ApiError ? t(cause.message) : c('操作失败，请稍后重试。', 'Something went wrong. Try again.')
+}
+function assignOrder(value: Order) {
+  order.value = value
+  draft.value = { ...value.draft, aiUses: [...value.draft.aiUses] }
+}
+async function focusHeading() { await nextTick(); heading.value?.focus() }
+function advance(value: number) {
+  previewAudio.value?.pause()
+  step.value = value
+  error.value = ''
+  feedback.value = ''
+  void focusHeading()
+}
+watch(selected, () => { previewAudio.value?.pause(); previewPlaying.value = false }, { flush: 'sync' })
+onBeforeUnmount(() => { previewAudio.value?.pause() })
+
+function durationText(value?: number) {
+  if (!value || !Number.isFinite(value)) return ''
+  const seconds = Math.floor(value)
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+}
+async function preview(song: Recording) {
+  if (selected.value?.assetId === song.assetId && previewPlaying.value) { previewAudio.value?.pause(); return }
+  selected.value = song
+  await nextTick()
+  try { await previewAudio.value?.play() }
+  catch {
+    if (step.value === 0 && selected.value?.assetId === song.assetId)
+      error.value = c('暂时无法试听这首歌。', 'This recording cannot be played right now.')
+  }
+}
+
+async function load() {
+  const turn = ++loadSequence
+  const mode = screen.value
+  const id = routeValue(route.params.id)
+  const work = routeValue(route.query.work)
+  const asset = routeValue(route.query.asset)
+  loading.value = true
+  busy.value = false
+  error.value = ''
+  feedback.value = ''
+  page.value = 0
+  more.value = false
+  order.value = undefined
+  draft.value = undefined
+  selected.value = undefined
+  platforms.value = []
+  termsAccepted.value = false
+  songs.value = []
+  orders.value = []
+  search.value = ''
+  try {
+    if (mode === 'list') {
+      const result = await distributionApi.list(0)
+      if (turn !== loadSequence) return
+      orders.value = result
+      more.value = result.length === 20
+      return
+    }
+    if (mode === 'detail' && id) {
+      const result = await distributionApi.get(id)
+      if (turn === loadSequence) assignOrder(result)
+      return
+    }
+    const available = await distributionApi.catalog()
+    if (turn !== loadSequence) return
+    catalog.value = available
+    if (id) {
+      const result = await distributionApi.get(id)
+      if (turn !== loadSequence) return
+      assignOrder(result)
+      if (result.payment === 'PENDING') {
+        step.value = 2
+        if (autoPayId === id) {
+          autoPayId = ''
+          const paid = await distributionApi.pay(id)
+          if (turn !== loadSequence) return
+          assignOrder(paid)
+          step.value = 3
+        }
+      }
+      else if (editable.value) step.value = 3
+      else await router.replace(detailRoute(id))
+      return
+    }
+    step.value = 0
+    const [result, pinned] = await Promise.all([
+      distributionApi.songs(0), work ? distributionApi.songs(0, work).catch(() => undefined) : undefined,
+    ])
+    if (turn !== loadSequence) return
+    songs.value = [...(pinned?.recordings ?? []), ...result.recordings.filter(song => song.workId !== work || !pinned)]
+    more.value = result.hasMore
+    selected.value = songs.value.find(song => song.workId === work && song.assetId === asset)
+  } catch (cause) {
+    if (turn === loadSequence) error.value = message(cause)
+  } finally {
+    if (turn === loadSequence) loading.value = false
+  }
+}
+
+watch(() => [route.name, route.params.id, route.query.work, route.query.asset], () => { void load() }, { immediate: true })
+
+async function run(action: (current: () => boolean) => Promise<void>) {
+  if (busy.value || loading.value) return
+  const turn = loadSequence
+  const current = () => turn === loadSequence
+  busy.value = true
+  error.value = ''
+  feedback.value = ''
+  try { await action(current) }
+  catch (cause) { if (current()) error.value = message(cause) }
+  finally { if (current()) busy.value = false }
+}
+
+function loadMore() {
+  return run(async current => {
+    const next = page.value + 1
+    if (screen.value === 'list') {
+      const result = await distributionApi.list(next)
+      if (!current()) return
+      orders.value.push(...result.filter(item => !orders.value.some(order => order.id === item.id)))
+      more.value = result.length === 20
+    } else {
+      const result = await distributionApi.songs(next)
+      if (!current()) return
+      songs.value.push(...result.recordings.filter(song => !songs.value.some(item => item.assetId === song.assetId)))
+      more.value = result.hasMore
+    }
+    page.value = next
+  })
+}
+function loadSamples() {
+  return run(async current => {
+    const result = await distributionApi.samples()
+    if (!current()) return
+    songs.value = result.recordings
+    more.value = result.hasMore
+  })
+}
+function createAndPay() {
+  return run(async current => {
+    if (!catalog.value || !selected.value || !platforms.value.length || !termsAccepted.value) return
+    const signature = JSON.stringify([selected.value.workId, selected.value.assetId, [...platforms.value].sort(), catalog.value.paymentTermsVersion])
+    if (lastRequest.signature !== signature) {
+      let key: string | undefined
+      try {
+        const stored = JSON.parse(sessionStorage.getItem(requestStorageKey) ?? 'null')
+        if (stored?.signature === signature && /^[0-9a-f-]{36}$/.test(stored.key)) key = stored.key
+      } catch { /* Checkout still works when browser storage is unavailable. */ }
+      lastRequest = { signature, key: key ?? crypto.randomUUID() }
+      try { sessionStorage.setItem(requestStorageKey, JSON.stringify(lastRequest)) } catch { /* Keep the in-page retry key. */ }
+    }
+    const result = await distributionApi.create(selected.value, platforms.value, lastRequest.key, catalog.value.paymentTermsVersion)
+    if (!current()) return
+    autoPayId = result.payment === 'PENDING' ? result.id : ''
+    await router.replace(applyRoute(result.id))
+    if (route.params.id === result.id) {
+      lastRequest = { signature: '', key: '' }
+      try { sessionStorage.removeItem(requestStorageKey) } catch { /* The order is now addressable directly. */ }
+    }
+  })
+}
+function payOrder() {
+  return run(async current => {
+    if (!order.value) return
+    const paid = await distributionApi.pay(order.value.id)
+    if (!current()) return
+    assignOrder(paid)
+    advance(3)
+  })
+}
+function cancel() {
+  return run(async current => {
+    if (!order.value) { await router.push({ name: 'distribution-list' }); return }
+    const result = await distributionApi.cancel(order.value.id)
+    if (current()) await router.replace(detailRoute(result.id))
+  })
+}
+function save(next: boolean) {
+  return run(async current => {
+    if (!order.value || !draft.value) return
+    const saved = await distributionApi.save(order.value.id, order.value.revision, draft.value)
+    if (!current()) return
+    assignOrder(saved)
+    if (next) advance(4)
+    else feedback.value = c('草稿已保存，可从「我的发行」继续。', 'Draft saved. Continue from My releases.')
+  })
+}
+function upload(kind: 'COVER' | 'EVIDENCE', file: File) {
+  return run(async current => {
+    if (!order.value) return
+    const updated = await distributionApi.upload(order.value.id, order.value.revision, kind, file)
+    if (!current()) return
+    order.value = updated
+    feedback.value = c('文件已上传。', 'File uploaded.')
+  })
+}
+function submit() {
+  return run(async current => {
+    if (!order.value) return
+    const result = await distributionApi.submit(order.value.id, order.value.revision)
+    if (current()) await router.replace(detailRoute(result.id))
+  })
+}
+const reviewFields = computed(() => {
+  const d = order.value?.draft
+  if (!d) return []
+  const option = (key: string, values: Record<string, string>) => values[key] ?? key
+  return [
+    [c('发行歌名', 'Release title'), d.title],
+    [c('主要艺人', 'Main artist'), d.artist],
+    [c('歌词语言', 'Lyrics language'), option(d.language, { zh: c('中文', 'Chinese'), en: c('英文', 'English'), instrumental: c('纯音乐', 'Instrumental'), other: c('其他 / 多语言', 'Other / multilingual') })],
+    [c('曲风', 'Genre'), option(d.genre, { pop: c('流行', 'Pop'), rock: c('摇滚', 'Rock'), electronic: c('电子', 'Electronic'), 'hip-hop': c('嘻哈', 'Hip-hop'), other: c('其他', 'Other') })],
+    [c('作词署名', 'Lyricist'), d.lyricist], [c('作曲署名', 'Composer'), d.composer],
+    [c('显式内容', 'Explicit content'), d.explicit ? c('有', 'Yes') : c('无', 'No')],
+    [c('期望发行日', 'Desired release date'), d.requestedDate],
+    [c('申请人', 'Applicant'), d.applicant], [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), d.country],
+    [c('录音权利人', 'Recording rights holder'), d.recordingOwner], [c('词曲权利人', 'Composition rights holder'), d.compositionOwner],
+    [c('权利来源', 'Rights source'), option(d.rights, { owned: c('自有 / 满足发行授权', 'Owned or cleared'), licensed: c('第三方授权', 'Third-party license'), cover: c('翻唱或改编', 'Cover or adaptation') })],
+    [c('封面权利来源', 'Artwork rights'), d.coverRights === 'licensed' ? c('第三方授权', 'Third-party license') : c('自有或无需单独授权', 'Owned or separately cleared')],
+    [c('AI 参与', 'AI contributions'), d.aiUses.map(key => option(key, { writing: c('词曲', 'Writing'), voice: c('人声', 'Vocals'), production: c('制作', 'Production'), artwork: c('封面', 'Artwork') })).join(' / ')],
+  ]
+})
+function eventName(type: string) {
+  if (type === 'CREATED') return c('订单已创建', 'Order created')
+  if (type === 'SIMULATED_PAID') return c('模拟支付已确认', 'Simulated payment confirmed')
+  if (type === 'CANCELLED') return c('支付已取消', 'Payment canceled')
+  if (type === 'SUBMITTED') return c('已提交发行申请', 'Application submitted')
+  return c('进度已更新', 'Progress updated')
+}
+</script>
+
+<template>
+  <div class="distribution-page">
+    <nav class="distribution-nav" :aria-label="c('发行导航', 'Distribution navigation')">
+      <RouterLink :to="{ name: 'distribution' }" :aria-current="screen === 'apply' ? 'page' : undefined">{{ c('全球发行', 'Worldwide distribution') }}</RouterLink>
+      <RouterLink :to="{ name: 'distribution-list' }" :aria-current="screen !== 'apply' ? 'page' : undefined">{{ c('我的发行', 'My releases') }}</RouterLink>
+    </nav>
+    <RouterLink v-if="screen === 'detail'" class="distribution-back" :to="{ name: 'distribution-list' }">‹ {{ c('我的发行', 'My releases') }}</RouterLink>
+    <h1 ref="heading" tabindex="-1">{{ title }}</h1>
+    <p v-if="distributionBrowserPreview" class="distribution-subtitle">
+      {{ c('本地模拟。请使用示例歌曲和资料，测试订单仅保存在当前浏览器。', 'Local simulation. Use sample recordings and details. Test orders stay in this browser.') }}
+    </p>
+    <p v-if="screen === 'apply' && step === 3" class="distribution-subtitle">{{ c('所选平台共用这份发行资料。', 'The selected platforms share this application.') }}</p>
+    <p v-if="loading" role="status">{{ c('正在读取发行信息…', 'Loading release information…') }}</p>
+    <div v-if="error" class="distribution-error" role="alert">
+      {{ error }}
+      <button v-if="!loading && (!currentSong || order)" class="distribution-button" type="button" @click="load">{{ c('重新读取', 'Reload') }}</button>
+    </div>
+    <p v-if="feedback" class="distribution-feedback" role="status">{{ feedback }}</p>
+
+    <template v-if="!loading && screen === 'apply' && catalog">
+      <ol class="distribution-steps" :aria-label="c('申请进度', 'Application steps')">
+        <li v-for="(label, index) in stageLabels" :key="index" :aria-current="step === index ? 'step' : undefined" :class="{ done: step > index }">
+          <span aria-hidden="true">{{ step > index ? '✓' : index + 1 }}</span>{{ label }}
+        </li>
+      </ol>
+      <div class="distribution-grid">
+        <section v-if="step === 0" class="distribution-panel">
+          <h2>{{ c('选择发行歌曲', 'Choose a recording') }}</h2>
+          <p class="distribution-subtitle">{{ c('选择一个录音版本进行发行。', 'Select one recording version to distribute.') }}</p>
+          <input v-model="search" class="distribution-input distribution-search" type="search" :placeholder="c('搜索歌曲名称', 'Search song titles')" :aria-label="c('搜索歌曲名称', 'Search song titles')">
+          <div v-if="availableSongs.length" class="distribution-tracks" role="group" :aria-label="c('录音版本', 'Recording versions')">
+            <div v-for="song in availableSongs" :key="song.assetId" class="distribution-track">
+              <label>
+                <input v-model="selected" type="radio" name="distribution-recording" :value="song">
+                <img :src="cover(song)" alt="" @error="coverFallback">
+                <span><strong>{{ song.title }}</strong><small>{{ versionText(song) }}</small></span>
+              </label>
+              <span class="distribution-subtitle">{{ durationText(durations[song.assetId]) }}</span>
+              <button type="button" class="distribution-play"
+                :aria-label="(selected?.assetId === song.assetId && previewPlaying ? c('暂停 ', 'Pause ') : c('试听 ', 'Preview ')) + song.title"
+                @click="preview(song)">{{ selected?.assetId === song.assetId && previewPlaying ? 'Ⅱ' : '▶' }}</button>
+            </div>
+          </div>
+          <p v-else class="distribution-subtitle">{{ c('当前没有匹配的录音版本。', 'No recordings match this view.') }}</p>
+          <button v-if="more" type="button" class="distribution-button" :disabled="busy" @click="loadMore">{{ c('加载更多歌曲', 'Load more songs') }}</button>
+          <div v-if="!songs.length && !more" class="distribution-actions">
+            <RouterLink class="distribution-button" :to="{ name: 'works' }">{{ c('返回我的音乐', 'Back to My music') }}</RouterLink>
+            <button type="button" class="distribution-button" :disabled="busy" @click="loadSamples">{{ c('载入预览歌曲', 'Load preview songs') }}</button>
+          </div>
+        </section>
+        <section v-else-if="step === 1" class="distribution-panel">
+          <div class="distribution-row">
+            <h2>{{ c('选择发行平台', 'Choose distribution platforms') }}</h2>
+            <label class="distribution-check"><input type="checkbox" :checked="allPlatforms"
+              @change="platforms = allPlatforms ? [] : catalog.platforms.map(row => row.id)">{{ c('全选', 'Select all') }}</label>
+          </div>
+          <p class="distribution-subtitle">{{ c('可多选，所选平台共用一份发行资料。', 'Select one or more platforms. They share a single application.') }}</p>
+          <div class="distribution-platforms">
+            <label v-for="row in catalog.platforms" :key="row.id" class="distribution-platform">
+              <PlatformMark :id="row.id"/>
+              <span><strong>{{ platformLabel(row.id) }}</strong><small>{{ yuan(row.priceMinor) }}</small></span>
+              <input v-model="platforms" type="checkbox" :value="row.id">
+            </label>
+          </div>
+          <button type="button" class="distribution-button" @click="advance(0)">{{ c('返回选曲', 'Back to songs') }}</button>
+          <div class="distribution-mobile-checkout distribution-row distribution-divider">
+            <div><small>{{ c('预计合计', 'Estimated total') }}</small><strong>{{ yuan(total) }}</strong></div>
+            <button type="button" class="distribution-button primary" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
+          </div>
+        </section>
+        <section v-else-if="step === 2 && currentSong" class="distribution-panel">
+          <div class="distribution-recording">
+            <img :src="cover(currentSong, order)" alt="" @error="coverFallback">
+            <div><h2>{{ currentSong.title }}</h2><p class="distribution-subtitle">{{ versionText(currentSong) }}</p></div>
+          </div>
+          <div class="distribution-row distribution-divider">
+            <h2>{{ c('发行明细', 'Distribution summary') }}</h2>
+            <button v-if="!order" class="distribution-link" type="button" @click="advance(1)">{{ c('修改平台', 'Edit platforms') }}</button>
+          </div>
+          <ul class="distribution-lines">
+            <li v-for="row in selectedOffers" :key="row.id"><PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong><span>{{ yuan(row.priceMinor) }}</span></li>
+          </ul>
+        </section>
+        <DistributionDraft v-else-if="step === 3 && order && draft" v-model="draft" :order="order" :authorization-version="catalog.authorizationVersion"
+          :busy="busy" @save="save(false)" @review="save(true)" @upload="upload"/>
+        <section v-else-if="step === 4 && order" class="distribution-panel">
+          <h2>{{ c('提交前核对', 'Check before submitting') }}</h2>
+          <dl class="distribution-review">
+            <div v-for="[label, value] in reviewFields" :key="label"><dt>{{ label }}</dt><dd>{{ value || '—' }}</dd></div>
+            <div><dt>{{ c('授权证明', 'Proof of rights') }}</dt><dd><a v-if="order.evidence" :href="distributionFile(order, 'EVIDENCE')">{{ order.evidence.name }}</a><template v-else>—</template></dd></div>
+            <div><dt>{{ c('发行授权声明', 'Authorization statement') }}</dt><dd>{{ c('已确认', 'Accepted') }}</dd></div>
+          </dl>
+          <div class="distribution-actions">
+            <button type="button" class="distribution-button" :disabled="busy" @click="advance(3)">{{ c('返回修改', 'Edit details') }}</button>
+            <button type="button" class="distribution-button primary" :disabled="busy" @click="submit">{{ c('提交人工审核', 'Submit for review') }}</button>
+          </div>
+        </section>
+
+        <aside v-if="step === 2 && currentSong" class="distribution-panel distribution-summary">
+          <h2>{{ c('支付确认', 'Payment confirmation') }}</h2>
+          <p class="distribution-subtitle">{{ c('共 {n} 个平台', '{n} platforms').replace('{n}', String(selectedOffers.length)) }}</p>
+          <div class="distribution-row distribution-price"><span>{{ c('应付金额', 'Total in CNY') }}</span><strong>{{ yuan(total) }}</strong></div>
+          <label v-if="!order" class="distribution-check"><input v-model="termsAccepted" type="checkbox">{{ c('我已阅读发行服务及退款说明', 'I have read the service and refund information') }}</label>
+          <details><summary>{{ c('发行服务及退款说明（测试）', 'Service and refund information (preview)') }}</summary>
+            <p>{{ c('模拟支付不会扣款或产生退款。此申请仅用于测试。', 'Simulated payment does not charge you or issue refunds. This application is for testing only.') }}</p>
+          </details>
+          <button type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted)"
+            @click="order ? payOrder() : createAndPay()">{{ c('模拟支付', 'Simulate payment') }} {{ yuan(total) }}</button>
+          <button type="button" class="distribution-button full" :disabled="busy" @click="cancel">{{ c('取消支付', 'Cancel payment') }}</button>
+        </aside>
+        <aside v-else class="distribution-panel distribution-summary">
+          <template v-if="currentSong">
+            <img class="distribution-artwork" :src="cover(currentSong, order)" alt="" @error="coverFallback">
+            <p class="distribution-subtitle">{{ c('已选歌曲', 'Selected recording') }}</p>
+            <h2>{{ currentSong.title }}</h2>
+            <p class="distribution-subtitle">{{ versionText(currentSong) }}</p>
+            <audio v-if="step === 0" ref="previewAudio" :key="currentSong.assetId"
+              :src="distributionSampleMedia(currentSong, 'AUDIO') ?? audioUrl(currentSong.workId, currentSong.assetId)" controls preload="metadata"
+              :aria-label="c('试听所选录音', 'Preview selected recording')"
+              @loadedmetadata="durations[currentSong.assetId] = ($event.target as HTMLAudioElement).duration"
+              @play="previewPlaying = true" @pause="previewPlaying = false" @ended="previewPlaying = false"></audio>
+          </template>
+          <p v-else class="distribution-subtitle">{{ c('选择录音后可在这里试听。', 'Select a recording to preview it here.') }}</p>
+          <template v-if="step > 0">
+            <div class="distribution-divider">
+              <div class="distribution-row"><strong>{{ c('发行平台', 'Platforms') }}</strong><strong>{{ selectedOffers.length }}</strong></div>
+              <p class="distribution-subtitle">{{ selectedOffers.map(row => platformLabel(row.id)).join(' · ') || '—' }}</p>
+            </div>
+            <div class="distribution-row distribution-divider">
+              <span>{{ order ? c('模拟已支付', 'Simulated payment') : c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
+            </div>
+          </template>
+          <button v-if="step === 0" type="button" class="distribution-button primary full" :disabled="!selected" @click="advance(1)">{{ c('下一步：选择平台', 'Continue to platforms') }}</button>
+          <button v-if="step === 1" type="button" class="distribution-button primary full distribution-desktop-checkout" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
+        </aside>
+      </div>
+    </template>
+
+    <section v-else-if="!loading && screen === 'list'" class="distribution-panel">
+      <div class="distribution-row"><h2>{{ c('发行申请', 'Release applications') }}</h2>
+        <RouterLink class="distribution-button primary" :to="{ name: 'distribution' }">{{ c('创建发行申请', 'Start a release') }}</RouterLink></div>
+      <p v-if="!orders.length && !error" class="distribution-subtitle">{{ c('暂无发行申请。', 'You have no release applications yet.') }}</p>
+      <ul class="distribution-list">
+        <li v-for="item in orders" :key="item.id">
+          <RouterLink class="distribution-list-entry" :to="detailRoute(item.id)">
+            <img :src="cover(item.recording, item)" alt="" @error="coverFallback">
+            <span><strong>{{ item.draft.title || item.recording.title }}</strong><small>{{ formatDate(item.createdAt) }} · {{ item.platforms.length }} {{ c('个平台', 'platforms') }}</small></span>
+            <span class="distribution-status">{{ reviewLabel(item) }}</span><strong>{{ yuan(item.totalMinor) }}</strong>
+          </RouterLink>
+        </li>
+      </ul>
+      <button v-if="more" type="button" class="distribution-button" :disabled="busy" @click="loadMore">{{ c('加载更多', 'Load more') }}</button>
+    </section>
+
+    <template v-else-if="!loading && screen === 'detail' && order">
+      <section class="distribution-panel distribution-detail-hero">
+        <div class="distribution-recording">
+          <img :src="cover(order.recording, order)" alt="" @error="coverFallback">
+          <div><h2>{{ order.draft.title || order.recording.title }}</h2><p class="distribution-subtitle">{{ versionText(order.recording) }} · {{ order.id }}</p>
+            <audio :src="distributionFile(order, 'AUDIO')" controls preload="none" :aria-label="c('试听申请录音', 'Preview submitted recording')"></audio></div>
+        </div>
+        <div class="distribution-progress">
+          <strong>{{ readyPlatforms }} / {{ order.platforms.length }}</strong>
+          <span>{{ c('平台已上架', 'Platforms live') }}</span>
+          <progress :value="readyPlatforms" :max="order.platforms.length" :aria-label="c('平台上架进度', 'Platform availability')"></progress>
+        </div>
+      </section>
+      <div class="distribution-grid">
+        <section class="distribution-panel">
+          <h2>{{ c('平台进度', 'Platform progress') }}</h2>
+          <ul class="distribution-lines distribution-progress-list">
+            <li v-for="row in order.platforms" :key="row.id">
+              <PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong>
+              <span class="distribution-status" :class="{ success: order.review === 'APPROVED' && row.progress === 'LIVE' }">{{ progressLabel(order, row) }}</span>
+              <a v-if="order.review === 'APPROVED' && row.progress === 'LIVE' && releaseLink(row.url)" :href="releaseLink(row.url)" target="_blank" rel="noopener noreferrer">{{ c('查看作品', 'Open release') }} ↗</a>
+              <p v-if="order.review === 'APPROVED' && row.note" class="distribution-subtitle">{{ row.note }}</p>
+            </li>
+          </ul>
+          <details class="distribution-divider">
+            <summary>{{ c('处理记录', 'Activity') }}</summary>
+            <ol class="distribution-history"><li v-for="(event, index) in order.events" :key="index">{{ eventName(event.type) }} · {{ formatDate(event.at) }}</li></ol>
+          </details>
+        </section>
+        <aside class="distribution-panel distribution-summary">
+          <h2>{{ c('订单信息', 'Order information') }}</h2>
+          <div class="distribution-row distribution-divider"><span>{{ c('申请状态', 'Application') }}</span><strong>{{ reviewLabel(order) }}</strong></div>
+          <div class="distribution-row"><span>{{ c('订单金额', 'Order total') }}</span><strong>{{ yuan(order.totalMinor) }}</strong></div>
+          <div class="distribution-row"><span>{{ c('支付状态', 'Payment') }}</span><strong>{{ order.payment === 'SIMULATED_PAID' ? c('模拟已支付', 'Simulated payment confirmed') : reviewLabel(order) }}</strong></div>
+          <p v-if="order.reviewNote" class="distribution-subtitle">{{ order.reviewNote }}</p>
+          <RouterLink v-if="editable || order.payment === 'PENDING'" class="distribution-button primary full" :to="applyRoute(order.id)">
+            {{ order.payment === 'PENDING' ? c('继续支付', 'Continue to payment') : order.review === 'NEEDS_CHANGES' ? c('补充资料', 'Update details') : c('继续填写资料', 'Continue application') }}
+          </RouterLink>
+        </aside>
+      </div>
+    </template>
+  </div>
+</template>

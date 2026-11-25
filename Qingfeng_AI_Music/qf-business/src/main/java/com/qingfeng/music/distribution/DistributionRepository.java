@@ -1,0 +1,17 @@
+package com.qingfeng.music.distribution;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import static com.qingfeng.music.distribution.DistributionOrder.*;
+
+public interface DistributionRepository {
+    record Binary(Attachment attachment, byte[] bytes) {}
+
+    Optional<DistributionOrder> find(String owner, String id);
+    Optional<DistributionOrder> findRequest(String owner, String requestKey);
+    List<DistributionOrder> list(String owner, int page);
+    DistributionOrder insertOrRead(String owner, String requestKey, DistributionOrder order, Map<FileKind, Binary> files);
+    boolean update(String owner, DistributionOrder order, FileKind kind, Binary binary);
+    Optional<Binary> file(String owner, String id, FileKind kind);
+}
