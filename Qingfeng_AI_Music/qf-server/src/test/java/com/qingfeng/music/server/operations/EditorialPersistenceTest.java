@@ -45,25 +45,31 @@ class EditorialPersistenceTest {
     @Test void publishesIdempotentlyAndRestoresAnOlderReleaseWithoutOverwritingDraft() {
         assertTrue(service.published("discover").isEmpty());
         var populated = new EditorialService.Layout(true, List.of(SONG));
-        var first = service.save(SLOT, 0, 0, populated);
+        assertThrows(EditorialService.Rejected.class, () -> service.publish(SLOT, 0, 0, UUID.randomUUID(), "employee", null, true));
+        var first = service.importBaseline(SLOT, 0, populated, "employee");
+        assertTrue(service.published("discover").isEmpty());
+        assertEquals(0L, service.history(SLOT, 0).get(0).version());
+        assertThrows(EditorialService.Rejected.class, () -> service.importBaseline(SLOT, first.revision(), populated, "employee"));
         var key = UUID.randomUUID();
-        var published = service.publish(SLOT, first.revision(), 0, key, "employee", null);
-        assertEquals(published, service.publish(SLOT, first.revision(), 0, key, "employee", null));
-        assertThrows(EditorialService.Rejected.class, () -> service.publish(SLOT, first.revision(), 0, key, "other", null));
+        var published = service.publish(SLOT, first.revision(), 0, key, "employee", null, false);
+        assertEquals(published, service.publish(SLOT, first.revision(), 0, key, "employee", null, false));
+        assertThrows(EditorialService.Rejected.class, () -> service.publish(SLOT, first.revision(), 0, key, "other", null, false));
         assertEquals(1L, service.published("discover").get(SLOT).version());
         assertEquals(1, service.published("discover").get(SLOT).tracks().size());
 
         var empty = new EditorialService.Layout(true, List.of());
         var draft = service.save(SLOT, 2, 1, empty);
-        service.publish(SLOT, draft.revision(), 1, UUID.randomUUID(), "employee", null);
+        assertThrows(EditorialService.Rejected.class,
+                () -> service.publish(SLOT, draft.revision(), 1, UUID.randomUUID(), "employee", null, false));
+        service.publish(SLOT, draft.revision(), 1, UUID.randomUUID(), "employee", null, true);
         assertTrue(service.published("discover").get(SLOT).tracks().isEmpty());
         assertThrows(EditorialService.Rejected.class, () -> service.save(SLOT, draft.revision(), 1, populated));
 
-        var restored = service.publish(SLOT, 4, 2, UUID.randomUUID(), "employee", 1L);
+        var restored = service.publish(SLOT, 4, 2, UUID.randomUUID(), "employee", 0L, false);
         assertEquals(3, restored.version());
-        assertEquals(1L, restored.restoredFrom());
+        assertEquals(0L, restored.restoredFrom());
         assertEquals(empty, service.placements().stream().filter(item -> item.key().equals(SLOT)).findFirst().orElseThrow().draft());
-        assertEquals(3, service.history(SLOT, 0).size());
+        assertEquals(4, service.history(SLOT, 0).size());
         available = false;
         assertTrue(service.published("discover").get(SLOT).tracks().isEmpty());
         assertTrue(service.published("home").isEmpty());

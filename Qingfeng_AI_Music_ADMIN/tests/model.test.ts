@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { move, placementVersion, slotLabel } from '../src/model.ts'
+import { layoutDiff, move, placementVersion, slotLabel } from '../src/model.ts'
 
 test('moves a row without changing the original and ignores invalid moves', () => {
   const items = ['a', 'b', 'c']
@@ -12,4 +12,16 @@ test('publishing submits both the draft and current published revisions', () => 
   assert.deepEqual(placementVersion({ key: 'discover.featured', revision: 4, publishedVersion: 2,
     draft: { enabled: true, items: [] } }), { expectedDraftRevision: 4, expectedPublishedVersion: 2 })
   assert.equal(slotLabel('home.trending.electronic'), '首页 · 电子')
+})
+test('distinguishes replacements from moves and keeps repeated songs in distinct display groups', () => {
+  const ref = (id: string) => ({ source: 'SAMPLE' as const, id, version: 0 })
+  const a = ref('a'), b = ref('b'), c = ref('c'), d = ref('d')
+  const before = { enabled: true, items: [a, b, c] }
+  assert.deepEqual(layoutDiff(before, { enabled: true, items: [a, d, c] }),
+    { enabledChanged: false, added: [d], removed: [b], reordered: [] })
+  assert.deepEqual(layoutDiff(before, { enabled: true, items: [c, b, a] }).reordered, [c, a])
+  const wide = { ...a, group: 'wide' as const }
+  assert.deepEqual(layoutDiff({ enabled: true, items: [a, wide, b] }, { enabled: true, items: [a, b, wide] }).reordered, [])
+  assert.equal(layoutDiff(before, { ...before, enabled: false }).enabledChanged, true)
+  assert.deepEqual(layoutDiff({ enabled: true, items: [a, wide] }, { enabled: true, items: [a] }).removed, [wide])
 })

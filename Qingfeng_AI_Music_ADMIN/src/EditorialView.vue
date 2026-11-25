@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, toRaw, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { RequestError } from './client'
-import { move, placementVersion, refKey, slotLabel } from './model'
+import { layoutDiff, move, placementRefKey, placementVersion, refKey, slotLabel } from './model'
+import { captureEditorialLayout } from './editorial-capture'
 import type { Employee, Layout, OperationsClient, Placement, Ref, Release, Track } from './model'
 
 const props = defineProps<{ area: string; title: string; employee: Employee; client: OperationsClient }>()
@@ -23,6 +24,8 @@ const notice = ref('')
 const error = ref('')
 const searchError = ref('')
 const held = ref<number>()
+const opening = ref(false)
+let captureOperation: AbortController | undefined
 let selection = 0
 let searchRequest = 0
 let publishAttempt: { fingerprint: string; id: string } | undefined
@@ -38,7 +41,13 @@ const items = computed(() => draft.value.items.map(item => ({
   reference: item,
   track: known.value[refKey(item)],
 })))
-const publishable = computed(() => !!current.value && !dirty.value && props.employee.canPublish && !busy.value)
+const baseline = computed(() => history.value.find(item => item.version === 0))
+const currentRelease = computed(() => history.value.find(item => item.version === current.value?.publishedVersion))
+const comparison = computed(() => currentRelease.value ? layoutDiff(currentRelease.value.layout, draft.value) : undefined)
+const displayName = (item: Ref) => (known.value[refKey(item)]?.title ?? item.id) + (item.group === 'wide' ? '（横卡）' : '')
+const publishable = computed(() => !!current.value && !!currentRelease.value && !dirty.value && props.employee.canPublish
+  && !busy.value && !opening.value)
+const grouped = computed(() => key.value.startsWith('discover.genre.') && !!baseline.value)
 const selected = computed(() => new Set(draft.value.items.map(item => item.source + ':' + item.id)))
 const invalid = computed(() => items.value.some(item => !item.track))
 const formatDate = (when: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(when))
@@ -56,19 +65,23 @@ function choose(next: string) {
 }
 async function openPlacement(row: Placement) {
   const currentSelection = ++selection
+  opening.value = true
   draft.value = structuredClone(toRaw(row.draft))
   known.value = {}
   history.value = []
   audio.value = undefined
   try {
-    const [tracks, versions] = await Promise.all([
+    const versions = await props.client.history(row.key)
+    const live = versions.find(record => record.version === row.publishedVersion)?.layout
+    const [draftTracks, liveTracks] = await Promise.all([
       row.draft.items.length ? props.client.resolve(row.draft.items) : Promise.resolve([]),
-      props.client.history(row.key),
+      live?.items.length ? props.client.resolve(live.items) : Promise.resolve([]),
     ])
     if (currentSelection !== selection) return
-    remember(tracks)
+    remember([...draftTracks, ...liveTracks])
     history.value = versions
   } catch (cause) { if (currentSelection === selection) fail(cause) }
+  finally { if (currentSelection === selection) opening.value = false }
 }
 async function load() {
   busy.value = true
@@ -85,6 +98,7 @@ async function load() {
 }
 watch(key, () => { notice.value = ''; error.value = ''; if (current.value) void openPlacement(current.value) })
 onMounted(() => void load())
+onBeforeUnmount(() => captureOperation?.abort())
 
 async function search() {
   const request = ++searchRequest
@@ -100,10 +114,26 @@ async function search() {
 }
 function add(track: Track) {
   if (selected.value.has(track.ref.source + ':' + track.ref.id)) return
-  draft.value.items = [...draft.value.items, track.ref]
+  const group = grouped.value ? 'square' : undefined
+  const firstWide = draft.value.items.findIndex(item => item.group === 'wide')
+  draft.value.items.splice(group === 'square' && firstWide >= 0 ? firstWide : draft.value.items.length, 0, { ...track.ref, group })
+}
+function canMoveToGroup(item: Ref, group: 'square' | 'wide') {
+  return !draft.value.items.some(other => other !== item && other.source === item.source && other.id === item.id
+    && (other.group ?? 'square') === group)
+}
+function setGroup(item: Ref, group: 'square' | 'wide') {
+  if (!canMoveToGroup(item, group)) return
+  item.group = group
+  const refs = draft.value.items
+  draft.value.items = [...refs.filter(ref => ref.group !== 'wide'), ...refs.filter(ref => ref.group === 'wide')]
+}
+function canSwap(from: number, to: number) {
+  const target = draft.value.items[to]
+  return !!target && (!grouped.value || (draft.value.items[from]?.group ?? 'square') === (target.group ?? 'square'))
 }
 function swap(from: number, to: number) {
-  draft.value.items = move(draft.value.items, from, to)
+  if (canSwap(from, to)) draft.value.items = move(draft.value.items, from, to)
   held.value = undefined
 }
 async function save() {
@@ -112,23 +142,50 @@ async function save() {
   try {
     const changed = await props.client.save(current.value.key, placementVersion(current.value), draft.value)
     placements.value = placements.value.map(row => row.key === changed.key ? changed : row)
+    draft.value = structuredClone(changed.draft)
     notice.value = '草稿已保存'
   } catch (cause) { fail(cause) } finally { busy.value = false }
 }
+async function importCurrent() {
+  const row = current.value
+  if (!row || row.publishedVersion || baseline.value || busy.value || opening.value || !props.employee.canEdit) return
+  if ((dirty.value || row.revision > 0) && !window.confirm('导入会替换当前草稿，前台继续展示现有版本。确认导入？')) return
+  const operation = new AbortController()
+  captureOperation = operation
+  busy.value = true; notice.value = '正在读取前台现有内容…'; error.value = ''
+  try {
+    const layout = props.client.captureExample ? props.client.captureExample(row.key)
+      : await captureEditorialLayout(row.key, operation.signal)
+    if (operation.signal.aborted) return
+    await props.client.importBaseline(row.key, row.revision, layout)
+    await load()
+    notice.value = '已导入草稿并保存接管前快照'
+  } catch (cause) {
+    if (!operation.signal.aborted) { fail(cause); notice.value = '' }
+  } finally {
+    captureOperation = undefined
+    busy.value = false
+  }
+}
+
 async function release(target?: number) {
   const row = current.value
   if (!row || !publishable.value) return
   const label = slotLabel(row.key)
-  if (!window.confirm(target ? `将「${label}」恢复至 v${target} 的内容？`
-    : `发布「${label}」的${!draft.value.enabled || !draft.value.items.length ? '空配置' : '当前草稿'}？`)) return
+  const prepared = target === undefined ? draft.value : history.value.find(item => item.version === target)?.layout
+  if (!prepared) return
+  const isEmpty = !prepared.enabled || !prepared.items.length
+  const operation = target === undefined ? '发布当前草稿' : target === 0 ? '恢复接管前内容' : '恢复至 v' + target
+  const impact = isEmpty ? '\n操作后前台该栏目将停止展示内容。' : ''
+  if (!window.confirm('「' + label + '」' + operation + '？' + impact)) return
   busy.value = true; notice.value = ''; error.value = ''
   try {
     const fingerprint = JSON.stringify([row.key, row.revision, row.publishedVersion, target])
     if (publishAttempt?.fingerprint !== fingerprint) publishAttempt = { fingerprint, id: crypto.randomUUID() }
-    const version = await props.client.publish(row.key, placementVersion(row), publishAttempt.id, target)
+    const version = await props.client.publish(row.key, placementVersion(row), publishAttempt.id, target, isEmpty)
     publishAttempt = undefined
     await load()
-    notice.value = target ? `已恢复并发布 v${version.version}` : `已发布 v${version.version}`
+    notice.value = target === undefined ? `已发布 v${version.version}` : `已恢复并发布 v${version.version}`
   } catch (cause) { fail(cause) } finally { busy.value = false }
 }
 </script>
@@ -138,7 +195,9 @@ async function release(target?: number) {
     <h1>{{ title }}</h1>
     <div v-if="area !== 'history'" class="actions">
       <span class="quiet">{{ dirty ? '有未保存改动' : current?.publishedVersion ? '已发布 v' + current.publishedVersion : '待发布' }}</span>
-      <button class="button" :disabled="!dirty || busy || !employee.canEdit" @click="save">保存草稿</button>
+      <button v-if="current && !current.publishedVersion && !baseline" class="button"
+        :disabled="busy || opening || !employee.canEdit" @click="importCurrent">导入前台现有内容</button>
+      <button class="button" :disabled="!dirty || busy || opening || !employee.canEdit" @click="save">保存草稿</button>
       <button class="button primary" :disabled="!publishable || invalid" @click="release()">发布更新</button>
     </div>
   </header>
@@ -156,14 +215,30 @@ async function release(target?: number) {
       <div class="panel-head"><h2>{{ slotLabel(key) }}</h2></div>
       <div class="table-wrap"><table><thead><tr><th>版本</th><th>操作</th><th>曲目数</th><th>发布时间</th><th>状态</th><th>操作</th></tr></thead>
       <tbody><tr v-for="record in history" :key="record.version">
-        <td>v{{ record.version }}</td><td>{{ record.restoredFrom ? '恢复 v' + record.restoredFrom : '发布' }}</td>
+        <td>{{ record.version === 0 ? '接管前快照' : 'v' + record.version }}</td>
+        <td>{{ record.version === 0 ? '导入' : record.restoredFrom === 0 ? '恢复接管前内容'
+          : record.restoredFrom == null ? '发布' : '恢复 v' + record.restoredFrom }}</td>
         <td>{{ record.layout.items.length }}</td><td>{{ formatDate(record.publishedAt) }}</td>
-        <td><span class="tag" :class="record.version === current.publishedVersion ? 'paid' : ''">{{ record.version === current.publishedVersion ? '已生效' : '历史版本' }}</span></td>
-        <td><button class="plain link" :disabled="!publishable || record.version === current.publishedVersion" @click="release(record.version)">恢复此版本</button></td>
+        <td><span class="tag" :class="record.version !== 0 && record.version === current.publishedVersion ? 'paid' : ''">{{ record.version === 0 ? '原始快照' : record.version === current.publishedVersion ? '已生效' : '历史版本' }}</span></td>
+        <td><button class="plain link" :disabled="!publishable || record.version === current.publishedVersion"
+          @click="release(record.version)">{{ record.version === 0 ? '恢复接管前内容' : '恢复此版本' }}</button></td>
       </tr></tbody></table></div>
       <p v-if="history.length === 0" class="empty">该栏目暂无发布记录。</p>
     </section>
-    <div v-else class="editor-grid">
+    <section v-if="area !== 'history' && !current.publishedVersion && !baseline" class="panel summary">
+      <p class="quiet">首次发布前，请先导入前台现有内容。导入会保存快照，并把现有曲目和顺序放进草稿。</p>
+    </section>
+    <section v-if="area !== 'history' && comparison" class="panel summary">
+      <h2>发布前对比</h2>
+      <p class="quiet">对比{{ current.publishedVersion ? '当前发布 v' + current.publishedVersion : '接管前快照' }}{{ !comparison.enabledChanged ? '' : draft.enabled ? ' · 重新启用' : ' · 停用栏目' }}</p>
+      <p v-if="!draft.enabled || !draft.items.length" class="error">发布后前台该栏目将停止展示内容。</p>
+      <dl>
+        <dt>新增 {{ comparison.added.length }}</dt><dd>{{ comparison.added.map(displayName).join('、') || '无' }}</dd>
+        <dt>移出 {{ comparison.removed.length }}</dt><dd>{{ comparison.removed.map(displayName).join('、') || '无' }}</dd>
+        <dt>顺序变化 {{ comparison.reordered.length }}</dt><dd>{{ comparison.reordered.map(displayName).join('、') || '无' }}</dd>
+      </dl>
+    </section>
+    <div v-if="area !== 'history'" class="editor-grid">
       <section class="panel song-panel">
         <div class="panel-head"><h2>{{ area === 'carousel' ? '轮播曲目' : '推荐曲目' }}</h2>
           <button class="button" :disabled="busy || !employee.canEdit" @click="picker?.showModal(); pickerOpen = true; search()">＋ 添加歌曲</button>
@@ -173,15 +248,20 @@ async function release(target?: number) {
           <span>{{ area === 'trending' ? '前台按热度排序' : '拖动或使用箭头调整顺序' }}</span>
         </div>
         <div class="table-wrap"><table><thead><tr><th>排序</th><th>歌曲</th><th>来源</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="({ track, reference }, index) in items" :key="refKey(reference)"
+          <tbody><tr v-for="({ track, reference }, index) in items" :key="placementRefKey(reference)"
             :class="{ listening: audio && refKey(audio.ref) === refKey(reference) }" @dragover.prevent
             @drop.prevent="held !== undefined && swap(held, index)">
             <td><span class="order" :draggable="employee.canEdit && !busy" @dragstart="held = index" @dragend="held = undefined">⠿ {{ index + 1 }}</span>
-              <button class="icon-button" :disabled="!employee.canEdit || busy || index === 0" aria-label="上移" @click="swap(index, index - 1)">↑</button>
-              <button class="icon-button" :disabled="!employee.canEdit || busy || index === items.length - 1" aria-label="下移" @click="swap(index, index + 1)">↓</button></td>
+              <button class="icon-button" :disabled="!employee.canEdit || busy || !canSwap(index, index - 1)" aria-label="上移" @click="swap(index, index - 1)">↑</button>
+              <button class="icon-button" :disabled="!employee.canEdit || busy || !canSwap(index, index + 1)" aria-label="下移" @click="swap(index, index + 1)">↓</button></td>
             <td><div class="song"><img v-if="track?.cover" :src="track.cover" alt="" width="52" height="52"><div>
-              <strong>{{ track?.title ?? reference.id }}</strong><small>{{ track?.artist ?? '曲目已不可用' }}</small></div></div></td>
-            <td>{{ reference.source === 'SAMPLE' ? '站内样曲' : '公开作品' }}</td>
+              <strong>{{ track?.title ?? reference.id }}</strong><small>{{ track?.artist ?? '曲目已不可用' }}{{ reference.group === 'wide' ? ' · 横卡' : '' }}</small></div></div></td>
+            <td>{{ reference.source === 'SAMPLE' ? '站内样曲' : '公开作品' }}
+              <select v-if="grouped" :value="reference.group ?? 'square'" :aria-label="displayName(reference) + '展示分组'" :disabled="busy || !employee.canEdit"
+                @change="setGroup(reference, ($event.target as HTMLSelectElement).value as 'square' | 'wide')">
+                <option value="square" :disabled="!canMoveToGroup(reference, 'square')">方卡</option>
+                <option value="wide" :disabled="!canMoveToGroup(reference, 'wide')">横卡</option>
+              </select></td>
             <td><button class="icon-button play" :disabled="!track" aria-label="试听" @click="audio = track">▶</button>
               <button class="plain link" :disabled="busy || !employee.canEdit" @click="draft.items.splice(index, 1)">移出</button></td>
           </tr></tbody></table></div>
@@ -194,8 +274,8 @@ async function release(target?: number) {
           <h3>{{ slotLabel(key) }}</h3>
           <p v-if="!draft.enabled || !items.some(item => item.track)" class="quiet">{{ draft.enabled ? '暂无可展示曲目' : '栏目已停用' }}</p>
           <div v-else class="preview-tracks">
-            <button v-for="track in items.flatMap(item => item.track ? [item.track] : [])" :key="refKey(track.ref)" @click="audio = track">
-              <img :src="track.cover" alt="" width="200" height="200"><strong>{{ track.title }}</strong><span>▶</span>
+            <button v-for="{ track, reference } in items.filter(item => item.track)" :key="placementRefKey(reference)" @click="audio = track">
+              <img :src="track?.cover" alt="" width="200" height="200"><strong>{{ track?.title }}</strong><span>▶</span>
             </button>
           </div>
         </div>

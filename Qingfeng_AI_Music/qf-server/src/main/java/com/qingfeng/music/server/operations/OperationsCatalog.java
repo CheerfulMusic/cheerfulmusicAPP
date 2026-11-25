@@ -19,7 +19,11 @@ final class OperationsCatalog implements EditorialCatalog {
             new RecommendationSamples.Song("tomorrow-rock", "明天再说", "摇滚", "/media/sample-tomorrow-rock-v1-preview-128.mp3"),
             new RecommendationSamples.Song("scenery-folk", "最美的风景", "民谣", "/media/sample-scenery-folk-v1-preview-128.mp3"),
             new RecommendationSamples.Song("hometown-electronic", "hometown lover", "电子", "/media/sample-hometown-electronic-v1-preview-128.mp3"),
-            new RecommendationSamples.Song("river-instrumental", "When the River Breathes", "轻音乐", "/media/sample-river-instrumental-v1-preview-128.mp3"));
+            new RecommendationSamples.Song("river-instrumental", "When the River Breathes", "轻音乐", "/media/sample-river-instrumental-v1-preview-128.mp3"),
+            new RecommendationSamples.Song("vocal-zou-le-na-me-yuan", "走了那么远", "华语流行", "/media/recommendations/vocal-zou-le-na-me-yuan-5ecdb2d00d7a-preview-128.mp3"),
+            new RecommendationSamples.Song("prayer-beneath-the-stars", "Prayer Beneath the Stars", "爵士", "/media/recommendations/prayer-beneath-the-stars-419248e9a652-preview-128.mp3"),
+            new RecommendationSamples.Song("christmas-feels-like-home", "CHRISTMAS FEELS LIKE HOME", "爵士", "/media/recommendations/christmas-feels-like-home-757a61943433-preview-128.mp3"),
+            new RecommendationSamples.Song("zui-hua-jazz", "醉花 Jazz", "爵士", "/media/recommendations/zui-hua-jazz-40bfdd86480a-preview-128.mp3"));
     private final ArtistProfileService artists;
 
     OperationsCatalog(ArtistProfileService artists) { this.artists = artists; }
@@ -34,7 +38,8 @@ final class OperationsCatalog implements EditorialCatalog {
 
     @Override public Optional<Track> find(TrackRef ref) {
         if (ref.source() == Source.SAMPLE) return samples()
-                .filter(song -> song.id().equals(ref.id())).findFirst().map(OperationsCatalog::sample);
+                .filter(song -> song.id().equals(ref.id())).findFirst().or(() -> RecommendationSamples.playbackSong(ref.id()))
+                .map(OperationsCatalog::sample);
         return artists.findEditorialRelease(ref.id(), ref.version()).map(OperationsCatalog::release);
     }
 
@@ -51,9 +56,7 @@ final class OperationsCatalog implements EditorialCatalog {
     }
 
     private static Track sample(RecommendationSamples.Song song) {
-        var candidate = song.audio().replace("-preview-128.mp3", "-cover.jpg");
-        var cover = RecommendationSamples.objectKey(candidate.substring("/media/".length())).isPresent()
-                ? candidate : DEFAULT_COVER;
+        var cover = RecommendationSamples.coverPath(song.id()).orElse(DEFAULT_COVER);
         return new Track(new TrackRef(Source.SAMPLE, song.id(), 0), song.title(), "Cheerful Music",
                 song.audio(), cover, null, null, song.genre());
     }

@@ -22,6 +22,8 @@ import { vocalPerformanceRows } from '../model/vocal-performances'
 import PlaylistDetails from '../../home/components/PlaylistDetails.vue'
 import { usePreviewPlaylists, type PreviewPlaylist } from '../../home/model/playlists'
 import { editorialPreviewTrack } from '../../home/model/editorial-tracks'
+import { loadHouseRecommendations } from '../../home/model/published-recommendations'
+import { captureRef, editorialCapture } from '../../../shared/http/editorial-capture'
 import { loadEditorialPage, type EditorialPage, type EditorialTrack } from '../../../shared/http/editorial'
 import { usePreviewTracks, type PreviewTrack } from '../../home/model/tracks'
 import { accountState } from '../../../shared/identity/account-state'
@@ -128,7 +130,11 @@ const latestRecommendations = computed(() => {
 })
 const placed = ref<EditorialPage>({})
 function editorialRow(item: EditorialTrack): DiscoverShelfTrack {
-  const track = editorialPreviewTrack(item, previewTracks.value)
+  if (item.ref.source === 'SAMPLE') {
+    const curated = [...vocalPerformanceRows, ...discoverJazzRows, ...discoverRockRows].find(row => row.track.id === item.ref.id)
+    if (curated) return curated
+  }
+  const track = withDiscoverPreviewCover(editorialPreviewTrack(item, previewTracks.value))
   return { track, stageName: item.artist, artistId: item.artistId ?? undefined,
     song: track.publication?.song, publishedAt: track.publication ? 'published' : undefined }
 }
@@ -147,11 +153,19 @@ const upcomingVocal = { title: '唯一的航线', cover: discoverSongArtwork[0].
 const ranking = computed(() => rankingRows.value.slice(0, 5))
 const genreShelves = computed(() => discoverGenres.map(section => {
   const slot = placed.value['discover.genre.' + section.id]
+  const useEditorialCover = section.id === 'electronic' || section.id === 'rock' || section.id === 'jazz-soul'
   if (slot) {
-    const tracks = slot.tracks.map(editorialRow)
+    const tracks = slot.tracks.map(item => {
+      const row = editorialRow(item)
+      return { ...row, track: useEditorialCover && !row.song && previewTracks.value.some(track => track.id === row.track.id)
+        ? withDiscoverEditorialCover(row.track) : row.track,
+        wideCoverPosition: section.id === 'global-pop' ? globalPopWideCoverPositions[row.track.id] : undefined }
+    })
+    if (slot.tracks.some(item => item.ref.group)) return { ...section,
+      square: tracks.filter((_, index) => slot.tracks[index]!.ref.group !== 'wide'),
+      wide: tracks.filter((_, index) => slot.tracks[index]!.ref.group === 'wide') }
     return { ...section, square: tracks.slice(0, 7), wide: tracks.slice(7, 11) }
   }
-  const useEditorialCover = section.id === 'electronic' || section.id === 'rock' || section.id === 'jazz-soul'
   const publicRows = withTracks(shelves.value?.genres[section.id] ?? [])
   const publishedIds = new Set(publicRows.map(row => row.song.id))
   const examples = previewTracks.value
@@ -179,10 +193,18 @@ const genreShelves = computed(() => discoverGenres.map(section => {
   return { ...section, square, wide }
 }))
 const walkedFarRow = vocalPerformanceRows.find(row => row.track.id === 'vocal-zou-le-na-me-yuan')!
+const inheritedArtwork: Record<string, HeroArtwork> = {
+  'walked-far': { desktop: walkedFar, compact: walkedFar, position: '68% center' },
+  mascot: jixiangwuHeroArtwork,
+  prayer: prayerHeroArtwork,
+  christmas: { desktop: christmasSky, compact: christmasSky, position: '67% center' },
+  ...Object.fromEntries(discoverSongArtwork.map((artwork, index) => ['slot-' + index, artwork])),
+}
 const heroSlides = computed(() => {
   const slot = placed.value['discover.carousel']
   if (slot) return slot.tracks.map(item => ({
-    row: editorialRow(item), artwork: { desktop: item.cover, compact: item.cover, position: 'center' },
+    row: editorialRow(item), artworkKey: item.ref.artwork ?? undefined,
+    artwork: inheritedArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' },
   }))
   const streetlight = popularSongs.value.find(item => item.song.id === streetlightSongId) ?? supplementalHeroSong.value
   const mascot = popularSongs.value.find(item => item.song.id === mascotSongId) ?? mascotRelease.value
@@ -196,13 +218,11 @@ const heroSlides = computed(() => {
   }
   ordered.splice(3, 0, prayerBeneathTheStarsRow)
 
-  const slides: { row: DiscoverShelfTrack; artwork: HeroArtwork }[] = [
-    { row: walkedFarRow, artwork: { desktop: walkedFar, compact: walkedFar, position: '68% center' } },
+  const slides: { row: DiscoverShelfTrack; artwork: HeroArtwork; artworkKey: string }[] = [
+    { row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedArtwork['walked-far']! },
     ...ordered.map((row, index) => {
-      const artwork = row.track.id === mascotSongId ? jixiangwuHeroArtwork
-        : row === prayerBeneathTheStarsRow ? prayerHeroArtwork
-          : discoverSongArtwork[index]!
-      return { row, artwork }
+      const artworkKey = row.track.id === mascotSongId ? 'mascot' : row === prayerBeneathTheStarsRow ? 'prayer' : 'slot-' + index
+      return { row, artworkKey, artwork: inheritedArtwork[artworkKey]! }
     }),
   ]
   const release = latestSongs.value.find(item => item.song.id === christmasSongId)
@@ -210,7 +230,7 @@ const heroSlides = computed(() => {
     ?? christmasTracks.value.find(track => track.id === christmasSongId)?.publication
   if (release) {
     const track = publicDiscoverTrack(release)
-    slides.push({ row: { ...release, track }, artwork: { desktop: christmasSky, compact: christmasSky, position: '67% center' } })
+    slides.push({ row: { ...release, track }, artworkKey: 'christmas', artwork: inheritedArtwork.christmas! })
   }
   return slides
 })
@@ -274,8 +294,10 @@ async function loadChristmasPlaylist() {
         durationSeconds: 0, description: '', quote: '',
       }]
     })
-  } catch {
-    // Keep the playlist available if its public release cannot be loaded.
+    return true
+  } catch (cause) {
+    // An unpublished artist has no Christmas releases to display.
+    return cause instanceof Error && 'status' in cause && cause.status === 404
   }
 }
 
@@ -297,6 +319,7 @@ async function loadEditorial() {
   editorialLoading.value = true
   latestFailed.value = false
   featuredFailed.value = false
+  const failedSources = new Set<string>()
   const active = () => !disposed && attempt === editorialRequest
 
   await Promise.all([
@@ -310,10 +333,10 @@ async function loadEditorial() {
       if (!active()) return
       latestSongs.value = [...new Map([...first.songs, ...next.songs].map(item => [item.song.id, item])).values()]
         .slice(0, latestShelfSize)
-    }).catch(() => { if (active()) latestFailed.value = true }),
+    }).catch(() => { failedSources.add('latest'); if (active()) latestFailed.value = true }),
     listDiscoverSongs('featured', 0, '', '').then(page => {
       if (active()) featuredSongs.value = page.songs
-    }).catch(() => { if (active()) featuredFailed.value = true }),
+    }).catch(() => { failedSources.add('featured'); if (active()) featuredFailed.value = true }),
     listDiscoverSongs('popular', 0, '', '').then(async page => {
       if (!active()) return
       popularSongs.value = page.songs
@@ -322,18 +345,19 @@ async function loadEditorial() {
         const result = await listDiscoverSongs('latest', 0, '', 'Streetlight')
         if (active()) supplementalHeroSong.value = result.songs.find(item => item.song.id === streetlightSongId)
       }
-    }).catch(() => { /* Keep the previous carousel if its refresh fails. */ }),
+    }).catch(() => { failedSources.add('carousel') }),
     listDiscoverSongs('latest', 0, '', '吉祥物').then(page => {
       if (active()) mascotRelease.value = page.songs.find(item => item.song.id === mascotSongId)
-    }).catch(() => { /* The ranked feed can still supply the release. */ }),
+    }).catch(() => { failedSources.add('carousel') }),
     listDiscoverSongs('latest', 0, '', 'Velvet Hours').then(page => {
       if (!active()) return
       const release = page.songs.find(item => item.song.id === velvetHoursSongId)
       velvetHours.value = release ? { ...release, track: publicDiscoverTrack(release) } : undefined
-    }).catch(() => { /* The genre rows are still available if this lookup fails. */ }),
+    }).catch(() => { failedSources.add('jazz-soul') }),
     loadShelves(),
   ])
   if (active()) editorialLoading.value = false
+  return failedSources
 }
 
 function changeHero(direction: number) {
@@ -460,9 +484,25 @@ async function play(row: DiscoverShelfTrack, queue: DiscoverShelfTrack[] = rows.
 
 onMounted(() => {
   initializeHeroRotation()
-  void loadEditorial()
-  void loadChristmasPlaylist()
-  void loadEditorialPage('discover').then(value => { if (!disposed) placed.value = value })
+  const editorial = loadEditorial()
+  const christmas = loadChristmasPlaylist()
+  const overrides = loadEditorialPage('discover').then(value => { if (!disposed) placed.value = value })
+  const capture = editorialCapture('discover')
+  if (capture) void Promise.all([editorial, christmas, overrides,
+    capture.key.endsWith('.electronic') ? loadHouseRecommendations() : Promise.resolve(true)])
+    .then(([failed, christmasReady, , houseReady]) => {
+      if (disposed || placed.value[capture.key]) return capture.send(undefined)
+      if (capture.key === 'discover.carousel') return capture.send(failed.has('carousel') || failed.has('latest') || !christmasReady
+        ? undefined : heroSlides.value.map(slide => captureRef(slide.row.track, undefined, slide.artworkKey)))
+      if (capture.key === 'discover.featured') return capture.send(failed.has('latest') || failed.has('featured')
+        ? undefined : featuredRows.value.map(row => captureRef(row.track)))
+      const genre = genreShelves.value.find(section => capture.key === 'discover.genre.' + section.id)
+      if (genre) return capture.send(shelvesFailed.value || !houseReady || failed.has(genre.id) ? undefined
+        : [...genre.square.map(row => captureRef(row.track, 'square')), ...genre.wide.map(row => captureRef(row.track, 'wide'))])
+      const playlist = playlists.value.find(item => capture.key === 'discover.playlist.' + item.id)
+      capture.send(!houseReady || (capture.key === 'discover.playlist.christmas' && !christmasReady)
+        ? undefined : playlist?.tracks.map(track => captureRef(track)))
+    }).catch(() => capture.send(undefined))
 })
 onActivated(() => { inactive = false; restartHeroRotation() })
 onDeactivated(() => { inactive = true; heroHovered.value = false; heroFocused.value = false; restartHeroRotation() })

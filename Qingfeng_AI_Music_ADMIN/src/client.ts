@@ -36,8 +36,9 @@ export function serverClient(): OperationsClient {
     search: (query) => call<Track[]>('/catalog/tracks?q=' + encodeURIComponent(query)),
     resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),
     save: (key: string, version: Version, layout: Layout) => call<Placement>(placement(key) + '/draft', 'PUT', { ...version, layout }),
-    publish: (key, version, requestId, targetVersion) => call<Release>(
-      placement(key) + (targetVersion == null ? '/publish' : '/restore'), 'POST', { ...version, requestId, targetVersion }),
+    importBaseline: (key, revision, layout) => call<Placement>(placement(key) + '/import', 'POST', { expectedDraftRevision: revision, layout }),
+    publish: (key, version, requestId, targetVersion, confirmEmpty) => call<Release>(
+      placement(key) + (targetVersion == null ? '/publish' : '/restore'), 'POST', { ...version, requestId, targetVersion, confirmEmpty }),
     history: (key, page = 0) => call<Release[]>(placement(key) + '/releases?page=' + page),
     payments: (q, status, page, purpose = 'credits', refund = '') => purpose === 'distribution'
       ? call<Payment[]>('/distribution/payments?' + new URLSearchParams({ q, status, refund, page: String(page) }))

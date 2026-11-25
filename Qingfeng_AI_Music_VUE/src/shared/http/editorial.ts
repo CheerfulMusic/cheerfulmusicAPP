@@ -1,7 +1,7 @@
 import { requestJson } from './api-client'
 
 export interface EditorialTrack {
-  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number }
+  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null }
   title: string
   artist: string
   audio: string

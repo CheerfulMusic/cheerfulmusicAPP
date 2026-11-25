@@ -57,7 +57,7 @@ public final class JdbcEditorialRepository implements EditorialRepository {
     }
 
     @Override public List<Release> history(String key, int page) {
-        return jdbc.query("SELECT * FROM ops_placement_release WHERE placement_key=? ORDER BY version DESC LIMIT 20 OFFSET ?",
+        return jdbc.query("SELECT * FROM ops_placement_release WHERE placement_key=? AND version>0 ORDER BY version DESC LIMIT 20 OFFSET ?",
                 release, key, page * 20);
     }
 

@@ -44,7 +44,9 @@ public class OperationsController {
 
     record Session(OpsStaff.Profile employee, String csrfToken) {}
     record Save(long expectedDraftRevision, long expectedPublishedVersion, @NotNull EditorialService.Layout layout) {}
-    record Publish(long expectedDraftRevision, long expectedPublishedVersion, @NotNull UUID requestId, Long targetVersion) {}
+    record ImportBaseline(long expectedDraftRevision, @NotNull EditorialService.Layout layout) {}
+    record Publish(long expectedDraftRevision, long expectedPublishedVersion, @NotNull UUID requestId,
+                   Long targetVersion, Boolean confirmEmpty) {}
     record Problem(String message) {}
 
     @GetMapping("/session") Session session(Authentication authentication, CsrfToken csrf) {
@@ -82,6 +84,13 @@ public class OperationsController {
         return editorial.save(key, request.expectedDraftRevision(), request.expectedPublishedVersion(), request.layout());
     }
 
+    @PostMapping("/placements/{key}/import")
+    Object importBaseline(Authentication authentication, @PathVariable String key, @Valid @RequestBody ImportBaseline request) {
+        var employee = staff.require(authentication);
+        if (!employee.canEdit()) throw forbidden();
+        return editorial.importBaseline(key, request.expectedDraftRevision(), request.layout(), employee.id());
+    }
+
     @PostMapping({"/placements/{key}/publish", "/placements/{key}/restore"})
     Object publish(Authentication authentication, @PathVariable String key, @Valid @RequestBody Publish request,
                    jakarta.servlet.http.HttpServletRequest http) {
@@ -91,7 +100,7 @@ public class OperationsController {
         if (restore != (request.targetVersion() != null))
             throw EditorialService.invalid("发布操作与目标版本不匹配");
         return editorial.publish(key, request.expectedDraftRevision(), request.expectedPublishedVersion(),
-                request.requestId(), employee.id(), request.targetVersion());
+                request.requestId(), employee.id(), request.targetVersion(), Boolean.TRUE.equals(request.confirmEmpty()));
     }
 
     @GetMapping("/payments") List<PaymentOperationsView.Order> payments(Authentication authentication,

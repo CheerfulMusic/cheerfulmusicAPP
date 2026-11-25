@@ -63,27 +63,66 @@ class OperationsWorkflowHttpTest {
         assertTrue(ok(get(visitor, PUBLIC)).isEmpty());
         assertEquals(0L, jdbc.queryForObject("SELECT published_version FROM ops_placement WHERE placement_key='discover.featured'", Long.class));
 
-        var request = publish(1, 0, null);
+        assertEquals(422, send(staff, "POST", FEATURED + "/publish", publish(1, 0, null), "X-CSRF-TOKEN", csrf).statusCode());
+        var baseline = Map.of("expectedDraftRevision", 1, "layout", layout);
+        assertEquals(403, send(staff, "POST", FEATURED + "/import", baseline, null, null).statusCode());
+        assertEquals(2, ok(send(staff, "POST", FEATURED + "/import", baseline, "X-CSRF-TOKEN", csrf)).path("revision").asLong());
+        assertTrue(ok(get(visitor, PUBLIC)).isEmpty());
+        assertEquals(0, ok(get(staff, FEATURED + "/releases")).get(0).path("version").asLong());
+        var request = publish(2, 0, null);
         assertEquals(1, ok(send(staff, "POST", FEATURED + "/publish", request, "X-CSRF-TOKEN", csrf)).path("version").asLong());
         assertEquals(1, ok(send(staff, "POST", FEATURED + "/publish", request, "X-CSRF-TOKEN", csrf)).path("version").asLong());
         assertEquals(staffId, jdbc.queryForObject("SELECT published_by FROM ops_placement_release WHERE placement_key='discover.featured' AND version=1", String.class));
         assertEquals("after-midnight", ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0).path("ref").path("id").asText());
         assertTrue(ok(get(visitor, "/api/public/editorial?surface=home")).isEmpty());
 
-        var empty = Map.of("expectedDraftRevision", 2, "expectedPublishedVersion", 1,
+        var empty = Map.of("expectedDraftRevision", 3, "expectedPublishedVersion", 1,
                 "layout", Map.of("enabled", true, "items", List.of()));
         ok(send(staff, "PUT", FEATURED + "/draft", empty, "X-CSRF-TOKEN", csrf));
-        ok(send(staff, "POST", FEATURED + "/publish", publish(3, 1, null), "X-CSRF-TOKEN", csrf));
+        var emptyPublication = publish(4, 1, null);
+        assertEquals(422, send(staff, "POST", FEATURED + "/publish", emptyPublication, "X-CSRF-TOKEN", csrf).statusCode());
+        emptyPublication.put("confirmEmpty", true);
+        ok(send(staff, "POST", FEATURED + "/publish", emptyPublication, "X-CSRF-TOKEN", csrf));
         var hidden = ok(get(visitor, PUBLIC)).path("discover.featured");
         assertEquals(2, hidden.path("version").asLong());
         assertTrue(hidden.path("tracks").isEmpty());
-        ok(send(staff, "POST", FEATURED + "/restore", publish(4, 2, 1L), "X-CSRF-TOKEN", csrf));
+        ok(send(staff, "POST", FEATURED + "/restore", publish(5, 2, 0L), "X-CSRF-TOKEN", csrf));
         var restored = ok(get(visitor, PUBLIC)).path("discover.featured");
         assertEquals(3, restored.path("version").asLong());
         assertEquals(1, restored.path("tracks").size());
 
         assertEquals(200, send(staff, "POST", "/api/admin/auth/logout", null, "X-CSRF-TOKEN", csrf).statusCode());
         assertEquals(401, get(staff, "/api/admin/session").statusCode());
+    }
+
+    @Test void carouselTakesOverOneReplacementAndRestoresTheOriginalArtworkAndOrder() throws Exception {
+        String key = "/api/admin/placements/discover.carousel";
+        var visitor = browser();
+        var staff = loginStaff();
+        String csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        var first = Map.of("source", "SAMPLE", "id", "vocal-zou-le-na-me-yuan", "version", 0, "artwork", "walked-far");
+        var middle = Map.of("source", "SAMPLE", "id", "after-midnight", "version", 0, "artwork", "slot-0");
+        var last = Map.of("source", "SAMPLE", "id", "prayer-beneath-the-stars", "version", 0, "artwork", "prayer");
+        var baseline = Map.of("enabled", true, "items", List.of(first, middle, last));
+        ok(send(staff, "POST", key + "/import", Map.of("expectedDraftRevision", 0, "layout", baseline), "X-CSRF-TOKEN", csrf));
+        assertTrue(ok(get(visitor, PUBLIC)).path("discover.carousel").isMissingNode());
+        var replacement = Map.of("source", "SAMPLE", "id", "tomorrow-rock", "version", 0);
+        var edit = Map.of("expectedDraftRevision", 1, "expectedPublishedVersion", 0,
+                "layout", Map.of("enabled", true, "items", List.of(first, replacement, last)));
+        ok(send(staff, "PUT", key + "/draft", edit, "X-CSRF-TOKEN", csrf));
+        ok(send(staff, "POST", key + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
+        var managed = ok(get(visitor, PUBLIC)).path("discover.carousel").path("tracks");
+        assertEquals(3, managed.size());
+        assertEquals("walked-far", managed.get(0).path("ref").path("artwork").asText());
+        assertEquals("tomorrow-rock", managed.get(1).path("ref").path("id").asText());
+        assertEquals("prayer", managed.get(2).path("ref").path("artwork").asText());
+
+        ok(send(staff, "POST", key + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));
+        var restored = ok(get(visitor, PUBLIC)).path("discover.carousel").path("tracks");
+        assertEquals(managed.get(0), restored.get(0));
+        assertEquals(managed.get(2), restored.get(2));
+        assertEquals("after-midnight", restored.get(1).path("ref").path("id").asText());
+        assertEquals("slot-0", restored.get(1).path("ref").path("artwork").asText());
     }
 
     @Test void submittedRecordingIsReviewedAndTheCreatorSeesIndependentPlatformProgress() throws Exception {

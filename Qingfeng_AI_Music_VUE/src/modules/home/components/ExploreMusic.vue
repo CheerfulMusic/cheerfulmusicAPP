@@ -6,6 +6,8 @@ import {usePreviewPlaylists,filterPlaylists} from '../model/playlists'
 import {hotFailure,hotLoginHint,loadHotSongs,loadMyReactions,signedIn,sortByHeat} from '../model/hot-songs'
 import { loadEditorialPage, type EditorialPage } from '../../../shared/http/editorial'
 import { editorialPreviewTrack } from '../model/editorial-tracks'
+import { loadHouseRecommendations } from '../model/published-recommendations'
+import { captureRef, editorialCapture } from '../../../shared/http/editorial-capture'
 import PlaylistCard from './PlaylistCard.vue'
 import PlaylistDetails from './PlaylistDetails.vue'
 const originalPlaylists=usePreviewPlaylists(),filter=ref('all'),more=ref(false),gallery=ref<HTMLElement>(),selectedPlaylist=ref('')
@@ -32,9 +34,16 @@ const visible=computed(()=>filterPlaylists(rankedPlaylists.value,filter.value))
 const details=computed(()=>rankedPlaylists.value.find(playlist=>playlist.id===selectedPlaylist.value))
 const resultCount=computed(()=>visible.value.reduce((total,playlist)=>total+playlist.tracks.length,0))
 async function choose(id:string){filter.value=id;more.value=false;await nextTick();gallery.value?.scrollTo({left:0,behavior:'instant'});if(extraFilters.some(option=>option.id===id))moreToggle.value?.focus({preventScroll:true})}
-onMounted(async()=>{const [available] = await Promise.all([loadEditorialPage('home'), loadHotSongs()])
+onMounted(async()=>{
+  const capture = editorialCapture('home')
+  const [available, , houseReady] = await Promise.all([loadEditorialPage('home'), loadHotSongs(),
+    capture?.key === 'home.trending.electronic' ? loadHouseRecommendations() : Promise.resolve(true)])
   placements.value = available
   freezeRanking()
+  if (capture) {
+    const source = rankedPlaylists.value.find(playlist => capture.key === 'home.trending.' + playlist.id)
+    capture.send(!houseReady || hotFailure.value || available[capture.key] ? undefined : source?.tracks.map(track => captureRef(track)))
+  }
   void loadMyReactions()
 })
 // 登录状态变化后重新读取「我的点赞 / 收藏」，避免登出后仍显示已点赞。

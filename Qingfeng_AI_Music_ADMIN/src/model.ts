@@ -1,4 +1,4 @@
-export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number }
+export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null }
 export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string }
 export type Layout = { enabled: boolean; items: Ref[] }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
@@ -40,7 +40,9 @@ export interface OperationsClient {
   search(query: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>
   save(key: string, version: Version, layout: Layout): Promise<Placement>
-  publish(key: string, version: Version, requestId: string, targetVersion?: number): Promise<Release>
+  importBaseline(key: string, revision: number, layout: Layout): Promise<Placement>
+  captureExample?(key: string): Layout
+  publish(key: string, version: Version, requestId: string, targetVersion?: number, confirmEmpty?: boolean): Promise<Release>
   history(key: string, page?: number): Promise<Release[]>
   payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string): Promise<Payment[]>
   distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>
@@ -63,6 +65,27 @@ export function slotLabel(key: string): string {
 }
 
 export const refKey = (ref: Ref) => `${ref.source}:${ref.id}:${ref.version}`
+export const placementRefKey = (ref: Ref) => refKey(ref) + ':' + (ref.group ?? 'square')
+
+export function layoutDiff(base: Layout, next: Layout) {
+  const before = new Set(base.items.map(placementRefKey))
+  const after = new Set(next.items.map(placementRefKey))
+  const displayOrder = (items: Ref[]) => [...items.filter(item => item.group !== 'wide'), ...items.filter(item => item.group === 'wide')]
+  const beforeShared = displayOrder(base.items).filter(item => after.has(placementRefKey(item))).map(placementRefKey)
+  const afterShared = displayOrder(next.items).filter(item => before.has(placementRefKey(item))).map(placementRefKey)
+  const originalIndex = new Map(beforeShared.map((key, index) => [key, index]))
+  return {
+    enabledChanged: base.enabled !== next.enabled,
+    added: next.items.filter(item => !before.has(placementRefKey(item))),
+    removed: base.items.filter(item => !after.has(placementRefKey(item))),
+    reordered: next.items.filter(item => {
+      const key = placementRefKey(item)
+      const index = originalIndex.get(key)
+      return index !== undefined && afterShared[index] !== key
+    }),
+  }
+}
+
 export const placementVersion = (placement: Placement): Version => ({
   expectedDraftRevision: placement.revision, expectedPublishedVersion: placement.publishedVersion,
 })

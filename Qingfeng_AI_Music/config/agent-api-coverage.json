@@ -38,6 +38,7 @@
         "@PostMapping(\"/catalog/resolve\")",
         "@GetMapping(\"/placements/{key}/releases\")",
         "@PutMapping(\"/placements/{key}/draft\")",
+        "@PostMapping(\"/placements/{key}/import\")",
         "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
         "@GetMapping(\"/payments\")",
         "@GetMapping(\"/distribution/payments\")"

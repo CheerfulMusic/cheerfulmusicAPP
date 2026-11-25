@@ -75,11 +75,28 @@ export function demoClient(): OperationsClient {
       persist()
       return clone(row)
     },
-    async publish(key, version, requestId, targetVersion) {
+    captureExample(key) {
+      const sample = tracks.slice(0, key === 'discover.carousel' ? 3 : 5).map(track => track.ref)
+      return { enabled: true, items: sample }
+    },
+    async importBaseline(key, revision, layout) {
+      const row = check(key, { expectedDraftRevision: revision, expectedPublishedVersion: 0 })
+      const history = releases[key] ??= []
+      if (history.some(record => record.version === 0)) throw new Error('接管前快照已保存')
+      history.push({ key, version: 0, actor: 'local-preview', publishedAt: new Date().toISOString(),
+        restoredFrom: null, requestId: crypto.randomUUID(), layout: clone(layout) })
+      row.draft = clone(layout)
+      row.revision++
+      persist()
+      return clone(row)
+    },
+    async publish(key, version, requestId, targetVersion, confirmEmpty) {
       const row = check(key, version)
       const history = releases[key] ??= []
       const layout = targetVersion == null ? row.draft : history.find(record => record.version === targetVersion)?.layout
+      if (!row.publishedVersion && !history.some(record => record.version === 0)) throw new Error('请先导入前台现有内容')
       if (!layout) throw new Error('历史版本不存在')
+      if ((!layout.enabled || !layout.items.length) && !confirmEmpty) throw new Error('请确认停止展示栏目')
       const record = { key, actor: 'local-preview', publishedAt: new Date().toISOString(), version: ++row.publishedVersion,
         restoredFrom: targetVersion ?? null, requestId, layout: clone(layout) }
       row.revision++

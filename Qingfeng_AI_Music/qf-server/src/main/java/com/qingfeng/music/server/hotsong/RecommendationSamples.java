@@ -169,6 +169,14 @@ public final class RecommendationSamples {
         Map.entry("recommendations/summer-on-repeat-68e4b531c543-preview-128.mp3", "qingfeng/recommendation-samples/20261119/audio/68e4b531c543/summer-on-repeat-68e4b531c543-preview-128.mp3"),
         Map.entry("recommendations/summer-on-repeat-d8a226ab9537-cover.jpg", "qingfeng/recommendation-samples/20261119/cover/d8a226ab9537/summer-on-repeat-d8a226ab9537-cover.jpg"));
 
+    public static Optional<String> coverPath(String id) {
+        var versioned = "sample-" + id + "-v1-cover.jpg";
+        if (OBJECTS.containsKey(versioned)) return Optional.of("/media/" + versioned);
+        var hashed = java.util.regex.Pattern.compile("recommendations/" + java.util.regex.Pattern.quote(id) + "-[0-9a-f]{12}-cover\\.jpg");
+        return OBJECTS.keySet().stream().filter(name -> hashed.matcher(name).matches()).sorted()
+                .findFirst().map(name -> "/media/" + name);
+    }
+
     public static Optional<String> objectKey(String filename) {
         return Optional.ofNullable(OBJECTS.get(filename));
     }

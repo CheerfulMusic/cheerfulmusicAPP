@@ -1,6 +1,6 @@
 # 青风音乐运营后台
 
-独立构建的员工应用。正式入口预留为 admin.cheerfulmusic.com，管理 API 复用 Java 服务。首次接管一个推荐位前，须先保存原有曲目和顺序并预览。
+独立构建的员工应用。正式入口预留为 admin.cheerfulmusic.com，管理 API 复用 Java 服务。
 
 ## 本地界面
 
@@ -32,6 +32,14 @@
 正式模式使用已有的人民币微信支付渠道。配置 `qingfeng.distribution.enabled` 和 `qingfeng.distribution.accepting-new-payments`，通过 `qingfeng.distribution.prices` 配置平台和人民币分价，例如 `spotify=5000,apple=7500`。同时配置 `qingfeng.distribution.payment-terms-version`、`qingfeng.distribution.authorization-version` 和相应的 `payment-terms-url`、`authorization-url`。创作者前端构建使用 `VITE_DISTRIBUTION_ENABLED=true`。
 
 本地验证使用 `DistributionPaymentHttpTest`，在独立 H2 库执行发行 DDL，以离线 Stripe HTTP 响应和测试签名跑正式下单、回调处理和员工查询。测试复用现有的商户级收件箱 H2 迁移。生产的 MySQL 账本就绪检查继续由该环境的金融测试覆盖。
+
+## 内容运营首次接管
+
+首次发布青风推荐、广场轮播、风格歌单或首页热歌栏目时，先点「导入前台现有内容」。浏览器打开对应的前台页面，读取加载完成后的曲目与顺序，并保存接管前快照和当前草稿。广场轮播同时保留已有横幅，风格区同时保留方卡和横卡分组。导入后前台继续使用原有规则。
+
+发布前核对新增、移出和顺序变化。清空或停用需要确认前台影响。发布后可从「发布记录」恢复接管前快照，恢复会生成一条新版本。首页热歌导入当前候选曲目，前台仍按实时热度排序。
+
+隔离联调需使用同一 Java 实例和支持采集的前台版本。集成模式默认读取 `http://127.0.0.1:15177`，普通开发模式默认读取 `http://127.0.0.1:5173`。使用其他地址时，在构建或启动后台前设置 `VITE_EDITORIAL_SOURCE_ORIGIN`。集成模式可用 `VITE_OPERATIONS_API_PROXY_TARGET` 指定隔离后端。
 
 ## Java 接入
 

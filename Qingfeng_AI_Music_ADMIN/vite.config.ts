@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
 export default defineConfig(({ mode }) => {
-  const target = mode === 'integration' ? 'http://127.0.0.1:18082' : 'http://127.0.0.1:8080'
+  const target = mode === 'integration' ? process.env.VITE_OPERATIONS_API_PROXY_TARGET || 'http://127.0.0.1:18082' : 'http://127.0.0.1:8080'
   return {
     plugins: [vue()],
     server: {
