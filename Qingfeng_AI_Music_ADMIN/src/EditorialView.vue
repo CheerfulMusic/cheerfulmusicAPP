@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { RequestError } from './client'
-import { layoutDiff, move, placementRefKey, placementVersion, refKey, slotLabel } from './model'
+import { layoutDiff, layoutHasVisibleItems, move, placementRefKey, placementVersion, refKey, slotLabel } from './model'
 import { captureEditorialLayout } from './editorial-capture'
-import type { Employee, Layout, OperationsClient, Placement, Ref, Release, Track } from './model'
+import CarouselBannerEditor from './CarouselBannerEditor.vue'
+import type { CarouselBanner, Employee, Layout, OperationsClient, Placement, Ref, Release, Track } from './model'
 
 const props = defineProps<{ area: string; title: string; employee: Employee; client: OperationsClient }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -17,6 +18,7 @@ const picker = ref<HTMLDialogElement>()
 const pickerOpen = ref(false)
 const query = ref('')
 const audio = ref<Track>()
+const bannerReference = ref<Ref>()
 const mobile = ref(false)
 const busy = ref(false)
 const searching = ref(false)
@@ -45,6 +47,17 @@ const baseline = computed(() => history.value.find(item => item.version === 0))
 const currentRelease = computed(() => history.value.find(item => item.version === current.value?.publishedVersion))
 const comparison = computed(() => currentRelease.value ? layoutDiff(currentRelease.value.layout, draft.value) : undefined)
 const displayName = (item: Ref) => (known.value[refKey(item)]?.title ?? item.id) + (item.group === 'wide' ? '（横卡）' : '')
+function applyBanner(banner: CarouselBanner | null) {
+  if (!bannerReference.value || !props.employee.canEdit || busy.value) return
+  const item = draft.value.items.find(reference => placementRefKey(reference) === placementRefKey(bannerReference.value!))
+  if (item) item.banner = banner
+  bannerReference.value = undefined
+}
+function previewCover(reference: Ref, track?: Track) {
+  const banner = reference.banner
+  const id = mobile.value ? banner?.mobileImage ?? banner?.desktopImage : banner?.desktopImage
+  return (id && props.client.carouselImageUrl(id)) || track?.cover
+}
 const publishable = computed(() => !!current.value && !!currentRelease.value && !dirty.value && props.employee.canPublish
   && !busy.value && !opening.value)
 const grouped = computed(() => key.value.startsWith('discover.genre.') && !!baseline.value)
@@ -174,9 +187,9 @@ async function release(target?: number) {
   const label = slotLabel(row.key)
   const prepared = target === undefined ? draft.value : history.value.find(item => item.version === target)?.layout
   if (!prepared) return
-  const isEmpty = !prepared.enabled || !prepared.items.length
+  const isEmpty = !layoutHasVisibleItems(prepared)
   const operation = target === undefined ? '发布当前草稿' : target === 0 ? '恢复接管前内容' : '恢复至 v' + target
-  const impact = isEmpty ? '\n操作后前台该栏目将停止展示内容。' : ''
+  const impact = isEmpty ? '\n操作后前台该栏目在当前时段没有可展示内容。' : ''
   if (!window.confirm('「' + label + '」' + operation + '？' + impact)) return
   busy.value = true; notice.value = ''; error.value = ''
   try {
@@ -231,11 +244,13 @@ async function release(target?: number) {
     <section v-if="area !== 'history' && comparison" class="panel summary">
       <h2>发布前对比</h2>
       <p class="quiet">对比{{ current.publishedVersion ? '当前发布 v' + current.publishedVersion : '接管前快照' }}{{ !comparison.enabledChanged ? '' : draft.enabled ? ' · 重新启用' : ' · 停用栏目' }}</p>
-      <p v-if="!draft.enabled || !draft.items.length" class="error">发布后前台该栏目将停止展示内容。</p>
+      <p v-if="!layoutHasVisibleItems(draft)" class="error">发布后前台该栏目在当前时段没有可展示内容。</p>
       <dl>
         <dt>新增 {{ comparison.added.length }}</dt><dd>{{ comparison.added.map(displayName).join('、') || '无' }}</dd>
         <dt>移出 {{ comparison.removed.length }}</dt><dd>{{ comparison.removed.map(displayName).join('、') || '无' }}</dd>
         <dt>顺序变化 {{ comparison.reordered.length }}</dt><dd>{{ comparison.reordered.map(displayName).join('、') || '无' }}</dd>
+        <template v-if="area === 'carousel'"><dt>横幅设置变更 {{ comparison.bannerChanged.length }}</dt>
+          <dd>{{ comparison.bannerChanged.map(displayName).join('、') || '无' }}</dd></template>
       </dl>
     </section>
     <div v-if="area !== 'history'" class="editor-grid">
@@ -263,6 +278,8 @@ async function release(target?: number) {
                 <option value="wide" :disabled="!canMoveToGroup(reference, 'wide')">横卡</option>
               </select></td>
             <td><button class="icon-button play" :disabled="!track" aria-label="试听" @click="audio = track">▶</button>
+              <button v-if="area === 'carousel'" class="plain link" :disabled="busy || !employee.canEdit"
+                :aria-label="displayName(reference) + '横幅设置'" @click="bannerReference = reference">横幅设置</button>
               <button class="plain link" :disabled="busy || !employee.canEdit" @click="draft.items.splice(index, 1)">移出</button></td>
           </tr></tbody></table></div>
         <p v-if="items.length === 0" class="empty">当前草稿为空。添加歌曲后可预览展示效果。</p>
@@ -275,13 +292,15 @@ async function release(target?: number) {
           <p v-if="!draft.enabled || !items.some(item => item.track)" class="quiet">{{ draft.enabled ? '暂无可展示曲目' : '栏目已停用' }}</p>
           <div v-else class="preview-tracks">
             <button v-for="{ track, reference } in items.filter(item => item.track)" :key="placementRefKey(reference)" @click="audio = track">
-              <img :src="track?.cover" alt="" width="200" height="200"><strong>{{ track?.title }}</strong><span>▶</span>
+              <img :src="previewCover(reference, track)" alt="" width="200" height="200"><strong>{{ track?.title }}</strong><span>▶</span>
             </button>
           </div>
         </div>
       </section>
     </div>
   </template>
+  <CarouselBannerEditor v-if="bannerReference" :client="client" :reference="bannerReference" :title="displayName(bannerReference)"
+    @close="bannerReference = undefined" @apply="applyBanner" @expired="emit('expired')" />
   <dialog ref="picker" class="picker" @close="pickerOpen = false">
     <div class="panel-head"><h2>添加歌曲</h2><button class="plain" @click="picker?.close()">关闭</button></div>
     <form class="tools" @submit.prevent="search"><input v-model="query" autofocus placeholder="搜索歌曲名称" aria-label="搜索歌曲名称"><button class="button">搜索</button></form>

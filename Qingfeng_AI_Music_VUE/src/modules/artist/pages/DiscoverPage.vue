@@ -27,6 +27,7 @@ import { usePreviewPlaylists, type PreviewPlaylist } from '../../home/model/play
 import { editorialPreviewTrack } from '../../home/model/editorial-tracks'
 import { loadHouseRecommendations } from '../../home/model/published-recommendations'
 import { captureRef, editorialCapture } from '../../../shared/http/editorial-capture'
+import { apiUrl } from '../../../shared/http/api-client'
 import { loadEditorialPage, type EditorialPage, type EditorialTrack } from '../../../shared/http/editorial'
 import { usePreviewTracks, type PreviewTrack } from '../../home/model/tracks'
 import { accountState } from '../../../shared/identity/account-state'
@@ -140,6 +141,29 @@ const latestRecommendations = computed(() => {
   })
 })
 const placed = ref<EditorialPage>({})
+const carouselTime = ref(0)
+let lastEditorialResponse: EditorialPage | undefined
+let carouselSchedule: ReturnType<typeof setTimeout> | undefined
+
+async function refreshEditorial(publicAudience = false) {
+  clearTimeout(carouselSchedule)
+  const result = await (publicAudience ? loadEditorialPage('discover', true) : loadEditorialPage('discover'))
+  if (disposed) return
+  const changed = result !== lastEditorialResponse
+  lastEditorialResponse = result
+  placed.value = result
+  const slot = result['discover.carousel']
+  const evaluated = Date.parse(slot?.evaluatedAt ?? '')
+  const next = Date.parse(slot?.nextChangeAt ?? '')
+  if (changed && Number.isFinite(evaluated)) carouselTime.value = evaluated
+  if (!Number.isFinite(evaluated) || !Number.isFinite(next)) return
+  const remaining = Math.max(0, next - Math.max(evaluated, carouselTime.value))
+  const delay = changed ? Math.min(2_147_480_000, Math.max(50, remaining + 100)) : 15_000
+  carouselSchedule = setTimeout(() => {
+    if (delay >= remaining) carouselTime.value = next
+    void refreshEditorial(publicAudience)
+  }, delay)
+}
 function editorialRow(item: EditorialTrack): DiscoverShelfTrack {
   if (item.ref.source === 'SAMPLE') {
     const curated = [...vocalPerformanceRows, ...discoverJazzRows, ...discoverRockRows].find(row => row.track.id === item.ref.id)
@@ -211,13 +235,28 @@ const inheritedArtwork: Record<string, HeroArtwork> = {
   christmas: { desktop: christmasSky, compact: christmasSky, position: '67% center' },
   ...Object.fromEntries(discoverSongArtwork.map((artwork, index) => ['slot-' + index, artwork])),
 }
-const heroSlides = computed(() => {
+type HeroSlide = { row: DiscoverShelfTrack; artwork: HeroArtwork; artworkKey?: string; target?: string }
+const bannerImageUrl = (id: string) => apiUrl('public/editorial/banner-images/' + encodeURIComponent(id))
+
+function managedHero(item: EditorialTrack): HeroSlide {
+  const banner = item.ref.banner
+  const original = inheritedArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' }
+  const desktop = banner?.desktopImage ? bannerImageUrl(banner.desktopImage) : undefined
+  const compact = banner?.mobileImage ? bannerImageUrl(banner.mobileImage) : desktop
+  const artwork = desktop || compact ? {
+    desktop: desktop ?? original.desktop, compact: compact ?? original.compact,
+    position: 'center', fallback: original.fallback ?? original.desktop,
+  } : original
+  const target = banner?.jump === 'SONG' && item.ref.source === 'PUBLIC_RELEASE'
+    ? discoverSongHref(item.ref) : banner?.jump === 'URL' ? banner.url ?? undefined : undefined
+  return { row: editorialRow(item), artworkKey: item.ref.artwork ?? undefined, artwork, target }
+}
+
+const heroSlides = computed<HeroSlide[]>(() => {
   const slot = placed.value['discover.carousel']
   if (slot && !slot.enabled) return []
-  if (slot) return slot.tracks.map(item => ({
-    row: editorialRow(item), artworkKey: item.ref.artwork ?? undefined,
-    artwork: inheritedArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' },
-  }))
+  if (slot) return slot.tracks.filter(item => !item.ref.banner?.endsAt
+    || Date.parse(item.ref.banner.endsAt) > carouselTime.value).map(managedHero)
   const streetlight = popularSongs.value.find(item => item.song.id === streetlightSongId) ?? supplementalHeroSong.value
   const mascot = popularSongs.value.find(item => item.song.id === mascotSongId) ?? mascotRelease.value
   const candidates = popularSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
@@ -231,7 +270,7 @@ const heroSlides = computed(() => {
   }
   if (editorialAccess.value) ordered.splice(3, 0, prayerBeneathTheStarsRow)
 
-  const slides: { row: DiscoverShelfTrack; artwork: HeroArtwork; artworkKey: string }[] = [
+  const slides: HeroSlide[] = [
     ...(editorialAccess.value ? [{ row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedArtwork['walked-far']! }] : []),
     ...ordered.map((row, index) => {
       const artworkKey = row.track.id === mascotSongId ? 'mascot' : row === prayerBeneathTheStarsRow ? 'prayer' : 'slot-' + index
@@ -260,6 +299,7 @@ function useHeroImageFallback(artwork: HeroArtwork) {
   if (artwork.fallback) unavailableHeroImages.value.add(artwork.desktop)
 }
 const heroBackground = computed(() => hero.value && displayedHeroArtwork(heroSlides.value[heroIndex.value]!.artwork))
+const heroTarget = computed(() => heroSlides.value[heroIndex.value]?.target)
 function heroIndexAt(step: number) {
   return (heroIndex.value + step + heroSlideCount.value) % heroSlideCount.value
 }
@@ -536,16 +576,18 @@ async function loadInvitedEditorial(editorial: ReturnType<typeof loadEditorial>)
   if (props.publicEntry) {
     try {
       const status = await readInviteStatus()
-      if (disposed || !status.admitted) return
+      if (disposed) return
+      if (!status.admitted) { void refreshEditorial(true); return }
       editorialAccess.value = true
     } catch {
+      if (!disposed) void refreshEditorial(true)
       return
     } finally {
       checkingEditorialAccess.value = false
     }
   }
   const christmas = loadChristmasPlaylist()
-  const overrides = loadEditorialPage('discover').then(value => { if (!disposed) placed.value = value })
+  const overrides = refreshEditorial()
   const capture = editorialCapture('discover')
   if (capture) void Promise.all([editorial, christmas, overrides,
     capture.key.endsWith('.electronic') ? loadHouseRecommendations() : Promise.resolve(true)])
@@ -569,6 +611,7 @@ onActivated(() => { inactive = false; readBrowseUrl(); restartHeroRotation() })
 onDeactivated(() => { inactive = true; heroHovered.value = false; heroFocused.value = false; restartHeroRotation() })
 onBeforeUnmount(() => {
   disposed = true; ++request; ++editorialRequest; ++shelvesRequest
+  clearTimeout(carouselSchedule)
   clearInterval(heroTimer)
   motionQuery?.removeEventListener('change', motionChanged)
   document.removeEventListener('visibilitychange', visibilityChanged)
@@ -617,6 +660,8 @@ onBeforeUnmount(() => {
               :style="{ objectPosition: heroBackground.position }" alt="" width="1536" height="512" fetchpriority="high"
               @error="useHeroImageFallback(heroBackground)">
           </picture>
+          <a v-if="heroTarget" class="discover-hero-link" :href="heroTarget"
+            :aria-label="t('查看推荐：{title}', { title: hero.track.title })"></a>
           <div class="discover-hero-content">
             <h2 :class="{ 'is-long-title': heroTitleLength > 10, 'is-very-long-title': heroTitleLength > 32 }" :title="hero.track.title"><RouterLink v-if="hero.song && hero.publishedAt" class="discover-song-title-link" :to="discoverSongHref(hero.song)">{{ hero.track.title }}</RouterLink><template v-else>{{ hero.track.title }}</template></h2>
             <RouterLink v-if="hero.artistId && hero.stageName" class="discover-hero-artist" :to="{ name: 'artist-home', params: { id: hero.artistId } }">{{ hero.stageName }}</RouterLink>

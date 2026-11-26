@@ -1,5 +1,6 @@
 package com.qingfeng.music.operations;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -13,4 +14,7 @@ public interface EditorialRepository {
     List<EditorialService.Release> history(String key, int page);
     void save(EditorialService.Placement placement);
     void insert(EditorialService.Release release);
+    void insertBanner(UUID id, String actor, Instant uploadedAt, byte[] image);
+    boolean hasBanner(UUID id);
+    Optional<byte[]> banner(UUID id);
 }

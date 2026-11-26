@@ -1,13 +1,25 @@
 package com.qingfeng.music.operations;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 public interface EditorialCatalog {
     enum Source { SAMPLE, PUBLIC_RELEASE }
 
-    record TrackRef(Source source, String id, long version, String group, String artwork) {
-        public TrackRef(Source source, String id, long version) { this(source, id, version, null, null); }
+    enum Jump { SONG, URL }
+
+    record Banner(UUID desktopImage, UUID mobileImage, Jump jump, String url, Instant startsAt, Instant endsAt) {
+        public boolean visibleAt(Instant now) {
+            return (startsAt == null || !now.isBefore(startsAt)) && (endsAt == null || now.isBefore(endsAt));
+        }
+
+        public boolean uses(UUID id) { return id.equals(desktopImage) || id.equals(mobileImage); }
+    }
+
+    record TrackRef(Source source, String id, long version, String group, String artwork, Banner banner) {
+        public TrackRef(Source source, String id, long version) { this(source, id, version, null, null, null); }
     }
 
     record Track(TrackRef ref, String title, String artist, String audio, String cover,

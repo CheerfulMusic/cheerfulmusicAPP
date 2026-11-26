@@ -2,12 +2,15 @@ package com.qingfeng.music.server.operations;
 
 import com.qingfeng.music.operations.EditorialService;
 import java.util.Map;
+import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -17,12 +20,24 @@ public class EditorialPublicController {
 
     public EditorialPublicController(ObjectProvider<EditorialService> editorial) { this.editorial = editorial; }
 
+    @GetMapping("/api/public/editorial/banner-images/{id}")
+    public ResponseEntity<byte[]> image(@PathVariable UUID id) {
+        var service = editorial.getIfAvailable();
+        if (service == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return imageResponse(service.banner(id, true).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)));
+    }
+
+    static ResponseEntity<byte[]> imageResponse(byte[] data) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_JPEG)
+                .header("X-Content-Type-Options", "nosniff").body(data);
+    }
+
     @GetMapping("/api/public/editorial")
-    public ResponseEntity<Map<String, EditorialService.Slot>> list(@RequestParam String surface) {
+    public ResponseEntity<Map<String, EditorialService.Slot>> list(@RequestParam String surface, @RequestParam(defaultValue = "false") boolean publicAudience) {
         if (!"home".equals(surface) && !"discover".equals(surface))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var service = editorial.getIfAvailable();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(service == null ? Map.of() : service.published(surface));
+                .body(service == null ? Map.of() : service.published(surface, publicAudience));
     }
 }

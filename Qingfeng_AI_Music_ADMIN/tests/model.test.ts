@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { layoutDiff, move, placementVersion, slotLabel } from '../src/model.ts'
+import { layoutDiff, layoutHasVisibleItems, move, placementVersion, slotLabel } from '../src/model.ts'
 
 test('moves a row without changing the original and ignores invalid moves', () => {
   const items = ['a', 'b', 'c']
@@ -18,10 +18,18 @@ test('distinguishes replacements from moves and keeps repeated songs in distinct
   const a = ref('a'), b = ref('b'), c = ref('c'), d = ref('d')
   const before = { enabled: true, items: [a, b, c] }
   assert.deepEqual(layoutDiff(before, { enabled: true, items: [a, d, c] }),
-    { enabledChanged: false, added: [d], removed: [b], reordered: [] })
+    { enabledChanged: false, bannerChanged: [], added: [d], removed: [b], reordered: [] })
   assert.deepEqual(layoutDiff(before, { enabled: true, items: [c, b, a] }).reordered, [c, a])
   const wide = { ...a, group: 'wide' as const }
   assert.deepEqual(layoutDiff({ enabled: true, items: [a, wide, b] }, { enabled: true, items: [a, b, wide] }).reordered, [])
   assert.equal(layoutDiff(before, { ...before, enabled: false }).enabledChanged, true)
   assert.deepEqual(layoutDiff({ enabled: true, items: [a, wide] }, { enabled: true, items: [a] }).removed, [wide])
+  const start = '2026-11-26T12:00:00Z'
+  const end = '2026-11-27T12:00:00Z'
+  const scheduled = { ...a, banner: { startsAt: start, endsAt: end } }
+  const layout = { enabled: true, items: [scheduled] }
+  assert.deepEqual(layoutDiff({ enabled: true, items: [a] }, layout).bannerChanged, [scheduled])
+  assert.equal(layoutHasVisibleItems(layout, Date.parse(start) - 1), false)
+  assert.equal(layoutHasVisibleItems(layout, Date.parse(start)), true)
+  assert.equal(layoutHasVisibleItems(layout, Date.parse(end)), false)
 })

@@ -112,6 +112,33 @@ it('restores a shared browse URL and updates it as filters change', async () => 
 })
 
 describe('Discover editorial layout with real content', () => {
+  it('updates the public banner at both schedule boundaries without reloading the page', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
+    const before = '2026-11-26T12:00:00Z'
+    const start = '2026-11-26T12:00:01Z'
+    const end = '2026-11-26T12:00:03Z'
+    const track = { title: '已排期公开单曲', artist: '青风音乐', audio: '/media/track.mp3', cover: '/media/track.jpg',
+      artistId: 'artist', ref: { source: 'PUBLIC_RELEASE', id: 'release-id', version: 1,
+        banner: { desktopImage: 'desktop-id', mobileImage: 'mobile-id', jump: 'SONG', startsAt: start, endsAt: end } } }
+    const pageAt = (evaluatedAt: string, nextChangeAt: string | null, tracks: unknown[]) => ({
+      'discover.carousel': { enabled: true, version: 1, tracks, evaluatedAt, nextChangeAt },
+    })
+    mocks.editorial.mockResolvedValueOnce(pageAt(before, start, []))
+      .mockResolvedValueOnce(pageAt(start, end, [track])).mockResolvedValue(pageAt(end, null, []))
+    const wrapper = await open(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.editorial.mock.calls).toEqual([['discover', true]])
+    expect(wrapper.find('section.discover-hero').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(wrapper.get('.discover-hero-main img').attributes('src')).toContain('/editorial/banner-images/desktop-id')
+    expect(wrapper.get('.discover-hero-main source').attributes('srcset')).toContain('/editorial/banner-images/mobile-id')
+    expect(wrapper.get('.discover-hero-link').attributes('href')).toMatch(/\/discover\/songs\/release-id\/1$/)
+    expect(wrapper.find('.discover-hero-listen').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(wrapper.find('section.discover-hero').exists()).toBe(false)
+  })
+
   it('preserves a published empty featured shelf and disables a published empty carousel', async () => {
     mocks.editorial.mockResolvedValue({
       'discover.featured': { enabled: true, version: 1, tracks: [] },

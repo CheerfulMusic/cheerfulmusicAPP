@@ -53,7 +53,8 @@ public class OperationsPreviewFixture {
             if (!connection.getMetaData().getURL().startsWith("jdbc:h2:mem:"))
                 throw new IllegalStateException("The operations preview requires an isolated H2 memory database.");
         }
-        new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql")).execute(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql"),
+                new ClassPathResource("db/operations/V2__carousel_banner_images.sql")).execute(source);
         var identity = new PreviewIdentity();
         try {
             new JdbcTemplate(source).update("""

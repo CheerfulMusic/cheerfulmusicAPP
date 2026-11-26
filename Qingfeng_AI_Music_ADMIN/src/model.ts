@@ -1,4 +1,8 @@
-export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null }
+export type CarouselBanner = {
+  desktopImage?: string | null; mobileImage?: string | null; jump?: 'SONG' | 'URL' | null
+  url?: string | null; startsAt?: string | null; endsAt?: string | null
+}
+export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
 export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string }
 export type Layout = { enabled: boolean; items: Ref[] }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
@@ -64,6 +68,8 @@ export interface OperationsClient {
   placements(): Promise<Placement[]>
   search(query: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>
+  uploadCarouselImage(file: File): Promise<string>
+  carouselImageUrl(id: string): string
   save(key: string, version: Version, layout: Layout): Promise<Placement>
   importBaseline(key: string, revision: number, layout: Layout): Promise<Placement>
   captureExample?(key: string): Layout
@@ -97,8 +103,19 @@ export function slotLabel(key: string): string {
 export const refKey = (ref: Ref) => `${ref.source}:${ref.id}:${ref.version}`
 export const placementRefKey = (ref: Ref) => refKey(ref) + ':' + (ref.group ?? 'square')
 
+export function layoutHasVisibleItems(layout: Layout, now = Date.now()) {
+  return layout.enabled && layout.items.some(({ banner }) =>
+    (!banner?.startsAt || Date.parse(banner.startsAt) <= now) && (!banner?.endsAt || Date.parse(banner.endsAt) > now))
+}
+
+const bannerSignature = (banner?: CarouselBanner | null) => JSON.stringify([
+  banner?.desktopImage ?? null, banner?.mobileImage ?? null, banner?.jump ?? null,
+  banner?.url ?? null, banner?.startsAt ?? null, banner?.endsAt ?? null,
+])
+
 export function layoutDiff(base: Layout, next: Layout) {
-  const before = new Set(base.items.map(placementRefKey))
+  const originals = new Map(base.items.map(item => [placementRefKey(item), item]))
+  const before = new Set(originals.keys())
   const after = new Set(next.items.map(placementRefKey))
   const displayOrder = (items: Ref[]) => [...items.filter(item => item.group !== 'wide'), ...items.filter(item => item.group === 'wide')]
   const beforeShared = displayOrder(base.items).filter(item => after.has(placementRefKey(item))).map(placementRefKey)
@@ -106,6 +123,10 @@ export function layoutDiff(base: Layout, next: Layout) {
   const originalIndex = new Map(beforeShared.map((key, index) => [key, index]))
   return {
     enabledChanged: base.enabled !== next.enabled,
+    bannerChanged: next.items.filter(item => {
+      const original = originals.get(placementRefKey(item))
+      return !!original && bannerSignature(item.banner) !== bannerSignature(original.banner)
+    }),
     added: next.items.filter(item => !before.has(placementRefKey(item))),
     removed: base.items.filter(item => !after.has(placementRefKey(item))),
     reordered: next.items.filter(item => {

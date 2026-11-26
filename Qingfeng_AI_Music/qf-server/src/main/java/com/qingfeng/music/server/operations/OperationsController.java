@@ -11,6 +11,8 @@ import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.multipart.MultipartFile;
 import com.qingfeng.music.server.payment.PaymentOperationsView;
 import com.qingfeng.music.server.payment.DistributionPayments;
 import java.util.Optional;
@@ -51,6 +53,20 @@ public class OperationsController {
 
     @GetMapping("/session") Session session(Authentication authentication, CsrfToken csrf) {
         return new Session(staff.require(authentication), csrf.getToken());
+    }
+
+    @PostMapping(value="/carousel/banner-images", consumes="multipart/form-data")
+    java.util.Map<String, UUID> uploadCarouselImage(Authentication authentication, @RequestParam MultipartFile file) {
+        var employee = staff.require(authentication);
+        if (!employee.canEdit()) throw forbidden();
+        return java.util.Map.of("id", editorial.uploadBanner(employee.id(), CarouselImage.jpeg(file)));
+    }
+
+    @GetMapping("/carousel/banner-images/{id}")
+    ResponseEntity<byte[]> carouselImage(Authentication authentication, @PathVariable UUID id) {
+        staff.require(authentication);
+        return EditorialPublicController.imageResponse(editorial.banner(id, false)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)));
     }
 
     @GetMapping("/placements") List<EditorialService.Placement> placements(Authentication authentication) {

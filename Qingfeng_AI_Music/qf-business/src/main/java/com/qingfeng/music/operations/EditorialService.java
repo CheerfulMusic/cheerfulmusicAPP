@@ -1,20 +1,27 @@
 package com.qingfeng.music.operations;
 
+import com.qingfeng.music.operations.EditorialCatalog.Banner;
 import com.qingfeng.music.operations.EditorialCatalog.TrackRef;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public final class EditorialService {
+    private static final String CAROUSEL = "discover.carousel";
     public record Layout(boolean enabled, List<TrackRef> items) {}
     public record Placement(String key, long revision, long publishedVersion, Layout draft) {}
     public record Release(String key, long version, String actor, Instant publishedAt, Layout layout,
                           Long restoredFrom, UUID requestId, long expectedRevision, long expectedVersion) {}
-    public record Slot(boolean enabled, long version, List<EditorialCatalog.Track> tracks) {}
+    public record Slot(boolean enabled, long version, List<EditorialCatalog.Track> tracks, Instant evaluatedAt, Instant nextChangeAt) {}
 
     public static final class Rejected extends RuntimeException {
         private final boolean conflict;
@@ -37,14 +44,50 @@ public final class EditorialService {
 
     public List<Placement> placements() { return store.list(); }
 
-    public Slot preview(Placement placement) { return resolve(placement.draft(), placement.publishedVersion()); }
+    public Slot preview(Placement placement) { return resolve(placement.draft(), placement.publishedVersion(), null); }
 
-    public Map<String, Slot> published(String surface) {
+    public Map<String, Slot> published(String surface) { return published(surface, false); }
+
+    public Map<String, Slot> published(String surface, boolean publicAudience) {
         if (!List.of("home", "discover").contains(surface)) throw invalid("展示页面无效");
+        var now = clock.instant();
         return store.list().stream()
                 .filter(row -> row.key().startsWith(surface + ".") && row.publishedVersion() > 0)
+                .filter(row -> !publicAudience || CAROUSEL.equals(row.key()))
                 .map(row -> store.release(row.key(), row.publishedVersion()).orElseThrow())
-                .collect(Collectors.toMap(Release::key, release -> resolve(release.layout(), release.version())));
+                .filter(release -> !publicAudience || !release.layout().enabled() || release.layout().items().isEmpty()
+                        || release.layout().items().stream().anyMatch(EditorialService::isPublicRelease))
+                .collect(Collectors.toMap(Release::key, release -> resolve(
+                        publicAudience ? publicLayout(release.layout()) : release.layout(), release.version(),
+                        CAROUSEL.equals(release.key()) ? now : null)));
+    }
+
+    private static boolean isPublicRelease(TrackRef ref) {
+        return ref.source() == EditorialCatalog.Source.PUBLIC_RELEASE;
+    }
+
+    private static Layout publicLayout(Layout layout) {
+        return new Layout(layout.enabled(), layout.items().stream().filter(EditorialService::isPublicRelease).toList());
+    }
+
+    public UUID uploadBanner(String actor, byte[] image) {
+        UUID id = UUID.randomUUID();
+        store.insertBanner(id, actor, clock.instant(), image);
+        return id;
+    }
+
+    public Optional<byte[]> banner(UUID id, boolean publishedOnly) {
+        if (publishedOnly) {
+            var now = clock.instant();
+            boolean visible = store.list().stream().filter(row -> CAROUSEL.equals(row.key()) && row.publishedVersion() > 0)
+                    .flatMap(row -> store.release(row.key(), row.publishedVersion()).stream())
+                    .filter(release -> release.layout().enabled())
+                    .flatMap(release -> release.layout().items().stream())
+                    .anyMatch(ref -> ref.banner() != null && ref.banner().uses(id) && visibleAt(ref, now)
+                            && catalog.find(ref).isPresent());
+            if (!visible) return Optional.empty();
+        }
+        return store.banner(id);
     }
 
     public List<Release> history(String key, int page) {
@@ -91,9 +134,10 @@ public final class EditorialService {
             var layout = restoreVersion == null ? current.draft() : store.release(key, restoreVersion)
                     .orElseThrow(() -> invalid("历史版本不存在")).layout();
             var checked = validate(key, layout);
-            if ((!checked.enabled() || checked.items().isEmpty()) && !confirmEmpty)
-                throw invalid("发布后该栏目将停止展示内容，请确认后再发布");
-            var release = new Release(key, published + 1, actor, clock.instant(), checked, restoreVersion,
+            var now = clock.instant();
+            if ((!checked.enabled() || checked.items().stream().noneMatch(ref -> visibleAt(ref, now))) && !confirmEmpty)
+                throw invalid("发布后该栏目当前时段无展示内容，请确认后再发布");
+            var release = new Release(key, published + 1, actor, now, checked, restoreVersion,
                     requestId, revision, published);
             store.insert(release);
             store.save(new Placement(key, revision + 1, release.version(), current.draft()));
@@ -101,11 +145,19 @@ public final class EditorialService {
         });
     }
 
-    private Slot resolve(Layout layout, long version) {
+    private Slot resolve(Layout layout, long version, Instant now) {
         var tracks = layout.enabled() ? layout.items().stream().flatMap(ref -> catalog.find(ref).stream()
                 .map(track -> new EditorialCatalog.Track(ref, track.title(), track.artist(), track.audio(), track.cover(),
                         track.artistId(), track.coverVersion(), track.genre()))).toList() : List.<EditorialCatalog.Track>of();
-        return new Slot(layout.enabled(), version, tracks);
+        if (now == null) return new Slot(layout.enabled(), version, tracks, null, null);
+        var next = tracks.stream().map(track -> track.ref().banner()).filter(Objects::nonNull)
+                .flatMap(banner -> Stream.of(banner.startsAt(), banner.endsAt()))
+                .filter(at -> at != null && at.isAfter(now)).min(Comparator.naturalOrder()).orElse(null);
+        return new Slot(layout.enabled(), version, tracks.stream().filter(track -> visibleAt(track.ref(), now)).toList(), now, next);
+    }
+
+    private static boolean visibleAt(TrackRef ref, Instant now) {
+        return ref.banner() == null || ref.banner().visibleAt(now);
     }
 
     private Layout validate(String key, Layout layout) {
@@ -124,11 +176,37 @@ public final class EditorialService {
             if (ref.artwork() != null && (!"discover.carousel".equals(key)
                     || !ref.artwork().matches("walked-far|mascot|prayer|christmas|slot-[0-4]")))
                 throw invalid("轮播横幅引用无效");
+            if (ref.banner() != null) validateBanner(key, ref);
             String group = "wide".equals(ref.group()) ? "wide" : "default";
             if (!ids.add(ref.source() + ":" + ref.id() + ":" + group)) throw invalid("同一展示分组不能重复添加歌曲");
             if (catalog.find(ref).isEmpty()) throw invalid("有歌曲已不可推荐，请移出后重试");
         }
         return new Layout(layout.enabled(), List.copyOf(layout.items()));
+    }
+
+    private void validateBanner(String key, TrackRef ref) {
+        if (!CAROUSEL.equals(key)) throw invalid("横幅设置只适用于广场轮播");
+        Banner banner = ref.banner();
+        if (banner.startsAt() != null && banner.endsAt() != null && !banner.startsAt().isBefore(banner.endsAt()))
+            throw invalid("结束时间须晚于开始时间");
+        if (banner.jump() == EditorialCatalog.Jump.SONG && ref.source() != EditorialCatalog.Source.PUBLIC_RELEASE)
+            throw invalid("请选择已公开发布的歌曲，才能跳转到歌曲详情");
+        if (banner.jump() == EditorialCatalog.Jump.URL ? !safeUrl(banner.url()) : banner.url() != null)
+            throw invalid("请输入站内路径或可访问的 HTTPS 链接");
+        if (Stream.of(banner.desktopImage(), banner.mobileImage()).filter(Objects::nonNull).distinct()
+                .anyMatch(id -> !store.hasBanner(id))) throw invalid("横幅图片不存在，请重新上传");
+    }
+
+    private static boolean safeUrl(String value) {
+        if (value == null || value.length() > 500 || value.indexOf('\\') >= 0) return false;
+        try {
+            URI uri = URI.create(value);
+            if (uri.getScheme() != null)
+                return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null;
+            String path = uri.getPath();
+            return uri.getRawAuthority() == null && value.startsWith("/") && path != null
+                    && !path.startsWith("//") && path.indexOf('\\') < 0 && path.chars().noneMatch(Character::isISOControl);
+        } catch (IllegalArgumentException error) { return false; }
     }
 
     private static void checkVersion(Placement current, long revision, long published) {

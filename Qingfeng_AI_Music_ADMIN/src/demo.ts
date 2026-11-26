@@ -1,5 +1,5 @@
 import type { ChannelSettings, Distribution, DistributionSummary, OperationsClient, Payment, Placement, Release, Track, Version } from './model'
-import { distributionTodoLabels, refKey, shelves, type DistributionTodoStage } from './model'
+import { distributionTodoLabels, layoutHasVisibleItems, refKey, shelves, type DistributionTodoStage } from './model'
 import coast from '../../Qingfeng_AI_Music_VUE/src/assets/discover/editorial-coast.webp?url'
 import night from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/after-midnight.webp?url'
 import dream from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/dream-wings.webp?url'
@@ -21,6 +21,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 type Recordings = Record<string, (Release & { requestId: string })[]>
 
 export function demoClient(): OperationsClient {
+  const bannerImages = new Map<string, string>()
   let placements: Placement[] = keys.map((key) => ({
     key, revision: 0, publishedVersion: 0,
     draft: { enabled: true, items: key === 'discover.featured' ? tracks.slice(0, 3).map(track => track.ref) : [] },
@@ -88,6 +89,12 @@ export function demoClient(): OperationsClient {
   return {
     async session() { return { id: 'local-preview', name: '内容运营', canEdit: true, canPublish: true, canViewPayments: true, canReviewDistribution: true } },
     async logout() {},
+    async uploadCarouselImage(file) {
+      const id = crypto.randomUUID()
+      bannerImages.set(id, URL.createObjectURL(file))
+      return id
+    },
+    carouselImageUrl(id) { return bannerImages.get(id) ?? '' },
     async placements() { return clone(placements) },
     async search(q) { return tracks.filter(track => track.title.toLocaleLowerCase().includes(q.toLocaleLowerCase())) },
     async resolve(refs) { return tracks.filter(track => refs.some(ref => refKey(ref) === refKey(track.ref))) },
@@ -118,7 +125,7 @@ export function demoClient(): OperationsClient {
       const layout = targetVersion == null ? row.draft : history.find(record => record.version === targetVersion)?.layout
       if (!row.publishedVersion && !history.some(record => record.version === 0)) throw new Error('请先导入前台现有内容')
       if (!layout) throw new Error('历史版本不存在')
-      if ((!layout.enabled || !layout.items.length) && !confirmEmpty) throw new Error('请确认停止展示栏目')
+      if (!layoutHasVisibleItems(layout) && !confirmEmpty) throw new Error('请确认停止展示栏目')
       const record = { key, actor: 'local-preview', publishedAt: new Date().toISOString(), version: ++row.publishedVersion,
         restoredFrom: targetVersion ?? null, requestId, layout: clone(layout) }
       row.revision++

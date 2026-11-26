@@ -1,7 +1,16 @@
 import { requestJson } from './api-client'
 
+export interface CarouselBanner {
+  desktopImage?: string | null
+  mobileImage?: string | null
+  jump?: 'SONG' | 'URL' | null
+  url?: string | null
+  startsAt?: string | null
+  endsAt?: string | null
+}
+
 export interface EditorialTrack {
-  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null }
+  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
   title: string
   artist: string
   audio: string
@@ -10,17 +19,18 @@ export interface EditorialTrack {
   coverVersion?: string | null
   genre?: string
 }
-export interface EditorialSlot { enabled: boolean; version: number; tracks: EditorialTrack[] }
+export interface EditorialSlot { enabled: boolean; version: number; tracks: EditorialTrack[]; evaluatedAt?: string | null; nextChangeAt?: string | null }
 export type EditorialPage = Record<string, EditorialSlot>
 
-const last: Partial<Record<'home' | 'discover', EditorialPage>> = {}
+const last: Partial<Record<'home' | 'discover' | 'discover-public', EditorialPage>> = {}
 
-export async function loadEditorialPage(surface: 'home' | 'discover'): Promise<EditorialPage> {
+export async function loadEditorialPage(surface: 'home' | 'discover', publicAudience = false): Promise<EditorialPage> {
+  const key = publicAudience ? 'discover-public' : surface
   try {
-    const result = await requestJson<EditorialPage>('public/editorial?surface=' + surface)
-    if (result && typeof result === 'object' && !Array.isArray(result)) last[surface] = result
+    const result = await requestJson<EditorialPage>('public/editorial?surface=' + surface + (publicAudience ? '&publicAudience=true' : ''))
+    if (result && typeof result === 'object' && !Array.isArray(result)) last[key] = result
   } catch {
     // Keep the last successful placement configuration for the SPA lifetime.
   }
-  return last[surface] ?? {}
+  return last[key] ?? {}
 }

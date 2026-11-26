@@ -24,6 +24,7 @@
       "controller": "EditorialPublicController",
       "source": "com/qingfeng/music/server/operations/EditorialPublicController.java",
       "mappingDeclarations": [
+        "@GetMapping(\"/api/public/editorial/banner-images/{id}\")",
         "@GetMapping(\"/api/public/editorial\")"
       ],
       "mode": "native",
@@ -37,6 +38,8 @@
       "mappingDeclarations": [
         "@RequestMapping(\"/api/admin\")",
         "@GetMapping(\"/session\")",
+        "@PostMapping(value=\"/carousel/banner-images\", consumes=\"multipart/form-data\")",
+        "@GetMapping(\"/carousel/banner-images/{id}\")",
         "@GetMapping(\"/placements\")",
         "@GetMapping(\"/catalog/tracks\")",
         "@PostMapping(\"/catalog/resolve\")",

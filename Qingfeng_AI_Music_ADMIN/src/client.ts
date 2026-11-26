@@ -10,8 +10,8 @@ export function serverClient(): OperationsClient {
     const response = await fetch('/api/admin' + path, {
       method, credentials: 'same-origin', cache: 'no-store',
       headers: { Accept: 'application/json', ...(method === 'GET' ? {} : { 'X-CSRF-TOKEN': csrf }),
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+        ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) },
+      body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
     })
     if (!response.ok) {
       const error = await response.json().catch(() => null)
@@ -35,6 +35,12 @@ export function serverClient(): OperationsClient {
     placements: () => call<Placement[]>('/placements'),
     search: (query) => call<Track[]>('/catalog/tracks?q=' + encodeURIComponent(query)),
     resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),
+    async uploadCarouselImage(file) {
+      const body = new FormData()
+      body.set('file', file)
+      return (await call<{ id: string }>('/carousel/banner-images', 'POST', body)).id
+    },
+    carouselImageUrl: (id) => '/api/admin/carousel/banner-images/' + encodeURIComponent(id),
     save: (key: string, version: Version, layout: Layout) => call<Placement>(placement(key) + '/draft', 'PUT', { ...version, layout }),
     importBaseline: (key, revision, layout) => call<Placement>(placement(key) + '/import', 'POST', { expectedDraftRevision: revision, layout }),
     publish: (key, version, requestId, targetVersion, confirmEmpty) => call<Release>(

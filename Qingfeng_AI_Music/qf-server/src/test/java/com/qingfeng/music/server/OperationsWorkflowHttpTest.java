@@ -7,6 +7,10 @@ import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.operations.OperationsPreviewFixture;
 import com.qingfeng.music.work.api.WorkApi;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.awt.image.BufferedImage;
+import java.nio.charset.StandardCharsets;
+import javax.imageio.ImageIO;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.URI;
@@ -108,7 +112,19 @@ class OperationsWorkflowHttpTest {
         var baseline = Map.of("enabled", true, "items", List.of(first, middle, last));
         ok(send(staff, "POST", key + "/import", Map.of("expectedDraftRevision", 0, "layout", baseline), "X-CSRF-TOKEN", csrf));
         assertTrue(ok(get(visitor, PUBLIC)).path("discover.carousel").isMissingNode());
-        var replacement = Map.of("source", "SAMPLE", "id", "tomorrow-rock", "version", 0);
+        String upload = "/api/admin/carousel/banner-images";
+        String publicImage = "/api/public/editorial/banner-images/";
+        var image = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(new BufferedImage(30, 10, BufferedImage.TYPE_INT_RGB), "png", image));
+        assertEquals(403, uploadBanner(staff, upload, image.toByteArray(), null).statusCode());
+        assertEquals(422, uploadBanner(staff, upload, "<html>invalid</html>".getBytes(StandardCharsets.UTF_8), csrf).statusCode());
+        String desktop = ok(uploadBanner(staff, upload, image.toByteArray(), csrf)).path("id").asText();
+        String mobile = ok(uploadBanner(staff, upload, image.toByteArray(), csrf)).path("id").asText();
+        assertEquals(200, get(staff, upload + "/" + desktop).statusCode());
+        assertEquals(401, get(visitor, upload + "/" + desktop).statusCode());
+        assertEquals(404, get(visitor, publicImage + desktop).statusCode());
+        var settings = Map.of("desktopImage", desktop, "mobileImage", mobile, "jump", "URL", "url", "/discover");
+        var replacement = Map.of("source", "SAMPLE", "id", "tomorrow-rock", "version", 0, "banner", settings);
         var edit = Map.of("expectedDraftRevision", 1, "expectedPublishedVersion", 0,
                 "layout", Map.of("enabled", true, "items", List.of(first, replacement, last)));
         ok(send(staff, "PUT", key + "/draft", edit, "X-CSRF-TOKEN", csrf));
@@ -117,6 +133,10 @@ class OperationsWorkflowHttpTest {
         assertEquals(3, managed.size());
         assertEquals("walked-far", managed.get(0).path("ref").path("artwork").asText());
         assertEquals("tomorrow-rock", managed.get(1).path("ref").path("id").asText());
+        assertEquals("/discover", managed.get(1).path("ref").path("banner").path("url").asText());
+        assertEquals(mobile, managed.get(1).path("ref").path("banner").path("mobileImage").asText());
+        assertEquals("image/jpeg", get(visitor, publicImage + desktop).headers().firstValue("Content-Type").orElseThrow());
+        assertEquals(200, get(visitor, publicImage + mobile).statusCode());
         assertEquals("prayer", managed.get(2).path("ref").path("artwork").asText());
 
         ok(send(staff, "POST", key + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));
@@ -125,6 +145,8 @@ class OperationsWorkflowHttpTest {
         assertEquals(managed.get(2), restored.get(2));
         assertEquals("after-midnight", restored.get(1).path("ref").path("id").asText());
         assertEquals("slot-0", restored.get(1).path("ref").path("artwork").asText());
+        assertEquals(404, get(visitor, publicImage + desktop).statusCode());
+        assertEquals(404, get(visitor, publicImage + mobile).statusCode());
     }
 
     @Test void submittedRecordingIsReviewedAndTheCreatorSeesIndependentPlatformProgress() throws Exception {
@@ -418,6 +440,18 @@ class OperationsWorkflowHttpTest {
 
     private URI uri(String path) {
         return URI.create("http://127.0.0.1:" + port).resolve(path);
+    }
+
+    private HttpResponse<String> uploadBanner(HttpClient client, String path, byte[] bytes, String csrf) throws Exception {
+        String boundary = "carousel-test-" + UUID.randomUUID();
+        var body = new ByteArrayOutputStream();
+        body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"banner.png\"\r\n"
+                + "Content-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        body.writeBytes(bytes);
+        body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        var request = HttpRequest.newBuilder(uri(path)).header("Content-Type", "multipart/form-data; boundary=" + boundary);
+        if (csrf != null) request.header("X-CSRF-TOKEN", csrf);
+        return client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> get(HttpClient client, String path) throws Exception {

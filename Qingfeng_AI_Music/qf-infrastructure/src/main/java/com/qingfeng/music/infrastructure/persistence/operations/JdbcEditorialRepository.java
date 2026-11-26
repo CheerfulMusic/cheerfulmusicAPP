@@ -6,6 +6,7 @@ import com.qingfeng.music.operations.EditorialService.Layout;
 import com.qingfeng.music.operations.EditorialService.Placement;
 import com.qingfeng.music.operations.EditorialService.Release;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -64,6 +65,20 @@ public final class JdbcEditorialRepository implements EditorialRepository {
     @Override public void save(Placement entry) {
         jdbc.update("UPDATE ops_placement SET draft_revision=?, published_version=?, draft_payload=? WHERE placement_key=?",
                 entry.revision(), entry.publishedVersion(), json.writeValueAsString(entry.draft()), entry.key());
+    }
+
+    @Override public void insertBanner(UUID id, String actor, Instant uploadedAt, byte[] image) {
+        jdbc.update("INSERT INTO ops_carousel_image (id,uploaded_by,uploaded_at,image_bytes) VALUES (?,?,?,?)",
+                id.toString(), actor, Timestamp.from(uploadedAt), image);
+    }
+
+    @Override public boolean hasBanner(UUID id) {
+        return !jdbc.queryForList("SELECT id FROM ops_carousel_image WHERE id=?", String.class, id.toString()).isEmpty();
+    }
+
+    @Override public Optional<byte[]> banner(UUID id) {
+        return jdbc.query("SELECT image_bytes FROM ops_carousel_image WHERE id=?", (row, n) -> row.getBytes(1), id.toString())
+                .stream().findFirst();
     }
 
     @Override public void insert(Release entry) {
