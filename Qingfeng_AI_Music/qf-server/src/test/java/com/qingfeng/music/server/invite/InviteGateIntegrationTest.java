@@ -294,11 +294,11 @@ class InviteGateIntegrationTest {
         for (String secret : List.of("private-recipient", "private-story", "private-message", creator, work, first, cover))
             assertFalse(page.body().contains(secret));
         media.select(creator, work, second, media.selection(creator, work).version());
-        assertArrayEquals(firstBytes, readBytes(visitor, songPath + "/1/audio").body());
+        assertArrayEquals(firstBytes, readBytes(visitor, songPath + "/1/profile-audio").body());
         var replacement = send(owner.http(), "PUT", releasePath, songRequest(second, cover), csrf);
         assertEquals(200, replacement.statusCode(), replacement.body());
-        assertEquals(404, readBytes(visitor, songPath + "/1/audio").statusCode());
-        var ranged = visitor.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + songPath + "/2/audio"))
+        assertEquals(404, readBytes(visitor, songPath + "/1/profile-audio").statusCode());
+        var ranged = visitor.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + songPath + "/2/profile-audio"))
                 .header("Range", "bytes=44-47").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(206, ranged.statusCode());
         assertArrayEquals(new byte[]{7, 0, 0, 0}, ranged.body());
@@ -306,18 +306,18 @@ class InviteGateIntegrationTest {
         assertEquals(artist, field(saveArtist(owner, csrf, "New name", null).body(), "publicId"));
         assertTrue(send(visitor, "GET", publicPath, null, null).body().contains("New name"));
         assertEquals(200, send(owner.http(), "PUT", mine + "/visibility", "{\"published\":false}", csrf).statusCode());
-        for (String path : List.of(publicPath, avatar, songPath + "/2/audio", songPath + "/2/cover"))
+        for (String path : List.of(publicPath, avatar, songPath + "/2/profile-audio", songPath + "/2/cover"))
             assertEquals(404, send(visitor, "GET", path, null, null).statusCode(), path);
         assertEquals(200, send(owner.http(), "PUT", mine + "/visibility", "{\"published\":true}", csrf).statusCode());
-        assertEquals(200, readBytes(visitor, songPath + "/2/audio").statusCode());
+        assertEquals(200, readBytes(visitor, songPath + "/2/profile-audio").statusCode());
         assertEquals(200, send(owner.http(), "DELETE", releasePath, null, csrf).statusCode());
-        assertEquals(404, readBytes(visitor, songPath + "/2/audio").statusCode());
+        assertEquals(404, readBytes(visitor, songPath + "/2/profile-audio").statusCode());
         assertTrue(send(visitor, "GET", publicPath, null, null).body().contains("\"songs\":[]"));
         assertEquals(second, media.selection(creator, work).assetId());
         assertEquals(200, send(owner.http(), "PUT", releasePath, songRequest(second, cover), csrf).statusCode());
-        assertEquals(200, readBytes(visitor, songPath + "/4/audio").statusCode());
+        assertEquals(200, readBytes(visitor, songPath + "/4/profile-audio").statusCode());
         works.delete(creator, work, true);
-        assertEquals(404, readBytes(visitor, songPath + "/4/audio").statusCode());
+        assertEquals(404, readBytes(visitor, songPath + "/4/profile-audio").statusCode());
         assertTrue(send(visitor, "GET", publicPath, null, null).body().contains("\"songs\":[]"));
     }
 
@@ -482,12 +482,21 @@ class InviteGateIntegrationTest {
         assertEquals("image/png", cardImage.headers().firstValue("content-type").orElseThrow());
         assertNotNull(ImageIO.read(new ByteArrayInputStream(cardImage.body())));
 
-        String audio = publicArtist + "/songs/" + song.id() + "/1/audio";
+        String legacy = publicArtist + "/songs/" + song.id() + "/1/audio";
+        String audio = publicArtist + "/songs/" + song.id() + "/1/profile-audio";
+        String discover = feed + "/songs/" + song.id() + "/1";
+        for (String path : List.of(legacy, discover + "/audio", discover + "/lyrics")) {
+            assertEquals(200, send(visitor, "GET", path, null, null).statusCode(), path);
+        }
         assertEquals(200, readBytes(visitor, audio).statusCode());
         assertEquals(200, send(owner.http(), "DELETE", publishPath, null, owner.csrf()).statusCode());
         assertFalse(send(owner.http(), "GET", feed, null, null).body().contains(song.id()));
         assertEquals(404, send(owner.http(), "POST", playPath, null, null).statusCode());
         assertEquals(404, readBytes(visitor, thumbnail).statusCode());
+        for (String path : List.of(legacy, discover + "/audio", discover + "/lyrics")) {
+            assertEquals(404, send(visitor, "GET", path, null, null).statusCode(), path);
+            assertEquals(404, send(visitor, "HEAD", path, null, null).statusCode(), path);
+        }
         assertEquals(200, readBytes(visitor, audio).statusCode());
         assertEquals(200, send(owner.http(), "PUT", publishPath, version, owner.csrf()).statusCode());
         assertFalse(send(owner.http(), "GET", feed + "?featured=true", null, null).body().contains(song.id()));
@@ -524,7 +533,7 @@ class InviteGateIntegrationTest {
         String artist = field(send(owner.http(), "GET", ARTIST_PROFILE, null, null).body(), "publicId");
         String selection = ARTIST_PROFILE + "/releases/" + release.work() + "/discover";
         String page = "/discover/songs/" + release.id() + "/1";
-        String audio = "/api/public/artists/" + artist + "/songs/" + release.id() + "/1/audio";
+        String audio = "/api/public" + page + "/audio";
         assertEquals(200, send(owner.http(), "PUT", ARTIST_PROFILE + "/visibility", "{\"published\":true}", owner.csrf()).statusCode());
         var privatePage = send(visitor, "GET", page, null, null);
         assertEquals(404, privatePage.statusCode());

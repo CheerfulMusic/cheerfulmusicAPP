@@ -108,7 +108,7 @@ class WechatSelfCardTest {
 
     @Test void sendsAPublishedDiscoverRecordingWithItsPublicCover() {
         String id = "1485ddee-9a1f-435b-bfc8-403cccb8c243";
-        var song = new ArtistProfileService.PublicSong(id, 3, "Night", true, null);
+        var song = new ArtistProfileService.PublicSong(id, 3, "Night", true, null, true);
         when(discover.sharingRelease(id, 3)).thenReturn(new ArtistProfileService.DiscoverSong(
                 "public-artist", "Singer", song, clock.instant(), "pop", 0));
         accept("wechat-first", service.challenge("first").command());

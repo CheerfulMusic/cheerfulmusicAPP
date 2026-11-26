@@ -85,18 +85,14 @@ class CdnRedirectIntegrationTest {
         verify(sharing,never()).coverRef(anyString());
     }
 
-    @Test void publishedOssAudioRedirectsWithASignedUrlWithoutOpeningTheStream() {
+    @Test void revocableArtistAudioKeepsEachRangeRequestAtTheOrigin() {
         var profiles = mock(ArtistProfileService.class);
-        when(profiles.publicAudioRef("artist", "song", 3)).thenReturn(audioRef("oss:" + ID + ".mp3"));
+        when(profiles.publicAudio("artist", "song", 3)).thenReturn(content());
         var response = new ArtistPageApiController(profiles, signer(true)).audio("artist", "song", 3, "bytes=0-7");
-
-        assertEquals(HttpStatus.FOUND, response.getStatusCode());
+        assertEquals(HttpStatus.PARTIAL_CONTENT, response.getStatusCode());
         assertEquals("no-store", response.getHeaders().getCacheControl());
-        assertEquals("no-referrer", response.getHeaders().getFirst("Referrer-Policy"));
-        assertEquals("cdn.example.com", response.getHeaders().getLocation().getHost());
-        assertEquals("/qingfeng/audio/" + ID + ".mp3", response.getHeaders().getLocation().getPath());
-        assertTrue(response.getHeaders().getLocation().getQuery().startsWith("auth_key="));
-        verify(profiles, never()).publicAudio("artist", "song", 3);
+        assertNull(response.getHeaders().getLocation());
+        verify(profiles).publicAudio("artist", "song", 3);
     }
 
     @Test void publishedCoverRedirectsOnlyAfterTheReleaseIsValidated() {

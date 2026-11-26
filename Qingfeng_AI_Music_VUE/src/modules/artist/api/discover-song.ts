@@ -1,4 +1,4 @@
-import { ensureCreator, requestJson } from '../../../shared/http/api-client'
+import { apiUrl, ensureCreator, requestJson } from '../../../shared/http/api-client'
 import { discoverHref } from '../../../shared/i18n'
 import type { DiscoverSong, PublishedSong } from './artist'
 
@@ -21,6 +21,7 @@ export interface DiscoverSongDetail {
 const versionPath = (song: Pick<PublishedSong, 'id' | 'version'>) => `${encodeURIComponent(song.id)}/${song.version}`
 export const discoverSongHref = (song: PublishedSong) => `${discoverHref.value}/songs/${versionPath(song)}`
 const readPath = (song: Pick<PublishedSong, 'id' | 'version'>) => `public/discover/songs/${versionPath(song)}`
+export const discoverAudioUrl = (song: PublishedSong) => apiUrl(`${readPath(song)}/audio`)
 const writePath = (song: PublishedSong) => `app/discover/songs/${versionPath(song)}`
 
 export const getDiscoverSong = (id: string, version: number) => requestJson<DiscoverSongDetail>(readPath({ id, version }))

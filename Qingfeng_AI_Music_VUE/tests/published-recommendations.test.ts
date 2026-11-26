@@ -19,7 +19,7 @@ const wrappers: VueWrapper[] = []
 function profile(): PublicArtist {
   return { stageName: 'SergioBeats', tagline: '', avatarKey: null, coverKey: null, featuredReleaseId: null,
     songs: houseSelections.map((selection, index) => ({ id: selection.songId, version: 2,
-      title: ['Gravity', 'Static Bloom', 'Let The Rhythm'][index]!, hasCover: true, coverVersion: `cover-${index}` })) }
+      onDiscover: true, title: ['Gravity', 'Static Bloom', 'Let The Rhythm'][index]!, hasCover: true, coverVersion: `cover-${index}` })) }
 }
 async function open() {
   let playlists!: ReturnType<typeof usePreviewPlaylists>
@@ -37,7 +37,7 @@ it('merges House previews and current public releases into the home Electronic p
   const electronic = playlists.value.find(playlist => playlist.id === 'electronic')!
   expect(electronic.tracks.slice(-6).map(track => track.title)).toEqual(['Body Language', 'Into the Sun', 'One More Night', 'Gravity', 'Static Bloom', 'Let The Rhythm'])
   for (const track of electronic.tracks.filter(track => track.publication)) {
-    expect(track.audio).toBe(`/api/public/artists/${houseSelections[0].artistId}/songs/${track.id}/2/audio`)
+    expect(track.audio).toBe(`/api/public/discover/songs/${track.id}/2/audio`)
     expect(track.cover).toContain(`/songs/${track.id}/2/cover?cover=`)
     expect(track.publication?.stageName).toBe('SergioBeats')
     expect(track.filters).toEqual(['house', 'electronic'])
@@ -51,8 +51,8 @@ it('merges House previews and current public releases into the home Electronic p
 it('stops recommending withdrawn releases and uses updated cover versions on refresh', async () => {
   const playlists = await open()
   const updated = profile()
-  updated.songs = [updated.songs[1]!]
-  updated.songs[0]!.coverVersion = 'updated-cover'
+  updated.songs = [{ ...updated.songs[0]!, onDiscover: false }, updated.songs[1]!]
+  updated.songs[1]!.coverVersion = 'updated-cover'
   mocks.profile.mockResolvedValue(updated)
   await loadHouseRecommendations()
   const electronic = playlists.value.find(playlist => playlist.id === 'electronic')!

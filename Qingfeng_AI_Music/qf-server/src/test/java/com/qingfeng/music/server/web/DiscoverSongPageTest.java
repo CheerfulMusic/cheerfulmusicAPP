@@ -42,6 +42,7 @@ class DiscoverSongPageTest {
                     .andExpect(content().string(containsString("歌曲 &amp; 音乐 · 晨晨 &lt;Live&gt;")))
                     .andExpect(content().string(containsString("content=\"" + ORIGIN + path + "\"")))
                     .andExpect(content().string(containsString(ORIGIN + "/api/public" + PATH + "/thumbnail.png?v=cover-revision")))
+                    .andExpect(content().string(containsString("src=\"/api/public" + PATH + "/audio\"")))
                     .andExpect(content().string(containsString("<script src=\"/assets/app.js\"")))
                     .andExpect(content().string(not(containsString("Generic description"))));
         }

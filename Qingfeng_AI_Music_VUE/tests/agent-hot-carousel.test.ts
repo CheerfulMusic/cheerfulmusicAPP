@@ -83,8 +83,8 @@ it('queues versioned public audio and counts each release only after playback st
   await next().trigger('click')
   await play()
   expect(player.tracks.map(track => track.audio)).toEqual([
-    '/api/public/artists/artist-play-a/songs/play-a/4/audio',
-    '/api/public/artists/artist-play-b/songs/play-b/7/audio',
+    '/api/public/discover/songs/play-a/4/audio',
+    '/api/public/discover/songs/play-b/7/audio',
   ])
   expect(player.toggle).toHaveBeenCalledWith(player.tracks[0])
   player.current = player.tracks[0]!

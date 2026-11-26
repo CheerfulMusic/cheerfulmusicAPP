@@ -47,16 +47,14 @@ public class ArtistPageApiController {
     }
 
     @GetMapping("/songs/{song}/{version}/audio")
+    public ResponseEntity<Resource> legacyAudio(@PathVariable String artist, @PathVariable String song,
+            @PathVariable long version, @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
+        return AudioResponse.from(profiles.legacyPublicAudio(artist, song, version), false, range);
+    }
+
+    @GetMapping("/songs/{song}/{version}/profile-audio")
     public ResponseEntity<Resource> audio(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version, @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
-        if (signer.enabled()) {
-            try {
-                var location = signer.audio(profiles.publicAudioRef(artist, song, version).storageKey());
-                if (location.isPresent()) return AudioResponse.redirect(location.get());
-            } catch (RuntimeException ignored) {
-                // 回退时重新校验歌曲公开状态及版本。
-            }
-        }
         return AudioResponse.from(profiles.publicAudio(artist, song, version), false, range);
     }
 

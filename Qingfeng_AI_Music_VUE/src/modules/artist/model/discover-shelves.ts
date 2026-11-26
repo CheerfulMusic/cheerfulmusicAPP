@@ -1,5 +1,6 @@
 import type { PlayableTrack } from '../../../shared/player/store'
 import { publicSongPlaceholder, publicTrack, type ArtistRelease, type DiscoverSong, type PublishedSong } from '../api/artist'
+import { discoverAudioUrl } from '../api/discover-song'
 import type { PreviewTrack } from '../../home/model/tracks'
 import { coverUrl } from '../../works/api/covers'
 import { discoverEditorialCover } from './discover-editorial-artwork'
@@ -86,12 +87,13 @@ export function publicTrackWithDiscoverCover(artistId: string, song: PublishedSo
 }
 
 export function publicDiscoverTrack({ artistId, stageName, song, genre }: NonNullable<PlayableTrack['publication']> & { genre?: string }) {
-  return { ...publicTrackWithDiscoverCover(artistId, song), ...(genre ? { genre } : {}), publication: { artistId, stageName, song } }
+  return { ...publicTrackWithDiscoverCover(artistId, song), audio: discoverAudioUrl(song), ...(genre ? { genre } : {}), publication: { artistId, stageName, song } }
 }
 
 export function withDiscoverPreviewCover(track: PreviewTrack): PreviewTrack {
   const cover = track.publication
     ? discoverReleaseCover(track.publication.song, track.cover)
     : sampleCovers[track.id] ?? track.cover
-  return cover === track.cover ? track : { ...track, cover }
+  const audio = track.publication ? discoverAudioUrl(track.publication.song) : track.audio
+  return cover === track.cover && audio === track.audio ? track : { ...track, cover, audio }
 }

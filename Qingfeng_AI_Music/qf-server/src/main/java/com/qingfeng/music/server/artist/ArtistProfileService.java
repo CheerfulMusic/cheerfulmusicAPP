@@ -39,7 +39,7 @@ public class ArtistProfileService {
                           boolean onDiscover) {}
     public record PublicProfile(String stageName, String tagline, String avatarKey, String coverKey,
                                 String featuredReleaseId, List<PublicSong> songs) {}
-    public record PublicSong(String id, long version, String title, boolean hasCover, String coverVersion) {}
+    public record PublicSong(String id, long version, String title, boolean hasCover, String coverVersion, boolean onDiscover) {}
     public record ReleaseSelection(boolean profileReady, boolean published, String publicId, String stageName, Release song,
                                    boolean publicationPending, boolean reopensSongs) {}
     record PublicationJob(String id, String owner, String work, String asset, String title) {}
@@ -131,7 +131,7 @@ public class ArtistProfileService {
     private static final RowMapper<DiscoverSong> DISCOVER_SONG_ROW = (rs, row) ->
             new DiscoverSong(rs.getString("public_id"), rs.getString("stage_name"),
                     new PublicSong(rs.getString("id"), rs.getLong("version"), rs.getString("title"),
-                            rs.getString("cover_id") != null, publicCoverVersion(rs.getString("cover_id"))),
+                            rs.getString("cover_id") != null, publicCoverVersion(rs.getString("cover_id")), true),
                     rs.getTimestamp("discover_published_at").toInstant(), rs.getString("genre"), rs.getLong("plays"));
 
     private final JdbcTemplate db;
@@ -595,7 +595,7 @@ public class ArtistProfileService {
                 PROFILE_ROW, publicId).stream().findFirst().orElseThrow(ArtistProfileService::missing);
         var visible = releases(profile.creatorId());
         var songs = visible.stream()
-                .map(song -> new PublicSong(song.id(), song.version(), song.title(), song.coverId() != null, publicCoverVersion(song.coverId()))).toList();
+                .map(song -> new PublicSong(song.id(), song.version(), song.title(), song.coverId() != null, publicCoverVersion(song.coverId()), song.onDiscover())).toList();
         return new PublicProfile(profile.stageName(), profile.tagline(), profile.avatarKey(), profile.coverKey(),
                 visibleFeature(profile, visible), songs);
     }
@@ -624,8 +624,15 @@ public class ArtistProfileService {
     /** Only archived timing for the exact visible release; never expose editable drafts or create provider jobs. */
     @Transactional(readOnly = true)
     public com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot publicPlaybackLyrics(String publicId, String song, long version) {
-        var release = publicRelease(publicId, song, version);
-        var stored = playbackLyrics.find(release.assetId());
+        return playbackSnapshot(publicRelease(publicId, song, version).assetId());
+    }
+
+    public com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot discoverPlaybackLyrics(String song, long version) {
+        return playbackSnapshot(discoverMedia(song, version).asset());
+    }
+
+    private com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot playbackSnapshot(String asset) {
+        var stored = playbackLyrics.find(asset);
         var lines = stored.filter(s -> "READY".equals(s.status()))
                 .map(s -> com.qingfeng.music.lyrics.playback.PlaybackLyrics.lines(s.words())).orElse(List.of());
         String text = lines.stream().map(com.qingfeng.music.lyrics.playback.PlaybackLyrics.Line::text)
@@ -636,7 +643,32 @@ public class ArtistProfileService {
 
     public MediaApi.Content publicAudio(String publicId, String song, long version) {
         var release = publicRelease(publicId, song, version);
-        var content = audio.content(release.workId(), release.assetId());
+        return songAudio(release.workId(), release.assetId());
+    }
+
+    /** The original URL was emitted on both the artist page and Discover. */
+    public MediaApi.Content legacyPublicAudio(String artist, String song, long version) {
+        var release = publicRelease(artist, song, version);
+        if (!release.onDiscover()) throw missing();
+        return songAudio(release.workId(), release.assetId());
+    }
+
+    public MediaApi.Content discoverAudio(String song, long version) {
+        var selection = discoverMedia(song, version);
+        return songAudio(selection.work(), selection.asset());
+    }
+
+    private record DiscoverMedia(String work, String asset) {}
+
+    private DiscoverMedia discoverMedia(String song, long version) {
+        if (!audioAnnotationsAvailable()) throw missing();
+        return db.query("SELECT r.work_id,r.asset_id " + DISCOVER_RELEASES + " AND r.id=? AND r.version=?",
+                (rs, row) -> new DiscoverMedia(rs.getString("work_id"), rs.getString("asset_id")), song, version)
+                .stream().findFirst().orElseThrow(ArtistProfileService::missing);
+    }
+
+    private MediaApi.Content songAudio(String work, String asset) {
+        var content = audio.content(work, asset);
         String filename = "audio/wav".equals(content.contentType()) ? "song.wav" : "song.mp3";
         return new MediaApi.Content(content.size(), content.contentType(), filename, content.source());
     }
