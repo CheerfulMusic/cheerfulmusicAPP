@@ -10,6 +10,7 @@ export interface PlayableTrack {
   cover: string
   audio: string
   provenance?: 'SAMPLE' | 'IMPORTED' | 'GENERATED'
+  genre?: string
   lyricLines?: readonly LyricLine[]
   publication?: Pick<DiscoverSong, 'artistId' | 'stageName' | 'song'>
 }

@@ -85,8 +85,8 @@ export function publicTrackWithDiscoverCover(artistId: string, song: PublishedSo
   return { ...track, cover: discoverReleaseCover(song, track.cover) }
 }
 
-export function publicDiscoverTrack({ artistId, stageName, song }: NonNullable<PlayableTrack['publication']>) {
-  return { ...publicTrackWithDiscoverCover(artistId, song), publication: { artistId, stageName, song } }
+export function publicDiscoverTrack({ artistId, stageName, song, genre }: NonNullable<PlayableTrack['publication']> & { genre?: string }) {
+  return { ...publicTrackWithDiscoverCover(artistId, song), ...(genre ? { genre } : {}), publication: { artistId, stageName, song } }
 }
 
 export function withDiscoverPreviewCover(track: PreviewTrack): PreviewTrack {
