@@ -8,7 +8,7 @@ import { usePlayer, type PlayableTrack } from '../../../shared/player/store'
 import BrandLogo from '../../../shared/ui/BrandLogo.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
-import { discoverSongHref } from '../api/discover-song'
+import { discoverAudioUrl, discoverSongHref } from '../api/discover-song'
 import { readInviteStatus } from '../../beta-access/api'
 import ArtistAvatar from '../components/ArtistAvatar.vue'
 import DiscoverSongCard from '../components/DiscoverSongCard.vue'
@@ -183,7 +183,7 @@ const heroSlides = computed(() => {
   const ordered: DiscoverShelfTrack[] = withTracks(releases.slice(0, rankedSlots))
   if (mascot) {
     const track = publicTrack(mascot.artistId, mascot.song)
-    ordered.splice(2, 0, { ...mascot, track: { ...track, publication: mascot } })
+    ordered.splice(2, 0, { ...mascot, track: { ...track, audio: discoverAudioUrl(mascot.song), publication: mascot } })
   }
   if (editorialAccess.value) ordered.splice(3, 0, prayerBeneathTheStarsRow)
 
@@ -251,7 +251,7 @@ async function loadChristmasPlaylist() {
     const artist = await getPublicArtist(christmasArtistId)
     if (disposed) return
     christmasTracks.value = christmasPlaylistSongIds.flatMap(id => {
-      const song = artist.songs.find(item => item.id === id)
+      const song = artist.songs.find(item => item.id === id && item.onDiscover)
       if (!song) return []
       return [{
         ...publicDiscoverTrack({ artistId: christmasArtistId, stageName: artist.stageName, song }), authoredTitle: true,

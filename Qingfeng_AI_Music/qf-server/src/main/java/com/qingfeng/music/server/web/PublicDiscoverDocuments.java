@@ -110,7 +110,7 @@ final class PublicDiscoverDocuments {
                 <audio controls preload="none" src="%s/audio"></audio>
                 <p><a href="%s">%s</a></p></main>
                 """.formatted(escape(song.title()), cover, artistPath, escape(song.stageName()), escape(description),
-                media, english ? "/en/discover" : "/discover", english ? "Explore more songs" : "更多广场作品");
+                "/api/public" + path(song, false), english ? "/en/discover" : "/discover", english ? "Explore more songs" : "更多广场作品");
         String shell = index.getContentAsString(StandardCharsets.UTF_8);
         String html = shell.replaceFirst("(?i)<html lang=\"[^\"]*\"", "<html lang=\"" + (english ? "en" : "zh-CN") + "\"")
                 .replaceAll("(?is)<title[^>]*>.*?</title>", "")

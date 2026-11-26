@@ -653,6 +653,7 @@
         "@GetMapping(\"/cover/{key}\")",
         "@GetMapping(\"/songs/{song}/{version}/lyrics\")",
         "@GetMapping(\"/songs/{song}/{version}/audio\")",
+        "@GetMapping(\"/songs/{song}/{version}/profile-audio\")",
         "@GetMapping(\"/songs/{song}/{version}/cover\")"
       ],
       "mode": "native",
@@ -668,6 +669,8 @@
         "@RequestMapping(\"/api/public/discover\")",
         "@GetMapping",
         "@GetMapping(params = \"view=shelves\")",
+        "@GetMapping(\"/songs/{song}/{version}/audio\")",
+        "@GetMapping(\"/songs/{song}/{version}/lyrics\")",
         "@PostMapping(\"/songs/{song}/{version}/play\")"
       ],
       "mode": "native",

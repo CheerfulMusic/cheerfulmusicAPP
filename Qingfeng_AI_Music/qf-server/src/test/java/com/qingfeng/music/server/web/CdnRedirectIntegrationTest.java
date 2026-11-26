@@ -78,65 +78,44 @@ class CdnRedirectIntegrationTest {
         SharingApi sharing=mock(SharingApi.class);
         when(sharing.audio("token")).thenReturn(content());
         when(sharing.cover("token")).thenReturn(new MediaApi.Content(12,"image/jpeg","cover.jpg",()->new ByteArrayInputStream(new byte[12])));
-        GiftController controller=new GiftController(sharing,signer(false));
+        GiftController controller=new GiftController(sharing,null,null);
         assertEquals(HttpStatus.OK,controller.audio("token",false).getStatusCode());
         assertEquals(HttpStatus.OK,controller.cover("token").getStatusCode());
         verify(sharing,never()).audioRef(anyString());
         verify(sharing,never()).coverRef(anyString());
     }
 
-    @Test void publishedOssAudioRedirectsWithASignedUrlWithoutOpeningTheStream() {
+    @Test void revocableArtistAudioKeepsEachRangeRequestAtTheOrigin() {
         var profiles = mock(ArtistProfileService.class);
-        when(profiles.publicAudioRef("artist", "song", 3)).thenReturn(audioRef("oss:" + ID + ".mp3"));
-        var response = new ArtistPageApiController(profiles, signer(true)).audio("artist", "song", 3, "bytes=0-7");
-
-        assertEquals(HttpStatus.FOUND, response.getStatusCode());
+        when(profiles.publicAudio("artist", "song", 3)).thenReturn(content());
+        var response = new ArtistPageApiController(profiles).audio("artist", "song", 3, "bytes=0-7");
+        assertEquals(HttpStatus.PARTIAL_CONTENT, response.getStatusCode());
         assertEquals("no-store", response.getHeaders().getCacheControl());
-        assertEquals("no-referrer", response.getHeaders().getFirst("Referrer-Policy"));
-        assertEquals("cdn.example.com", response.getHeaders().getLocation().getHost());
-        assertEquals("/qingfeng/audio/" + ID + ".mp3", response.getHeaders().getLocation().getPath());
-        assertTrue(response.getHeaders().getLocation().getQuery().startsWith("auth_key="));
-        verify(profiles, never()).publicAudio("artist", "song", 3);
+        assertNull(response.getHeaders().getLocation());
+        verify(profiles).publicAudio("artist", "song", 3);
     }
 
-    @Test void publishedCoverRedirectsOnlyAfterTheReleaseIsValidated() {
+    @Test void onlyTheCurrentPublishedCoverCanBeReadAtTheOrigin() {
         var profiles = mock(ArtistProfileService.class);
-        when(profiles.publicCoverRef("artist", "song", 3)).thenReturn(coverRef("oss:qingfeng/covers/" + ID + ".jpg"));
-        when(profiles.publicCoverRef("artist", "song", 2)).thenThrow(new DomainException("NOT_FOUND", "missing"));
-        var controller = new ArtistPageApiController(profiles, signer(true));
+        var content = new MediaApi.Content(12, "image/jpeg", "cover.jpg", () -> new ByteArrayInputStream(new byte[12]));
+        when(profiles.publicCover("artist", "song", 3)).thenReturn(content);
+        when(profiles.publicCover("artist", "song", 2)).thenThrow(new DomainException("NOT_FOUND", "missing"));
+        var controller = new ArtistPageApiController(profiles);
         var response = controller.cover("artist", "song", 3);
-        assertEquals(HttpStatus.FOUND, response.getStatusCode());
-        assertEquals("/qingfeng/covers/" + ID + ".jpg", response.getHeaders().getLocation().getPath());
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+        assertNull(response.getHeaders().getLocation());
         assertThrows(DomainException.class, () -> controller.cover("artist", "song", 2));
-        verify(profiles, never()).publicCover(anyString(), anyString(), anyLong());
+        verify(profiles, never()).publicCoverRef(anyString(), anyString(), anyLong());
     }
 
-    @Test void publishedLocalAudioAndDisabledCdnKeepTheOriginalRangeResponse() {
-        var profiles = mock(ArtistProfileService.class);
-        when(profiles.publicAudio("artist", "song", 3)).thenAnswer(call -> content());
-        var disabled = new ArtistPageApiController(profiles, signer(false)).audio("artist", "song", 3, "bytes=2-5");
-        verify(profiles, never()).publicAudioRef("artist", "song", 3);
-
-        when(profiles.publicAudioRef("artist", "song", 3)).thenReturn(audioRef("local:" + ID + ".mp3"));
-        var local = new ArtistPageApiController(profiles, signer(true)).audio("artist", "song", 3, "bytes=2-5");
-        for (var response : java.util.List.of(disabled, local)) {
-            assertEquals(HttpStatus.PARTIAL_CONTENT, response.getStatusCode());
-            assertEquals("bytes 2-5/12", response.getHeaders().getFirst("Content-Range"));
-            assertNull(response.getHeaders().getLocation());
-        }
-    }
-
-    @Test void unpublishOrVersionChangeCannotIssueANewSignedUrl() {
+    @Test void anUnavailableArtistVersionStopsBeforeStreaming() {
         var profiles = mock(ArtistProfileService.class);
         var unavailable = new DomainException("ARTIST_NOT_FOUND", "Song is no longer public at this version");
-        when(profiles.publicAudioRef("artist", "song", 2)).thenThrow(unavailable);
         when(profiles.publicAudio("artist", "song", 2)).thenThrow(unavailable);
-        var signer = spy(signer(true));
-        var controller = new ArtistPageApiController(profiles, signer);
-
         assertSame(unavailable, assertThrows(DomainException.class,
-            () -> controller.audio("artist", "song", 2, null)));
-        verify(signer, never()).audio(anyString());
+            () -> new ArtistPageApiController(profiles).audio("artist", "song", 2, null)));
+        verify(profiles, never()).publicAudioRef(anyString(), anyString(), anyLong());
     }
 
     @Test void ownerDownloadUsesTheRequestedUnicodeVersionNameAndAudioFormat() {
@@ -163,26 +142,29 @@ class CdnRedirectIntegrationTest {
     @Test void posterCoverRemainsSameOriginWithCdnEnabledAndRevocationStillApplies(){
         SharingApi sharing=mock(SharingApi.class);
         when(sharing.cover("token")).thenReturn(new MediaApi.Content(12,"image/jpeg","cover.jpg",()->new ByteArrayInputStream(new byte[12])));
-        GiftController controller=new GiftController(sharing,signer(true));
-        var response=controller.cover("token",true);
+        GiftController controller=new GiftController(sharing,null,null);
+        var response=controller.cover("token");
         assertEquals(HttpStatus.OK,response.getStatusCode());assertNull(response.getHeaders().getLocation());
         verify(sharing,never()).coverRef(anyString());
         when(sharing.cover("token")).thenThrow(new DomainException("SHARE_NOT_FOUND","已撤销"));
-        assertThrows(DomainException.class,()->controller.cover("token",true));
+        assertThrows(DomainException.class,()->controller.cover("token"));
     }
 
-    @Test void giftAudioAndCoverUseSeparateKeyParsing(){
-        SharingApi sharing=mock(SharingApi.class);
-        when(sharing.audioRef("token")).thenReturn(audioRef("oss:"+ID+".mp3"));
-        when(sharing.coverRef("token")).thenReturn(coverRef("oss:qingfeng/covers/"+ID+".jpg"));
-        GiftController controller=new GiftController(sharing,signer(true));
-        ResponseEntity<Resource> audio=controller.audio("token",false);
-        assertEquals(HttpStatus.FOUND,audio.getStatusCode());
-        assertTrue(audio.getHeaders().getLocation().getPath().startsWith("/qingfeng/audio/"));
-        ResponseEntity<Resource> cover=controller.cover("token");
-        assertEquals(HttpStatus.FOUND,cover.getStatusCode());
-        assertEquals("/qingfeng/covers/"+ID+".jpg",cover.getHeaders().getLocation().getPath());
-        assertFalse(cover.getHeaders().getLocation().getPath().contains("covers/qingfeng/covers"));
+    @Test void revocableGiftChecksAudioAndCoverAtTheOrigin() {
+        SharingApi sharing = mock(SharingApi.class);
+        when(sharing.audioRef("token")).thenReturn(audioRef("oss:" + ID + ".mp3"));
+        when(sharing.coverRef("token")).thenReturn(coverRef("oss:qingfeng/covers/" + ID + ".jpg"));
+        when(sharing.audio("token")).thenReturn(content());
+        when(sharing.cover("token")).thenReturn(new MediaApi.Content(12, "image/jpeg", "cover.jpg", () -> new ByteArrayInputStream(new byte[12])));
+        var controller = new GiftController(sharing,null,null);
+        var audio = controller.audio("token", false, "bytes=2-5");
+        var cover = controller.cover("token");
+        assertEquals(HttpStatus.PARTIAL_CONTENT, audio.getStatusCode());
+        assertEquals(HttpStatus.OK, cover.getStatusCode());
+        for (var response : java.util.List.of(audio, cover)) {
+            assertNull(response.getHeaders().getLocation());
+            assertEquals("no-store", response.getHeaders().getCacheControl());
+        }
     }
 
     @Test void giftDownloadAndRevocationNeverIssue302(){
@@ -191,7 +173,7 @@ class CdnRedirectIntegrationTest {
         var downloads=mock(com.qingfeng.music.server.download.DownloadEntitlements.class);
         var grants=mock(com.qingfeng.music.server.download.SharedDownloadGrants.class);
         when(downloads.verifiedOwner(OWNER)).thenReturn("creator-1");when(grants.contentForToken("creator-1","token")).thenReturn(content());
-        GiftController controller=new GiftController(sharing,signer(true),downloads,grants);
+        GiftController controller=new GiftController(sharing,downloads,grants);
         assertEquals(HttpStatus.OK,controller.audio("token",true,null,OWNER).getStatusCode());
         verify(sharing,never()).audioRef(anyString());
 
@@ -208,7 +190,7 @@ class CdnRedirectIntegrationTest {
         SharingApi sharing=mock(SharingApi.class);
         when(sharing.cover("token")).thenReturn(new MediaApi.Content(12,"image/jpeg","cover.jpg",()->new ByteArrayInputStream(new byte[12])));
         when(sharing.coverRef("token")).thenThrow(new DomainException("COVER_NOT_FOUND","礼物使用默认封面"));
-        ResponseEntity<Resource> response=new GiftController(sharing,signer(true)).cover("token");
+        ResponseEntity<Resource> response=new GiftController(sharing,null,null).cover("token");
         assertEquals(HttpStatus.OK,response.getStatusCode());
         assertNull(response.getHeaders().getLocation());
     }

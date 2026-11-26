@@ -24,7 +24,7 @@ class DownloadControllersTest {
         var sharing=mock(SharingApi.class);var grants=mock(DownloadEntitlements.class);var owner=new CreatorPrincipal("user");
         when(grants.verifiedOwner(owner)).thenReturn("user");when(grants.verifiedOwner(null)).thenThrow(new DomainException("DOWNLOAD_LOGIN_REQUIRED","login"));
         var shared=mock(SharedDownloadGrants.class);doThrow(new DomainException("SHARE_NOT_FOUND","expired")).when(shared).unlock("user","expired");
-        var controller=new GiftController(sharing,mock(MediaCdnSigner.class),grants,shared);
+        var controller=new GiftController(sharing,grants,shared);
         assertThrows(DomainException.class,()->controller.unlockDownload(owner,"expired"));
         assertThrows(DomainException.class,()->controller.audio("active",true,null,null));
         verify(grants,never()).unlock(anyString(),anyString(),any());verify(sharing,never()).audio("expired");

@@ -19,7 +19,9 @@ export function lyricsSource(audio: string) {
   if (sample) return { kind: 'public' as const, path: `public/hot-songs/${sample[1]}/lyrics` }
   const supplied = path.match(/^\/media\/recommendations\/([a-z0-9-]+)-([a-f0-9]{12})-preview-128\.mp3$/)
   if (supplied) return { kind: 'public' as const, path: `public/hot-songs/${supplied[1]}/lyrics?audioHash=${supplied[2]}` }
-  const published = path.match(/\/public\/artists\/([^/]+)\/songs\/([^/]+)\/(\d+)\/audio$/)
+  const discover = path.match(/\/public\/discover\/songs\/([^/]+)\/(\d+)\/audio$/)
+  if (discover) return { kind: 'public' as const, path: `public/discover/songs/${discover[1]}/${discover[2]}/lyrics` }
+  const published = path.match(/\/public\/artists\/([^/]+)\/songs\/([^/]+)\/(\d+)\/(?:profile-)?audio$/)
   if (published) return { kind: 'public' as const, path: `public/artists/${published[1]}/songs/${published[2]}/${published[3]}/lyrics` }
   return undefined
 }

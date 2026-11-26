@@ -51,7 +51,7 @@ public final class AgentChatService {
         public Snapshot(List<MessageView> messages,SongCard songCard,String taskId,String action,String shareUrl,boolean liked,Continuation continuation){this(messages,songCard,taskId,action,shareUrl,liked,continuation,"replace",false,0,0,0,false);}
     }
     private record Outcome(String action,String shareUrl,String songId,String revisionId,String assetId) {}
-    private record Quote(String id,String action,String workId,String revisionId,long workVersion,long credits) {}
+    private record Quote(String id,String action,String workId,String revisionId,long workVersion,long credits,String assetId) {}
     private record Pending(String messageId,List<Step> steps,String authorizedText,String songId,String revisionId,
                            String taskId,String continuationKey,Instant createdAt,boolean workResolved,boolean versionResolved,DisplayedMedia media,Quote quote) {
         boolean automatic(){return continuationKey!=null;}
@@ -290,7 +290,8 @@ public final class AgentChatService {
                 boolean requested=libraryButton||entry!=null&&entry.action()==AgentCreationRequest.Action.POLISH_LYRICS&&"generate_lyrics".equals(proposed)
                         ||rewrite&&!AgentCreationRequest.priceOnly(authorizedText)&&!AgentCreationRequest.paused(authorizedText)
                         ||AgentChatPolicy.actionRequested(proposed,authorizedText);
-                boolean quotedAction="generate_song".equals(proposed)||"create_music_video".equals(proposed)
+                boolean sectionEdit="modify_section".equals(proposed);
+                boolean quotedAction=sectionEdit||"generate_song".equals(proposed)||"create_music_video".equals(proposed)
                         ||("generate_lyrics".equals(proposed)&&!AgentChatPolicy.newLyricsRequested(authorizedText)
                             &&(polish!=null||rewrite
                                 ||current!=null&&current.revisionId()!=null
@@ -320,27 +321,29 @@ public final class AgentChatService {
                 Quote approved=null;
                 if(quotedAction){
                     boolean video="create_music_video".equals(proposed);
-                    if(current==null || (video?current.assetId()==null:current.revisionId()==null)){
+                    if(current==null || (!video && current.revisionId()==null) || ((video||sectionEdit) && current.assetId()==null)){
                         append(owner,conversation,Map.of("text","请先选择要处理的作品和版本，再查看报价。")); break;
                     }
                     if(args.get("workId")!=null&&!current.songId().equals(args.get("workId"))
                             ||args.get("revisionId")!=null&&!Objects.equals(current.revisionId(),args.get("revisionId"))
-                            ||video&&args.get("assetId")!=null&&!Objects.equals(current.assetId(),args.get("assetId")))
+                            ||(video||sectionEdit)&&args.get("assetId")!=null&&!Objects.equals(current.assetId(),args.get("assetId")))
                         throw new DomainException("AGENT_QUOTE_STALE","作品或版本不匹配，请重新选择后报价。");
-                    if(!video){
+                    if(!video&&!sectionEdit){
                         args.put("revisionId",current.revisionId());
                         args.put("mode","generate_song".equals(proposed)?"regenerate":"rewrite");
-                    } else if(explicitlyConfirmed && pending.quote()==null){
+                    } else if(video && explicitlyConfirmed && pending.quote()==null){
                         args=new LinkedHashMap<>(executor.prepare(owner,conversation,proposed,args,current));
                     }
                     if(video && !(args.get("quotedCredits") instanceof Number))
                         throw new DomainException("AGENT_PRICE_UNAVAILABLE","请重新获取 MV 分镜和报价。");
                     long amount=video?((Number)args.get("quotedCredits")).longValue():AgentCreationRequest.amount(pricing,lyricAllowance,owner,current,proposed);
+                    String sourceAsset=sectionEdit?current.assetId():null;
                     approved=explicitlyConfirmed?pending.quote():null;
                     if(approved==null||!proposed.equals(approved.action())||!current.songId().equals(approved.workId())
-                            ||!Objects.equals(current.revisionId(),approved.revisionId())||current.revision()!=approved.workVersion()||amount!=approved.credits()){
-                        var quote=new Quote(UUID.randomUUID().toString(),proposed,current.songId(),current.revisionId(),current.revision(),amount);
-                        String label=video?"制作 MV":"generate_song".equals(proposed)?"生成歌曲":"打磨歌词";
+                            ||!Objects.equals(current.revisionId(),approved.revisionId())||current.revision()!=approved.workVersion()||amount!=approved.credits()
+                            ||!Objects.equals(sourceAsset,approved.assetId())){
+                        var quote=new Quote(UUID.randomUUID().toString(),proposed,current.songId(),current.revisionId(),current.revision(),amount,sourceAsset);
+                        String label=video?"制作 MV":sectionEdit?"修改音频片段":"generate_song".equals(proposed)?"生成歌曲":"打磨歌词";
                         String brief=args.get("confirmationSummary") instanceof String summary?"\n"+summary:"";
                         String description="《"+current.title()+"》"+(current.revisionId()==null?"":"（歌词版本 "+current.revisionId()+"）")
                                 +"，"+label+"将使用 "+amount+" 积分。请确认后继续。"+brief;
@@ -389,7 +392,8 @@ public final class AgentChatService {
                     AgentRequestScope.check();
                     var toolArgs=arguments(tool,args,authorizedText,current);
                     var charge=approved==null?null:new ConfirmedCreation(owner,approved.workId(),approved.revisionId(),approved.workVersion(),
-                            tool==AgentTool.GENERATE_SONG?UsageBudget.Kind.MUSIC:UsageBudget.Kind.LYRICS,stepKey,approved.credits());
+                            tool==AgentTool.GENERATE_SONG||tool==AgentTool.MODIFY_SECTION?UsageBudget.Kind.MUSIC:UsageBudget.Kind.LYRICS,
+                            stepKey,approved.credits(),approved.assetId());
                     var result=charge==null?tools.dispatch(tool,toolArgs,owner,stepKey):charge.dispatch(()->tools.dispatch(tool,toolArgs,owner,stepKey));
                     turns.assertActive(owner,conversation,key);
                     if(ToolResult.BUSY.equals(result.status())){append(owner,conversation,Map.of("text",result.progress()==null?"已有任务正在生成，请完成后再试。":result.progress()));break;}
