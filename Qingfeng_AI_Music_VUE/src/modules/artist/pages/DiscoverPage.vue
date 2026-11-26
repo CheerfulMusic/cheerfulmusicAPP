@@ -210,6 +210,7 @@ const inheritedArtwork: Record<string, HeroArtwork> = {
 }
 const heroSlides = computed(() => {
   const slot = placed.value['discover.carousel']
+  if (slot && !slot.enabled) return []
   if (slot) return slot.tracks.map(item => ({
     row: editorialRow(item), artworkKey: item.ref.artwork ?? undefined,
     artwork: inheritedArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' },

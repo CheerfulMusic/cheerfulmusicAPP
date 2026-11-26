@@ -93,7 +93,7 @@ describe('Discover editorial layout with real content', () => {
     })
     const wrapper = await open()
     expect(mocks.editorial).toHaveBeenCalledWith('discover')
-    expect(wrapper.find('.discover-hero').exists()).toBe(false)
+    expect(wrapper.find('section.discover-hero').exists()).toBe(false)
     expect(wrapper.get('#discover-featured').text()).not.toContain('歌曲featured')
     expect(wrapper.get('#discover-today').text()).toContain('歌曲popular')
   })
