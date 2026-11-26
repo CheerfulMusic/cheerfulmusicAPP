@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { renderSitePage } from '../build/site-seo'
-import { siteOrigin } from '../src/shared/i18n/home-seo'
+import { renderSitePage, seoReleaseManifest } from '../build/site-seo'
+import { homeSeo, siteFavicon, siteOrigin } from '../src/shared/i18n/home-seo'
 import { sitePage, sitePagePaths } from '../src/shared/i18n/site-seo'
 import { siteGuidePaths } from '../src/shared/i18n/site-guides'
 import { setLocale, updatePageLocale } from '../src/shared/i18n'
@@ -19,7 +20,7 @@ describe('crawlable site pages', () => {
     expect(page.querySelector('meta[name="description"]')?.getAttribute('content')).toBe(metadata.description)
     expect(page.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(siteOrigin + path)
     expect(page.querySelector('meta[property="og:url"]')?.getAttribute('content')).toBe(siteOrigin + path)
-    expect(page.querySelector('meta[property="og:site_name"]')?.getAttribute('content')).toBe(path === '/en/' ? 'cheerfulmusic' : '青妙Ai')
+    expect(page.querySelector('meta[property="og:site_name"]')?.getAttribute('content')).toBe(path === '/en/' ? 'cheerfulmusic Ai' : '青妙Ai')
     expect(page.querySelector('meta[name="twitter:card"]')?.getAttribute('content')).toBe('summary_large_image')
     expect(page.querySelector('h1')?.textContent).toBe(metadata.heading)
     for (const alternate of page.querySelectorAll('link[hreflang="en"], link[hreflang="zh-CN"]')) {
@@ -42,12 +43,18 @@ describe('crawlable site pages', () => {
     const card = page.querySelector('#app > main.beta-access-entry')
     expect(card?.querySelector('h1')?.textContent).toBe(sitePage(path)!.heading)
     const productCopy = card?.querySelector('.beta-access-intro')
-    expect(productCopy?.textContent).toBe(sitePage(path)!.description)
+    expect(productCopy?.textContent).toBe(homeSeo[path === '/en/' ? 'en' : 'zh-CN'].description)
     expect(productCopy?.textContent).toContain('Cheerful Music')
     expect(productCopy?.textContent).toContain('cheerfulmusic')
     expect(productCopy?.textContent).toContain('青风音乐')
     expect(productCopy?.textContent).toContain('青妙Ai')
     expect(productCopy?.closest('[data-nosnippet]')).toBeNull()
+    expect(card?.querySelectorAll('.home-public-info h2')).toHaveLength(2)
+    expect(card?.querySelectorAll('.home-public-info ol li')).toHaveLength(3)
+    expect(card?.querySelectorAll('.home-public-info details summary')).toHaveLength(2)
+    for (const publicPath of [path, path === '/' ? '/discover' : '/en/discover']) {
+      expect(renderSitePage(shell, sitePage(publicPath)!).split('<!--public-discover-links-->')).toHaveLength(2)
+    }
     expect(card?.querySelector('[data-nosnippet]')?.textContent).toMatch(/邀请码|invitation code/)
     expect(page.querySelectorAll('h1')).toHaveLength(1)
     expect(card?.querySelectorAll('nav a[href*="/guide/"]')).toHaveLength(4)
@@ -58,22 +65,46 @@ describe('crawlable site pages', () => {
 
   it('publishes one site entity and the regional brand on each homepage', () => {
     expect(parsePage('/').documentElement.lang).toBe('zh-CN')
-    expect(parsePage('/').querySelector('h1')?.textContent).toBe('青妙Ai｜把你的歌词做成歌')
+    expect(parsePage('/').querySelector('h1')?.textContent).toBe('青妙Ai')
     expect(parsePage('/').querySelector('meta[property="og:title"]')?.getAttribute('content')).toBe('青妙Ai')
     const website = JSON.parse(parsePage('/').querySelector('script[type="application/ld+json"]')!.textContent!)
     expect(website.name).toBe('青妙Ai')
     expect(website.url).toBe(siteOrigin + '/')
     expect(website.alternateName)
-      .toEqual(expect.arrayContaining(['cheerfulmusic', 'Cheerful Music', '青风音乐', 'CheerfulMusic', 'cheerfulmusicAI', 'cheerfulmusicai']))
-    expect(parsePage('/').querySelector('link[rel="icon"][sizes="96x96"]')?.getAttribute('href')).toBe('/brand/favicon-96.png')
-    for (const [path, brand] of [['/', '青妙Ai'], ['/en/', 'cheerfulmusic']] as const) {
-      const page = parsePage(path)
-      expect(page.title).toBe(brand)
-      expect(page.querySelector('.beta-access-brand')?.textContent).toBe(brand)
-      expect(page.querySelector('meta[property="og:title"]')?.getAttribute('content')).toBe(brand)
-      expect(page.querySelector('meta[name="twitter:title"]')?.getAttribute('content')).toBe(brand)
-    }
+      .toEqual(expect.arrayContaining(['cheerfulmusic Ai', 'cheerfulmusic', 'Cheerful Music', '青风音乐', 'CheerfulMusic', 'cheerfulmusicAI', 'cheerfulmusicai']))
+    const english = parsePage('/en/')
+    const title = 'cheerfulmusic Ai | Everyone Can Be a Creator'
+    const description = 'Create your own song in just a few clicks. No music skills needed.'
+    expect(english.title).toBe(title)
+    expect(english.querySelector('.beta-access-brand')?.textContent).toBe('cheerfulmusic')
+    expect(english.querySelector('meta[property="og:site_name"]')?.getAttribute('content')).toBe('cheerfulmusic Ai')
+    expect(english.querySelector('meta[property="og:title"]')?.getAttribute('content')).toBe(title)
+    expect(english.querySelector('meta[name="twitter:title"]')?.getAttribute('content')).toBe(title)
+    expect(english.querySelector('meta[name="description"]')?.getAttribute('content')).toBe(description)
+    expect(english.querySelector('meta[property="og:description"]')?.getAttribute('content')).toBe(description)
     expect(sitePage('/zh-CN/')).toBeUndefined()
+  })
+
+  it('builds a release manifest consistent with the two initial homepage documents', () => {
+    const icon = readFileSync('public' + siteFavicon.path)
+    const manifest = seoReleaseManifest(icon)
+    expect(manifest.icon).toEqual({
+      path: '/brand/favicon-symbol-96.png',
+      sha256: createHash('sha256').update(icon).digest('hex'),
+    })
+    expect(icon.readUInt32BE(16)).toBe(96)
+    expect(icon.readUInt32BE(20)).toBe(96)
+    expect(manifest.pages.map(page => page.path)).toEqual(['/', '/en/'])
+    for (const record of manifest.pages) {
+      const html = parsePage(record.path)
+      expect(record.language).toBe(html.documentElement.lang)
+      expect(record.title).toBe(html.title)
+      expect(record.brand).toBe(html.querySelector('meta[property="og:site_name"]')?.getAttribute('content'))
+      expect(record.description).toBe(html.querySelector('meta[name="description"]')?.getAttribute('content'))
+    }
+    expect(manifest.pages[0]?.aliases)
+      .toEqual(JSON.parse(parsePage('/').querySelector('script[type="application/ld+json"]')!.textContent!).alternateName)
+    expect(manifest.pages[1]?.lastModified).toBe(homeSeo.en.lastModified)
   })
 
   it.each([
@@ -110,7 +141,7 @@ describe('crawlable site pages', () => {
     expect(page.querySelector('link[hreflang="zh-CN"]')?.getAttribute('href')).toBe(siteOrigin + guide.translations['zh-CN'])
     expect(page.querySelector('link[hreflang="en"]')?.getAttribute('href')).toBe(siteOrigin + guide.translations.en)
     const home = guide.language === 'en' ? '/en/' : '/'
-    expect(parsePage(home).querySelector(`a[href="${path}"]`)?.textContent).toBe(guide.label)
+    expect(parsePage(home).querySelector(`nav a[href="${path}"]`)?.textContent).toBe(guide.label)
     expect(page.querySelectorAll('nav a[hreflang]')).toHaveLength(2)
     expect(page.querySelector(`nav a[href="${path}"]:not([hreflang])`)).toBeNull()
   })
@@ -148,7 +179,7 @@ describe('crawlable site pages', () => {
     expect(document.title).toBe(page.title)
     const description = document.querySelector('meta[name="description"]')?.getAttribute('content')
     expect(description).toBe(sitePage(language === 'en' ? '/en/' : '/')!.description)
-    expect(page.querySelector('main .beta-access-intro')?.textContent).toBe(description)
+    expect(page.querySelector('main .beta-access-intro')?.textContent).toBe(homeSeo[language].description)
   })
 
   it('replaces metadata on client navigation and clears it on private destinations', () => {

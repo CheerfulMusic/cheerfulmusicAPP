@@ -88,6 +88,8 @@ FEATURE_MIGRATION_SHA256 = {
     "V55__generation_audio_reference.sql": "c629d909975214990cd9d02561d364e3cd5274e1ede43c57ed1ef9971450c4d0",
     "V56__discover_song_community.sql": "3f3a64d35e5b57b508f51823ef90f5732e304cbfe080d026845bd41bdc6e056a",
     "V57__extended_lyric_languages.sql": "1ca4736350a6f7d4af512e97858da6cfbe5859f8614bcd7b32626cb3e054c553",
+    "V58__wechat_self_card.sql": "4a31e5debd6cd01e17d7827343916f63fea414d985c2416e75b1126af0268e7d",
+    "V59__ai_capacity_queue.sql": "9b26469a2be6556b1065a4f89204870caf9655bf6c1cbcfa6ccb8b2806dc99a1",
 }
 
 class GateError(ValueError):
@@ -178,6 +180,8 @@ def verify_migration_set(normalized):
         ("V55__generation_audio_reference.sql", "generationAudioReferenceVersion"),
         ("V56__discover_song_community.sql", "discoverSongCommunityVersion"),
         ("V57__extended_lyric_languages.sql", "extendedLyricLanguagesVersion"),
+        ("V58__wechat_self_card.sql", "wechatSelfCardVersion"),
+        ("V59__ai_capacity_queue.sql", "aiCapacityVersion"),
     ):
         if name not in normalized:
             break
@@ -202,7 +206,7 @@ def verify_migration_set(normalized):
         expected = rollback_expected
         extension = {}
     else:
-        raise GateError("Canonical migration chain must contain core V1..V45 followed by consecutive approved extensions through V57")
+        raise GateError("Canonical migration chain must contain core V1..V45 followed by consecutive approved extensions through V59")
     for name, digest in expected.items():
         if normalized[name] != digest:
             raise GateError("Canonical migration source changed: " + name)

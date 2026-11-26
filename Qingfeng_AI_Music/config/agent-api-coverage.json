@@ -192,11 +192,23 @@
       ]
     },
     {
+      "controller": "CoverCapacityCallbackController",
+      "source": "com/qingfeng/music/server/web/publicapi/CoverCapacityCallbackController.java",
+      "mappingDeclarations": [
+        "@PostMapping(CoverCapacityCallbacks.PATH)"
+      ],
+      "mode": "excluded",
+      "flows": [
+        "authenticated provider notification wakes a cover poll"
+      ]
+    },
+    {
       "controller": "AgentChatController",
       "source": "com/qingfeng/music/server/web/app/AgentChatController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/agent/conversations/{id}\")",
         "@PostMapping(\"/messages\")",
+        "@GetMapping(\"/messages/{requestKey}/result\")",
         "@GetMapping(\"/state\")"
       ],
       "mode": "protocol",
@@ -909,12 +921,14 @@
       "mappingDeclarations": [
         "@GetMapping(\"/\")",
         "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\"})",
-        "@GetMapping({\"/discover/songs/{song}/{version}\",\"/en/discover/songs/{song}/{version}\"})",
+        "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
+        "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
         "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\"})",
         "@GetMapping({\"/zh-CN\", \"/zh-CN/\", \"/zh-CN/index.html\"})",
         "@GetMapping(\"/en/\")",
         "@GetMapping({\"/en\",\"/en/index.html\"})",
         "@GetMapping({\"/discover\", \"/en/discover\"})",
+        "@GetMapping(\"/sitemap.xml\")",
         "@GetMapping({\"/discover/\", \"/discover/index.html\", \"/en/discover/\", \"/en/discover/index.html\"})",
         "@GetMapping(\"/help\")",
         "@GetMapping({\"/help/\",\"/help/index.html\"})",
@@ -927,7 +941,8 @@
       "flows": [
         "SPA document",
         "Public Discover song card metadata",
-        "Public bilingual guide documents and canonical redirects"
+        "Public bilingual guide documents and canonical redirects",
+        "Bilingual published recording pages, current listings and sitemap (InviteGateIntegrationTest)"
       ]
     },
     {
@@ -973,6 +988,24 @@
       "mode": "native",
       "flows": [
         "open_feature:gift"
+      ]
+    },
+    {
+      "controller": "WechatSelfCardController",
+      "source": "com/qingfeng/music/server/web/publicapi/WechatSelfCardController.java",
+      "mappingDeclarations": [
+        "@GetMapping(AVAILABILITY)",
+        "@GetMapping(APP + \"/binding\")",
+        "@PostMapping(APP + \"/binding\")",
+        "@DeleteMapping(APP + \"/binding\")",
+        "@PostMapping(APP + \"/send\")",
+        "@GetMapping(value = CALLBACK, produces = MediaType.TEXT_PLAIN_VALUE)",
+        "@PostMapping(value = CALLBACK, produces = MediaType.TEXT_PLAIN_VALUE)"
+      ],
+      "mode": "excluded",
+      "flows": [
+        "Website user sends a public song card to their own linked WeChat account",
+        "Verified official-account callback"
       ]
     },
     {

@@ -48,16 +48,31 @@ public final class JdbcUsageBudget implements UsageBudget {
     private String reference(Kind kind,String work,String key){return com.qingfeng.music.credits.CreditReferences.of(kind.name(),work,key);}
     /** 只有音乐和歌词是计费创作；价格来自统一定价服务，扣费与额度预留在同一事务内提交。 */
     private void charge(String owner,String work,String key,Kind kind){
-        if(credits==null||pricing==null||!pricing.enabled())return;
+        var approval=com.qingfeng.music.credits.ConfirmedCreation.current();
+        if(credits==null||pricing==null||!pricing.enabled()){
+            if(approval!=null)approval.checkCharge(owner,work,key,kind,0);
+            return;
+        }
         var priced=kind==Kind.MUSIC?com.qingfeng.music.credits.CreditsPricing.Kind.MUSIC:kind==Kind.LYRICS?com.qingfeng.music.credits.CreditsPricing.Kind.LYRICS:null;
         if(priced==null)return;
-        if(kind==Kind.LYRICS&&lyricFreeAllowance!=null&&lyricFreeAllowance.reserve(owner,work,key))return;
-        long cost=pricing.cost(priced);
+        boolean free=kind==Kind.LYRICS&&lyricFreeAllowance!=null&&lyricFreeAllowance.reserve(owner,work,key);
+        long cost=free?0:pricing.cost(priced);
+        if(approval!=null)approval.checkCharge(owner,work,key,kind,cost);
+        if(free)return;
         credits.debit(owner,cost,reference(kind,work,key));
         // 消费流水目前只覆盖歌词生成；歌曲生成沿用原有记账口径，不在本次改动范围内。
         if(consumptions!=null&&kind==Kind.LYRICS)consumptions.reserved(owner,work,key,com.qingfeng.music.credits.CreditConsumptions.TYPE_LYRICS,cost);
     }
     public void reserve(String owner, String work, String key, Kind kind) {
+        reserve(owner, work, key, kind, false);
+    }
+
+    @Override public void reserveQueued(String owner, String work, String key, Kind kind) {
+        if (kind != Kind.LYRICS && kind != Kind.COVER) throw new IllegalArgumentException("Invalid queued usage kind");
+        reserve(owner, work, key, kind, true);
+    }
+
+    private void reserve(String owner, String work, String key, Kind kind, boolean queued) {
         transactions.executeWithoutResult(tx -> {
             // Serialize with guest migration before charging or creating an owner-scoped reservation.
             if(jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).isEmpty()
@@ -66,17 +81,24 @@ public final class JdbcUsageBudget implements UsageBudget {
             var owners=jdbc.query("SELECT owner_id FROM music_work WHERE id=? AND deleted_at IS NULL",(rs,n)->rs.getString(1),work);
             if(owners.isEmpty()||!owner.equals(owners.get(0)))throw new DomainException("CREATOR_SESSION_CHANGED","作品归属已改变，请刷新后重试");
             boolean usePermits=kind==Kind.MUSIC && musicPermits!=null;
-            if (!usePermits) jdbc.queryForObject("SELECT kind FROM model_usage_lock WHERE kind=? FOR UPDATE", String.class, kind.name());
+            var cap=limits.get(kind);
+            if (!usePermits && (!queued || cap.dailyGlobal()>=0)) jdbc.queryForObject("SELECT kind FROM model_usage_lock WHERE kind=? FOR UPDATE", String.class, kind.name());
             if (count("SELECT COUNT(*) FROM model_usage_reservation WHERE kind=? AND work_id=? AND request_key=?", kind.name(),work,key)>0) return;
-            var cap=limits.get(kind);var day=LocalDate.now(clock.withZone(zone));
+            var day=LocalDate.now(clock.withZone(zone));
             if (cap.dailyPerCreator()>=0 && count("SELECT COUNT(*) FROM model_usage_reservation WHERE kind=? AND usage_day=? AND owner_id=?",kind.name(),java.sql.Date.valueOf(day),owner)>=cap.dailyPerCreator())
                 throw new DomainException("PERSONAL_DAILY_QUOTA_EXCEEDED","今日创作次数已用完，请明天再来；已保存的内容不会丢失。");
             if (cap.dailyGlobal()>=0 && count("SELECT COUNT(*) FROM model_usage_reservation WHERE kind=? AND usage_day=?",kind.name(),java.sql.Date.valueOf(day))>=cap.dailyGlobal())
                 throw new DomainException("GLOBAL_DAILY_QUOTA_EXCEEDED","今日创作名额已满，请明天再来。");
             if (cap.concurrentPerCreator()>=0 && active(kind,owner)>=cap.concurrentPerCreator())
                 throw new DomainException("PERSONAL_GENERATION_BUSY","你已有创作正在处理或核对中，请完成后再试。");
-            if (usePermits ? !musicPermits.take(cap.concurrentGlobal(),()->active(kind,null)) : cap.concurrentGlobal()>=0 && active(kind,null)>=cap.concurrentGlobal())
+            if (!queued && (usePermits ? !musicPermits.take(cap.concurrentGlobal(),()->active(kind,null))
+                    : cap.concurrentGlobal()>=0 && active(kind,null)>=cap.concurrentGlobal()))
                 throw new DomainException("GLOBAL_GENERATION_BUSY","当前创作人数较多，请稍后再试。");
+            var approval=com.qingfeng.music.credits.ConfirmedCreation.current();
+            if(approval!=null){
+                var version=jdbc.queryForObject("SELECT version FROM music_work WHERE owner_id=? AND id=? AND deleted_at IS NULL FOR UPDATE",Long.class,owner,work);
+                approval.checkWork(owner,work,version);
+            }
             charge(owner,work,key,kind);
             jdbc.update("INSERT INTO model_usage_reservation(kind,work_id,request_key,owner_id,usage_day,created_at) VALUES(?,?,?,?,?,?)",kind.name(),work,key,owner,java.sql.Date.valueOf(day),Timestamp.from(clock.instant()));
         });
@@ -108,12 +130,12 @@ public final class JdbcUsageBudget implements UsageBudget {
     }
     private int active(Kind kind, String owner) {
         String table=switch(kind){case MUSIC->"generation_task";case LYRICS->"lyrics_composition_request";case TIMING->"media_lyrics_timeline";case COVER->"cover_edit_task";};
-        String states=switch(kind){case MUSIC,COVER->"'QUEUED','SUBMITTING','RUNNING','SAVING','SUBMISSION_UNKNOWN'";case LYRICS->"'PENDING'";case TIMING->"'FETCHING'";};
+        String states=switch(kind){case MUSIC,COVER->"'QUEUED','SUBMITTING','RUNNING','SAVING','SUBMISSION_UNKNOWN'";case LYRICS->"'PENDING','QUEUED'";case TIMING->"'FETCHING'";};
         String column=kind==Kind.TIMING?"state":"status";
         if (kind==Kind.MUSIC && owner==null) return count("SELECT COUNT(*) FROM generation_task WHERE status IN ("+states+")");
         String sql="SELECT COUNT(*) FROM "+table+" r JOIN music_work w ON w.id=r.work_id WHERE r."+column+" IN ("+states+")";
         if (kind==Kind.LYRICS) {
-            sql+=" AND w.deleted_at IS NULL AND r.created_at>TIMESTAMPADD(SECOND,-"+CompositionRequests.PENDING_TIMEOUT_SECONDS+",CURRENT_TIMESTAMP)";
+            sql+=" AND w.deleted_at IS NULL AND (r.status='QUEUED' OR r.created_at>TIMESTAMPADD(SECOND,-"+CompositionRequests.PENDING_TIMEOUT_SECONDS+",CURRENT_TIMESTAMP))";
         }
         if (kind==Kind.TIMING) {
             sql+=" AND w.deleted_at IS NULL AND r.updated_at>=TIMESTAMPADD(SECOND,-"

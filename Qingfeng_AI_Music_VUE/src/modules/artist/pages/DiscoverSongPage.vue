@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { platform } from '../../../platform'
 import { ApiError } from '../../../shared/http/api-client'
-import { discoverHref, formatDate, locale, t } from '../../../shared/i18n'
+import { discoverHref, formatDate, locale, t, updateDiscoverSongMetadata } from '../../../shared/i18n'
 import { siteOrigin } from '../../../shared/i18n/home-seo'
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import { usePlayer } from '../../../shared/player/store'
@@ -13,6 +14,7 @@ import {
   setDiscoverDescription, setDiscoverLike, type DiscoverComment, type DiscoverSongDetail,
 } from '../api/discover-song'
 import DiscoverSongShare from '../components/DiscoverSongShare.vue'
+import WechatSelfCard from '../../works/components/WechatSelfCard.vue'
 import { publicDiscoverTrack } from '../model/discover-shelves'
 
 const route = useRoute(), router = useRouter(), player = usePlayer()
@@ -45,6 +47,7 @@ const shownLyrics = computed(() => (expanded.value ? lyricLines.value : lyricLin
 const numberFormat = computed(() => new Intl.NumberFormat(locale.value))
 const shareUrl = computed(() => detail.value ? new URL(discoverSongHref(detail.value.release.song),
   siteOrigin).href : '')
+const sharePath = computed(() => shareUrl.value ? new URL(shareUrl.value).pathname : '')
 const busy = computed(() => Boolean(pending.value) || loadingMore.value)
 const communityAvailable = computed(() => detail.value?.communityAvailable !== false)
 
@@ -65,10 +68,17 @@ async function load() {
     if (request !== epoch) return
     detail.value = result
     if (track.value) player.selectIfEmpty(track.value, result.durationSeconds)
-    document.title = `${result.release.song.title} · Cheerful Music`
+    if (platform.kind !== 'web') document.title = result.release.song.title + ' · Cheerful Music'
+    else if (track.value) updateDiscoverSongMetadata(route.path, {
+      title: result.release.song.title,
+      artist: result.release.stageName,
+      description: result.description,
+      image: new URL(track.value.cover, siteOrigin).href,
+    })
   } catch (error) {
     if (request !== epoch) return
     unavailable.value = error instanceof ApiError && error.status === 404
+    if (unavailable.value) updateDiscoverSongMetadata(route.path, null)
     loadError.value = !unavailable.value
     detail.value = undefined
   } finally {
@@ -216,7 +226,7 @@ function saveDescription() {
       </div>
       <article v-else-if="detail && track" aria-labelledby="discover-song-title">
         <div class="song-detail-hero">
-          <img class="song-detail-cover" :src="track.cover" alt="" width="272" height="272">
+          <img class="song-detail-cover" :src="track.cover" :alt="detail.release.song.title" width="272" height="272">
           <div class="song-detail-identity">
             <h1 id="discover-song-title">{{ track.title }}</h1>
             <RouterLink class="song-detail-artist" :to="{name:'artist-home', params:{id:detail.release.artistId}}"><NavIcon name="account" />{{ detail.release.stageName }}</RouterLink>
@@ -230,6 +240,7 @@ function saveDescription() {
               <button type="button" class="song-detail-action" aria-controls="discover-song-comments" @click="jumpToComments"><NavIcon name="comment" />{{ t('评论') }} <span v-if="communityAvailable">{{ numberFormat.format(detail.commentCount) }}</span></button>
               <DiscoverSongShare :key="shareUrl" :url="shareUrl" :name="track.title" :artist="detail.release.stageName"
                                 :cover="track.cover" :cover-version="detail.release.song.coverVersion" />
+              <WechatSelfCard v-if="sharePath" :key="sharePath" :path="sharePath" />
             </div>
           </div>
         </div>

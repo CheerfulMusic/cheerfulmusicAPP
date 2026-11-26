@@ -7,6 +7,7 @@ import { apiUrl } from '../../../shared/http/api-client'
 import { lyricQuotes, localShareAddress, posterFilename, shareCancelled, songShareUrl, songTimelineTitle, wechatShareEntry, type SongShareStatus, type WechatDestination, type WechatShareFeedback } from '../model/song-sharing'
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
+import WechatSelfCard from './WechatSelfCard.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 
 const props = defineProps<{ open: boolean; workId: string; revision: Revision | null; asset: AudioAsset | null; coverId?: string | null; workTitle?: string }>()
@@ -21,7 +22,8 @@ const busy = ref(false), error = ref(''), notice = ref(''), sharing = ref(false)
 const posterOpen = ref(false), posterBusy = ref(false), posterUrl = ref(''), posterBlob = ref<Blob>(), posterError = ref('')
 const signature = ref(''), quote = ref(''), artworkFailed = ref(false), player = usePlayer()
 let generation = 0, posterGeneration = 0
-const insideWechat = /MicroMessenger/i.test(navigator.userAgent)
+const insideWechat = /MicroMessenger|WindowsWechat|MacWechat|\bWeChat\//i.test(navigator.userAgent)
+const windowsWechat = insideWechat && /Windows NT|WindowsWechat/i.test(navigator.userAgent)
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const destination = ref<WechatDestination>(), qr = ref(''), qrError = ref(false)
 const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') === 'client'
@@ -33,6 +35,7 @@ const shareData = computed(() => ({
   text: t('听听我创作的这首歌 · Cheerful Music'), url: link.value,
 }))
 const handoffMessage = ref(''), manualLink = ref<HTMLTextAreaElement>()
+const manualAddressVisible = ref(false)
 let qrRequest = 0
 const importedRevisionId = computed(() => props.asset?.origin === 'IMPORTED' && props.revision?.confirmed ? props.revision.id : undefined)
 const canCreate = computed(() => !!props.asset && (props.asset.origin === 'GENERATED' || !!importedRevisionId.value))
@@ -57,6 +60,7 @@ function clearDestination() {
   qr.value = ''
   qrError.value = false
   handoffMessage.value = ''
+  manualAddressVisible.value = false
 }
 function reset() {
   generation++; busy.value = false; sharing.value = false; summary.value = undefined
@@ -128,6 +132,7 @@ async function copy() {
 async function showFeedback(result: WechatShareFeedback | undefined, request: number) {
   if (!result || request !== qrRequest || !props.open || !valid()) return
   handoffMessage.value = result.message
+  if (client?.isWindows && result.clipboard) manualAddressVisible.value = result.clipboard === 'manual'
   if (result.clipboard === 'manual') {
     await nextTick()
     if (request === qrRequest && props.open) { manualLink.value?.focus(); manualLink.value?.select() }
@@ -140,7 +145,9 @@ async function copyShareDraft() {
 }
 function destinationHint(target: WechatDestination) {
   if (platform.kind !== 'web') return '发歌曲卡片'
+  if (windowsWechat) return target === 'friend' ? '微信菜单转发' : '微信菜单发表'
   if (insideWechat) return target === 'friend' ? '右上角菜单发送' : '右上角菜单发表'
+  if (client?.isWindows) return '发网页卡片'
   return client ? '打开微信' : '用微信扫码'
 }
 async function choose(event: MouseEvent, target: WechatDestination) {
@@ -159,7 +166,7 @@ async function choose(event: MouseEvent, target: WechatDestination) {
     } finally { if (turn === generation) sharing.value = false }
     return
   }
-  // In WeChat the right-hand menu belongs to the current document. Open the signed public song first.
+  // The WeChat menu shares the current document. Open the signed public song first.
   if (insideWechat) return
   event.preventDefault()
   clearDestination()
@@ -268,6 +275,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); dialog.
           </button>
         </article>
         <h3 class="channel-heading">{{ t('分享到') }}</h3>
+        <WechatSelfCard :key="song.songId" :path="'/song/' + song.songId" />
         <div class="share-destinations" role="group" :aria-label="t('分享到')">
           <a ref="shareButton" :href="wechatShareEntry(link, 'friend')" :aria-current="destination === 'friend' || undefined" @click="choose($event,'friend')"><span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信好友') }}<small>{{ t(destinationHint('friend')) }}</small></a>
           <a :href="wechatShareEntry(link, 'timeline')" :aria-current="destination === 'timeline' || undefined" @click="choose($event,'timeline')"><span class="destination-icon for-timeline" aria-hidden="true"><i></i></span>{{ t('朋友圈') }}<small>{{ t(destinationHint('timeline')) }}</small></a>
@@ -277,14 +285,19 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); dialog.
           <img v-if="qr" :src="qr" width="144" height="144" :alt="t('在微信中打开歌曲的二维码')">
           <div>
             <template v-if="client">
-              <label for="creator-share-draft">{{ t('待发送内容') }}</label>
-              <textarea id="creator-share-draft" ref="manualLink" readonly rows="3" :value="client.draft(shareData)" @focus="manualLink?.select()"></textarea>
-              <button type="button" class="wechat-open" @click="copyShareDraft">{{ t('复制发送内容') }}</button>
-              <a class="wechat-open" :href="client.clientUrl">{{ t('再次打开微信') }}</a>
+              <template v-if="!client.isWindows || manualAddressVisible">
+                <label for="creator-share-draft">{{ t(client.isWindows ? '歌曲页地址' : '待发送内容') }}</label>
+                <textarea id="creator-share-draft" ref="manualLink" readonly rows="3" :value="client.draft(shareData, destination)" @focus="manualLink?.select()"></textarea>
+              </template>
+              <button type="button" class="wechat-open" @click="copyShareDraft">{{ t(client.isWindows ? '复制到电脑微信打开' : '复制发送内容') }}</button>
+              <a class="wechat-open" :href="client.clientUrl">{{ t(client.isWindows ? '打开电脑微信' : '再次打开微信') }}</a>
             </template>
             <p v-if="handoffMessage">{{ t(handoffMessage) }}</p>
-            <p>{{ t(destination === 'friend' ? '用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。' : '用微信扫一扫打开歌曲，再点右上角「…」选择「分享到朋友圈」。') }}</p>
-            <p>{{ t(qrError ? '二维码暂时无法生成，可重新点选分享方式。' : qr ? '同一部手机上可截图，再从微信扫一扫的相册打开。' : '正在生成二维码…') }}</p>
+            <p v-if="client?.isWindows">{{ t(client.windowsInstruction) }}</p>
+            <p v-else>{{ t(destination === 'friend' ? '用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。' : '用微信扫一扫打开歌曲，再点右上角「…」选择「分享到朋友圈」。') }}</p>
+            <p v-if="qrError">{{ t('二维码暂时无法生成，可重新点选分享方式。') }}</p>
+            <p v-else-if="qr">{{ t(client?.isWindows ? '也可用手机微信扫码打开歌曲。' : '同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
+            <p v-else>{{ t('正在生成二维码…') }}</p>
           </div>
         </div>
       </template>

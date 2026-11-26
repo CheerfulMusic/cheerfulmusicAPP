@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.security;
 
 import com.qingfeng.music.server.invite.InviteGateFilter;
+import com.qingfeng.music.server.web.publicapi.WechatSelfCardController;
 import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -31,7 +32,7 @@ public class WebSecurityConfiguration {
 
     private static final String[] SPA_PAGES = {
             "/", "/index.html", "/create", "/create/photo", "/works", "/works/*",
-            "/account", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/*/*", "/en/discover/songs/*/*",
+            "/account", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/**", "/en/discover/songs/**",
             "/recharge", "/analytics", "/agent"
     };
 
@@ -48,13 +49,16 @@ public class WebSecurityConfiguration {
         var samples = recommendationOss.getIfAvailable();
         if (samples != null) http.addFilterAfter(new com.qingfeng.music.server.web.RecommendationOssFilter(samples), org.springframework.security.web.access.intercept.AuthorizationFilter.class);
         if (filter!=null) http.addFilterAfter(new ApiRateLimitFilter(java.time.Clock.systemUTC(),env.getProperty("qingfeng.redis.enabled",Boolean.class,false)&&env.getProperty("qingfeng.redis.api-rate-limit-enabled",Boolean.class,true)?new RedisApiRateGate(redis.getObject()):null,env.getProperty("qingfeng.payment.webhook.rate-limit-per-minute",Integer.class,600)),CreatorSessionFilter.class);
+        var coverNotice = org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.withDefaults()
+            .matcher(HttpMethod.POST, com.qingfeng.music.server.ai.CoverCapacityCallbacks.PATH);
         return http.headers(headers -> headers.addHeaderWriter((request, response) -> {
                 if (request.getDispatcherType() == DispatcherType.REQUEST && "/index.html".equals(request.getServletPath())) {
                     response.setHeader("X-Robots-Tag", "noindex");
                 }
             }))
             .csrf(csrf -> csrf.ignoringRequestMatchers("/api/public/payments/airwallex/webhook", "/api/public/paypal/webhook", "/api/public/events", "/api/wechat/jssdk-error", "/api/songs/*/play", "/api/public/hot-songs/*/play", "/api/public/discover/songs/*/*/play")
-            .ignoringRequestMatchers(request->"POST".equals(request.getMethod())&&java.util.Set.of("/api/public/auth/sms/deliver","/api/public/stripe/webhook").contains(request.getServletPath()))
+            .ignoringRequestMatchers(request->"POST".equals(request.getMethod())&&java.util.Set.of("/api/public/auth/sms/deliver","/api/public/stripe/webhook",WechatSelfCardController.CALLBACK).contains(request.getServletPath()))
+            .ignoringRequestMatchers(coverNotice)
             .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()).csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
             .authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
@@ -69,6 +73,8 @@ public class WebSecurityConfiguration {
                 .requestMatchers(request -> "HEAD".equals(request.getMethod()) && com.qingfeng.music.server.web.RecommendationOssRedirect.isSamplePath(request.getServletPath())).permitAll()
                 .requestMatchers("/api/public/system/info", "/api/public/csrf", "/api/public/session", "/api/public/session/recover", "/actuator/health").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/events","/api/wechat/jssdk-error").permitAll()
+                .requestMatchers(HttpMethod.GET, WechatSelfCardController.AVAILABILITY, WechatSelfCardController.CALLBACK).permitAll()
+                .requestMatchers(HttpMethod.POST, WechatSelfCardController.CALLBACK).permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/hot-songs","/api/public/hot-songs/*/lyrics","/api/public/hot-songs/*/creation-reference").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/discover","/api/public/editorial").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/discover").permitAll()
@@ -82,6 +88,7 @@ public class WebSecurityConfiguration {
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/auth/logto/start").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/auth/native/status").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/auth/native/password/sign-in","/api/public/auth/native/code","/api/public/auth/native/register","/api/public/auth/native/password/reset","/api/public/auth/native/phone/sign-in","/api/public/auth/native/email/sign-in").permitAll()
+                .requestMatchers(coverNotice).permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/payments/airwallex/webhook").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/paypal/webhook").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/stripe/webhook").permitAll()
@@ -95,10 +102,11 @@ public class WebSecurityConfiguration {
                 .anyRequest().denyAll())
             .exceptionHandling(errors -> errors.authenticationEntryPoint((request,response,error)->{
                 if(request.getRequestURI().startsWith("/api/app/")){response.sendError(401);return;}
-                if(!isPageNavigation(request.getRequestURI())){response.sendError(403);return;}
-                // 页面级导航未列入白名单：交给 Vue 入口，未知路径由前端 catch-all 渲染。
-                // 直接 sendError 会落到 Spring Boot 默认白标错误页，把 Whitelabel 暴露给用户。
+                boolean read = "GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod());
+                if(!read || !isPageNavigation(request.getRequestURI())){response.sendError(403);return;}
+                // Preserve Vue's friendly missing-page UI and return an actual 404 to crawlers.
                 response.setHeader("X-Robots-Tag", "noindex");
+                response.setStatus(404);
                 request.getRequestDispatcher("/index.html").forward(request,response);
             }))
             .httpBasic(AbstractHttpConfigurer::disable)

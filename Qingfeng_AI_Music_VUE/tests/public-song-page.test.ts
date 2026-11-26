@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 
 const script = readFileSync('public/brand/song-share.js', 'utf8')
+const player = readFileSync('public/brand/song-player.js', 'utf8')
 const wechatCard = readFileSync('public/brand/wechat-card.js', 'utf8')
 const handoff = readFileSync('public/brand/wechat-handoff.js', 'utf8')
 const template = readFileSync('../Qingfeng_AI_Music/qf-server/src/main/resources/song.html', 'utf8')
@@ -26,18 +27,21 @@ function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = tr
   const config = { appId: 'fixture', timestamp: 9, nonceStr: 'nonce', signature: 'signature' }
   const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => config })
   const navigator = {
-    userAgent: inWechat ? 'MicroMessenger/test' : agent,
+    userAgent: inWechat && agent === 'WebTest' ? 'MicroMessenger/test' : agent,
     clipboard: { writeText: vi.fn().mockResolvedValue(undefined) }, share: vi.fn().mockResolvedValue(undefined),
     canShare: vi.fn().mockReturnValue(canShare),
   }
   const wx = { ready: vi.fn(), error: vi.fn(), config: vi.fn(), updateAppMessageShareData: vi.fn(), updateTimelineShareData: vi.fn() }
   const assign = vi.fn()
   const browserLocation = Object.assign(location, { assign })
-  const globals = { window: { location: browserLocation, wx }, document, navigator, location: browserLocation, URL, fetch }
+  const globals = {
+    window: { location: browserLocation, wx, addEventListener: vi.fn() },
+    document, navigator, location: browserLocation, URL, fetch, wx, console: { warn: vi.fn() },
+  }
   runInNewContext(handoff, globals)
   runInNewContext(wechatCard, globals)
   runInNewContext(script, globals)
-  return { fields, api, navigator, location, assign, config, fetch, wx }
+  return { fields, api, navigator, location, assign, config, fetch, wx, globals }
 }
 
 const button = (id: string) => document.getElementById(id) as HTMLButtonElement
@@ -50,11 +54,10 @@ describe('public song listener page', () => {
   }
 
   it.each([
-    'Windows NT 10.0',
     'Mozilla/5.0 (Macintosh; Intel Mac OS X)',
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)',
     'Mozilla/5.0 (Linux; Android 14) Mobile',
-  ])('opens WeChat immediately for either destination even with a system picker available on %s', async agent => {
+  ])('hands off either destination on %s without waiting for the clipboard', async agent => {
     const { fields, navigator, assign } = openSong('song-direct', false, agent)
     for (const target of ['friend', 'timeline']) {
       assign.mockClear()
@@ -76,29 +79,40 @@ describe('public song listener page', () => {
     }
   })
 
-  it.each(['friend', 'timeline'])('keeps a selectable %s draft and a retry if clipboard access is denied', async target => {
+  it.each(['friend', 'timeline'])('opens Windows WeChat for %s and offers a separate address copy action', async target => {
     const { fields, navigator, assign } = openSong('song-w2', false, 'Windows NT 10.0', false)
     navigator.clipboard.writeText.mockRejectedValueOnce(new Error('denied'))
     clickDestination(target)
     expect(assign).toHaveBeenCalledExactlyOnceWith('weixin://')
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+    expect(button(target).textContent).toContain('发网页卡片')
     const input = document.querySelector<HTMLTextAreaElement>('.destination-guide textarea')!
+    expect(input.hidden).toBe(true)
+    const copy = button('copy-draft')
+    expect(copy.textContent).toBe('复制到电脑微信打开')
+    copy.click()
+    expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(fields.url + '#share-' + target)
     await vi.waitFor(() => expect(document.activeElement).toBe(input))
-    const title = target === 'friend' ? fields.title + ' · ' + fields.creator : fields.timelineTitle
-    expect(input.value).toBe(title + '\n' + fields.url)
+    expect(input.value).toBe(fields.url + '#share-' + target)
     expect(input.selectionEnd - input.selectionStart).toBe(input.value.length)
     expect(input.closest('[hidden]')).toBeNull()
     expect(document.querySelector<HTMLAnchorElement>('.destination-guide a[href="weixin://"]')?.closest('[hidden]')).toBeNull()
+    expect(document.getElementById('channel-instruction')?.textContent).toContain('文件传输助手')
     expect(navigator.share).not.toHaveBeenCalled()
   })
 
-  it('keeps the draft when the browser blocks opening the WeChat app', async () => {
-    const { fields, navigator, assign } = openSong('song-blocked')
+  it('keeps the song address available when opening Windows WeChat is blocked', async () => {
+    const { fields, navigator, assign } = openSong('song-blocked', false, 'Windows NT 10.0')
     assign.mockImplementationOnce(() => { throw new DOMException('blocked', 'SecurityError') })
     clickDestination('timeline')
-    const draft = fields.timelineTitle + '\n' + fields.url
-    expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(draft)
+    const draft = fields.url + '#share-timeline'
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(document.getElementById('handoff-status')?.textContent).toContain('浏览器未能打开微信'))
     expect(document.querySelector<HTMLTextAreaElement>('.destination-guide textarea')?.value).toBe(draft)
+    button('copy-draft').click()
+    expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(draft)
+    await vi.waitFor(() => expect(document.getElementById('handoff-status')?.textContent).toContain('地址已复制'))
+    expect(document.querySelector<HTMLTextAreaElement>('.destination-guide textarea')?.hidden).toBe(true)
     expect(navigator.share).not.toHaveBeenCalled()
   })
 
@@ -107,14 +121,46 @@ describe('public song listener page', () => {
     let deny!: (reason: Error) => void
     navigator.clipboard.writeText.mockImplementationOnce(() => new Promise<void>((_, reject) => { deny = reject }))
     clickDestination('friend')
+    button('copy-draft').click()
     clickDestination('timeline')
     const input = document.querySelector<HTMLTextAreaElement>('.destination-guide textarea')!
-    expect(input.value).toBe(fields.timelineTitle + '\n' + fields.url)
+    expect(input.value).toBe(fields.url + '#share-timeline')
     deny(new Error('old request'))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(document.activeElement).not.toBe(input)
     expect(button('timeline').getAttribute('aria-pressed')).toBe('true')
     expect(assign).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['friend', '转发…', 'WindowsWechat/test'],
+    ['timeline', '分享到朋友圈', 'Windows NT 10.0 MicroMessenger/test'],
+  ])('opens the selected %s guidance from the song link in Windows WeChat even when card setup fails', (target, menuItem, agent) => {
+    const { fields, navigator } = openSong('song-' + target, false, 'Windows NT 10.0')
+    clickDestination(target)
+    button('copy-draft').click()
+    const [entry] = navigator.clipboard.writeText.mock.calls[0]
+    const inside = openSong('song-' + target, true, agent)
+    expect(new URL(entry).pathname).toBe(new URL(fields.url).pathname)
+    inside.location.href = entry
+    Object.defineProperty(document.getElementById('artist-audio'), 'pause', { value: vi.fn() })
+    const history = { state: null, replaceState: vi.fn() }
+    runInNewContext(player, { ...inside.globals, history, CustomEvent })
+
+    expect(history.replaceState).toHaveBeenCalledExactlyOnceWith(null, '', new URL(fields.url).pathname)
+    expect(document.getElementById('share-sheet')?.hasAttribute('open')).toBe(true)
+    expect(button(target).getAttribute('aria-pressed')).toBe('true')
+    expect(document.getElementById('channel-instruction')?.textContent).toBe('在微信浏览器的「…」菜单选择「' + menuItem + '」，即可发送网页卡片。')
+    expect(document.getElementById('wechat-feedback')?.textContent).toBe('')
+    expect(document.querySelector<HTMLMetaElement>('meta[property="og:url"]')?.content).toBe(fields.url)
+    expect(document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.content).toBe(fields.timelineTitle)
+    expect(document.querySelector<HTMLMetaElement>('meta[property="og:image"]')?.content).toBe(fields.thumbnail)
+    const sdk = document.querySelector<HTMLScriptElement>('script[src*="jweixin"]')!
+    sdk.onerror?.call(sdk, new Event('error'))
+    expect(inside.fetch).toHaveBeenCalledWith('/api/wechat/jssdk-error?reason=SDK_LOAD', expect.anything())
+    expect(document.getElementById('wechat-feedback')?.textContent).toBe('')
+    expect(inside.assign).not.toHaveBeenCalled()
+    expect(inside.navigator.share).not.toHaveBeenCalled()
   })
 
   it('records a started listen once across preloading, seeking and resuming, then counts a replay after the end', () => {

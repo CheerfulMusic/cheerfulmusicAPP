@@ -1,13 +1,12 @@
 package com.qingfeng.music.server.web;
 
-import com.qingfeng.music.common.exception.DomainException;
-import com.qingfeng.music.server.artist.ArtistProfileService.DiscoverSong;
-import com.qingfeng.music.server.artist.ArtistProfileService.PublicSong;
+import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.artist.ArtistProfileService.CatalogSong;
 import com.qingfeng.music.server.artist.DiscoverSongService;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import static org.hamcrest.Matchers.containsString;
@@ -23,20 +22,17 @@ class DiscoverSongPageTest {
     private final DiscoverSongService songs = mock(DiscoverSongService.class);
 
     private WebPageController controller() {
-        @SuppressWarnings("unchecked")
-        ObjectProvider<DiscoverSongService> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(songs);
         var index = new ByteArrayResource("""
                 <!doctype html><html><head><title>Cheerful Music</title>
                 <meta name="description" content="Generic description"></head>
                 <body><div id="app"></div><script src="/assets/app.js"></script></body></html>
                 """.getBytes(StandardCharsets.UTF_8));
-        return new WebPageController(provider, ORIGIN, index);
+        return new WebPageController(Optional.of(new PublicDiscoverDocuments(mock(ArtistProfileService.class), songs, ORIGIN, index)));
     }
 
     @Test void includesThePublishedSongCardInTheFirstHtmlResponse() throws Exception {
-        when(songs.sharingRelease(ID, 1L)).thenReturn(new DiscoverSong("public-artist", "晨晨 <Live>",
-                new PublicSong(ID, 1L, "歌曲 & 音乐", true, "cover-revision"), Instant.EPOCH, "pop", 0L));
+        var song = new CatalogSong(ID, 1L, "歌曲 & 音乐", "public-artist", "晨晨 <Live>", true, "cover-revision", Instant.EPOCH);
+        when(songs.publicPage(ID, 1L)).thenReturn(Optional.of(new DiscoverSongService.PublicPage(song, "")));
         var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
 
         for (String path : new String[]{PATH, "/en" + PATH}) {
@@ -51,11 +47,11 @@ class DiscoverSongPageTest {
         }
     }
 
-    @Test void preservesTheDetailShellWithoutExposingMetadataForAnUnavailableSong() throws Exception {
-        when(songs.sharingRelease(ID, 1L)).thenThrow(new DomainException("ARTIST_NOT_FOUND", "Not public"));
+    @Test void hidesAnUnavailableSongFromSharingAndIndexing() throws Exception {
+        when(songs.publicPage(ID, 1L)).thenReturn(Optional.empty());
         MockMvcBuilders.standaloneSetup(controller()).build().perform(get(PATH))
-                .andExpect(status().isOk())
-                .andExpect(content().string(containsString("<div id=\"app\"></div>")))
+                .andExpect(status().isNotFound())
+                .andExpect(header().string("X-Robots-Tag", "noindex"))
                 .andExpect(content().string(not(containsString("og:title"))));
     }
 }
