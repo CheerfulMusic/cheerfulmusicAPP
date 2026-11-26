@@ -37,6 +37,7 @@ class QuickSchedulerConfigurationTest {
                 .withBean(LyricsApi.class, () -> mock(LyricsApi.class))
                 .withBean(LyricsCompositionService.class, () -> mock(LyricsCompositionService.class))
                 .withBean(GenerationApi.class, () -> mock(GenerationApi.class))
+            .withBean(com.qingfeng.music.server.web.app.CreationQuotes.class, () -> mock(com.qingfeng.music.server.web.app.CreationQuotes.class))
                 .withBean(LyricsWriter.class, () -> writer).withBean(MusicProvider.class, () -> music);
     }
     @Test void dailyMainModeDoesNotStartQuickWorkersByDefault() {

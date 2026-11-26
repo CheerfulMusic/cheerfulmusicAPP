@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 使用真实数据库与真实积分账本，不使用 mock 替代验收。
  */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"spring.datasource.url=jdbc:h2:mem:rewrite_credits;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V60__creation_quotes.sql",
     "qingfeng.credits.enabled=true","qingfeng.credits.rewrite-cost=1","qingfeng.credits.rewrite-free-per-day=2",
     "qingfeng.inspiration.rewrite.enabled=true"})
 @ActiveProfiles("test") @Import(RewriteCreditsIntegrationTest.Offline.class)
@@ -222,7 +223,7 @@ class RewriteCreditsIntegrationTest {
     }
     java.net.http.HttpResponse<String> post(Session session,String body) throws Exception {
         var csrf=json().readTree(session.client().send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(session.base()+"/api/public/csrf")).GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString()).body()).path("token").asText();
-        return session.client().send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(session.base()+"/api/app/inspiration/rewrite")).header("X-XSRF-TOKEN",csrf).header("Content-Type","application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build(),java.net.http.HttpResponse.BodyHandlers.ofString());
+        return CommercialTestClient.send(session.client(),java.net.http.HttpRequest.newBuilder(java.net.URI.create(session.base()+"/api/app/inspiration/rewrite")).header("X-XSRF-TOKEN",csrf).header("Content-Type","application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build());
     }
     tools.jackson.databind.JsonNode creditsView(Session session) throws Exception {
         var view=session.client().send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(session.base()+"/api/app/credits")).GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString());

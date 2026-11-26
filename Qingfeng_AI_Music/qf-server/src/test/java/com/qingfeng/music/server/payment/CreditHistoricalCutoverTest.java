@@ -142,7 +142,7 @@ class CreditHistoricalCutoverTest {
         assertEquals("HISTORY_SCRIPT_OR_CHECKSUM_MISMATCH", assertThrows(IllegalStateException.class, () -> verifyHistory(reordered, resources)).getMessage());
     }
     @Test void approvedExtensionsMayCoexistWithoutChangingHistoricalSourceVersions() throws Exception {
-        var resources = classpathMigrations(); assertEquals(59, resources.size());
+        var resources = classpathMigrations(); assertEquals(60, resources.size());
         var optional = resources.stream().filter(item -> V47.equals(item.getFilename())).findFirst().orElseThrow();
         try (var stream = optional.getInputStream()) { assertEquals(-48314744, checksum(stream.readAllBytes())); }
         for (int limit : List.of(44, 45)) {
@@ -151,7 +151,7 @@ class CreditHistoricalCutoverTest {
         }
     }
     @Test void lateFeatureResourcesRejectChangesWithTheSameFlywayChecksum() throws Exception {
-        for (int version : List.of(55, 56, 57, 58, 59)) {
+        for (int version : List.of(55, 56, 57, 58, 59, 60)) {
             var resources = classpathMigrations();
             var actual = history(resources, 45);
             var reference = resources.stream().filter(r -> version(r) == version).findFirst().orElseThrow();
@@ -193,6 +193,19 @@ class CreditHistoricalCutoverTest {
         var actual47 = history(resources, 47); assertEquals(47, actual47.size());
         assertEquals("HISTORY_CHAIN_LENGTH_MISMATCH", assertThrows(IllegalStateException.class, () -> verifyHistory(actual47, resources)).getMessage());
     }
+    @Test void creationQuoteMigrationRequiresTheCanonicalFileAndQueuePredecessor() throws Exception {
+        var resources=classpathMigrations();
+        var actual=history(resources,44);
+        verifyHistory(actual,resources);
+        var noQueue=new ArrayList<>(resources);
+        noQueue.removeIf(r -> version(r)==59);
+        assertEquals("HISTORY_RESOURCE_CHAIN_INCOMPLETE",assertThrows(IllegalStateException.class,()->verifyHistory(actual,noQueue)).getMessage());
+        var altered=new ArrayList<>(resources);
+        altered.removeIf(r -> version(r)==60);
+        altered.add(resource("V60__creation_quotes.sql","SELECT 1;".getBytes(StandardCharsets.UTF_8)));
+        assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",assertThrows(IllegalStateException.class,()->verifyHistory(actual,altered)).getMessage());
+    }
+
     @Test void phoneBindingResourceIsPinnedAndCannotSkipVideoMigration() throws Exception {
         var resources = classpathMigrations(); var actual = history(resources, 44);
         var missing = new ArrayList<>(resources); missing.removeIf(r -> version(r) == 47);

@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
     "spring.datasource.url=jdbc:h2:mem:hot_song_creation;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "spring.flyway.target=55",
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V60__creation_quotes.sql",
     "qingfeng.generation.audio-reference.approved-release-versions.0485811c-0297-4513-9fb1-75f981af8707=1",
     "qingfeng.lyrics.enabled=true", "qingfeng.generation.enabled=true",
     "qingfeng.credits.enabled=true", "qingfeng.credits.lyrics-cost=5", "qingfeng.credits.music-cost=15",
@@ -270,7 +271,7 @@ class HotSongCreationIntegrationTest {
                 request.header("Content-Type", "application/json").header("X-XSRF-TOKEN", csrf);
                 payload = HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body));
             }
-            var response = http.send(request.method(method, payload).build(), HttpResponse.BodyHandlers.ofString());
+            var response = CommercialTestClient.send(http,request.method(method, payload).build());
             assertEquals(expectedStatus, response.statusCode(), method + " " + path + " " + response.body());
             return json.readTree(response.body());
         }
