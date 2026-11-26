@@ -214,6 +214,8 @@ async function load() {
     songs.value = [...(pinned?.recordings ?? []), ...result.recordings.filter(song => song.workId !== work || !pinned)]
     more.value = result.hasMore
     selected.value = songs.value.find(song => song.workId === work && song.assetId === asset)
+    if (work && asset && !selected.value)
+      feedback.value = c('该录音版本不可用于发行，请选择其他版本。', 'That version is unavailable for distribution. Choose another recording.')
   } catch (cause) {
     if (turn === loadSequence) {
       if (useAccountRecordings && cause instanceof ApiError && cause.status === 401) accountLoginRequired.value = true

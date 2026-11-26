@@ -211,3 +211,35 @@ it.each(['试听页','我的音乐'])('requires confirmation to publish the sele
  await flush()
  expect(api.publish).toHaveBeenCalledExactlyOnceWith({workId:'work-a',assetId:audio.id,title:confirmed.title,coverId:null,stageName:undefined})
 })
+
+it.each([false,true])('publishes a version card without switching selection, reconfirming a changed release: %s',async changed=>{
+ const first={...audio,versionNumber:1}
+ const second={...audio,id:'audio-b',versionNumber:2}
+ const third={...audio,id:'audio-c',versionNumber:3}
+ const release=(asset:AudioAsset,version:number)=>({
+  ...privateState,published:true,song:{id:'public-record',version,assetId:asset.id,title:confirmed.title,coverId:null,onDiscover:true},
+ })
+ api.authenticated=true
+ api.audio.mockResolvedValue([third,second,first])
+ api.selection.mockResolvedValue({asset:first,version:1})
+ api.publication.mockResolvedValue(release(first,20))
+ api.publish.mockResolvedValue(release(second,changed?22:21))
+ mount();await flush()
+ const card=document.getElementById('audio-version-audio-b')!
+ const replace=[...card.querySelectorAll('button')].find(button=>button.textContent==='替换广场版本')!
+ replace.click();await flush()
+ const dialog=document.querySelector<HTMLDialogElement>('.song-publication-dialog')!
+ const submit=()=>dialog.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+ expect(dialog.textContent).toContain('将广场展示从「版本 1」替换为「版本 2」。')
+ expect(api.publish).not.toHaveBeenCalled()
+ if(changed){
+  api.publication.mockResolvedValue(release(third,21))
+  submit();await flush()
+  expect(api.publish).not.toHaveBeenCalled()
+  expect(dialog.textContent).toContain('将广场展示从「版本 3」替换为「版本 2」。')
+ }
+ submit();await flush()
+ expect(api.publish).toHaveBeenCalledExactlyOnceWith({workId:'work-a',assetId:second.id,title:confirmed.title,coverId:null,stageName:undefined})
+ expect(document.querySelector<HTMLInputElement>('input[value="audio-a"]')?.checked).toBe(true)
+ expect(api.paid).not.toHaveBeenCalled()
+})

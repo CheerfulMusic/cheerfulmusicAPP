@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { t, formatDate } from '../../../shared/i18n/index'
-import { distributionFormal, distributionServerPreview } from '../../distribution/api'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { loadWork, saveWork, type Work } from '../../studio'
@@ -24,7 +23,7 @@ import QuickCreationProgress from '../../studio/components/QuickCreationProgress
 import type {QuickCreation} from '../../studio/api/quick-creation'
 import AudioPanel from '../components/AudioPanel.vue'
 import SharePanel from '../components/SharePanel.vue'
-import { completeSongPublication, getSongPublication, makeSongPrivate, publishSongEverywhere, type SongPublication } from '../../artist/api/artist'
+import { completeSongPublication, getSongPublication, makeSongPrivate, publishSongEverywhere, type ArtistRelease, type SongPublication } from '../../artist/api/artist'
 import { accountState, refreshAccountState } from '../../../shared/identity/account-state'
 import { logtoState, refreshLogtoState } from '../../../shared/identity/logto-state'
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
@@ -130,10 +129,12 @@ async function renameSong(title: string) {
   }, current)
   if (turn === sequence) work.value = saved
 }
-const publication = ref<SongPublication>()
+const versionNumbers = ref<ReadonlyMap<string, number>>(new Map())
+const publication = ref<{ song: SongPublication; version?: number; previous: ArtistRelease | null }>()
 const publicationDialog = ref<HTMLDialogElement>()
 const publicationState = ref<Awaited<ReturnType<typeof getSongPublication>>>()
 const publicationBusy = ref(false)
+const publicationError = ref('')
 const stageName = ref('')
 let publicationStateRequest = 0
 const resumePublication = computed(() => route.query.show === 'publication' || route.query.show === 'discover')
@@ -146,18 +147,34 @@ const publicationMatches = computed(() => {
 const publicationLabel = computed(() => {
   if (publicationState.value?.publicationPending) return '正在自动发布到广场'
   if (!visibleRelease.value) return publicationState.value ? '已保存到我的音乐 · 仅自己可见' : undefined
-  if (!publicationMatches.value) return '旧版本已公开'
+  if (visibleRelease.value.assetId !== asset.value?.id) {
+    const version = versionNumbers.value.get(visibleRelease.value.assetId)
+    if (version && visibleRelease.value.onDiscover) return t('广场展示版本 {version}', { version })
+    return visibleRelease.value.onDiscover ? '其他版本已发布到广场' : '其他版本已在主页展示'
+  }
   return visibleRelease.value.onDiscover ? '已公开 · 广场和歌手主页' : '已在主页展示'
 })
 const publicationAction = computed(() => visibleRelease.value || publicationState.value?.publicationPending
   ? '设为私密' : '发布到广场')
 const canReplacePublication = computed(() => !!visibleRelease.value && (!visibleRelease.value.onDiscover || !publicationMatches.value))
 
-async function openSongPublication(intent: 'private' | 'publish') {
+function discoverRelease(state: Awaited<ReturnType<typeof getSongPublication>>) {
+  return state.published && state.song?.onDiscover ? state.song : null
+}
+function publishVersion(target: AudioAsset) {
+  return openSongPublication('publish', target)
+}
+const replacingPublication = computed(() => !!publication.value?.previous && publication.value.previous.assetId !== publication.value.song.assetId)
+function publicationVersionLabel(assetId: string, fallback: string) {
+  const version = versionNumbers.value.get(assetId)
+  return version === undefined ? t(fallback) : t('版本 {version}', { version })
+}
+
+async function openSongPublication(intent: 'private' | 'publish', target = asset.value) {
   const currentWork = work.value?.id
-  const currentAsset = asset.value?.id
-  if (!currentWork || !currentAsset || publicationBusy.value) return
-  const current=()=>work.value?.id===currentWork && asset.value?.id===currentAsset
+  if (!currentWork || !target || target.workId !== currentWork || publicationBusy.value) return
+  const current=()=>work.value?.id===currentWork && (intent === 'publish' || asset.value?.id===target.id)
+  publicationError.value=''
   publicationBusy.value=true
   try {
     if (!accountState.value.authenticated && !logtoState.value.authenticated) {
@@ -176,7 +193,12 @@ async function openSongPublication(intent: 'private' | 'publish') {
       return
     }
     updatePublicationState(state)
-    publication.value={workId:currentWork,assetId:currentAsset,coverId:covers.value?.currentCoverId || null,title:songTitle.value}
+    const title = songBaseTitle(work.value?.title, songSettings(target, tasks.value)?.title) || songTitle.value
+    publication.value={
+      song: { workId: currentWork, assetId: target.id, coverId: covers.value?.currentCoverId || null, title },
+      version: versionNumbers.value.get(target.id) ?? target.versionNumber ?? (target.id === asset.value?.id ? songVersion.value : undefined),
+      previous: discoverRelease(state),
+    }
     stageName.value=''
     await nextTick()
     if (current()) publicationDialog.value?.showModal()
@@ -186,20 +208,34 @@ async function openSongPublication(intent: 'private' | 'publish') {
 }
 
 async function confirmPublication() {
-  const source=publication.value
-  if (!source || source.assetId!==asset.value?.id || publicationBusy.value || !publicationState.value?.profileReady && !stageName.value.trim()) return
+  const confirmation=publication.value
+  if (!confirmation || publicationBusy.value || !publicationState.value?.profileReady && !stageName.value.trim()) return
+  const source=confirmation.song
+  const current=()=>work.value?.id===source.workId && publication.value===confirmation
+  if (!current()) return
+  publicationError.value=''
   publicationBusy.value=true
   try {
+    const state=await getSongPublication(source.workId)
+    if (!current()) return
+    updatePublicationState(state)
+    const previous=discoverRelease(state)
+    if (previous?.assetId !== confirmation.previous?.assetId || previous?.version !== confirmation.previous?.version) {
+      publication.value={ ...confirmation, previous }
+      publicationError.value='广场展示的版本已变化，请核对后再次确认。'
+      return
+    }
+    if (!state.profileReady && !stageName.value.trim()) return
     const updated=await publishSongEverywhere({...source,stageName:stageName.value.trim() || undefined})
-    if (work.value?.id!==source.workId) return
+    if (!current()) return
     updatePublicationState(updated)
     publicationDialog.value?.close()
   } catch (cause) {
-    if (work.value?.id===source.workId) error.value=cause instanceof Error?cause.message:'暂时无法更新歌曲发布状态，请重试。'
+    if (current()) publicationError.value=cause instanceof Error?cause.message:'暂时无法更新歌曲发布状态，请重试。'
   } finally { publicationBusy.value=false }
 }
 
-watch([() => work.value?.id, () => asset.value?.id, () => accountState.value.authenticated,
+watch([() => work.value?.id, () => !!asset.value, () => accountState.value.authenticated,
   () => logtoState.value.authenticated, () => covers.value?.version], ([id, audio, google, logto], _, onCleanup) => {
   publicationState.value=undefined
   const request=++publicationStateRequest
@@ -232,9 +268,6 @@ watch([resumePublication, () => asset.value?.id, publicationCoverReady, tasksRea
   const { show, ...query } = route.query
   if (!publication.value) void openSongPublication('publish')
   void router.replace({ query, hash: route.hash })
-})
-watch(() => asset.value?.id, () => {
-  if (publicationDialog.value?.open) publicationDialog.value.close()
 })
 const displayedStyle=computed(()=>!asset.value?t(work.value?.style||''):asset.value.origin==='IMPORTED'?t('导入音频'):t(playingSettings.value?.style||'风格记录暂不可用'))
 watch([()=>asset.value?.id,()=>covers.value?.currentCoverId,songTitle],()=>{shared.value=false})
@@ -528,8 +561,6 @@ async function backToStory(){
     <SongResult v-if="asset" :work="work" :asset="asset" :title="songTitle" :version="songVersion" :rename-song="renameSong" :cover="artwork" :pending="!!pendingTask" :checking="submissionUnknown" :busy="submitting||quickBusy||!tasksReady||taskReadIssue||!quickChecked||quickReadIssue||(!pendingTask&&!submissionUnknown&&(!modelReady||!generationLyricsReady))" :lyrics="giftRevision?.lyrics||''" :language="giftRevision?.language" :section-open="sectionOpen" :publication-label="publicationLabel" :publication-action="publicationAction" :publication-busy="publicationBusy || !publicationCoverReady" :can-replace-publication="canReplacePublication" @gift="sendGift" @premium="premiumOpen=true" @publish="openSongPublication(publicationAction === '设为私密' ? 'private' : 'publish')" @replace-publication="openSongPublication('publish')" @regenerate="openMusicAdjustment" @cover="openCover" @edit="openSection"/>
     <p v-if="coverNotice" class="save-info" role="status">{{ t(coverNotice) }}</p>
     <MusicSettingsSnapshot v-if="playingSettings" :work-id="work.id" :task-id="playingSettings.id"/>
-    <RouterLink v-if="(distributionFormal || distributionServerPreview) && asset?.origin === 'GENERATED' && asset.byteSize > 0" class="button secondary"
-      :to="{ name: 'distribution', query: { work: work.id, asset: asset.id } }">{{ t('全球发行') }}</RouterLink>
     <SectionEditor v-if="asset" ref="sectionEditor" :key="work.id" :work="work" :asset="asset" :title="playbackTitle" :cover="artwork" :tasks="tasks" :open="sectionOpen" :hint="sectionHint" @close="sectionOpen=false" @refresh="refreshTasks" @adopted="sectionAdopted"/>
     <MusicSettingsPanel v-if="remake" :work="work" :remake="remake" :busy="submitting" :submit-error="remakeError" @apply="generate($event)" @close="remake=undefined"/>
     <div v-if="draftReady&&musicDirectionChanged" class="notice" role="status"><p>{{ t('创作设置已更新，可用「AI 重新生成全部歌词」应用新设置。') }}</p><div class="actions"><button type="button" class="button secondary" @click="dismissedDirection=true">{{ t('保留当前歌词') }}</button></div></div>
@@ -549,7 +580,10 @@ async function backToStory(){
           </div>
         </section>
         <p v-if="!modelReady&&!asset" class="notice">{{ t('音乐生成暂不可用，可以先编辑并保存歌词，稍后再试。') }}</p>
-        <AudioPanel id="work-audio" tabindex="-1" :key="work.id+'-'+mediaRefresh" :work="work" :title="songTitle" :tasks="tasks" :cover="artwork" @selected="asset=$event" @selected-version="songVersion=$event" @load-state="mediaState=$event" @compare="sectionEditor?.compare($event)"/>
+        <AudioPanel id="work-audio" tabindex="-1" :key="work.id+'-'+mediaRefresh" :work="work" :title="songTitle" :tasks="tasks" :cover="artwork"
+          :public-release="visibleRelease" :publication-known="!!publicationState" :publication-busy="publicationBusy || !publicationCoverReady"
+          @selected="asset=$event" @selected-version="songVersion=$event" @version-numbers="versionNumbers=$event"
+          @load-state="mediaState=$event" @compare="sectionEditor?.compare($event)" @publish="publishVersion"/>
         <SharePanel v-if="asset" :open="giftStage" :cover-id="covers?.currentCoverId" @close="giftStage=false" @created="shared=true" @revoked="shared=false" :work-id="work.id" :revision="giftRevision" :asset="asset" :work-title="generated ? sharedWorkTitle : undefined"/>
       </div>
       <CreationSettingsSummary v-if="draftReady" :work="work" :revision="lyricBase" :busy="submitting" @edit-music="backToStory"/>
@@ -573,16 +607,22 @@ async function backToStory(){
   <CoverEditor v-if="work&&coverOpen" :key="work.id" :work-id="work.id" :state="covers" :published="!!visibleRelease" @saved="coverSaved" @updated="updateCover" @close="coverOpen=false"/>
   <PremiumStudioDialog v-if="work&&asset&&premiumOpen" :open="premiumOpen" :work-id="work.id" :asset="asset" :title="songTitle" :cover="artwork" @close="premiumOpen=false"/>
   <dialog v-if="publication" ref="publicationDialog" class="song-publication-dialog" aria-labelledby="publish-song-heading" @close="publication=undefined">
-    <h2 id="publish-song-heading">{{ t('发布到广场') }}</h2>
-    <p><strong>{{ songVersionTitle(publication.title, songVersion) }}</strong></p>
+    <h2 id="publish-song-heading">{{ t(replacingPublication ? '替换广场版本' : '发布到广场') }}</h2>
+    <p><strong>{{ songVersionTitle(publication.song.title, publication.version) }}</strong></p>
+    <p v-if="replacingPublication && publication.previous">
+      {{ t('将广场展示从「{from}」替换为「{to}」。', {
+        from: publicationVersionLabel(publication.previous.assetId, '当前广场版本'),
+        to: publicationVersionLabel(publication.song.assetId, '本次选定的版本'),
+      }) }}
+    </p>
     <p>{{ t('发布后，访客可在广场和歌手主页试听。') }}</p>
     <p v-if="publicationState?.reopensSongs">{{ t('公开主页后，此前展示在主页上的歌曲也会恢复可见。') }}</p>
     <form @submit.prevent="confirmPublication">
       <label v-if="!publicationState?.profileReady" class="publication-name">{{ t('艺名') }} <input v-model="stageName" required maxlength="30"></label>
-      <p v-if="error" role="alert">{{ t(error) }}</p>
+      <p v-if="publicationError" role="alert">{{ t(publicationError) }}</p>
       <div class="actions">
         <button type="button" class="button secondary" :disabled="publicationBusy" @click="publicationDialog?.close()">{{ t('取消') }}</button>
-        <button type="submit" class="button primary" :disabled="publicationBusy || !publicationState?.profileReady && !stageName.trim()">{{ t('确认发布到广场') }}</button>
+        <button type="submit" class="button primary" :disabled="publicationBusy || !publicationState?.profileReady && !stageName.trim()">{{ t(replacingPublication ? '确认替换广场版本' : '确认发布到广场') }}</button>
       </div>
     </form>
   </dialog>

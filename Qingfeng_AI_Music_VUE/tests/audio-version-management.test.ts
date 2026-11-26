@@ -4,7 +4,12 @@ import {createApp,h,nextTick,type App} from 'vue'
 import AudioPanel from '../src/modules/works/components/AudioPanel.vue'
 import type {AudioAsset} from '../src/modules/works/api/detail'
 import type {Work} from '../src/modules/studio'
-const api=vi.hoisted(()=>({list:vi.fn(),selection:vi.fn(),select:vi.fn(),save:vi.fn(),remove:vi.fn(),close:vi.fn(),queue:vi.fn()}))
+import type {Order, Platform} from '../src/modules/distribution/api'
+const api=vi.hoisted(()=>({list:vi.fn(),selection:vi.fn(),select:vi.fn(),save:vi.fn(),remove:vi.fn(),close:vi.fn(),queue:vi.fn(),orders:vi.fn(),publish:vi.fn()}))
+vi.mock('../src/modules/distribution/api',async original=>({
+ ...await original<typeof import('../src/modules/distribution/api')>(),
+ distributionFormal:true,distributionApi:{list:api.orders},
+}))
 vi.mock('../src/modules/works/api/detail',()=>({listAudio:api.list,saveAudioNote:api.save,deleteAudioVersion:api.remove,audioUrl:(w:string,a:string)=>`/audio/${w}/${a}`}))
 vi.mock('../src/modules/works/api/section-edits',()=>({getAudioSelection:api.selection,selectAudio:api.select}))
 vi.mock('../src/shared/player/store',()=>({usePlayer:()=>({setQueue:api.queue,close:api.close,tracks:[],updateTitles:vi.fn()})}))
@@ -12,10 +17,17 @@ const asset=(id:string,versionNumber:number):AudioAsset=>({id,versionNumber,note
 const first=asset('a',1),second=asset('b',2),work={id:'work',title:'晚风'} as Work
 let app:App|undefined
 async function flush(){for(let i=0;i<12;i++)await nextTick()}
-function mount(){app=createApp({render:()=>h(AudioPanel,{work,title:work.title,tasks:[]})});app.mount(document.body.appendChild(document.createElement('div')))}
+function mount(){
+ app=createApp({render:()=>h(AudioPanel,{work,title:work.title,tasks:[],publicationKnown:true,onPublish:api.publish,
+  publicRelease:{id:'public-id',version:7,assetId:first.id,workId:work.id,title:work.title,coverId:null,onDiscover:true},
+ })})
+ app.component('RouterLink',{props:['to'],template:`<a :href="typeof to==='string'?to:to.name"
+ :data-asset="to.query?.asset" :data-work="to.query?.work" :data-order="to.params?.id"><slot/></a>`})
+ app.mount(document.body.appendChild(document.createElement('div')))
+}
 function row(id='a'){return document.querySelector<HTMLInputElement>(`input[value="${id}"]`)!.closest('article')!}
 function button(text:string,root:ParentNode=document){return [...root.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.trim()===text)!}
-beforeEach(()=>{vi.clearAllMocks();api.list.mockResolvedValue([second,first]);api.selection.mockResolvedValue({asset:second,version:3});api.remove.mockResolvedValue({deleted:true,assetId:'a'});vi.spyOn(window,'confirm').mockReturnValue(true)})
+beforeEach(()=>{vi.clearAllMocks();api.list.mockResolvedValue([second,first]);api.selection.mockResolvedValue({asset:second,version:3});api.remove.mockResolvedValue({deleted:true,assetId:'a'});api.orders.mockResolvedValue([]);vi.spyOn(window,'confirm').mockReturnValue(true)})
 afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';vi.restoreAllMocks()})
 it('saves a private per-version note and renders the saved text after remount',async()=>{
  api.save.mockResolvedValue({...first,note:'婚礼入场用',noteVersion:1});mount();await flush();button('添加备注',row()).click();await flush()
@@ -39,4 +51,31 @@ it('keeps the row and note when deletion is rejected by the server',async()=>{
 })
 it('prevents repeat deletion while the request is pending',async()=>{
  let done!:(v:unknown)=>void;api.remove.mockReturnValue(new Promise(resolve=>done=resolve));mount();await flush();button('删除',row()).click();await flush();expect(row().querySelector<HTMLButtonElement>('.audio-delete')!.disabled).toBe(true);expect(row('b').querySelector<HTMLInputElement>('input')!.disabled).toBe(true);done({deleted:true,assetId:'a'});await flush();expect(api.remove).toHaveBeenCalledTimes(1)
+})
+
+it('tracks selected, Discover and individual platform statuses by recording across order pages',async()=>{
+ const platform=(id:string,progress:Platform['progress']):Platform=>({id,progress,priceMinor:5000,note:null,url:null})
+ const order=(id:string,asset:AudioAsset,platforms:Platform[],review:Order['review']='APPROVED')=>({
+  id,recording:{workId:asset.workId,assetId:asset.id},payment:'PAID',review,platforms,
+ })
+ api.orders.mockImplementation(async page=>page===0 ? [
+  order('review',second,[platform('spotify','WAITING_REVIEW')],'SUBMITTED'),
+  order('retry',first,[platform('spotify','WAITING_REVIEW')],'SUBMITTED'),
+  ...Array.from({length:18},(_,index)=>order('other-'+index,{...first,workId:'other'},[platform('tiktok','LIVE')])),
+ ] : [order('published',first,[platform('spotify','LIVE'),platform('apple','DELIVERED')])])
+ mount();await flush()
+ expect(api.orders.mock.calls.map(([page])=>page)).toEqual([0,1])
+ expect(row('b').textContent).toContain('当前选中')
+ expect(row('b').textContent).toContain('未发布到广场')
+ expect(row('b').textContent).toContain('Spotify · 待人工审核')
+ expect(row().textContent).toContain('广场展示中')
+ expect(row().textContent).toContain('Spotify · 已上线')
+ expect(row().textContent).toContain('Apple Music · 已送平台')
+ expect(row().textContent).not.toContain('TikTok')
+ expect(row().querySelector('a[data-order="published"]')).toBeTruthy()
+ expect(row().querySelector('a[data-asset="a"]')?.getAttribute('data-work')).toBe('work')
+ expect(row('b').querySelector('a[data-asset="b"]')?.getAttribute('data-work')).toBe('work')
+ button('替换广场版本',row('b')).click()
+ expect(api.publish).toHaveBeenCalledExactlyOnceWith(second)
+ expect(api.select).not.toHaveBeenCalled()
 })
