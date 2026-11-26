@@ -28,6 +28,7 @@ export type Payment = 'PENDING' | 'SIMULATED_PAID' | 'CANCELLED' | 'PAID' | 'FAI
 export interface Draft {
   title: string; artist: string; language: string; genre: string; lyricist: string; composer: string
   explicit: boolean | null; requestedDate: string; applicant: string; email: string; country: string
+  applicantGender: string; hasArtistProfiles: boolean | null; artistProfileUrls: Record<string, string>
   rights: string; coverRights: string; recordingOwner: string; compositionOwner: string
   aiUses: string[]; authorizationVersion: string
 }
@@ -203,6 +204,18 @@ export function progressLabel(order: Order, row: Platform) {
     case 'LIVE': return copy('已上架', 'Live')
     case 'FAILED': return copy('处理遇到问题', 'Needs attention')
   }
+}
+
+export function applicantGenders() {
+  return {
+    male: copy('男', 'Male'), female: copy('女', 'Female'), other: copy('其他', 'Other'),
+    undisclosed: copy('不便透露', 'Prefer not to say'),
+  }
+}
+
+export function applicantGenderLabel(value?: string | null) {
+  const choices: Record<string, string> = applicantGenders()
+  return value && Object.hasOwn(choices, value) ? choices[value] : ''
 }
 
 export function releaseLink(url: string | null) {

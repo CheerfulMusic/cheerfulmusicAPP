@@ -1,6 +1,7 @@
 import { ApiError } from '../../shared/http/api-client'
 import { locale } from '../../shared/i18n'
 import type { Catalog, Draft, Order, Recording } from './api'
+import { artistProfileLink } from './artist-profiles'
 import { domesticPlatforms, overseasPlatforms } from './platforms'
 
 const catalog: Catalog = {
@@ -146,7 +147,8 @@ export const browserDistributionApi = {
         payment: 'PENDING', review: 'DRAFT',
         draft: { title: recording.title, artist: '', language: '', genre: '', lyricist: '', composer: '', explicit: null,
           requestedDate: '', applicant: '', email: '', country: '', rights: '', coverRights: '', recordingOwner: '',
-          compositionOwner: '', aiUses: [], authorizationVersion: '' },
+          compositionOwner: '', aiUses: [], authorizationVersion: '', applicantGender: '',
+          hasArtistProfiles: null, artistProfileUrls: {} },
         cover: { name: locale.value === 'en' ? 'Sample artwork' : '示例封面' }, evidence: null, reviewNote: null,
         events: [{ type: 'CREATED', at: createdAt }], createdAt,
       }
@@ -159,7 +161,11 @@ export const browserDistributionApi = {
   cancel: (id: string) => transition(id, 'CANCELLED'),
   save: (id: string, revision: number, draft: Draft) => edit(id, ({ order }) => {
     editable(order, revision)
-    order.draft = { ...draft, aiUses: [...draft.aiUses] }
+    const artistProfileUrls = draft.hasArtistProfiles ? { ...draft.artistProfileUrls } : {}
+    if (Object.entries(artistProfileUrls).some(([id, url]) =>
+      !order.platforms.some(platform => platform.id === id) || (url.trim() && !artistProfileLink(url))))
+      throw error('请核对所选发行平台和艺人主页链接。', 'Check the selected platforms and artist profile links.')
+    order.draft = { ...draft, aiUses: [...draft.aiUses], artistProfileUrls }
     order.revision++
   }),
   submit: (id: string, revision: number) => edit(id, ({ order }) => {
@@ -170,6 +176,8 @@ export const browserDistributionApi = {
       draft.rights, draft.coverRights, draft.recordingOwner, draft.compositionOwner]
     if (required.some(value => !value.trim()) || draft.explicit === null || draft.authorizationVersion !== catalog.authorizationVersion)
       throw error('请补全资料并确认发行授权。', 'Complete the details and confirm the authorization.')
+    if (draft.hasArtistProfiles && !Object.values(draft.artistProfileUrls ?? {}).some(artistProfileLink))
+      throw error('请至少填写一个艺人主页链接。', 'Enter at least one artist profile link.')
     if ((draft.rights !== 'owned' || draft.coverRights === 'licensed') && !order.evidence)
       throw error('请添加授权证明。', 'Add proof of rights.')
     order.review = 'SUBMITTED'

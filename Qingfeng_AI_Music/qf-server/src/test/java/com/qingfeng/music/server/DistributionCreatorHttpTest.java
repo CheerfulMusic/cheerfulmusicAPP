@@ -80,8 +80,17 @@ class DistributionCreatorHttpTest {
 
         var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", false,
                 "", "Applicant", "artist@example.com", "CN", "licensed", "owned", "Applicant", "Applicant",
-                List.of("production"), DistributionService.AUTHORIZATION);
-        var saved = order(send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", draft)));
+                List.of("production"), DistributionService.AUTHORIZATION, "undisclosed", true,
+                Map.of("spotify", "https://open.spotify.com/artist/test-artist"));
+        var invalidProfile = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
+        invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of("kugou", "https://www.kugou.com/singer/test")));
+        assertEquals(400, send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", invalidProfile)).statusCode());
+        invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of("spotify", "javascript:alert(1)")));
+        assertEquals(400, send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", invalidProfile)).statusCode());
+        invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of()));
+        var incomplete = order(send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", invalidProfile)));
+        assertTrue(send(owner, "POST", path + "/submit", Map.of("revision", incomplete.revision())).body().contains("至少一个"));
+        var saved = order(send(owner, "PUT", path + "/draft", Map.of("revision", incomplete.revision(), "draft", draft)));
         assertEquals(draft, order(send(owner, "GET", path, null)).draft());
         assertEquals(409, send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", draft)).statusCode());
         assertEquals(400, send(owner, "POST", path + "/submit", Map.of("revision", saved.revision())).statusCode());
@@ -96,6 +105,7 @@ class DistributionCreatorHttpTest {
         var submitted = submitA.get();
         assertEquals(submitted.revision(), submitB.get().revision());
         assertEquals(DistributionOrder.Review.SUBMITTED, submitted.review());
+        assertEquals(draft, submitted.draft());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM distribution_submission WHERE order_id=?", Integer.class, order.id()));
         assertEquals(409, send(owner, "PUT", path + "/draft", Map.of("revision", submitted.revision(), "draft", draft)).statusCode());
         works.delete(owner.creator(), work.id(), true);

@@ -7,6 +7,7 @@ import com.qingfeng.music.work.api.WorkApi;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -192,7 +193,7 @@ public final class DistributionService {
     public DistributionOrder save(String owner, String id, long revision, Draft draft) {
         var before = get(owner, id);
         checkEditable(before, revision);
-        validate(draft);
+        validate(draft, before.platforms());
         return saveChange(owner, changed(before, before.payment(), before.review(), draft, before.cover(),
                 before.evidence(), null), null, null);
     }
@@ -213,7 +214,9 @@ public final class DistributionService {
         if (before.review() == Review.SUBMITTED && before.revision() == revision + 1) return before;
         checkEditable(before, revision);
         var draft = before.draft();
-        validate(draft);
+        validate(draft, before.platforms());
+        if (Boolean.TRUE.equals(draft.hasArtistProfiles()) && draft.artistProfileUrls().values().stream().allMatch(String::isBlank))
+            invalid("请选择至少一个已选发行平台并填写艺人主页链接。");
         if (blank(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.applicant(), draft.email(),
                 draft.country(), draft.rights(), draft.coverRights(), draft.recordingOwner(), draft.compositionOwner())
                 || draft.explicit() == null || !baseCatalog.authorizationVersion().equals(draft.authorizationVersion()))
@@ -378,7 +381,7 @@ public final class DistributionService {
                 || order.revision() != revision) conflict();
     }
 
-    private void validate(Draft draft) {
+    private void validate(Draft draft, List<Platform> platforms) {
         for (String value : Arrays.asList(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.lyricist(),
                 draft.composer(), draft.applicant(), draft.email(), draft.country(), draft.rights(), draft.coverRights(),
                 draft.recordingOwner(), draft.compositionOwner(), draft.authorizationVersion(), draft.requestedDate())) {
@@ -391,9 +394,26 @@ public final class DistributionService {
         }
         checkOption(draft.rights(), Set.of("owned", "licensed", "cover"));
         checkOption(draft.coverRights(), Set.of("owned", "licensed"));
+        checkOption(draft.applicantGender(), Set.of("male", "female", "other", "undisclosed"));
+        for (var link : draft.artistProfileUrls().entrySet()) {
+            if (platforms.stream().noneMatch(platform -> platform.id().equals(link.getKey())))
+                invalid("艺人主页仅可填写本单所选的发行平台。");
+            if (link.getValue().length() > 2048 || (!link.getValue().isBlank() && !validArtistProfileUrl(link.getValue())))
+                invalid("请输入完整的艺人主页链接，以 https:// 或 http:// 开头。");
+        }
         checkOption(draft.authorizationVersion(), Set.of(baseCatalog.authorizationVersion()));
         if (draft.aiUses() == null || draft.aiUses().size() > AI_USES.size()
                 || draft.aiUses().stream().anyMatch(value -> value == null || !AI_USES.contains(value))) invalid("请选择有效的 AI 参与项。");
+    }
+
+    private static boolean validArtistProfileUrl(String value) {
+        try {
+            var url = URI.create(value);
+            return ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))
+                    && url.getHost() != null && url.getUserInfo() == null && url.getPort() <= 65535;
+        } catch (IllegalArgumentException invalidUri) {
+            return false;
+        }
     }
 
     private static void checkOption(String value, Set<String> options) {

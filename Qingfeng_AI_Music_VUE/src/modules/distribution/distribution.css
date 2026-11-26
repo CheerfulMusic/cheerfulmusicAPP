@@ -353,3 +353,19 @@
 }
 .distribution-payment-options label:has(input:checked) { border-color: var(--release-red); background: var(--release-tint); }
 .distribution-payment-options:disabled label { cursor: default; }
+
+.distribution-artist-profiles { border: 1px solid var(--release-line); border-radius: 9px; margin: 4px 0 0; padding: 10px 13px 13px; }
+.distribution-artist-profiles legend { padding: 0 4px; font-size: 14px; font-weight: 700; }
+.distribution-profile-choices { display: flex; flex-wrap: wrap; gap: 10px; }
+.distribution-profile-choices label {
+  display: flex; gap: 7px; align-items: center; min-height: 37px; padding: 5px 12px;
+  border: 1px solid var(--release-line); border-radius: 7px; cursor: pointer;
+}
+.distribution-profile-choices label:has(input:checked) { background: var(--release-tint); border-color: var(--release-red); }
+.distribution-profile-instructions {
+  margin-top: 11px; padding: 9px 11px; border-inline-start: 3px solid var(--release-red);
+  border-radius: 0 6px 6px 0; background: var(--release-tint); font-size: 13px;
+}
+.distribution-profile-instructions p { margin: 3px 0 0; color: var(--release-muted); }
+.distribution-profile-fields { margin: 10px 0 0; }
+.distribution-profile-fields > p { margin: 0; color: var(--release-muted); font-size: 13px; }

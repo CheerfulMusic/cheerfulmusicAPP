@@ -2,6 +2,7 @@ package com.qingfeng.music.distribution;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public record DistributionOrder(String id, long revision, Recording recording, List<Platform> platforms,
                                 String currency, int totalMinor, Payment payment, Review review,
@@ -29,10 +30,17 @@ public record DistributionOrder(String id, long revision, Recording recording, L
     public record Draft(String title, String artist, String language, String genre, String lyricist, String composer,
                         Boolean explicit, String requestedDate, String applicant, String email, String country,
                         String rights, String coverRights, String recordingOwner, String compositionOwner,
-                        List<String> aiUses, String authorizationVersion) {
+                        List<String> aiUses, String authorizationVersion, String applicantGender,
+                        Boolean hasArtistProfiles, Map<String, String> artistProfileUrls) {
+        public Draft {
+            applicantGender = applicantGender == null ? "" : applicantGender;
+            artistProfileUrls = Boolean.TRUE.equals(hasArtistProfiles) && artistProfileUrls != null
+                    ? Map.copyOf(artistProfileUrls) : Map.of();
+        }
+
         public static Draft initial(String title) {
             return new Draft(title, "", "", "", "", "", null, "", "", "", "",
-                    "", "", "", "", List.of(), "");
+                    "", "", "", "", List.of(), "", "", null, Map.of());
         }
     }
 }

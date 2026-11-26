@@ -13,10 +13,11 @@ import {
   copy as c, distributionApi, distributionBrowserPreview, distributionCheckout, distributionFile, distributionFormal, distributionSampleMedia,
   createOwnedPreviewOrder, distributionLocalBackend, distributionMediaUrl,
   checkoutMethodLabel, checkoutMoney, distributionPayment, distributionPaymentOptions, distributionCapture, distributionCloseCheckout,
-  paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
+  applicantGenderLabel, paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
   type Catalog, type CheckoutAttempt, type CheckoutMethod, type CheckoutOption, type CheckoutView, type Draft, type Order, type Recording,
 } from './api'
 import { trustedCheckoutUrl } from '../identity/model/order-history'
+import { artistProfileLink } from './artist-profiles'
 import './distribution.css'
 
 const route = useRoute()
@@ -122,7 +123,10 @@ function message(cause: unknown) {
 }
 function assignOrder(value: Order) {
   order.value = value
-  draft.value = { ...value.draft, aiUses: [...value.draft.aiUses] }
+  draft.value = {
+    ...value.draft, aiUses: [...value.draft.aiUses], applicantGender: value.draft.applicantGender ?? '',
+    hasArtistProfiles: value.draft.hasArtistProfiles ?? null, artistProfileUrls: { ...value.draft.artistProfileUrls },
+  }
 }
 function choosePaymentOptions(options: CheckoutOption[]) {
   paymentOptions.value = options
@@ -519,6 +523,14 @@ function submit() {
     if (current()) await router.replace(detailRoute(result.id))
   })
 }
+const reviewArtistProfiles = computed(() => {
+  const application = order.value
+  if (!application?.draft.hasArtistProfiles) return []
+  return application.platforms.flatMap(({ id }) => {
+    const link = artistProfileLink(application.draft.artistProfileUrls?.[id])
+    return link ? [{ id, link }] : []
+  })
+})
 const reviewFields = computed(() => {
   const d = order.value?.draft
   if (!d) return []
@@ -531,7 +543,10 @@ const reviewFields = computed(() => {
     [c('作词署名', 'Lyricist'), d.lyricist], [c('作曲署名', 'Composer'), d.composer],
     [c('显式内容', 'Explicit content'), d.explicit ? c('有', 'Yes') : c('无', 'No')],
     [c('期望发行日', 'Desired release date'), d.requestedDate],
-    [c('申请人', 'Applicant'), d.applicant], [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), d.country],
+    [c('是否已有平台艺人主页', 'Existing artist profiles'), d.hasArtistProfiles === true ? c('是', 'Yes')
+      : d.hasArtistProfiles === false ? c('否', 'No') : ''],
+    [c('申请人', 'Applicant'), d.applicant], [c('性别', 'Gender'), applicantGenderLabel(d.applicantGender)],
+    [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), d.country],
     [c('录音权利人', 'Recording rights holder'), d.recordingOwner], [c('词曲权利人', 'Composition rights holder'), d.compositionOwner],
     [c('权利来源', 'Rights source'), option(d.rights, { owned: c('自有 / 满足发行授权', 'Owned or cleared'), licensed: c('第三方授权', 'Third-party license'), cover: c('翻唱或改编', 'Cover or adaptation') })],
     [c('封面权利来源', 'Artwork rights'), d.coverRights === 'licensed' ? c('第三方授权', 'Third-party license') : c('自有或无需单独授权', 'Owned or separately cleared')],
@@ -666,6 +681,10 @@ function eventName(type: string) {
           <h2>{{ c('提交前核对', 'Check before submitting') }}</h2>
           <dl class="distribution-review">
             <div v-for="[label, value] in reviewFields" :key="label"><dt>{{ label }}</dt><dd>{{ value || '—' }}</dd></div>
+            <div v-for="profile in reviewArtistProfiles" :key="profile.id">
+              <dt>{{ platformLabel(profile.id) }} {{ c('艺人主页', 'artist profile') }}</dt>
+              <dd><a :href="profile.link" target="_blank" rel="noopener noreferrer">{{ profile.link }}</a></dd>
+            </div>
             <div><dt>{{ c('授权证明', 'Proof of rights') }}</dt><dd><a v-if="order.evidence" :href="distributionFile(order, 'EVIDENCE')">{{ order.evidence.name }}</a><template v-else>—</template></dd></div>
             <div><dt>{{ c('发行授权声明', 'Authorization statement') }}</dt><dd>{{ c('已确认', 'Accepted') }}</dd></div>
           </dl>

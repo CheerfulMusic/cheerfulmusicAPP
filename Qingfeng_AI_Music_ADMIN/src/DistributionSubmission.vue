@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import type { Distribution } from './model'
+import { computed } from 'vue'
+import { channelName, type Distribution } from './model'
 
-defineProps<{
+const props = defineProps<{
   draft: NonNullable<Distribution['draft']>
   cover?: string | null
   evidence?: string | null
@@ -13,6 +14,17 @@ const genres = { pop: '流行', rock: '摇滚', electronic: '电子', 'hip-hop':
 const rights = { owned: '自有 / 满足发行授权', licensed: '使用第三方授权素材', cover: '翻唱或改编' }
 const coverRights = { owned: '自有或无需单独授权', licensed: '第三方授权' }
 const aiUses = { writing: '词曲', voice: '人声', production: '制作', artwork: '封面' }
+const genders = { male: '男', female: '女', other: '其他', undisclosed: '不便透露' }
+const artistProfiles = computed(() => {
+  if (props.draft.hasArtistProfiles !== true) return []
+  return Object.entries(props.draft.artistProfileUrls ?? {}).flatMap(([id, value]) => {
+    try {
+      const url = new URL(value)
+      return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
+        ? [{ id, link: url.href }] : []
+    } catch { return [] }
+  })
+})
 
 function optionLabel(labels: Record<string, string>, value?: string | null) {
   return value && Object.hasOwn(labels, value) ? labels[value] : value || '—'
@@ -33,6 +45,11 @@ function optionLabel(labels: Record<string, string>, value?: string | null) {
         <div><dt>作曲署名</dt><dd>{{ draft.composer || '—' }}</dd></div>
         <div><dt>显式内容</dt><dd>{{ draft.explicit === true ? '有' : draft.explicit === false ? '无' : '—' }}</dd></div>
         <div><dt>期望发行日</dt><dd>{{ draft.requestedDate || '—' }}</dd></div>
+        <div><dt>是否已有平台艺人主页</dt><dd>{{ draft.hasArtistProfiles === true ? '是' : draft.hasArtistProfiles === false ? '否' : '—' }}</dd></div>
+        <div v-for="profile in artistProfiles" :key="profile.id" class="submission-wide submission-profile">
+          <dt>{{ channelName(profile.id) }}艺人主页</dt>
+          <dd><a class="link" :href="profile.link" target="_blank" rel="noopener noreferrer">{{ profile.link }}</a></dd>
+        </div>
         <div class="submission-wide">
           <dt>发行封面</dt>
           <dd>
@@ -49,6 +66,7 @@ function optionLabel(labels: Record<string, string>, value?: string | null) {
       <h3>申请人信息</h3>
       <dl>
         <div><dt>申请人姓名 / 主体名称</dt><dd>{{ draft.applicant || '—' }}</dd></div>
+        <div><dt>性别</dt><dd>{{ optionLabel(genders, draft.applicantGender) }}</dd></div>
         <div><dt>联系邮箱</dt><dd>{{ draft.email || '—' }}</dd></div>
         <div><dt>国家或地区</dt><dd>{{ draft.country || '—' }}</dd></div>
       </dl>
@@ -86,6 +104,7 @@ function optionLabel(labels: Record<string, string>, value?: string | null) {
 }
 .submission-group dt { margin-bottom: 3px; color: var(--quiet); font-size: .85rem; }
 .submission-wide { grid-column: 1 / -1; }
+.submission-profile dd { overflow-wrap: anywhere; }
 .submission-cover { display: inline-flex; align-items: center; gap: 12px; }
 .submission-cover img { border: 1px solid var(--line); border-radius: 6px; object-fit: cover; background: var(--wash); }
 .submission-note { margin-top: 16px; overflow-wrap: anywhere; white-space: pre-wrap; }

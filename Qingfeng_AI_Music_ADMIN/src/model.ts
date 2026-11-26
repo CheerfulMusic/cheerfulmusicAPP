@@ -57,7 +57,8 @@ export type Distribution = {
   recording: { title: string; version: number | null }
   draft: { title: string; artist: string; applicant: string; language: string; genre: string; lyricist: string; composer: string
     email: string; country: string; explicit: boolean | null; requestedDate: string; rights: string; coverRights: string
-    recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[] } | null
+    recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[]
+    applicantGender?: string; hasArtistProfiles?: boolean | null; artistProfileUrls?: Record<string, string> } | null
   platforms: { id: string; progress: Progress; note: string | null; url: string | null; recipient: string }[]
   history: DistributionAudit[]
 }
