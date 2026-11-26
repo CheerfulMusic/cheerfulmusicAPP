@@ -45,7 +45,7 @@ describe('similar recommendations', () => {
     const row = groups[0]!.rows[0]!
     expect(row.source).toBe('discover')
     expect(row.stageName).toBe('公开歌手')
-    expect(row.track.audio).toContain('/public/artists/artist-1/songs/0/1/audio')
+    expect(row.track.audio).toContain('/public/discover/songs/0/1/audio')
     expect(row.track.publication).toEqual({ artistId: songs[0]!.artistId, stageName: songs[0]!.stageName, song: songs[0]!.song })
     expect(row.durationSeconds).toBeUndefined()
   })

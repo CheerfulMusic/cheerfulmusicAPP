@@ -97,8 +97,8 @@ it('filters by musical style and queues public releases with their artist and ve
   await song(a.song.title).trigger('click')
   await flushPromises()
   expect(player.tracks.map(track => track.audio)).toEqual([
-    '/api/public/artists/artist-rock-a/songs/rock-a/4/audio',
-    '/api/public/artists/artist-rock-b/songs/rock-b/7/audio',
+    '/api/public/discover/songs/rock-a/4/audio',
+    '/api/public/discover/songs/rock-b/7/audio',
   ])
   expect(player.tracks[0]?.publication).toEqual({ artistId: a.artistId, stageName: a.stageName, song: a.song })
   expect(player.toggle).toHaveBeenCalledExactlyOnceWith(player.tracks[0])
