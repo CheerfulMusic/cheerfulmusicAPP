@@ -20,7 +20,7 @@ it('refreshes the public cover URL while keeping the song and audio version stab
   const song = { id: 'song', title: '歌名', version: 3, hasCover: true, coverVersion: 'first' }
   const before = publicTrack('artist', song)
   const after = publicTrack('artist', { ...song, coverVersion: 'second' })
-  expect(after.cover).toBe('/api/public/artists/artist/songs/song/3/cover?cover=second')
+  expect(after.cover).toBe('/api/public/artists/artist/songs/song/3/profile-cover?cover=second')
   expect(after.cover).not.toBe(before.cover)
   expect(after.audio).toBe(before.audio)
   expect(after.id).toBe(before.id)
@@ -29,7 +29,7 @@ it('refreshes the public cover URL while keeping the song and audio version stab
 
 it('accepts public song data returned before cover identifiers were included', () => {
   expect(publicTrack('artist', { id: 'song', title: '歌名', version: 3, hasCover: true }).cover)
-    .toBe('/api/public/artists/artist/songs/song/3/cover')
+    .toBe('/api/public/artists/artist/songs/song/3/profile-cover')
 })
 
 it.each([

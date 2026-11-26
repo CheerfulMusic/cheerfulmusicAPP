@@ -8,7 +8,7 @@ import { usePlayer, type PlayableTrack } from '../../../shared/player/store'
 import BrandLogo from '../../../shared/ui/BrandLogo.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
-import { discoverAudioUrl, discoverSongHref } from '../api/discover-song'
+import { discoverAudioUrl, discoverCoverUrl, discoverSongHref } from '../api/discover-song'
 import { readInviteStatus } from '../../beta-access/api'
 import ArtistAvatar from '../components/ArtistAvatar.vue'
 import DiscoverSongCard from '../components/DiscoverSongCard.vue'
@@ -183,7 +183,7 @@ const heroSlides = computed(() => {
   const ordered: DiscoverShelfTrack[] = withTracks(releases.slice(0, rankedSlots))
   if (mascot) {
     const track = publicTrack(mascot.artistId, mascot.song)
-    ordered.splice(2, 0, { ...mascot, track: { ...track, audio: discoverAudioUrl(mascot.song), publication: mascot } })
+    ordered.splice(2, 0, { ...mascot, track: { ...track, cover: discoverCoverUrl(mascot.song), audio: discoverAudioUrl(mascot.song), publication: mascot } })
   }
   if (editorialAccess.value) ordered.splice(3, 0, prayerBeneathTheStarsRow)
 

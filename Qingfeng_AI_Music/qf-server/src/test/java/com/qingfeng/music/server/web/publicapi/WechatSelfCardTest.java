@@ -116,7 +116,7 @@ class WechatSelfCardTest {
         assertEquals(SENT, service.send("first", UUID.randomUUID(), path));
         verify(client).sendNews("wechat-first", new WechatOfficialClient.News("Night · Singer",
                 "在青风音乐广场收听这首歌。", ORIGIN + path,
-                ORIGIN + "/api/public/artists/public-artist/songs/" + id + "/3/cover"));
+                ORIGIN + "/api/public/discover/songs/" + id + "/3/cover"));
     }
 
     private void accept(String openId, String content) {

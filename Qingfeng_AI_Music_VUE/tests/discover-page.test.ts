@@ -105,7 +105,7 @@ describe('Discover editorial layout with real content', () => {
     expect(new Set(covers('晚风车站')).size).toBe(1)
     expect(covers('晚风车站')[0]).toContain('wan-feng-che-zhan.webp')
     expect(new Set(covers(original.song.title)).size).toBe(1)
-    expect(covers(original.song.title)[0]).toContain('/public/artists/artist-original/songs/original/1/cover')
+    expect(covers(original.song.title)[0]).toContain('/public/discover/songs/original/1/cover')
 
     expect(covers('AFTER MIDNIGHT')).toHaveLength(2)
     expect(new Set(covers('AFTER MIDNIGHT')).size).toBe(1)
@@ -369,7 +369,7 @@ describe('Discover editorial layout with real content', () => {
     streetlight.song.title = 'Streetlight'
     const mascot = song('1485ddee-9a1f-435b-bfc8-403cccb8c243')
     mascot.song.title = '吉祥物 （短剧插曲）'
-    const mascotMedia = `/api/public/artists/${mascot.artistId}/songs/${mascot.song.id}/1`
+    const mascotMedia = `/api/public/discover/songs/${mascot.song.id}/1`
     const prayerMedia = discoverMedia['prayer-beneath-the-stars']
     const popular = [song('航线'), micangshan, invincible, song('雨夜'), streetlight, ...(mascotRanked ? [mascot] : [])]
     mocks.list.mockImplementation(async (tab: string, _offset: number, _genre: string, query: string) =>

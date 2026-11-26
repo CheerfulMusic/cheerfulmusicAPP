@@ -1,6 +1,6 @@
 import { onMounted, readonly, ref } from 'vue'
-import { getPublicArtist, publicTrack, recordDiscoverPlay } from '../../artist/api/artist'
-import { discoverAudioUrl } from '../../artist/api/discover-song'
+import { getPublicArtist, recordDiscoverPlay } from '../../artist/api/artist'
+import { discoverAudioUrl, discoverCoverUrl } from '../../artist/api/discover-song'
 import type { PreviewTrack } from './tracks'
 import { recordPlay } from './hot-songs'
 
@@ -27,7 +27,7 @@ export function loadHouseRecommendations(): Promise<void> {
       const song = profile?.songs.find(song => song.id === selection.songId && song.onDiscover)
       if (!profile || !song) return []
       return [{
-        ...publicTrack(selection.artistId, song), audio: discoverAudioUrl(song), authoredTitle: true,
+        id: song.id, title: song.title, cover: discoverCoverUrl(song), audio: discoverAudioUrl(song), authoredTitle: true,
         recipient: '', subtitle: profile.stageName, category: 'House', genre: 'House',
         filters: ['house', 'electronic'], tags: ['House'], style: 'House', occasion: '',
         description: '', quote: '', durationSeconds: selection.durationSeconds,

@@ -28,7 +28,7 @@ it('keeps Discover lyrics in the same publication scope as the audio', () => {
     kind: 'public', path: 'public/discover/songs/release/4/lyrics',
   })
   expect(lyricsSource('/api/public/artists/person/songs/release/4/profile-audio')).toEqual({
-    kind: 'public', path: 'public/artists/person/songs/release/4/lyrics',
+    kind: 'public', path: 'public/artists/person/songs/release/4/profile-lyrics',
   })
 })
 

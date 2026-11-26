@@ -209,7 +209,7 @@ class WechatSelfCardService {
         if (!id.equals(publicRelease.group(1))) throw PublicSongAccess.missing();
         var release = discover.sharingRelease(id, version);
         String thumbnail = origin + (release.song().hasCover()
-                ? "/api/public/artists/" + release.artistId() + "/songs/" + id + "/" + version + "/cover"
+                ? "/api/public/discover/songs/" + id + "/" + version + "/cover"
                 : "/brand/share-default-cover.png");
         return new WechatOfficialClient.News(release.song().title() + " · " + release.stageName(),
                 "在青风音乐广场收听这首歌。", origin + path, thumbnail);

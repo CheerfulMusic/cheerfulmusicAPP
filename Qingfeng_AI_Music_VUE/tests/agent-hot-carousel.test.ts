@@ -56,7 +56,7 @@ it('browses the public chart in both directions, loads later pages once and keep
   await next().trigger('click')
   expect(title()).toBe(a.song.title)
   expect(view.get('.hot-featured-copy small').text()).toBe(a.stageName)
-  expect(view.get('.hot-featured > img').attributes('src')).toContain('/artists/artist-a/songs/a/1/cover?cover=v2')
+  expect(view.get('.hot-featured > img').attributes('src')).toContain('/discover/songs/a/1/cover?cover=v2')
   expect(view.get('li .hot-rank').text()).toBe('01')
   expect(view.get('li strong').text()).toBe(top)
   await next().trigger('keydown', { key: 'ArrowRight' })

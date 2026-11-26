@@ -652,9 +652,11 @@
         "@GetMapping(\"/avatar/{key}\")",
         "@GetMapping(\"/cover/{key}\")",
         "@GetMapping(\"/songs/{song}/{version}/lyrics\")",
+        "@GetMapping(\"/songs/{song}/{version}/profile-lyrics\")",
         "@GetMapping(\"/songs/{song}/{version}/audio\")",
         "@GetMapping(\"/songs/{song}/{version}/profile-audio\")",
-        "@GetMapping(\"/songs/{song}/{version}/cover\")"
+        "@GetMapping(\"/songs/{song}/{version}/cover\")",
+        "@GetMapping(\"/songs/{song}/{version}/profile-cover\")"
       ],
       "mode": "native",
       "flows": [
@@ -670,6 +672,7 @@
         "@GetMapping",
         "@GetMapping(params = \"view=shelves\")",
         "@GetMapping(\"/songs/{song}/{version}/audio\")",
+        "@GetMapping(\"/songs/{song}/{version}/cover\")",
         "@GetMapping(\"/songs/{song}/{version}/lyrics\")",
         "@PostMapping(\"/songs/{song}/{version}/play\")"
       ],

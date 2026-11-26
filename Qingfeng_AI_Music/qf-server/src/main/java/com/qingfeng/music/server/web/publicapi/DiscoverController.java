@@ -55,6 +55,11 @@ public class DiscoverController {
         return AudioResponse.from(profiles.discoverAudio(song.toString(), version), false, range);
     }
 
+    @GetMapping("/songs/{song}/{version}/cover")
+    public ResponseEntity<Resource> cover(@PathVariable UUID song, @PathVariable @Positive long version) {
+        return AudioResponse.from(profiles.discoverCover(song.toString(), version), false);
+    }
+
     @GetMapping("/songs/{song}/{version}/lyrics")
     public ResponseEntity<PlaybackLyrics.Snapshot> lyrics(@PathVariable UUID song, @PathVariable @Positive long version) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(profiles.discoverPlaybackLyrics(song.toString(), version));

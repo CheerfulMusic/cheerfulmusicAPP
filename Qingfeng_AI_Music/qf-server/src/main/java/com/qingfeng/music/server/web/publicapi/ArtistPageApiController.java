@@ -37,6 +37,13 @@ public class ArtistPageApiController {
     }
 
     @GetMapping("/songs/{song}/{version}/lyrics")
+    public ResponseEntity<com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot> legacyLyrics(
+            @PathVariable String artist, @PathVariable String song, @PathVariable long version) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(profiles.legacyPlaybackLyrics(artist, song, version));
+    }
+
+    @GetMapping("/songs/{song}/{version}/profile-lyrics")
     public ResponseEntity<com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot> lyrics(
             @PathVariable String artist, @PathVariable String song, @PathVariable long version) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
@@ -56,6 +63,12 @@ public class ArtistPageApiController {
     }
 
     @GetMapping("/songs/{song}/{version}/cover")
+    public ResponseEntity<Resource> legacyCover(@PathVariable String artist, @PathVariable String song,
+            @PathVariable long version) {
+        return AudioResponse.from(profiles.legacyPublicCover(artist, song, version), false);
+    }
+
+    @GetMapping("/songs/{song}/{version}/profile-cover")
     public ResponseEntity<Resource> cover(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version) {
         return AudioResponse.from(profiles.publicCover(artist, song, version), false);

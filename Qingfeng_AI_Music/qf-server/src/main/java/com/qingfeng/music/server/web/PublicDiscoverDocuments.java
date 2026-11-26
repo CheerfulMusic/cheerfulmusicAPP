@@ -82,7 +82,7 @@ final class PublicDiscoverDocuments {
         }
         String canonical = origin + path(song, english);
         String artistPath = "/artist/" + song.artistId();
-        String media = "/api/public/artists/" + song.artistId() + "/songs/" + song.id() + "/" + song.version();
+        String media = "/api/public" + path(song, false);
         String image = origin + (song.hasCover() ? media + "/cover" : "/brand/share-default-cover.png");
         String thumbnail = origin + "/api/public" + path(song, false) + "/thumbnail.png"
                 + (song.coverVersion() == null ? "" : "?v=" + song.coverVersion());
@@ -110,7 +110,7 @@ final class PublicDiscoverDocuments {
                 <audio controls preload="none" src="%s/audio"></audio>
                 <p><a href="%s">%s</a></p></main>
                 """.formatted(escape(song.title()), cover, artistPath, escape(song.stageName()), escape(description),
-                "/api/public" + path(song, false), english ? "/en/discover" : "/discover", english ? "Explore more songs" : "更多广场作品");
+                media, english ? "/en/discover" : "/discover", english ? "Explore more songs" : "更多广场作品");
         String shell = index.getContentAsString(StandardCharsets.UTF_8);
         String html = shell.replaceFirst("(?i)<html lang=\"[^\"]*\"", "<html lang=\"" + (english ? "en" : "zh-CN") + "\"")
                 .replaceAll("(?is)<title[^>]*>.*?</title>", "")

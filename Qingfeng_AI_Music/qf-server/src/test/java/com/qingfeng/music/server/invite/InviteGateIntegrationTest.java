@@ -287,7 +287,7 @@ class InviteGateIntegrationTest {
         assertEquals(200, published.statusCode(), published.body());
         assertEquals(published.body(), send(owner.http(), "PUT", releasePath, firstRequest, csrf).body());
         String songPath = publicPath + "/songs/" + field(published.body(), "id");
-        assertEquals(200, send(visitor, "GET", songPath + "/1/cover", null, null).statusCode());
+        assertEquals(200, send(visitor, "GET", songPath + "/1/profile-cover", null, null).statusCode());
         var page = send(visitor, "GET", publicPath, null, null);
         assertEquals(200, page.statusCode(), page.body());
         assertTrue(page.body().contains("\"title\":\"Song\""));
@@ -306,7 +306,7 @@ class InviteGateIntegrationTest {
         assertEquals(artist, field(saveArtist(owner, csrf, "New name", null).body(), "publicId"));
         assertTrue(send(visitor, "GET", publicPath, null, null).body().contains("New name"));
         assertEquals(200, send(owner.http(), "PUT", mine + "/visibility", "{\"published\":false}", csrf).statusCode());
-        for (String path : List.of(publicPath, avatar, songPath + "/2/profile-audio", songPath + "/2/cover"))
+        for (String path : List.of(publicPath, avatar, songPath + "/2/profile-audio", songPath + "/2/profile-cover"))
             assertEquals(404, send(visitor, "GET", path, null, null).statusCode(), path);
         assertEquals(200, send(owner.http(), "PUT", mine + "/visibility", "{\"published\":true}", csrf).statusCode());
         assertEquals(200, readBytes(visitor, songPath + "/2/profile-audio").statusCode());
@@ -410,6 +410,36 @@ class InviteGateIntegrationTest {
         assertEquals(404, send(visitor, "GET", publicCover, null, null).statusCode());
         assertEquals(404, send(visitor, "HEAD", publicCover, null, null).statusCode());
         assertEquals(404, send(owner.http(), "GET", privateCover, null, null).statusCode());
+    }
+
+    @Autowired com.qingfeng.music.cover.api.CoverApi fixtureCovers;
+
+    @Test void withdrawnDiscoverCoverAndLyricsRespectTheLinkThatWasIssued() throws Exception {
+        var owner = artistSession("Cover scope");
+        var visitor = HttpClient.newHttpClient();
+        String work = works.create(owner.creator(), new WorkApi.Draft("Friend", "生日", "Story", "Message", "民谣", "Scoped cover")).id();
+        String asset = media.importAudio(owner.creator(), work, new ByteArrayInputStream(wav(3))).id();
+        String cover = fixtureCovers.upload(owner.creator(), work, new ByteArrayInputStream(bannerImage(Color.BLUE))).id();
+        String release = ARTIST_PROFILE + "/releases/" + work;
+        var published = send(owner.http(), "PUT", release, songRequest(asset, cover), owner.csrf());
+        assertEquals(200, published.statusCode(), published.body());
+        String song = field(published.body(), "id");
+        String artist = field(send(owner.http(), "GET", ARTIST_PROFILE, null, null).body(), "publicId");
+        String artistSong = "/api/public/artists/" + artist + "/songs/" + song + "/1/";
+        String discoverSong = "/api/public/discover/songs/" + song + "/1/";
+        assertEquals(200, send(owner.http(), "PUT", ARTIST_PROFILE + "/visibility", "{\"published\":true}", owner.csrf()).statusCode());
+        assertEquals(200, send(owner.http(), "PUT", release + "/discover", "{\"version\":1}", owner.csrf()).statusCode());
+        var shared = List.of(artistSong + "cover", artistSong + "lyrics", discoverSong + "cover", discoverSong + "lyrics");
+        var profileOnly = List.of(artistSong + "profile-cover", artistSong + "profile-lyrics");
+        for (String path : shared) assertEquals(200, readBytes(visitor, path).statusCode(), path);
+        assertEquals(200, send(owner.http(), "DELETE", release + "/discover", null, owner.csrf()).statusCode());
+        for (String path : shared) {
+            assertEquals(404, readBytes(visitor, path).statusCode(), path);
+            assertEquals(404, send(visitor, "HEAD", path, null, null).statusCode(), path);
+        }
+        for (String path : profileOnly) assertEquals(200, readBytes(visitor, path).statusCode(), path);
+        assertEquals(200, send(owner.http(), "PUT", ARTIST_PROFILE + "/visibility", "{\"published\":false}", owner.csrf()).statusCode());
+        for (String path : profileOnly) assertEquals(404, readBytes(visitor, path).statusCode(), path);
     }
 
     @Test void discoverRequiresExplicitPublicationAndTracksArtistVisibility() throws Exception {

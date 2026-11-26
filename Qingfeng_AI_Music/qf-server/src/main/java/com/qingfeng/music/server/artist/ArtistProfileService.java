@@ -648,9 +648,23 @@ public class ArtistProfileService {
 
     /** The original URL was emitted on both the artist page and Discover. */
     public MediaApi.Content legacyPublicAudio(String artist, String song, long version) {
+        var release = legacyRelease(artist, song, version);
+        return songAudio(release.workId(), release.assetId());
+    }
+
+    private Release legacyRelease(String artist, String song, long version) {
         var release = publicRelease(artist, song, version);
         if (!release.onDiscover()) throw missing();
-        return songAudio(release.workId(), release.assetId());
+        return release;
+    }
+
+    public MediaApi.Content legacyPublicCover(String artist, String song, long version) {
+        var release = legacyRelease(artist, song, version);
+        return songCover(release.workId(), release.coverId());
+    }
+
+    public com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot legacyPlaybackLyrics(String artist, String song, long version) {
+        return playbackSnapshot(legacyRelease(artist, song, version).assetId());
     }
 
     public MediaApi.Content discoverAudio(String song, long version) {
@@ -658,12 +672,17 @@ public class ArtistProfileService {
         return songAudio(selection.work(), selection.asset());
     }
 
-    private record DiscoverMedia(String work, String asset) {}
+    public MediaApi.Content discoverCover(String song, long version) {
+        var release = discoverMedia(song, version);
+        return songCover(release.work(), release.cover());
+    }
+
+    private record DiscoverMedia(String work, String asset, String cover) {}
 
     private DiscoverMedia discoverMedia(String song, long version) {
         if (!audioAnnotationsAvailable()) throw missing();
-        return db.query("SELECT r.work_id,r.asset_id " + DISCOVER_RELEASES + " AND r.id=? AND r.version=?",
-                (rs, row) -> new DiscoverMedia(rs.getString("work_id"), rs.getString("asset_id")), song, version)
+        return db.query("SELECT r.work_id,r.asset_id,r.cover_id " + DISCOVER_RELEASES + " AND r.id=? AND r.version=?",
+                (rs, row) -> new DiscoverMedia(rs.getString("work_id"), rs.getString("asset_id"), rs.getString("cover_id")), song, version)
                 .stream().findFirst().orElseThrow(ArtistProfileService::missing);
     }
 
@@ -675,8 +694,12 @@ public class ArtistProfileService {
 
     public MediaApi.Content publicCover(String publicId, String song, long version) {
         var release = publicRelease(publicId, song, version);
-        if (release.coverId() == null) throw missing();
-        return covers.content(release.workId(), release.coverId());
+        return songCover(release.workId(), release.coverId());
+    }
+
+    private MediaApi.Content songCover(String work, String cover) {
+        if (cover == null) throw missing();
+        return covers.content(work, cover);
     }
 
     public MediaApi.MediaRef publicCoverRef(String publicId, String song, long version) {
