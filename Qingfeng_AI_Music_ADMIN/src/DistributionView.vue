@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { orderLink } from './model'
 import type { Distribution, DistributionFilters, DistributionStage, DistributionSummary, OperationsClient, Progress, Review } from './model'
 import { RequestError } from './client'
+import { channelName as channel, channelNames } from './model'
 
 const props = defineProps<{ client: OperationsClient; orderId?: string; canViewPayments: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -29,11 +30,6 @@ const stageNames: Record<DistributionStage, string> = {
 }
 const reviewNames: Record<Review, string> = { DRAFT: '待填资料', SUBMITTED: '待审核', NEEDS_CHANGES: '待补件', APPROVED: '已通过', REJECTED: '已驳回' }
 const progressNames: Record<Progress, string> = { WAITING_REVIEW: '待审核', CHECKING: '待投递', DELIVERED: '已送平台', LIVE: '已上架', FAILED: '平台失败' }
-const channelNames: Record<string, string> = {
-  spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube Music', amazon: 'Amazon Music',
-  qq: 'QQ音乐', tiktok: 'TikTok', netease: '网易云音乐',
-}
-const channel = (id: string) => channelNames[id] ?? id
 const downloadFile = (url: string) => url.startsWith('/api/admin/') ? url + '&download=true' : url
 const rightsNames: Record<string, string> = { owned: '自有或已获授权', licensed: '第三方授权', cover: '翻唱或改编' }
 const paymentNames: Record<string, string> = {

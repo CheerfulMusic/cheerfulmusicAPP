@@ -35,36 +35,41 @@ public final class DistributionService {
     private final MediaApi media;
     private final CoverApi covers;
     private final Clock clock;
-    private final Catalog catalog;
+    private final Catalog baseCatalog;
+    private final DistributionChannels channels;
     private final boolean simulation;
 
-    public DistributionService(DistributionRepository repository, WorkApi works, MediaApi media, CoverApi covers, Clock clock) {
-        this(repository, works, media, covers, clock, null);
-    }
-
     public DistributionService(DistributionRepository repository, WorkApi works, MediaApi media, CoverApi covers,
-                               Clock clock, Catalog productionCatalog) {
+                               Clock clock, Catalog baseCatalog, DistributionChannels channels, boolean simulation) {
         this.repository = repository;
         this.works = works;
         this.media = media;
         this.covers = covers;
         this.clock = clock;
-        this.simulation = productionCatalog == null;
-        this.catalog = simulation ? new Catalog("CNY", OFFERS, TERMS, AUTHORIZATION) : productionCatalog;
+        this.simulation = simulation;
+        this.baseCatalog = baseCatalog;
+        this.channels = channels;
     }
 
     public record Offer(String id, int priceMinor) {}
     public record Catalog(String currency, List<Offer> platforms, String paymentTermsVersion, String authorizationVersion,
-                          String paymentTermsUrl, String authorizationUrl) {
-        Catalog(String currency, List<Offer> platforms, String paymentTermsVersion, String authorizationVersion) {
-            this(currency, platforms, paymentTermsVersion, authorizationVersion, null, null);
-        }
+                          String paymentTermsUrl, String authorizationUrl, long revision) {}
+
+    public static Catalog previewCatalog() {
+        return new Catalog("CNY", OFFERS, TERMS, AUTHORIZATION, null, null, 0);
     }
     public record Songs(List<Recording> recordings, boolean hasMore) {}
 
     public Catalog catalog() {
-        return catalog;
+        var settings = channels.current();
+        var offers = settings.channels().stream().filter(DistributionChannels.Channel::enabled)
+                .map(channel -> new Offer(channel.id(), channel.priceMinor())).toList();
+        return new Catalog(baseCatalog.currency(), offers, baseCatalog.paymentTermsVersion(),
+                baseCatalog.authorizationVersion(), baseCatalog.paymentTermsUrl(), baseCatalog.authorizationUrl(),
+                settings.revision());
     }
+
+    public DistributionChannels channels() { return channels; }
 
     public Songs songs(String owner, String workId, int page) {
         List<WorkApi.Work> rows = workId == null ? works.list(owner, page) : List.of(works.get(owner, workId));
@@ -79,11 +84,11 @@ public final class DistributionService {
     }
 
     public DistributionOrder create(String owner, String requestKey, String workId, String assetId,
-                                    List<String> platformIds, String acceptedTerms) {
-        var platforms = orderPlatforms(platformIds, acceptedTerms);
-        var selected = Set.copyOf(platformIds);
+                                    List<String> platformIds, String acceptedTerms, Long revision) {
+        var selected = selectedPlatforms(platformIds);
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), workId, assetId, selected);
+        var platforms = orderPlatforms(selected, acceptedTerms, revision);
 
         var work = works.get(owner, workId);
         var asset = media.get(owner, workId, assetId);
@@ -97,12 +102,12 @@ public final class DistributionService {
 
     /** The loopback fixture copies the already-authorized playback bytes into the isolated order. */
     public DistributionOrder createPreviewCopy(String owner, String requestKey, Recording recording, List<String> platformIds,
-                                               String acceptedTerms, InputStream audio, InputStream cover) throws IOException {
+                                               String acceptedTerms, Long revision, InputStream audio, InputStream cover) throws IOException {
         if (!simulation) conflict();
-        var platforms = orderPlatforms(platformIds, acceptedTerms);
-        var selected = Set.copyOf(platformIds);
+        var selected = selectedPlatforms(platformIds);
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), recording.workId(), recording.assetId(), selected);
+        var platforms = orderPlatforms(selected, acceptedTerms, revision);
 
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
         byte[] audioBytes = bounded(audio, MAX_AUDIO);
@@ -115,9 +120,15 @@ public final class DistributionService {
         return insertOrder(owner, requestKey, recording, platforms, acceptedTerms, selected, files);
     }
 
-    private List<Platform> orderPlatforms(List<String> platformIds, String acceptedTerms) {
+    private static Set<String> selectedPlatforms(List<String> platformIds) {
         var selected = new HashSet<>(platformIds);
         if (selected.isEmpty() || selected.size() != platformIds.size()) invalid("请选择至少一个发行平台。");
+        return selected;
+    }
+
+    private List<Platform> orderPlatforms(Set<String> selected, String acceptedTerms, Long revision) {
+        var catalog = catalog();
+        if (catalog.revision() != (revision == null ? 0L : revision)) throw DistributionChannels.stale();
         var platforms = catalog.platforms().stream().filter(offer -> selected.contains(offer.id()))
                 .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null)).toList();
         if (platforms.size() != selected.size() || !catalog.paymentTermsVersion().equals(acceptedTerms)) invalid("请核对平台及服务说明。");
@@ -129,7 +140,7 @@ public final class DistributionService {
         var now = clock.instant();
         var cover = files.get(FileKind.COVER);
         var order = new DistributionOrder(UUID.randomUUID().toString(), 0, recording,
-                platforms, catalog.currency(), platforms.stream().mapToInt(Platform::priceMinor).sum(), Payment.PENDING, Review.DRAFT,
+                platforms, baseCatalog.currency(), platforms.stream().mapToInt(Platform::priceMinor).sum(), Payment.PENDING, Review.DRAFT,
                 acceptedTerms, Draft.initial(recording.title()), cover == null ? null : cover.attachment(),
                 null, null, List.of(new Event("CREATED", now)), now);
         return sameRequest(repository.insertOrRead(owner, requestKey, order, files), recording.workId(), recording.assetId(), selected);
@@ -205,7 +216,7 @@ public final class DistributionService {
         validate(draft);
         if (blank(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.applicant(), draft.email(),
                 draft.country(), draft.rights(), draft.coverRights(), draft.recordingOwner(), draft.compositionOwner())
-                || draft.explicit() == null || !catalog.authorizationVersion().equals(draft.authorizationVersion()))
+                || draft.explicit() == null || !baseCatalog.authorizationVersion().equals(draft.authorizationVersion()))
             invalid("请补全发行资料并确认授权声明。");
         if ((!"owned".equals(draft.rights()) || "licensed".equals(draft.coverRights())) && before.evidence() == null)
             invalid("请上传授权证明。");
@@ -374,7 +385,7 @@ public final class DistributionService {
         }
         checkOption(draft.rights(), Set.of("owned", "licensed", "cover"));
         checkOption(draft.coverRights(), Set.of("owned", "licensed"));
-        checkOption(draft.authorizationVersion(), Set.of(catalog.authorizationVersion()));
+        checkOption(draft.authorizationVersion(), Set.of(baseCatalog.authorizationVersion()));
         if (draft.aiUses() == null || draft.aiUses().size() > AI_USES.size()
                 || draft.aiUses().stream().anyMatch(value -> value == null || !AI_USES.contains(value))) invalid("请选择有效的 AI 参与项。");
     }

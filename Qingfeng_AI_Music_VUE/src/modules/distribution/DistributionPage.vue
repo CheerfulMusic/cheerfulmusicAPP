@@ -241,18 +241,18 @@ async function run(action: (current: () => boolean) => Promise<void>) {
   finally { if (current()) busy.value = false }
 }
 
+async function refreshPlatforms(current: () => boolean) {
+  const available = await distributionApi.catalog()
+  if (!current()) return
+  catalog.value = available
+  platforms.value = platforms.value.filter(id => available.platforms.some(offer => offer.id === id))
+  termsAccepted.value = false
+  advance(1)
+}
+
 function choosePlatforms() {
   if (!selected.value || busy.value) return
-  if (catalog.value) {
-    advance(1)
-    return
-  }
-  return run(async current => {
-    const available = await distributionApi.catalog()
-    if (!current() || !selected.value) return
-    catalog.value = available
-    advance(1)
-  })
+  return run(refreshPlatforms)
 }
 
 function loadMore() {
@@ -287,7 +287,8 @@ function createAndPay() {
     const song = selected.value
     const destinations = [...platforms.value]
     const terms = catalog.value.paymentTermsVersion
-    const signature = JSON.stringify([owned, song.workId, song.assetId, [...destinations].sort(), terms])
+    const revision = catalog.value.revision ?? 0
+    const signature = JSON.stringify([owned, song.workId, song.assetId, [...destinations].sort(), terms, revision])
     if (lastRequest.signature !== signature) {
       let key: string | undefined
       try {
@@ -297,9 +298,18 @@ function createAndPay() {
       lastRequest = { signature, key: key ?? crypto.randomUUID() }
       try { sessionStorage.setItem(requestStorageKey, JSON.stringify(lastRequest)) } catch { /* Keep the in-page retry key. */ }
     }
-    const result = owned
-      ? await createOwnedPreviewOrder(song, destinations, lastRequest.key, terms, current)
-      : await distributionApi.create(song, destinations, lastRequest.key, terms)
+    let result: Order | undefined
+    try {
+      result = owned
+        ? await createOwnedPreviewOrder(song, destinations, lastRequest.key, terms, revision, current)
+        : await distributionApi.create(song, destinations, lastRequest.key, terms, revision)
+    } catch (cause) {
+      if (!(cause instanceof ApiError) || cause.code !== 'DISTRIBUTION_CHANNEL_CONFLICT') throw cause
+      if (!current()) return
+      await refreshPlatforms(current)
+      if (current()) feedback.value = c('发行渠道或价格已更新，请重新核对后确认。', 'Platforms or pricing have changed. Review the updated quote before continuing.')
+      return
+    }
     if (!result || !current()) return
     autoPayId = result.payment === 'PENDING' ? result.id : ''
     await router.replace(applyRoute(result.id))
@@ -478,6 +488,9 @@ function eventName(type: string) {
           <p class="distribution-subtitle">{{ accountSelection
             ? c('可多选，金额为预估发行费用。', 'Select one or more platforms to estimate the release fees.')
             : c('可多选，所选平台共用一份发行资料。', 'Select one or more platforms. They share a single application.') }}</p>
+          <p v-if="!catalog.platforms.length" class="distribution-subtitle" role="status">
+            {{ c('目前没有开放的发行渠道。已有订单仍可在「我的发行」查看。', 'No distribution platforms are currently available. Existing orders are still in My releases.') }}
+          </p>
           <div class="distribution-platforms">
             <label v-for="row in catalog.platforms" :key="row.id" class="distribution-platform">
               <PlatformMark :id="row.id"/>
@@ -498,7 +511,7 @@ function eventName(type: string) {
           </div>
           <div class="distribution-row distribution-divider">
             <h2>{{ c('发行明细', 'Distribution summary') }}</h2>
-            <button v-if="!order" class="distribution-link" type="button" @click="advance(1)">{{ c('修改平台', 'Edit platforms') }}</button>
+            <button v-if="!order" class="distribution-link" type="button" @click="choosePlatforms">{{ c('修改平台', 'Edit platforms') }}</button>
           </div>
           <ul class="distribution-lines">
             <li v-for="row in selectedOffers" :key="row.id"><PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong><span>{{ yuan(row.priceMinor) }}</span></li>

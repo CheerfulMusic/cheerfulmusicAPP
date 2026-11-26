@@ -1,7 +1,9 @@
 package com.qingfeng.music.server.config;
 
 import com.qingfeng.music.cover.api.CoverApi;
+import com.qingfeng.music.distribution.DistributionChannels;
 import com.qingfeng.music.distribution.DistributionService;
+import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionChannels;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionRepository;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.work.api.WorkApi;
@@ -15,6 +17,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -26,7 +29,7 @@ class DistributionConfiguration {
 
     @Bean
     DistributionService distributionService(JdbcTemplate jdbc, TransactionTemplate transactions,
-                                            WorkApi works, MediaApi media, CoverApi covers,
+                                            WorkApi works, MediaApi media, CoverApi covers, Environment environment,
                                             @Value("${qingfeng.distribution.prices:}") String prices,
                                             @Value("${qingfeng.distribution.payment-terms-version:}") String terms,
                                             @Value("${qingfeng.distribution.authorization-version:}") String authorization,
@@ -45,9 +48,18 @@ class DistributionConfiguration {
                 throw new IllegalStateException("Configure each formal distribution price in CNY minor units.");
             return new DistributionService.Offer(parts[0], Integer.parseInt(parts[1]));
         }).toList();
+        var catalog = new DistributionService.Catalog("CNY", offers, terms, authorization,
+                agreementUrl(termsUrl), agreementUrl(authorizationUrl), 0);
         return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers,
-                Clock.systemUTC(), new DistributionService.Catalog("CNY", offers, terms, authorization,
-                agreementUrl(termsUrl), agreementUrl(authorizationUrl)));
+                Clock.systemUTC(), catalog, channels(jdbc, transactions, environment, catalog), false);
+    }
+
+    static DistributionChannels channels(JdbcTemplate jdbc, TransactionTemplate transactions, Environment environment,
+                                         DistributionService.Catalog catalog) {
+        var defaults = catalog.platforms().stream().map(offer -> new DistributionChannels.Channel(offer.id(), true,
+                offer.priceMinor(), environment.getProperty("qingfeng.distribution.delivery." + offer.id() + ".recipient", "").strip()))
+                .toList();
+        return new DistributionChannels(new JdbcDistributionChannels(jdbc, transactions), Clock.systemUTC(), defaults);
     }
 
     private static String agreementUrl(String value) {

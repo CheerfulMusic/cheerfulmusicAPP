@@ -5,6 +5,7 @@ import type { Employee, OperationsClient } from './model'
 import EditorialView from './EditorialView.vue'
 import PaymentView from './PaymentView.vue'
 import DistributionView from './DistributionView.vue'
+import ChannelView from './ChannelView.vue'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
@@ -98,6 +99,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         :client="client" :order-id="focusedOrder" :can-review="employee.canReviewDistribution" @expired="sessionExpired" />
       <DistributionView v-else-if="active.key === 'distribution' && employee.canReviewDistribution"
         :client="client" :order-id="focusedOrder" :can-view-payments="employee.canViewPayments" @expired="sessionExpired" />
+      <ChannelView v-else-if="active.key === 'channels'" :client="client" @expired="sessionExpired" />
       <template v-else>
         <header class="page-head"><h1>{{ active.name }}</h1></header>
         <div v-if="active.key === 'workspace'" class="workbench">
@@ -116,8 +118,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
           <dt>发行审核</dt><dd>{{ employee.canReviewDistribution ? '已授权' : '未授权' }}</dd></dl>
         </section>
         <section v-else class="panel empty">
-          <h2>{{ active.key === 'channels' ? '发行渠道尚未开放' : '发行审核尚未开放' }}</h2>
-          <p>{{ active.key === 'channels' ? '渠道、报价和收费规则确认后启用。' : '发行申请将在接通送审流程后进入队列。' }}</p>
+          <h2>当前账号无权查看此页面</h2>
         </section>
       </template>
     </main>

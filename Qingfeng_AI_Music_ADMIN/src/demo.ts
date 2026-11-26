@@ -1,4 +1,4 @@
-import type { Distribution, DistributionSummary, OperationsClient, Payment, Placement, Release, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionSummary, OperationsClient, Payment, Placement, Release, Track, Version } from './model'
 import { refKey, shelves } from './model'
 import coast from '../../Qingfeng_AI_Music_VUE/src/assets/discover/editorial-coast.webp?url'
 import night from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/after-midnight.webp?url'
@@ -29,6 +29,15 @@ export function demoClient(): OperationsClient {
   try {
     const saved = localStorage.getItem(storageKey)
     if (saved) ({ placements, releases } = JSON.parse(saved))
+  } catch { /* Preview remains usable without browser storage. */ }
+
+  const channelKey = 'qf-admin-local-channels-v1'
+  let settings: ChannelSettings = { revision: 0, updatedBy: null, updatedAt: null,
+    channels: ['spotify', 'apple', 'youtube', 'amazon', 'tiktok', 'qq', 'netease']
+      .map(id => ({ id, enabled: true, priceMinor: 5000, recipient: '' })) }
+  try {
+    const stored = localStorage.getItem(channelKey)
+    if (stored) settings = JSON.parse(stored)
   } catch { /* Preview remains usable without browser storage. */ }
 
   const demoOrders: Distribution[] = [{
@@ -121,6 +130,13 @@ export function demoClient(): OperationsClient {
           payment: item.payment, review: item.review, stage: item.stage ?? 'SUBMITTED', currency: 'CNY',
           totalMinor: 15000, platformCount: item.platforms.length }))
       return { items, hasMore: false }
+    },
+    async channels() { return clone(settings) },
+    async saveChannels(revision, channels) {
+      if (revision !== settings.revision) throw new Error('发行渠道配置已更新，请重新读取。')
+      settings = { revision: revision + 1, channels: clone(channels), updatedBy: 'local-preview', updatedAt: new Date().toISOString() }
+      try { localStorage.setItem(channelKey, JSON.stringify(settings)) } catch { /* Use this session’s settings. */ }
+      return clone(settings)
     },
     async distributionOrder(id) { return clone(order(id)) },
     async reviewDistribution(id, revision, review, note) {

@@ -33,7 +33,8 @@ public class WebSecurityConfiguration {
     private static final String[] SPA_PAGES = {
             "/", "/index.html", "/create", "/create/photo", "/works", "/works/*",
             "/account", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/**", "/en/discover/songs/**",
-            "/recharge", "/analytics", "/agent"
+            "/recharge", "/analytics", "/agent", "/distribution", "/distribution/mine",
+            "/distribution/orders/*", "/distribution/orders/*/apply"
     };
 
     @Bean UserDetailsService unavailableIdentity() {

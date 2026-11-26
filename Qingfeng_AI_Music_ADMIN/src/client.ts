@@ -1,4 +1,4 @@
-import type { Distribution, DistributionPage, Employee, Layout, OperationsClient, Payment, Placement, Ref, Release, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionPage, Employee, Layout, OperationsClient, Payment, Placement, Ref, Release, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -43,6 +43,9 @@ export function serverClient(): OperationsClient {
     payments: (q, status, page, purpose = 'credits', refund = '') => purpose === 'distribution'
       ? call<Payment[]>('/distribution/payments?' + new URLSearchParams({ q, status, refund, page: String(page) }))
       : call<Payment[]>('/payments?' + new URLSearchParams({ q, status, page: String(page) })),
+    channels: () => call<ChannelSettings>('/distribution/channels'),
+    saveChannels: (expectedRevision, channels) =>
+      call<ChannelSettings>('/distribution/channels', 'PUT', { expectedRevision, channels }),
     distribution: (filters, page) => {
       const query = new URLSearchParams({ q: filters.q, platform: filters.platform, page: String(page) })
       if (filters.stage) query.set('stage', filters.stage)

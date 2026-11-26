@@ -308,7 +308,8 @@ class DistributionPaymentHttpTest {
                         throw new IllegalStateException("Formal payment contract tests require their isolated H2 database.");
                 }
                 new ResourceDatabasePopulator(new ClassPathResource("db/distribution/V1__orders_and_payments.sql"),
-                        new ClassPathResource("db/distribution/V2__operations_workbench.sql")).execute(source);
+                        new ClassPathResource("db/distribution/V2__operations_workbench.sql"),
+                        new ClassPathResource("db/distribution/V3__channel_management.sql")).execute(source);
             };
         }
     }

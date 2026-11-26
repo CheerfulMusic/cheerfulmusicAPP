@@ -18,6 +18,14 @@ export type DistributionAudit = {
   revision: number; at: string; staff: string; operator?: string | null; type: string; platform?: string | null
   note?: string | null; url?: string | null; recipient?: string | null; receipt?: string | null; sentAt?: string | null
 }
+export type Channel = { id: string; enabled: boolean; priceMinor: number; recipient: string }
+export type ChannelSettings = { revision: number; channels: Channel[]; updatedBy: string | null; updatedAt: string | null }
+export const channelNames: Record<string, string> = {
+  spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube Music', amazon: 'Amazon Music',
+  qq: 'QQ音乐', tiktok: 'TikTok', netease: '网易云音乐',
+}
+export const channelName = (id: string) => channelNames[id] ?? id
+
 export type DeliveryUpdate = { progress: Progress; note: string; url: string; recipient: string; receipt: string; sentAt?: string }
 export function orderLink(area: 'distribution' | 'payments', id: string) {
   return '#' + area + '?order=' + encodeURIComponent(id)
@@ -45,6 +53,8 @@ export interface OperationsClient {
   publish(key: string, version: Version, requestId: string, targetVersion?: number, confirmEmpty?: boolean): Promise<Release>
   history(key: string, page?: number): Promise<Release[]>
   payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string): Promise<Payment[]>
+  channels(): Promise<ChannelSettings>
+  saveChannels(revision: number, channels: Channel[]): Promise<ChannelSettings>
   distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>
   distributionOrder(id: string): Promise<Distribution>
   reviewDistribution(id: string, revision: number, review: Review, note: string): Promise<Distribution>

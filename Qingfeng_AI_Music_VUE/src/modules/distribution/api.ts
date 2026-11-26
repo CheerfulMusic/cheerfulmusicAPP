@@ -20,7 +20,7 @@ export interface Offer { id: string; priceMinor: number }
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
 export interface Platform extends Offer { progress: Progress; note: string | null; url: string | null }
 export interface Catalog {
-  currency: 'CNY'; platforms: Offer[]; paymentTermsVersion: string; authorizationVersion: string
+  currency: 'CNY'; platforms: Offer[]; paymentTermsVersion: string; authorizationVersion: string; revision?: number
   paymentTermsUrl?: string | null; authorizationUrl?: string | null
 }
 export type Payment = 'PENDING' | 'SIMULATED_PAID' | 'CANCELLED' | 'PAID' | 'FAILED' | 'EXPIRED' | 'PARTIALLY_REFUNDED' | 'REFUNDED'
@@ -80,7 +80,7 @@ async function copyRecordingFile(workId: string, kind: 'audio' | 'covers', id: s
 }
 
 export async function createOwnedPreviewOrder(song: Recording, platforms: string[], requestKey: string,
-                                              termsVersion: string, current: () => boolean) {
+                                              termsVersion: string, catalogRevision: number, current: () => boolean) {
   if (!distributionLocalBackend) return
   const [scope, audio, cover] = await Promise.all([
     ensurePreviewSession(),
@@ -89,7 +89,7 @@ export async function createOwnedPreviewOrder(song: Recording, platforms: string
   ])
   if (!current()) return
   const body = new FormData()
-  body.set('order', new Blob([JSON.stringify({ ...song, platforms, requestKey, termsVersion })], { type: 'application/json' }))
+  body.set('order', new Blob([JSON.stringify({ ...song, platforms, requestKey, termsVersion, catalogRevision })], { type: 'application/json' }))
   body.set('audio', audio, 'recording')
   if (cover) body.set('cover', cover, 'cover')
   return uploadForm<Order>(root + '/preview-owned-orders', body, scope)
@@ -105,8 +105,8 @@ const serverDistributionApi = {
   },
   list: (page: number) => call<Order[]>(root + '/orders?page=' + page),
   get: (id: string) => call<Order>(path(id)),
-  create: (song: Recording, platforms: string[], requestKey: string, termsVersion: string) =>
-    call<Order>(root + '/orders', 'POST', { workId: song.workId, assetId: song.assetId, platforms, requestKey, termsVersion }),
+  create: (song: Recording, platforms: string[], requestKey: string, termsVersion: string, catalogRevision: number) =>
+    call<Order>(root + '/orders', 'POST', { workId: song.workId, assetId: song.assetId, platforms, requestKey, termsVersion, catalogRevision }),
   pay: (id: string) => call<Order>(path(id) + '/simulate-payment', 'POST'),
   cancel: (id: string) => call<Order>(path(id) + '/cancel-payment', 'POST'),
   save: (id: string, revision: number, draft: Draft) => call<Order>(path(id) + '/draft', 'PUT', { revision, draft }),

@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.operations;
 
+import com.qingfeng.music.distribution.DistributionChannels;
 import com.qingfeng.music.distribution.DistributionRepository.Audit;
 import com.qingfeng.music.distribution.DistributionRepository.QueueFilter;
 import com.qingfeng.music.distribution.DistributionRepository.QueueItem;
@@ -40,6 +41,32 @@ public class DistributionReviewController {
         this.staff = staff;
         this.distributions = distributions;
         this.environment = environment;
+    }
+
+    record ChannelEdit(@NotBlank String id, @NotNull Boolean enabled,
+                       @NotNull @Min(1) @Max(DistributionChannels.MAX_PRICE_MINOR) Integer priceMinor,
+                       @Email @Size(max = 320) String recipient) {}
+    record ChannelSettings(@NotNull @PositiveOrZero Long expectedRevision,
+                           @NotEmpty @Size(max = 7) List<@NotNull @Valid ChannelEdit> channels) {}
+
+    @GetMapping("/channels")
+    ResponseEntity<DistributionChannels.Settings> channels(Authentication authentication) {
+        requireChannelManager(authentication);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(distributions.channels().current());
+    }
+
+    @PutMapping("/channels")
+    DistributionChannels.Settings saveChannels(Authentication authentication, @Valid @RequestBody ChannelSettings settings) {
+        var employee = requireChannelManager(authentication);
+        var channels = settings.channels().stream().map(channel -> new DistributionChannels.Channel(
+                channel.id(), channel.enabled(), channel.priceMinor(), channel.recipient())).toList();
+        return distributions.channels().save(settings.expectedRevision(), channels, employee.id());
+    }
+
+    private OpsStaff.Profile requireChannelManager(Authentication authentication) {
+        var employee = staff.require(authentication);
+        if (!distributions.channels().canManage(employee.id())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return employee;
     }
 
     record Decision(@PositiveOrZero long revision, @NotNull Review review, @Size(max = 300) String note) {}
@@ -143,8 +170,9 @@ public class DistributionReviewController {
         var submitted = view.submission();
         String files = "/api/admin/distribution/orders/" + order.id() + "/files/";
         String query = submitted == null ? "" : "?submission=" + submitted.revision();
+        var settings = distributions.channels().current();
         var channels = order.platforms().stream().map(platform -> new Channel(platform.id(), platform.progress(),
-                platform.note(), platform.url(), recipient(platform.id()))).toList();
+                platform.note(), platform.url(), settings.recipient(platform.id()).orElseGet(() -> recipient(platform.id())))).toList();
         return new Detail(order.id(), view.owner(), order.revision(), order.payment(), order.review(), order.workbenchStage(),
                 order.reviewNote(), new RecordingView(order.recording().title(), order.recording().version()),
                 submitted == null ? null : submitted.draft(), channels, submitted == null ? null : files + "AUDIO" + query,

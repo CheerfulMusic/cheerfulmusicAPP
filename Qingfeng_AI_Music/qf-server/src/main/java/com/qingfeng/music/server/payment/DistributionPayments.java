@@ -53,12 +53,12 @@ public final class DistributionPayments {
     private record Order(String id, String owner, String provider, String merchant, String environment, String currency,
                          long amount, String status, String session, String intent, Instant createdAt) {}
 
-    public DistributionOrder create(String owner, String key, String work, String asset, List<String> platforms, String terms) {
+    public DistributionOrder create(String owner, String key, String work, String asset, List<String> platforms, String terms, Long catalogRevision) {
         requireAccepting();
         return tx.execute(transaction -> {
             lockCreator(owner);
             requireVerifiedIdentity(owner);
-            var order = distribution.create(owner, key, work, asset, platforms, terms);
+            var order = distribution.create(owner, key, work, asset, platforms, terms, catalogRevision);
             if (db.queryForList("SELECT order_id FROM distribution_payment WHERE order_id=?", order.id()).isEmpty()) {
                 db.update("""
                         INSERT INTO distribution_payment

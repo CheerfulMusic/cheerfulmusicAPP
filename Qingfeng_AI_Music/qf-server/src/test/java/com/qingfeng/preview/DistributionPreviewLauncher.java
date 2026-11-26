@@ -61,7 +61,7 @@ public final class DistributionPreviewLauncher {
                           @NotBlank @Size(max = 200) String title, @Positive Integer version,
                           @Size(max = 64) String coverId, @NotEmpty @Size(max = 7) List<@NotBlank String> platforms,
                           @NotNull @Pattern(regexp = "[0-9a-fA-F-]{36}") String requestKey,
-                          @NotBlank @Size(max = 40) String termsVersion) {}
+                          @NotBlank @Size(max = 40) String termsVersion, @PositiveOrZero Long catalogRevision) {}
 
         @PostMapping(path = "/api/app/distribution/preview-owned-orders", consumes = "multipart/form-data")
         DistributionOrder createOwned(@AuthenticationPrincipal CreatorPrincipal creator,
@@ -72,7 +72,7 @@ public final class DistributionPreviewLauncher {
                     order.version(), order.coverId());
             try (var recordingStream = audio.getInputStream(); var coverStream = cover == null ? null : cover.getInputStream()) {
                 return distribution.createPreviewCopy(creator.id(), order.requestKey(), recording, order.platforms(),
-                        order.termsVersion(), recordingStream, coverStream);
+                        order.termsVersion(), order.catalogRevision(), recordingStream, coverStream);
             }
         }
 

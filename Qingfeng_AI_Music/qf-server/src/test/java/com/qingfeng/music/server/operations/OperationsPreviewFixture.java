@@ -43,6 +43,10 @@ import tools.jackson.databind.ObjectMapper;
 public class OperationsPreviewFixture {
     static final String STAFF_ID = "7ab10530-0b8c-4d7a-b2db-351505153934";
 
+    public static void grantChannelManagement(JdbcTemplate jdbc) {
+        jdbc.update("INSERT INTO distribution_channel_staff (staff_id) VALUES (?)", STAFF_ID);
+    }
+
     @Bean(destroyMethod = "close")
     PreviewIdentity operationsPreviewIdentity(DataSource source) throws SQLException, IOException, JOSEException {
         try (var connection = source.getConnection()) {

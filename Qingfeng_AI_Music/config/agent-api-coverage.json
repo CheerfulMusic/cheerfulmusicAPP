@@ -6,6 +6,8 @@
       "source": "com/qingfeng/music/server/operations/DistributionReviewController.java",
       "mappingDeclarations": [
         "@RequestMapping({\"/api/admin/distribution\", \"/api/admin/distribution-preview\"})",
+        "@GetMapping(\"/channels\")",
+        "@PutMapping(\"/channels\")",
         "@GetMapping(\"/orders\")",
         "@GetMapping(\"/queue\")",
         "@GetMapping(\"/orders/{id}\")",
@@ -923,7 +925,7 @@
         "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
-        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\"})",
+        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
         "@GetMapping({\"/zh-CN\", \"/zh-CN/\", \"/zh-CN/index.html\"})",
         "@GetMapping(\"/en/\")",
         "@GetMapping({\"/en\",\"/en/index.html\"})",

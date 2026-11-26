@@ -43,12 +43,14 @@ public class DistributionController {
     public record NewOrder(@NotBlank @Size(max = 64) String workId, @NotBlank @Size(max = 64) String assetId,
                            @NotEmpty @Size(max = 7) List<@NotBlank String> platforms,
                            @Pattern(regexp = "[0-9a-fA-F-]{36}") @NotNull String requestKey,
-                           @NotBlank @Size(max = 40) String termsVersion) {}
+                           @NotBlank @Size(max = 40) String termsVersion, @PositiveOrZero Long catalogRevision) {}
     public record EditDraft(@PositiveOrZero long revision, @NotNull Draft draft) {}
     public record Submit(@PositiveOrZero long revision) {}
 
     @GetMapping("/catalog")
-    public DistributionService.Catalog catalog() { return service.catalog(); }
+    public ResponseEntity<DistributionService.Catalog> catalog() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.catalog());
+    }
 
     @GetMapping("/songs")
     public DistributionService.Songs songs(@AuthenticationPrincipal CreatorPrincipal creator,
@@ -61,9 +63,9 @@ public class DistributionController {
     public DistributionOrder create(@AuthenticationPrincipal CreatorPrincipal creator, @RequestBody @Valid NewOrder request) {
         if (payments.isPresent())
             return payments.get().create(creator.id(), request.requestKey(), request.workId(), request.assetId(),
-                    request.platforms(), request.termsVersion());
+                    request.platforms(), request.termsVersion(), request.catalogRevision());
         return service.create(creator.id(), request.requestKey(), request.workId(), request.assetId(),
-                request.platforms(), request.termsVersion());
+                request.platforms(), request.termsVersion(), request.catalogRevision());
     }
 
     @GetMapping("/orders")

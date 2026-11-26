@@ -12,6 +12,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
@@ -23,13 +24,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class DistributionPreviewConfiguration {
     @Bean
     DistributionService distributionService(DataSource dataSource, JdbcTemplate jdbc, TransactionTemplate transactions,
-                                            WorkApi works, MediaApi media, CoverApi covers) throws SQLException {
+                                            WorkApi works, MediaApi media, CoverApi covers, Environment environment) throws SQLException {
         try (var connection = dataSource.getConnection()) {
             if (!connection.getMetaData().getURL().startsWith("jdbc:h2:mem:"))
                 throw new IllegalStateException("Distribution simulation requires an isolated H2 memory database.");
         }
         new ResourceDatabasePopulator(new ClassPathResource("db/preview/distribution.sql"),
-                new ClassPathResource("db/distribution/V2__operations_workbench.sql")).execute(dataSource);
-        return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers, Clock.systemUTC());
+                new ClassPathResource("db/distribution/V2__operations_workbench.sql"),
+                new ClassPathResource("db/distribution/V3__channel_management.sql")).execute(dataSource);
+        var catalog = DistributionService.previewCatalog();
+        return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers, Clock.systemUTC(),
+                catalog, DistributionConfiguration.channels(jdbc, transactions, environment, catalog), true);
     }
 }

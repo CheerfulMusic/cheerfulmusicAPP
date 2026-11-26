@@ -1,5 +1,6 @@
 package com.qingfeng.music.server;
 
+import com.qingfeng.music.distribution.DistributionChannels.Channel;
 import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
@@ -12,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -253,6 +255,98 @@ class OperationsWorkflowHttpTest {
         assertFalse(second.path("hasMore").asBoolean());
         assertEquals(1, ok(get(staff, QUEUE + "?q=100%25&platform=apple")).path("items").size());
         assertEquals(400, get(staff, QUEUE + "?stage=INVALID").statusCode());
+    }
+
+    @Test void channelChangesUpdateNewQuotesWhileAnExistingDisabledChannelCanStillBeDelivered() throws Exception {
+        String channels = "/api/admin/distribution/channels";
+        String catalog = "/api/app/distribution/catalog";
+        var staff = loginStaff();
+        var staffSession = ok(get(staff, "/api/admin/session"));
+        String staffCsrf = staffSession.path("csrfToken").asText();
+        assertEquals(401, get(browser(), channels).statusCode());
+        assertEquals(403, get(staff, channels).statusCode());
+        OperationsPreviewFixture.grantChannelManagement(jdbc);
+        try {
+            var creator = browser();
+            String csrf = ok(get(creator, "/api/public/csrf")).path("token").asText();
+            String owner = ok(send(creator, "POST", "/api/public/session", Map.of(), "X-XSRF-TOKEN", csrf)).path("creatorId").asText();
+            var work = works.create(owner, new WorkApi.Draft("", "", "", "", "", "渠道配置验收"));
+            var audio = new GiftWorkflowIntegrationTest().wav();
+            var asset = media.importAudio(owner, work.id(), new ByteArrayInputStream(audio));
+            jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
+
+            var oldRequest = channelOrder(work.id(), asset.id(), "apple", 0);
+            var oldOrder = ok(send(creator, "POST", DISTRIBUTION, oldRequest, "X-XSRF-TOKEN", csrf));
+            String id = oldOrder.path("id").asText();
+            assertEquals(5000, oldOrder.path("totalMinor").asInt());
+
+            var config = ok(get(staff, channels));
+            var rows = new ArrayList<Channel>();
+            for (var row : config.path("channels")) {
+                var channel = json.treeToValue(row, Channel.class);
+                switch (channel.id()) {
+                    case "spotify" -> rows.add(new Channel(
+                            "spotify", true, 7300, "spotify-delivery@example.test"));
+                    case "apple" -> rows.add(new Channel(
+                            "apple", false, 8100, "apple-delivery@example.test"));
+                    case "qq" -> rows.add(0, channel);
+                    default -> rows.add(channel);
+                }
+            }
+            var change = Map.of("expectedRevision", 0, "channels", rows);
+            assertEquals(403, send(staff, "PUT", channels, change, null, null).statusCode());
+            var saved = ok(send(staff, "PUT", channels, change, "X-CSRF-TOKEN", staffCsrf));
+            assertEquals(1, saved.path("revision").asLong());
+            assertEquals(staffSession.path("employee").path("id"), saved.path("updatedBy"));
+            assertEquals(409, send(staff, "PUT", channels, change, "X-CSRF-TOKEN", staffCsrf).statusCode());
+            assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM distribution_channel_change", Long.class));
+
+            var response = get(creator, catalog);
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+            var active = ok(response);
+            assertEquals(1, active.path("revision").asLong());
+            assertEquals("qq", active.path("platforms").get(0).path("id").asText());
+            assertEquals(7300, active.path("platforms").get(1).path("priceMinor").asInt());
+            assertFalse(active.toString().contains("apple"));
+            assertFalse(active.toString().contains("@example.test"));
+
+            var stale = send(creator, "POST", DISTRIBUTION, channelOrder(work.id(), asset.id(), "spotify", 0),
+                    "X-XSRF-TOKEN", csrf);
+            assertEquals(409, stale.statusCode());
+            assertEquals("DISTRIBUTION_CHANNEL_CONFLICT", json.readTree(stale.body()).path("code").asText());
+            assertEquals(400, send(creator, "POST", DISTRIBUTION, channelOrder(work.id(), asset.id(), "apple", 1),
+                    "X-XSRF-TOKEN", csrf).statusCode());
+            var fresh = ok(send(creator, "POST", DISTRIBUTION, channelOrder(work.id(), asset.id(), "spotify", 1),
+                    "X-XSRF-TOKEN", csrf));
+            assertEquals(7300, fresh.path("totalMinor").asInt());
+            var retry = ok(send(creator, "POST", DISTRIBUTION, oldRequest, "X-XSRF-TOKEN", csrf));
+            assertEquals(id, retry.path("id").asText());
+            assertEquals(5000, retry.path("totalMinor").asInt());
+            assertEquals(5000, retry.path("platforms").get(0).path("priceMinor").asInt());
+
+            var paid = ok(send(creator, "POST", DISTRIBUTION + "/" + id + "/simulate-payment", null, "X-XSRF-TOKEN", csrf));
+            long submitted = submit(creator, csrf, DISTRIBUTION + "/" + id, paid.path("revision").asLong(), "停用前已下单");
+            String staffOrder = STAFF_ORDERS + "/" + id;
+            var reviewed = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", submitted, "review", "APPROVED"),
+                    "X-CSRF-TOKEN", staffCsrf));
+            String recipient = reviewed.path("platforms").get(0).path("recipient").asText();
+            assertEquals("apple-delivery@example.test", recipient);
+            var delivered = ok(send(staff, "PUT", staffOrder + "/platforms/apple", Map.of(
+                    "revision", reviewed.path("revision").asLong(), "progress", "DELIVERED", "recipient", recipient,
+                    "sentAt", java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()),
+                    "X-CSRF-TOKEN", staffCsrf));
+            assertEquals("DELIVERED", delivered.path("platforms").get(0).path("progress").asText());
+            assertEquals(recipient, delivered.path("history").get(0).path("recipient").asText());
+        } finally {
+            jdbc.update("DELETE FROM distribution_channel_change");
+            jdbc.update("UPDATE distribution_channel_revision SET revision=0 WHERE id=1");
+            jdbc.update("DELETE FROM distribution_channel_staff");
+        }
+    }
+
+    private static Map<String, Object> channelOrder(String work, String asset, String platform, long revision) {
+        return Map.of("workId", work, "assetId", asset, "platforms", List.of(platform),
+                "termsVersion", DistributionService.TERMS, "requestKey", UUID.randomUUID().toString(), "catalogRevision", revision);
     }
 
     private long submit(HttpClient creator, String csrf, String order, long revision, String title) throws Exception {
