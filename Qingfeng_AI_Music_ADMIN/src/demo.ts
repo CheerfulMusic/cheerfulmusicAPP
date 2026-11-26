@@ -1,5 +1,5 @@
 import type { ChannelSettings, Distribution, DistributionSummary, OperationsClient, Payment, Placement, Release, Track, Version } from './model'
-import { refKey, shelves } from './model'
+import { distributionTodoLabels, refKey, shelves, type DistributionTodoStage } from './model'
 import coast from '../../Qingfeng_AI_Music_VUE/src/assets/discover/editorial-coast.webp?url'
 import night from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/after-midnight.webp?url'
 import dream from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/dream-wings.webp?url'
@@ -51,6 +51,19 @@ export function demoClient(): OperationsClient {
     platforms: ['spotify', 'apple', 'qq'].map(id => ({ id, progress: 'WAITING_REVIEW', note: '', url: '',
       recipient: id + '@example.test' })),
   }]
+  demoOrders.push({ ...clone(demoOrders[0]!), id: 'DEMO-GD-00218', review: 'APPROVED', stage: 'APPROVED',
+    platforms: [
+      { id: 'spotify', progress: 'LIVE', note: '', url: 'https://example.test/track', recipient: 'spotify@example.test' },
+      { id: 'apple', progress: 'FAILED', note: '平台要求补齐封面来源说明', url: '', recipient: 'apple@example.test' },
+    ],
+    history: [{ type: 'FAILED', revision: 1, at: new Date(Date.now() - 4_500_000).toISOString(), staff: 'local-preview', platform: 'apple' }],
+  })
+  const failed = () => demoOrders.filter(item => item.review === 'APPROVED' && item.payment === 'PAID')
+    .flatMap(item => item.platforms.filter(platform => platform.progress === 'FAILED').map(platform => ({
+      orderId: item.id, title: item.draft?.title ?? item.recording.title, platform: platform.id, reason: platform.note,
+      failedAt: item.history.find(row => row.type === 'FAILED' && row.platform === platform.id)?.at ?? null,
+    })))
+
   const payments: Payment[] = [
     { orderId: 'DEMO-PAY-00002', userId: '演示用户 A', channel: '示例渠道', status: 'PAID', amount: 150, currency: 'CNY', createdAt: '2026-11-25T09:00:00Z' },
     { orderId: 'DEMO-PAY-00001', userId: '演示用户 B', channel: '示例渠道', status: 'FAILED', amount: 50, currency: 'CNY', failureCode: 'DEMO_DECLINED', createdAt: '2026-11-25T08:00:00Z' },
@@ -114,7 +127,15 @@ export function demoClient(): OperationsClient {
       return clone(record)
     },
     async history(key) { return clone(releases[key] ?? []) },
-    async payments(q, status, page, purpose, refund) {
+    async distributionTodos() {
+      const queues = Object.fromEntries(Object.keys(distributionTodoLabels).map(stage =>
+        [stage, demoOrders.filter(item => item.stage === stage).length])) as Record<DistributionTodoStage, number>
+      return { queues, failedDeliveries: failed().length }
+    },
+    async failedDeliveries(page) { return { items: page ? [] : failed(), hasMore: false } },
+    async paymentTodos() { return { CHECKOUT_UNKNOWN: 0, REFUND_FAILED: 0, REFUND_OVERDUE: 0 } },
+    async payments(q, status, page, purpose, refund, issue) {
+      if (issue) return []
       const source = purpose === 'distribution' ? distributionPayments : payments
       return page === 0 ? source.filter(row => (!status || row.status === status) && (!refund || row.refundStatus === refund)
         && (!q || [row.orderId, row.userId].includes(q))) : []

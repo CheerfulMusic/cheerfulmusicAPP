@@ -147,6 +147,8 @@ class OperationsWorkflowHttpTest {
         String staffCsrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
         var paid = ok(send(creator, "POST", creatorOrder + "/simulate-payment", null, "X-XSRF-TOKEN", creatorCsrf));
         assertEquals("SIMULATED_PAID", paid.path("payment").asText());
+        String todos = "/api/admin/distribution/todos";
+        assertTrue(ok(get(staff, todos)).path("queues").path("PAID_DRAFT").asInt() >= 1);
         var draftList = ok(get(staff, QUEUE + "?q=" + id + "&stage=PAID_DRAFT")).path("items");
         assertEquals(id, draftList.get(0).path("id").asText());
         assertEquals(owner, draftList.get(0).path("userId").asText());
@@ -166,6 +168,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(401, get(creator, QUEUE).statusCode());
 
         var first = submit(creator, creatorCsrf, creatorOrder, paid.path("revision").asLong(), "第一次送审");
+        assertTrue(ok(get(staff, todos)).path("queues").path("SUBMITTED").asInt() >= 1);
         assertEquals(id, ok(get(staff, QUEUE + "?q=" + id + "&stage=SUBMITTED")).path("items").get(0).path("id").asText());
         var detail = ok(get(staff, staffOrder));
         assertEquals("第一次送审", detail.path("draft").path("title").asText());
@@ -184,6 +187,7 @@ class OperationsWorkflowHttpTest {
                 "note", "请补齐作曲署名"), "X-CSRF-TOKEN", staffCsrf));
         var afterReturn = ok(get(creator, creatorOrder));
         assertEquals("NEEDS_CHANGES", afterReturn.path("review").asText());
+        assertTrue(ok(get(staff, todos)).path("queues").path("NEEDS_CHANGES").asInt() >= 1);
         assertEquals("请补齐作曲署名", afterReturn.path("reviewNote").asText());
         var edited = ok(send(creator, "PUT", creatorOrder + "/draft", Map.of("revision", returned.path("revision").asLong(),
                 "draft", draft("补充后的资料")), "X-XSRF-TOKEN", creatorCsrf));
@@ -215,9 +219,31 @@ class OperationsWorkflowHttpTest {
         assertFalse(visible.toString().contains("apple-ack-001"));
         assertEquals("APPROVED", failed.path("stage").asText());
 
+        String failedDeliveries = "/api/admin/distribution/failed-deliveries";
+        assertEquals(401, get(creator, failedDeliveries).statusCode());
+        var queue = ok(get(staff, failedDeliveries)).path("items");
+        assertEquals(1, queue.size());
+        assertEquals(id, queue.get(0).path("orderId").asText());
+        assertEquals("apple", queue.get(0).path("platform").asText());
+        assertEquals("封面需要补充信息", queue.get(0).path("reason").asText());
+        assertEquals(failed.path("history").get(0).path("at"), queue.get(0).path("failedAt"));
+        assertEquals(1, ok(get(staff, todos)).path("failedDeliveries").asInt());
+        jdbc.update("UPDATE ops_staff SET can_review_distribution=FALSE");
+        try {
+            assertEquals(403, get(staff, todos).statusCode());
+            assertEquals(403, get(staff, failedDeliveries).statusCode());
+        } finally {
+            jdbc.update("UPDATE ops_staff SET can_review_distribution=TRUE");
+        }
+
         var retried = ok(send(staff, "PUT", staffOrder + "/platforms/apple", Map.of("revision", failed.path("revision").asLong(),
                 "progress", "CHECKING"), "X-CSRF-TOKEN", staffCsrf));
         assertEquals("TO_DELIVER", retried.path("stage").asText());
+        assertEquals("LIVE", retried.path("platforms").get(0).path("progress").asText());
+        assertEquals("CHECKING", retried.path("platforms").get(1).path("progress").asText());
+        assertEquals(0, ok(get(staff, todos)).path("failedDeliveries").asInt());
+        assertTrue(ok(get(staff, failedDeliveries)).path("items").isEmpty());
+        assertTrue(ok(get(staff, todos)).path("queues").path("TO_DELIVER").asInt() >= 1);
         var history = retried.path("history");
         assertEquals(6, history.size());
         assertEquals("CHECKING", history.get(0).path("type").asText());

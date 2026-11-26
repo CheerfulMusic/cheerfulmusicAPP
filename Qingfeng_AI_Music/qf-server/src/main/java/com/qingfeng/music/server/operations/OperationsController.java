@@ -116,11 +116,19 @@ public class OperationsController {
             @RequestParam(defaultValue = "") @Size(max = 64) String q,
             @RequestParam(defaultValue = "") @Size(max = 32) String status,
             @RequestParam(defaultValue = "") @Size(max = 32) String refund,
+            @RequestParam(required = false) DistributionPayments.PaymentIssue issue,
             @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        return requireDistributionFinance(authentication).search(q.strip(), status, refund, issue, page);
+    }
+
+    @GetMapping("/distribution/payment-todos")
+    java.util.Map<DistributionPayments.PaymentIssue, Long> paymentTodos(Authentication authentication) {
+        return requireDistributionFinance(authentication).todoCounts();
+    }
+
+    private DistributionPayments requireDistributionFinance(Authentication authentication) {
         if (!staff.require(authentication).canViewPayments()) throw forbidden();
-        if (distributionPayments.isEmpty())
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
-        return distributionPayments.get().search(q.strip(), status, refund, page);
+        return distributionPayments.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     @ExceptionHandler(EditorialService.Rejected.class)

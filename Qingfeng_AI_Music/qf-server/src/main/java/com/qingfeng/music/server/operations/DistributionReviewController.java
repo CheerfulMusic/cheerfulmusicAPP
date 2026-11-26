@@ -2,6 +2,8 @@ package com.qingfeng.music.server.operations;
 
 import com.qingfeng.music.distribution.DistributionChannels;
 import com.qingfeng.music.distribution.DistributionRepository.Audit;
+import com.qingfeng.music.distribution.DistributionRepository.FailedDeliveryPage;
+import com.qingfeng.music.distribution.DistributionRepository.TodoCounts;
 import com.qingfeng.music.distribution.DistributionRepository.QueueFilter;
 import com.qingfeng.music.distribution.DistributionRepository.QueueItem;
 import com.qingfeng.music.distribution.DistributionService;
@@ -82,6 +84,19 @@ public class DistributionReviewController {
     record Detail(String id, String userId, long revision, Payment payment, Review review, WorkbenchStage stage,
                   String reviewNote, RecordingView recording, Draft draft, List<Channel> platforms,
                   String audio, String cover, String evidence, List<Audit> history) {}
+
+    @GetMapping("/todos")
+    TodoCounts todos(Authentication authentication) {
+        requireReviewer(authentication);
+        return distributions.todoCounts();
+    }
+
+    @GetMapping("/failed-deliveries")
+    FailedDeliveryPage failedDeliveries(Authentication authentication,
+                                       @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        requireReviewer(authentication);
+        return distributions.failedDeliveries(page);
+    }
 
     @GetMapping("/orders")
     List<Summary> orders(Authentication authentication, @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {

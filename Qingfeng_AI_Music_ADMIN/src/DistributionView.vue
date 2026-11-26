@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { orderLink } from './model'
+import { distributionQueueLink, distributionTodoLabels, orderLink } from './model'
 import type { Distribution, DistributionFilters, DistributionStage, DistributionSummary, OperationsClient, Progress, Review } from './model'
 import { RequestError } from './client'
 import { channelName as channel, channelNames } from './model'
 
-const props = defineProps<{ client: OperationsClient; orderId?: string; canViewPayments: boolean }>()
+const props = defineProps<{ client: OperationsClient; orderId?: string; initialStage?: DistributionStage | ''; initialPlatform?: string; canViewPayments: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const list = ref<DistributionSummary[]>([])
 const current = ref<Distribution>()
-const filters = ref<DistributionFilters>({ q: '', stage: '', platform: '' })
+const filters = ref<DistributionFilters>({ q: '', stage: props.initialStage ?? '', platform: '' })
 let searched: DistributionFilters = { ...filters.value }
 const page = ref(0)
 const hasMore = ref(false)
@@ -25,7 +25,7 @@ const busy = ref(false)
 let request = 0
 
 const stageNames: Record<DistributionStage, string> = {
-  SUBMITTED: '待人工审核', NEEDS_CHANGES: '待补件', TO_DELIVER: '待投递', PAID_DRAFT: '已付款待填资料',
+  ...distributionTodoLabels,
   APPROVED: '审核通过', REJECTED: '已驳回', PAYMENT_HOLD: '付款状态异常',
 }
 const reviewNames: Record<Review, string> = { DRAFT: '待填资料', SUBMITTED: '待审核', NEEDS_CHANGES: '待补件', APPROVED: '已通过', REJECTED: '已驳回' }
@@ -106,7 +106,7 @@ function selectChannel(id: string) {
   sentAt.value = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 19)
 }
 
-async function open(id: string) {
+async function open(id: string, platform?: string) {
   const turn = ++request
   busy.value = true
   error.value = ''
@@ -115,7 +115,10 @@ async function open(id: string) {
   selectChannel('')
   try {
     const result = await props.client.distributionOrder(id)
-    if (turn === request) current.value = result
+    if (turn === request) {
+      current.value = result
+      if (platform && result.platforms.some(item => item.id === platform)) selectChannel(platform)
+    }
   } catch (cause) {
     if (turn === request) fail(cause, '找不到对应的发行订单。')
   } finally {
@@ -171,9 +174,14 @@ async function copyEmail() {
   } catch { error.value = '无法访问剪贴板，请在邮件草稿里手动复制。' }
 }
 
-watch(() => props.orderId, id => {
+watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const, ([id, stage, platform], previous) => {
+  if (!previous || stage !== previous[1]) {
+    filters.value = { q: '', stage: stage ?? '', platform: '' }
+    searched = { ...filters.value }
+    page.value = 0
+  }
   if (id) {
-    void open(id)
+    void open(id, platform)
   } else {
     current.value = undefined
     notice.value = ''
@@ -209,7 +217,7 @@ watch(() => props.orderId, id => {
             <td>{{ order.title }} · {{ order.version ?? '—' }}</td>
             <td>{{ paymentNames[order.payment] ?? order.payment }}<template v-if="amount(order)"> · {{ amount(order) }}</template></td>
             <td><span class="tag">{{ stageNames[order.stage] }}</span></td><td>{{ order.platformCount }}</td>
-            <td><a class="link" :href="orderLink('distribution', order.id)">查看</a></td>
+            <td><a class="link" :href="orderLink('distribution', order.id, { stage: initialStage })">查看</a></td>
           </tr>
         </tbody>
       </table>
@@ -224,7 +232,7 @@ watch(() => props.orderId, id => {
 
   <template v-else>
     <div class="actions">
-      <a class="button" href="#distribution">返回申请列表</a>
+      <a class="button" :href="initialPlatform ? '#delivery-failures' : distributionQueueLink(initialStage ?? '')">{{ initialPlatform ? '返回平台投递失败列表' : '返回申请列表' }}</a>
       <a v-if="canViewPayments && current && current.payment !== 'SIMULATED_PAID'" class="button link" :href="orderLink('payments', current.id)">查看支付详情</a>
       <button v-if="error && !busy" class="button" @click="open(orderId)">重新加载申请</button>
     </div>

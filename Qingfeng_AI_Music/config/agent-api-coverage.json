@@ -8,6 +8,8 @@
         "@RequestMapping({\"/api/admin/distribution\", \"/api/admin/distribution-preview\"})",
         "@GetMapping(\"/channels\")",
         "@PutMapping(\"/channels\")",
+        "@GetMapping(\"/todos\")",
+        "@GetMapping(\"/failed-deliveries\")",
         "@GetMapping(\"/orders\")",
         "@GetMapping(\"/queue\")",
         "@GetMapping(\"/orders/{id}\")",
@@ -43,7 +45,8 @@
         "@PostMapping(\"/placements/{key}/import\")",
         "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
         "@GetMapping(\"/payments\")",
-        "@GetMapping(\"/distribution/payments\")"
+        "@GetMapping(\"/distribution/payments\")",
+        "@GetMapping(\"/distribution/payment-todos\")"
       ],
       "mode": "native",
       "flows": [

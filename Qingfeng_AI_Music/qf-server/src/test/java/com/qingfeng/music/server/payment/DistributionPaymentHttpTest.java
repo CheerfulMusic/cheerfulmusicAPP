@@ -176,6 +176,49 @@ class DistributionPaymentHttpTest {
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM payment_order WHERE id=?", Integer.class, orderId));
     }
 
+    @Test void paymentTodosAndFiltersUseCurrentRefundAgeAndFinancePermission() throws Exception {
+        var creator = creator(true);
+        String unknown = create(creator);
+        String failed = create(creator);
+        String overdue = create(creator);
+        String recent = create(creator);
+        db.update("UPDATE distribution_payment SET failure_code='CHECKOUT_RESULT_UNKNOWN' WHERE order_id=?", unknown);
+        db.update("UPDATE distribution_payment SET refund_status='FAILED' WHERE order_id=?", failed);
+        db.update("UPDATE distribution_payment SET refund_status='PENDING' WHERE order_id IN (?,?)", overdue, recent);
+        pendingRefund(overdue, 30);
+        pendingRefund(overdue, 25);
+        db.update("UPDATE distribution_payment SET created_at=TIMESTAMPADD(DAY,-3,CURRENT_TIMESTAMP) WHERE order_id=?", recent);
+        pendingRefund(recent, 1);
+
+        var staff = loginStaff();
+        String todos = "/api/admin/distribution/payment-todos";
+        var counts = ok(get(staff, todos));
+        assertEquals(1, counts.path("CHECKOUT_UNKNOWN").asInt());
+        assertEquals(1, counts.path("REFUND_FAILED").asInt());
+        assertEquals(1, counts.path("REFUND_OVERDUE").asInt());
+        for (var match : Map.of("CHECKOUT_UNKNOWN", unknown, "REFUND_FAILED", failed, "REFUND_OVERDUE", overdue).entrySet()) {
+            var result = ok(get(staff, ADMIN + "?issue=" + match.getKey()));
+            assertEquals(1, result.size());
+            assertEquals(match.getValue(), result.get(0).path("orderId").asString());
+        }
+        assertTrue(ok(get(staff, ADMIN + "?issue=REFUND_OVERDUE&q=" + recent)).isEmpty());
+        db.update("UPDATE ops_staff SET can_view_payments=FALSE");
+        try {
+            assertEquals(403, get(staff, todos).statusCode());
+            assertEquals(403, get(staff, ADMIN + "?issue=REFUND_OVERDUE").statusCode());
+        } finally {
+            db.update("UPDATE ops_staff SET can_view_payments=TRUE");
+        }
+    }
+
+    private void pendingRefund(String order, int ageHours) {
+        db.update("""
+                INSERT INTO distribution_refund (provider,merchant,environment,refund_id,order_id,amount_minor,status,updated_at)
+                SELECT provider,merchant,environment,?,order_id,100,'PENDING',? FROM distribution_payment WHERE order_id=?
+                """, java.util.UUID.randomUUID().toString(),
+                java.sql.Timestamp.from(java.time.Instant.now().minus(java.time.Duration.ofHours(ageHours))), order);
+    }
+
     @Test void rejectsGuestCheckoutAndAnUnverifiedProviderCallback() throws Exception {
         var guest = creator(false);
         assertEquals(403, post(guest, ORDERS, newOrder(guest)).statusCode());

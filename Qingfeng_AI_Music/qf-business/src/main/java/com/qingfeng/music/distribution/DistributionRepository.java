@@ -13,12 +13,17 @@ public interface DistributionRepository {
     record QueueFilter(String query, String stage, String platform) {}
     record QueueItem(String owner, DistributionOrder order, String submittedTitle, String stage) {}
     record QueuePage(List<QueueItem> items, boolean hasMore) {}
+    record TodoCounts(Map<String, Long> queues, long failedDeliveries) {}
+    record FailedDelivery(String orderId, String title, String platform, String reason, Instant failedAt) {}
+    record FailedDeliveryPage(List<FailedDelivery> items, boolean hasMore) {}
     record Action(String staff, String type, String platform, String note, String url, String recipient, String receipt,
                   Instant sentAt) {}
     record Audit(long revision, Instant at, String staff, String operator, String type, String platform,
                  String note, String url, String recipient, String receipt, Instant sentAt) {}
 
     QueuePage reviewQueue(QueueFilter filter, int page);
+    TodoCounts todoCounts();
+    FailedDeliveryPage failedDeliveries(int page);
     List<Audit> reviewHistory(String id, long revision);
     Optional<ReviewEntry> previewReviewEntry(String id);
     Optional<Binary> previewReviewFile(String id, long submission, FileKind kind);

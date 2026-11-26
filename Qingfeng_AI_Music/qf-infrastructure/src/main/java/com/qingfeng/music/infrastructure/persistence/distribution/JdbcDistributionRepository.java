@@ -15,6 +15,13 @@ import java.util.Optional;
 import static com.qingfeng.music.distribution.DistributionOrder.*;
 
 public final class JdbcDistributionRepository implements DistributionRepository {
+    private static final String FAILED_DELIVERIES = """
+            FROM distribution_order_channel ch
+            JOIN distribution_order o ON o.id=ch.order_id
+            """;
+    private static final String ACTIONABLE_FAILURE = """
+            WHERE ch.progress='FAILED' AND o.workbench_stage IN ('APPROVED','TO_DELIVER')
+            """;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final ObjectMapper json = new ObjectMapper();
@@ -43,6 +50,37 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                 row.getString(3), row.getString(4)), q, q, q, match, match, filter.stage(), filter.stage(), filter.stage(),
                 filter.platform(), filter.platform(), filter.stage(), Math.multiplyExact(page, 20));
         return new QueuePage(rows.size() > 20 ? List.copyOf(rows.subList(0, 20)) : rows, rows.size() > 20);
+    }
+
+    @Override
+    public TodoCounts todoCounts() {
+        var counts = new java.util.HashMap<String, Long>();
+        jdbc.query("""
+                SELECT workbench_stage, COUNT(*) AS total FROM distribution_order
+                WHERE workbench_stage IN ('SUBMITTED','TO_DELIVER','PAID_DRAFT','NEEDS_CHANGES')
+                GROUP BY workbench_stage
+                """, row -> { counts.put(row.getString(1), row.getLong(2)); });
+        long failures = jdbc.queryForObject("SELECT COUNT(*) " + FAILED_DELIVERIES + ACTIONABLE_FAILURE, Long.class);
+        return new TodoCounts(Map.copyOf(counts), failures);
+    }
+
+    @Override
+    public FailedDeliveryPage failedDeliveries(int page) {
+        var rows = jdbc.query("""
+                SELECT o.id, COALESCE(o.submitted_title,o.recording_title), ch.platform_id, a.note, a.created_at
+                """ + FAILED_DELIVERIES + """
+                LEFT JOIN distribution_review_audit a ON a.order_id=o.id AND a.revision=(
+                    SELECT MAX(f.revision) FROM distribution_review_audit f
+                    WHERE f.order_id=o.id AND f.platform_id=ch.platform_id AND f.action='FAILED')
+                """ + ACTIONABLE_FAILURE + """
+                ORDER BY CASE WHEN a.created_at IS NULL THEN 1 ELSE 0 END, a.created_at, o.id, ch.platform_id
+                LIMIT 21 OFFSET ?
+                """, (row, n) -> {
+            var failedAt = row.getTimestamp(5);
+            return new FailedDelivery(row.getString(1), row.getString(2), row.getString(3),
+                    row.getString(4), failedAt == null ? null : failedAt.toInstant());
+        }, Math.multiplyExact(page, 20));
+        return new FailedDeliveryPage(rows.size() > 20 ? List.copyOf(rows.subList(0, 20)) : rows, rows.size() > 20);
     }
 
     @Override

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, shallowRef, ref } from 'vue'
 import { RequestError, serverClient } from './client'
-import type { Employee, OperationsClient } from './model'
+import { distributionTodoLabels, paymentIssueLabels, type DistributionTodoStage, type Employee, type OperationsClient, type PaymentIssue } from './model'
 import EditorialView from './EditorialView.vue'
 import PaymentView from './PaymentView.vue'
 import DistributionView from './DistributionView.vue'
 import ChannelView from './ChannelView.vue'
+import WorkbenchTodos from './WorkbenchTodos.vue'
+import FailedDeliveryView from './FailedDeliveryView.vue'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
@@ -15,10 +17,25 @@ const loading = ref(true)
 const error = ref('')
 const hash = ref(location.hash.slice(1))
 const page = computed(() => hash.value.split('?', 1)[0] || 'workspace')
+const query = computed(() => {
+  const start = hash.value.indexOf('?')
+  return new URLSearchParams(start < 0 ? '' : hash.value.slice(start + 1))
+})
 const focusedOrder = computed(() => {
-  const query = hash.value.indexOf('?')
-  const id = query >= 0 ? new URLSearchParams(hash.value.slice(query + 1)).get('order') : null
+  const id = query.value.get('order')
   return id && /^[A-Za-z0-9-]{1,64}$/.test(id) ? id : undefined
+})
+const focusedChannel = computed(() => {
+  const channel = query.value.get('channel')
+  return channel && /^[a-z0-9-]{1,32}$/.test(channel) ? channel : undefined
+})
+const stage = computed(() => {
+  const name = query.value.get('stage')
+  return name && Object.hasOwn(distributionTodoLabels, name) ? name as DistributionTodoStage : ''
+})
+const issue = computed(() => {
+  const name = query.value.get('issue')
+  return name && Object.hasOwn(paymentIssueLabels, name) ? name as PaymentIssue : ''
 })
 const groups = [
   { label: '', links: [{ key: 'workspace', name: '工作台', icon: '⌂' }] },
@@ -31,6 +48,7 @@ const groups = [
   ] },
   { label: '全球发行', links: [
     { key: 'distribution', name: '发行申请', icon: '↗' },
+    { key: 'delivery-failures', name: '平台投递失败', icon: '!' },
     { key: 'channels', name: '渠道管理', icon: '◇' },
   ] },
   { label: '财务管理', links: [{ key: 'payments', name: '支付订单', icon: '▭' }] },
@@ -80,7 +98,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         <section v-for="group in groups" :key="group.label">
           <p v-if="group.label" class="group-label">{{ group.label }}</p>
           <template v-for="link in group.links" :key="link.key">
-            <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'distribution' || employee.canReviewDistribution)" :href="'#' + link.key"
+            <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
               :aria-current="active.key === link.key ? 'page' : undefined" :class="{ selected: active.key === link.key }">
               <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.name }}
             </a>
@@ -95,13 +113,16 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       <div class="trail">运营后台 <span>›</span> {{ active.name }} <span v-if="demo" class="demo">本地演示</span></div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <EditorialView v-if="isEditorial" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
-      <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="focusedOrder ?? ''"
-        :client="client" :order-id="focusedOrder" :can-review="employee.canReviewDistribution" @expired="sessionExpired" />
+      <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="hash"
+        :client="client" :order-id="focusedOrder" :initial-issue="issue" :can-review="employee.canReviewDistribution" @expired="sessionExpired" />
       <DistributionView v-else-if="active.key === 'distribution' && employee.canReviewDistribution"
-        :client="client" :order-id="focusedOrder" :can-view-payments="employee.canViewPayments" @expired="sessionExpired" />
+        :client="client" :order-id="focusedOrder" :initial-stage="stage" :initial-platform="focusedChannel" :can-view-payments="employee.canViewPayments" @expired="sessionExpired" />
+      <FailedDeliveryView v-else-if="active.key === 'delivery-failures' && employee.canReviewDistribution"
+        :client="client" @expired="sessionExpired" />
       <ChannelView v-else-if="active.key === 'channels'" :client="client" @expired="sessionExpired" />
       <template v-else>
         <header class="page-head"><h1>{{ active.name }}</h1></header>
+        <WorkbenchTodos v-if="active.key === 'workspace'" :client="client" :employee="employee" @expired="sessionExpired" />
         <div v-if="active.key === 'workspace'" class="workbench">
           <section class="panel"><h2>内容运营</h2><div class="work-list">
             <a v-for="link in groups[1]!.links" :key="link.key" :href="'#' + link.key">{{ link.name }} <span>→</span></a>

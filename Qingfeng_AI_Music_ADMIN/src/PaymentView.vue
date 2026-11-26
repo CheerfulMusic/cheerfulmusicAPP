@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { RequestError } from './client'
-import { orderLink } from './model'
-import type { OperationsClient, Payment } from './model'
+import { orderLink, paymentIssueLabels } from './model'
+import type { OperationsClient, Payment, PaymentIssue } from './model'
 
-const props = defineProps<{ client: OperationsClient; orderId?: string; canReview: boolean }>()
+const props = defineProps<{ client: OperationsClient; orderId?: string; initialIssue?: PaymentIssue | ''; canReview: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const rows = ref<Payment[]>([])
 const detail = ref<Payment>()
 const query = ref(props.orderId ?? '')
 const status = ref('')
 const refund = ref('')
-const purpose = ref<'credits' | 'distribution'>(props.orderId ? 'distribution' : 'credits')
+const issue = ref<PaymentIssue | ''>(props.initialIssue ?? '')
+const purpose = ref<'credits' | 'distribution'>(props.orderId || props.initialIssue ? 'distribution' : 'credits')
 const page = ref(0)
 const error = ref('')
 const pending = ref(false)
@@ -34,7 +35,7 @@ async function load(nextPage: number, focusOrder?: string) {
   pending.value = true; error.value = ''
   rows.value = []; detail.value = undefined
   try {
-    rows.value = await props.client.payments(query.value.trim(), status.value, nextPage, purpose.value, refund.value)
+    rows.value = await props.client.payments(query.value.trim(), status.value, nextPage, purpose.value, refund.value, issue.value)
     page.value = nextPage
     if (focusOrder) detail.value = rows.value.find(row => row.orderId === focusOrder)
   }
@@ -46,7 +47,7 @@ async function load(nextPage: number, focusOrder?: string) {
 }
 function switchPurpose(next: 'credits' | 'distribution') {
   if (pending.value || next === purpose.value) return
-  purpose.value = next; status.value = ''; refund.value = ''
+  purpose.value = next; status.value = ''; refund.value = ''; issue.value = ''
   void load(0)
 }
 onMounted(() => void load(0, props.orderId))
@@ -68,6 +69,8 @@ onMounted(() => void load(0, props.orderId))
           :key="key" :value="key">{{ label }}</option></select>
       <select v-if="purpose === 'distribution'" v-model="refund" aria-label="退款状态"><option value="">全部退款状态</option>
         <option v-for="(label, key) in refunds" :key="key" :value="key">{{ label }}</option></select>
+      <select v-if="purpose === 'distribution'" v-model="issue" aria-label="支付异常"><option value="">全部异常类型</option>
+        <option v-for="(label, key) in paymentIssueLabels" :key="key" :value="key">{{ label }}</option></select>
       <button class="button" :disabled="pending">查询</button>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>

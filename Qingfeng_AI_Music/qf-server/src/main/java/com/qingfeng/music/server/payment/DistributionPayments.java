@@ -50,6 +50,19 @@ public final class DistributionPayments {
 
     public record Checkout(DistributionOrder order, String checkoutUrl) {}
 
+    public enum PaymentIssue {
+        CHECKOUT_UNKNOWN("p.status='PENDING' AND p.failure_code='CHECKOUT_RESULT_UNKNOWN'"),
+        REFUND_FAILED("p.refund_status='FAILED'"),
+        REFUND_OVERDUE("""
+                p.refund_status='PENDING' AND EXISTS (
+                    SELECT 1 FROM distribution_refund r WHERE r.order_id=p.order_id AND r.status='PENDING'
+                      AND r.updated_at<=TIMESTAMPADD(HOUR,-24,CURRENT_TIMESTAMP))
+                """);
+
+        private final String predicate;
+        PaymentIssue(String predicate) { this.predicate = predicate; }
+    }
+
     private record Order(String id, String owner, String provider, String merchant, String environment, String currency,
                          long amount, String status, String session, String intent, Instant createdAt) {}
 
@@ -255,11 +268,25 @@ public final class DistributionPayments {
         });
     }
 
-    public List<PaymentOperationsView.Order> search(String q, String status, String refund, int page) {
+    public java.util.Map<PaymentIssue, Long> todoCounts() {
+        var issues = PaymentIssue.values();
+        String columns = java.util.Arrays.stream(issues)
+                .map(issue -> "COUNT(CASE WHEN " + issue.predicate + " THEN 1 END)")
+                .collect(java.util.stream.Collectors.joining(", "));
+        return db.queryForObject("SELECT " + columns + " FROM distribution_payment p", (row, n) -> {
+            var counts = new java.util.EnumMap<PaymentIssue, Long>(PaymentIssue.class);
+            for (int column = 0; column < issues.length; column++) counts.put(issues[column], row.getLong(column + 1));
+            return counts;
+        });
+    }
+
+    public List<PaymentOperationsView.Order> search(String q, String status, String refund, PaymentIssue issue, int page) {
+        String problem = issue == null ? "" : " AND (" + issue.predicate + ") ";
         return db.query("""
-                SELECT * FROM distribution_payment
-                WHERE (?='' OR order_id=? OR creator_id=?) AND (?='' OR status=?) AND (?='' OR refund_status=?)
-                ORDER BY created_at DESC,order_id DESC LIMIT 20 OFFSET ?
+                SELECT p.* FROM distribution_payment p
+                WHERE (?='' OR p.order_id=? OR p.creator_id=?) AND (?='' OR p.status=?) AND (?='' OR p.refund_status=?)
+                """ + problem + """
+                ORDER BY p.created_at DESC,p.order_id DESC LIMIT 20 OFFSET ?
                 """, (rs, n) -> new PaymentOperationsView.Order(rs.getString("order_id"), rs.getString("creator_id"),
                 "STRIPE_WECHAT_PAY", rs.getString("status"), BigDecimal.valueOf(rs.getLong("amount_minor"), 2),
                 rs.getString("currency"), rs.getString("failure_code"), rs.getTimestamp("created_at").toInstant(),

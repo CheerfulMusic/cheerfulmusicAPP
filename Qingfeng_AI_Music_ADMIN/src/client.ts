@@ -1,4 +1,4 @@
-import type { ChannelSettings, Distribution, DistributionPage, Employee, Layout, OperationsClient, Payment, Placement, Ref, Release, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -40,9 +40,17 @@ export function serverClient(): OperationsClient {
     publish: (key, version, requestId, targetVersion, confirmEmpty) => call<Release>(
       placement(key) + (targetVersion == null ? '/publish' : '/restore'), 'POST', { ...version, requestId, targetVersion, confirmEmpty }),
     history: (key, page = 0) => call<Release[]>(placement(key) + '/releases?page=' + page),
-    payments: (q, status, page, purpose = 'credits', refund = '') => purpose === 'distribution'
-      ? call<Payment[]>('/distribution/payments?' + new URLSearchParams({ q, status, refund, page: String(page) }))
-      : call<Payment[]>('/payments?' + new URLSearchParams({ q, status, page: String(page) })),
+    payments: (q, status, page, purpose = 'credits', refund = '', issue = '') => {
+      const query = new URLSearchParams({ q, status, page: String(page) })
+      if (purpose === 'distribution') {
+        query.set('refund', refund)
+        if (issue) query.set('issue', issue)
+      }
+      return call<Payment[]>((purpose === 'distribution' ? '/distribution/payments?' : '/payments?') + query)
+    },
+    distributionTodos: () => call<DistributionTodos>('/distribution/todos'),
+    failedDeliveries: page => call<FailedDeliveryPage>('/distribution/failed-deliveries?page=' + page),
+    paymentTodos: () => call<PaymentTodos>('/distribution/payment-todos'),
     channels: () => call<ChannelSettings>('/distribution/channels'),
     saveChannels: (expectedRevision, channels) =>
       call<ChannelSettings>('/distribution/channels', 'PUT', { expectedRevision, channels }),

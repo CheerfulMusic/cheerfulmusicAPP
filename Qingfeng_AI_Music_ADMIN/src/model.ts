@@ -8,6 +8,19 @@ export type Payment = { orderId: string; userId: string; channel: string; status
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
 export type DistributionStage = 'PAID_DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'TO_DELIVER' | 'APPROVED' | 'REJECTED' | 'PAYMENT_HOLD'
+export const distributionTodoLabels = {
+  SUBMITTED: '待人工审核', TO_DELIVER: '待投递', PAID_DRAFT: '已付款待填资料', NEEDS_CHANGES: '待补件',
+} as const
+export type DistributionTodoStage = keyof typeof distributionTodoLabels
+export type DistributionTodos = { queues: Partial<Record<DistributionTodoStage, number>>; failedDeliveries: number }
+export type FailedDelivery = { orderId: string; title: string; platform: string; reason: string | null; failedAt: string | null }
+export type FailedDeliveryPage = { items: FailedDelivery[]; hasMore: boolean }
+export const paymentIssueLabels = {
+  CHECKOUT_UNKNOWN: '支付结果待核对', REFUND_FAILED: '退款失败', REFUND_OVERDUE: '退款处理中满 24 小时',
+} as const
+export type PaymentIssue = keyof typeof paymentIssueLabels
+export type PaymentTodos = Record<PaymentIssue, number>
+
 export type DistributionFilters = { q: string; stage: DistributionStage | ''; platform: string }
 export type DistributionSummary = {
   id: string; userId: string; title: string; version: number | null; payment: string; review: Review
@@ -27,9 +40,13 @@ export const channelNames: Record<string, string> = {
 export const channelName = (id: string) => channelNames[id] ?? id
 
 export type DeliveryUpdate = { progress: Progress; note: string; url: string; recipient: string; receipt: string; sentAt?: string }
-export function orderLink(area: 'distribution' | 'payments', id: string) {
-  return '#' + area + '?order=' + encodeURIComponent(id)
+export function orderLink(area: 'distribution' | 'payments', id: string, options: { platform?: string; stage?: string } = {}) {
+  const query = new URLSearchParams({ order: id })
+  if (options.platform) query.set('channel', options.platform)
+  if (options.stage) query.set('stage', options.stage)
+  return '#' + area + '?' + query
 }
+export const distributionQueueLink = (stage: string) => stage ? '#distribution?stage=' + encodeURIComponent(stage) : '#distribution'
 export type Distribution = {
   id: string; userId: string; revision: number; payment: string; review: Review; stage: DistributionStage | null
   reviewNote?: string | null; audio: string | null; cover?: string | null; evidence?: string | null
@@ -52,7 +69,10 @@ export interface OperationsClient {
   captureExample?(key: string): Layout
   publish(key: string, version: Version, requestId: string, targetVersion?: number, confirmEmpty?: boolean): Promise<Release>
   history(key: string, page?: number): Promise<Release[]>
-  payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string): Promise<Payment[]>
+  payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string, issue?: PaymentIssue | ''): Promise<Payment[]>
+  distributionTodos(): Promise<DistributionTodos>
+  failedDeliveries(page: number): Promise<FailedDeliveryPage>
+  paymentTodos(): Promise<PaymentTodos>
   channels(): Promise<ChannelSettings>
   saveChannels(revision: number, channels: Channel[]): Promise<ChannelSettings>
   distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>

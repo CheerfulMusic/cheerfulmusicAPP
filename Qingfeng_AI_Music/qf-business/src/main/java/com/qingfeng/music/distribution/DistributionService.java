@@ -227,6 +227,12 @@ public final class DistributionService {
         return actual;
     }
 
+    public DistributionRepository.TodoCounts todoCounts() { return repository.todoCounts(); }
+
+    public DistributionRepository.FailedDeliveryPage failedDeliveries(int page) {
+        return repository.failedDeliveries(page);
+    }
+
     public DistributionRepository.QueuePage reviewQueue(DistributionRepository.QueueFilter filter, int page) {
         return repository.reviewQueue(filter, page);
     }
