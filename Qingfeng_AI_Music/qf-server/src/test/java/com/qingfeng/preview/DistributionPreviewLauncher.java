@@ -59,7 +59,7 @@ public final class DistributionPreviewLauncher {
                             DistributionService distribution, Path sampleDirectory) {
         record OwnedOrder(@NotBlank @Size(max = 64) String workId, @NotBlank @Size(max = 64) String assetId,
                           @NotBlank @Size(max = 200) String title, @Positive Integer version,
-                          @Size(max = 64) String coverId, @NotEmpty @Size(max = 7) List<@NotBlank String> platforms,
+                          @Size(max = 64) String coverId, @NotEmpty @Size(max = DistributionService.MAX_PLATFORMS) List<@NotBlank String> platforms,
                           @NotNull @Pattern(regexp = "[0-9a-fA-F-]{36}") String requestKey,
                           @NotBlank @Size(max = 40) String termsVersion, @PositiveOrZero Long catalogRevision) {}
 

@@ -3,6 +3,7 @@ import { locale } from '../../shared/i18n'
 import { platform } from '../../platform'
 import { browserDistributionApi, browserDistributionFile, sampleMedia } from './browser-preview'
 import { distributionPreviewApiBase } from './preview-endpoint'
+import { platformInfo } from './platforms'
 
 export const distributionFormal = import.meta.env.VITE_DISTRIBUTION_ENABLED === 'true' && platform.kind === 'web'
 const localWeb = import.meta.env.DEV && platform.kind === 'web' && typeof window !== 'undefined'
@@ -129,23 +130,9 @@ export const distributionFile = (order: Order, kind: 'AUDIO' | 'COVER' | 'EVIDEN
 export const distributionSampleMedia = (recording: Recording, kind: 'AUDIO' | 'COVER') =>
   distributionBrowserPreview ? sampleMedia(recording, kind) : undefined
 
-const platformDisplay: Record<string, [string, string, string, string]> = {
-  spotify: ['Spotify', '≋', '#d9f8e3', '#15693a'],
-  apple: ['Apple Music', '♫', '#ffe5e9', '#bd2247'],
-  youtube: ['YouTube Music', '▶', '#ffe3e3', '#bf1717'],
-  amazon: ['Amazon Music', 'am', '#e7edff', '#3249c0'],
-  tiktok: ['TikTok', '♪', '#211d26', '#ffffff'],
-  qq: ['QQ 音乐', 'QQ', '#fff1a6', '#3d5b03'],
-  netease: ['网易云音乐', '云', '#ffe3e4', '#bc202d'],
-}
 export function platformLabel(id: string) {
-  if (id === 'qq') return copy('QQ 音乐', 'QQ Music')
-  if (id === 'netease') return copy('网易云音乐', 'NetEase Cloud Music')
-  return platformDisplay[id]?.[0] ?? id
-}
-export function platformMark(id: string) {
-  const [, glyph, background, color] = platformDisplay[id] ?? [id, '♪', '#f3eeee', '#453a3c']
-  return { glyph, background, color }
+  const platform = platformInfo[id]
+  return platform ? copy(platform.name, platform.english) : id
 }
 export const yuan = (minor: number) => '¥' + (minor / 100).toLocaleString(locale.value, { maximumFractionDigits: 2 })
 

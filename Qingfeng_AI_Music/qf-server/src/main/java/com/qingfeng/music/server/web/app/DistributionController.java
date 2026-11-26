@@ -41,7 +41,7 @@ public class DistributionController {
     }
 
     public record NewOrder(@NotBlank @Size(max = 64) String workId, @NotBlank @Size(max = 64) String assetId,
-                           @NotEmpty @Size(max = 7) List<@NotBlank String> platforms,
+                           @NotEmpty @Size(max = DistributionService.MAX_PLATFORMS) List<@NotBlank String> platforms,
                            @Pattern(regexp = "[0-9a-fA-F-]{36}") @NotNull String requestKey,
                            @NotBlank @Size(max = 40) String termsVersion, @PositiveOrZero Long catalogRevision) {}
     public record EditDraft(@PositiveOrZero long revision, @NotNull Draft draft) {}

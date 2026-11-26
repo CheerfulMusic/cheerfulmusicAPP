@@ -95,16 +95,12 @@
 .distribution-status { color: #794c2f; background: #fff3e5; padding: 3px 7px; border-radius: 5px; font-weight: 650; font-size: 12px; }
 .distribution-status.success { color: #215e41; background: #eaf7ee; }
 .distribution-history { padding-left: 19px; margin: 8px 0 0; }
-.distribution-mobile-checkout { display: none; }
 
 @media (max-width: 690px) {
   .distribution-page { padding: 0 13px 36px; }
   .distribution-grid { grid-template-columns: minmax(0, 1fr); }
   .distribution-steps li { flex-direction: column; text-align: center; gap: 4px; font-size: 11px; line-height: 1.23; }
   .distribution-steps li::after { display: none; }
-  .distribution-mobile-checkout { display: flex; }
-  .distribution-mobile-checkout strong { display: block; font-size: 21px; }
-  .distribution-desktop-checkout { display: none; }
 }
 @media (max-width: 430px) {
   .distribution-page { padding-inline: 10px; }
@@ -120,3 +116,230 @@
   .distribution-detail-hero { grid-template-columns: minmax(0, 1fr); }
   .distribution-progress { border: 0; border-top: 1px solid var(--release-line); padding: 10px 0 0; }
 }
+
+/* Song and platform selection use the same width and alignment as the site header. */
+.consumer-shell .workspace:has(.distribution-intake) {
+  max-width: none;
+  width: 100%;
+  padding: 0;
+  background: #f6f5f3;
+}
+.distribution-intake {
+  --release-ink: #161616;
+  --release-muted: #535353;
+  --release-line: #e3e1df;
+  --release-red: #bf3219;
+  --release-tint: #faede7;
+  max-width: 1480px;
+  padding: clamp(22px, 3vw, 42px) clamp(18px, 3.4vw, 52px) 42px;
+}
+.distribution-intake .distribution-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+.distribution-intake h1 { margin: 0; font-size: clamp(32px, 4.1vw, 62px); letter-spacing: -.045em; }
+.distribution-intake h2 { font-size: clamp(23px, 2.25vw, 34px); }
+.distribution-intake .distribution-heading p {
+  margin: 6px 0 0;
+  color: var(--release-muted);
+  font-size: clamp(15px, 1.65vw, 24px);
+}
+.distribution-intake .distribution-my-releases {
+  flex: none;
+  gap: 10px;
+  min-height: 44px;
+  padding-inline: 22px;
+  border-color: #aaa6a2;
+  background: transparent;
+}
+.distribution-intake .distribution-steps { margin-bottom: clamp(19px, 2.5vw, 33px); gap: clamp(8px, 1.8vw, 25px); }
+.distribution-intake .distribution-steps li { gap: 11px; font-size: clamp(13px, 1.4vw, 20px); }
+.distribution-intake .distribution-steps li span {
+  flex-basis: clamp(29px, 3vw, 40px);
+  width: clamp(29px, 3vw, 40px);
+  height: clamp(29px, 3vw, 40px);
+  border-color: #bdb9b5;
+}
+.distribution-intake .distribution-steps li[aria-current] span { border-color: var(--release-red); }
+.distribution-intake .distribution-steps li::after { background: #bcb9b6; margin-left: 4px; }
+.distribution-intake .distribution-grid { grid-template-columns: minmax(0, 1.64fr) minmax(0, 1fr); align-items: stretch; gap: 20px; }
+.distribution-intake .distribution-panel { padding: clamp(17px, 2.2vw, 32px); border-radius: 13px; }
+.distribution-intake .distribution-nav { margin-top: 5px; }
+.distribution-intake .distribution-nav a { padding: 11px 0; }
+.distribution-intake .distribution-search { position: relative; margin: 16px 0 12px; }
+.distribution-intake .distribution-search input { padding: 9px 42px 9px 13px; min-height: 44px; border-color: #ccc9c6; }
+.distribution-search svg { position: absolute; right: 13px; top: 50%; width: 22px; height: 22px; transform: translateY(-50%); pointer-events: none; color: var(--release-muted); }
+
+.distribution-song-panel {
+  --track-cover: clamp(49px, 5.3vw, 76px);
+  --track-version: minmax(58px, 16%);
+  --track-length: minmax(46px, 12%);
+  --track-play: 40px;
+  --track-gap: clamp(7px, 1.1vw, 16px);
+}
+.distribution-intake .distribution-tracks {
+  max-height: 302px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 2px;
+  gap: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #c9beb7 transparent;
+}
+.distribution-track-columns, .distribution-intake .distribution-track {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--track-version) var(--track-length) var(--track-play);
+  align-items: center;
+  gap: var(--track-gap);
+  padding-inline: 12px;
+}
+.distribution-track-columns { min-height: 37px; color: var(--release-muted); font-size: 13px; }
+.distribution-track-columns span:first-child { padding-left: calc(19px + var(--track-gap)); }
+.distribution-intake .distribution-track {
+  border: 0;
+  border-bottom: 1px solid var(--release-line);
+  border-radius: 0;
+  padding-block: 7px;
+}
+.distribution-intake .distribution-track:has(input:checked) { border-color: transparent; border-radius: 9px; }
+.distribution-intake .distribution-track label {
+  grid-column: span 2;
+  grid-template-columns: 19px var(--track-cover) minmax(0, 1fr) minmax(58px, calc((100% - var(--track-gap)) * .21));
+  gap: var(--track-gap);
+}
+.distribution-intake .distribution-track img { width: 100%; height: clamp(40px, 4.6vw, 58px); }
+.distribution-intake .distribution-track strong { line-height: 1.3; }
+.distribution-intake .distribution-track small,
+.distribution-duration { color: var(--release-muted); font-size: clamp(12px, 1.2vw, 16px); font-variant-numeric: tabular-nums; }
+.distribution-intake .distribution-play { width: 38px; height: 38px; justify-self: end; }
+
+.distribution-platform-group { border: 0; margin: 20px 0 0; padding: 0; min-inline-size: 0; }
+.distribution-platform-group legend {
+  padding: 0 0 0 12px;
+  position: relative;
+  font-weight: 750;
+  font-size: clamp(16px, 1.65vw, 23px);
+}
+.distribution-platform-group legend::before {
+  content: '';
+  position: absolute;
+  inset: 4px auto 4px 0;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--release-red);
+}
+.distribution-intake .distribution-platforms { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 11px 0 0; gap: 10px; }
+.distribution-intake .distribution-platform {
+  grid-template-columns: 35px minmax(0, 1fr) 16px;
+  gap: 8px;
+  padding: 9px;
+  min-height: 63px;
+  border-radius: 9px;
+}
+.distribution-intake .distribution-platform:has(input:checked) { border-color: var(--release-red); }
+.distribution-intake .distribution-platform strong { font-size: clamp(12px, 1.15vw, 17px); }
+.distribution-intake .distribution-check { align-items: center; white-space: nowrap; }
+.distribution-intake .distribution-platform-mark {
+  width: 35px; height: 35px; font-size: 21px; font-weight: 800; line-height: 1;
+}
+.distribution-platform-mark:is([data-platform="spotify"], [data-platform="qq"]) { border-radius: 50%; }
+.distribution-platform-mark[data-platform="kugou"] { box-shadow: inset 0 0 0 2px #fff8; }
+.distribution-platform-mark[data-platform="amazon"] { font-size: 16px; }
+.distribution-platform-mark[data-platform="tiktok"] { text-shadow: -1px 0 #26f4ee, 1px 1px #fe2c55; }
+.distribution-back-to-songs {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: 0;
+  color: var(--release-ink);
+  font: inherit;
+  padding: 8px 0 0;
+  margin-top: 10px;
+  cursor: pointer;
+}
+.distribution-back-to-songs svg { width: 20px; height: 20px; transform: rotate(180deg); }
+
+.distribution-intake-summary { display: flex; flex-direction: column; }
+.distribution-intake-summary h2 { margin-bottom: clamp(14px, 2vw, 24px); }
+.distribution-intake-summary h3 { margin: 0; font-size: clamp(20px, 2.1vw, 32px); line-height: 1.24; overflow-wrap: anywhere; }
+.distribution-intake-summary p { color: var(--release-muted); }
+.distribution-intake-summary .distribution-recording { align-items: center; }
+.distribution-intake-summary .distribution-recording > img { flex: 0 0 auto; width: 45%; max-width: 218px; aspect-ratio: 1.26; }
+.distribution-intake-summary .distribution-artwork { height: auto; aspect-ratio: 2.8; border-radius: 9px; }
+.distribution-intake-summary audio { width: 100%; margin: 18px 0 0; height: 46px; }
+.distribution-intake-summary .distribution-selected-platforms { overflow-wrap: anywhere; }
+.distribution-intake-summary .distribution-total { font-size: clamp(23px, 2.55vw, 38px); }
+.distribution-intake-summary .distribution-button.full { gap: 12px; margin-top: auto; min-height: 48px; }
+.distribution-intake-summary > :nth-last-child(2) { margin-bottom: 18px; }
+.distribution-intake-summary .distribution-button svg { width: 23px; height: 23px; }
+.distribution-supported { display: flex; align-items: center; gap: 17px; margin-top: 26px; }
+.distribution-supported > strong { flex: none; padding-right: 17px; border-right: 1px solid #c8c2bd; }
+.distribution-supported ul { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 17px; padding: 0; margin: 0; list-style: none; }
+.distribution-supported li { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; }
+.distribution-supported .distribution-platform-mark { width: 25px; height: 25px; font-size: 15px; border-radius: 6px; }
+.distribution-supported .distribution-platform-mark:is([data-platform="spotify"], [data-platform="qq"]) { border-radius: 50%; }
+.distribution-benefits {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+  margin-top: 28px;
+  padding: 8px 4px 0;
+}
+.distribution-benefits > div { display: flex; align-items: center; gap: clamp(8px, 1.6vw, 22px); }
+.distribution-benefits > div + div { border-inline-start: 1px solid #d9d6d2; padding-inline-start: clamp(10px, 2.5vw, 36px); }
+.distribution-benefits svg { flex: none; width: clamp(28px, 3.5vw, 46px); height: clamp(28px, 3.5vw, 46px); }
+.distribution-benefits strong { font-size: clamp(15px, 1.7vw, 23px); }
+.distribution-benefits p { color: var(--release-muted); margin: 3px 0 0; font-size: clamp(12px, 1.15vw, 16px); }
+
+@media (max-width: 1150px) {
+  .distribution-intake .distribution-platforms { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .distribution-intake .distribution-grid { grid-template-columns: minmax(0, 1fr); gap: 13px; }
+  .distribution-intake .distribution-steps li { flex-direction: column; text-align: center; gap: 5px; font-size: 11px; }
+  .distribution-intake .distribution-steps li::after { display: none; }
+  .distribution-benefits { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 18px; }
+  .distribution-benefits > div + div { border-inline-start: 0; padding-inline-start: 0; }
+  .distribution-supported { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .distribution-supported > strong { padding-right: 0; border: 0; }
+}
+@media (max-width: 450px) {
+  .distribution-intake { padding-inline: 13px; }
+  .distribution-intake .distribution-my-releases { min-height: 37px; padding-inline: 9px; gap: 4px; font-size: 13px; }
+  .distribution-intake .distribution-panel { padding: 15px; }
+  .distribution-intake .distribution-steps { gap: 4px; }
+  .distribution-intake .distribution-track-columns { display: none; }
+  .distribution-intake .distribution-track { grid-template-columns: minmax(0, 1fr) 40px 33px; padding-inline: 6px; }
+  .distribution-intake .distribution-track label {
+    grid-column: auto;
+    grid-template-columns: 17px 42px minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .distribution-intake .distribution-track label :is(input,img) { grid-row: span 2; }
+  .distribution-intake .distribution-track small { grid-column: 3; }
+  .distribution-intake .distribution-play { width: 32px; height: 32px; }
+  .distribution-intake .distribution-platform { grid-template-columns: 28px minmax(0, 1fr) 15px; gap: 5px; padding: 7px; }
+  .distribution-intake .distribution-platform-mark { width: 28px; height: 28px; font-size: 17px; }
+  .distribution-supported .distribution-platform-mark { width: 24px; height: 24px; font-size: 14px; }
+}
+
+.distribution-platform-step { padding-top: clamp(19px, 2vw, 28px); }
+.distribution-platform-step .distribution-heading { margin-bottom: 14px; }
+.distribution-platform-step h1 { font-size: clamp(30px, 3.5vw, 53px); }
+.distribution-platform-step .distribution-heading p { font-size: clamp(14px, 1.45vw, 21px); }
+.distribution-platform-step .distribution-steps { margin-bottom: 23px; }
+.distribution-intake .distribution-button { font-size: clamp(14px, 1.25vw, 18px); }
+.distribution-intake-summary .distribution-button.primary { min-height: 54px; }
+.distribution-intake .distribution-track strong { font-size: clamp(14px, 1.25vw, 18px); }
+.distribution-intake .distribution-nav a { font-size: clamp(14px, 1.2vw, 18px); }
+.distribution-intake-summary .distribution-recording p,
+.distribution-intake-summary > p,
+.distribution-intake-summary .distribution-divider { font-size: clamp(14px, 1.23vw, 18px); }
+.distribution-intake-summary .distribution-divider { margin-top: 11px; padding-top: 9px; }
+.distribution-intake-summary .distribution-selected-platforms { margin-block: 2px; }
+.distribution-intake-summary > .distribution-row:nth-last-child(2) { margin-bottom: 12px; }
+.distribution-platforms small { font-size: 13px; }

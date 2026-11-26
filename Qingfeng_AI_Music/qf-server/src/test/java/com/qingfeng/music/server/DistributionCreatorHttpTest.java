@@ -131,15 +131,17 @@ class DistributionCreatorHttpTest {
     }
 
     @Test
-    void allPlatformsCost350AndCancelledOrderCannotBePaid() throws Exception {
+    void allPlatformsCost550AndCancelledOrderCannotBePaid() throws Exception {
         var owner = browser();
         var work = works.create(owner.creator(), new WorkApi.Draft("", "", "Story", "", "", "Recording two"));
         var asset = media.importAudio(owner.creator(), work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
         jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
-        var keys = List.of("spotify", "apple", "youtube", "amazon", "tiktok", "qq", "netease");
+        var keys = List.of("qq", "kugou", "kuwo", "netease", "huawei", "qishui", "spotify", "apple", "youtube", "amazon", "tiktok");
         var order = order(send(owner, "POST", ROOT + "/orders", Map.of("requestKey", UUID.randomUUID().toString(),
                 "workId", work.id(), "assetId", asset.id(), "platforms", keys, "termsVersion", DistributionService.TERMS)));
-        assertEquals(35_000, order.totalMinor());
+        assertEquals(55_000, order.totalMinor());
+        assertEquals(java.util.Set.copyOf(keys), order.platforms().stream()
+                .map(DistributionOrder.Platform::id).collect(java.util.stream.Collectors.toSet()));
         String path = ROOT + "/orders/" + order.id();
         assertEquals(DistributionOrder.Payment.CANCELLED, order(send(owner, "POST", path + "/cancel-payment", null)).payment());
         assertEquals(409, send(owner, "POST", path + "/simulate-payment", null).statusCode());

@@ -5,6 +5,8 @@ import { apiUrl, ApiError } from '../../shared/http/api-client'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { formatDate, t } from '../../shared/i18n'
 import DistributionDraft from './DistributionDraft.vue'
+import NavIcon from '../../shared/ui/NavIcon.vue'
+import { domesticPlatforms, overseasPlatforms } from './platforms'
 import PlatformMark from './PlatformMark.vue'
 import { readAccountRecordings, readAccountWorkRecordings } from './account-recordings'
 import {
@@ -50,6 +52,17 @@ let loadSequence = 0
 let lastRequest = { signature: '', key: '' }
 let autoPayId = ''
 const requestStorageKey = 'qingfeng.distribution.pending-checkout' + (distributionLocalBackend ? '.local-backend' : '')
+
+const intake = computed(() => screen.value === 'apply' && step.value < 2)
+const platformGroups = computed(() => {
+  const offers = catalog.value?.platforms ?? []
+  const offersById = new Map(offers.map(offer => [offer.id, offer]))
+  return [
+    { title: c('国内平台', 'China platforms'), offers: domesticPlatforms.flatMap(id => offersById.get(id) ?? []) },
+    { title: c('海外平台', 'International platforms'), offers: overseasPlatforms.flatMap(id => offersById.get(id) ?? [])
+      .concat(offers.filter(offer => !domesticPlatforms.includes(offer.id) && !overseasPlatforms.includes(offer.id))) },
+  ].filter(group => group.offers.length)
+})
 
 const currentSong = computed(() => order.value?.recording ?? selected.value)
 const selectedOffers = computed(() => order.value?.platforms ?? catalog.value?.platforms.filter(row => platforms.value.includes(row.id)) ?? [])
@@ -172,11 +185,13 @@ async function load() {
     }
     if (useAccountRecordings) {
       step.value = 0
-      const [result, pinned] = await Promise.all([
+      const [result, pinned, available] = await Promise.all([
         readAccountRecordings(0),
         work ? readAccountWorkRecordings(work) : [],
+        distributionApi.catalog().catch(() => undefined),
       ])
       if (turn !== loadSequence) return
+      catalog.value = available
       songs.value = [
         ...pinned.map(song => result.recordings.find(item => item.assetId === song.assetId) ?? song),
         ...result.recordings.filter(song => !pinned.some(item => item.assetId === song.assetId)),
@@ -417,17 +432,25 @@ function eventName(type: string) {
 </script>
 
 <template>
-  <div class="distribution-page">
-    <nav class="distribution-nav" :aria-label="c('发行导航', 'Distribution navigation')">
+  <div class="distribution-page" :class="{ 'distribution-intake': intake, 'distribution-platform-step': intake && step === 1 }">
+    <nav v-if="!intake" class="distribution-nav" :aria-label="c('发行导航', 'Distribution navigation')">
       <RouterLink :to="{ name: 'distribution' }" :aria-current="screen === 'apply' ? 'page' : undefined">{{ c('全球发行', 'Worldwide distribution') }}</RouterLink>
       <RouterLink :to="{ name: 'distribution-list' }" :aria-current="screen !== 'apply' ? 'page' : undefined">{{ c('我的发行', 'My releases') }}</RouterLink>
     </nav>
     <RouterLink v-if="screen === 'detail'" class="distribution-back" :to="{ name: 'distribution-list' }">‹ {{ c('我的发行', 'My releases') }}</RouterLink>
-    <h1 ref="heading" tabindex="-1">{{ title }}</h1>
-    <p v-if="distributionBrowserPreview" class="distribution-subtitle">
+    <header class="distribution-heading">
+      <div>
+        <h1 ref="heading" tabindex="-1">{{ title }}</h1>
+        <p v-if="intake">{{ c('让世界听见你的音乐', 'Let the world hear your music') }}</p>
+      </div>
+      <RouterLink v-if="intake" class="distribution-button distribution-my-releases" :to="{ name: 'distribution-list' }">
+        {{ c('我的发行', 'My releases') }} <span aria-hidden="true">↗</span>
+      </RouterLink>
+    </header>
+    <p v-if="!intake && distributionBrowserPreview" class="distribution-subtitle">
       {{ c('本地模拟。请使用示例歌曲和资料，测试订单仅保存在当前浏览器。', 'Local simulation. Use sample recordings and details. Test orders stay in this browser.') }}
     </p>
-    <p v-else-if="distributionLocalBackend" class="distribution-subtitle">
+    <p v-else-if="!intake && distributionLocalBackend" class="distribution-subtitle">
       {{ c('本地联调。支付为模拟，申请保存在隔离库，可在运营后台审核。', 'Local testing uses simulated payment. Applications are stored separately for operations review.') }}
     </p>
     <p v-if="screen === 'apply' && step === 3" class="distribution-subtitle">{{ c('所选平台共用这份发行资料。', 'The selected platforms share this application.') }}</p>
@@ -445,24 +468,29 @@ function eventName(type: string) {
         </li>
       </ol>
       <div class="distribution-grid">
-        <section v-if="step === 0" class="distribution-panel">
+        <section v-if="step === 0" class="distribution-panel distribution-song-panel">
           <h2>{{ c('选择发行歌曲', 'Choose a recording') }}</h2>
           <nav v-if="distributionLocalBackend" class="distribution-nav" :aria-label="c('录音来源', 'Recording source')">
             <RouterLink :to="{ name: 'distribution' }" :aria-current="accountSelection ? 'page' : undefined">{{ c('我的作品', 'My recordings') }}</RouterLink>
             <RouterLink :to="{ name: 'distribution', query: { source: 'preview' } }" :aria-current="!accountSelection ? 'page' : undefined">{{ c('联调歌曲', 'Test recordings') }}</RouterLink>
           </nav>
-          <p class="distribution-subtitle">{{ accountSelection
-            ? c('选择要发行的录音版本，可先试听。', 'Choose a recording version to distribute. You can preview it first.')
-            : c('选择一个录音版本进行发行。', 'Select one recording version to distribute.') }}</p>
-          <input v-model="search" class="distribution-input distribution-search" type="search" :placeholder="c('搜索歌曲名称', 'Search song titles')" :aria-label="c('搜索歌曲名称', 'Search song titles')">
+          <div class="distribution-search">
+            <input v-model="search" class="distribution-input" type="search"
+              :placeholder="c('搜索歌曲名称', 'Search song titles')" :aria-label="c('搜索歌曲名称', 'Search song titles')">
+            <NavIcon name="search"/>
+          </div>
           <div v-if="availableSongs.length" class="distribution-tracks" role="group" :aria-label="c('录音版本', 'Recording versions')">
+            <div class="distribution-track-columns" aria-hidden="true">
+              <span>{{ c('作品', 'Recording') }}</span><span>{{ c('版本', 'Version') }}</span><span>{{ c('时长', 'Length') }}</span>
+            </div>
             <div v-for="song in availableSongs" :key="song.assetId" class="distribution-track">
               <label>
                 <input v-model="selected" type="radio" name="distribution-recording" :value="song">
                 <img :src="cover(song)" alt="" @error="coverFallback">
-                <span><strong>{{ song.title }}</strong><small>{{ versionText(song) }}</small></span>
+                <strong>{{ song.title }}</strong>
+                <small>{{ versionText(song) }}</small>
               </label>
-              <span class="distribution-subtitle">{{ durationText(durations[song.assetId]) }}</span>
+              <span class="distribution-duration">{{ durationText(durations[song.assetId]) || '—' }}</span>
               <button type="button" class="distribution-play"
                 :aria-label="(selected?.assetId === song.assetId && previewPlaying ? c('暂停 ', 'Pause ') : c('试听 ', 'Preview ')) + song.title"
                 @click="preview(song)">{{ selected?.assetId === song.assetId && previewPlaying ? 'Ⅱ' : '▶' }}</button>
@@ -479,30 +507,29 @@ function eventName(type: string) {
             <button v-else-if="!distributionFormal && !accountSelection" type="button" class="distribution-button" :disabled="busy" @click="loadSamples">{{ c('载入预览歌曲', 'Load preview songs') }}</button>
           </div>
         </section>
-        <section v-else-if="step === 1 && catalog" class="distribution-panel">
+        <section v-else-if="step === 1 && catalog" class="distribution-panel distribution-platform-panel">
           <div class="distribution-row">
             <h2>{{ c('选择发行平台', 'Choose distribution platforms') }}</h2>
-            <label class="distribution-check"><input type="checkbox" :checked="allPlatforms"
+            <label v-if="catalog.platforms.length" class="distribution-check"><input type="checkbox" :checked="allPlatforms"
+              :indeterminate="platforms.length > 0 && !allPlatforms"
               @change="platforms = allPlatforms ? [] : catalog.platforms.map(row => row.id)">{{ c('全选', 'Select all') }}</label>
           </div>
-          <p class="distribution-subtitle">{{ accountSelection
-            ? c('可多选，金额为预估发行费用。', 'Select one or more platforms to estimate the release fees.')
-            : c('可多选，所选平台共用一份发行资料。', 'Select one or more platforms. They share a single application.') }}</p>
           <p v-if="!catalog.platforms.length" class="distribution-subtitle" role="status">
             {{ c('目前没有开放的发行渠道。已有订单仍可在「我的发行」查看。', 'No distribution platforms are currently available. Existing orders are still in My releases.') }}
           </p>
-          <div class="distribution-platforms">
-            <label v-for="row in catalog.platforms" :key="row.id" class="distribution-platform">
-              <PlatformMark :id="row.id"/>
-              <span><strong>{{ platformLabel(row.id) }}</strong><small>{{ yuan(row.priceMinor) }}</small></span>
-              <input v-model="platforms" type="checkbox" :value="row.id">
-            </label>
-          </div>
-          <button type="button" class="distribution-button" @click="advance(0)">{{ c('返回选曲', 'Back to songs') }}</button>
-          <div class="distribution-mobile-checkout distribution-row distribution-divider">
-            <div><small>{{ c('预计合计', 'Estimated total') }}</small><strong>{{ yuan(total) }}</strong></div>
-            <button type="button" class="distribution-button primary" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
-          </div>
+          <fieldset v-for="group in platformGroups" :key="group.title" class="distribution-platform-group">
+            <legend>{{ group.title }}</legend>
+            <div class="distribution-platforms">
+              <label v-for="row in group.offers" :key="row.id" class="distribution-platform">
+                <PlatformMark :id="row.id"/>
+                <span><strong>{{ platformLabel(row.id) }}</strong><small>{{ yuan(row.priceMinor) }}</small></span>
+                <input v-model="platforms" type="checkbox" :value="row.id">
+              </label>
+            </div>
+          </fieldset>
+          <button type="button" class="distribution-back-to-songs" @click="advance(0)">
+            <NavIcon name="arrow"/> {{ c('返回选曲', 'Back to songs') }}
+          </button>
         </section>
         <section v-else-if="step === 2 && currentSong" class="distribution-panel">
           <div class="distribution-recording">
@@ -548,20 +575,46 @@ function eventName(type: string) {
           <button v-if="distributionFormal && order" type="button" class="distribution-button full" :disabled="busy" @click="refreshPayment">{{ c('刷新支付状态', 'Refresh payment status') }}</button>
           <button type="button" class="distribution-button full" :disabled="busy" @click="cancel">{{ distributionFormal ? c('返回订单', 'Back to order') : c('取消支付', 'Cancel payment') }}</button>
         </aside>
-        <aside v-else class="distribution-panel distribution-summary">
-          <template v-if="currentSong">
+        <aside v-else class="distribution-panel distribution-summary" :class="{ 'distribution-intake-summary': intake }">
+          <template v-if="step === 0">
+            <h2>{{ c('已选作品', 'Selected recording') }}</h2>
+            <template v-if="currentSong">
+              <div class="distribution-recording">
+                <img :src="cover(currentSong)" alt="" @error="coverFallback">
+                <div><h3>{{ currentSong.title }}</h3><p>{{ versionText(currentSong) }}</p></div>
+              </div>
+              <audio ref="previewAudio" :key="currentSong.assetId" :src="recordingAudio(currentSong)" controls controlslist="nodownload" preload="metadata"
+                :aria-label="c('试听所选录音', 'Preview selected recording')"
+                @loadedmetadata="durations[currentSong.assetId] = ($event.target as HTMLAudioElement).duration"
+                @play="previewPlaying = true" @pause="previewPlaying = false" @ended="previewPlaying = false"></audio>
+            </template>
+            <p v-else class="distribution-subtitle">{{ c('选择录音后可在这里试听。', 'Select a recording to preview it here.') }}</p>
+            <button type="button" class="distribution-button primary full" :disabled="!selected || busy" @click="choosePlatforms">
+              {{ busy ? c('正在读取…', 'Loading…') : c('下一步：选择平台', 'Continue to platforms') }} <NavIcon name="arrow"/>
+            </button>
+          </template>
+          <template v-else-if="step === 1 && currentSong">
+            <h2>{{ c('订单摘要', 'Order summary') }}</h2>
+            <img class="distribution-artwork" :src="cover(currentSong)" alt="" @error="coverFallback">
+            <h3>{{ currentSong.title }}</h3>
+            <p>{{ versionText(currentSong) }}</p>
+            <div class="distribution-divider">
+              <strong>{{ c('已选 {n} 个平台', '{n} platforms selected').replace('{n}', String(selectedOffers.length)) }}</strong>
+              <p class="distribution-selected-platforms">{{ selectedOffers.map(row => platformLabel(row.id)).join(' · ') || '—' }}</p>
+            </div>
+            <div class="distribution-row distribution-divider">
+              <span>{{ c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
+            </div>
+            <button type="button" class="distribution-button primary full" :disabled="!platforms.length" @click="advance(2)">
+              {{ c('确认订单', 'Confirm order') }} <NavIcon name="arrow"/>
+            </button>
+          </template>
+          <template v-else-if="currentSong">
             <img class="distribution-artwork" :src="cover(currentSong, order)" alt="" @error="coverFallback">
             <p class="distribution-subtitle">{{ c('已选歌曲', 'Selected recording') }}</p>
             <h2>{{ currentSong.title }}</h2>
             <p class="distribution-subtitle">{{ versionText(currentSong) }}</p>
-            <audio v-if="step === 0" ref="previewAudio" :key="currentSong.assetId"
-              :src="recordingAudio(currentSong)" controls preload="metadata"
-              :aria-label="c('试听所选录音', 'Preview selected recording')"
-              @loadedmetadata="durations[currentSong.assetId] = ($event.target as HTMLAudioElement).duration"
-              @play="previewPlaying = true" @pause="previewPlaying = false" @ended="previewPlaying = false"></audio>
-          </template>
-          <p v-else class="distribution-subtitle">{{ c('选择录音后可在这里试听。', 'Select a recording to preview it here.') }}</p>
-          <template v-if="step > 0">
+
             <div class="distribution-divider">
               <div class="distribution-row"><strong>{{ c('发行平台', 'Platforms') }}</strong><strong>{{ selectedOffers.length }}</strong></div>
               <p class="distribution-subtitle">{{ selectedOffers.map(row => platformLabel(row.id)).join(' · ') || '—' }}</p>
@@ -570,11 +623,33 @@ function eventName(type: string) {
               <span>{{ order ? paymentLabel(order.payment) : c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
             </div>
           </template>
-          <button v-if="step === 0" type="button" class="distribution-button primary full" :disabled="!selected || busy"
-            @click="choosePlatforms">{{ busy ? c('正在读取…', 'Loading…') : c('下一步：选择平台', 'Continue to platforms') }}</button>
-          <button v-if="step === 1" type="button" class="distribution-button primary full distribution-desktop-checkout" :disabled="!platforms.length" @click="advance(2)">{{ c('确认订单', 'Confirm order') }}</button>
         </aside>
       </div>
+      <div v-if="step === 0 && platformGroups.length" class="distribution-supported">
+        <strong>{{ c('支持平台', 'Supported platforms') }}</strong>
+        <ul>
+          <li v-for="offer in platformGroups.flatMap(group => group.offers)" :key="offer.id">
+            <PlatformMark :id="offer.id"/> {{ platformLabel(offer.id) }}
+          </li>
+        </ul>
+      </div>
+      <section v-if="step === 1" class="distribution-benefits" :aria-label="c('发行后你将获得', 'What you get with distribution')">
+        <div>
+          <NavIcon name="layers"/>
+          <div><strong>{{ c('多平台上架', 'Release on multiple platforms') }}</strong>
+            <p>{{ c('发行到你选择的音乐平台', 'Release to the platforms you choose') }}</p></div>
+        </div>
+        <div>
+          <NavIcon name="calendar"/>
+          <div><strong>{{ c('预计 10–15 天上线', 'Estimated 10–15 days to go live') }}</strong>
+            <p>{{ c('完成提交后，预计 10–15 天在各平台上线', 'Allow about 10–15 days after submitting your release') }}</p></div>
+        </div>
+        <div>
+          <NavIcon name="checklist"/>
+          <div><strong>{{ c('发行进度可查', 'Track your release') }}</strong>
+            <p>{{ c('在我的发行中查看平台审核与上线状态', 'Check platform review and release status in My releases') }}</p></div>
+        </div>
+      </section>
     </template>
 
     <section v-else-if="!loading && screen === 'list'" class="distribution-panel">

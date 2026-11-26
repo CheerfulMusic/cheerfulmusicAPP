@@ -25,7 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Profile({"mysql", "test"})
 @ConditionalOnProperty(name = "qingfeng.distribution.enabled", havingValue = "true")
 class DistributionConfiguration {
-    private static final Set<String> PLATFORMS = Set.of("spotify", "apple", "youtube", "amazon", "tiktok", "qq", "netease");
+    private static final Set<String> PLATFORMS = Set.copyOf(DistributionService.PLATFORM_IDS);
 
     @Bean
     DistributionService distributionService(JdbcTemplate jdbc, TransactionTemplate transactions,

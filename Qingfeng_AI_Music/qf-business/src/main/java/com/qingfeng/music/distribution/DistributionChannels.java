@@ -3,6 +3,7 @@ package com.qingfeng.music.distribution;
 import com.qingfeng.music.common.exception.DomainException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -35,7 +36,14 @@ public final class DistributionChannels {
         this.defaults = new Settings(0, List.copyOf(defaults), null, null);
     }
 
-    public Settings current() { return store.latest().orElse(defaults); }
+    public Settings current() {
+        return store.latest().map(saved -> {
+            var ids = new HashSet<>(saved.channels().stream().map(Channel::id).toList());
+            var channels = new ArrayList<>(saved.channels());
+            defaults.channels().stream().filter(channel -> ids.add(channel.id())).forEach(channels::add);
+            return new Settings(saved.revision(), List.copyOf(channels), saved.updatedBy(), saved.updatedAt());
+        }).orElse(defaults);
+    }
 
     public boolean canManage(String employee) { return store.canManage(employee); }
 

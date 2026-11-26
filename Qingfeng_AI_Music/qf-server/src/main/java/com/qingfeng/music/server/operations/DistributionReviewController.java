@@ -47,7 +47,7 @@ public class DistributionReviewController {
                        @NotNull @Min(1) @Max(DistributionChannels.MAX_PRICE_MINOR) Integer priceMinor,
                        @Email @Size(max = 320) String recipient) {}
     record ChannelSettings(@NotNull @PositiveOrZero Long expectedRevision,
-                           @NotEmpty @Size(max = 7) List<@NotNull @Valid ChannelEdit> channels) {}
+                           @NotEmpty @Size(max = DistributionService.MAX_PLATFORMS) List<@NotNull @Valid ChannelEdit> channels) {}
 
     @GetMapping("/channels")
     ResponseEntity<DistributionChannels.Settings> channels(Authentication authentication) {

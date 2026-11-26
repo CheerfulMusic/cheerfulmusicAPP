@@ -33,7 +33,7 @@ export function demoClient(): OperationsClient {
 
   const channelKey = 'qf-admin-local-channels-v1'
   let settings: ChannelSettings = { revision: 0, updatedBy: null, updatedAt: null,
-    channels: ['spotify', 'apple', 'youtube', 'amazon', 'tiktok', 'qq', 'netease']
+    channels: ['qq', 'kugou', 'kuwo', 'netease', 'huawei', 'qishui', 'spotify', 'apple', 'youtube', 'amazon', 'tiktok']
       .map(id => ({ id, enabled: true, priceMinor: 5000, recipient: '' })) }
   try {
     const stored = localStorage.getItem(channelKey)

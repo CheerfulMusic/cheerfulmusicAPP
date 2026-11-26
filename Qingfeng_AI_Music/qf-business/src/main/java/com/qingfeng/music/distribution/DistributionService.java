@@ -25,10 +25,10 @@ public final class DistributionService {
     private static final int MAX_ATTACHMENT = 5 * 1024 * 1024;
     private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Set<String> AI_USES = Set.of("writing", "voice", "production", "artwork");
-    private static final List<Offer> OFFERS = List.of(
-            new Offer("spotify", UNIT_PRICE), new Offer("apple", UNIT_PRICE), new Offer("youtube", UNIT_PRICE),
-            new Offer("amazon", UNIT_PRICE), new Offer("tiktok", UNIT_PRICE), new Offer("qq", UNIT_PRICE),
-            new Offer("netease", UNIT_PRICE));
+    public static final int MAX_PLATFORMS = 11;
+    public static final List<String> PLATFORM_IDS = List.of(
+            "spotify", "apple", "youtube", "amazon", "tiktok", "qq", "netease", "kugou", "kuwo", "huawei", "qishui");
+    private static final List<Offer> OFFERS = PLATFORM_IDS.stream().map(id -> new Offer(id, UNIT_PRICE)).toList();
 
     private final DistributionRepository repository;
     private final WorkApi works;

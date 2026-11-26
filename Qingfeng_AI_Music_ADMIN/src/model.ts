@@ -22,7 +22,7 @@ export type Channel = { id: string; enabled: boolean; priceMinor: number; recipi
 export type ChannelSettings = { revision: number; channels: Channel[]; updatedBy: string | null; updatedAt: string | null }
 export const channelNames: Record<string, string> = {
   spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube Music', amazon: 'Amazon Music',
-  qq: 'QQ音乐', tiktok: 'TikTok', netease: '网易云音乐',
+  qq: 'QQ音乐', tiktok: 'TikTok', netease: '网易云音乐', kugou: '酷狗音乐', kuwo: '酷我音乐', huawei: '华为音乐', qishui: '汽水音乐',
 }
 export const channelName = (id: string) => channelNames[id] ?? id
 

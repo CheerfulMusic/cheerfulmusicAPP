@@ -1,10 +1,11 @@
 import { ApiError } from '../../shared/http/api-client'
 import { locale } from '../../shared/i18n'
 import type { Catalog, Draft, Order, Recording } from './api'
+import { domesticPlatforms, overseasPlatforms } from './platforms'
 
 const catalog: Catalog = {
   currency: 'CNY',
-  platforms: ['spotify', 'apple', 'youtube', 'amazon', 'tiktok', 'qq', 'netease'].map(id => ({ id, priceMinor: 5000 })),
+  platforms: [...domesticPlatforms, ...overseasPlatforms].map(id => ({ id, priceMinor: 5000 })),
   paymentTermsVersion: 'browser-payment-v1',
   authorizationVersion: 'browser-authorization-v1',
 }
