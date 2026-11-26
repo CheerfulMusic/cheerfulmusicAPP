@@ -3,7 +3,6 @@ package com.qingfeng.music.server.web.publicapi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.artist.ArtistProfileService.PublicProfile;
 import com.qingfeng.music.server.web.AudioResponse;
-import com.qingfeng.music.server.web.MediaCdnSigner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -17,11 +16,9 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/public/artists/{artist}")
 public class ArtistPageApiController {
     private final ArtistProfileService profiles;
-    private final MediaCdnSigner signer;
 
-    public ArtistPageApiController(ArtistProfileService profiles, MediaCdnSigner signer) {
+    public ArtistPageApiController(ArtistProfileService profiles) {
         this.profiles = profiles;
-        this.signer = signer;
     }
 
     @GetMapping
@@ -61,10 +58,6 @@ public class ArtistPageApiController {
     @GetMapping("/songs/{song}/{version}/cover")
     public ResponseEntity<Resource> cover(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version) {
-        if (signer.enabled()) {
-            var location = signer.cover(profiles.publicCoverRef(artist, song, version).storageKey());
-            if (location.isPresent()) return AudioResponse.redirect(location.get());
-        }
         return AudioResponse.from(profiles.publicCover(artist, song, version), false);
     }
 
