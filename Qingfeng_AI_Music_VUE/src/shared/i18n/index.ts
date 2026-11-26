@@ -1,7 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 import { platform } from '../../platform'
 import { english } from './en'
-import { homeBrand, homeLocale, localizedSeoLinks, siteOrigin, type Locale } from './home-seo'
+import { homeLocale, homeSeo, localizedSeoLinks, siteOrigin, type Locale } from './home-seo'
 import { discoverLocale, discoverPaths, sitePage, socialMetadata, websiteSchema } from './site-seo'
 
 export type { Locale } from './home-seo'
@@ -12,8 +12,7 @@ function savedLocale(): Locale | undefined {
     return value === 'en' || value === 'zh-CN' ? value : undefined
   } catch { return undefined }
 }
-let preferredLocale = savedLocale()
-const selected = ref<Locale>(preferredLocale ?? 'en')
+const selected = ref<Locale>(savedLocale() ?? 'en')
 export const locale = readonly(selected)
 export const discoverHref = computed(() => platform.kind === 'web' ? discoverPaths[selected.value] : '/discover')
 
@@ -40,7 +39,10 @@ export function updateDiscoverSongMetadata(path: string, metadata: SongMetadata 
 
 function updateDocument() {
   if (typeof document === 'undefined') return
-  document.documentElement.lang = selected.value
+  const landingPage = sitePage(pagePath, selected.value)
+  const pageLanguage = landingPage?.guide ? landingPage.language : selected.value
+  document.documentElement.lang = pageLanguage
+  if (platform.kind === 'web') document.title = homeSeo[pageLanguage].tabTitle
   const songMatch = pagePath.match(discoverSongPath)
   const matchingServerDocument = songMatch && discoverSong === undefined &&
     document.head.querySelector('link[data-site-seo][rel="canonical"]')?.getAttribute('href') ===
@@ -57,8 +59,8 @@ function updateDocument() {
   const songPage = songMetadata && songMatch ? {
     path: pagePath.replace(/\/$/, ''),
     language: songLanguage,
-    title: songMetadata.title + ' — ' + songMetadata.artist + ' | ' + homeBrand(songLanguage === 'en' ? '/en/' : '/'),
-    siteName: homeBrand(songLanguage === 'en' ? '/en/' : '/'),
+    title: songMetadata.title + ' — ' + songMetadata.artist + ' | ' + homeSeo[songLanguage].brand,
+    siteName: homeSeo[songLanguage].brand,
     heading: songMetadata.title,
     description: songMetadata.description.trim() || (songLanguage === 'en'
       ? 'Listen to “' + songMetadata.title + '” by ' + songMetadata.artist + ' on cheerfulmusic.'
@@ -68,9 +70,8 @@ function updateDocument() {
       en: '/en/discover/songs/' + songMatch[1] + '/' + songMatch[2],
     }),
   } : undefined
-  const page = songPage ?? sitePage(pagePath, selected.value)
-  if (page && 'guide' in page && page.guide) document.documentElement.lang = page.language
-  document.title = page?.title ?? '青风音乐'
+  const page = songPage ?? landingPage
+  if (platform.kind !== 'web') document.title = page?.title ?? '青风音乐'
   document.querySelector('meta[name="description"]')?.setAttribute(
     'content', page?.description ?? t('把你的故事唱成歌，送给重要的人。用青风音乐记录回忆，制作专属音乐礼物。'),
   )
@@ -109,7 +110,6 @@ function updateDocument() {
   if (page.path === '/') appendTag('script', { type: 'application/ld+json' }, JSON.stringify(websiteSchema))
 }
 export function setLocale(value: Locale) {
-  preferredLocale = value
   selected.value = value
   try { localStorage.setItem(localeStorageKey, value) } catch { /* Language switching still works without browser storage. */ }
   updateDocument()
@@ -120,7 +120,6 @@ export function updatePageLocale(path: string) {
   const songLocale = discoverSongPath.test(path) ? (path.startsWith('/en/') ? 'en' : 'zh-CN') : undefined
   const routeLanguage = homeLocale(path) ?? discoverLocale(path) ?? songLocale
   if (routeLanguage) selected.value = routeLanguage
-  else if (path === '/') selected.value = preferredLocale ?? 'zh-CN'
   updateDocument()
 }
 export function formatDate(value: string | number | Date): string {
