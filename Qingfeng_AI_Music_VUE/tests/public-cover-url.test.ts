@@ -62,7 +62,9 @@ it('uses the square artwork from Discover for the artist feature, list and playb
     expect(rows[0]!.get('img').attributes('src')).toBe(publicTrack(artistId, original).cover)
     expect(rows[1]!.get('img').attributes('src')).toBe(track.cover)
     await rows[1]!.trigger('click')
-    expect(player.toggle).toHaveBeenLastCalledWith(expect.objectContaining({ cover: track.cover, audio: track.audio }))
+    const artistAudio = publicTrack(artistId, sea).audio
+    expect(artistAudio).not.toBe(track.audio)
+    expect(player.toggle).toHaveBeenLastCalledWith(expect.objectContaining({ cover: track.cover, audio: artistAudio }))
   } finally {
     wrapper.unmount()
   }
