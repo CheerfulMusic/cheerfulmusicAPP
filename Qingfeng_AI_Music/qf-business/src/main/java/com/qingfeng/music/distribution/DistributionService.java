@@ -80,11 +80,8 @@ public final class DistributionService {
 
     public DistributionOrder create(String owner, String requestKey, String workId, String assetId,
                                     List<String> platformIds, String acceptedTerms) {
-        var selected = new HashSet<>(platformIds);
-        if (selected.isEmpty() || selected.size() != platformIds.size()) invalid("请选择至少一个发行平台。");
-        var platforms = catalog.platforms().stream().filter(offer -> selected.contains(offer.id()))
-                .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null)).toList();
-        if (platforms.size() != selected.size() || !catalog.paymentTermsVersion().equals(acceptedTerms)) invalid("请核对平台及服务说明。");
+        var platforms = orderPlatforms(platformIds, acceptedTerms);
+        var selected = Set.copyOf(platformIds);
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), workId, assetId, selected);
 
@@ -95,12 +92,47 @@ public final class DistributionService {
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
         files.put(FileKind.AUDIO, snapshot(media.open(owner, workId, assetId), MAX_AUDIO));
         if (coverId != null) files.put(FileKind.COVER, snapshot(covers.open(owner, workId, coverId), MAX_ATTACHMENT));
+        return insertOrder(owner, requestKey, recording(work, asset, coverId), platforms, acceptedTerms, selected, files);
+    }
+
+    /** The loopback fixture copies the already-authorized playback bytes into the isolated order. */
+    public DistributionOrder createPreviewCopy(String owner, String requestKey, Recording recording, List<String> platformIds,
+                                               String acceptedTerms, InputStream audio, InputStream cover) throws IOException {
+        if (!simulation) conflict();
+        var platforms = orderPlatforms(platformIds, acceptedTerms);
+        var selected = Set.copyOf(platformIds);
+        var previous = repository.findRequest(owner, requestKey);
+        if (previous.isPresent()) return sameRequest(previous.get(), recording.workId(), recording.assetId(), selected);
+
+        var files = new EnumMap<FileKind, Binary>(FileKind.class);
+        byte[] audioBytes = bounded(audio, MAX_AUDIO);
+        files.put(FileKind.AUDIO, new Binary(previewAudioAttachment(audioBytes), audioBytes));
+        if ((cover == null) != (recording.coverId() == null)) invalid("封面与所选录音资料不一致。");
+        if (cover != null) {
+            byte[] coverBytes = bounded(cover, MAX_ATTACHMENT);
+            files.put(FileKind.COVER, new Binary(attachment(FileKind.COVER, coverBytes), coverBytes));
+        }
+        return insertOrder(owner, requestKey, recording, platforms, acceptedTerms, selected, files);
+    }
+
+    private List<Platform> orderPlatforms(List<String> platformIds, String acceptedTerms) {
+        var selected = new HashSet<>(platformIds);
+        if (selected.isEmpty() || selected.size() != platformIds.size()) invalid("请选择至少一个发行平台。");
+        var platforms = catalog.platforms().stream().filter(offer -> selected.contains(offer.id()))
+                .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null)).toList();
+        if (platforms.size() != selected.size() || !catalog.paymentTermsVersion().equals(acceptedTerms)) invalid("请核对平台及服务说明。");
+        return platforms;
+    }
+
+    private DistributionOrder insertOrder(String owner, String requestKey, Recording recording, List<Platform> platforms,
+                                          String acceptedTerms, Set<String> selected, EnumMap<FileKind, Binary> files) {
         var now = clock.instant();
-        var order = new DistributionOrder(UUID.randomUUID().toString(), 0, recording(work, asset, coverId),
+        var cover = files.get(FileKind.COVER);
+        var order = new DistributionOrder(UUID.randomUUID().toString(), 0, recording,
                 platforms, catalog.currency(), platforms.stream().mapToInt(Platform::priceMinor).sum(), Payment.PENDING, Review.DRAFT,
-                acceptedTerms, Draft.initial(work.title()), coverId == null ? null : files.get(FileKind.COVER).attachment(),
+                acceptedTerms, Draft.initial(recording.title()), cover == null ? null : cover.attachment(),
                 null, null, List.of(new Event("CREATED", now)), now);
-        return sameRequest(repository.insertOrRead(owner, requestKey, order, files), workId, assetId, selected);
+        return sameRequest(repository.insertOrRead(owner, requestKey, order, files), recording.workId(), recording.assetId(), selected);
     }
 
     public DistributionOrder get(String owner, String id) {
@@ -380,6 +412,16 @@ public final class DistributionService {
         if (kind == FileKind.EVIDENCE && startsWith(bytes, 0x25, 0x50, 0x44, 0x46, 0x2d))
             return new Attachment("authorization.pdf", "application/pdf");
         throw new DomainException("INVALID_DISTRIBUTION", "封面支持 JPG、PNG，授权材料另支持 PDF。");
+    }
+
+    private static Attachment previewAudioAttachment(byte[] bytes) {
+        if (bytes.length >= 12 && startsWith(bytes, 0x52, 0x49, 0x46, 0x46)
+                && bytes[8] == 'W' && bytes[9] == 'A' && bytes[10] == 'V' && bytes[11] == 'E')
+            return new Attachment("recording.wav", "audio/wav");
+        if (startsWith(bytes, 0x49, 0x44, 0x33)
+                || bytes.length >= 4 && Byte.toUnsignedInt(bytes[0]) == 0xff && (bytes[1] & 0xe0) == 0xe0)
+            return new Attachment("recording.mp3", "audio/mpeg");
+        throw new DomainException("INVALID_DISTRIBUTION", "发行录音支持 MP3 或 WAV。");
     }
 
     private static boolean startsWith(byte[] bytes, int... prefix) {

@@ -1,4 +1,4 @@
-import { apiUrl, ensureCreator, requestJson, uploadForm } from '../../shared/http/api-client'
+import { apiUrl, ApiError, ensureCreator, requestJson, uploadForm } from '../../shared/http/api-client'
 import { locale } from '../../shared/i18n'
 import { platform } from '../../platform'
 import { browserDistributionApi, browserDistributionFile, sampleMedia } from './browser-preview'
@@ -40,26 +40,59 @@ export interface Order {
 
 const root = 'app/distribution'
 const path = (id: string) => root + '/orders/' + encodeURIComponent(id)
-const previewScope = { apiBase: distributionPreviewApiBase, csrf: '' }
-let previewSession: Promise<void> | undefined
+let previewSession: Promise<{ apiBase: string; csrf: string }> | undefined
 
-function ensureDistributionSession() {
-  if (!distributionLocalBackend) return ensureCreator()
-  previewSession ??= (async () => {
-    previewScope.csrf = (await requestJson<{ token: string }>('public/csrf', 'GET', undefined, 10000, previewScope)).token
-    await requestJson('public/session', 'POST', {}, 10000, previewScope)
-  })().catch(error => {
-    previewSession = undefined
-    throw error
-  })
+function resetDistributionPreviewSession() { previewSession = undefined }
+
+if (distributionLocalBackend) {
+  window.addEventListener('qingfeng:identity-changed', resetDistributionPreviewSession)
+  import.meta.hot?.dispose(() => window.removeEventListener('qingfeng:identity-changed', resetDistributionPreviewSession))
+}
+
+function ensurePreviewSession() {
+  if (!previewSession) {
+    const pending = (async () => {
+      const scope = { apiBase: distributionPreviewApiBase, csrf: '' }
+      scope.csrf = (await requestJson<{ token: string }>('public/csrf', 'GET', undefined, 10000, scope)).token
+      await requestJson('public/session', 'POST', {}, 10000, scope)
+      return scope
+    })()
+    previewSession = pending
+    void pending.catch(() => { if (previewSession === pending) resetDistributionPreviewSession() })
+  }
   return previewSession
 }
 
 export const distributionMediaUrl = (path: string) => apiUrl(path, distributionLocalBackend ? distributionPreviewApiBase : undefined)
 
 async function call<T>(url: string, method = 'GET', body?: unknown) {
-  await ensureDistributionSession()
-  return requestJson<T>(url, method, body, 30000, distributionLocalBackend ? previewScope : undefined)
+  const scope = distributionLocalBackend ? await ensurePreviewSession() : await ensureCreator()
+  return requestJson<T>(url, method, body, 30000, scope || undefined)
+}
+
+async function copyRecordingFile(workId: string, kind: 'audio' | 'covers', id: string) {
+  const response = await fetch(`${distributionPreviewApiBase}/source/${encodeURIComponent(workId)}/${kind}/${encodeURIComponent(id)}`, {
+    credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(65000),
+  })
+  if (response.status !== 200)
+    throw new ApiError(copy('录音或封面暂时无法读取，请返回选曲确认该版本仍可试听。', 'Could not read the recording or cover. Check that the selected version is still available.'), response.status)
+  return response.blob()
+}
+
+export async function createOwnedPreviewOrder(song: Recording, platforms: string[], requestKey: string,
+                                              termsVersion: string, current: () => boolean) {
+  if (!distributionLocalBackend) return
+  const [scope, audio, cover] = await Promise.all([
+    ensurePreviewSession(),
+    copyRecordingFile(song.workId, 'audio', song.assetId),
+    song.coverId ? copyRecordingFile(song.workId, 'covers', song.coverId) : undefined,
+  ])
+  if (!current()) return
+  const body = new FormData()
+  body.set('order', new Blob([JSON.stringify({ ...song, platforms, requestKey, termsVersion })], { type: 'application/json' }))
+  body.set('audio', audio, 'recording')
+  if (cover) body.set('cover', cover, 'cover')
+  return uploadForm<Order>(root + '/preview-owned-orders', body, scope)
 }
 
 const serverDistributionApi = {
@@ -81,8 +114,8 @@ const serverDistributionApi = {
   upload: async (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File) => {
     const body = new FormData()
     body.set('file', file)
-    if (distributionLocalBackend) await ensureDistributionSession()
-    return uploadForm<Order>(path(id) + '/files/' + kind + '?revision=' + revision, body, distributionLocalBackend ? previewScope : undefined)
+    const scope = distributionLocalBackend ? await ensurePreviewSession() : undefined
+    return uploadForm<Order>(path(id) + '/files/' + kind + '?revision=' + revision, body, scope)
   },
 }
 

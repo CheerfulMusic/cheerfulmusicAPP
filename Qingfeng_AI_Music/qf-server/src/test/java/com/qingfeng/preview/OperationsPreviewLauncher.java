@@ -19,6 +19,7 @@ public final class OperationsPreviewLauncher {
                 "--spring.datasource.url=jdbc:h2:mem:operations_preview;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "--spring.datasource.username=sa", "--spring.datasource.password=",
                 "--server.address=127.0.0.1", "--server.port=" + port,
+                "--spring.servlet.multipart.max-request-size=26MB",
                 "--qingfeng.invite-gate.enabled=false", "--qingfeng.distribution.preview-enabled=true",
                 "--qingfeng.operations.enabled=true",
                 "--qingfeng.distribution.preview-media-directory=" + Path.of(args[0]).toAbsolutePath());

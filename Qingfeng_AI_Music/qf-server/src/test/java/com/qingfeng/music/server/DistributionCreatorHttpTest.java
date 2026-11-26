@@ -4,6 +4,7 @@ import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.work.api.WorkApi;
+import com.qingfeng.preview.DistributionPreviewLauncher;
 import java.io.ByteArrayInputStream;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
@@ -11,6 +12,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.ObjectMapper;
@@ -27,9 +30,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:distribution_creator;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.distribution.preview-enabled=true"
+        "qingfeng.distribution.preview-enabled=true",
+        "qingfeng.distribution.preview-media-directory=."
 })
 @ActiveProfiles("test")
+@Import(DistributionPreviewLauncher.Fixture.class)
 class DistributionCreatorHttpTest {
     private static final String ROOT = "/api/app/distribution";
     private final ObjectMapper json = new ObjectMapper();
@@ -101,6 +106,31 @@ class DistributionCreatorHttpTest {
     }
 
     @Test
+    void ownedRecordingCopyRetainsTheExactVersionAndPlatformInTheIsolatedOrder() throws Exception {
+        var owner = browser();
+        var other = browser();
+        byte[] audio = new GiftWorkflowIntegrationTest().wav();
+        var spec = Map.of("requestKey", UUID.randomUUID().toString(), "workId", "account-work", "assetId", "account-v2",
+                "title", "我的录音", "version", 2, "platforms", List.of("qq"), "termsVersion", DistributionService.TERMS);
+        var copied = order(copyOwned(owner, spec, audio));
+        assertEquals(new DistributionOrder.Recording("account-work", "account-v2", "我的录音", 2, null), copied.recording());
+        assertEquals(5000, copied.totalMinor());
+        assertEquals(List.of("qq"), copied.platforms().stream().map(DistributionOrder.Platform::id).toList());
+        assertEquals(copied.id(), order(copyOwned(owner, spec, audio)).id());
+        var invalid = new java.util.HashMap<String, Object>(spec);
+        invalid.put("requestKey", UUID.randomUUID().toString());
+        assertEquals(400, copyOwned(owner, invalid, "not an audio file".getBytes(StandardCharsets.UTF_8)).statusCode());
+        assertTrue(works.list(owner.creator(), 0).isEmpty());
+        String path = ROOT + "/orders/" + copied.id();
+        assertEquals(404, send(other, "GET", path + "/files/AUDIO", null).statusCode());
+        var snapshot = owner.client().send(HttpRequest.newBuilder(uri(path + "/files/AUDIO")).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, snapshot.statusCode());
+        assertArrayEquals(audio, snapshot.body());
+        assertEquals(DistributionOrder.Payment.SIMULATED_PAID, order(send(owner, "POST", path + "/simulate-payment", null)).payment());
+    }
+
+    @Test
     void allPlatformsCost350AndCancelledOrderCannotBePaid() throws Exception {
         var owner = browser();
         var work = works.create(owner.creator(), new WorkApi.Draft("", "", "Story", "", "", "Recording two"));
@@ -116,6 +146,18 @@ class DistributionCreatorHttpTest {
     }
 
     private record Browser(HttpClient client, String csrf, String creator) {}
+
+    private HttpResponse<String> copyOwned(Browser browser, Object spec, byte[] audio) throws Exception {
+        String beginning = "--fixture\r\nContent-Disposition: form-data; name=\"order\"\r\n"
+                + "Content-Type: application/json\r\n\r\n" + json.writeValueAsString(spec)
+                + "\r\n--fixture\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"song.wav\"\r\n"
+                + "Content-Type: audio/wav\r\n\r\n";
+        var body = HttpRequest.BodyPublishers.ofByteArrays(List.of(beginning.getBytes(StandardCharsets.UTF_8), audio,
+                "\r\n--fixture--\r\n".getBytes(StandardCharsets.UTF_8)));
+        return browser.client().send(HttpRequest.newBuilder(uri(ROOT + "/preview-owned-orders"))
+                .header("X-XSRF-TOKEN", browser.csrf()).header("Content-Type", "multipart/form-data; boundary=fixture")
+                .POST(body).build(), HttpResponse.BodyHandlers.ofString());
+    }
 
     private Browser browser() throws Exception {
         var client = HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();

@@ -1,1 +1,1 @@
-export const distributionPreviewApiBase = '/__distribution-preview/api'
+export const distributionPreviewApiBase = '/api/__distribution-preview'

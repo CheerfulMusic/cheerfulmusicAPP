@@ -1,6 +1,7 @@
 package com.qingfeng.preview;
 
 import com.qingfeng.music.cover.api.CoverApi;
+import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.MusicApplication;
@@ -11,6 +12,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.List;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -18,7 +22,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /** Local browser preview. This class and its sample endpoint are absent from the server JAR. */
 public final class DistributionPreviewLauncher {
@@ -33,12 +39,13 @@ public final class DistributionPreviewLauncher {
                 "--spring.datasource.url=jdbc:h2:mem:distribution_preview;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "--spring.datasource.username=sa", "--spring.datasource.password=",
                 "--server.address=127.0.0.1", "--server.port=" + port,
+                "--spring.servlet.multipart.max-request-size=26MB",
                 "--qingfeng.invite-gate.enabled=false", "--qingfeng.distribution.preview-enabled=true",
                 "--qingfeng.distribution.preview-media-directory=" + Path.of(args[0]).toAbsolutePath());
     }
 
     @TestConfiguration(proxyBeanMethods = false)
-    static class Fixture {
+    public static class Fixture {
         @Bean
         SampleRecordings sampleRecordings(WorkApi works, MediaApi media, CoverApi covers, JdbcTemplate jdbc,
                                           DistributionService distribution,
@@ -50,6 +57,25 @@ public final class DistributionPreviewLauncher {
     @RestController
     record SampleRecordings(WorkApi works, MediaApi media, CoverApi covers, JdbcTemplate jdbc,
                             DistributionService distribution, Path sampleDirectory) {
+        record OwnedOrder(@NotBlank @Size(max = 64) String workId, @NotBlank @Size(max = 64) String assetId,
+                          @NotBlank @Size(max = 200) String title, @Positive Integer version,
+                          @Size(max = 64) String coverId, @NotEmpty @Size(max = 7) List<@NotBlank String> platforms,
+                          @NotNull @Pattern(regexp = "[0-9a-fA-F-]{36}") String requestKey,
+                          @NotBlank @Size(max = 40) String termsVersion) {}
+
+        @PostMapping(path = "/api/app/distribution/preview-owned-orders", consumes = "multipart/form-data")
+        DistributionOrder createOwned(@AuthenticationPrincipal CreatorPrincipal creator,
+                                      @Valid @RequestPart("order") OwnedOrder order,
+                                      @RequestPart("audio") MultipartFile audio,
+                                      @RequestPart(value = "cover", required = false) MultipartFile cover) throws IOException {
+            var recording = new DistributionOrder.Recording(order.workId(), order.assetId(), order.title(),
+                    order.version(), order.coverId());
+            try (var recordingStream = audio.getInputStream(); var coverStream = cover == null ? null : cover.getInputStream()) {
+                return distribution.createPreviewCopy(creator.id(), order.requestKey(), recording, order.platforms(),
+                        order.termsVersion(), recordingStream, coverStream);
+            }
+        }
+
         @PostMapping("/api/app/distribution/preview-songs")
         synchronized DistributionService.Songs seed(@AuthenticationPrincipal CreatorPrincipal creator) throws IOException {
             String owner = creator.id();
