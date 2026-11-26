@@ -66,6 +66,7 @@ class AgentChatFlowIntegrationTest {
                 if (text.equals("你好")) return new AgentChatModel.Plan("chat", Map.of(), "你好，今天想聊些什么？");
                 if (text.contains("先写歌词")) return new AgentChatModel.Plan("generate_lyrics", Map.of("text", text, "mode", "new", "language", "yue"), "我来写歌词。");
                 if (text.equals("请润色副歌，让语气更温柔")) return new AgentChatModel.Plan("generate_lyrics",Map.of("mode","new","text",text),"");
+                if (text.equals("请修改当前歌曲的音频片段，替换副歌的第一句")) return new AgentChatModel.Plan("modify_section", Map.of("section","校园里的合成歌词", "replacementLyrics","新的合成歌词","startS",10,"endS",20),"");
                 if (text.equals("请改写当前作品的歌词，让副歌更温柔")) return new AgentChatModel.Plan("generate_lyrics",Map.of("text",text),"");
                 if (text.contains("副歌")) return new AgentChatModel.Plan("generate_lyrics", Map.of("text", text, "mode", "rewrite", "revisionId", context.song().revisionId()), "我来改副歌。");
                 if (text.contains("女声")) return new AgentChatModel.Plan("set_style", Map.of("vocal", "FEMALE", "bpm", 90), "调整演唱设置。");
@@ -675,6 +676,27 @@ class AgentChatFlowIntegrationTest {
         assertEquals(4,count("SELECT remaining_turns FROM agent_chat_allowance WHERE creator_id=?",user.creator()));
         assertEquals(-1,count("SELECT SUM(amount) FROM credit_ledger WHERE owner_id=? AND reference_id LIKE 'agent-chat:%'",user.creator()));
         evidence("read-only-paid-chat",user,0,0,0,0,0,0,1);
+    }
+
+    @Test void aSectionEditQuotesTheMusicPriceForTheSelectedRecordingBeforeSubmission() throws Exception {
+        var user = browser();
+        var card = fixtureCard(user);
+        String work = card.path("songId").asText();
+        String revision = card.path("revisionId").asText();
+        var queued = approve(user, ok(fromTab(user, "轻快流行", UUID.randomUUID().toString(), entry(card, "GENERATE_SONG"))));
+        String originalTask = queued.path("taskId").asText();
+        byte[] wave = java.util.HexFormat.of().parseHex("524946462800000057415645666d74201000000001000100401f0000803e000002001000646174610400000000000000");
+        String audio = media.store(originalTask, work, new ByteArrayInputStream(wave));
+        db.update("UPDATE generation_task SET status='SUCCEEDED',asset_id=? WHERE id=?", audio, originalTask);
+        assertEquals(audio, state(user).path("songCard").path("assetId").asText());
+        assertTrue(media.matchesGenerationRevision(user.creator(), work, audio, revision));
+        var response = lastText(say(user, "请修改当前歌曲的音频片段，替换副歌的第一句"));
+        var quote = response.path("creationQuote");
+        assertEquals("modify_section", quote.path("action").asText(), response::toString);
+        assertEquals(5, quote.path("credits").asLong());
+        assertEquals(revision, quote.path("revisionId").asText());
+        assertEquals(audio, quote.path("assetId").asText());
+        evidence("section-edit-quote", user, 1, 0, 0, 1, -5, 0);
     }
 
     @Test void plannerCannotSkipRewriteQuoteByOmittingMode() throws Exception {

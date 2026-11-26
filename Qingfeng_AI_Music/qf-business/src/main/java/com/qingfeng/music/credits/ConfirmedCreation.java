@@ -7,7 +7,11 @@ import java.util.function.Supplier;
 
 /** A server-issued quote, active only while dispatching its one approved business request. */
 public record ConfirmedCreation(String owner, String work, String revision, long workVersion,
-                                Kind kind, String key, long credits) {
+                                Kind kind, String key, long credits, String assetId) {
+    public ConfirmedCreation(String owner, String work, String revision, long workVersion, Kind kind, String key, long credits) {
+        this(owner, work, revision, workVersion, kind, key, credits, null);
+    }
+
     private static final ThreadLocal<ConfirmedCreation> ACTIVE = new ThreadLocal<>();
 
     public static ConfirmedCreation current() { return ACTIVE.get(); }
