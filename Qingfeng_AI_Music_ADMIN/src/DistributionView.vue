@@ -4,6 +4,7 @@ import { distributionQueueLink, distributionTodoLabels, orderLink } from './mode
 import type { Distribution, DistributionFilters, DistributionStage, DistributionSummary, OperationsClient, Progress, Review } from './model'
 import { RequestError } from './client'
 import { channelName as channel, channelNames } from './model'
+import DistributionSubmission from './DistributionSubmission.vue'
 
 const props = defineProps<{ client: OperationsClient; orderId?: string; initialStage?: DistributionStage | ''; initialPlatform?: string; canViewPayments: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -31,7 +32,6 @@ const stageNames: Record<DistributionStage, string> = {
 const reviewNames: Record<Review, string> = { DRAFT: '待填资料', SUBMITTED: '待审核', NEEDS_CHANGES: '待补件', APPROVED: '已通过', REJECTED: '已驳回' }
 const progressNames: Record<Progress, string> = { WAITING_REVIEW: '待审核', CHECKING: '待投递', DELIVERED: '已送平台', LIVE: '已上架', FAILED: '平台失败' }
 const downloadFile = (url: string) => url.startsWith('/api/admin/') ? url + '&download=true' : url
-const rightsNames: Record<string, string> = { owned: '自有或已获授权', licensed: '第三方授权', cover: '翻唱或改编' }
 const paymentNames: Record<string, string> = {
   PENDING: '待支付', SIMULATED_PAID: '模拟已付', PAID: '支付成功', CANCELLED: '已取消', FAILED: '支付失败',
   EXPIRED: '已过期', REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款',
@@ -251,27 +251,8 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
       </section>
       <section v-if="!current.draft" class="panel empty">创作者尚未提交发行资料。</section>
       <div v-else class="editor-grid distribution-detail">
-        <section class="panel summary">
-          <h2>送审资料</h2>
-          <dl>
-            <dt>主要艺人</dt><dd>{{ current.draft.artist }}</dd><dt>申请人</dt><dd>{{ current.draft.applicant }}</dd>
-            <dt>联系邮箱</dt><dd>{{ current.draft.email || '—' }}</dd>
-            <dt>国家或地区</dt><dd>{{ current.draft.country || '—' }}</dd>
-            <dt>语言与曲风</dt><dd>{{ current.draft.language }} · {{ current.draft.genre }}</dd>
-            <dt>显式内容</dt><dd>{{ current.draft.explicit === null ? '—' : current.draft.explicit ? '有' : '无' }}</dd>
-            <dt>期望发行日</dt><dd>{{ current.draft.requestedDate || '—' }}</dd>
-            <dt>词曲署名</dt><dd>{{ current.draft.lyricist || '—' }} / {{ current.draft.composer || '—' }}</dd>
-            <dt>授权声明</dt><dd>{{ current.draft.authorizationVersion || '—' }}</dd>
-            <dt>录音权利人</dt><dd>{{ current.draft.recordingOwner }}</dd>
-            <dt>词曲权利人</dt><dd>{{ current.draft.compositionOwner }}</dd>
-            <dt>歌曲权利来源</dt><dd>{{ rightsNames[current.draft.rights] ?? '—' }}</dd>
-            <dt>封面权利来源</dt><dd>{{ rightsNames[current.draft.coverRights] ?? '—' }}</dd>
-            <dt>AI 参与</dt><dd>{{ current.draft.aiUses.join('、') || '—' }}</dd>
-            <dt>发行封面</dt><dd><a v-if="current.cover" class="link" :href="current.cover" target="_blank" rel="noopener">查看封面</a><span v-else>—</span></dd>
-            <dt>授权附件</dt><dd><a v-if="current.evidence" class="link" :href="current.evidence">下载附件</a><span v-else>—</span></dd>
-          </dl>
-          <p v-if="current.reviewNote" class="quiet">审核说明为 {{ current.reviewNote }}</p>
-        </section>
+        <DistributionSubmission :draft="current.draft" :cover="current.cover" :evidence="current.evidence"
+          :review-note="current.reviewNote" />
         <section class="panel summary">
           <p v-if="reviewBlocked" role="status">当前为{{ paymentNames[current.payment] ?? current.payment }}，审核和渠道操作已暂停。</p>
           <template v-else-if="current.review === 'SUBMITTED'">
