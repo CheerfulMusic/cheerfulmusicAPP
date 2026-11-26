@@ -45,6 +45,7 @@ public class MyBatisMediaRepository implements MediaRepository {
  public void keepOriginal(String work,String asset){mapper.ensureSelection(work,asset,1);}
  public Optional<Stored> find(String work,String id){return Optional.ofNullable(mapper.find(work,id)).map(r->new Stored(asset(r),r.storageKey));}
  public List<Asset> list(String work){return mapper.list(work).stream().map(this::asset).toList();}
+ public List<Stored> repairCandidates(String work,String task){return mapper.repairCandidates(work,task).stream().map(r->new Stored(asset(r),r.storageKey)).toList();}
  public Optional<Stored> findGenerated(String task){return Optional.ofNullable(mapper.generated(task)).map(r->new Stored(asset(r),r.storageKey));}
  public Optional<Stored> findGenerated(String task,String candidate){return Optional.ofNullable(mapper.candidate(task,candidate)).map(r->new Stored(asset(r),r.storageKey));}
  public Stored insertGenerated(Asset a,String key,String task){return insertCandidate(a,key,task,"primary",null);}

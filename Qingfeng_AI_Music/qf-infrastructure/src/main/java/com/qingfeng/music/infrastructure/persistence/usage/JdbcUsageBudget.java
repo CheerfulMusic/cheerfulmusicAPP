@@ -103,6 +103,9 @@ public final class JdbcUsageBudget implements UsageBudget {
             jdbc.update("INSERT INTO model_usage_reservation(kind,work_id,request_key,owner_id,usage_day,created_at) VALUES(?,?,?,?,?,?)",kind.name(),work,key,owner,java.sql.Date.valueOf(day),Timestamp.from(clock.instant()));
         });
     }
+    @Override public void retryArchive(java.util.function.BooleanSupplier transition) {
+        transactions.executeWithoutResult(tx -> UsageBudget.super.retryArchive(transition));
+    }
     @Override
     public void reserveArchiveRetry() {
         if (musicPermits!=null && !musicPermits.take(limits.get(Kind.MUSIC).concurrentGlobal(),()->active(Kind.MUSIC,null)))

@@ -21,15 +21,62 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
     }
     public Asset importAudio(String owner,String work,InputStream input){works.get(owner,work);return save(work,"IMPORTED",null,input);}
     public String store(String task,String work,InputStream input){
-        var existing=repository.findGenerated(task);
-        if(existing.isPresent())return existing.get().asset().id();
-        return save(work,"GENERATED",task,input).id();
+        return storeCandidate(task,work,"primary",null,input);
     }
-    public Optional<String> existingCandidate(String task,String candidate){return repository.findGenerated(task,candidate).map(s->s.asset().id());}
-    public String storeCandidate(String task,String work,String candidate,com.qingfeng.music.generation.application.port.MusicProvider.AudioInfo source,InputStream input){
-        var existing=repository.findGenerated(task,candidate);
-        if(existing.isPresent())return existing.get().asset().id();
-        return save(work,"GENERATED",task,input,candidate,source).id();
+
+    public Optional<String> existingCandidate(String task,String candidate) {
+        return repository.findGenerated(task,candidate).filter(this::intact).map(row -> row.asset().id());
+    }
+
+    public boolean needsRepair(String work, String task) {
+        return repository.repairCandidates(work,task).stream().anyMatch(row -> !intact(row));
+    }
+
+    public String storeCandidate(String task,String work,String candidate,com.qingfeng.music.generation.application.port.MusicProvider.AudioInfo source,InputStream input) {
+        var existing = repository.findGenerated(task, candidate);
+        if (existing.isEmpty()) return save(work,"GENERATED",task,input,candidate,source).id();
+        var row = existing.get();
+        if (!work.equals(row.asset().workId())) throw new IllegalStateException("音频归档任务与作品不匹配");
+        if (intact(row)) return row.asset().id();
+        try {
+            var staged = files.stageRepair(row.storageKey(), input);
+            try { restore(row, staged); }
+            finally { files.discard(staged.key()); }
+            return row.asset().id();
+        } catch (IOException error) { throw unavailable(error); }
+    }
+
+    private void restore(MediaRepository.Stored row, MediaFileStore.Saved staged) throws IOException {
+        var asset = row.asset();
+        if (staged.size() != asset.byteSize() || !asset.sha256().equalsIgnoreCase(staged.sha256())
+                || !asset.contentType().equals(staged.contentType()))
+            throw new DomainException("ARCHIVE_CONTENT_CHANGED","供应商返回的音频与原录音不符，请核对原任务。");
+        files.restore(row.storageKey(), staged);
+        if (!intact(row)) throw new IOException("恢复后音频完整性核验失败");
+    }
+
+    private boolean intact(MediaRepository.Stored row) {
+        if (!files.exists(row.storageKey())) return false;
+        try (var input = files.open(row.storageKey())) {
+            var hash = java.security.MessageDigest.getInstance("SHA-256");
+            long size = 0;
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                size += count;
+                if (size > row.asset().byteSize()) return false;
+                hash.update(buffer, 0, count);
+            }
+            return size == row.asset().byteSize() && HexFormat.of().formatHex(hash.digest()).equalsIgnoreCase(row.asset().sha256());
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        } catch (IOException error) { throw unavailable(error); }
+    }
+
+    private static DomainException unavailable(IOException error) {
+        var failure = new DomainException("MEDIA_STORAGE_UNAVAILABLE","音频归档暂不可用，请稍后重试。");
+        failure.initCause(error);
+        return failure;
     }
     private Asset save(String work,String origin,String task,InputStream input){
         return save(work,origin,task,input,"primary",null);
@@ -46,6 +93,10 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
             try{effective=task==null?repository.register(asset,saved.key(),null,MAX_AUDIO):repository.registerCandidate(asset,saved.key(),task,MAX_AUDIO,candidate,source);}
             catch(MediaRepository.RegistrationFailure error){rollback=error.rolledBack();throw error;}
             finally{if(task!=null)logArchiveStep(task,candidate,MediaFileStore.Stage.REGISTER,System.nanoTime()-registrationStarted);}
+            if (task != null && !intact(effective)) {
+                if (effective.storageKey().equals(saved.key())) throw new IOException("新归档未通过完整性核验");
+                restore(effective, saved);
+            }
             return effective.asset();
         }catch(IOException e){
             var failure=new DomainException("MEDIA_STORAGE_UNAVAILABLE","音频保存失败，可以稍后重试");

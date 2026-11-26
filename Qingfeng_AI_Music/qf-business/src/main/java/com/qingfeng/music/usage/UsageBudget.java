@@ -10,6 +10,11 @@ public interface UsageBudget {
     }
     /** A failed archive becomes active again without a new payment or daily reservation. */
     default void reserveArchiveRetry() {}
+    default void retryArchive(java.util.function.BooleanSupplier transition) {
+        reserveArchiveRetry();
+        if (!transition.getAsBoolean()) throw new com.qingfeng.music.common.exception.DomainException(
+                "ARCHIVE_RETRY_CONFLICT","该任务不支持仅重试音频保存，请刷新状态");
+    }
     /** 必须先锁准入行，再原子撤销尚未提交的任务；避免与生成准入形成逆向锁序。 */
     default boolean cancelMusic(String work,String requestKey,java.util.function.BooleanSupplier cancel){return cancel.getAsBoolean();}
 }

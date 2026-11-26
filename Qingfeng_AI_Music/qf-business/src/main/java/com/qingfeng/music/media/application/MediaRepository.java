@@ -11,6 +11,9 @@ public interface MediaRepository extends com.qingfeng.music.media.api.MediaCapac
     void insert(Asset asset,String storageKey);
     Optional<Stored> find(String work,String id);
     List<Asset> list(String work);
+    default List<Stored> repairCandidates(String work,String task) {
+        return findGenerated(task).filter(row -> work.equals(row.asset().workId())).stream().toList();
+    }
     Optional<Stored> findGenerated(String task);
     default Optional<Stored> findGenerated(String task,String candidate){return candidate.equals("primary")?findGenerated(task):Optional.empty();}
     default Stored registerCandidate(Asset asset,String key,String task,long reserved,String candidate,com.qingfeng.music.generation.application.port.MusicProvider.AudioInfo source){

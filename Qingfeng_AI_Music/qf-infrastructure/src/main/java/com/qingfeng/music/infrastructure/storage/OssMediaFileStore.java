@@ -68,6 +68,15 @@ public final class OssMediaFileStore implements MediaFileStore {
             };
         }catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
+    @Override public void restore(String value, Saved staged) throws IOException {
+        var metadata = new ObjectMetadata();
+        metadata.setContentLength(staged.size());
+        metadata.setContentType(staged.contentType());
+        metadata.setObjectAcl(CannedAccessControlList.Private);
+        try (var content = open(staged.key())) {
+            client.putObject(new PutObjectRequest(bucket, key(value), content, metadata));
+        } catch (RuntimeException failure) { throw new UploadFailure(failure); }
+    }
     public boolean exists(String value){try{return client.doesObjectExist(bucket,key(value));}catch(RuntimeException e){throw new DomainException("MEDIA_STORAGE_UNAVAILABLE","云端音频暂不可用");}}
     public void discard(String value)throws IOException{try{client.deleteObject(bucket,key(value));}catch(RuntimeException e){throw new IOException("云端音频清理失败");}}
     private String key(String value){if(value==null||!value.matches("[0-9a-f-]{36}\\.(wav|mp3)"))throw new IllegalArgumentException("非法存储标识");return prefix+value;}

@@ -89,6 +89,7 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             var row=owners.get(0);
             lockCreator(row[0]);
             jdbc.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='LYRICS' FOR UPDATE",String.class);
+            if(mapper.finishRepair(task,token,asset,now)==1)return;
             if(mapper.succeeded(task,token,asset,now)==1){
                 lyricFreeAllowance.grantMusic(row[0],row[1],task);
                 automaticCover.accept(task);
@@ -111,6 +112,7 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     }
     /** 以 creator 行的排他锁作为任务失败事务的第一把锁，与 cancelMusic / 账本保持一致。 */
     private void lockCreator(String owner){ if(owner!=null && !owner.isBlank()) jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner); }
+    public boolean repairArchive(String work,String task,Instant now) { return mapper.repair(work,task,now)==1; }
     public boolean retryArchive(String work,String task,Instant now) { return mapper.retry(work,task,now)==1; }
     public boolean closeChecking(String work,String task,Instant now){return mapper.closeChecking(work,task,now,now.minusSeconds(180))==1;}
     public String attempt(String task,String phase,Instant now) { String id=UUID.randomUUID().toString();mapper.attempt(id,task,phase,now);return id; }

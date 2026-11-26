@@ -30,6 +30,7 @@ public interface ExecutionRepository {
     void archiveFailed(String task, String token, int attempts, boolean terminal, Instant now, Instant next);
     void succeeded(String task, String token, String asset, Instant now);
     void failed(String task, String token, String code, Instant now);
+    default boolean repairArchive(String work,String task,Instant now){return false;}
     boolean retryArchive(String work, String task, Instant now);
     default boolean closeChecking(String work,String task,Instant now){return false;}
     String attempt(String task, String phase, Instant now);

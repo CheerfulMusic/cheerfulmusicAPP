@@ -66,6 +66,8 @@ public interface ExecutionMapper {
     void saving(@Param("id")String id,@Param("token")String token,@Param("url")String url,@Param("now")Instant now);
     @Update("UPDATE generation_task SET audio_url=#{url} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")
     void refreshUrl(@Param("id")String id,@Param("token")String token,@Param("url")String url);
+    @Update("UPDATE generation_task SET status='SUCCEEDED',last_error_code=NULL,updated_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING' AND asset_id=#{asset}")
+    int finishRepair(@Param("id")String id,@Param("token")String token,@Param("asset")String asset,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status=#{status},archive_attempts=#{attempts},last_error_code='AUDIO_ARCHIVE_FAILED',updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")
     void archiveFailed(@Param("id")String id,@Param("token")String token,@Param("attempts")int attempts,@Param("status")String status,@Param("now")Instant now,@Param("next")Instant next);
     @Update("UPDATE generation_task SET status='SUCCEEDED',asset_id=#{asset},last_error_code=NULL,updated_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")
@@ -74,6 +76,8 @@ public interface ExecutionMapper {
     int failed(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='SAVING',archive_attempts=0,last_error_code=NULL,next_attempt_at=#{now},updated_at=#{now} WHERE id=#{id} AND work_id=#{work} AND status='FAILED' AND last_error_code='AUDIO_ARCHIVE_FAILED' AND provider_task_id IS NOT NULL AND audio_url IS NOT NULL")
     int retry(@Param("work")String work,@Param("id")String id,@Param("now")Instant now);
+    @Update("UPDATE generation_task SET status='SAVING',archive_attempts=0,last_error_code=NULL,next_attempt_at=#{now},updated_at=#{now} WHERE id=#{id} AND work_id=#{work} AND status='SUCCEEDED' AND asset_id IS NOT NULL AND provider_task_id IS NOT NULL AND audio_url IS NOT NULL")
+    int repair(@Param("work")String work,@Param("id")String id,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='FAILED',last_error_code='CHECKING_CLOSED',updated_at=#{now},lease_token=NULL,lease_until=NULL WHERE work_id=#{work} AND id=#{id} AND status='SUBMISSION_UNKNOWN' AND provider_task_id IS NULL AND updated_at<=#{cutoff} AND (lease_until IS NULL OR lease_until<=#{now})")
     int closeChecking(@Param("work")String work,@Param("id")String id,@Param("now")Instant now,@Param("cutoff")Instant cutoff);
     @Insert("INSERT INTO generation_attempt(id,task_id,phase,outcome,started_at) VALUES(#{id},#{task},#{phase},'STARTED',#{now})")
