@@ -34,6 +34,19 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private volatile PayPalCheckoutGateway sharedGateway;
     private PaymentInbox inbox;
     private PaymentRiskService risks;
+    private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
+        this.releaseAttempts = attempts;
+    }
+
+    boolean distributionPurchasingReady() { return ready() && !localLive() && acceptingNewOrders && inboxEnabled && inbox != null; }
+    String distributionMerchant() { return merchantId; }
+    String distributionEnvironment() { return environment; }
+    String distributionReturnPage(String id) {
+        return java.net.URI.create(returnBase).resolve("/distribution/orders/" + id + "/apply").toString();
+    }
     @Value("${qingfeng.payment.inbox.enabled:true}") private boolean inboxEnabled=true;
     @org.springframework.beans.factory.annotation.Autowired
     void infrastructure(PaymentInbox inbox,PaymentRiskService risks){this.inbox=inbox;this.risks=risks;}
@@ -319,6 +332,11 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
                 var snapshot=gateway().retrieve(remote);
                 if(!resource.equals(snapshot.captureId()))throw new IllegalStateException("Capture correlation mismatch");
                 String order=snapshot.reference();
+                if (order.matches(DistributionCheckoutAttempts.PAYPAL_PREFIX + "[0-9a-f]{32}")) {
+                    var attempts = releaseAttempts == null ? null : releaseAttempts.getIfAvailable();
+                    if (attempts == null) throw new IllegalStateException("Distribution checkout settlement unavailable");
+                    return attempts.paypalEvent(inbox, event, snapshot);
+                }
                 var local=db.queryForMap("SELECT * FROM payment_order WHERE id=? AND provider=?",order,provider());
                 legacyBoundary().requireMutable(local);
                 correlatedNewOrder=true;
@@ -619,6 +637,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         if(!ready())return;
         var warnings=new TreeMap<String,Integer>();
         try{
+            if (releaseAttempts != null) releaseAttempts.ifAvailable(attempts -> attempts.reconcilePending(true));
             var activation=legacyBoundary().activation();String boundary=activation==null?"":" AND created_at>?";
             Object[] arguments=activation==null?new Object[]{provider()}:new Object[]{provider(),activation};
             db.update("UPDATE payment_order SET status='CREATION_UNKNOWN',failure_code='CREATE_PROCESS_INTERRUPTED' WHERE provider=? AND status='CREATING' AND provider_link_id IS NULL AND created_at<TIMESTAMPADD(MINUTE,-5,CURRENT_TIMESTAMP)"+boundary,arguments);

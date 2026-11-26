@@ -122,7 +122,41 @@ const serverDistributionApi = {
 
 export const distributionApi: typeof serverDistributionApi = distributionBrowserPreview ? browserDistributionApi : serverDistributionApi
 
-export const distributionCheckout = (id: string) => call<{ order: Order; checkoutUrl: string | null }>(path(id) + '/checkout', 'POST')
+export type CheckoutMethod = 'WECHAT_PAY' | 'CARD' | 'APPLE_PAY' | 'PAYPAL'
+export interface CheckoutOption {
+  method: CheckoutMethod
+  currency: 'CNY' | 'USD'
+  amountMinor: number
+  platformAmounts: Record<string, number>
+}
+export interface CheckoutAttempt extends CheckoutOption {
+  id: string
+  actualMethod: CheckoutMethod | null
+  status: 'CREATING' | 'OPEN' | 'CAPTURING' | 'CLOSED' | 'EXPIRED' | 'FAILED' | 'PAID'
+}
+export interface CheckoutView {
+  order: Order
+  checkoutUrl: string | null
+  options?: CheckoutOption[]
+  attempt?: CheckoutAttempt | null
+  captureReady?: boolean
+}
+export const distributionPaymentOptions = (platforms: string[]) =>
+  call<{ multichannel: boolean; options: CheckoutOption[] }>(root + '/payment-options?' + new URLSearchParams({ platforms: platforms.join(',') }))
+export const distributionPayment = (id: string) => call<CheckoutView>(path(id) + '/payment')
+export const distributionCheckout = (id: string, choice?: CheckoutOption) =>
+  call<CheckoutView>(path(id) + '/checkout', 'POST', choice ? { method: choice.method, amountMinor: choice.amountMinor } : undefined)
+export const distributionCapture = (id: string, attemptId: string) =>
+  call<CheckoutView>(path(id) + '/checkout/capture', 'POST', { attemptId })
+export const distributionCloseCheckout = (id: string, attemptId: string) =>
+  call<CheckoutView>(path(id) + '/checkout/close', 'POST', { attemptId })
+
+export const checkoutMethodLabel = (method: CheckoutMethod) => ({
+  WECHAT_PAY: copy('微信支付', 'WeChat Pay'), CARD: copy('银行卡', 'Card'),
+  APPLE_PAY: 'Apple Pay', PAYPAL: 'PayPal',
+})[method]
+export const checkoutMoney = (minor: number, currency: string) =>
+  currency === 'CNY' ? yuan(minor) : 'US$' + (minor / 100).toLocaleString(locale.value, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 export const distributionFile = (order: Order, kind: 'AUDIO' | 'COVER' | 'EVIDENCE') =>
   distributionBrowserPreview ? browserDistributionFile(order, kind) : distributionMediaUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)

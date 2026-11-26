@@ -106,9 +106,13 @@ public final class StripeCheckoutGateway {
     }
 
     JsonNode createDistributionSession(String orderId, long amountMinor, String currency) {
-        verifyNewPurchase("wechat_pay", currency);
-        String reference = DistributionPayments.REFERENCE_PREFIX + orderId;
-        var fields = sessionFields(reference, "Music release distribution", BigDecimal.valueOf(amountMinor, 2), currency, "wechat_pay");
+        return createDistributionAttempt(orderId, DistributionPayments.REFERENCE_PREFIX + orderId,
+                amountMinor, currency, "wechat_pay");
+    }
+
+    JsonNode createDistributionAttempt(String orderId, String reference, long amountMinor, String currency, String method) {
+        verifyNewPurchase(method, currency);
+        var fields = sessionFields(reference, "Music release distribution", BigDecimal.valueOf(amountMinor, 2), currency, method);
         String origin = URI.create(returnUrl(true).replace("{CHECKOUT_SESSION_ID}", "session-placeholder"))
                 .resolve("/").toString();
         String orderPage = origin + "distribution/orders/" + orderId + "/apply";
@@ -197,6 +201,11 @@ public final class StripeCheckoutGateway {
         // balance_transactions is already an array of objects, not an expandable list.
         return get("/disputes/" + safeId(disputeId), "expand%5B%5D=charge");
     }
+    JsonNode retrievePaymentIntent(String id) {
+        verifyAccount();
+        return get("/payment_intents/" + safeId(id), "expand%5B%5D=latest_charge");
+    }
+
     public JsonNode retrieveCharge(String chargeId) {
         verifyAccount();
         return get("/charges/" + safeId(chargeId), null);

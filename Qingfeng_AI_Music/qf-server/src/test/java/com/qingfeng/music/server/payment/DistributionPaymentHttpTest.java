@@ -352,7 +352,8 @@ class DistributionPaymentHttpTest {
                 }
                 new ResourceDatabasePopulator(new ClassPathResource("db/distribution/V1__orders_and_payments.sql"),
                         new ClassPathResource("db/distribution/V2__operations_workbench.sql"),
-                        new ClassPathResource("db/distribution/V3__channel_management.sql")).execute(source);
+                        new ClassPathResource("db/distribution/V3__channel_management.sql"),
+                        new ClassPathResource("db/distribution/V4__checkout_attempts.sql")).execute(source);
             };
         }
     }
@@ -362,6 +363,7 @@ class DistributionPaymentHttpTest {
         private final Map<String, String> sessions = new ConcurrentHashMap<>();
         private final Map<String, String> refunds = new ConcurrentHashMap<>();
         final Map<String, String> created = new ConcurrentHashMap<>();
+        final Map<String, Map<String, String>> attempts = new ConcurrentHashMap<>();
 
         @SuppressWarnings("unchecked")
         HttpClient client() throws Exception {
@@ -373,7 +375,13 @@ class DistributionPaymentHttpTest {
                 String body;
                 if (path.equals("/v1/account")) body = json.writeValueAsString(Map.of("id", ACCOUNT, "country", "GB", "charges_enabled", true));
                 else if (path.equals("/v1/checkout/sessions") && request.method().equals("POST")) body = createSession(request);
-                else if (path.startsWith("/v1/checkout/sessions/")) body = sessions.get(path.substring(path.lastIndexOf('/') + 1));
+                else if (path.endsWith("/expire") && path.startsWith("/v1/checkout/sessions/")) {
+                    String id = path.split("/")[4].substring(3);
+                    if ("open".equals(json.readTree(sessions.get(sessionId(id))).path("status").asString())) {
+                        attemptState(id, "expired", "unpaid", false);
+                        body = sessions.get(sessionId(id));
+                    } else body = null;
+                } else if (path.startsWith("/v1/checkout/sessions/")) body = sessions.get(path.substring(path.lastIndexOf('/') + 1));
                 else if (path.startsWith("/v1/refunds/")) body = refunds.get(path.substring(path.lastIndexOf('/') + 1));
                 else throw new AssertionError("Unexpected Stripe operation: " + path);
                 HttpResponse<String> response = mock(HttpResponse.class);
@@ -391,6 +399,16 @@ class DistributionPaymentHttpTest {
                 form.put(URLDecoder.decode(parts[0], StandardCharsets.UTF_8), URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
             }
             String ref = form.get("client_reference_id");
+            if (ref.startsWith("distpay_")) {
+                String id = ref.substring(8);
+                assertEquals(ref, form.get("metadata[order_id]"));
+                assertEquals(ref, form.get("payment_intent_data[metadata][order_id]"));
+                assertEquals("checkout-session:" + ref, request.headers().firstValue("Idempotency-Key").orElseThrow());
+                var existing = attempts.putIfAbsent(id, Map.copyOf(form));
+                if (existing != null) assertEquals(existing, form);
+                sessions.computeIfAbsent(sessionId(id), key -> attemptFact(id, "open", "unpaid", false));
+                return sessions.get(sessionId(id));
+            }
             assertTrue(ref.startsWith("dist_"));
             String id = ref.substring(5);
             assertEquals(ref, form.get("metadata[order_id]"));
@@ -432,6 +450,25 @@ class DistributionPaymentHttpTest {
                     Map.entry("amount_total", amount), Map.entry("status", status), Map.entry("payment_status", payment),
                     Map.entry("url", "https://checkout.stripe.com/c/pay/" + sessionId(order)),
                     Map.entry("payment_intent", Map.of("id", intentId(order), "last_payment_error", Map.of("code", code)))));
+        }
+
+        void attemptState(String id, String status, String payment, boolean applePay) {
+            sessions.put(sessionId(id), attemptFact(id, status, payment, applePay));
+        }
+
+        private String attemptFact(String id, String status, String payment, boolean applePay) {
+            var form = attempts.get(id);
+            var details = Map.of("type", "card", "card", Map.of("wallet", Map.of("type", applePay ? "apple_pay" : "")));
+            String ref = form.get("client_reference_id");
+            return json.writeValueAsString(Map.ofEntries(Map.entry("id", sessionId(id)),
+                    Map.entry("metadata", Map.of("order_id", ref)), Map.entry("client_reference_id", ref),
+                    Map.entry("livemode", false), Map.entry("mode", "payment"),
+                    Map.entry("currency", form.get("line_items[0][price_data][currency]")),
+                    Map.entry("amount_total", Integer.parseInt(form.get("line_items[0][price_data][unit_amount]"))),
+                    Map.entry("status", status), Map.entry("payment_status", payment),
+                    Map.entry("url", "https://checkout.stripe.com/c/pay/" + sessionId(id)),
+                    Map.entry("payment_intent", Map.of("id", intentId(id), "latest_charge",
+                            Map.of("id", "ch_" + id, "payment_method_details", details)))));
         }
 
         void setSession(String order, String body) { sessions.put(sessionId(order), body); }

@@ -38,6 +38,12 @@ public final class DistributionPayments {
 
     @Value("${qingfeng.distribution.accepting-new-payments:false}") private boolean accepting;
     @Value("${qingfeng.stripe.enabled:false}") private boolean stripeEnabled;
+    private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void checkoutAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
+        this.attempts = attempts;
+    }
 
     public DistributionPayments(JdbcTemplate db, TransactionTemplate tx, DistributionService distribution,
                                 StripeCheckoutGateway stripe, ObjectProvider<StripePaymentService> settlement) {
@@ -67,7 +73,10 @@ public final class DistributionPayments {
                          long amount, String status, String session, String intent, Instant createdAt) {}
 
     public DistributionOrder create(String owner, String key, String work, String asset, List<String> platforms, String terms, Long catalogRevision) {
-        requireAccepting();
+        var checkoutAttempts = attempts == null ? null : attempts.getIfAvailable();
+        if (checkoutAttempts == null) requireAccepting();
+        else if (!checkoutAttempts.accepting())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "全球发行收款暂未开放。");
         return tx.execute(transaction -> {
             lockCreator(owner);
             requireVerifiedIdentity(owner);
@@ -87,8 +96,11 @@ public final class DistributionPayments {
     public Checkout checkout(String owner, String id) {
         var row = owned(owner, id);
         if (CHECKOUT_TERMINAL.contains(row.status())) return new Checkout(distribution.get(owner, id), null);
-        requireAccepting();
-        if (!currentScope(row)) throw new ResponseStatusException(HttpStatus.CONFLICT, "订单支付渠道待核对。");
+        if (hasMultichannelAttempt(id))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请保留原订单，核对当前支付。");
+        // An already linked session can be reopened while new purchases are paused.
+        if (row.session() == null) requireAccepting();
+        if (!stripePurchasingReady() || !currentScope(row)) throw new ResponseStatusException(HttpStatus.CONFLICT, "订单支付渠道待核对。");
         requireVerifiedIdentity(owner);
         try {
             JsonNode session;
@@ -282,16 +294,40 @@ public final class DistributionPayments {
 
     public List<PaymentOperationsView.Order> search(String q, String status, String refund, PaymentIssue issue, int page) {
         String problem = issue == null ? "" : " AND (" + issue.predicate + ") ";
-        return db.query("""
-                SELECT p.* FROM distribution_payment p
-                WHERE (?='' OR p.order_id=? OR p.creator_id=?) AND (?='' OR p.status=?) AND (?='' OR p.refund_status=?)
+        boolean multi = attempts != null && attempts.getIfAvailable() != null;
+        String select = multi
+                ? "SELECT p.*, COALESCE(a.actual_method,a.method) AS checkout_method FROM distribution_payment p"
+                    + " LEFT JOIN distribution_payment_attempt a ON a.id=p.active_attempt_id"
+                : "SELECT p.* FROM distribution_payment p";
+        return db.query(select + """
+                 WHERE (?='' OR p.order_id=? OR p.creator_id=?) AND (?='' OR p.status=?) AND (?='' OR p.refund_status=?)
                 """ + problem + """
                 ORDER BY p.created_at DESC,p.order_id DESC LIMIT 20 OFFSET ?
                 """, (rs, n) -> new PaymentOperationsView.Order(rs.getString("order_id"), rs.getString("creator_id"),
-                "STRIPE_WECHAT_PAY", rs.getString("status"), BigDecimal.valueOf(rs.getLong("amount_minor"), 2),
+                channel(multi ? rs.getString("checkout_method") : null), rs.getString("status"), BigDecimal.valueOf(rs.getLong("amount_minor"), 2),
                 rs.getString("currency"), rs.getString("failure_code"), rs.getTimestamp("created_at").toInstant(),
-                rs.getString("refund_status"), BigDecimal.valueOf(rs.getLong("refunded_minor"), 2)),
+                rs.getString("refund_status"), BigDecimal.valueOf(rs.getLong("refunded_minor"), 2), rs.getString("intent_id")),
                 q, q, q, status, status, refund, refund, page * 20);
+    }
+
+    private static String channel(String method) {
+        if (method == null) return "STRIPE_WECHAT_PAY";
+        return "PAYPAL".equals(method) ? method : "STRIPE_" + method;
+    }
+
+    private boolean hasMultichannelAttempt(String id) {
+        try {
+            return !db.queryForList("SELECT active_attempt_id FROM distribution_payment WHERE order_id=? AND active_attempt_id IS NOT NULL", id).isEmpty();
+        } catch (org.springframework.jdbc.BadSqlGrammarException beforeMigration) {
+            String state = beforeMigration.getSQLException().getSQLState();
+            if ("42S22".equals(state) || "42122".equals(state)) return false;
+            throw beforeMigration;
+        }
+    }
+
+    boolean hasLinkedCheckout(String owner, String id) {
+        var row = owned(owner, id);
+        return "PENDING".equals(row.status()) && row.session() != null;
     }
 
     private Order owned(String owner, String id) {
@@ -312,12 +348,12 @@ public final class DistributionPayments {
                 .orElseThrow(DistributionPayments::mismatch);
     }
 
-    private void lockCreator(String owner) {
+    void lockCreator(String owner) {
         if (db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE", owner).isEmpty())
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
     }
 
-    private void requireVerifiedIdentity(String owner) {
+    void requireVerifiedIdentity(String owner) {
         var identities = db.queryForObject("""
                 SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?)
                      + (SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)
@@ -325,8 +361,11 @@ public final class DistributionPayments {
         if (identities == null || identities == 0) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请先登录账号。");
     }
 
+    boolean acceptingNewOrders() { return accepting; }
+    boolean stripePurchasingReady() { return stripeEnabled && settlement.getObject().schemaReady(); }
+
     private void requireAccepting() {
-        if (!accepting || !stripeEnabled || !settlement.getObject().schemaReady())
+        if (!acceptingNewOrders() || !stripePurchasingReady())
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "全球发行收款暂未开放。");
     }
 

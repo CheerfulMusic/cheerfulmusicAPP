@@ -39,6 +39,12 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private final PaymentInbox inbox;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DistributionPayments distributionPayments;
+    private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
+        this.releaseAttempts = attempts;
+    }
     private java.time.Clock reconciliationClock=java.time.Clock.systemUTC();
     @Value("${qingfeng.stripe.initial-reconcile-delay-seconds:0}") private int initialReconcileDelaySeconds;
     @Value("${qingfeng.stripe.enabled:false}") private boolean enabled;
@@ -369,6 +375,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     @Override public void reconcileOrders(){
         if(!schemaReady())return;
         if (distributionPayments != null) distributionPayments.reconcilePending();
+        if (releaseAttempts != null) releaseAttempts.ifAvailable(attempts -> attempts.reconcilePending(false));
         var candidates=db.queryForList("SELECT * FROM payment_order WHERE provider=? AND status IN ('CREATING','CREATION_UNKNOWN','PENDING') AND created_at<=TIMESTAMPADD(MINUTE,-5,CURRENT_TIMESTAMP) AND (reconcile_after IS NULL OR reconcile_after<=CURRENT_TIMESTAMP) ORDER BY reconcile_after,created_at,id LIMIT 10",provider());
         for(var row:candidates){
             String orderId=(String)row.get("id");
@@ -506,6 +513,11 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         String orderId=text(session.path("metadata").path("order_id"));
         if (orderId.isBlank()||!orderId.equals(text(session.path("client_reference_id")))||!sessionId.equals(text(session.path("id"))))
             throw new IllegalStateException("Stripe Checkout identity mismatch");
+        if (orderId.startsWith(DistributionCheckoutAttempts.STRIPE_PREFIX)) {
+            var attempts = releaseAttempts == null ? null : releaseAttempts.getIfAvailable();
+            if (attempts == null) throw new IllegalStateException("Distribution checkout settlement unavailable");
+            return attempts.stripeEvent(kind, session, orderId);
+        }
         if (distributionPayments != null && orderId.startsWith(DistributionPayments.REFERENCE_PREFIX))
             return distributionPayments.reconcileSession(kind, session, orderId);
         var rows=db.queryForList("SELECT * FROM payment_order WHERE id=? AND provider=?",orderId,gateway.provider());

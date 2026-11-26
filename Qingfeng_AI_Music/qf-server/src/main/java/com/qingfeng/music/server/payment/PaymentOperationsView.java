@@ -9,7 +9,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class PaymentOperationsView {
     public record Order(String orderId, String userId, String channel, String status, BigDecimal amount,
                         String currency, String failureCode, Instant createdAt, String refundStatus,
-                        BigDecimal refundedAmount) {
+                        BigDecimal refundedAmount, String transactionId) {
+        public Order(String orderId, String userId, String channel, String status, BigDecimal amount,
+                     String currency, String failureCode, Instant createdAt, String refundStatus, BigDecimal refundedAmount) {
+            this(orderId, userId, channel, status, amount, currency, failureCode, createdAt, refundStatus, refundedAmount, null);
+        }
         public Order(String orderId, String userId, String channel, String status, BigDecimal amount,
                      String currency, String failureCode, Instant createdAt) {
             this(orderId, userId, channel, status, amount, currency, failureCode, createdAt, null, null);

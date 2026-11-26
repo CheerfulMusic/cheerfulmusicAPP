@@ -12,9 +12,11 @@ import { readAccountRecordings, readAccountWorkRecordings } from './account-reco
 import {
   copy as c, distributionApi, distributionBrowserPreview, distributionCheckout, distributionFile, distributionFormal, distributionSampleMedia,
   createOwnedPreviewOrder, distributionLocalBackend, distributionMediaUrl,
+  checkoutMethodLabel, checkoutMoney, distributionPayment, distributionPaymentOptions, distributionCapture, distributionCloseCheckout,
   paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
-  type Catalog, type Draft, type Order, type Recording,
+  type Catalog, type CheckoutAttempt, type CheckoutMethod, type CheckoutOption, type CheckoutView, type Draft, type Order, type Recording,
 } from './api'
+import { trustedCheckoutUrl } from '../identity/model/order-history'
 import './distribution.css'
 
 const route = useRoute()
@@ -51,6 +53,17 @@ const accountLoginRequired = ref(false)
 let loadSequence = 0
 let lastRequest = { signature: '', key: '' }
 let autoPayId = ''
+let autoPayChoice: CheckoutOption | undefined
+let paymentTimer: number | undefined
+const multichannel = ref(false)
+const paymentOptions = ref<CheckoutOption[]>([])
+const paymentAttempt = ref<CheckoutAttempt>()
+const paymentMethod = ref<CheckoutMethod>()
+const activeAttempt = computed(() => paymentAttempt.value
+  && ['CREATING', 'OPEN', 'CAPTURING'].includes(paymentAttempt.value.status) ? paymentAttempt.value : undefined)
+const checkoutChoice = computed(() => activeAttempt.value ?? paymentOptions.value.find(item => item.method === paymentMethod.value))
+const confirmAmount = computed(() => checkoutChoice.value
+  ? checkoutMoney(checkoutChoice.value.amountMinor, checkoutChoice.value.currency) : yuan(total.value))
 const requestStorageKey = 'qingfeng.distribution.pending-checkout' + (distributionLocalBackend ? '.local-backend' : '')
 
 const intake = computed(() => screen.value === 'apply' && step.value < 2)
@@ -111,8 +124,39 @@ function assignOrder(value: Order) {
   order.value = value
   draft.value = { ...value.draft, aiUses: [...value.draft.aiUses] }
 }
+function choosePaymentOptions(options: CheckoutOption[]) {
+  paymentOptions.value = options
+  if (!options.some(item => item.method === paymentMethod.value)) paymentMethod.value = options[0]?.method
+}
+function assignPayment(value: CheckoutView) {
+  assignOrder(value.order)
+  paymentAttempt.value = value.attempt ?? undefined
+  choosePaymentOptions(value.options ?? [])
+}
+async function readOrderPayment(id: string) {
+  if (!distributionFormal) return
+  try { return await distributionPayment(id) }
+  catch (cause) { if (!(cause instanceof ApiError) || cause.status !== 404) throw cause }
+}
+function confirmPlatforms() {
+  return run(async current => {
+    if (distributionFormal) {
+      const result = await distributionPaymentOptions(platforms.value)
+      if (!current()) return
+      multichannel.value = result.multichannel
+      choosePaymentOptions(result.options)
+    }
+    advance(2)
+  })
+}
+function platformPrice(id: string, minor: number) {
+  const option = checkoutChoice.value
+  return option && option.platformAmounts[id] != null
+    ? checkoutMoney(option.platformAmounts[id], option.currency) : yuan(minor)
+}
 async function focusHeading() { await nextTick(); heading.value?.focus() }
 function advance(value: number) {
+  clearPaymentTimer()
   previewAudio.value?.pause()
   step.value = value
   error.value = ''
@@ -127,6 +171,7 @@ function reloadDistributionIdentity() {
 onMounted(() => window.addEventListener('qingfeng:identity-changed', reloadDistributionIdentity))
 onBeforeUnmount(() => {
   window.removeEventListener('qingfeng:identity-changed', reloadDistributionIdentity)
+  clearPaymentTimer()
   ++loadSequence
   previewAudio.value?.pause()
 })
@@ -148,6 +193,7 @@ async function preview(song: Recording) {
 }
 
 async function load() {
+  clearPaymentTimer()
   const turn = ++loadSequence
   const mode = screen.value
   const useAccountRecordings = accountSelection.value
@@ -167,6 +213,10 @@ async function load() {
   selected.value = undefined
   platforms.value = []
   termsAccepted.value = false
+  multichannel.value = false
+  paymentOptions.value = []
+  paymentAttempt.value = undefined
+  paymentMethod.value = undefined
   songs.value = []
   orders.value = []
   search.value = ''
@@ -179,8 +229,12 @@ async function load() {
       return
     }
     if (mode === 'detail' && id) {
-      const result = await distributionApi.get(id)
-      if (turn === loadSequence) assignOrder(result)
+      const payment = await readOrderPayment(id)
+      const result = payment?.order ?? await distributionApi.get(id)
+      if (turn === loadSequence) {
+        if (payment) assignPayment(payment)
+        else assignOrder(result)
+      }
       return
     }
     if (useAccountRecordings) {
@@ -206,16 +260,26 @@ async function load() {
     if (turn !== loadSequence) return
     catalog.value = available
     if (id) {
-      const result = await distributionApi.get(id)
+      const payment = await readOrderPayment(id)
+      const result = payment?.order ?? await distributionApi.get(id)
       if (turn !== loadSequence) return
-      assignOrder(result)
+      multichannel.value = payment != null
+      if (payment) assignPayment(payment)
+      else assignOrder(result)
       if (result.payment === 'PENDING') {
         step.value = 2
+        const current = () => turn === loadSequence
         if (autoPayId === id) {
           autoPayId = ''
-          await startPayment(id, () => turn === loadSequence)
+          const choice = autoPayChoice
+          autoPayChoice = undefined
+          await startPayment(id, current, choice)
+        } else if (route.query.checkout === 'paypal-return' && payment?.attempt?.method === 'PAYPAL'
+          && payment.attempt.id === route.query.attempt && activeAttempt.value) {
+          await finishCheckout(id, await distributionCapture(id, payment.attempt.id), current, 'PAYPAL')
         } else if (distributionFormal && route.query.checkout) {
           feedback.value = c('支付结果仍在核对，请刷新支付状态。', 'Payment is still being verified. Refresh the payment status.')
+          if (route.query.checkout !== 'cancel') pollPayment(id, turn)
         }
       }
       else if (editable.value) step.value = 3
@@ -298,6 +362,8 @@ function loadSamples() {
 function createAndPay() {
   return run(async current => {
     if (!catalog.value || !selected.value || !platforms.value.length || !termsAccepted.value) return
+    const choice = checkoutChoice.value
+    if (multichannel.value && !choice) return
     const owned = accountSelection.value
     const song = selected.value
     const destinations = [...platforms.value]
@@ -327,6 +393,7 @@ function createAndPay() {
     }
     if (!result || !current()) return
     autoPayId = result.payment === 'PENDING' ? result.id : ''
+    autoPayChoice = choice
     await router.replace(applyRoute(result.id))
     if (route.params.id === result.id) {
       lastRequest = { signature: '', key: '' }
@@ -334,24 +401,61 @@ function createAndPay() {
     }
   })
 }
-async function startPayment(id: string, current: () => boolean) {
-  const checkout = distributionFormal
-    ? await distributionCheckout(id)
-    : { order: await distributionApi.pay(id), checkoutUrl: null }
+async function startPayment(id: string, current: () => boolean, choice = checkoutChoice.value) {
+  if (multichannel.value && !choice) return
+  let checkout: CheckoutView
+  if (activeAttempt.value?.status === 'CAPTURING' && activeAttempt.value.method === 'PAYPAL') {
+    checkout = await distributionCapture(id, activeAttempt.value.id)
+  } else {
+    checkout = distributionFormal
+      ? await distributionCheckout(id, multichannel.value ? choice : undefined)
+      : { order: await distributionApi.pay(id), checkoutUrl: null }
+  }
   if (!current()) return
-  assignOrder(checkout.order)
+  if (checkout.captureReady && checkout.attempt?.method === 'PAYPAL')
+    checkout = await distributionCapture(id, checkout.attempt.id)
+  await finishCheckout(id, checkout, current, choice?.method)
+}
+
+async function finishCheckout(id: string, checkout: CheckoutView, current: () => boolean, method?: CheckoutMethod) {
+  if (!current()) return
+  if (multichannel.value) assignPayment(checkout)
+  else assignOrder(checkout.order)
   if (checkout.checkoutUrl) {
-    const url = new URL(checkout.checkoutUrl)
-    if (url.origin !== 'https://checkout.stripe.com' || url.username || url.password)
-      throw new Error('Invalid Checkout URL')
-    window.location.assign(url.href)
+    window.location.assign(trustedCheckoutUrl(checkout.checkoutUrl, method === 'PAYPAL' ? 'paypal' : 'stripe'))
   } else if (editable.value) {
     advance(3)
   } else if (checkout.order.payment === 'PENDING') {
     feedback.value = c('支付结果仍在核对，请刷新支付状态。', 'Payment is still being verified. Refresh the payment status.')
+    if (distributionFormal) pollPayment(id, loadSequence)
   } else {
     await router.replace(detailRoute(id))
   }
+}
+
+function clearPaymentTimer() {
+  if (paymentTimer != null) window.clearTimeout(paymentTimer)
+  paymentTimer = undefined
+}
+
+function pollPayment(id: string, turn: number, remaining = 6) {
+  clearPaymentTimer()
+  if (remaining <= 0) return
+  paymentTimer = window.setTimeout(async () => {
+    if (turn !== loadSequence || step.value !== 2) return
+    if (!busy.value) {
+      try {
+        const payment = await readOrderPayment(id)
+        const updated = payment?.order ?? await distributionApi.get(id)
+        if (turn !== loadSequence || step.value !== 2 || busy.value) return
+        if (payment) assignPayment(payment)
+        else assignOrder(updated)
+        if (editable.value) { advance(3); return }
+        if (updated.payment !== 'PENDING') { await router.replace(detailRoute(id)); return }
+      } catch { /* The user can still refresh the original order after a network failure. */ }
+    }
+    if (turn === loadSequence && step.value === 2) pollPayment(id, turn, remaining - 1)
+  }, 5000)
 }
 
 function payOrder() {
@@ -361,12 +465,24 @@ function payOrder() {
 function refreshPayment() {
   return run(async current => {
     if (!order.value) return
-    const result = await distributionApi.get(order.value.id)
+    const payment = await readOrderPayment(order.value.id)
+    const result = payment?.order ?? await distributionApi.get(order.value.id)
     if (!current()) return
-    assignOrder(result)
+    if (payment) assignPayment(payment)
+    else assignOrder(result)
     if (editable.value) advance(3)
     else if (result.payment !== 'PENDING') await router.replace(detailRoute(result.id))
     else feedback.value = c('暂未收到支付确认。', 'Payment confirmation has not arrived yet.')
+  })
+}
+function closeCheckout() {
+  return run(async current => {
+    if (!order.value || !activeAttempt.value) return
+    const result = await distributionCloseCheckout(order.value.id, activeAttempt.value.id)
+    if (!current()) return
+    assignPayment(result)
+    if (editable.value) advance(3)
+    else if (activeAttempt.value) feedback.value = c('上一笔付款仍在核对。', 'The previous payment is still being verified.')
   })
 }
 function cancel() {
@@ -541,7 +657,7 @@ function eventName(type: string) {
             <button v-if="!order" class="distribution-link" type="button" @click="choosePlatforms">{{ c('修改平台', 'Edit platforms') }}</button>
           </div>
           <ul class="distribution-lines">
-            <li v-for="row in selectedOffers" :key="row.id"><PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong><span>{{ yuan(row.priceMinor) }}</span></li>
+            <li v-for="row in selectedOffers" :key="row.id"><PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong><span>{{ platformPrice(row.id, row.priceMinor) }}</span></li>
           </ul>
         </section>
         <DistributionDraft v-else-if="step === 3 && order && draft && catalog" v-model="draft" :order="order" :authorization-version="catalog.authorizationVersion"
@@ -562,7 +678,25 @@ function eventName(type: string) {
         <aside v-if="step === 2 && currentSong" class="distribution-panel distribution-summary">
           <h2>{{ c('支付确认', 'Payment confirmation') }}</h2>
           <p class="distribution-subtitle">{{ c('共 {n} 个平台', '{n} platforms').replace('{n}', String(selectedOffers.length)) }}</p>
-          <div class="distribution-row distribution-price"><span>{{ c('应付金额', 'Total in CNY') }}</span><strong>{{ yuan(total) }}</strong></div>
+          <fieldset v-if="multichannel && paymentOptions.length" class="distribution-payment-options" :disabled="busy || !!activeAttempt">
+            <legend>{{ c('付款方式', 'Payment method') }}</legend>
+            <label v-for="option in paymentOptions" :key="option.method">
+              <input v-model="paymentMethod" type="radio" name="distribution-pay-method" :value="option.method">
+              <span>{{ checkoutMethodLabel(option.method) }}</span>
+              <strong>{{ checkoutMoney(option.amountMinor, option.currency) }}</strong>
+            </label>
+          </fieldset>
+          <p v-if="multichannel && !paymentOptions.length && !activeAttempt" class="distribution-subtitle" role="status">
+            {{ c('所选平台暂无可用支付方式。', 'Payment is unavailable for the selected platforms.') }}
+          </p>
+          <p v-if="activeAttempt" class="distribution-subtitle">
+            {{ checkoutMethodLabel(activeAttempt.method) }} · {{ c('当前付款方式', 'Current payment method') }}
+          </p>
+          <p v-if="checkoutChoice?.method === 'APPLE_PAY'" class="distribution-subtitle">
+            {{ c('Apple Pay 在兼容设备显示，也可在收银台使用银行卡。', 'Apple Pay appears on supported devices. You can also pay by card.') }}
+          </p>
+          <div class="distribution-row distribution-price"><span>{{ c('应付金额', 'Amount due') }}</span>
+            <strong>{{ multichannel && !checkoutChoice ? '—' : confirmAmount }}</strong></div>
           <label v-if="!order" class="distribution-check"><input v-model="termsAccepted" type="checkbox">{{ c('我已阅读发行服务及退款说明', 'I have read the service and refund information') }}</label>
           <a v-if="catalog?.paymentTermsUrl" class="distribution-link" :href="catalog.paymentTermsUrl" target="_blank" rel="noopener noreferrer">
             {{ c('查看发行服务及退款说明', 'Read the service and refund information') }}
@@ -570,8 +704,17 @@ function eventName(type: string) {
           <details v-else><summary>{{ c('发行服务及退款说明（测试）', 'Service and refund information (preview)') }}</summary>
             <p>{{ c('模拟支付不会扣款或产生退款。此申请仅用于测试。', 'Simulated payment does not charge you or issue refunds. This application is for testing only.') }}</p>
           </details>
-          <button type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted)"
-            @click="order ? payOrder() : createAndPay()">{{ distributionFormal ? c('微信支付', 'WeChat Pay') : c('模拟支付', 'Simulate payment') }} {{ yuan(total) }}</button>
+          <button type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted) || (multichannel && !checkoutChoice)"
+            @click="order ? payOrder() : createAndPay()">
+            <template v-if="multichannel && !checkoutChoice">{{ c('支付暂不可用', 'Payment unavailable') }}</template>
+            <template v-else>
+              {{ distributionFormal
+                ? checkoutChoice ? checkoutMethodLabel(checkoutChoice.method) : c('微信支付', 'WeChat Pay')
+                : c('模拟支付', 'Simulate payment') }} {{ confirmAmount }}
+            </template>
+          </button>
+          <button v-if="activeAttempt?.status === 'OPEN'" type="button" class="distribution-button full" :disabled="busy"
+            @click="closeCheckout">{{ c('关闭当前付款并更换方式', 'Close current checkout to change method') }}</button>
           <button v-if="distributionFormal && order" type="button" class="distribution-button full" :disabled="busy" @click="refreshPayment">{{ c('刷新支付状态', 'Refresh payment status') }}</button>
           <button type="button" class="distribution-button full" :disabled="busy" @click="cancel">{{ distributionFormal ? c('返回订单', 'Back to order') : c('取消支付', 'Cancel payment') }}</button>
         </aside>
@@ -605,7 +748,7 @@ function eventName(type: string) {
             <div class="distribution-row distribution-divider">
               <span>{{ c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
             </div>
-            <button type="button" class="distribution-button primary full" :disabled="!platforms.length" @click="advance(2)">
+            <button type="button" class="distribution-button primary full" :disabled="!platforms.length || busy" @click="confirmPlatforms">
               {{ c('确认订单', 'Confirm order') }} <NavIcon name="arrow"/>
             </button>
           </template>
@@ -661,7 +804,8 @@ function eventName(type: string) {
           <RouterLink class="distribution-list-entry" :to="detailRoute(item.id)">
             <img :src="cover(item.recording, item)" alt="" @error="coverFallback">
             <span><strong>{{ item.draft.title || item.recording.title }}</strong><small>{{ formatDate(item.createdAt) }} · {{ item.platforms.length }} {{ c('个平台', 'platforms') }}</small></span>
-            <span class="distribution-status">{{ reviewLabel(item) }}</span><strong>{{ yuan(item.totalMinor) }}</strong>
+            <span class="distribution-status">{{ reviewLabel(item) }}</span>
+            <strong>{{ distributionFormal ? c('发行报价 ', 'Release quote ') : '' }}{{ yuan(item.totalMinor) }}</strong>
           </RouterLink>
         </li>
       </ul>
@@ -700,7 +844,10 @@ function eventName(type: string) {
         <aside class="distribution-panel distribution-summary">
           <h2>{{ c('订单信息', 'Order information') }}</h2>
           <div class="distribution-row distribution-divider"><span>{{ c('申请状态', 'Application') }}</span><strong>{{ reviewLabel(order) }}</strong></div>
-          <div class="distribution-row"><span>{{ c('订单金额', 'Order total') }}</span><strong>{{ yuan(order.totalMinor) }}</strong></div>
+          <div class="distribution-row"><span>{{ paymentAttempt?.status === 'PAID' ? c('实付金额', 'Amount paid') : c('发行报价', 'Release quote') }}</span>
+            <strong>{{ paymentAttempt?.status === 'PAID' ? checkoutMoney(paymentAttempt.amountMinor, paymentAttempt.currency) : yuan(order.totalMinor) }}</strong></div>
+          <div v-if="paymentAttempt?.actualMethod" class="distribution-row"><span>{{ c('付款方式', 'Payment method') }}</span>
+            <strong>{{ checkoutMethodLabel(paymentAttempt.actualMethod) }}</strong></div>
           <div class="distribution-row"><span>{{ c('支付状态', 'Payment') }}</span><strong>{{ paymentLabel(order.payment) }}</strong></div>
           <p v-if="order.reviewNote" class="distribution-subtitle">{{ order.reviewNote }}</p>
           <RouterLink v-if="editable || order.payment === 'PENDING'" class="distribution-button primary full" :to="applyRoute(order.id)">

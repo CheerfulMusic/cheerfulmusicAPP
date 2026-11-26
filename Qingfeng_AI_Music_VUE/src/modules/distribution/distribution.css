@@ -343,3 +343,13 @@
 .distribution-intake-summary .distribution-selected-platforms { margin-block: 2px; }
 .distribution-intake-summary > .distribution-row:nth-last-child(2) { margin-bottom: 12px; }
 .distribution-platforms small { font-size: 13px; }
+
+.distribution-payment-options { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
+.distribution-payment-options legend { margin: 0 0 7px; font-weight: 650; }
+.distribution-payment-options label {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 9px; align-items: center;
+  border: 1px solid var(--release-line); border-radius: 8px; padding: 9px 10px; margin-bottom: 6px;
+  cursor: pointer;
+}
+.distribution-payment-options label:has(input:checked) { border-color: var(--release-red); background: var(--release-tint); }
+.distribution-payment-options:disabled label { cursor: default; }

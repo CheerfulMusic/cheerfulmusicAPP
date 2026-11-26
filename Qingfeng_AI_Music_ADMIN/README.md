@@ -47,6 +47,12 @@
 
 正式模式使用已有的人民币微信支付渠道。配置 `qingfeng.distribution.enabled` 和 `qingfeng.distribution.accepting-new-payments`，通过 `qingfeng.distribution.prices` 配置平台和人民币分价，例如 `spotify=5000,apple=7500`。同时配置 `qingfeng.distribution.payment-terms-version`、`qingfeng.distribution.authorization-version` 和相应的 `payment-terms-url`、`authorization-url`。创作者前端构建使用 `VITE_DISTRIBUTION_ENABLED=true`。
 
+多渠道收款通过 `qingfeng.distribution.multichannel.enabled` 启用，启用前在发行库应用 `db/distribution/V4__checkout_attempts.sql`。
+`qingfeng.distribution.multichannel.methods` 以逗号配置 `WECHAT_PAY,CARD,APPLE_PAY,PAYPAL` 的子集。
+微信支付使用订单的 CNY 平台成交价。`qingfeng.distribution.multichannel.usd-prices` 用 `平台ID=美元分价` 配置
+银行卡、Apple Pay 和 PayPal 的独立美元报价。某订单任一平台缺少美元报价时，仅显示有完整报价的方式。
+新单仍受发行总开关和渠道就绪状态约束。
+
 本地验证使用 `DistributionPaymentHttpTest`，在独立 H2 库执行发行 DDL，以离线 Stripe HTTP 响应和测试签名跑正式下单、回调处理和员工查询。测试复用现有的商户级收件箱 H2 迁移。生产的 MySQL 账本就绪检查继续由该环境的金融测试覆盖。
 
 ## 内容运营首次接管
