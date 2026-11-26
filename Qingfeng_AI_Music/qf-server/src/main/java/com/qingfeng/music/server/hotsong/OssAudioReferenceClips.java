@@ -17,12 +17,13 @@ public final class OssAudioReferenceClips implements AudioReferenceClips {
     public static final String PREFIX = "qingfeng/generation-reference/";
     private final JdbcTemplate db;
     private final Map<String, Clip> approved;
+    private final HotSongReferenceAccess references;
     private final OSS oss;
     private final String bucket;
     private final Clock clock;
     private volatile Boolean schemaReady;
 
-    public OssAudioReferenceClips(JdbcTemplate db, Map<String, Clip> approved, OSS oss, String bucket, Clock clock) {
+    public OssAudioReferenceClips(JdbcTemplate db, Map<String, Clip> approved, HotSongReferenceAccess references, OSS oss, String bucket, Clock clock) {
         approved.forEach((id, clip) -> {
             if (!HotSongCreationReferences.trackIds().contains(id)
                 || !clip.objectKey().matches(PREFIX + id + "/[a-f0-9]{12,64}\\.mp3")
@@ -31,13 +32,15 @@ public final class OssAudioReferenceClips implements AudioReferenceClips {
         });
         this.db = db;
         this.approved = Map.copyOf(approved);
+        this.references = references;
         this.oss = oss;
         this.bucket = bucket;
         this.clock = clock;
     }
 
     @Override public Optional<Clip> selected(String trackId) {
-        return trackId == null || oss == null ? Optional.empty() : Optional.ofNullable(approved.get(trackId)).filter(clip -> schemaAvailable());
+        if (trackId == null || oss == null || !approved.containsKey(trackId) || !schemaAvailable()) return Optional.empty();
+        return references.reference(trackId).map(reference -> approved.get(trackId));
     }
 
     @Override public Optional<Clip> frozen(String taskId) {
@@ -59,14 +62,23 @@ public final class OssAudioReferenceClips implements AudioReferenceClips {
     }
 
     @Override public void freeze(String taskId, Clip clip) {
+        if (!canUse(clip)) throw new com.qingfeng.music.common.exception.DomainException("AUDIO_REFERENCE_UNAVAILABLE", "参考片段已失效，请重新确认。");
         db.update("INSERT INTO generation_audio_reference(task_id,object_key,audio_weight) VALUES(?,?,?)",
             taskId, clip.objectKey(), clip.weight());
     }
 
+    private boolean canUse(Clip clip) {
+        String key = clip.objectKey();
+        if (key == null || !key.startsWith(PREFIX)) return false;
+        int separator = key.indexOf('/', PREFIX.length());
+        if (separator < 0) return false;
+        String track = key.substring(PREFIX.length(), separator);
+        return selected(track).filter(current -> current.objectKey().equals(key)).isPresent();
+    }
+
     @Override public URI sign(Clip clip) {
         try {
-            if (oss != null && clip.objectKey().matches(PREFIX + "[a-z0-9-]{1,64}/[a-f0-9]{12,64}\\.mp3")
-                    && oss.doesObjectExist(bucket, clip.objectKey())) {
+            if (canUse(clip) && oss.doesObjectExist(bucket, clip.objectKey())) {
                 var expiration = Date.from(clock.instant().plus(Duration.ofHours(1)));
                 var signed = oss.generatePresignedUrl(bucket, clip.objectKey(), expiration, HttpMethod.GET).toURI();
                 var host = signed.getHost();

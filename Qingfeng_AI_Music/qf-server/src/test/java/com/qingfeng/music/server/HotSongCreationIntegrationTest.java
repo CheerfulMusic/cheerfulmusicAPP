@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
     "spring.datasource.url=jdbc:h2:mem:hot_song_creation;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "spring.flyway.target=55",
+    "qingfeng.generation.audio-reference.approved-release-versions.0485811c-0297-4513-9fb1-75f981af8707=1",
     "qingfeng.lyrics.enabled=true", "qingfeng.generation.enabled=true",
     "qingfeng.credits.enabled=true", "qingfeng.credits.lyrics-cost=5", "qingfeng.credits.music-cost=15",
     "qingfeng.generation.scheduler-enabled=false", "qingfeng.quick.scheduler-enabled=false"
@@ -58,12 +59,50 @@ class HotSongCreationIntegrationTest {
     @Autowired TestLyrics writer;
     @Autowired TestMusic provider;
     @Autowired AudioReferenceClips clips;
+    @Autowired com.aliyun.oss.OSS referenceStorage;
 
     private static final String HOUSE_TRACK_ID = "0485811c-0297-4513-9fb1-75f981af8707";
 
     @BeforeAll void applyReferenceMigrationInIsolatedH2() {
         var migration = new org.springframework.core.io.ClassPathResource("db/migration/V55__generation_audio_reference.sql");
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(migration).execute(db.getDataSource());
+    }
+
+    @org.junit.jupiter.api.AfterEach void withdrawHouseFixture() {
+        db.update("UPDATE artist_song_release SET discover_published_at=NULL, version=1 WHERE id=?", HOUSE_TRACK_ID);
+    }
+
+    @Test void publicPlaybackDoesNotGrantModelUseWithoutApprovalForThatVersion() {
+        var artists = org.mockito.Mockito.mock(com.qingfeng.music.server.artist.ArtistProfileService.class);
+        var settings = new org.springframework.mock.env.MockEnvironment();
+        var access = new com.qingfeng.music.server.hotsong.HotSongReferenceAccess(artists, settings);
+        assertTrue(access.reference(HOUSE_TRACK_ID).isEmpty());
+        assertTrue(access.reference("body-language").isPresent());
+        org.mockito.Mockito.verifyNoInteractions(artists);
+        settings.setProperty("qingfeng.generation.audio-reference.approved-release-versions." + HOUSE_TRACK_ID, "7");
+        var foreign = new com.qingfeng.music.server.artist.ArtistProfileService.CatalogSong(
+                HOUSE_TRACK_ID, 7, "Fixture", "another-artist", "Fixture artist", false, null, java.time.Instant.EPOCH);
+        org.mockito.Mockito.when(artists.catalogSong(HOUSE_TRACK_ID, 7)).thenReturn(java.util.Optional.of(foreign));
+        assertTrue(access.reference(HOUSE_TRACK_ID).isEmpty());
+    }
+
+    private void publishHouseFixture() {
+        var owner = key();
+        db.update("INSERT INTO creator(id,created_at) VALUES (?,CURRENT_TIMESTAMP)", owner);
+        db.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES (?,?,'House fixture','',TRUE)",
+                owner, HotSongCreationReferences.HOUSE_ARTIST);
+        db.update("""
+            INSERT INTO music_work(id,owner_id,recipient,occasion,story,message,style,title,version,created_at,updated_at)
+            VALUES (?,?,'','','','','Electronic','Fixture',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            """, HOUSE_TRACK_ID, owner);
+        db.update("""
+            INSERT INTO media_asset(id,work_id,storage_key,origin,content_type,byte_size,sha256,created_at)
+            VALUES (?,?,'fixture','TEST','audio/wav',1,'sha',CURRENT_TIMESTAMP)
+            """, HOUSE_TRACK_ID, HOUSE_TRACK_ID);
+        db.update("""
+            INSERT INTO artist_song_release(id,creator_id,work_id,asset_id,title,version,show_on_profile,published_at,discover_published_at)
+            VALUES (?,?,?,?,'House fixture',1,TRUE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            """, HOUSE_TRACK_ID, owner, HOUSE_TRACK_ID, HOUSE_TRACK_ID);
     }
 
     @Test void allHomeSamplesHaveValidPreferencesAndUnknownIdsAreRejected() throws Exception {
@@ -75,6 +114,13 @@ class HotSongCreationIntegrationTest {
         var client = new Browser();
         client.call("GET", "public/hot-songs/unknown-track/creation-reference", null, 404);
         client.call("GET", "public/hot-songs/" + HOUSE_TRACK_ID + "/creation-reference", null, 404);
+        client.csrf = client.call("GET", "public/csrf", null, 200).get("token").asText();
+        client.call("POST", "public/session", Map.of(), 200);
+        long before = count("music_work");
+        var denied = client.call("POST", "app/works", Map.of("recipient", "", "occasion", "", "story", "Fixture",
+            "message", "", "title", "", "style", "pop", "draftKey", key(), "referenceTrackId", HOUSE_TRACK_ID), 400);
+        assertEquals("INVALID_REFERENCE_TRACK", denied.get("code").asText());
+        assertEquals(before, count("music_work"));
     }
 
     @ParameterizedTest
@@ -152,6 +198,10 @@ class HotSongCreationIntegrationTest {
         client.csrf = client.call("GET", "public/csrf", null, 200).get("token").asText();
         var owner = client.call("POST", "public/session", Map.of(), 200).get("creatorId").asText();
         credits.credit(owner, 50, "seed-" + owner);
+        if (HOUSE_TRACK_ID.equals(trackId)) {
+            publishHouseFixture();
+            client.call("GET", "public/hot-songs/" + trackId + "/creation-reference", null, 200);
+        }
         var work = client.call("POST", "app/works", Map.of(
             "recipient", "", "occasion", "", "story", "Two friends decide to play music again", "message", "",
             "title", "", "style", "电子", "vocalGender", "AUTO", "draftKey", key(), "referenceTrackId", trackId), 200);
@@ -174,6 +224,28 @@ class HotSongCreationIntegrationTest {
         assertEquals("REQUEST_KEY_CONFLICT",client.call("POST",root + "/generations",
             Map.of("revisionId",revisionId,"requestKey",submission.get("requestKey")),409).get("code").asText());
         assertEquals(35,credits.balance(owner));
+        if (HOUSE_TRACK_ID.equals(trackId)) {
+            var frozen = clips.frozen(taskId).orElseThrow();
+            org.mockito.Mockito.when(referenceStorage.doesObjectExist("test-bucket", frozen.objectKey())).thenReturn(true);
+            org.mockito.Mockito.when(referenceStorage.generatePresignedUrl(org.mockito.ArgumentMatchers.eq("test-bucket"),
+                org.mockito.ArgumentMatchers.eq(frozen.objectKey()), org.mockito.ArgumentMatchers.any(java.util.Date.class),
+                org.mockito.ArgumentMatchers.eq(com.aliyun.oss.HttpMethod.GET)))
+                .thenReturn(java.net.URI.create("https://fixture.oss-test.aliyuncs.com/fixture").toURL());
+            assertEquals("fixture.oss-test.aliyuncs.com", clips.sign(frozen).getHost());
+            org.mockito.Mockito.clearInvocations(referenceStorage);
+            db.update("UPDATE artist_song_release SET version=2 WHERE id=?", trackId);
+            assertTrue(clips.selected(trackId).isEmpty());
+            assertThrows(MusicProvider.NotSubmitted.class, () -> clips.sign(frozen));
+            db.update("UPDATE artist_song_release SET version=1,discover_published_at=NULL WHERE id=?", trackId);
+            assertFalse(client.call("GET", root + "/generations/audio-reference", null, 200).get("available").asBoolean());
+            assertEquals("AUDIO_REFERENCE_UNAVAILABLE", client.call("POST", root + "/generations",
+                Map.of("revisionId", revisionId, "requestKey", key(), "useAudioReference", true), 503).get("code").asText());
+            assertEquals(taskId, client.call("POST", root + "/generations", submission, 200).get("id").asText());
+            assertEquals(35, credits.balance(owner));
+            assertEquals(frozen, clips.frozen(taskId).orElseThrow());
+            assertThrows(MusicProvider.NotSubmitted.class, () -> clips.sign(frozen));
+            org.mockito.Mockito.verifyNoInteractions(referenceStorage);
+        }
     }
 
     private long count(String table) {
@@ -208,9 +280,11 @@ class HotSongCreationIntegrationTest {
     static class Providers {
         @Bean @Primary @Qualifier("customLyricsWriter") TestLyrics testLyrics() { return new TestLyrics(); }
         @Bean @Primary TestMusic testMusic() { return new TestMusic(); }
-        @Bean @Primary AudioReferenceClips testClips(JdbcTemplate db) {
+        @Bean com.aliyun.oss.OSS referenceStorage() { return org.mockito.Mockito.mock(com.aliyun.oss.OSS.class); }
+        @Bean @Primary AudioReferenceClips testClips(JdbcTemplate db,
+                com.qingfeng.music.server.hotsong.HotSongReferenceAccess references, com.aliyun.oss.OSS referenceStorage) {
             return new OssAudioReferenceClips(db,Map.of("body-language",clip("body-language"),HOUSE_TRACK_ID,clip(HOUSE_TRACK_ID)),
-                org.mockito.Mockito.mock(com.aliyun.oss.OSS.class),"test-bucket",java.time.Clock.systemUTC());
+                references,referenceStorage,"test-bucket",java.time.Clock.systemUTC());
         }
     }
 

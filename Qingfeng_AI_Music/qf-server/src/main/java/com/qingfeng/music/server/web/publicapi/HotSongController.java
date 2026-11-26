@@ -1,6 +1,6 @@
 package com.qingfeng.music.server.web.publicapi;
 
-import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.hotsong.HotSongReferenceAccess;
 import com.qingfeng.music.server.hotsong.HotSongCreationReferences;
 import com.qingfeng.music.server.hotsong.HotSongService;
 import java.util.Map;
@@ -13,23 +13,17 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController @Profile({"mysql","test"}) @RequestMapping("/api/public/hot-songs")
 public class HotSongController {
     private final HotSongService songs;
-    private final ArtistProfileService artists;
-    public HotSongController(HotSongService songs, ArtistProfileService artists) {
+    private final HotSongReferenceAccess references;
+    public HotSongController(HotSongService songs, HotSongReferenceAccess references) {
         this.songs = songs;
-        this.artists = artists;
+        this.references = references;
     }
 
     @GetMapping public Map<String,Object> list(){return Map.of("songs",songs.stats());}
 
     @GetMapping("/{trackId}/creation-reference")
     public HotSongCreationReferences.Reference creationReference(@PathVariable String trackId) {
-        if (HotSongCreationReferences.isPublishedSelection(trackId)) {
-            return artists.publishedProfile(HotSongCreationReferences.HOUSE_ARTIST).songs().stream()
-                .filter(song -> song.id().equals(trackId))
-                .findFirst().map(song -> HotSongCreationReferences.forPublishedSelection(trackId, song.title()))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        }
-        return HotSongCreationReferences.find(trackId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        return references.reference(trackId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     @PostMapping("/{trackId}/play") public HotSongService.Stat play(@PathVariable String trackId){return songs.play(trackId);}
