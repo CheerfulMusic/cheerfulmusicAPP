@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * W2 同步工具端点（纯单测，不依赖 Spring/Mockito）：
  * - GET current → 分发 get_current_song；
  * - POST set_style → 参数被反序列化为 SetStyleArgs 且 requestKey 透传；
- * - 缺 requestKey → 服务端生成；
+ * - 非只读操作需要稳定的请求键；
  * - 未知工具 → 抛 UNKNOWN_TOOL（不进入分发器）；
  * - 会话冲突 DomainException 不被控制器捕获，交由 GlobalExceptionHandler 映射为 HTTP 409
  *   （映射逻辑见 GlobalExceptionHandler：CONFLICT → HttpStatus.CONFLICT）。
@@ -84,12 +84,26 @@ class AgentToolControllerTest {
     }
 
     @Test
-    void missingRequestKeyIsGeneratedServerSide() {
-        var d = new RecordingDispatcher();
-        var controller = new AgentToolController(d);
-        controller.call(creator(), "set_style", "{\"style\":\"摇滚\"}");
-        assertNotNull(d.requestKey);
-        assertFalse(d.requestKey.isBlank(), "缺 requestKey 时服务端必须生成，否则幂等键丢失");
+    void changingStyleNeedsAStableRequestKey() {
+        var dispatcher = new RecordingDispatcher();
+        var controller = new AgentToolController(dispatcher);
+        DomainException error = assertThrows(DomainException.class,
+                () -> controller.call(creator(), "set_style", "{}"));
+        assertEquals("INVALID_REQUEST_KEY", error.code());
+        assertEquals(0, dispatcher.calls);
+    }
+
+    @Test
+    void paidToolsRequireTheConversationConfirmationWorkflow() {
+        var dispatcher = new RecordingDispatcher();
+        var controller = new AgentToolController(dispatcher);
+        for (var tool : java.util.List.of(AgentTool.GENERATE_SONG, AgentTool.GENERATE_LYRICS,
+                AgentTool.MODIFY_SECTION, AgentTool.EXTEND_SONG)) {
+            DomainException error = assertThrows(DomainException.class,
+                    () -> controller.call(creator(), tool.id(), "{}"));
+            assertEquals("AGENT_CONFIRMATION_REQUIRED", error.code());
+        }
+        assertEquals(0, dispatcher.calls);
     }
 
     @Test

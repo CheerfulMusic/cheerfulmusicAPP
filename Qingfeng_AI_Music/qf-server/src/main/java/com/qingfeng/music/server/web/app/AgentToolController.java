@@ -25,7 +25,7 @@ import java.util.UUID;
  * W2 同步工具端点。与 W1 的 AgentConversationController 共用开关 qingfeng.agent.chat.enabled：
  * 默认 false 时不注册 → 404（满足「新增端点默认不可达」）。
  * 请求体为工具参数的扁平 JSON（与 AgentToolArgs.serialize 输出同源，列表字段以 \u0001 拼接）。
- * requestKey 优先取请求体字段；缺失时服务端生成，保证幂等语义仍由 dispatcher 维护。
+ * 直接工具只提供读取和带稳定请求键的风格设置。创作工具使用对话中的服务端报价和确认。
  */
 @RestController
 @RequestMapping("/api/app/agent/tools")
@@ -52,9 +52,15 @@ public class AgentToolController {
         if (target == null) {
             throw new DomainException("UNKNOWN_TOOL", "未知工具：" + tool);
         }
+        if (target != AgentTool.GET_CURRENT_SONG && target != AgentTool.SET_STYLE) {
+            throw new DomainException("AGENT_CONFIRMATION_REQUIRED", "请在创作对话中查看报价并确认后继续。");
+        }
         Map<String, Object> parsed = AgentJson.read(body == null || body.isBlank() ? "{}" : body);
         String requestKey = asString(parsed.get("requestKey"));
         if (requestKey == null || requestKey.isBlank()) {
+            if (target == AgentTool.SET_STYLE) {
+                throw new DomainException("INVALID_REQUEST_KEY", "保存风格需要使用原请求标识。");
+            }
             requestKey = UUID.randomUUID().toString();
         }
         Map<String, Object> argsMap = new LinkedHashMap<>(parsed);
