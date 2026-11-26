@@ -31,6 +31,16 @@ class StorageBoundaryTest {
         var cloud=new OssMediaFileStore(client,"qingfeng-test","qingfeng/audio/",new LocalMediaFileStore(root.resolve("staging")));
         var route=new RoutingMediaFileStore(local,cloud,true);var saved=route.save(new ByteArrayInputStream(wav()));assertTrue(saved.key().startsWith("oss:"));assertEquals(List.of("private"),acls);
         try(var input=route.open(original.key())){assertArrayEquals(wav(),input.readAllBytes());}try(var input=route.open(saved.key())){assertArrayEquals(wav(),input.readAllBytes());}
+        route.discard(saved.key());
+        var replacement=route.stageRepair(saved.key(),new ByteArrayInputStream(wav()));
+        route.restore(saved.key(),replacement);route.discard(replacement.key());
+        assertEquals(1,objects.size());assertEquals(List.of("private","private","private"),acls);
+        try(var input=route.open(saved.key())){assertArrayEquals(wav(),input.readAllBytes());}
+        route.discard(original.key());
+        var historical=route.stageRepair(original.key(),new ByteArrayInputStream(wav()));
+        assertTrue(historical.key().startsWith("local:"));
+        route.restore(original.key(),historical);route.discard(historical.key());
+        try(var input=route.open(original.key())){assertArrayEquals(wav(),input.readAllBytes());}
         assertTrue(route.exists(saved.key()));route.discard(saved.key());assertFalse(route.exists(saved.key()));try(var files=Files.list(root.resolve("staging"))){assertEquals(0,files.count());}
     }
     @Test void downloaderRejectsPrivateUnapprovedAndNonHttpsLocations(){var downloader=new AllowlistedAudioDownloader(Set.of("localhost"));for(String value:List.of("http://localhost/a","https://localhost/a","https://unapproved.example/a","https://name:password@localhost/a","file:///tmp/a"))assertThrows(IOException.class,()->downloader.validate(URI.create(value)));}
