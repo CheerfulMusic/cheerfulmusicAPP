@@ -24,7 +24,7 @@
         "@GetMapping",
         "@PostMapping(\"/prepare\")",
         "@PostMapping(\"/storyboard\")",
-        "@PostMapping",
+        "@PostMapping({\"\",\"/submit\"})",
         "@PostMapping(value=\"/images\",consumes=\"multipart/form-data\")",
         "@GetMapping(\"/images/{imageId}\")",
         "@GetMapping(\"/{id}\")",
@@ -339,7 +339,7 @@
         "@RequestMapping(\"/api/app/works/{work}/generations\")",
         "@GetMapping(\"/audio-reference\")",
         "@PostMapping(\"/preflight\")",
-        "@PostMapping",
+        "@PostMapping({\"\",\"/submit\"})",
         "@GetMapping",
         "@PostMapping(\"/{task}/cancel\")",
         "@PostMapping(\"/{task}/close-checking\")",
@@ -391,7 +391,7 @@
       "source": "com/qingfeng/music/server/web/app/InspirationController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/inspiration\")",
-        "@PostMapping(\"/rewrite\")"
+        "@PostMapping({\"/rewrite\",\"/rewrite/submit\"})"
       ],
       "mode": "tool",
       "flows": [
@@ -403,11 +403,11 @@
       "source": "com/qingfeng/music/server/web/app/LyricsController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/works/{work}/lyrics\")",
-        "@PostMapping(\"/rewrite-line\")",
-        "@PostMapping(\"/rhyme-line\")",
-        "@PostMapping(\"/rewrite-selection\")",
-        "@PostMapping(\"/generate\")",
-        "@PostMapping(value=\"/generate-photo\", consumes=\"multipart/form-data\")",
+        "@PostMapping({\"/rewrite-line\",\"/rewrite-line/submit\"})",
+        "@PostMapping({\"/rhyme-line\",\"/rhyme-line/submit\"})",
+        "@PostMapping({\"/rewrite-selection\",\"/rewrite-selection/submit\"})",
+        "@PostMapping({\"/generate\",\"/generate/submit\"})",
+        "@PostMapping(value={\"/generate-photo\",\"/generate-photo/submit\"}, consumes=\"multipart/form-data\")",
         "@GetMapping(\"/requests/{key}\")",
         "@GetMapping",
         "@GetMapping(\"/{revision}\")",
@@ -508,10 +508,10 @@
       "source": "com/qingfeng/music/server/web/app/QuickCreationController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/works/{work}/quick-creations\")",
-        "@PostMapping",
+        "@PostMapping({\"\",\"/submit\"})",
         "@GetMapping(\"/latest\")",
         "@GetMapping(\"/{id}\")",
-        "@PostMapping(\"/{id}/retry\")"
+        "@PostMapping({\"/{id}/retry\",\"/{id}/retry/submit\"})"
       ],
       "mode": "tool",
       "flows": [
@@ -541,7 +541,7 @@
         "@RequestMapping(\"/api/app/works/{work}\")",
         "@GetMapping(\"/audio/{asset}/section-context\")",
         "@GetMapping(\"/section-edits\")",
-        "@PostMapping(\"/section-edits\")"
+        "@PostMapping({\"/section-edits\",\"/section-edits/submit\"})"
       ],
       "mode": "tool+native",
       "flows": [

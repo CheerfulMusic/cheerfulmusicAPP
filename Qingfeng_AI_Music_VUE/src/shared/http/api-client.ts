@@ -13,17 +13,63 @@ function endpoint(path: string) {
   if (platform.kind !== 'web' && !base.startsWith('https://')) throw new Error('App需要配置HTTPS API地址')
   return `${base.replace(/\/$/, '')}/${path.replace(/^\//, '')}`
 }
+// The versioned submit routes also protect newer clients paired with an older server.
+function submissionPath(path: string, method: string) {
+  const workAction = /^app\/works\/[^/]+\/(?:generations|section-edits|quick-creations(?:\/[^/]+\/retry)?|lyrics\/(?:generate(?:-photo)?|rewrite-line|rewrite-selection|rhyme-line))$/
+  return method === 'POST' && (workAction.test(path) || path === 'app/inspiration/rewrite' || path === 'app/music-videos') ? path + '/submit' : path
+}
 export async function requestJson<T>(path: string, method = 'GET', body?: unknown, timeoutMs = 10000, preferAsync = false): Promise<T> {
-  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    const response = await fetch(endpoint(path), { method, credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal: controller.signal,
-      headers: { Accept: 'application/json', ...(preferAsync ? { Prefer: 'respond-async' } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(method !== 'GET' && csrf ? { 'X-XSRF-TOKEN': csrf } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined })
-    return await decodeResponse<T>(response,path,method)
-  } catch (error) {
+  const payload = body === undefined ? undefined : JSON.stringify(body)
+  const send = (signal: AbortSignal, receipt?: string) => fetch(endpoint(submissionPath(path,method)), {
+    method, credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal,
+    headers: { Accept: 'application/json', ...(preferAsync ? { Prefer: 'respond-async' } : {}),
+      ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }), ...(method !== 'GET' && csrf ? { 'X-XSRF-TOKEN': csrf } : {}),
+      ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, body: payload,
+  })
+  try { return await confirmedResponse<T>(path,method,timeoutMs,send) }
+  catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw new ApiError('请求超时，请检查网络后重试；不要连续重复提交。', 408)
     if (error instanceof TypeError) throw new ApiError('无法连接服务，请检查本地服务和网络连接。', 0)
     throw error
-  } finally { clearTimeout(timer) }
+  }
+}
+
+const creationItems = {
+  MUSIC: ['歌曲生成', 'Music generation'], LYRICS: ['歌词生成', 'Lyrics generation'],
+  REWRITE: ['改写', 'Rewrite'], VIDEO: ['音乐视频', 'Music video'], AVATAR: ['头像', 'Avatar'],
+} as const
+
+async function confirmedResponse<T>(path: string, method: string, timeoutMs: number,
+    send: (signal: AbortSignal, receipt?: string) => Promise<Response>): Promise<T> {
+  async function read(receipt?: string) {
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await send(controller.signal,receipt)
+      if (!receipt && method === 'POST' && response.status === 428) {
+        const data = await response.clone().json().catch(() => null)
+        if (data?.code === 'CREATION_QUOTE_REQUIRED') return { kind: 'offer' as const, quote: data.quote }
+      }
+      return { kind: 'result' as const, value: await decodeResponse<T>(response,path,method) }
+    } finally { clearTimeout(timer) }
+  }
+  const first = await read()
+  if (first.kind === 'result') return first.value
+  const quote = first.quote
+  if (!quote || typeof quote.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(quote.id) ||
+      !quote.items || typeof quote.items !== 'object' || Array.isArray(quote.items) ||
+      !Number.isSafeInteger(quote.total) || quote.total < 0) throw invalidResponse()
+  const entries = Object.entries(quote.items)
+  if (!entries.length || entries.some(([item, cost]) => !Object.hasOwn(creationItems, item) ||
+      typeof cost !== 'number' || !Number.isSafeInteger(cost) || cost < 0) ||
+      entries.reduce((sum, [,cost]) => sum + Number(cost), 0) !== quote.total) throw invalidResponse()
+  const en = document.documentElement.lang.toLowerCase().startsWith('en')
+  const unit = en ? 'credits' : '积分'
+  const items = entries.map(([item,cost]) => `${creationItems[item as keyof typeof creationItems][en ? 1 : 0]}  ${cost} ${unit}`)
+  items.push(en ? `Confirm creation for ${quote.total} credits?` : `本次合计 ${quote.total} 积分，确认创作？`)
+  if (!window.confirm(items.join('\n'))) throw new ApiError(en ? 'Creation cancelled.' : '已取消本次创作。', 428, 'CREATION_CANCELLED')
+  const confirmed = await read(quote.id)
+  if (confirmed.kind !== 'result') throw invalidResponse()
+  return confirmed.value
 }
 export function ensureCreator(): Promise<void> {
   sessionPromise ??= (async () => { csrf = (await requestJson<{ token: string }>('public/csrf')).token; const session = await requestJson<{creatorId:string;associatedGuestCreatorId?:string}>('public/session', 'POST', {});
@@ -56,8 +102,11 @@ function invalidResponse(){return new ApiError('服务响应不完整，操作�
 export async function uploadForm<T>(path: string, body: FormData, preferAsync = false): Promise<T> {
   await ensureCreator()
   try{
-    const response = await fetch(endpoint(path), { method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body, headers: { 'X-XSRF-TOKEN': csrf, ...(preferAsync ? { Prefer: 'respond-async' } : {}) }, signal: AbortSignal.timeout(120000) })
-    return await decodeResponse<T>(response,path,'POST')
+    return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => fetch(endpoint(submissionPath(path,'POST')), {
+      method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body,
+      headers: { 'X-XSRF-TOKEN': csrf, ...(preferAsync ? { Prefer: 'respond-async' } : {}),
+        ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, signal,
+    }))
   }catch(error){
     if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))throw new ApiError('请求超时，请检查网络后重试；不要连续重复提交。',408)
     if(error instanceof TypeError)throw new ApiError('无法连接服务，请检查本地服务和网络连接。',0)

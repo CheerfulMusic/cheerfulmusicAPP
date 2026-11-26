@@ -23,41 +23,46 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController @Profile({"mysql","test"})
 @RequestMapping("/api/app/works/{work}/lyrics")
 public class LyricsController {
+ private final CreationQuotes quotes;
  private final LyricsApi lyrics;
  private final LyricsCompositionService composer;
  @Autowired(required=false) private LyricsCapacityHandler capacity;
  @Autowired(required=false) private AiLegacyResults legacyResults;
  private final LyricLineRewriteService lineRewrite;
  private final LyricSelectionRewriteService selectionRewrite;
- public LyricsController(LyricsApi lyrics,LyricsCompositionService composer,LyricLineRewriteService lineRewrite,LyricSelectionRewriteService selectionRewrite){this.lyrics=lyrics;this.composer=composer;this.lineRewrite=lineRewrite;this.selectionRewrite=selectionRewrite;}
+ public LyricsController(LyricsApi lyrics,LyricsCompositionService composer,LyricLineRewriteService lineRewrite,LyricSelectionRewriteService selectionRewrite, CreationQuotes quotes){this.quotes=quotes;this.lyrics=lyrics;this.composer=composer;this.lineRewrite=lineRewrite;this.selectionRewrite=selectionRewrite;}
  public record LineRewriteRequest(@NotNull UUID requestId,@NotNull LyricLineRewriteService.Action action,
     @NotBlank @Size(max=160) String line,@Size(max=360) String context,@NotBlank @Size(max=LyricLanguage.MAX_LENGTH) @Pattern(regexp=LyricLanguage.REGEX) String language){}
  public record LineRewriteResponse(String text){}
- @PostMapping("/rewrite-line")
+ @PostMapping({"/rewrite-line","/rewrite-line/submit"})
  public LineRewriteResponse rewriteLine(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@Valid @RequestBody LineRewriteRequest request){
-     return new LineRewriteResponse(lineRewrite.preview(creator.id(),work,request.requestId(),request.action(),request.line(),request.context(),request.language()));
+     return quotes.execute(CreationQuotes.Action.LINE,creator.id(),work,request.requestId().toString(),request, () -> new LineRewriteResponse(lineRewrite.preview(creator.id(),work,request.requestId(),request.action(),request.line(),request.context(),request.language())));
  }
  public record RhymeLineRequest(@NotNull UUID requestId, @NotBlank @Size(max=160) String line,
      @NotEmpty @Size(max=40) List<@NotBlank @Size(max=160) String> lines, @NotNull @PositiveOrZero Integer lineIndex,
      @PositiveOrZero Integer referenceIndex, @NotBlank @Size(max=LyricLanguage.MAX_LENGTH) @Pattern(regexp=LyricLanguage.REGEX) String language,
      Boolean allowNear, Boolean allowCrossLanguage, Boolean rewriteIfAlreadyRhymes){}
- @PostMapping("/rhyme-line")
+ @PostMapping({"/rhyme-line","/rhyme-line/submit"})
  public LyricRhymePreview.Result rhymeLine(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,
      @Valid @RequestBody RhymeLineRequest request){
-     return lineRewrite.previewRhyme(creator.id(),work,request.requestId(),new LyricRhymePreview.Request(
+     var input=new LyricRhymePreview.Request(
          request.line(),request.lines(),request.lineIndex(),request.referenceIndex(),request.language(),
          Boolean.TRUE.equals(request.allowNear()),Boolean.TRUE.equals(request.allowCrossLanguage()),
-         Boolean.TRUE.equals(request.rewriteIfAlreadyRhymes())));
+         Boolean.TRUE.equals(request.rewriteIfAlreadyRhymes()));
+     var local=lineRewrite.localRhyme(creator.id(),work,input);
+     if (local!=null) return local;
+     return quotes.execute(CreationQuotes.Action.RHYME,creator.id(),work,request.requestId().toString(),request,
+             () -> lineRewrite.previewRhyme(creator.id(),work,request.requestId(),input));
  }
  public record SelectionRewriteRequest(@NotNull UUID requestId, @NotNull @PositiveOrZero Long workVersion,
      @NotBlank @Size(max=12000) String lyrics, @NotEmpty @Size(max=12000) List<@NotNull @PositiveOrZero Integer> keptLines,
      @NotBlank @Size(max=LyricLanguage.MAX_LENGTH) @Pattern(regexp=LyricLanguage.REGEX) String language){}
  public record SelectionRewriteResponse(String lyrics){}
- @PostMapping("/rewrite-selection")
+ @PostMapping({"/rewrite-selection","/rewrite-selection/submit"})
  public SelectionRewriteResponse rewriteSelection(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
      @Valid @RequestBody SelectionRewriteRequest request){
-     return new SelectionRewriteResponse(selectionRewrite.preview(creator.id(),work,request.workVersion(),request.requestId(),
-         request.lyrics(),request.keptLines(),request.language()));
+     return quotes.execute(CreationQuotes.Action.SELECTION,creator.id(),work,request.requestId().toString(),request, () -> new SelectionRewriteResponse(selectionRewrite.preview(creator.id(),work,request.workVersion(),request.requestId(),
+         request.lyrics(),request.keptLines(),request.language())));
  }
  public record ComposeRequest(@NotNull @PositiveOrZero Long workVersion,
      @NotBlank @Pattern(regexp="[0-9a-fA-F-]{36}") String requestKey,
@@ -75,9 +80,13 @@ public class LyricsController {
          this(workVersion,requestKey,language,instructions,baseRevisionId,templateId,chorusFirst,customSections,false,null);
      }
  }
- @PostMapping("/generate")
+ @PostMapping({"/generate","/generate/submit"})
  public Object compose(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,
      @Valid @RequestBody ComposeRequest request, @RequestHeader(value="Prefer",required=false) String prefer) {
+     return quotes.execute(CreationQuotes.Action.LYRICS,creator.id(),work,request.requestKey(),request,
+             () -> submitLyrics(creator,work,request,prefer));
+ }
+ private Object submitLyrics(CreatorPrincipal creator,String work,ComposeRequest request,String prefer) {
      if (capacity != null) {
          var command = composer.customCommand(request.workVersion(), request.language(), request.instructions(),
              request.baseRevisionId(), request.templateId(), Boolean.TRUE.equals(request.chorusFirst()), request.customSections(),
@@ -91,7 +100,7 @@ public class LyricsController {
          request.instructions(),request.baseRevisionId(),request.templateId(),Boolean.TRUE.equals(request.chorusFirst()),request.customSections(),
          Boolean.TRUE.equals(request.rewriteAll()),request.sourceLyrics());
  }
- @PostMapping(value="/generate-photo", consumes="multipart/form-data")
+ @PostMapping(value={"/generate-photo","/generate-photo/submit"}, consumes="multipart/form-data")
  public Object composePhoto(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
      @RequestParam @PositiveOrZero long workVersion, @RequestParam UUID requestKey,
      @RequestParam @Size(max=LyricLanguage.MAX_LENGTH) @Pattern(regexp=LyricLanguage.REGEX) String language,
@@ -99,6 +108,11 @@ public class LyricsController {
      @RequestParam(name="photos", required=false) List<MultipartFile> photos,
      @RequestHeader(value="Prefer",required=false) String prefer) {
      var images = PhotoLyricsImage.jpegs(photo,photos);
+     var intent=List.of(workVersion,language,images.stream().map(CreationQuotes::digest).toList());
+     return quotes.execute(CreationQuotes.Action.PHOTO,creator.id(),work,requestKey.toString(),intent,
+             () -> submitPhoto(creator,work,workVersion,requestKey,language,images,prefer));
+ }
+ private Object submitPhoto(CreatorPrincipal creator,String work,long workVersion,UUID requestKey,String language,List<byte[]> images,String prefer) {
      if (capacity != null)
          return queuedResponse(capacity.submit(creator.id(), work, requestKey.toString(),
              composer.photoCommand(workVersion, language), images), prefer);

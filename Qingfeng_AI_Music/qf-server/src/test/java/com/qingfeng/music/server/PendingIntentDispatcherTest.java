@@ -112,6 +112,16 @@ class PendingIntentDispatcherTest {
                 AgentMessage.KIND_PLACEHOLDER, AgentMessage.STATE_PENDING, intent, prevTaskId, NOW);
     }
 
+    @Test void legacyPaidPlaceholderStopsWithoutStartingANewPurchase() {
+        var repo=new FakeRepo();
+        var intent=com.qingfeng.music.agent.model.AgentJson.write(Map.of("tool","generate_song","requestKey",REQUEST_KEY,"workId",WORK_ID,"creatorId",CREATOR));
+        repo.all.add(new AgentMessage("legacy",CONV_ID,1,"assistant",AgentMessage.KIND_PLACEHOLDER,AgentMessage.STATE_PENDING,intent,null,NOW));
+        var dispatch=org.mockito.Mockito.mock(AgentToolDispatcher.class);
+        assertEquals(0,new PendingIntentDispatcher(repo,dispatch,new FakeGenerationApi()).processOnce());
+        org.mockito.Mockito.verifyNoInteractions(dispatch);
+        assertEquals(AgentMessage.STATE_FAILED,repo.all.get(0).state());
+    }
+
     @Test
     void terminalPreviousTaskTriggersRedisatchReusingSameRequestKey() {
         FakeRepo repo = new FakeRepo();

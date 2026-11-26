@@ -19,6 +19,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> uploadTooLarge() {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(new ErrorResponse("INVALID_AUDIO_SIZE", "音频不能超过20MB"));
     }
+    @ExceptionHandler(com.qingfeng.music.server.web.app.CreationQuotes.Required.class)
+    public ResponseEntity<?> quoteRequired(com.qingfeng.music.server.web.app.CreationQuotes.Required required) {
+        return ResponseEntity.status(428).cacheControl(org.springframework.http.CacheControl.noStore()).body(
+                java.util.Map.of("code","CREATION_QUOTE_REQUIRED","message","请确认本次创作报价。","quote",required.offer));
+    }
+
     @ExceptionHandler(DomainException.class)
     public ResponseEntity<ErrorResponse> domain(DomainException error) {
         if ("GLOBAL_GENERATION_BUSY".equals(error.code()) && globalBusy != null) globalBusy.increment();

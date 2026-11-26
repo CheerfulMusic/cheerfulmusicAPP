@@ -67,8 +67,8 @@ public class AgentConversationChatConfiguration {
     }
     @Bean AgentChatService agentChatService(ConversationService conversations,AgentToolDispatcher tools,AgentChatModel model,AgentTurnStore turns,
             ObjectProvider<AgentSocialActions> social,ObjectProvider<AgentApplicationActions> applications,Environment env,
-            com.qingfeng.music.credits.CreditsPricing pricing,com.qingfeng.music.credits.LyricFreeAllowance allowance){
+            com.qingfeng.music.credits.CreditsPricing pricing,com.qingfeng.music.credits.LyricFreeAllowance allowance,com.qingfeng.music.server.web.app.CreationQuotes quotes){
         return new AgentChatService(conversations,tools,model,turns,social.getIfAvailable(),applications.orderedStream().toList())
-                .withCreationPricing(pricing,allowance).withProgress(env.getProperty("qingfeng.agent.progress.enabled",Boolean.class,true));
+                .withCreationPricing(pricing,allowance).withCommercialQuotes(quotes).withProgress(env.getProperty("qingfeng.agent.progress.enabled",Boolean.class,true));
     }
 }

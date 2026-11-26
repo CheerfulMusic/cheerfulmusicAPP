@@ -251,6 +251,33 @@ class AgentChatServiceTest {
         assertTrue(body.path("text").asText().contains("歌词 2 积分，音乐 9 积分"));
         verify(feature,never()).execute(anyString(),anyString(),anyString(),anyMap(),anyString(),anyString(),any());
     }
+    @Test void quickConfirmationUsesThePersistedCommercialReceiptExactlyOnce() {
+        var app=app("start_quick_creation");
+        var pricing=mock(com.qingfeng.music.credits.CreditsPricing.class);
+        when(pricing.enabled()).thenReturn(true);
+        var quotes=mock(com.qingfeng.music.server.web.app.CreationQuotes.class);
+        var type=com.qingfeng.music.server.web.app.CreationQuotes.Action.QUICK;
+        var receipt=key();
+        var amount=Map.of(com.qingfeng.music.credits.CreationSpending.Item.LYRICS,0L,com.qingfeng.music.credits.CreationSpending.Item.MUSIC,5L);
+        when(quotes.offerForConversation(eq(type),eq("owner"),eq("work"),anyString(),any(),isNull()))
+                .thenReturn(new com.qingfeng.music.server.web.app.CreationQuotes.Offer(receipt,amount,5,Instant.now().plusSeconds(600)));
+        when(quotes.confirmForConversation(eq(type),eq("owner"),eq("work"),anyString(),any(),isNull(),eq(receipt)))
+                .thenReturn(new com.qingfeng.music.credits.CreationSpending(receipt,(o,w,k,i,c)->{}));
+        when(app.prepare(anyString(),anyString(),eq("start_quick_creation"),anyMap(),any())).thenReturn(Map.of("workId","work","expectedVersion",2));
+        when(model.respond(any())).thenReturn(plan("start_quick_creation"));
+        service.withCreationPricing(pricing,mock(com.qingfeng.music.credits.LyricFreeAllowance.class)).withCommercialQuotes(quotes);
+        var offer=service.send("owner","conversation","一键创作当前作品",key(),"zh-CN");
+        assertTrue(offer.messages().get(offer.messages().size()-1).contentJson().contains("本次共 5 积分"));
+        verify(app,never()).execute(anyString(),anyString(),anyString(),anyMap(),anyString(),anyString(),any());
+        assertTrue(offer.messages().get(offer.messages().size()-1).contentJson().contains("#approve:"+receipt));
+        String stale=key();
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->service.send("owner","conversation","#approve:"+stale,stale,"zh-CN"));
+        service.send("owner","conversation","#approve:"+receipt,receipt,"zh-CN");
+        service.send("owner","conversation","#approve:"+receipt,receipt,"zh-CN");
+        verify(quotes).confirmForConversation(eq(type),eq("owner"),eq("work"),anyString(),any(),isNull(),eq(receipt));
+        verify(app).execute(eq("owner"),eq("conversation"),eq("start_quick_creation"),anyMap(),anyString(),anyString(),any());
+    }
+
     @Test void coverRequestActuallySubmitsToExistingCoverService(){
         var app=app("edit_cover");when(model.respond(any())).thenReturn(new AgentChatModel.Plan("chat",Map.of(),"已按小猫准备生成封面"));
         service.send("owner","conversation","帮我为当前作品设计封面，画面是一只小猫",key(),"zh-CN");

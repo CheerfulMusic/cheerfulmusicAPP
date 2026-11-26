@@ -58,6 +58,8 @@ public final class JdbcUsageBudget implements UsageBudget {
         boolean free=kind==Kind.LYRICS&&lyricFreeAllowance!=null&&lyricFreeAllowance.reserve(owner,work,key);
         long cost=free?0:pricing.cost(priced);
         if(approval!=null)approval.checkCharge(owner,work,key,kind,cost);
+        com.qingfeng.music.credits.CreationSpending.consume(owner,work,key,
+                com.qingfeng.music.credits.CreationSpending.Item.valueOf(kind.name()),cost);
         if(free)return;
         credits.debit(owner,cost,reference(kind,work,key));
         // 消费流水目前只覆盖歌词生成；歌曲生成沿用原有记账口径，不在本次改动范围内。

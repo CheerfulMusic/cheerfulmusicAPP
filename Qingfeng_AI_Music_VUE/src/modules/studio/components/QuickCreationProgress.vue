@@ -29,7 +29,7 @@ const labels:Record<string,string>={QUEUED:'创作已排队',WRITING:'正在编�
 const active=computed(()=>!!flow.value&&quickInProgress(flow.value.status))
 const archiveFailed=computed(()=>flow.value?.status==='FAILED'&&flow.value.errorCode==='AUDIO_ARCHIVE_FAILED')
 const archiveMessage=computed(()=>flow.value?audioArchiveMessage(flow.value.status,flow.value.errorCode,!!flow.value.previewAssetId):'')
-const uncertainLyrics=computed(()=>flow.value?.status==='SUBMISSION_UNKNOWN'&&flow.value.errorCode==='LYRICS_SUBMISSION_UNKNOWN')
+const uncertainLyrics=computed(()=>flow.value?.errorCode==='LYRICS_SUBMISSION_UNKNOWN'&&!flow.value.canRetry)
 const dialogStatus=computed(()=>flow.value?.status==='QUEUED'&&flow.value.taskId?'MUSIC_QUEUED':flow.value?.status||props.submissionStatus||'QUEUED')
 const failureCopy=computed(()=>{
  const code=flow.value?.errorCode

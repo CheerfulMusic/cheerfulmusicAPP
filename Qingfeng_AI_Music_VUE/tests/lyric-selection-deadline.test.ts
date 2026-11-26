@@ -14,7 +14,7 @@ it('waits for the repair result after the original preview timeout without sendi
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ token: 'csrf' })
     if (url.endsWith('/session')) return Response.json({ creatorId: 'owner' })
-    if (url.endsWith('/rewrite-selection')) {
+    if (url.endsWith('/rewrite-selection/submit')) {
       calls++
       signal = init.signal as AbortSignal
       return new Promise<Response>((resolve, reject) => {

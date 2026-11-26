@@ -73,6 +73,7 @@ public final class MusicVideoService {
                 throw new DomainException("VIDEO_ALREADY_ACTIVE","这版歌曲已有 MV 正在排队、制作或等待核对，请查看原任务进度，不要重复提交。");
             if(!available())throw new DomainException("VIDEO_NOT_CONFIGURED","视频服务尚未配置模型、密钥和计费，暂未提交或扣费。");
             if(db.queryForObject("SELECT COUNT(*) FROM music_video_project WHERE creator_id=? AND state IN ('QUEUED','RUNNING','ASSEMBLING','UNCERTAIN')",Long.class,owner)>=2)throw invalid("已有 MV 正在制作或待核对，请先查看进度。");
+            com.qingfeng.music.credits.CreationSpending.consume(owner,work,key,com.qingfeng.music.credits.CreationSpending.Item.VIDEO,price);
             String id=UUID.randomUUID().toString();if(price>0)credits.debit(owner,price,"music-video:"+id);
             db.update("INSERT INTO music_video_project(id,creator_id,work_id,asset_id,request_key,fingerprint,state,plan_json) VALUES(?,?,?,?,?,?,'QUEUED',?)",id,owner,work,asset,key,fingerprint,body);
             for(int i=0;i<plan.shots().size();i++){var shot=plan.shots().get(i);db.update("INSERT INTO music_video_shot(id,project_id,shot_index,prompt,seconds,state) VALUES(?,?,?,?,?,'QUEUED')",UUID.randomUUID().toString(),id,i,shot.prompt(),shot.seconds());}

@@ -18,6 +18,15 @@ public final class QuickCreationService {
     private final LyricsCompositionService composer;
     private final GenerationApi generation;
     private final boolean enabled;
+    private java.util.function.Function<QuickCreationRepository.Entry,com.qingfeng.music.credits.CreationSpending> stageApproval = entry -> null;
+    public QuickCreationService withStageApproval(java.util.function.Function<QuickCreationRepository.Entry,com.qingfeng.music.credits.CreationSpending> approval) {
+        stageApproval=java.util.Objects.requireNonNull(approval);
+        return this;
+    }
+    private <T> T approved(QuickCreationRepository.Entry entry,java.util.function.Supplier<T> stage) {
+        var approval=stageApproval.apply(entry);
+        return approval==null?stage.get():approval.dispatch(stage);
+    }
     public QuickCreationService(QuickCreationRepository repository,WorkApi works,LyricsApi lyrics,
                                 LyricsCompositionService composer,GenerationApi generation,boolean enabled){
         this.repository=repository;this.works=works;this.lyrics=lyrics;this.composer=composer;this.generation=generation;this.enabled=enabled;
@@ -43,8 +52,11 @@ public final class QuickCreationService {
         // 已创建的音乐任务交给原任务恢复策略；不得在这里重新购买音乐。
         var task=music(entry);if(task.isPresent())return view(owner,entry);
         if(current.version()!=entry.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","内容已修改，请切换自定义创作继续制作。");
-        if(entry.revisionId()==null&&composer.requestState(owner,work,entry.lyricsKey()).status().equals("PENDING"))
-            throw new DomainException("LYRICS_REQUEST_PENDING","歌词仍在编写中，可以稍后刷新编写状态。");
+        if (entry.revisionId()==null) {
+            String state = composer.requestState(owner,work,entry.lyricsKey()).status();
+            if ("PENDING".equals(state)) throw new DomainException("LYRICS_REQUEST_PENDING","歌词仍在编写中，可以稍后刷新编写状态。");
+            if ("UNKNOWN".equals(state)) throw new DomainException("LYRICS_SUBMISSION_UNKNOWN","原写词请求仍在核对中，请稍后刷新原任务。");
+        }
         if(!repository.retry(work,id,UUID.randomUUID().toString()))throw new DomainException("QUICK_CREATION_CONFLICT","创作仍在处理中，请先刷新进度。");
         return get(owner,work,id);
     }
@@ -58,7 +70,9 @@ public final class QuickCreationService {
             .orElseGet(()->{
                 String status="LYRICS_SUBMISSION_UNKNOWN".equals(entry.errorCode())?"FAILED":entry.status();
                 return new View(entry.id(),entry.workId(),status,entry.revisionId(),entry.taskId(),entry.errorCode(),
-                    status.equals("FAILED")&&works.get(owner,entry.workId()).version()==entry.workVersion(),entry.createdAt(),null);
+                    status.equals("FAILED")&&works.get(owner,entry.workId()).version()==entry.workVersion()
+                        &&(!"LYRICS_SUBMISSION_UNKNOWN".equals(entry.errorCode()) ||
+                           java.util.Set.of("SUCCEEDED","FAILED").contains(composer.requestState(owner,entry.workId(),entry.lyricsKey()).status())),entry.createdAt(),null);
             });
     }
     public boolean runOnce(){
@@ -84,7 +98,7 @@ public final class QuickCreationService {
                 if(state.status().equals("SUCCEEDED"))revision=state.revisionId();
                 else{
                     checkpoint(entry,token,"WRITING",null,null,null,0);
-                    revision=composer.compose(entry.owner(),entry.workId(),entry.workVersion(),entry.lyricsKey(),entry.language()).id();
+                    revision=approved(entry, () -> composer.compose(entry.owner(),entry.workId(),entry.workVersion(),entry.lyricsKey(),entry.language()).id());
                 }
                 checkpoint(entry,token,"LYRICS_READY",revision,null,null,0);
             }
@@ -92,7 +106,8 @@ public final class QuickCreationService {
             // 预检与提交使用同一版设置；submit 内再次检查版本并冻结音乐快照。
             generation.preflight(entry.owner(),entry.workId(),revision);
             checkpoint(entry,token,"SUBMITTING_MUSIC",revision,null,null,0);
-            var task=generation.submit(entry.owner(),entry.workId(),revision,entry.musicKey());
+            String approvedRevision=revision;
+            var task=approved(entry, () -> generation.submit(entry.owner(),entry.workId(),approvedRevision,entry.musicKey()));
             checkpoint(entry,token,"MUSIC_QUEUED",revision,task.id(),null,0);
         }catch(LeaseLost ignored){/* 其他执行者取得租约后，迟到线程不能继续推进。 */}
         catch(RuntimeException error){

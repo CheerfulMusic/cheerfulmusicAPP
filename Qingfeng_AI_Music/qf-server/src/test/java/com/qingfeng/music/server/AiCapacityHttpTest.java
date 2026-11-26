@@ -47,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
     "server.address=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:ai_capacity_http;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     // The test profile runs the H2 financial bridge at V44; extensions here are isolated fixtures.
-    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,"
+    "spring.sql.init.schema-locations=classpath:db/migration/V60__creation_quotes.sql,classpath:db/test/audio_version_annotations.sql,"
         + "classpath:db/migration/V46__agent_chat_allowance.sql,classpath:db/migration/V53__agent_admission_version.sql,"
         + "classpath:db/migration/V54__song_share_statistics.sql,classpath:db/migration/V59__ai_capacity_queue.sql",
     "qingfeng.ai.capacity.enabled=true",
@@ -123,13 +123,18 @@ class AiCapacityHttpTest {
     @Test void agentWaitingForLyricsGivesBackItsExecutionPermit() throws Exception {
         Creator chatter = creator();
         String conversation = send(chatter, "/api/app/agent/conversations/current", null).path("id").asText();
-        String key = key(), messages = "/api/app/agent/conversations/" + conversation + "/messages";
+        String messages = "/api/app/agent/conversations/" + conversation + "/messages";
+        var offered = send(chatter,messages, Map.of("requestKey", key(), "text", "先写歌词，主题是冬天的河流", "locale", "zh-CN"));
+        var turns = offered.path("messages");
+        var quote = json.readTree(turns.path(turns.size()-1).path("contentJson").asText()).path("creationQuote");
+        assertThat(quote.path("action").asText()).isEqualTo("generate_lyrics");
+        String key = quote.path("id").asText();
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         stubs.delay.set(new Stubs.Delay(started, release));
         try {
             assertThat(raw(chatter, messages,
-                Map.of("requestKey", key, "text", "先写歌词，主题是冬天的河流", "locale", "zh-CN", "paidConfirmed", true), true)
+                Map.of("requestKey", key, "text", "#approve:"+key, "locale", "zh-CN"), true)
                 .statusCode()).isEqualTo(202);
             assertThat(started.await(8, TimeUnit.SECONDS)).isTrue();
             eventually(() -> queue.find(Lane.AGENT, chatter.id(), conversation, key).orElseThrow().state()
@@ -203,7 +208,7 @@ class AiCapacityHttpTest {
             request.header("X-XSRF-TOKEN", owner.csrf()).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         }
-        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        return CommercialTestClient.send(http,request.build());
     }
 
     private HttpResponse<String> rawPhoto(Creator owner, String path, String key) throws Exception {
@@ -217,9 +222,9 @@ class AiCapacityHttpTest {
             .getBytes(StandardCharsets.UTF_8));
         body.write(image("jpg"));
         body.write("\r\n--offline--\r\n".getBytes(StandardCharsets.UTF_8));
-        return http.send(request(owner, path).header("Prefer", "respond-async").header("X-XSRF-TOKEN", owner.csrf())
+        return CommercialTestClient.send(http,request(owner, path).header("Prefer", "respond-async").header("X-XSRF-TOKEN", owner.csrf())
             .header("Content-Type", "multipart/form-data; boundary=offline").POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
-            .build(), HttpResponse.BodyHandlers.ofString());
+            .build());
     }
 
     private static void eventually(CheckedCondition condition) throws Exception {

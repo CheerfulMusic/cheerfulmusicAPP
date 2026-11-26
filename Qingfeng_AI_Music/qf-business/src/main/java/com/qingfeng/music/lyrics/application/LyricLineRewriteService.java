@@ -44,6 +44,11 @@ public final class LyricLineRewriteService {
         });
     }
 
+    public LyricRhymePreview.Result localRhyme(String owner,String work,LyricRhymePreview.Request request) {
+        works.get(owner,work);
+        return LyricRhymePreview.analyze(request).result();
+    }
+
     public LyricRhymePreview.Result previewRhyme(String owner, String work, UUID requestId, LyricRhymePreview.Request request) {
         works.get(owner, work);
         var analysis = LyricRhymePreview.analyze(request);

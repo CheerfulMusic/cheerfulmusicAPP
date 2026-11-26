@@ -22,7 +22,7 @@ class QuickApiAdmissionConfigurationTest {
         var writer=mock(LyricsWriter.class);when(writer.isConfigured()).thenReturn(true);var music=mock(MusicProvider.class);when(music.isConfigured()).thenReturn(providerReady);
         when(works.get("owner","work")).thenReturn(new WorkApi.Work("work","朋友","毕业","一起毕业","","民谣","毕业歌",0,Instant.now(),Instant.now()));
         when(repository.create(any())).thenAnswer(call->call.getArgument(0));when(generation.list("owner","work")).thenReturn(List.of());
-        return new QuickCreationConfiguration().quickCreationService(repository,works,mock(LyricsApi.class),composer,generation,env,writer,music);
+        return new QuickCreationConfiguration().quickCreationService(repository,works,mock(LyricsApi.class),composer,generation,env,writer,music,mock(com.qingfeng.music.server.web.app.CreationQuotes.class));
     }
     MockEnvironment environment(){return new MockEnvironment().withProperty("qingfeng.generation.enabled","true").withProperty("qingfeng.lyrics.enabled","true").withProperty("qingfeng.quick.scheduler-enabled","false");}
     @Test void apiRoleCanPersistQuickRequestWithoutStartingAnyCreationInRequestThread(){

@@ -75,6 +75,10 @@ public final class AgentChatService {
     private final List<AgentApplicationActions> applications;
     private final ObjectMapper json=new ObjectMapper();
     private CreditsPricing pricing;
+    private com.qingfeng.music.server.web.app.CreationQuotes commercialQuotes;
+    public AgentChatService withCommercialQuotes(com.qingfeng.music.server.web.app.CreationQuotes quotes) {
+        this.commercialQuotes=Objects.requireNonNull(quotes);return this;
+    }
     private LyricFreeAllowance lyricAllowance;
     public AgentChatService withCreationPricing(CreditsPricing pricing,LyricFreeAllowance allowance){
         this.pricing=Objects.requireNonNull(pricing);this.lyricAllowance=Objects.requireNonNull(allowance);return this;
@@ -286,6 +290,10 @@ public final class AgentChatService {
                         &&AgentChatPolicy.currentWorkReference(authorizedText)&&!AgentChatPolicy.newLyricsRequested(authorizedText))
                     bindCurrent(proposed,args,current);
                 boolean explicitlyConfirmed=confirmation&&i==0;
+                if (!explicitlyConfirmed) {
+                    args.remove(AgentCommercialQuote.KEY);
+                    args.remove(AgentCommercialQuote.RECEIPT);
+                }
                 boolean rewrite = "generate_lyrics".equals(proposed) && AgentCreationRequest.rewriteRequested(authorizedText);
                 boolean requested=libraryButton||entry!=null&&entry.action()==AgentCreationRequest.Action.POLISH_LYRICS&&"generate_lyrics".equals(proposed)
                         ||rewrite&&!AgentCreationRequest.priceOnly(authorizedText)&&!AgentCreationRequest.paused(authorizedText)
@@ -351,6 +359,28 @@ public final class AgentChatService {
                         break;
                     }
                 }
+                var commercial=!quotedAction && commercialQuotes!=null && pricing.enabled()
+                        ? AgentCommercialQuote.forStep(proposed,args,current,conversation,authorizedText) : null;
+                com.qingfeng.music.credits.CreationSpending spending=null;
+                if (commercial!=null) {
+                    if (!explicitlyConfirmed || !(args.get(AgentCommercialQuote.RECEIPT) instanceof String) || !(args.get(AgentCommercialQuote.KEY) instanceof String)) {
+                        var offer=commercial.offer(commercialQuotes,owner,args);
+                        var marker=new Quote(offer.id(),proposed,current==null?null:current.songId(),
+                                current==null?null:current.revisionId(),current==null?0:current.revision(),offer.total(),null);
+                        var summary=Objects.toString(args.get("confirmationSummary"),"");
+                        ask(owner,conversation,replaceFirst(steps.subList(i,steps.size()),proposed,args),authorizedText,current,
+                                capability.description()+"。"+summary+" "+AgentCommercialQuote.description(offer),null,null,resolvedWork,resolvedVersion,marker);
+                        break;
+                    }
+                    spending=commercial.confirm(commercialQuotes,owner,args);
+                } else if (approved!=null && "create_music_video".equals(proposed)) {
+                    var videoQuote=approved;
+                    spending=new com.qingfeng.music.credits.CreationSpending(videoQuote.id(),(payer,work,request,item,cost)->{
+                        if (!owner.equals(payer) || !videoQuote.workId().equals(work) || !videoQuote.id().equals(request)
+                                || item!=com.qingfeng.music.credits.CreationSpending.Item.VIDEO || cost!=videoQuote.credits())
+                            throw new DomainException("AGENT_QUOTE_STALE","MV 的目标或报价已变化，请重新确认。");
+                    });
+                }
                 if(!quotedAction&&("destructive".equals(capability.effect())||AgentChatPolicy.requiresConfirmation(proposed))&&!explicitlyConfirmed){
                     String target=String.valueOf(args.getOrDefault("title",current==null?"当前账号":current.title()));
                     if(args.get("workId")!=null)target+="（作品 "+args.get("workId")+"，版本 "+args.getOrDefault("expectedVersion","当前")+"）";
@@ -362,7 +392,8 @@ public final class AgentChatService {
                             ||requiresWorkResolution(authorizedText)&&!resolvedWork)) {
                     append(owner,conversation,Map.of("text","还没有确认你指定的那首作品或版本，本次没有执行这项操作。请先从作品或版本列表选择目标，再继续。"));break;
                 }
-                String stepKey=approved!=null?approved.id():steps.size()==1?key:derivedKey(key+":"+i+":"+proposed);
+                String stepKey=commercial!=null?(String)args.get(AgentCommercialQuote.KEY):
+                        approved!=null?approved.id():steps.size()==1?key:derivedKey(key+":"+i+":"+proposed);
                 progress(owner,conversation,key,"tool_started",proposed,i+1,"正在处理："+capability.description());
                 if("list_capabilities".equals(proposed)){
                     var items=capabilities().stream().map(c->new Item(c.id(),c.description(),c.effect().equals("native")?"在对话内打开专用操作窗口":"可通过对话执行",Map.of())).toList();
@@ -379,7 +410,9 @@ public final class AgentChatService {
                     if(action==null)break;
                 } else if(executor!=null) {
                     AgentRequestScope.check();
-                    var result=executor.execute(owner,conversation,proposed,args,authorizedText,stepKey,current);
+                    var boundArgs=args;var target=current;var instruction=authorizedText;
+                    Supplier<Result> execute=()->executor.execute(owner,conversation,proposed,boundArgs,instruction,stepKey,target);
+                    var result=spending==null?execute.get():spending.dispatch(execute);
                     turns.assertActive(owner,conversation,key);
                     progress(owner,conversation,key,"tool_finished",proposed,i+1,"本步骤已返回结果，请查看具体说明。");
                     appendResult(owner,conversation,result);action=result.action();
@@ -394,7 +427,8 @@ public final class AgentChatService {
                     var charge=approved==null?null:new ConfirmedCreation(owner,approved.workId(),approved.revisionId(),approved.workVersion(),
                             tool==AgentTool.GENERATE_SONG||tool==AgentTool.MODIFY_SECTION?UsageBudget.Kind.MUSIC:UsageBudget.Kind.LYRICS,
                             stepKey,approved.credits(),approved.assetId());
-                    var result=charge==null?tools.dispatch(tool,toolArgs,owner,stepKey):charge.dispatch(()->tools.dispatch(tool,toolArgs,owner,stepKey));
+                    Supplier<ToolResult> dispatch=()->tools.dispatch(tool,toolArgs,owner,stepKey);
+                    var result=spending!=null?spending.dispatch(dispatch):charge==null?dispatch.get():charge.dispatch(dispatch);
                     turns.assertActive(owner,conversation,key);
                     if(ToolResult.BUSY.equals(result.status())){append(owner,conversation,Map.of("text",result.progress()==null?"已有任务正在生成，请完成后再试。":result.progress()));break;}
                     if(!ToolResult.OK.equals(result.status())){append(owner,conversation,Map.of("text","这一步没有完成，后续操作已停止。请检查当前作品后重试。"));break;}

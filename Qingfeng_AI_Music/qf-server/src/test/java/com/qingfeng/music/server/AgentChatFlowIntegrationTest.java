@@ -31,7 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @org.springframework.test.context.jdbc.Sql(scripts={"classpath:db/migration/V46__agent_chat_allowance.sql",
         "classpath:db/migration/V47__music_video_projects.sql","classpath:db/migration/V53__agent_admission_version.sql","classpath:db/migration/V54__song_share_statistics.sql"}, executionPhase=org.springframework.test.context.jdbc.Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
-        "spring.datasource.url=jdbc:h2:mem:agent_chat_flow;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V60__creation_quotes.sql",
+    "spring.datasource.url=jdbc:h2:mem:agent_chat_flow;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "qingfeng.agent.chat.enabled=true", "qingfeng.credits.enabled=true", "qingfeng.lyrics.enabled=true", "qingfeng.generation.enabled=true",
         "qingfeng.generation.scheduler-enabled=false", "qingfeng.cover.ai.scheduler-enabled=false",
         "qingfeng.agent.admission.global-rpm=600", "qingfeng.agent.admission.user-rpm=60", "qingfeng.agent.admission.user-daily-tokens=10000000"})
@@ -250,7 +251,7 @@ class AgentChatFlowIntegrationTest {
         assertEquals(lastText(result),lastText(say(user,command,key)));
         assertTrue(works.list(user.creator(),0).isEmpty());
         evidence("polish-without-target",user,0,0,0,0,0,0);
-        var draft=say(user,"帮我写一首歌词，主题是 平凡的一天");
+        var draft=approve(user,say(user,"帮我写一首歌词，主题是 平凡的一天"));
         assertEquals("generate_lyrics",draft.path("action").asText());
     }
 
@@ -284,7 +285,7 @@ class AgentChatFlowIntegrationTest {
         var work=works.create(user.creator(),new WorkApi.Draft("","","","","","原作品"));
         var old=lyrics.save(user.creator(),work.id(),0,"旧歌词","原来的词");
         say(user,"打开作品 "+work.id()+" 的歌词版本 "+old.id());
-        var fresh=say(user,"帮我写一首歌词，主题是 欢快的歌曲").path("songCard");
+        var fresh=approve(user,say(user,"帮我写一首歌词，主题是 欢快的歌曲")).path("songCard");
         assertNotEquals(work.id(),fresh.path("songId").asText());
         assertFalse(fresh.path("revisionId").asText("").isBlank());
         assertEquals(1,lyrics.list(user.creator(),work.id()).size());
@@ -461,7 +462,7 @@ class AgentChatFlowIntegrationTest {
 
     @Test void waitingForMvApprovalCannotGenerateOrChargeForASongWithoutAudio() throws Exception {
         var user=browser();
-        var card=say(user,"帮我写一首歌词，主题是平凡的一天").path("songCard");
+        var card=approve(user,say(user,"帮我写一首歌词，主题是平凡的一天")).path("songCard");
         String work=card.path("songId").asText(), key=UUID.randomUUID().toString();
         long before=credits.balance(user.creator());
         String request="帮我设计当前歌曲的 MV，先给我分镜方案和费用，等我确认后再生成。 剧情短片";
@@ -485,7 +486,9 @@ class AgentChatFlowIntegrationTest {
         Browser user=browser();
         var offered=say(user,"方向定好了");
         assertTrue(offered.path("messages").toString().contains("choice_menu"));
-        var selected=say(user,"1");
+        var quote=say(user,"1");
+        assertTrue(works.list(user.creator(),0).isEmpty());
+        var selected=approve(user,quote);
         assertEquals("generate_lyrics",selected.path("action").asText());
         assertTrue(selected.path("songCard").path("lyrics").asText().contains("一起走过校园"));
     }
@@ -497,7 +500,7 @@ class AgentChatFlowIntegrationTest {
         assertTrue(greeting.path("songCard").isNull(),greeting.toString());
         assertTrue(greeting.path("messages").toString().contains("今天想聊些什么"));
 
-        JsonNode first = say(browser,"写一首关于毕业的粤语歌，先写歌词，不生成音乐");
+        JsonNode first = approve(browser,say(browser,"写一首关于毕业的粤语歌，先写歌词，不生成音乐"));
         String work = first.path("songCard").path("songId").asText();
         String firstRevision = first.path("songCard").path("revisionId").asText();
         assertFalse(work.isBlank(),first.toString());
@@ -833,7 +836,7 @@ class AgentChatFlowIntegrationTest {
 
     @Test void successfulTaskResumesOnlyThePersistedAuthorizedShareOnce() throws Exception {
         Browser browser=browser();
-        say(browser,"先写歌词，不生成音乐");
+        approve(browser,say(browser,"先写歌词，不生成音乐"));
         var started=approve(browser,say(browser,"用当前歌词生成音乐然后分享"));
         String work=started.path("songCard").path("songId").asText(),task=started.path("taskId").asText();
         assertFalse(task.isBlank(),started.toString());assertEquals("waiting",lastText(started).path("kind").asText());
