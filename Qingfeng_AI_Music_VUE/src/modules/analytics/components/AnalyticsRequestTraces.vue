@@ -65,7 +65,7 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
 </script>
 <template>
   <div class="traces">
-    <p>{{ tr('明细仅覆盖当前进程中获得授权的同步 HTTP 处理及 JDBC 调用，并非所有浏览器请求；异步任务、SSE 最终状态和外部调用尚未关联。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能缺失，并行步骤耗时不能直接相加。', 'Details cover authorized synchronous HTTP processing and JDBC calls in this process only, not all browser requests. Asynchronous jobs, final SSE outcomes and external calls are not yet linked. SQL shows operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing; parallel durations cannot be added directly.') }}</p>
+    <p>{{ tr('明细仅覆盖当前进程中获得授权的同步 HTTP 处理及 JDBC 调用，并非所有浏览器请求；异步任务和 SSE 最终状态尚未关联；外部调用仅覆盖部分歌词和音乐服务。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能缺失，并行步骤耗时不能直接相加。', 'Details cover authorized synchronous HTTP processing and JDBC calls in this process only, not all browser requests. Asynchronous jobs and final SSE outcomes are not linked; external call coverage is limited to some lyrics and music services. SQL shows operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing; parallel durations cannot be added directly.') }}</p>
     <form class="filters" @submit.prevent="load(true)">
       <label>{{ tr('用户 ID', 'User ID') }}<input v-model="userId" autocomplete="off"></label>
       <label>{{ tr('接口', 'Route') }}<input v-model="route" autocomplete="off"></label>

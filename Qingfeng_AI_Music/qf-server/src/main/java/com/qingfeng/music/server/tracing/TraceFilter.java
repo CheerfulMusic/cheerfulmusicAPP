@@ -50,10 +50,12 @@ public class TraceFilter extends OncePerRequestFilter {
         TraceContext context = new TraceContext();
         Instant started = Instant.now();
         TraceContext.CURRENT.set(context);
+        com.qingfeng.music.common.observability.ProviderObservation.install((op, start, success) -> context.external(op.name(), start, success));
         boolean failed = false;
         try { chain.doFilter(request, response); }
         catch (IOException | ServletException | RuntimeException e) { failed = true; throw e; }
         finally {
+            com.qingfeng.music.common.observability.ProviderObservation.clear();
             TraceContext.CURRENT.remove();
             try {
                 Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);

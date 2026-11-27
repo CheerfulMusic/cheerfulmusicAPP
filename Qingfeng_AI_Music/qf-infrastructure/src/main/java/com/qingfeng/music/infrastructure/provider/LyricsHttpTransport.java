@@ -56,8 +56,16 @@ final class LyricsHttpTransport {
             try {
                 var tokens = AiModelUsage.before(endpoint, json);
                 var outgoing = request.build();
-                var response = AiModelUsage.active() || LyricsRequestBudget.boundsResponseBody() ? ProviderHttp.read(client, outgoing, deadline)
-                    : client.send(outgoing, HttpResponse.BodyHandlers.ofString());
+                long observation = com.qingfeng.music.common.observability.ProviderObservation.start();
+                boolean observedSuccess = false;
+                HttpResponse<String> response;
+                try {
+                    response = AiModelUsage.active() || LyricsRequestBudget.boundsResponseBody() ? ProviderHttp.read(client, outgoing, deadline)
+                        : client.send(outgoing, HttpResponse.BodyHandlers.ofString());
+                    observedSuccess = response.statusCode() / 100 == 2;
+                } finally {
+                    com.qingfeng.music.common.observability.ProviderObservation.finish(com.qingfeng.music.common.observability.ProviderObservation.Operation.LYRICS_HTTP, observation, observedSuccess);
+                }
                 if (response.statusCode() / 100 == 2) AiModelUsage.reported(tokens, response.body());
                 return response;
             } catch (ConnectException | HttpConnectTimeoutException | UnknownHostException connectionFailure) {

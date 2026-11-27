@@ -208,7 +208,15 @@ public final class KieSunoMusicProvider implements MusicProvider {
             var request=HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(45))
                 .header("Authorization","Bearer "+apiKey).header("Accept","application/json");
             if(body!=null)request.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
-            var response=client.send(request.build(),HttpResponse.BodyHandlers.ofString());
+            long observation = com.qingfeng.music.common.observability.ProviderObservation.start();
+            boolean observedSuccess = false;
+            HttpResponse<String> response;
+            try {
+                response=client.send(request.build(),HttpResponse.BodyHandlers.ofString());
+                observedSuccess = response.statusCode() / 100 == 2;
+            } finally {
+                com.qingfeng.music.common.observability.ProviderObservation.finish(com.qingfeng.music.common.observability.ProviderObservation.Operation.MUSIC_HTTP, observation, observedSuccess);
+            }
             int status=response.statusCode();
             if(submitting && java.util.Set.of(400,401,402,403,404,422,429).contains(status))throw rejected(status);
             if(status!=200)throw new IllegalStateException("KIE HTTP请求未完成");
