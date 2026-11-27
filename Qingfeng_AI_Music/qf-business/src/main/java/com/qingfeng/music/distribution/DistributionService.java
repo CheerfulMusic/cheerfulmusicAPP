@@ -19,8 +19,10 @@ import static com.qingfeng.music.distribution.DistributionOrder.*;
 import static com.qingfeng.music.distribution.DistributionRepository.Binary;
 
 public final class DistributionService {
-    public static final String TERMS = "preview-payment-v1";
-    public static final String AUTHORIZATION = "preview-authorization-v1";
+    public static final String SERVICE_AGREEMENT = "cheerful-distribution-2026-11-27";
+    public static final String TERMS = "preview-" + SERVICE_AGREEMENT;
+    public static final String SERVICE_AUTHORIZATION = SERVICE_AGREEMENT + "-rights";
+    public static final String AUTHORIZATION = "preview-" + SERVICE_AUTHORIZATION;
     private static final int MAX_AUDIO = 20 * 1024 * 1024;
     private static final int MAX_ATTACHMENT = 5 * 1024 * 1024;
     private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
@@ -114,7 +116,7 @@ public final class DistributionService {
         if (!eligible(asset)) invalid("请选择已生成并可试听的歌曲版本。");
         String coverId = covers.state(owner, workId).currentCoverId();
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
-        files.put(FileKind.AUDIO, snapshot(media.open(owner, workId, assetId), MAX_AUDIO));
+        files.put(FileKind.AUDIO, snapshot(media.openForSnapshot(owner, workId, assetId), MAX_AUDIO));
         if (coverId != null) files.put(FileKind.COVER, snapshot(covers.open(owner, workId, coverId), MAX_ATTACHMENT));
         return insertOrder(owner, requestKey, recording(work, asset, coverId), platforms, acceptedTerms, selected, files);
     }

@@ -11,6 +11,7 @@ public interface MediaApi {
     default Asset finalizeVersion(String creator,String work,String asset,int version,long workVersion,String title){throw new UnsupportedOperationException();}
     Asset get(String creator,String work,String asset);
     Content open(String creator,String work,String asset);
+    default Content openForSnapshot(String creator, String work, String asset) { return open(creator, work, asset); }
     MediaRef locate(String creator,String work,String asset);
     default Optional<String> generatedRevision(String owner,String work,String asset){return Optional.empty();}
     default boolean matchesGenerationRevision(String owner,String work,String asset,String revision){return false;}

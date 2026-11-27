@@ -56,7 +56,7 @@
 
 国内六个平台按 ¥30/平台展示，海外 Spotify、Apple Music 和 YouTube Music 按 US$5.96/平台展示。Amazon Music 和 TikTok 停止新下单。微信使用人民币结算，海外平台的人民币结算价为 ¥40/平台。银行卡、Apple Pay 和 PayPal 使用美元结算，国内平台的美元结算价为 US$4.47/平台。同一笔订单使用一种结算币种，新单创建时保存各平台报价。
 
-正式前端构建使用 `VITE_DISTRIBUTION_ENABLED=true`。后端配置 `qingfeng.distribution.enabled`、发行服务说明和授权协议的版本号及 HTTPS 地址（`payment-terms-version`、`authorization-version`、`payment-terms-url`、`authorization-url`）。如已有 `qingfeng.distribution.prices` 或 `qingfeng.distribution.multichannel.usd-prices`，用所需的最新整数分价覆盖旧配置，或清除覆盖以使用默认价格。已保存的渠道配置继续决定启停、人民币价格和投递邮箱。
+正式前端构建使用 `VITE_DISTRIBUTION_ENABLED=true`。启用 `qingfeng.distribution.enabled` 时，支付协议默认使用内嵌版本 `cheerful-distribution-2026-11-27`。如已有 `qingfeng.distribution.payment-terms-version`，将其设为该版本以启用新的协议正文。该版本的三个时间统一取订单首次确认支付的时间。版权授权默认使用上述协议的第 3 节，单独记录确认版本 `cheerful-distribution-2026-11-27-rights`。自定义支付协议或版权授权版本仍须配置相应的 HTTPS 地址。如已有 `qingfeng.distribution.prices` 或 `qingfeng.distribution.multichannel.usd-prices`，用所需的最新整数分价覆盖旧配置，或清除覆盖以使用默认价格。已保存的渠道配置继续决定启停、人民币价格和投递邮箱。
 
 多渠道收款复用现有 Stripe 和 PayPal 商户及回调。核对渠道就绪后，通过 `qingfeng.distribution.multichannel.enabled` 开启多渠道收款，`qingfeng.distribution.multichannel.methods` 配置 `WECHAT_PAY,CARD,APPLE_PAY,PAYPAL` 中已就绪的方式，最后开启 `qingfeng.distribution.accepting-new-payments`。
 

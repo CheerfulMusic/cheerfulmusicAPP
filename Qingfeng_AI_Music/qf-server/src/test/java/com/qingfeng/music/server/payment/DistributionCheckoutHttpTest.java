@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.payment;
 
+import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.operations.OperationsPreviewFixture;
 import com.qingfeng.music.work.api.WorkApi;
@@ -39,9 +40,6 @@ import static org.mockito.Mockito.doReturn;
         "spring.datasource.url=jdbc:h2:mem:formal_distribution_contract_multichannel;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "qingfeng.operations.enabled=true", "qingfeng.distribution.enabled=true",
         "qingfeng.distribution.accepting-new-payments=true", "qingfeng.distribution.prices=spotify=5000,apple=7500",
-        "qingfeng.distribution.payment-terms-version=release-terms-v1", "qingfeng.distribution.authorization-version=release-rights-v1",
-        "qingfeng.distribution.payment-terms-url=https://example.test/release-terms",
-        "qingfeng.distribution.authorization-url=https://example.test/release-rights",
         "qingfeng.distribution.multichannel.enabled=true", "qingfeng.distribution.multichannel.methods=WECHAT_PAY,CARD,APPLE_PAY,PAYPAL",
         "qingfeng.distribution.multichannel.usd-prices=spotify=700,apple=1000",
         "qingfeng.stripe.enabled=true", "qingfeng.stripe.environment=sandbox",
@@ -75,6 +73,9 @@ class DistributionCheckoutHttpTest {
 
     @Test void quotesAndSettlesEachStripeMethodAndRecordsTheWalletActuallyUsed() throws Exception {
         var creator = creator();
+        var catalog = ok(get(creator.client(), "/api/app/distribution/catalog"));
+        assertEquals(DistributionService.SERVICE_AGREEMENT, catalog.path("paymentTermsVersion").asString());
+        assertEquals(DistributionService.SERVICE_AUTHORIZATION, catalog.path("authorizationVersion").asString());
         var available = ok(get(creator.client(), "/api/app/distribution/payment-options?platforms=spotify,apple")).path("options");
         assertEquals(4, available.size());
         assertEquals(12500, available.get(0).path("amountMinor").asInt());
@@ -198,7 +199,7 @@ class DistributionCheckoutHttpTest {
     private String create(Creator creator) throws Exception {
         return ORDERS + "/" + ok(post(creator, ORDERS, Map.of("workId", creator.work(), "assetId", creator.asset(),
                 "platforms", List.of("spotify", "apple"), "requestKey", UUID.randomUUID().toString(),
-                "termsVersion", "release-terms-v1"))).path("id").asString();
+                "termsVersion", DistributionService.SERVICE_AGREEMENT))).path("id").asString();
     }
     private static Map<String, Object> choice(String method, long amount) { return Map.of("method", method, "amountMinor", amount); }
     private static String compactId() { return UUID.randomUUID().toString().replace("-", ""); }

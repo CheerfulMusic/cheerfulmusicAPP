@@ -3,6 +3,7 @@ package com.qingfeng.music.server;
 import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.media.application.MediaFileStore;
 import com.qingfeng.music.work.api.WorkApi;
 import com.qingfeng.preview.DistributionLocalAcceptanceConfiguration;
 import java.io.ByteArrayInputStream;
@@ -23,6 +24,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.mock.env.MockEnvironment;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,6 +44,7 @@ class DistributionLocalAcceptanceHttpTest {
     @Autowired JdbcTemplate main;
     @Autowired WorkApi works;
     @Autowired MediaApi media;
+    @MockitoSpyBean MediaFileStore mediaFiles;
     @Value("${local.server.port}") int port;
 
     @Test void normalStartupEnablesAcceptanceOnlyWhenRequestedOnLoopback() {
@@ -76,6 +79,7 @@ class DistributionLocalAcceptanceHttpTest {
         var work = works.create(owner.id(), new WorkApi.Draft("", "", "", "", "", "录音验收"));
         var asset = media.importAudio(owner.id(), work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
         main.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
+        org.mockito.Mockito.clearInvocations(mediaFiles);
         assertTrue(send(owner, "GET", ROOT + "/songs", null).body().contains(asset.id()));
         assertFalse(send(other, "GET", ROOT + "/songs", null).body().contains(asset.id()));
         var options = ok(send(owner, "GET", ROOT + "/payment-options?platforms=spotify,qq", null)).path("options");
@@ -122,6 +126,7 @@ class DistributionLocalAcceptanceHttpTest {
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_name LIKE 'distribution_%'", Integer.class));
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM payment_webhook_inbox", Integer.class));
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM payment_order", Integer.class));
+        org.mockito.Mockito.verify(mediaFiles, org.mockito.Mockito.never()).exists(org.mockito.ArgumentMatchers.anyString());
     }
 
     private Browser signIn() throws Exception {

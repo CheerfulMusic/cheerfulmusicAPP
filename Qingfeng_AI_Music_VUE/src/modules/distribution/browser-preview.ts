@@ -3,6 +3,7 @@ import { locale } from '../../shared/i18n'
 import type { Catalog, Draft, Order, Recording } from './api'
 import { artistProfileLink } from './artist-profiles'
 import { domesticPlatforms, overseasPlatforms } from './platforms'
+import { serviceAgreementVersion, serviceAuthorizationVersion } from './service-agreement'
 
 const catalog: Catalog = {
   currency: 'CNY',
@@ -10,8 +11,8 @@ const catalog: Catalog = {
     ...domesticPlatforms.map(id => ({ id, priceMinor: 3000, usdPriceMinor: 447 })),
     ...overseasPlatforms.map(id => ({ id, priceMinor: 4000, usdPriceMinor: 596 })),
   ],
-  paymentTermsVersion: 'browser-payment-v1',
-  authorizationVersion: 'browser-authorization-v1',
+  paymentTermsVersion: 'preview-' + serviceAgreementVersion,
+  authorizationVersion: 'preview-' + serviceAuthorizationVersion,
 }
 
 const recordings = [
@@ -148,6 +149,7 @@ export const browserDistributionApi = {
         platforms: selected.map(offer => ({ ...offer, progress: 'WAITING_REVIEW', note: null, url: null })),
         currency: catalog.currency, totalMinor: selected.reduce((total, offer) => total + offer.priceMinor, 0),
         payment: 'PENDING', review: 'DRAFT',
+        paymentTermsVersion: termsVersion,
         draft: { title: recording.title, artist: '', language: '', genre: '', lyricist: '', composer: '', explicit: null,
           requestedDate: '', applicant: '', email: '', country: '', rights: '', coverRights: '', recordingOwner: '',
           compositionOwner: '', aiUses: [], authorizationVersion: '', applicantGender: '',

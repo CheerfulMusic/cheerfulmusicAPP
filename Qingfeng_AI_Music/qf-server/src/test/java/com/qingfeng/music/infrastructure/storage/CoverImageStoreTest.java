@@ -31,6 +31,14 @@ class CoverImageStoreTest {
         assertSame(denied, assertThrows(OSSException.class, () -> store.open("oss:covers/" + FILE)));
     }
 
+    @Test void networkFailureIsReportedAsUnreadableCover() throws Exception {
+        OSS oss = mock(OSS.class);
+        var network = new com.aliyun.oss.ClientException("Offline network fixture");
+        when(oss.getObject("bucket", "covers/" + FILE)).thenThrow(network);
+        var store = new CoverImageStore(directory, oss, "bucket", "covers", true);
+        assertSame(network, assertThrows(java.io.IOException.class, () -> store.open("oss:covers/" + FILE)).getCause());
+    }
+
     private OSSException ossError(String code) {
         return new OSSException("Offline cover storage fixture", code, "test", "test", null, null, null);
     }

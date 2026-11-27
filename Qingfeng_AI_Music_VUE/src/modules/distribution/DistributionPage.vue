@@ -5,6 +5,8 @@ import { apiUrl, ApiError } from '../../shared/http/api-client'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { formatDate, t } from '../../shared/i18n'
 import DistributionDraft from './DistributionDraft.vue'
+import DistributionAgreement from './DistributionAgreement.vue'
+import { embedsServiceAgreement } from './service-agreement'
 import NavIcon from '../../shared/ui/NavIcon.vue'
 import { domesticPlatforms, overseasPlatforms } from './platforms'
 import PlatformMark from './PlatformMark.vue'
@@ -35,6 +37,9 @@ const step = ref(0)
 const heading = ref<HTMLElement>()
 const catalog = ref<Catalog>()
 const order = ref<Order>()
+const usesEmbeddedAgreement = computed(() => embedsServiceAgreement(
+  order.value ? order.value.paymentTermsVersion : catalog.value?.paymentTermsVersion,
+))
 const draft = ref<Draft>()
 const songs = ref<Recording[]>([])
 const selected = ref<Recording>()
@@ -747,8 +752,11 @@ function eventName(type: string) {
           </p>
           <div class="distribution-row distribution-price"><span>{{ c('应付金额', 'Amount due') }}</span>
             <strong>{{ multichannel && !checkoutChoice ? '—' : confirmAmount }}</strong></div>
-          <label v-if="!order" class="distribution-check"><input v-model="termsAccepted" type="checkbox">{{ c('我已阅读发行服务及退款说明', 'I have read the service and refund information') }}</label>
-          <a v-if="catalog?.paymentTermsUrl" class="distribution-link" :href="catalog.paymentTermsUrl" target="_blank" rel="noopener noreferrer">
+          <label v-if="!order" class="distribution-check"><input v-model="termsAccepted" type="checkbox">{{ usesEmbeddedAgreement
+            ? c('我已阅读并同意《音乐作品发行服务协议》', 'I have read and agree to the Music Distribution Service Agreement')
+            : c('我已阅读发行服务及退款说明', 'I have read the service and refund information') }}</label>
+          <DistributionAgreement v-if="usesEmbeddedAgreement" :order="order" />
+          <a v-else-if="catalog?.paymentTermsUrl" class="distribution-link" :href="catalog.paymentTermsUrl" target="_blank" rel="noopener noreferrer">
             {{ c('查看发行服务及退款说明', 'Read the service and refund information') }}
           </a>
           <details v-else><summary>{{ c('发行服务及退款说明（测试）', 'Service and refund information (preview)') }}</summary>
@@ -756,7 +764,8 @@ function eventName(type: string) {
           </details>
           <button type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted) || (multichannel && !checkoutChoice)"
             @click="order ? payOrder() : createAndPay()">
-            <template v-if="multichannel && !checkoutChoice">{{ c('支付暂不可用', 'Payment unavailable') }}</template>
+            <template v-if="busy">{{ c('正在处理订单…', 'Processing order…') }}</template>
+            <template v-else-if="multichannel && !checkoutChoice">{{ c('支付暂不可用', 'Payment unavailable') }}</template>
             <template v-else>
               {{ distributionFormal
                 ? checkoutChoice ? checkoutMethodLabel(checkoutChoice.method) : c('微信支付', 'WeChat Pay')
@@ -900,6 +909,7 @@ function eventName(type: string) {
           <div v-if="paymentAttempt?.actualMethod" class="distribution-row"><span>{{ c('付款方式', 'Payment method') }}</span>
             <strong>{{ checkoutMethodLabel(paymentAttempt.actualMethod) }}</strong></div>
           <div class="distribution-row"><span>{{ c('支付状态', 'Payment') }}</span><strong>{{ paymentLabel(order.payment) }}</strong></div>
+          <DistributionAgreement v-if="usesEmbeddedAgreement" :order="order" />
           <p v-if="order.reviewNote" class="distribution-subtitle">{{ order.reviewNote }}</p>
           <RouterLink v-if="editable || order.payment === 'PENDING'" class="distribution-button primary full" :to="applyRoute(order.id)">
             {{ order.payment === 'PENDING' ? c('继续支付', 'Continue to payment') : order.review === 'NEEDS_CHANGES' ? c('补充资料', 'Update details') : c('继续填写资料', 'Continue application') }}

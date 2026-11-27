@@ -38,6 +38,7 @@ export interface Draft {
 export interface Order {
   id: string; revision: number; recording: Recording; platforms: Platform[]; currency: 'CNY' | 'USD'; totalMinor: number
   payment: Payment
+  paymentTermsVersion?: string
   review: 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
   draft: Draft; cover: { name: string } | null; evidence: { name: string } | null
   reviewNote: string | null; events: { type: string; at: string }[]; createdAt: string

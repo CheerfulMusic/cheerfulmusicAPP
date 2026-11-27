@@ -39,6 +39,8 @@ public final class CoverImageStore implements CoverFileStore {
    catch(OSSException failure){
     if("NoSuchKey".equals(failure.getErrorCode()))throw missing();
     throw failure;
+   }catch(com.aliyun.oss.ClientException failure){
+    throw new IOException("云端封面暂不可用",failure);
    }
   }
   Path file=local(key);

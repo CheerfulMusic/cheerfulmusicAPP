@@ -31,8 +31,8 @@ class DistributionConfiguration {
                                             WorkApi works, MediaApi media, CoverApi covers, Environment environment,
                                             @Value("${qingfeng.distribution.prices:}") String prices,
                                             @Value("${qingfeng.distribution.multichannel.usd-prices:}") String usdPrices,
-                                            @Value("${qingfeng.distribution.payment-terms-version:}") String terms,
-                                            @Value("${qingfeng.distribution.authorization-version:}") String authorization,
+                                            @Value("${qingfeng.distribution.payment-terms-version:" + DistributionService.SERVICE_AGREEMENT + "}") String terms,
+                                            @Value("${qingfeng.distribution.authorization-version:" + DistributionService.SERVICE_AUTHORIZATION + "}") String authorization,
                                             @Value("${qingfeng.distribution.payment-terms-url:}") String termsUrl,
                                             @Value("${qingfeng.distribution.authorization-url:}") String authorizationUrl,
                                             @Value("${qingfeng.distribution.preview-enabled:false}") boolean preview) {
@@ -48,7 +48,8 @@ class DistributionConfiguration {
                         cnyOverrides.getOrDefault(offer.id(), offer.priceMinor()),
                         usdOverrides.getOrDefault(offer.id(), offer.usdPriceMinor()))).toList();
         var catalog = new DistributionService.Catalog("CNY", offers, terms, authorization,
-                agreementUrl(termsUrl), agreementUrl(authorizationUrl), 0);
+                DistributionService.SERVICE_AGREEMENT.equals(terms) ? null : agreementUrl(termsUrl),
+                DistributionService.SERVICE_AUTHORIZATION.equals(authorization) ? null : agreementUrl(authorizationUrl), 0);
         return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers,
                 Clock.systemUTC(), catalog, channels(jdbc, transactions, environment, catalog), false);
     }

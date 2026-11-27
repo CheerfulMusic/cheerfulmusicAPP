@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue'
 import { applicantGenders, copy as c, platformLabel, type Draft, type Order } from './api'
 import { artistProfileLink, MAX_ARTIST_PROFILE_URL_LENGTH } from './artist-profiles'
+import DistributionAgreement from './DistributionAgreement.vue'
+import { embedsServiceAuthorization } from './service-agreement'
 
 const draft = defineModel<Draft>({ required: true })
 const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean }>()
@@ -158,7 +160,8 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         <legend>{{ c('AI 参与（可多选）', 'AI contributions (select all that apply)') }}</legend>
         <label v-for="[id, label] in aiOptions" :key="id"><input v-model="draft.aiUses" type="checkbox" :value="id">{{ label }}</label>
       </fieldset>
-      <a v-if="authorizationUrl" class="distribution-link distribution-wide" :href="authorizationUrl" target="_blank" rel="noopener noreferrer">
+      <DistributionAgreement v-if="embedsServiceAuthorization(authorizationVersion)" class="distribution-wide" rights-only />
+      <a v-else-if="authorizationUrl" class="distribution-link distribution-wide" :href="authorizationUrl" target="_blank" rel="noopener noreferrer">
         {{ c('查看发行授权声明', 'View authorization statement') }}
       </a>
       <details v-else class="distribution-wide">
