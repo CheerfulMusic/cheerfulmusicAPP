@@ -1,0 +1,49 @@
+package com.qingfeng.music.server.tracing;
+
+import com.qingfeng.music.identity.api.IdentityApi;
+import com.qingfeng.music.server.security.CreatorSessionFilter;
+import jakarta.servlet.*;
+import jakarta.servlet.http.*;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+@Component
+@Order(Ordered.LOWEST_PRECEDENCE - 100)
+public class TraceFilter extends OncePerRequestFilter {
+    private final TraceStore store;
+    private final ObjectProvider<IdentityApi> identity;
+    public TraceFilter(TraceStore store, ObjectProvider<IdentityApi> identity) { this.store = store; this.identity = identity; }
+    @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
+        String path = request.getRequestURI();
+        String consent = request.getHeader("X-QF-Diagnostic-Consent");
+        if (!store.enabled() || consent == null || consent.length() > 128 || path == null || !path.startsWith("/api/") || path.startsWith("/api/app/analytics/trace")) { chain.doFilter(request, response); return; }
+        String user = "";
+        try {
+            var api = identity.getIfAvailable();
+            var token = CreatorSessionFilter.token(request);
+            if (api != null && token != null) user = api.resolve(token).orElse("");
+        } catch (RuntimeException ignored) { }
+        long generation = store.authorize(user, consent);
+        if (generation < 0) { chain.doFilter(request, response); return; }
+        TraceContext context = new TraceContext();
+        Instant started = Instant.now();
+        TraceContext.CURRENT.set(context);
+        boolean failed = false;
+        try { chain.doFilter(request, response); }
+        catch (IOException | ServletException | RuntimeException e) { failed = true; throw e; }
+        finally {
+            TraceContext.CURRENT.remove();
+            Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+            String route = pattern == null ? "unmatched" : pattern.toString();
+            if (route.length() > 200) route = "unmatched";
+            store.add(new TraceRecord(UUID.randomUUID().toString(), user, request.getMethod(), route, failed ? 500 : response.getStatus(), started, Math.max(0, (System.nanoTime() - context.started) / 1_000_000), List.copyOf(context.spans)), generation);
+        }
+    }
+}

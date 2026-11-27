@@ -1,0 +1,16 @@
+package com.qingfeng.music.server.tracing;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+final class TraceContext {
+    static final ThreadLocal<TraceContext> CURRENT = new ThreadLocal<>();
+    final long started = System.nanoTime();
+    final List<TraceSpan> spans = new ArrayList<>();
+    void sql(String operation, long start, boolean success) {
+        if (spans.size() == 100) spans.add(new TraceSpan(UUID.randomUUID().toString(), null, "SQL detail truncated", "TRUNCATED", 0, 0, "TRUNCATED"));
+        if (spans.size() > 100) return;
+        spans.add(new TraceSpan(UUID.randomUUID().toString(), null, operation, "SQL", Math.max(0, (start - started) / 1_000_000), Math.max(0, (System.nanoTime() - start) / 1_000_000), success ? "OK" : "ERROR"));
+    }
+}
