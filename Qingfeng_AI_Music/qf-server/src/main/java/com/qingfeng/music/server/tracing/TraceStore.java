@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /** Bounded, process-local diagnostics; never writes into the business database. */
@@ -33,6 +34,7 @@ public class TraceStore {
     private final java.time.Instant startedAt = java.time.Instant.now();
     private long requests, errors, overflowRequests;
 
+    @Autowired
     public TraceStore(@Value("${qingfeng.tracing.enabled:false}") boolean enabled,
                       @Value("${qingfeng.tracing.capacity:2000}") int capacity) {
         this(enabled, capacity, Clock.systemUTC());
