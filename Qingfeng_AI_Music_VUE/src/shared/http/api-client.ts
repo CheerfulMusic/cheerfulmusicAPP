@@ -1,3 +1,4 @@
+import { diagnosticToken } from '../analytics/diagnostic-consent'
 import { migrateRecoveryOwner } from '../drafts/recovery'
 import { platform } from '../../platform'
 import {emptyResponseAllowed,validResponse} from './response-contracts'
@@ -22,7 +23,7 @@ export async function requestJson<T>(path: string, method = 'GET', body?: unknow
   const payload = body === undefined ? undefined : JSON.stringify(body)
   const send = (signal: AbortSignal, receipt?: string) => fetch(endpoint(submissionPath(path,method)), {
     method, credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal,
-    headers: { Accept: 'application/json', ...(preferAsync ? { Prefer: 'respond-async' } : {}),
+    headers: { Accept: 'application/json', ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(preferAsync ? { Prefer: 'respond-async' } : {}),
       ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }), ...(method !== 'GET' && csrf ? { 'X-XSRF-TOKEN': csrf } : {}),
       ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, body: payload,
   })
@@ -104,7 +105,7 @@ export async function uploadForm<T>(path: string, body: FormData, preferAsync = 
   try{
     return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => fetch(endpoint(submissionPath(path,'POST')), {
       method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body,
-      headers: { 'X-XSRF-TOKEN': csrf, ...(preferAsync ? { Prefer: 'respond-async' } : {}),
+      headers: { 'X-XSRF-TOKEN': csrf, ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(preferAsync ? { Prefer: 'respond-async' } : {}),
         ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, signal,
     }))
   }catch(error){
