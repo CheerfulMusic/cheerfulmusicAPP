@@ -76,6 +76,13 @@ export function discoverReleaseCover(song: Pick<PublishedSong, 'id' | 'hasCover'
   return discoverEditorialCover(song.id) ?? (song.hasCover ? original : releaseCoverFallbacks[song.id] ?? original)
 }
 
+export function useDiscoverCoverFallback(event: Event) {
+  const image = event.currentTarget
+  if (image instanceof HTMLImageElement && image.getAttribute('src') !== publicSongPlaceholder) {
+    image.setAttribute('src', publicSongPlaceholder)
+  }
+}
+
 export function ownerDiscoverCover(release: ArtistRelease) {
   const { id, workId, coverId } = release
   return discoverReleaseCover({ id, hasCover: !!coverId }, coverId ? coverUrl(workId, coverId) : publicSongPlaceholder)

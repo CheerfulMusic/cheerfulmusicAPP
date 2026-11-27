@@ -65,13 +65,13 @@ public class ArtistPageApiController {
     @GetMapping("/songs/{song}/{version}/cover")
     public ResponseEntity<Resource> legacyCover(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version) {
-        return AudioResponse.from(profiles.legacyPublicCover(artist, song, version), false);
+        return AudioResponse.cover(profiles.legacyPublicCover(artist, song, version));
     }
 
     @GetMapping("/songs/{song}/{version}/profile-cover")
     public ResponseEntity<Resource> cover(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version) {
-        return AudioResponse.from(profiles.publicCover(artist, song, version), false);
+        return AudioResponse.cover(profiles.publicCover(artist, song, version));
     }
 
     private static ResponseEntity<byte[]> jpeg(byte[] body) {

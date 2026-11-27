@@ -374,19 +374,6 @@
       ]
     },
     {
-      "controller": "IdentityController",
-      "source": "com/qingfeng/music/server/web/app/IdentityController.java",
-      "mappingDeclarations": [
-        "@RequestMapping(\"/api/app/identity/recovery\")",
-        "@GetMapping",
-        "@PostMapping"
-      ],
-      "mode": "native",
-      "flows": [
-        "account_settings"
-      ]
-    },
-    {
       "controller": "InspirationController",
       "source": "com/qingfeng/music/server/web/app/InspirationController.java",
       "mappingDeclarations": [
@@ -795,7 +782,6 @@
         "@RequestMapping(\"/api/public\")",
         "@GetMapping(\"/csrf\")",
         "@PostMapping(\"/session\")",
-        "@PostMapping(\"/session/recover\")",
         "@PostMapping(\"/session/logout\")"
       ],
       "mode": "native",
@@ -900,6 +886,8 @@
       "mappingDeclarations": [
         "@GetMapping(\"/api/songs/{id}/public\")",
         "@GetMapping(value=\"/song/{id}\", produces=\"text/html;charset=UTF-8\")",
+        "@GetMapping(value=\"/s/{code}\", produces=\"text/html;charset=UTF-8\")",
+        "@GetMapping(value=\"/song/{id}/x-player\", produces=\"text/html;charset=UTF-8\")",
         "@GetMapping(\"/api/songs/{id}/audio\")",
         "@PostMapping(\"/api/songs/{id}/play\")",
         "@GetMapping(\"/api/songs/{id}/cover\")",
@@ -907,7 +895,9 @@
       ],
       "mode": "native",
       "flows": [
-        "open_feature:gift"
+        "open_feature:gift",
+        "X Player Card public preview (GiftWorkflowIntegrationTest.xCardUsesAnExplicitPlayerVariantAndTheExistingPublicGrant)",
+        "Short public song URL (GiftWorkflowIntegrationTest.shortSongLinksRenderTheExistingAuthorizedSong)"
       ]
     },
     {
