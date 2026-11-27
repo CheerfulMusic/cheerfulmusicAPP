@@ -129,6 +129,8 @@ export const english: Record<string, string> = {
   "按身份筛选用户": "Filter users by sign-in status",
   "正在加载用户列表…": "Loading users…",
   "输入或选择": "Type or select",
+  "输入数值及以上": "At least",
+  "秒及以上": "Seconds or more",
   "所选时间范围内暂无用户数据。": "No users in the selected period.",
   "当前筛选下没有用户。": "No users match these filters.",
   "访问": "Visits",

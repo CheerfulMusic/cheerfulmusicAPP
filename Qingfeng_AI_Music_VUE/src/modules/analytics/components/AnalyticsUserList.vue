@@ -78,10 +78,22 @@ const identityRows = computed(() => {
   return filterUsers([...rows.values()], filter.value)
 })
 const suggestions = computed(() => columns.map(column => [...new Set(identityRows.value.flatMap(column.value))]))
-const normalize = (value: string) => value.trim().toLowerCase().replaceAll(',', '')
+const normalize = (value: string | number) => String(value).trim().toLowerCase().replaceAll(',', '')
+function localDate(value: string): string {
+  const date = new Date(value)
+  if (!value || Number.isNaN(date.getTime())) return ''
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
 const visible = computed(() => identityRows.value.filter(row => columns.every((column, index) => {
   const query = normalize(queries.value[index] ?? '')
-  return !query || column.value(row).some(value => normalize(value).includes(query))
+  if (!query) return true
+  if (index >= 2 && index <= 4) {
+    const threshold = Number(query)
+    const metric = index === 2 ? row.works : index === 3 ? row.pageviews : row.samples > 0 ? row.avgDurationMs / 1000 : undefined
+    return Number.isFinite(threshold) && threshold >= 0 && metric != null && Number.isFinite(metric) && metric >= threshold
+  }
+  if (index === 5) return localDate(row.lastSeen) === query
+  return column.value(row).some(value => normalize(value).includes(query))
 })))
 const { page, displayed } = useAnalyticsPagination(visible)
 watch(sort, () => { page.value = 1 })
@@ -106,8 +118,10 @@ watch(sort, () => { page.value = 1 })
     <div v-if="!sortError" class="column-filters">
       <label v-for="(column, index) in columns" :key="column.label">
         {{ t(column.label) }}
-        <input v-model="queries[index]" type="search" :list="`${filterId}-${index}`" :placeholder="t(index === 0 ? '昵称、账号或手机号后四位' : '输入或选择')">
-        <datalist :id="`${filterId}-${index}`">
+        <input v-if="index < 2" v-model="queries[index]" type="search" :list="`${filterId}-${index}`" :placeholder="t(index === 0 ? '昵称、账号或手机号后四位' : '输入或选择')">
+        <input v-else-if="index < 5" v-model="queries[index]" type="number" min="0" :step="index === 4 ? 'any' : '1'" :placeholder="t(index === 4 ? '秒及以上' : '输入数值及以上')">
+        <input v-else v-model="queries[index]" type="date">
+        <datalist v-if="index < 2" :id="`${filterId}-${index}`">
           <option v-for="value in suggestions[index]" :key="value" :value="value" />
         </datalist>
       </label>
