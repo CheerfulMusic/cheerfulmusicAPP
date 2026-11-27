@@ -5,6 +5,7 @@ import com.qingfeng.music.distribution.DistributionChannels;
 import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcCreditsLedger;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionChannels;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionRepository;
 import com.qingfeng.music.media.api.MediaApi;
@@ -14,6 +15,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,14 +28,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
-import org.springframework.test.util.ReflectionTestUtils;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.util.ReflectionUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
 
 /** The fixture owns all writable data and both provider transports. */
 public final class DistributionLocalAcceptance implements AutoCloseable {
@@ -43,7 +44,7 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
     private final String stripeSecret = "whsec_" + UUID.randomUUID();
     private final String paypalSignature = UUID.randomUUID().toString();
     private final ObjectMapper json = new ObjectMapper();
-    private final DistributionPaymentHttpTest.StripeFixture stripeFixture = new DistributionPaymentHttpTest.StripeFixture();
+    private final StripeFixture stripeFixture = new StripeFixture();
     private final PayPalFixture paypalFixture = new PayPalFixture();
     private final HikariDataSource source;
     private final JdbcTemplate db;
@@ -53,7 +54,7 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
     private final StripePaymentService stripe;
     private final PayPalPaymentService paypal;
 
-    public DistributionLocalAcceptance(WorkApi works, MediaApi media, CoverApi covers) throws Exception {
+    public DistributionLocalAcceptance(WorkApi works, MediaApi media, CoverApi covers) {
         var config = new HikariConfig();
         config.setPoolName("DistributionAcceptance");
         config.setJdbcUrl("jdbc:h2:mem:distribution_acceptance_" + UUID.randomUUID()
@@ -64,7 +65,7 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
         source = new HikariDataSource(config);
         db = new JdbcTemplate(source);
         try {
-            var scripts = List.of("distribution-local-acceptance.sql", "h2-inbox-compatibility.sql",
+            var scripts = List.of("distribution-local-acceptance.sql",
                     "db/distribution/V1__orders_and_payments.sql", "db/distribution/V2__operations_workbench.sql",
                     "db/distribution/V3__channel_management.sql", "db/distribution/V4__checkout_attempts.sql");
             new ResourceDatabasePopulator(scripts.stream().map(ClassPathResource::new).toArray(ClassPathResource[]::new)).execute(source);
@@ -82,20 +83,16 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
             var inbox = new PaymentInbox(db, tx);
             var environment = new StandardEnvironment();
             var paymentCatalog = new PaymentCatalog(environment);
-            var ledger = mock(JdbcFencedCreditsLedger.class, invocation -> {
-                throw new IllegalStateException("Release acceptance cannot access credits.");
-            });
-            var stripeGateway = new StripeCheckoutGateway(json, stripeFixture.client());
-            configure(stripeGateway, Map.of("apiKey", "sk_test_isolated_distribution", "accountId", STRIPE_ACCOUNT,
-                    "webhookSecret", stripeSecret, "environment", "sandbox", "successUrl", "", "cancelUrl", "", "businessCountry", "GB"));
-            stripe = spy(new StripePaymentService(db, tx, ledger, paymentCatalog, stripeGateway, json, inbox, environment));
-            doReturn(true).when(stripe).schemaReady(); // The canonical readiness probe targets the full MySQL payment schema.
-            paypal = spy(new PayPalPaymentService(db, tx, ledger, paymentCatalog, environment));
+            // Only the isolated schema is available to the payment fence.
+            var ledger = new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db, tx), db, tx);
+            var stripeGateway = new StripeCheckoutGateway(json, stripeFixture::send, STRIPE_ACCOUNT, stripeSecret);
+            stripe = new StripePaymentService(db, tx, ledger, paymentCatalog, stripeGateway, json, inbox, environment);
+            paypal = new PayPalPaymentService(db, tx, ledger, paymentCatalog, environment);
             configure(paypal, Map.of("enabled", true, "environment", "sandbox", "clientId", "fixture-client",
                     "clientSecret", "fixture-secret", "merchantId", PAYPAL_MERCHANT, "webhookId", PAYPAL_WEBHOOK,
-                    "returnBase", "https://cheerfulmusic.com/account", "canaryOwnerIds", ""));
-            doReturn(new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,
-                    PAYPAL_MERCHANT, PAYPAL_WEBHOOK, paypalFixture::send)).when(paypal).gateway();
+                    "returnBase", "https://cheerfulmusic.com/account", "sharedGateway",
+                    new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,
+                            PAYPAL_MERCHANT, PAYPAL_WEBHOOK, paypalFixture::send)));
             paypal.infrastructure(inbox, null);
 
             var localBeans = new StaticListableBeanFactory();
@@ -109,14 +106,18 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
             payments.checkoutAttempts(attemptProvider);
             stripe.releaseAttempts(attemptProvider);
             paypal.releaseAttempts(attemptProvider);
-        } catch (Exception | Error failure) {
+        } catch (RuntimeException | Error failure) {
             close();
             throw failure;
         }
     }
 
     private static void configure(Object target, Map<String, ?> fields) {
-        fields.forEach((field, value) -> ReflectionTestUtils.setField(target, field, value));
+        fields.forEach((name, value) -> {
+            var field = java.util.Objects.requireNonNull(ReflectionUtils.findField(target.getClass(), name), name);
+            ReflectionUtils.makeAccessible(field);
+            ReflectionUtils.setField(field, target, value);
+        });
     }
 
     public DistributionService distribution() { return distribution; }
@@ -164,7 +165,11 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
         var body = event.getBytes(StandardCharsets.UTF_8);
         final String signature;
         try {
-            signature = StripeCheckoutGatewayTest.signature(event, stripeSecret, Instant.now().getEpochSecond());
+            long timestamp = Instant.now().getEpochSecond();
+            var mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(stripeSecret.getBytes(StandardCharsets.UTF_8), mac.getAlgorithm()));
+            var digest = mac.doFinal((timestamp + "." + event).getBytes(StandardCharsets.UTF_8));
+            signature = "t=" + timestamp + ",v1=" + HexFormat.of().formatHex(digest);
         } catch (Exception failure) {
             throw new IllegalStateException("Could not sign the local Stripe fixture", failure);
         }
@@ -189,6 +194,58 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
     }
 
     @Override public void close() { source.close(); }
+
+    private final class StripeFixture {
+        private static final String SESSIONS = "/checkout/sessions";
+        private final Map<String, Map<String, String>> orders = new ConcurrentHashMap<>();
+        private final Map<String, JsonNode> sessions = new ConcurrentHashMap<>();
+
+        String sessionId(String attempt) { return "cs_" + attempt; }
+
+        JsonNode send(String method, String path, Map<String, String> fields) {
+            if ("GET".equals(method) && "/account".equals(path))
+                return json.valueToTree(Map.of("id", STRIPE_ACCOUNT, "country", "GB", "charges_enabled", true));
+            if ("POST".equals(method) && SESSIONS.equals(path)) {
+                String reference = fields.get("client_reference_id");
+                if (reference == null || !reference.startsWith("distpay_"))
+                    throw new IllegalArgumentException("A distribution payment attempt is required");
+                String attempt = reference.substring("distpay_".length());
+                orders.putIfAbsent(attempt, Map.copyOf(fields));
+                return sessions.computeIfAbsent(sessionId(attempt), key -> snapshot(attempt, "open", "unpaid", false));
+            }
+            if (path.startsWith(SESSIONS + "/")) {
+                String resource = path.substring(SESSIONS.length() + 1);
+                if ("GET".equals(method) && sessions.containsKey(resource)) return sessions.get(resource);
+                if ("POST".equals(method) && resource.endsWith("/expire")) {
+                    String key = resource.substring(0, resource.length() - "/expire".length());
+                    if (sessions.containsKey(key) && "open".equals(sessions.get(key).path("status").asString())) {
+                        attemptState(key.substring(3), "expired", "unpaid", false);
+                        return sessions.get(key);
+                    }
+                }
+            }
+            throw new StripeCheckoutGateway.StripeRemoteException(404);
+        }
+
+        void attemptState(String attempt, String status, String payment, boolean applePay) {
+            sessions.put(sessionId(attempt), snapshot(attempt, status, payment, applePay));
+        }
+
+        private JsonNode snapshot(String attempt, String status, String payment, boolean applePay) {
+            var fields = orders.get(attempt);
+            String reference = fields.get("client_reference_id");
+            var details = Map.of("type", "card", "card", Map.of("wallet", Map.of("type", applePay ? "apple_pay" : "")));
+            var charge = Map.of("id", "ch_" + attempt, "payment_method_details", details);
+            return json.valueToTree(Map.ofEntries(
+                    Map.entry("id", sessionId(attempt)), Map.entry("metadata", Map.of("order_id", reference)),
+                    Map.entry("client_reference_id", reference), Map.entry("livemode", false), Map.entry("mode", "payment"),
+                    Map.entry("currency", fields.get("line_items[0][price_data][currency]")),
+                    Map.entry("amount_total", Integer.parseInt(fields.get("line_items[0][price_data][unit_amount]"))),
+                    Map.entry("status", status), Map.entry("payment_status", payment),
+                    Map.entry("url", "https://checkout.stripe.com/c/pay/" + sessionId(attempt)),
+                    Map.entry("payment_intent", Map.of("id", "pi_" + attempt, "latest_charge", charge))));
+        }
+    }
 
     private final class PayPalFixture {
         private static final String ORDERS = "/v2/checkout/orders";

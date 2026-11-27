@@ -115,6 +115,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     boolean schemaReady() {
+        if (gateway.acceptsLocalCallbacks())
+            return Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection ->
+                    connection.getMetaData().getURL().startsWith("jdbc:h2:mem:distribution_acceptance_")));
         if (!(ledger instanceof JdbcFencedCreditsLedger) || !enabled || !gateway.configured()) return false;
         try {
             if(!financialSchemaReady())return false;

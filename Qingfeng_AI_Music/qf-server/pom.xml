@@ -3,7 +3,7 @@
   <dependencies>
     <dependency><groupId>com.stripe</groupId><artifactId>stripe-java</artifactId><version>33.4.2</version></dependency>
     <dependency><groupId>com.googlecode.libphonenumber</groupId><artifactId>libphonenumber</artifactId><version>9.0.43</version></dependency>
-    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>
     <dependency><groupId>com.qingfeng</groupId><artifactId>qf-business</artifactId></dependency>
     <dependency><groupId>com.qingfeng</groupId><artifactId>qf-infrastructure</artifactId></dependency>
     <dependency><groupId>com.aliyun.oss</groupId><artifactId>aliyun-sdk-oss</artifactId></dependency>
@@ -21,6 +21,20 @@
       <resource><directory>${project.basedir}/../config</directory><includes><include>usage-limits.properties</include></includes></resource>
       <resource><directory>${project.basedir}/../../Qingfeng_AI_Music_VUE/dist</directory><targetPath>static</targetPath></resource>
     </resources>
-    <plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId>
+        <configuration><excludes>
+          <exclude>**/DistributionLocalAcceptance*.class</exclude>
+          <exclude>distribution-local-acceptance.sql</exclude>
+        </excludes></configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration><excludes>
+          <exclude><groupId>com.h2database</groupId><artifactId>h2</artifactId></exclude>
+        </excludes></configuration>
+      </plugin>
+    </plugins>
   </build>
 </project>

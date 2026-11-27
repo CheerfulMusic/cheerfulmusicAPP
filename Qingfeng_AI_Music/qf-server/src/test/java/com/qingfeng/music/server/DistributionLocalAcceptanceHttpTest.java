@@ -4,7 +4,7 @@ import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.work.api.WorkApi;
-import com.qingfeng.preview.DistributionLocalAcceptanceLauncher;
+import com.qingfeng.preview.DistributionLocalAcceptanceConfiguration;
 import java.io.ByteArrayInputStream;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
@@ -20,8 +20,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.mock.env.MockEnvironment;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
         "qingfeng.payment.inbox.scheduler-enabled=false", "qingfeng.invite-gate.enabled=false"
 })
 @ActiveProfiles("test")
-@Import(DistributionLocalAcceptanceLauncher.Fixture.class)
+@Import(DistributionLocalAcceptanceConfiguration.class)
 class DistributionLocalAcceptanceHttpTest {
     private static final String ROOT = "/api/app/distribution-acceptance";
     private final ObjectMapper json = new ObjectMapper();
@@ -41,6 +43,28 @@ class DistributionLocalAcceptanceHttpTest {
     @Autowired WorkApi works;
     @Autowired MediaApi media;
     @Value("${local.server.port}") int port;
+
+    @Test void normalStartupEnablesAcceptanceOnlyWhenRequestedOnLoopback() {
+        try (var application = new GenericApplicationContext()) {
+            var environment = new MockEnvironment().withProperty("server.address", "127.0.0.1")
+                    .withProperty("qingfeng.distribution.enabled", "true");
+            environment.setDefaultProfiles("mysql");
+            application.setEnvironment(environment);
+            LocalReleaseAcceptance.configure(application);
+            assertEquals(0, application.getBeanDefinitionCount());
+
+            environment.setProperty(LocalReleaseAcceptance.ENABLED, "true");
+            environment.setProperty("server.address", "0.0.0.0");
+            assertThrows(IllegalStateException.class, () -> LocalReleaseAcceptance.configure(application));
+
+            environment.setProperty("server.address", "127.0.0.1");
+            LocalReleaseAcceptance.configure(application);
+            assertEquals(DistributionLocalAcceptanceConfiguration.class.getName(),
+                    application.getBeanDefinition(application.getBeanDefinitionNames()[0]).getBeanClassName());
+            assertEquals("false", environment.getProperty("qingfeng.distribution.enabled"));
+            assertEquals("false", environment.getProperty("spring.flyway.enabled"));
+        }
+    }
 
     @Test void settlesAndSubmitsOwnedRecordingWithoutWritingReleaseDataToTheAccountDatabase() throws Exception {
         var owner = signIn();
