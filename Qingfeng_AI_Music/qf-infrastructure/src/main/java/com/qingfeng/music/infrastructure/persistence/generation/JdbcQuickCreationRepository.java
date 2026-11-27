@@ -41,8 +41,8 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
     public Optional<Entry> find(String work,String id){return query("WHERE q.work_id=? AND q.id=?",work,id).stream().findFirst();}
     public Optional<Entry> latest(String work){return query("WHERE q.work_id=? ORDER BY q.created_at DESC,q.id DESC LIMIT 1",work).stream().findFirst();}
     public Optional<Entry> claim(String token){
-        var due=query("WHERE q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND q.next_attempt_at<=CURRENT_TIMESTAMP AND (q.lease_until IS NULL OR q.lease_until<CURRENT_TIMESTAMP) ORDER BY q.created_at,q.id LIMIT 16");
-        for(var entry:due)if(jdbc.update("UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP) WHERE id=? AND status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP) AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",token,entry.id())==1)return find(entry.workId(),entry.id());
+        var due=query("WHERE q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND q.next_attempt_at<=CURRENT_TIMESTAMP AND (q.lease_until IS NULL OR q.lease_until<CURRENT_TIMESTAMP) ORDER BY q.next_attempt_at,q.created_at,q.id LIMIT 16");
+        for(var entry:due)if(jdbc.update("UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP) WHERE id=? AND status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND next_attempt_at<=CURRENT_TIMESTAMP AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP) AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",token,entry.id())==1)return find(entry.workId(),entry.id());
         return Optional.empty();
     }
     public Optional<Entry> claim(String work,String id,String token){
@@ -86,7 +86,7 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
               AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
               AND NOT EXISTS (
                   SELECT 1 FROM lyrics_composition_request r WHERE r.work_id=quick_creation.work_id
-                    AND r.request_key=quick_creation.lyrics_key AND r.status='PENDING')
+                    AND r.request_key=quick_creation.lyrics_key AND r.status IN ('QUEUED','PENDING','UNKNOWN'))
               AND NOT EXISTS (SELECT 1 FROM generation_task g WHERE g.work_id=quick_creation.work_id AND g.request_key=quick_creation.music_key)
             """,lyricsKey,work,id)==1;
     });}

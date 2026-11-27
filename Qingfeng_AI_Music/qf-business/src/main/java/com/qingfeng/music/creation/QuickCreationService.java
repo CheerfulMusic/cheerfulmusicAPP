@@ -43,14 +43,17 @@ public final class QuickCreationService {
         // 已创建的音乐任务交给原任务恢复策略；不得在这里重新购买音乐。
         var task=music(entry);if(task.isPresent())return view(owner,entry);
         if(current.version()!=entry.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","内容已修改，请切换自定义创作继续制作。");
-        if(entry.revisionId()==null&&composer.requestState(owner,work,entry.lyricsKey()).status().equals("PENDING"))
-            throw new DomainException("LYRICS_REQUEST_PENDING","歌词仍在编写中，可以稍后刷新编写状态。");
+        if (entry.revisionId()==null) {
+            String state = composer.requestState(owner,work,entry.lyricsKey()).status();
+            if (Set.of("QUEUED","PENDING").contains(state)) throw new DomainException("LYRICS_REQUEST_PENDING","歌词仍在编写中，可以稍后刷新编写状态。");
+            if ("UNKNOWN".equals(state)) throw new DomainException("LYRICS_SUBMISSION_UNKNOWN","原写词请求仍在核对中，请稍后刷新原任务。");
+        }
         if(!repository.retry(work,id,UUID.randomUUID().toString()))throw new DomainException("QUICK_CREATION_CONFLICT","创作仍在处理中，请先刷新进度。");
         return get(owner,work,id);
     }
     private QuickCreationRepository.Entry required(String work,String id){return repository.find(work,id).orElseThrow(()->new DomainException("QUICK_CREATION_NOT_FOUND","创作记录不存在。"));}
     private Optional<GenerationApi.Task> music(QuickCreationRepository.Entry entry){
-        return generation.list(entry.owner(),entry.workId()).stream().filter(t->t.requestKey().equals(entry.musicKey())).findFirst();
+        return generation.findRequest(entry.owner(),entry.workId(),entry.musicKey());
     }
     private View view(String owner,QuickCreationRepository.Entry entry){
         var task=music(entry);
@@ -78,13 +81,17 @@ public final class QuickCreationService {
             if(works.get(entry.owner(),entry.workId()).version()!=entry.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","内容已修改，请切换自定义创作继续制作。");
             if(revision==null){
                 var state=composer.requestState(entry.owner(),entry.workId(),entry.lyricsKey());
-                if(state.status().equals("PENDING")){checkpoint(entry,token,"WRITING",null,null,null,5);return true;}
+                if(Set.of("QUEUED","PENDING").contains(state.status())){checkpoint(entry,token,"WRITING",null,null,null,5);return true;}
                 if(state.status().equals("UNKNOWN")){checkpoint(entry,token,"FAILED",null,null,"LYRICS_SUBMISSION_UNKNOWN",0);return true;}
                 if(state.status().equals("FAILED"))throw new DomainException(state.errorCode()==null?"LYRICS_REQUEST_FAILED":state.errorCode(),"歌词未完成，素材已保留。");
                 if(state.status().equals("SUCCEEDED"))revision=state.revisionId();
                 else{
                     checkpoint(entry,token,"WRITING",null,null,null,0);
-                    revision=composer.compose(entry.owner(),entry.workId(),entry.workVersion(),entry.lyricsKey(),entry.language()).id();
+                    revision=composer.startWorkflowLyrics(entry.owner(),entry.workId(),entry.workVersion(),entry.lyricsKey(),entry.language());
+                    if (revision == null) {
+                        checkpoint(entry,token,"WRITING",null,null,null,5);
+                        return true;
+                    }
                 }
                 checkpoint(entry,token,"LYRICS_READY",revision,null,null,0);
             }
@@ -100,7 +107,7 @@ public final class QuickCreationService {
             if(revision==null&&LyricsCompositionService.outcomeUnknown(code))
                 repository.checkpoint(entry.id(),token,"FAILED",null,null,"LYRICS_SUBMISSION_UNKNOWN",0);
             else if(code.equals("LYRICS_REQUEST_PENDING"))repository.checkpoint(entry.id(),token,"WRITING",revision,null,null,5);
-            else if(Set.of("GLOBAL_GENERATION_BUSY","PERSONAL_GENERATION_BUSY").contains(code))
+            else if(Set.of("GLOBAL_GENERATION_BUSY","PERSONAL_GENERATION_BUSY","AI_GENERATION_BUSY","MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE").contains(code))
                 repository.checkpoint(entry.id(),token,revision==null?"QUEUED":"LYRICS_READY",revision,null,null,5);
             else repository.checkpoint(entry.id(),token,"FAILED",revision,null,code,0);
             LOG.log(System.Logger.Level.WARNING,"Quick creation stopped: id={0}, code={1}",entry.id(),code);

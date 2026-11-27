@@ -204,10 +204,20 @@ public final class KieSunoMusicProvider implements MusicProvider {
         if(submitting){
             try{createGate.run();}catch(RuntimeException notDispatched){throw new NotSubmitted("PROVIDER_DISPATCH_UNAVAILABLE");}
         }else readGate.run();
+        var bodyStarted=new java.util.concurrent.atomic.AtomicBoolean();
         try {
             var request=HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(45))
                 .header("Authorization","Bearer "+apiKey).header("Accept","application/json");
-            if(body!=null)request.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+            if(body!=null){
+                var payload=HttpRequest.BodyPublishers.ofString(body);
+                request.header("Content-Type","application/json").POST(new HttpRequest.BodyPublisher(){
+                    public long contentLength(){return payload.contentLength();}
+                    public void subscribe(java.util.concurrent.Flow.Subscriber<? super java.nio.ByteBuffer> subscriber){
+                        bodyStarted.set(true);
+                        payload.subscribe(subscriber);
+                    }
+                });
+            }
             var response=client.send(request.build(),HttpResponse.BodyHandlers.ofString());
             int status=response.statusCode();
             if(submitting && java.util.Set.of(400,401,402,403,404,422,429).contains(status))throw rejected(status);
@@ -219,7 +229,7 @@ public final class KieSunoMusicProvider implements MusicProvider {
             }
             return payload;
         } catch(InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("KIE请求中断，禁止重复提交"); }
-        catch(java.net.ConnectException | java.net.http.HttpConnectTimeoutException e) { if(submitting)throw new NotSubmitted("PROVIDER_CONNECT_FAILED");throw new IllegalStateException("音乐服务连接失败"); }
+        catch(java.net.ConnectException | java.net.http.HttpConnectTimeoutException e) { if(submitting&&!bodyStarted.get())throw new NotSubmitted("PROVIDER_CONNECT_FAILED");throw new IllegalStateException("音乐服务连接失败"); }
         catch(java.io.IOException e) { throw new IllegalStateException("KIE连接或响应异常，禁止重复提交"); }
     }
     private Rejected rejected(int code){return new Rejected(switch(code){case 401,403->"PROVIDER_AUTH_FAILED";case 402->"PROVIDER_BALANCE_LOW";case 429->"PROVIDER_RATE_LIMITED";case 404->"PROVIDER_ENDPOINT_UNAVAILABLE";default->"PROVIDER_INPUT_REJECTED";});}

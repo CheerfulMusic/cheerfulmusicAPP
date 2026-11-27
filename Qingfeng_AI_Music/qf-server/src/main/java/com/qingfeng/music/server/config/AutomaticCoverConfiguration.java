@@ -64,10 +64,12 @@ public class AutomaticCoverConfiguration {
         return new Runner(jobs, provider, covers, url -> {
             approved.approve(url);
             return downloader.open(url);
-        }, daily, verifier);
+        }, daily, verifier).withScheduling(env.getProperty("qingfeng.cover.automatic.workers",Integer.class,1),
+            env.getProperty("qingfeng.cover.automatic.images-per-minute",Integer.class,0),
+            env.getProperty("qingfeng.cover.automatic.defer-at-daily-limit",Boolean.class,false));
     }
 
-    static final class Runner {
+    static final class Runner implements AutoCloseable {
         private final JdbcAutomaticCoverJobs jobs;
         private final CoverImageProvider provider;
         private final CoverService covers;
@@ -86,17 +88,58 @@ public class AutomaticCoverConfiguration {
             this.verifier = verifier;
         }
 
+        private java.util.concurrent.ExecutorService workers;
+        private java.util.concurrent.Semaphore slots;
+        private int parallelism=1,imagesPerMinute;
+        private boolean deferAtDailyLimit,closed;
+
+        Runner withScheduling(int threads,int minuteLimit,boolean defer) {
+            if(threads<1 || threads>64 || minuteLimit<0)throw new IllegalArgumentException("自动封面并发或每分钟预算无效");
+            parallelism=threads;
+            imagesPerMinute=minuteLimit;
+            deferAtDailyLimit=defer;
+            if(threads>1){
+                slots=new java.util.concurrent.Semaphore(threads);
+                workers=java.util.concurrent.Executors.newFixedThreadPool(threads);
+            }
+            return this;
+        }
+
+        @Override public synchronized void close(){
+            closed=true;
+            if(workers!=null)workers.shutdown();
+        }
+
         @Scheduled(fixedDelayString = "${qingfeng.cover.automatic.scan-ms:3000}")
-        void run() {
+        synchronized void run() {
+            if(closed)return;
             try {
-                jobs.claim(dailyLimit, Instant.now()).ifPresent(job -> {
-                    if ("COVER_QUEUED".equals(job.state())) submit(job);
-                    else if ("COVER_REPAIR".equals(job.state())) repair(job);
-                    else archive(job);
-                });
+                if(workers==null){
+                    jobs.claim(dailyLimit,imagesPerMinute,deferAtDailyLimit,Instant.now()).ifPresent(this::process);
+                    return;
+                }
+                for(int i=0;i<parallelism && slots.tryAcquire();i++){
+                    boolean dispatched=false;
+                    try {
+                        var job=jobs.claim(dailyLimit,imagesPerMinute,deferAtDailyLimit,Instant.now());
+                        if(job.isEmpty()) return;
+                        workers.execute(()->{
+                            try { process(job.get()); }
+                            catch(RuntimeException failure){LoggerFactory.getLogger(Runner.class).warn("自动封面执行异常，类型={}",failure.getClass().getSimpleName());}
+                            finally { slots.release(); }
+                        });
+                        dispatched=true;
+                    } finally { if(!dispatched) slots.release(); }
+                }
             } catch (RuntimeException failure) {
                 LoggerFactory.getLogger(Runner.class).warn("自动封面处理异常，类型={}", failure.getClass().getSimpleName());
             }
+        }
+
+        private void process(Job job) {
+            if ("COVER_QUEUED".equals(job.state())) submit(job);
+            else if ("COVER_REPAIR".equals(job.state())) repair(job);
+            else archive(job);
         }
 
         private void submit(Job job) {

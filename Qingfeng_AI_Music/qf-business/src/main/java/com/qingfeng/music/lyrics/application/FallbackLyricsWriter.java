@@ -17,12 +17,22 @@ public final class FallbackLyricsWriter implements LyricsWriter {
     private final LyricsWriter primary;
     private final LyricsWriter backup;
     private final boolean boundResponseBody;
+    private final boolean beforeAcceptanceOnly;
 
     public FallbackLyricsWriter(LyricsWriter primary, LyricsWriter backup) {
         this(primary, backup, false);
     }
 
     public FallbackLyricsWriter(LyricsWriter primary, LyricsWriter backup, boolean boundResponseBody) {
+        this(primary,backup,boundResponseBody,false);
+    }
+
+    public static FallbackLyricsWriter beforeAcceptance(LyricsWriter primary,LyricsWriter backup) {
+        return new FallbackLyricsWriter(primary,backup,true,true);
+    }
+
+    private FallbackLyricsWriter(LyricsWriter primary,LyricsWriter backup,boolean boundResponseBody,boolean beforeAcceptanceOnly) {
+        this.beforeAcceptanceOnly = beforeAcceptanceOnly;
         this.primary = primary;
         this.backup = backup;
         this.boundResponseBody = boundResponseBody;
@@ -49,7 +59,11 @@ public final class FallbackLyricsWriter implements LyricsWriter {
 
     @Override public Draft writeValidated(WorkApi.Work work, String language, String instructions, String previousLyrics,
                                           Direction direction, BiFunction<LyricsWriter, Draft, Draft> validate) {
-        return attempt(writer -> writer.writeValidated(work, language, instructions, previousLyrics, direction, validate));
+        boolean[] receivedDraft = {false};
+        return attempt(writer -> writer.writeValidated(work, language, instructions, previousLyrics, direction, (source,draft)->{
+            receivedDraft[0]=true;
+            return validate.apply(source,draft);
+        }), () -> !beforeAcceptanceOnly || !receivedDraft[0]);
     }
 
     @Override public Map<Integer, String> repairSections(SectionRepair request) {
@@ -58,12 +72,19 @@ public final class FallbackLyricsWriter implements LyricsWriter {
     }
 
     private Draft attempt(Function<LyricsWriter, Draft> write) {
+        return attempt(write,()->true);
+    }
+
+    private Draft attempt(Function<LyricsWriter,Draft> write,java.util.function.BooleanSupplier canSwitch) {
         try (var ignored = LyricsRequestBudget.enter(Duration.ofSeconds(110), boundResponseBody)) {
             if (backup.isConfigured() && !primary.isConfigured()) return writeWithSource(backup, write);
             try {
                 return writeWithSource(primary, write);
             } catch (DomainException error) {
-                if (!SAFE_FAILURES.contains(error.code()) || !backup.isConfigured()
+                boolean eligible = beforeAcceptanceOnly
+                    ? Set.of("AI_PROVIDER_RATE_LIMITED","LYRICS_PROVIDER_REJECTED","LYRICS_PROVIDER_CONNECT_FAILED").contains(error.code())
+                    : SAFE_FAILURES.contains(error.code());
+                if (!eligible || !canSwitch.getAsBoolean() || !backup.isConfigured()
                         || !LyricsRequestBudget.hasRemaining(MINIMUM_BACKUP_TIME)) throw error;
                 LOG.log(System.Logger.Level.WARNING, "Switching lyric provider from {0} to {1}: {2}",
                     primary.source(), backup.source(), error.code());

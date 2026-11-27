@@ -38,14 +38,17 @@ public final class AiTextQuota implements AiModelUsage.Gate {
         long requestsPerMinute = environment.getProperty(prefix + "rpm", Long.class, 60L);
         long tokensPerMinute = environment.getProperty(prefix + "tpm", Long.class, 1_000_000L);
         long tokensPerDay = environment.getProperty(prefix + "daily-tokens", Long.class, 100_000_000L);
-        if (estimatedTokens < 1 || requestsPerMinute < 1 || tokensPerMinute < estimatedTokens || tokensPerDay < estimatedTokens)
+        long requestsPerDay = environment.getProperty(prefix+"daily-requests",Long.class,Long.MAX_VALUE);
+        var dayZone = java.time.ZoneId.of(environment.getProperty(prefix+"day-zone",
+            "gemini".equals(provider) ? "America/Los_Angeles" : "UTC"));
+        if (requestsPerDay < 1 || estimatedTokens < 1 || requestsPerMinute < 1 || tokensPerMinute < estimatedTokens || tokensPerDay < estimatedTokens)
             throw limited();
 
         Instant now = Objects.requireNonNull(db.queryForObject("SELECT CURRENT_TIMESTAMP(6)", Timestamp.class)).toInstant();
-        Timestamp day = Timestamp.from(now.truncatedTo(ChronoUnit.DAYS));
+        Timestamp day = Timestamp.from(now.atZone(dayZone).toLocalDate().atStartOfDay(dayZone).toInstant());
         Timestamp minute = Timestamp.from(now.truncatedTo(ChronoUnit.MINUTES));
         tx.executeWithoutResult(status -> {
-            reserveWindow(scope, "DAY", day, estimatedTokens, tokensPerDay, Long.MAX_VALUE);
+            reserveWindow(scope, "DAY", day, estimatedTokens, tokensPerDay, requestsPerDay);
             reserveWindow(scope, "MINUTE", minute, estimatedTokens, tokensPerMinute, requestsPerMinute);
         });
         return actual -> {
