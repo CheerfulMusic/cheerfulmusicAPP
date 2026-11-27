@@ -19,7 +19,7 @@ export interface DiscoverSongDetail {
 }
 
 const versionPath = (song: Pick<PublishedSong, 'id' | 'version'>) => `${encodeURIComponent(song.id)}/${song.version}`
-export const discoverSongHref = (song: PublishedSong) => `${discoverHref.value}/songs/${versionPath(song)}`
+export const discoverSongHref = (song: Pick<PublishedSong, 'id' | 'version'>) => `${discoverHref.value}/songs/${versionPath(song)}`
 const readPath = (song: Pick<PublishedSong, 'id' | 'version'>) => `public/discover/songs/${versionPath(song)}`
 export const discoverAudioUrl = (song: PublishedSong) => apiUrl(`${readPath(song)}/audio`)
 export function discoverCoverUrl(song: PublishedSong) {
