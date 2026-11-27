@@ -1,35 +1,56 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { analyticsEnabled } from '../../../shared/analytics/track'
 import { useAnalyticsConsent } from '../../../shared/analytics/useAnalyticsConsent'
-import { diagnosticGranted, clearDiagnosticToken, setDiagnosticToken } from '../../../shared/analytics/diagnostic-consent'
+import { diagnosticGranted, diagnosticToken, clearDiagnosticToken, setDiagnosticToken } from '../../../shared/analytics/diagnostic-consent'
 import { ensureCreator, requestJson } from '../../../shared/http/api-client'
 
-const { isAccepted } = useAnalyticsConsent()
-const open = ref(false), busy = ref(false), error = ref('')
+const { isAccepted, sync } = useAnalyticsConsent()
+const open = ref(false), pending = ref(0), error = ref('')
+const busy = computed(() => pending.value > 0)
+let revision = 0
 const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
 async function revoke() {
+  revision++
   clearDiagnosticToken() // Stop sending immediately even if the network request fails.
-  busy.value = true; error.value = ''
+  pending.value++; error.value = ''
   try {
     await ensureCreator()
     await requestJson('app/analytics/trace-consent', 'DELETE')
   } catch { error.value = tr('未能确认删除服务端诊断记录，请重试。', 'Could not confirm deletion of server diagnostic records. Please retry.') }
-  finally { busy.value = false }
+  finally { pending.value-- }
 }
 async function accept() {
-  busy.value = true; error.value = ''
+  const started = revision
+  pending.value++; error.value = ''
   try {
     if (!analyticsEnabled()) throw new Error('Analytics disabled')
     await ensureCreator()
+    if (started !== revision || !analyticsEnabled()) return
     const result = await requestJson<{ enabled: boolean; token: string }>('app/analytics/trace-consent', 'POST', {})
     if (!result.enabled || typeof result.token !== 'string' || !result.token) throw new Error('Unavailable')
+    if (started !== revision || !analyticsEnabled()) { await revoke(); return }
     setDiagnosticToken(result.token)
   } catch { error.value = tr('诊断追踪当前不可用，请稍后重试。', 'Diagnostic tracing is unavailable. Please try again later.') }
-  finally { busy.value = false }
+  finally { pending.value-- }
 }
-watch(isAccepted, (accepted) => { if (!accepted && diagnosticGranted()) void revoke() })
+async function verify() {
+  const current = diagnosticToken()
+  if (!current) { if (diagnosticGranted()) await revoke(); return }
+  try {
+    const result = await requestJson<{ authorized: boolean }>('app/analytics/trace-consent')
+    if (diagnosticToken() === current && !result.authorized) { clearDiagnosticToken(); error.value = tr('授权已失效，请重新开启。', 'Authorization expired. Please enable it again.') }
+  } catch {
+    if (diagnosticToken() === current) { clearDiagnosticToken(); error.value = tr('无法确认诊断授权，已停止发送。', 'Authorization could not be verified; sending has stopped.') }
+  }
+}
+watch(isAccepted, (accepted) => { if (!accepted && (diagnosticGranted() || busy.value)) void revoke() })
+watch(open, value => { if (value && diagnosticGranted()) void verify() })
+const onStorage = (event: StorageEvent) => { if (event.key === 'qf.analytics.optout' || event.key === null) sync() }
+let timer: ReturnType<typeof setInterval> | undefined
+onMounted(() => { window.addEventListener('storage', onStorage); timer = setInterval(() => { if (diagnosticGranted()) void verify() }, 60000) })
+onUnmounted(() => { window.removeEventListener('storage', onStorage); clearInterval(timer) })
 </script>
 
 <template>
