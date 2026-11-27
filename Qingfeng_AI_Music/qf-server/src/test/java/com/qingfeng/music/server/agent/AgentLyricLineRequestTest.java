@@ -24,7 +24,8 @@ class AgentLyricLineRequestTest {
             assertNull(AgentLyricLineRequest.resolve(text,song,List.of()),text);
     }
     @Test void preservesAudioSectionEditingAndDoesNotTreatASectionLineAsTheFirstSongLine() {
-        for(String text:List.of("请修改当前歌曲的音频片段，替换副歌的第一句","重唱第一句","把副歌第一句改得顺口些","rewrite the first chorus line"))
+        for(String text:List.of("请修改当前歌曲的音频片段，替换副歌的第一句","重唱第一句","把副歌第一句改得顺口些","rewrite the first chorus line",
+                "修改第一句音高","改第一句的伴奏","改第一句的旋律","把第一句的分镜改一下","polish the first line melody"))
             assertNull(AgentLyricLineRequest.resolve(text,song,List.of()),text);
     }
     @Test void informalFollowupUsesTheLastPreviewAndKeepsItsOriginalLineBinding() {
