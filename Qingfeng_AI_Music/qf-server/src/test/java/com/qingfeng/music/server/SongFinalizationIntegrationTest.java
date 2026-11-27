@@ -6,6 +6,7 @@ import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.media.application.MediaService;
 import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.query.WorkLibraryQuery;
 import com.qingfeng.music.sharing.api.SharingApi;
 import com.qingfeng.music.work.api.WorkApi;
 import com.qingfeng.preview.DistributionPreviewLauncher;
@@ -45,6 +46,7 @@ class SongFinalizationIntegrationTest {
     @Autowired MediaService media;
     @Autowired SharingApi sharing;
     @Autowired ArtistProfileService artists;
+    @Autowired WorkLibraryQuery library;
     @Autowired DistributionService distribution;
     @Autowired JdbcTemplate db;
     @Value("${local.server.port}") int port;
@@ -61,10 +63,13 @@ class SongFinalizationIntegrationTest {
         var old=works.create(owner,new WorkApi.Draft("","","Old story","","民谣","Old song"));
         var legacy=media.importAudio(owner,old.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
         db.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?",legacy.id());
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V54__song_share_statistics.sql"),
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V47__music_video_projects.sql"),
+            new ClassPathResource("db/migration/V54__song_share_statistics.sql"),
             new ClassPathResource("db/migration/V60__song_finalization.sql"))
             .execute(db.getDataSource());
         assertFalse(media.get(owner,old.id(),legacy.id()).awaitingFinalization());
+        assertFalse(library.list(owner,0).stream().filter(item -> item.work().id().equals(old.id()))
+            .findFirst().orElseThrow().awaitingFinalization());
 
         var work=works.create(owner,new WorkApi.Draft("","","Photo story","","民谣","The tide"));
         var first=lyrics.save(owner,work.id(),work.version(),"The tide","[Verse]\nThe first tide");
@@ -82,6 +87,8 @@ class SongFinalizationIntegrationTest {
         assertTrue(media.get(owner,work.id(),asset).awaitingFinalization());
         assertEquals(409,post(session.token(),finalize,finish).statusCode());
         completeTask(task,asset);
+        assertTrue(library.list(owner,0).stream().filter(item -> asset.equals(item.audioId()))
+            .findFirst().orElseThrow().awaitingFinalization());
         assertEquals(404,post(identity.create().token(),finalize,finish).statusCode());
         assertEquals(409,post(session.token(),finalize,Map.of("version",2,"workVersion",work.version(),"title","The tide")).statusCode());
         assertEquals(409,post(session.token(),finalize,Map.of("version",1,"workVersion",99,"title","The tide")).statusCode());
@@ -97,6 +104,8 @@ class SongFinalizationIntegrationTest {
         assertTrue(distribution.songs(owner,work.id(),0).recordings().isEmpty());
 
         assertEquals("The tide",value(post(session.token(),finalize,finish),"finalizedTitle"));
+        assertFalse(library.list(owner,0).stream().filter(item -> asset.equals(item.audioId()))
+            .findFirst().orElseThrow().awaitingFinalization());
         assertEquals("The tide",value(post(session.token(),finalize,finish),"finalizedTitle"));
         assertEquals(409,post(session.token(),finalize,Map.of("version",1,"workVersion",work.version(),"title","Changed")).statusCode());
         assertNull(artists.selection(owner,work.id()).song());

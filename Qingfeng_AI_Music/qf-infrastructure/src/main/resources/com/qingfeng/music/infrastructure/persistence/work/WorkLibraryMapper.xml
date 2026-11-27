@@ -15,9 +15,15 @@
     </constructor>
   </resultMap>
 
-  <resultMap id="projectionRow" type="com.qingfeng.music.infrastructure.persistence.work.WorkLibraryMapper$ProjectionRow">
+  <!-- Optional media fields are skipped by property mapping on databases predating V60. -->
+  <resultMap id="finalizationRow" type="com.qingfeng.music.infrastructure.persistence.media.MediaRow" autoMapping="false">
+    <result property="finalizationRequired" column="finalization_required"/>
+    <result property="finalizedTitle" column="finalized_title"/>
+  </resultMap>
+
+  <resultMap id="projectionRow" type="com.qingfeng.music.infrastructure.persistence.work.WorkLibraryMapper$ProjectionRow" autoMapping="false">
     <constructor>
-      <idArg column="id" javaType="string"/>
+      <idArg column="projection_work_id" javaType="string"/>
       <arg column="quick_status" javaType="string"/>
       <arg column="task_status" javaType="string"/>
       <arg column="active_tasks" javaType="_int"/>
@@ -29,6 +35,7 @@
       <arg column="cover_id" javaType="string"/>
       <arg column="video_id" javaType="string"/>
       <arg column="video_state" javaType="string"/>
+      <arg javaType="com.qingfeng.music.infrastructure.persistence.media.MediaRow" resultMap="finalizationRow"/>
     </constructor>
   </resultMap>
 
@@ -49,7 +56,7 @@
   </select>
 
   <select id="selectProjection" resultMap="projectionRow" flushCache="true">
-    SELECT w.id,
+    SELECT w.id AS projection_work_id,m.*,
       (SELECT v.id FROM music_video_project v
        WHERE v.work_id=w.id AND v.creator_id=w.owner_id
          AND v.state IN ('READY','QUEUED','RUNNING','ASSEMBLING','UNCERTAIN')
