@@ -69,10 +69,15 @@ class OperationsWorkflowHttpTest {
         assertEquals(403, send(browser, "POST", path, null, null, null).statusCode());
         var form = get(browser, path);
         assertEquals(200, form.statusCode());
+        assertTrue(form.body().contains("<h1 id=\"login-heading\">员工登录</h1>"));
+        assertFalse(form.body().contains("role=\"alert\""));
         var token = java.util.regex.Pattern.compile("name=\"_csrf\" value=\"([^\"]+)\"").matcher(form.body());
         assertTrue(token.find());
         String csrf = URLEncoder.encode(token.group(1), StandardCharsets.UTF_8);
         assertTrue(localForm(browser, path, csrf, "incorrect").headers().firstValue("Location").orElseThrow().endsWith("?error=true"));
+        var failedForm = get(browser, path + "?error=true");
+        assertEquals(200, failedForm.statusCode());
+        assertTrue(failedForm.body().contains("role=\"alert\">账号或密码错误，请重试。"));
         assertEquals(302, localForm(browser, path, csrf, "operations-http-test-only").statusCode());
         assertEquals(403, get(browser, "/api/admin/session").statusCode());
 
