@@ -21,7 +21,7 @@ public final class AgentChatPolicy {
         return has(surface(text),"(?:用|按|基于|根据|沿用|使用)(?:我)?(?:当前|现有|这一?版|这首(?:歌)?)(?:的)?歌词|(?:using|with|from) (?:the |my )?(?:current|selected|existing) lyrics");
     }
     public static boolean currentWorkReference(String text){
-        return has(surface(text),"当前(?:作品|歌曲|歌词|音频)|这(?:首(?:作品|歌)|版歌词)|\\b(?:this|the current|the selected) (?:work|song|lyrics|track)\\b");
+        return has(surface(text),"(?:当前|该)(?:作品|歌曲|歌词|音频)|这(?:首(?:作品|歌)|版歌词)|\\b(?:this|the current|the selected) (?:work|song|lyrics|track)\\b");
     }
     public static boolean lyricsOnly(String text) {
         if(newLyricsRequested(text)||LyricPolishRequest.parse(text)!=null)return true;

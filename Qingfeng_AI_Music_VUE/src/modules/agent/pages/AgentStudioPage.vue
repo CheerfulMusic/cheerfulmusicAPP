@@ -103,7 +103,11 @@ const blocked = computed(() => loading.value || sending.value || !!pending.value
 const english = computed(() => locale.value === 'en')
 const tr = (zh: string, en: string) => english.value ? en : zh
 type CreationView = 'menu' | CreationTool['id']
-const creationView = ref<CreationView | null>('menu')
+const creationView = ref<CreationView | null>(null)
+watch(loading, value => {
+  if (!value && !messages.value.length && creationView.value === null) setCreationView('menu')
+  if (!value && messages.value.length && creationView.value === 'menu') setCreationView(null)
+})
 const activeTool = computed(() => creationTools.find(tool => tool.id === creationView.value))
 const selectedChoice = ref<number | null>(null)
 const choicePanel = ref<HTMLElement>()
@@ -255,6 +259,7 @@ async function send(extra?: string, action?: import('../model/conversation').Cre
 function goToLibrary(){ const shelf=document.getElementById('agent-library'); shelf?.focus(); shelf?.scrollIntoView?.({block:'nearest'}) }
 function runCommand(command: AgentCommand) {
   if (blocked.value) return
+  if (command.kind === 'action') { if (command.reference) void send(command.reference); return }
   if (command.kind === 'send') { void send(command.text); return }
   if (command.kind === 'login') { showLoginDialog(); return }
   if (command.kind === 'recharge' || command.kind === 'account' || command.kind === 'privacy' || command.kind === 'photo') { nativePanel.value = { kind: command.kind }; return }
@@ -388,9 +393,13 @@ onBeforeUnmount(() => { avatarDisposed = true; window.removeEventListener('qingf
         <button type="button" :disabled="loading || sending" @click="reset">{{ tr('确认清空聊天', 'Clear chat') }}</button>
         <button type="button" @click="confirmingReset = false">{{ tr('保留对话', 'Keep chat') }}</button>
       </div>
-      <div class="producer-welcome">
+      <div v-if="!messages.length" class="producer-welcome">
         <img class="producer-mascot" :src="producerMascot" alt="" width="212" height="190"/>
         <div><h1>{{ tr('你的 AI 专属音乐制作人', 'Your personal AI music producer') }}</h1><p>{{ tr('写歌词 · 创作旋律 · 制作歌曲 · 生成 MV', 'Lyrics · Melodies · Songs · Music videos') }} <span aria-hidden="true">♡</span></p></div>
+      </div>
+      <div v-if="songCard?.songId" class="agent-current-context" role="status">
+        <div><strong>{{ songCard.title || tr('当前作品', 'Current song') }}</strong><span>{{ songCard.audioUrl ? tr('已选音频，可继续创作', 'Audio selected · continue creating') : tr('当前歌词尚无匹配音频', 'No matching audio for these lyrics') }}</span></div>
+        <button type="button" :disabled="blocked" @click="send('查看当前作品的音频版本')">{{ tr('查看音频版本', 'Audio versions') }}</button>
       </div>
       <div ref="chat" class="agent-chat" role="log" aria-live="polite">
         <button v-if="hasOlderMessages" class="agent-history-more" type="button" :disabled="loadingOlder || loading" @click="loadOlder">{{ loadingOlder ? tr('正在加载…', 'Loading…') : tr('查看更早的对话', 'Load earlier messages') }}</button>

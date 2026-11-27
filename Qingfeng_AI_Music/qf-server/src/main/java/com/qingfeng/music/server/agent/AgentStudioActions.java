@@ -84,7 +84,17 @@ public final class AgentStudioActions implements AgentApplicationActions {
                 String context=value(args,"context","");if(context.length()>360) throw invalid("相邻歌词最多360字。");
                 String language=value(args,"language","zh-CN");if(!Set.of("zh-CN","en","mixed").contains(language)) throw invalid("歌词语言参数无效。");
                 String rewritten=lines.preview(owner,work,UUID.fromString(key),mode,required(args,"line",160),context,language);
-                yield result(action,"text","单句修改建议（原歌词尚未改动）：\n"+rewritten,List.of());
+                String[] rows=current!=null&&work.equals(current.songId())&&current.lyrics()!=null?current.lyrics().split("\\R",-1):new String[0];
+                int index=args.get("lineIndex") instanceof Number n?n.intValue():-1;
+                String original=value(args,"original",required(args,"line",160));
+                if(index<0)for(int i=0;i<rows.length;i++)if(rows[i].equals(original)){if(index>=0){index=-1;break;}index=i;}
+                if(index<0||index>=rows.length||!rows[index].equals(original)||current.revisionId()==null)
+                    yield result(action,"text","单句修改建议（原歌词尚未改动）：\n"+rewritten,List.of());
+                var data=Map.<String,Object>of("workId",work,"revisionId",current.revisionId(),"expectedVersion",current.revision(),
+                    "lineIndex",index,"original",original,"replacement",rewritten);
+                yield new Result("单句修改建议（原歌词尚未改动）。采用后只替换这一句并保存新版本；也可以继续说「再口语一点」。",
+                    "lyric_edit",List.of(new Item("line","原句与修改建议","可继续调整，采用后生效",data)),
+                    List.of(AgentResultCommand.command("采用这句","apply_lyric_line",data)),action);
             }
             case "get_playback_lyrics","sync_playback_lyrics" -> {
                 String asset=asset(args,current,work);

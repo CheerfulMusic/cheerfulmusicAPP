@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.mv;
 
 import com.qingfeng.music.agent.api.*;
+import com.qingfeng.music.server.agent.AgentResultCommand;
 import com.qingfeng.music.agent.application.AgentVideoResolution;
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.conversation.application.ConversationService;
@@ -38,6 +39,20 @@ public final class AgentVideoActions implements AgentApplicationActions {
         if(Set.of("create_music_video","preview_music_video").contains(action)){
             if("create_music_video".equals(action)&&!service.available())throw new DomainException("VIDEO_NOT_CONFIGURED","视频服务尚未配置，暂不生成或扣费。");
             String work=value(args,"workId",current==null?null:current.songId()),asset=value(args,"assetId",current==null?null:current.assetId());
+            if("preview_music_video".equals(action)&&asset==null&&current!=null&&Objects.equals(work,current.songId())
+                    &&current.revisionId()!=null&&current.lyrics()!=null&&!current.lyrics().isBlank()){
+                var prompts=new ArrayList<String>();
+                if(args.get("shots") instanceof List<?> shots&&shots.size()<=12)
+                    for(var shot:shots)if(shot instanceof Map<?,?> fields&&fields.get("prompt") instanceof String prompt&&!prompt.isBlank()&&prompt.length()<=2000)prompts.add(prompt);
+                if(prompts.isEmpty()){
+                    var lines=Arrays.stream(current.lyrics().split("\\R")).map(String::strip).filter(s->!s.isEmpty()&&!s.startsWith("[")).toList();
+                    if(!lines.isEmpty())for(int i:new int[]{0,lines.size()/2,lines.size()-1})
+                        prompts.add("以歌词「"+lines.get(i)+"」为这一镜的故事线索，延续《"+current.title()+"》的"+current.style()+"氛围，人物与场景保持一致。");
+                    frozen.put("basicConcept",true);
+                }
+                frozen.put("conceptOnly",true);frozen.put("workId",work);frozen.put("revisionId",current.revisionId());
+                frozen.put("conceptPrompts",prompts);return frozen;
+            }
             if(work==null||asset==null)throw new DomainException("VIDEO_AUDIO_REQUIRED","请先选择已有音频的作品，再制作 MV。");
             frozen.put("workId",work);frozen.put("assetId",asset);frozen.put("title",value(args,"title",current==null?"音乐 MV":current.title()));
             if("preview_music_video".equals(action)&&args.get("starterBrief") instanceof String brief&&!args.containsKey("shots"))
@@ -98,6 +113,14 @@ public final class AgentVideoActions implements AgentApplicationActions {
         conversations.state(owner,conversation);
         if(action.equals("preview_music_video")){
             var prepared=prepare(owner,conversation,action,args,current);
+            if(Boolean.TRUE.equals(prepared.get("conceptOnly"))){
+                var items=new ArrayList<Item>();
+                for(Object prompt:(List<?>)prepared.get("conceptPrompts"))
+                    items.add(new Item("concept-"+(items.size()+1),"分镜 "+(items.size()+1),prompt.toString(),Map.of("workId",current.songId(),"revisionId",current.revisionId())));
+                String intro=Boolean.TRUE.equals(prepared.get("basicConcept"))?"暂未取得 AI 分镜，先按歌词整理了可编辑的故事线索。":"这是结合当前歌词与曲风设计的创意分镜。";
+                return new Result(intro+"当前还没有选定音频，所以未编排精确时长、未计算总价，也没有生成视频。选好音频后可继续排镜头与核对费用。",
+                    "video_concept",items,List.of(AgentResultCommand.command("查看音频版本","list_audio",Map.of("workId",current.songId()))),action);
+            }
             String intro=prepared.containsKey("starterBrief")?"以下是可编辑的基础分镜草案。\n":"";
             var storyboard=plan(prepared);
             String work=(String)prepared.get("workId"),asset=(String)prepared.get("assetId");
@@ -111,12 +134,9 @@ public final class AgentVideoActions implements AgentApplicationActions {
             String w=value(args,"workId",current==null?null:current.songId()),a=value(args,"assetId",current==null?null:current.assetId());
             if(w==null)return new Result("尚未选择作品，请先从作品列表打开歌曲。","video",List.of(),List.of(new Command("查看作品","查看我的作品","send")),action);
             if(a==null){
-                var items=new ArrayList<Item>();
-                if(com.qingfeng.music.agent.application.AgentChatPolicy.videoPreviewOnly(text))
-                    for(String prompt:starterPrompts(text))items.add(new Item("shot-"+(items.size()+1),"分镜 "+(items.size()+1),prompt,Map.of()));
-                String draft=items.isEmpty()?"":"下面是可编辑的基础分镜草案。";
                 String rates="按生成的视频时长计费，每秒 480P "+MusicVideoService.rate("480P")+" 积分、720P "+MusicVideoService.rate("720P")+" 积分、1080P "+MusicVideoService.rate("1080P")+" 积分。";
-                return new Result(draft+"这首作品尚未选用音频。"+rates+"选用或上传音频后，就能按实际时长排分镜并计算总价。","video",items,List.of(new Command("查看音频","查看作品 "+w+" 的音频列表","send")),action);
+                return new Result("当前歌词版本尚未选用匹配的音频。可以先按歌词构思分镜，也可查看这首作品的历史音频。"+rates+"选定音频后再按实际时长计算总价。",
+                    "video",List.of(),List.of(AgentResultCommand.command("查看音频版本","list_audio",Map.of("workId",w))),action);
             }
             var quote=service.quote(owner,w,a,"480P");
             var commands=resolutionChoices(w,a,quote.seconds());

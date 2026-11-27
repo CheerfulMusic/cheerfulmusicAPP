@@ -10,6 +10,7 @@ public final class AgentLibraryCommand {
     private static final Pattern OPEN=Pattern.compile("(?:请|帮我)?(?:打开|选择)作品\\s+"+ID+"(?:\\s+的歌词版本\\s+"+ID+")?[。！!]*");
     private static final Pattern MEDIA=Pattern.compile("选择作品\\s+"+ID+"\\s+的(音频|封面)\\s+"+ID);
     private static final Pattern SYNC=Pattern.compile("同步作品\\s+"+ID+"\\s+音频\\s+"+ID+"\\s+的歌词时间轴");
+    private static final Pattern LIST=Pattern.compile("(?:查看|列出|显示)作品\\s+"+ID+"\\s+的(音频|歌词版本|封面)(?:列表)?[。！!]*");
     private static final Pattern ORDINAL=Pattern.compile("(?:请)?(?:打开|选择)第\\s*([1-9][0-9]?|[一二三四五六七八九]|十[一二三四五六七八九]?|二十)\\s*首(?:作品|歌)?[。！!]*");
     private static final Pattern SEARCH=Pattern.compile("查询我的作品，关键词[：:](.{1,200})",Pattern.DOTALL);
     private static final Pattern PAGE=Pattern.compile("列出我的作品，第 ([1-9][0-9]{0,4}) 页（page=([0-9]{1,5})）(?:，关键词[：:](.{1,200}))?",Pattern.DOTALL);
@@ -26,6 +27,8 @@ public final class AgentLibraryCommand {
             :new Plan("select_version",Map.of("workId",work,"revisionId",revision),"");
     }
     static Plan parse(String text){
+        var list=LIST.matcher(text);
+        if(list.matches())return new Plan(switch(list.group(2)){case "音频"->"list_audio";case "歌词版本"->"list_versions";default->"list_covers";},Map.of("workId",list.group(1)),"");
         var open=OPEN.matcher(text);
         if(open.matches())return select(open.group(1),open.group(2));
         var media=MEDIA.matcher(text);

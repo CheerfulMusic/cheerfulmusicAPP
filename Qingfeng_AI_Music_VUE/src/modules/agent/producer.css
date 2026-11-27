@@ -398,3 +398,4 @@
   }
   .agent-producer *, .agent-producer *::after { animation: none !important; transition: none !important; }
 }
+.agent-current-context{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:6px 16px 12px;padding:12px 16px;border:1px solid #ffffff80;border-radius:14px;background:#ffffffdc;color:#443467}.agent-current-context div{min-width:0}.agent-current-context strong{display:block;overflow-wrap:anywhere}.agent-current-context span{display:block;font-size:12px;opacity:.75;margin-top:3px}.agent-current-context button{flex-shrink:0;padding:8px 12px;border:1px solid #d8c7f4;border-radius:20px;background:#fff;color:#6841a4;cursor:pointer}.agent-current-context button:disabled{opacity:.5}
