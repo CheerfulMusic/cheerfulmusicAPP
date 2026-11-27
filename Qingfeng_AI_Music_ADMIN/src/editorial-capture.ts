@@ -6,7 +6,8 @@ export function captureEditorialLayout(key: string, signal: AbortSignal): Promis
     ? 'http://127.0.0.1:' + (import.meta.env.MODE === 'integration' ? '15177' : '5173')
     : 'https://cheerfulmusic.com'
   const origin = import.meta.env.VITE_EDITORIAL_SOURCE_ORIGIN || defaultOrigin
-  const target = new URL(key.startsWith('home.') ? '/' : '/discover', origin)
+  const path = key === 'summit.new-york' ? '/newyork' : key.startsWith('home.') ? '/' : '/discover'
+  const target = new URL(path, origin)
   const token = crypto.randomUUID()
   target.search = new URLSearchParams({ takeover: token, placement: key, replyTo: window.location.origin }).toString()
   const popup = window.open(target, '_blank', 'popup')

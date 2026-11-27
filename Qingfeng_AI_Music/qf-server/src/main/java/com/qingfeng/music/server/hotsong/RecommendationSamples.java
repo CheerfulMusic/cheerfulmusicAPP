@@ -192,4 +192,11 @@ public final class RecommendationSamples {
     public static Optional<String> objectKey(String filename) {
         return Optional.ofNullable(OBJECTS.get(filename));
     }
+
+    public static Optional<String> originalAudioPath(String id) {
+        var hashed = java.util.regex.Pattern.compile("recommendations/" + java.util.regex.Pattern.quote(id)
+                + "-[0-9a-f]{12}-original\\.mp3");
+        return OBJECTS.keySet().stream().filter(name -> hashed.matcher(name).matches()).sorted()
+                .findFirst().map(name -> "/media/" + name);
+    }
 }

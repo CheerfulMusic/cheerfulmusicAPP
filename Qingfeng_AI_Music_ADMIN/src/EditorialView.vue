@@ -36,6 +36,7 @@ let searchRequest = 0
 let publishAttempt: { fingerprint: string; id: string } | undefined
 
 const available = computed(() => placements.value.filter(item => {
+  if (props.area === 'summit') return item.key === 'summit.new-york'
   if (props.area === 'featured' || props.area === 'carousel') return item.key === 'discover.' + props.area
   if (props.area === 'playlists') return /^discover\.(playlist|genre)\./.test(item.key)
   return props.area === 'trending' ? item.key.startsWith('home.') : true
@@ -121,7 +122,7 @@ async function search() {
   const request = ++searchRequest
   searching.value = true; searchError.value = ''
   try {
-    const result = await props.client.search(query.value.trim())
+    const result = await props.client.search(query.value.trim(), key.value)
     if (request === searchRequest) { candidates.value = result; remember(result) }
   } catch (cause) {
     if (request !== searchRequest) return
@@ -233,7 +234,7 @@ async function release(target?: number) {
   </header>
   <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="error" class="error" role="alert">{{ error }} <button class="plain" :disabled="busy" @click="load">重新加载</button></div>
-  <section v-if="!current" class="panel empty">{{ busy ? '正在读取栏目…' : '暂无可管理的栏目。' }}</section>
+  <section v-if="!current" class="panel empty">{{ busy ? '正在读取栏目…' : area === 'summit' ? '峰会歌单尚未初始化，请应用运营位迁移。' : '暂无可管理的栏目。' }}</section>
   <template v-else>
     <div v-if="available.length > 1" class="slot-select">
       <label for="placement">管理栏目</label>

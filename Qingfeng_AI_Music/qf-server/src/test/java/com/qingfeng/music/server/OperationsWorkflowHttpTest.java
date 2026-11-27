@@ -5,6 +5,7 @@ import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.media.application.MediaFileStore;
+import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.infrastructure.storage.LocalMediaFileStore;
 import com.qingfeng.music.infrastructure.storage.OssMediaFileStore;
 import com.qingfeng.music.infrastructure.storage.RoutingMediaFileStore;
@@ -69,6 +70,7 @@ class OperationsWorkflowHttpTest {
     @Autowired WorkApi works;
     @Autowired MediaApi media;
     @Autowired JdbcTemplate jdbc;
+    @Autowired EditorialService editorial;
     @MockitoSpyBean MediaFileStore mediaFiles;
     @Value("${local.server.port}") int port;
 
@@ -159,6 +161,62 @@ class OperationsWorkflowHttpTest {
     private static Map<String, Object> withEmptyConfirmation(Map<String, Object> publication) {
         publication.put("confirmEmpty", true);
         return publication;
+    }
+
+    @Test
+    @Sql(executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD, statements = {
+            "DELETE FROM ops_placement_release WHERE placement_key='summit.new-york'",
+            "UPDATE ops_placement SET draft_revision=0,published_version=0,draft_payload='{\"enabled\":true,\"items\":[]}' WHERE placement_key='summit.new-york'",
+            "DELETE FROM ops_uploaded_track WHERE id='29650fee-19f2-4e66-b536-0faa04e92835'"
+    })
+    void summitPlaylistKeepsItsOriginalsAndPublishesTheEditedOrderForVisitors() throws Exception {
+        var visitor = browser();
+        var staff = loginStaff();
+        var session = ok(get(staff, "/api/admin/session"));
+        String csrf = session.path("csrfToken").asText();
+        String guestFeed = "/api/public/editorial?surface=summit&publicAudience=true";
+        String slot = "/api/admin/placements/summit.new-york";
+        assertTrue(ok(get(visitor, guestFeed)).isEmpty());
+        var originals = ok(get(staff, "/api/admin/catalog/tracks?q=&placement=summit.new-york"));
+        var originalRefs = new ArrayList<JsonNode>();
+        for (int i = 0; i < 6; i++) {
+            var song = originals.get(i);
+            assertEquals("aug1566", song.path("artist").asText());
+            assertTrue(song.path("audio").asText().endsWith("-original.mp3"));
+            assertTrue(song.path("cover").asText().endsWith("-cover.jpg"));
+            originalRefs.add(song.path("ref"));
+        }
+        var baseline = Map.of("enabled", true, "items", originalRefs);
+        ok(send(staff, "POST", slot + "/import", Map.of("expectedDraftRevision", 0, "layout", baseline), "X-CSRF-TOKEN", csrf));
+        var undisclosed = Map.of("enabled", true, "items", List.of(Map.of("source", "SAMPLE", "id", "after-midnight", "version", 0)));
+        assertEquals(422, send(staff, "PUT", slot + "/draft", Map.of("expectedDraftRevision", 1,
+                "expectedPublishedVersion", 0, "layout", undisclosed), "X-CSRF-TOKEN", csrf).statusCode());
+
+        UUID uploadId = UUID.fromString("29650fee-19f2-4e66-b536-0faa04e92835");
+        jdbc.update("INSERT INTO ops_uploaded_track (id,title,artist,lyrics,storage_key,uploaded_by,uploaded_at) VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)",
+                uploadId.toString(), "Summit upload", "Test artist", "A line", "oss:" + uploadId + ".mp3",
+                session.path("employee").path("id").asText());
+        var replacement = Map.of("enabled", true, "items", List.of(originalRefs.get(2),
+                Map.of("source", "UPLOADED", "id", uploadId.toString(), "version", 0), originalRefs.get(0)));
+        ok(send(staff, "PUT", slot + "/draft", Map.of("expectedDraftRevision", 1,
+                "expectedPublishedVersion", 0, "layout", replacement), "X-CSRF-TOKEN", csrf));
+        assertTrue(ok(get(visitor, guestFeed)).isEmpty());
+        assertFalse(editorial.uploadedTrackVisible(uploadId, true));
+        ok(send(staff, "POST", slot + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
+        var published = ok(get(visitor, guestFeed)).path("summit.new-york").path("tracks");
+        assertEquals(3, published.size());
+        assertEquals("I Come to New York", published.get(0).path("title").asText());
+        assertEquals("Welcome to New York", published.get(2).path("title").asText());
+        assertTrue(editorial.uploadedTrackVisible(uploadId, true));
+        var audio = get(visitor, published.get(1).path("audio").asText());
+        assertEquals(302, audio.statusCode());
+        assertTrue(location(audio).startsWith("https://cdn.example.test/"));
+        assertFalse(ok(get(visitor, PUBLIC)).has("summit.new-york"));
+        ok(send(staff, "POST", slot + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));
+        var restored = ok(get(visitor, guestFeed)).path("summit.new-york").path("tracks");
+        assertEquals(6, restored.size());
+        for (int i = 0; i < 6; i++) assertEquals(originalRefs.get(i).path("id"), restored.get(i).path("ref").path("id"));
+        assertFalse(editorial.uploadedTrackVisible(uploadId, true));
     }
 
     private HttpResponse<String> uploadTrack(HttpClient account, UUID id, String filename, byte[] bytes, String csrf)

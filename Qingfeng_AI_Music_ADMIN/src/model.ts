@@ -69,7 +69,7 @@ export interface OperationsClient {
   session(): Promise<Employee>
   logout(): Promise<void>
   placements(): Promise<Placement[]>
-  search(query: string): Promise<Track[]>
+  search(query: string, placement?: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>
   uploadSong?(song: SongUpload): Promise<Track>
   uploadCarouselImage(file: File): Promise<string>
@@ -97,6 +97,7 @@ export const shelves: Record<string, string> = {
 }
 
 export function slotLabel(key: string): string {
+  if (key === 'summit.new-york') return 'Sounds of New York'
   if (key === 'discover.featured') return '青风推荐'
   if (key === 'discover.carousel') return '广场轮播'
   const parts = key.split('.')

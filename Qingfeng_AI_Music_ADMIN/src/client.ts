@@ -34,7 +34,7 @@ export function serverClient(): OperationsClient {
     },
     logout: () => call<void>('/auth/logout', 'POST'),
     placements: () => call<Placement[]>('/placements'),
-    search: (query) => call<Track[]>('/catalog/tracks?q=' + encodeURIComponent(query)),
+    search: (q, placement = '') => call<Track[]>('/catalog/tracks?' + new URLSearchParams({ q, placement })),
     resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),
     uploadSong(song) {
       const body = new FormData()

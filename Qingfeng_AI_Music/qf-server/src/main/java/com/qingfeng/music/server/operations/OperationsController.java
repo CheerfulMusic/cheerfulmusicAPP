@@ -78,9 +78,10 @@ public class OperationsController {
     }
 
     @GetMapping("/catalog/tracks") Object catalog(Authentication authentication,
-            @RequestParam(defaultValue = "") @Size(max = 100) String q) {
+            @RequestParam(defaultValue = "") @Size(max = 100) String q,
+            @RequestParam(defaultValue = "") @Size(max = 80) String placement) {
         staff.require(authentication);
-        return catalog.search(q).stream().map(EditorialUploads::forAdmin).toList();
+        return catalog.search(q, placement).stream().map(EditorialUploads::forAdmin).toList();
     }
 
     @PostMapping("/catalog/resolve")

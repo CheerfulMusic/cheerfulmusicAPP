@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { discoverHref, locale, t } from '../../shared/i18n'
 import { homePaths } from '../../shared/i18n/home-seo'
+import { loadEditorialPage } from '../../shared/http/editorial'
+import { editorialCapture } from '../../shared/http/editorial-capture'
 import LanguageSwitcher from '../../shared/i18n/LanguageSwitcher.vue'
 import { usePlayer } from '../../shared/player/store'
 import BrandLogo from '../../shared/ui/BrandLogo.vue'
@@ -11,7 +13,7 @@ import { useDiscoverCoverFallback } from '../artist/model/discover-shelves'
 import nightStreet from '../../assets/discover/song-covers/rain-through-your-street.webp'
 import EventArtists from './EventArtists.vue'
 import { eventPublicUrl, type MusicEvent } from './event'
-import { loadEventPlaylist, type EventTrack } from './playlist'
+import { eventPlaylistReferences, loadEventPlaylist, publishedEventPlaylist, type EventTrack } from './playlist'
 
 const props = defineProps<{ event: MusicEvent }>()
 const player = usePlayer()
@@ -38,6 +40,8 @@ const highlights = [
 ]
 async function loadCollections() {
   loading.value = true
+  const placement = props.event.editorialPlacement
+  const capture = placement ? editorialCapture('summit') : undefined
   try {
     if (showSamples) {
       const { tracks } = await import('../home/model/tracks')
@@ -52,13 +56,16 @@ async function loadCollections() {
         track: { ...item.track, cover: guestCovers[index] ?? item.track.cover },
       }))
     } else {
-      const [curated, live] = await Promise.all([
+      const [curated, live, published] = await Promise.all([
         loadEventPlaylist(props.event.recordings),
         loadEventPlaylist(props.event.guestRecordings),
+        placement ? loadEditorialPage('summit').then(page => page[placement]) : undefined,
       ])
-      playlist.value = curated.tracks
+      playlist.value = published ? publishedEventPlaylist(published, curated.tracks) : curated.tracks
       guests.value = live.tracks
-      unavailable.value = curated.unavailable || live.unavailable
+      unavailable.value = (!published && curated.unavailable) || live.unavailable
+      if (capture && capture.key === placement) capture.send(curated.unavailable
+        ? undefined : eventPlaylistReferences(props.event.recordings))
     }
   } finally { loading.value = false }
 }

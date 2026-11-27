@@ -9,7 +9,7 @@ export function captureRef(track: SourceTrack, group?: 'square' | 'wide', artwor
     : { source: 'SAMPLE', id: track.id, version: 0, group, artwork }
 }
 
-export function editorialCapture(surface: 'home' | 'discover') {
+export function editorialCapture(surface: 'home' | 'discover' | 'summit') {
   const query = new URLSearchParams(window.location.search)
   const key = query.get('placement')
   const token = query.get('takeover')

@@ -25,6 +25,7 @@ export interface EventMediaRecording {
 
 export interface MusicEvent {
   path: string
+  editorialPlacement?: string
   title: string
   playlistTitle: string
   artwork: string
@@ -41,6 +42,7 @@ export interface MusicEvent {
 
 export const newYorkSummit: MusicEvent = {
   path: '/newyork',
+  editorialPlacement: 'summit.new-york',
   title: 'Sounds of New York',
   playlistTitle: 'Sounds of New York — AI Summit 2026',
   artwork: '/brand/events/new-york-2026/skyline.webp',

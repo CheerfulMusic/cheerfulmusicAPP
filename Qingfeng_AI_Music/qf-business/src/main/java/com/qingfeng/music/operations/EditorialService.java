@@ -17,6 +17,7 @@ import java.util.stream.Stream;
 
 public final class EditorialService {
     private static final String CAROUSEL = "discover.carousel";
+    public static final String SUMMIT_PLAYLIST = "summit.new-york";
     public record Layout(boolean enabled, List<TrackRef> items, List<TrackRef> publicItems) {
         public Layout(boolean enabled, List<TrackRef> items) { this(enabled, items, null); }
     }
@@ -51,16 +52,29 @@ public final class EditorialService {
     public Map<String, Slot> published(String surface) { return published(surface, false); }
 
     public Map<String, Slot> published(String surface, boolean publicAudience) {
-        if (!List.of("home", "discover").contains(surface)) throw invalid("展示页面无效");
+        if (!supportsSurface(surface)) throw invalid("展示页面无效");
         var now = clock.instant();
         return store.list().stream()
                 .filter(row -> row.key().startsWith(surface + ".") && row.publishedVersion() > 0)
-                .filter(row -> !publicAudience || CAROUSEL.equals(row.key()))
+                .filter(row -> !publicAudience || isPublicPlacement(row.key()))
                 .map(row -> store.release(row.key(), row.publishedVersion()).orElseThrow())
-                .filter(release -> !publicAudience || publicLayout(release.layout()) != null)
-                .collect(Collectors.toMap(Release::key, release -> resolve(
-                        publicAudience ? publicLayout(release.layout()) : release.layout(), release.version(),
-                        CAROUSEL.equals(release.key()) ? now : null)));
+                .flatMap(release -> Stream.ofNullable(visibleLayout(release, publicAudience))
+                        .map(layout -> Map.entry(release.key(), resolve(layout, release.version(),
+                                CAROUSEL.equals(release.key()) ? now : null))))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    public static boolean supportsSurface(String surface) {
+        return "home".equals(surface) || "discover".equals(surface) || "summit".equals(surface);
+    }
+
+    private static Layout visibleLayout(Release release, boolean publicAudience) {
+        if (!publicAudience || SUMMIT_PLAYLIST.equals(release.key())) return release.layout();
+        return CAROUSEL.equals(release.key()) ? publicLayout(release.layout()) : null;
+    }
+
+    private static boolean isPublicPlacement(String key) {
+        return CAROUSEL.equals(key) || SUMMIT_PLAYLIST.equals(key);
     }
 
     private static boolean isPublicRelease(TrackRef ref) {
@@ -104,9 +118,10 @@ public final class EditorialService {
 
     public boolean uploadedTrackVisible(UUID id, boolean publicAudience) {
         var now = clock.instant();
-        return store.list().stream().filter(row -> row.publishedVersion() > 0 && (!publicAudience || CAROUSEL.equals(row.key())))
+        return store.list().stream().filter(row -> row.publishedVersion() > 0)
+                .filter(row -> !publicAudience || isPublicPlacement(row.key()))
                 .flatMap(row -> store.release(row.key(), row.publishedVersion()).stream())
-                .map(release -> publicAudience ? publicLayout(release.layout()) : release.layout())
+                .map(release -> visibleLayout(release, publicAudience))
                 .filter(layout -> layout != null && layout.enabled())
                 .flatMap(layout -> layout.items().stream())
                 .anyMatch(ref -> ref.source() == EditorialCatalog.Source.UPLOADED && ref.id().equals(id.toString())
@@ -216,7 +231,10 @@ public final class EditorialService {
             if (ref.banner() != null) validateBanner(key, ref);
             String group = "wide".equals(ref.group()) ? "wide" : "default";
             if (!ids.add(ref.source() + ":" + ref.id() + ":" + group)) throw invalid("同一展示分组不能重复添加歌曲");
-            if (catalog.find(ref).isEmpty()) throw invalid("有歌曲已不可推荐，请移出后重试");
+            var track = catalog.find(ref).orElseThrow(() -> invalid("有歌曲已不可推荐，请移出后重试"));
+            if (SUMMIT_PLAYLIST.equals(key) && ref.source() == EditorialCatalog.Source.SAMPLE
+                    && !track.audio().startsWith("/media/recommendations/nyc-summit-"))
+                throw invalid("峰会歌单只支持公开作品、峰会曲目和运营上传");
         }
     }
 

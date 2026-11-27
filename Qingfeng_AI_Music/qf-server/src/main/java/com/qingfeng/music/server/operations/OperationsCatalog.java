@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.operations;
 
 import com.qingfeng.music.operations.EditorialCatalog;
+import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.hotsong.RecommendationSamples;
 import java.util.List;
@@ -10,6 +11,13 @@ import java.util.stream.Stream;
 
 final class OperationsCatalog implements EditorialCatalog {
     private static final String DEFAULT_COVER = "/media/brand-cover-light.svg";
+    private static final List<Track> SUMMIT_TRACKS = List.of(
+            summit("welcome-to-new-york", "Welcome to New York"),
+            summit("i-crossed-new-york", "I Crossed New York"),
+            summit("i-come-to-new-york", "I Come to New York"),
+            summit("calling-my-name", "Calling My Name"),
+            summit("corner-of-new-york", "Corner of New York"),
+            summit("new-york-slow-tide", "New York, Slow Tide"));
     private static final List<RecommendationSamples.Song> ORIGINAL_SAMPLES = List.of(
             new RecommendationSamples.Song("love", "把平凡唱给你", "流行", "/media/sample-love-v2-preview-128.mp3"),
             new RecommendationSamples.Song("family", "走了那么远", "流行", "/media/sample-family-v2-preview-128.mp3"),
@@ -33,11 +41,20 @@ final class OperationsCatalog implements EditorialCatalog {
     }
 
     @Override public List<Track> search(String query) {
+        return search(query, "");
+    }
+
+    List<Track> search(String query, String placement) {
         var keyword = query.strip().toLowerCase(Locale.ROOT);
         var releases = artists.discover(false, false, "", query.strip(), 0).songs().stream().map(OperationsCatalog::release);
+        var uploaded = uploads.stream().flatMap(store -> store.search(keyword).stream());
+        if (EditorialService.SUMMIT_PLAYLIST.equals(placement)) {
+            var originals = SUMMIT_TRACKS.stream().filter(track -> track.title().toLowerCase(Locale.ROOT).contains(keyword)
+                    || track.ref().id().contains(keyword) || track.artist().contains(keyword));
+            return Stream.concat(originals, Stream.concat(uploaded, releases)).limit(60).toList();
+        }
         var samples = samples().filter(song -> song.title().toLowerCase(Locale.ROOT).contains(keyword)
                 || song.id().contains(keyword)).map(OperationsCatalog::sample);
-        var uploaded = uploads.stream().flatMap(store -> store.search(keyword).stream());
         return Stream.concat(uploaded, Stream.concat(releases, samples)).limit(60).toList();
     }
 
@@ -46,7 +63,8 @@ final class OperationsCatalog implements EditorialCatalog {
             return ref.version() == 0 ? uploads.flatMap(store -> store.find(ref.id())).map(EditorialUploads.Song::track) : Optional.empty();
         if (ref.source() == Source.SAMPLE) return samples()
                 .filter(song -> song.id().equals(ref.id())).findFirst().or(() -> RecommendationSamples.playbackSong(ref.id()))
-                .map(OperationsCatalog::sample);
+                .map(OperationsCatalog::sample)
+                .or(() -> SUMMIT_TRACKS.stream().filter(track -> track.ref().id().equals(ref.id())).findFirst());
         return artists.findEditorialRelease(ref.id(), ref.version()).map(OperationsCatalog::release);
     }
 
@@ -66,5 +84,12 @@ final class OperationsCatalog implements EditorialCatalog {
         var cover = RecommendationSamples.coverPath(song.id()).orElse(DEFAULT_COVER);
         return new Track(new TrackRef(Source.SAMPLE, song.id(), 0), song.title(), "Cheerful Music",
                 song.audio(), cover, null, null, song.genre());
+    }
+
+    private static Track summit(String slug, String title) {
+        String id = "nyc-summit-" + slug;
+        return new Track(new TrackRef(Source.SAMPLE, id, 0), title, "aug1566",
+                RecommendationSamples.originalAudioPath(id).orElseThrow(),
+                RecommendationSamples.coverPath(id).orElse(DEFAULT_COVER), null, null, null);
     }
 }

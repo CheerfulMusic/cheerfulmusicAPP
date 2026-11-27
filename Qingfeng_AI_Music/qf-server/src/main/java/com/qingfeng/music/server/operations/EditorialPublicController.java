@@ -56,7 +56,7 @@ public class EditorialPublicController {
     @GetMapping("/api/public/editorial")
     public ResponseEntity<Map<String, EditorialService.Slot>> list(@RequestParam String surface,
             @RequestParam(defaultValue = "false") boolean publicAudience, HttpServletRequest request) {
-        if (!"home".equals(surface) && !"discover".equals(surface))
+        if (!EditorialService.supportsSurface(surface))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var service = editorial.getIfAvailable();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())

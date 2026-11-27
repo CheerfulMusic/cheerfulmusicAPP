@@ -45,6 +45,7 @@ const groups = [
     { key: 'carousel', name: '广场轮播', icon: '▣' },
     { key: 'playlists', name: '风格歌单', icon: '♫' },
     { key: 'trending', name: '首页热歌', icon: '♬' },
+    { key: 'summit', name: '峰会歌单', icon: '♫' },
     { key: 'history', name: '发布记录', icon: '▤' },
   ] },
   { label: '全球发行', links: [
@@ -58,7 +59,7 @@ const groups = [
 const links = groups.flatMap(group => group.links)
 const active = computed(() => links.find(link => link.key === page.value) ?? links[0]!)
 const syncPage = () => { hash.value = location.hash.slice(1) }
-const isEditorial = computed(() => ['featured', 'carousel', 'playlists', 'trending', 'history'].includes(active.value.key))
+const isEditorial = computed(() => groups[1]!.links.some(link => link.key === active.value.key))
 
 async function load() {
   loading.value = true

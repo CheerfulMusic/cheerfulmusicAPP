@@ -74,6 +74,12 @@ class InviteGateIntegrationTest {
             assertEquals(403, response.statusCode(), path); assertTrue(response.body().contains("INVITE_REQUIRED"));
         }
         assertEquals(403, send(browser.http(), "HEAD", "/media/sample-love-v2.mp3", null, null).statusCode());
+        var summit = send(browser.http(), "GET", "/api/public/editorial?surface=summit", null, null);
+        assertEquals(200, summit.statusCode());
+        assertEquals("{}", summit.body());
+        var unavailableEditorialAudio = send(browser.http(), "GET",
+                "/api/public/editorial/uploads/29650fee-19f2-4e66-b536-0faa04e92835/audio", null, null);
+        assertEquals(404, unavailableEditorialAudio.statusCode());
         var filters = securityFilters.getFilters("/media/sample-love-v2.mp3");
         int gate = -1, authorization = -1, redirect = -1;
         for (int i = 0; i < filters.size(); i++) {

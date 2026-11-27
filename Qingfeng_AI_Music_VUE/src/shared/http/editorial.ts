@@ -23,9 +23,10 @@ export interface EditorialTrack {
 export interface EditorialSlot { enabled: boolean; version: number; tracks: EditorialTrack[]; evaluatedAt?: string | null; nextChangeAt?: string | null }
 export type EditorialPage = Record<string, EditorialSlot>
 
-const last: Partial<Record<'home' | 'discover' | 'discover-public', EditorialPage>> = {}
+type EditorialSurface = 'home' | 'discover' | 'summit'
+const last: Partial<Record<EditorialSurface | 'discover-public', EditorialPage>> = {}
 
-export async function loadEditorialPage(surface: 'home' | 'discover', publicAudience = false): Promise<EditorialPage> {
+export async function loadEditorialPage(surface: EditorialSurface, publicAudience = false): Promise<EditorialPage> {
   const key = publicAudience ? 'discover-public' : surface
   try {
     const result = await requestJson<EditorialPage>('public/editorial?surface=' + surface + (publicAudience ? '&publicAudience=true' : ''))
