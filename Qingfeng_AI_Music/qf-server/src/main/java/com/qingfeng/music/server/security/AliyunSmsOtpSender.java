@@ -16,14 +16,26 @@ public final class AliyunSmsOtpSender implements SmsOtpSender {
     private static final class Rejected extends RuntimeException {}
     private final DefaultAcsClient international, mainland;
     private final String senderId,channelId,signName,templateCode;
+    private final UsRoute us;
+    public record UsRoute(String senderId,String channelId) {
+        public UsRoute {
+            senderId=Objects.requireNonNullElse(senderId,"");channelId=Objects.requireNonNullElse(channelId,"");
+            if(!senderId.isEmpty()&&!senderId.matches("\\+?[1-9][0-9]{4,14}"))throw new IllegalStateException("Invalid US SMS sender configuration");
+            if(!channelId.isEmpty()&&!channelId.matches("[0-9]{1,32}"))throw new IllegalStateException("Invalid US SMS channel configuration");
+        }
+    }
     private final SmsDestinationPolicy destinations;
     private final ObjectMapper json=new ObjectMapper();
 
     public AliyunSmsOtpSender(DefaultAcsClient international,DefaultAcsClient mainland,String senderId,String channelId,String signName,String templateCode,SmsDestinationPolicy destinations){
-        this.international=international;this.mainland=mainland;this.senderId=senderId;this.channelId=channelId;this.signName=signName;this.templateCode=templateCode;this.destinations=Objects.requireNonNull(destinations);
+        this(international,mainland,senderId,channelId,signName,templateCode,destinations,new UsRoute("",""));
+    }
+    public AliyunSmsOtpSender(DefaultAcsClient international,DefaultAcsClient mainland,String senderId,String channelId,String signName,String templateCode,SmsDestinationPolicy destinations,UsRoute us){
+        this.international=international;this.mainland=mainland;this.senderId=senderId;this.channelId=channelId;this.signName=signName;this.templateCode=templateCode;this.destinations=Objects.requireNonNull(destinations);this.us=Objects.requireNonNull(us);
         if(international!=null&&(senderId==null||!(senderId.matches("[0-9]{1,15}")||senderId.matches("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}"))))throw new IllegalStateException("Invalid SMS sender configuration");
         if(!channelId.isEmpty()&&!channelId.matches("[0-9]{1,32}"))throw new IllegalStateException("Invalid SMS channel configuration");
         if(mainland!=null&&(signName.isBlank()||templateCode.isBlank()))throw new IllegalStateException("Incomplete mainland SMS configuration");
+        if(destinations.availableRegions(true,true).contains("US")&&(international==null||us.senderId().isEmpty()))throw new IllegalStateException("US SMS requires an explicitly configured approved numeric sender");
     }
     public static DefaultAcsClient client(String region,String accessKeyId,String accessKeySecret){
         if(accessKeyId.isBlank()||accessKeySecret.isBlank())throw new IllegalStateException("Incomplete SMS credentials");
@@ -46,10 +58,12 @@ public final class AliyunSmsOtpSender implements SmsOtpSender {
             body(request,Map.of("CountryCode","86","PhoneNumber",digits.substring(2),"SignName",signName,"TemplateCode",templateCode,
                 "TemplateParam",json.writeValueAsString(Map.of("code",code,"min","10")),"CodeLength","6","ValidTime","600","Interval","60","ReturnVerifyCode","false","AutoRetry","0"));
         }else{
+            boolean american="US".equals(destinations.region(digits).orElse(null));
+            String selectedSender=american?us.senderId():senderId,selectedChannel=american?us.channelId():channelId;
             request.setSysDomain("dysmsapi.ap-southeast-1.aliyuncs.com");request.setSysRegionId("ap-southeast-1");request.setSysVersion("2018-05-01");request.setSysAction("SendMessageToGlobe");
-            body(request,Map.of("To",digits,"From",senderId,"Type","OTP","ValidityPeriod","600",
+            body(request,Map.of("To",digits,"From",selectedSender,"Type","OTP","ValidityPeriod","600",
                 "Message","Cheerful Music verification code: "+code+". Valid for 10 minutes. Do not share this code."));
-            if(!channelId.isEmpty())request.putBodyParameter("ChannelId",channelId);
+            if(!selectedChannel.isEmpty())request.putBodyParameter("ChannelId",selectedChannel);
         }
         try{
             var response=client.getCommonResponse(request);

@@ -14,7 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.*;
@@ -42,24 +42,42 @@ class NativeAuthenticationIntegrationTest {
     private static final Map<String,Flow> FLOWS=new ConcurrentHashMap<>();
     private static final Set<String> USERS=ConcurrentHashMap.newKeySet();
     private static final AtomicInteger SENT=new AtomicInteger();
+    private static final AtomicInteger PROVIDER_REQUESTS=new AtomicInteger(), SMS_DELIVERIES=new AtomicInteger();
+    private static volatile boolean EXPERIENCE_UNAVAILABLE;
+    private static volatile int BRIDGE_PORT;
     private static final ECKey KEY,WRONG;
     private static final HttpServer PROVIDER;
     private static final String REDIRECT="http://127.0.0.1:8081/api/public/auth/logto/callback";
     private static final class Flow {
-        String id,state,nonce,challenge,event,channel,value,verification;
-        boolean verified,identified,redeemed;
+        volatile String id,state,nonce,challenge,event,channel,value,verification;
+        volatile boolean verified,identified,redeemed;
     }
     static {
         try{
             KEY=new ECKeyGenerator(Curve.P_384).keyID("native").generate();WRONG=new ECKeyGenerator(Curve.P_384).keyID("wrong").generate();
-            PROVIDER=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
-            PROVIDER.createContext("/",exchange->{try{handle(exchange);}catch(Exception error){reply(exchange,500,Map.of("code","fixture_failure"));}});
+            PROVIDER=HttpServer.create(new InetSocketAddress("127.0.0.1",0),128);
+            PROVIDER.setExecutor(Executors.newFixedThreadPool(32,task->{var thread=new Thread(task,"native-provider-fixture");thread.setDaemon(true);return thread;}));
+            PROVIDER.createContext("/",exchange->{try{handle(exchange);}catch(Throwable error){error.printStackTrace();reply(exchange,500,Map.of("code","fixture_failure"));}});
             PROVIDER.start();
         }catch(Exception error){throw new ExceptionInInitializerError(error);}
     }
     static String issuer(){return "http://127.0.0.1:"+PROVIDER.getAddress().getPort()+"/oidc";}
-    @DynamicPropertySource static void properties(DynamicPropertyRegistry registry){registry.add("qingfeng.auth.logto.issuer",NativeAuthenticationIntegrationTest::issuer);}
+    @DynamicPropertySource static void properties(DynamicPropertyRegistry registry){
+        registry.add("qingfeng.auth.logto.issuer",NativeAuthenticationIntegrationTest::issuer);
+        if(Boolean.getBoolean("qf.auth.capacity.load")) {
+            var settings=new Properties();
+            try(var reader=java.nio.file.Files.newBufferedReader(java.nio.file.Path.of("../deploy/summit-login.properties.example"))){settings.load(reader);}
+            catch(java.io.IOException error){throw new IllegalStateException(error);}
+            settings.forEach((key,value)->registry.add(key.toString(),value::toString));
+            registry.add("qingfeng.invite-gate.enabled",()->"true");
+            registry.add("qingfeng.invite-gate.codes",()->"QF-SUMMIT-FIXTURE-2026");
+            registry.add("qingfeng.invite-gate.signing-key",()->"summit-fixture-private-key-more-than-32-characters");
+            registry.add("qingfeng.auth.sms-bridge.international.allowed-regions",()->"GB,US");
+            registry.add("qingfeng.auth.sms-bridge.international.sender-id-us",()->"12025550199");
+        }
+    }
     @TestConfiguration(proxyBeanMethods=false) static class Fixture {
+        @Bean @Primary SmsOtpSender fixtureSmsSender(){return (phone,code)->SMS_DELIVERIES.incrementAndGet();}
         @Bean LogtoNativeClient nativeClient(){
             var registration=ClientRegistration.withRegistrationId("logto").clientId("native-client").clientSecret("fixture-secret")
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC).authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
@@ -209,9 +227,100 @@ class NativeAuthenticationIntegrationTest {
             assertTrue(response.statusCode()>=400,invalid+": "+response.body());assertEquals(token,cookie(browser));assertEquals(0,credits.balance(browser.creator),invalid);
         }
     }
+    @Test void providerOutageIsCoalescedWithoutReportingDisabledLoginMethods() {
+        var client=new Fixture().nativeClient();int before=PROVIDER_REQUESTS.get();
+        EXPERIENCE_UNAVAILABLE=true;
+        try {
+            for(int i=0;i<100;i++)assertThrows(LogtoNativeClient.ProviderFailure.class,client::capabilities);
+            assertEquals(1,PROVIDER_REQUESTS.get()-before,"An outage must not trigger a discovery request from every visitor");
+        } finally {EXPERIENCE_UNAVAILABLE=false;}
+        assertTrue(new Fixture().nativeClient().capabilities().emailCode());
+    }
+
+    /** Explicit isolated capacity run; never connects to production DB or any real identity/message provider. */
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.capacity.load",matches="true")
+    @org.junit.jupiter.api.Timeout(value=5,unit=TimeUnit.MINUTES)
+    @Test void summitThousandFirstTimeRegistrationsKeepCookiesAccountsAndCreditsIsolated()throws Exception {
+        int count=1000;
+        boolean american="phone".equals(System.getProperty("qf.auth.capacity.channel","email"));
+        BRIDGE_PORT=port;
+        var client=HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(5)).build();
+        var pool=Executors.newFixedThreadPool(24);
+        var browsers=new ArrayList<CapacityBrowser>();
+        var latencies=new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+        long started=System.nanoTime();int requestsBefore=PROVIDER_REQUESTS.get(),smsBefore=SMS_DELIVERIES.get();
+        long selectorsBefore=selectorCount();
+        try {
+            var starts=new ArrayList<Future<CapacityBrowser>>();
+            for(int i=0;i<count;i++) {
+                final String address=american?"+1202555"+String.format("%04d",1000+i):"summit-"+UUID.randomUUID()+"@example.test";
+                starts.add(pool.submit(()->{
+                    var b=new CapacityBrowser(new CookieManager(null,CookiePolicy.ACCEPT_ALL),address);
+                    b.csrf=JSON.readTree(capacitySend(client,b,"GET","/api/public/invite/status",null,null).body()).path("csrfToken").asText();
+                    var admitted=capacitySend(client,b,"POST","/api/public/invite/enter",Map.of("code","QF-SUMMIT-FIXTURE-2026"),null);
+                    assertEquals(200,admitted.statusCode(),admitted.body());
+                    var guest=capacitySend(client,b,"POST","/api/public/session",Map.of(),null);assertEquals(200,guest.statusCode(),guest.body());
+                    b.creator=JSON.readTree(guest.body()).path("creatorId").asText();
+                    assertEquals(200,capacitySend(client,b,"GET","/api/public/auth/native/status",null,null).statusCode());
+                    long before=System.nanoTime();
+                    var sent=capacitySend(client,b,"POST","/api/public/auth/native/code",Map.of("channel",american?"phone":"email","identifier",address,"purpose",american?"sign-in":"register"),null);
+                    latencies.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-before));assertEquals(200,sent.statusCode(),sent.body()+"; fixture interactions="+FLOWS.size()+", requests="+PROVIDER_REQUESTS.get());
+                    return b;
+                }));
+            }
+            for(var job:starts)browsers.add(job.get(120,TimeUnit.SECONDS));
+            // All 1,000 provider interactions are retained simultaneously awaiting a code.
+            assertTrue(selectorCount()-selectorsBefore<8,"Pending interactions must share HTTP clients, not create 1,000 selector threads");
+            var finishes=new ArrayList<Future<?>>();
+            for(int i=0;i<count;i++) {
+                var b=browsers.get(i);final String phone=american?b.identifier.substring(1):"447400"+String.format("%06d",100000+i);
+                finishes.add(pool.submit(()->{
+                    try {
+                        long before=System.nanoTime();
+                        var result=capacitySend(client,b,"POST",american?"/api/public/auth/native/phone/sign-in":"/api/public/auth/native/register",
+                            american?Map.of("phone",b.identifier,"code","123456"):Map.of("email",b.identifier,"password","SummitFixture892!","code","123456"),null);
+                        latencies.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-before));assertEquals(200,result.statusCode(),result.body());
+                        var state=capacitySend(client,b,"GET","/api/public/auth/native/status",null,null);assertEquals(200,state.statusCode(),state.body());
+                        var profile=JSON.readTree(state.body());assertTrue(profile.path("authenticated").asBoolean());
+                        if(american)assertTrue(profile.path("phoneMasked").asText().endsWith(b.identifier.substring(b.identifier.length()-4)),"Cookie/identity mix-up");
+                        else assertEquals(b.identifier,profile.path("email").asText(),"Cookie/identity mix-up");
+                        String session=b.cookies.getCookieStore().getCookies().stream().filter(c->c.getName().equals("QF_SESSION")).map(HttpCookie::getValue).findFirst().orElseThrow();
+                        assertEquals(b.creator,identity.resolve(session).orElseThrow());
+                        assertEquals(19,credits.balance(b.creator),"Each first-time attendee receives the grant exactly once");
+                        var delivered=capacitySend(client,b,"POST","/api/public/auth/sms/deliver",Map.of("to",phone,"type","SignIn","payload",Map.of("code","123456"),"ip","203.0.113.1"),"Bearer fixture_bridge_secret_with_at_least_43_safe_characters");
+                        assertEquals(200,delivered.statusCode(),delivered.body());
+                    } catch(Exception error){throw new CompletionException(error);}
+                }));
+            }
+            for(var job:finishes)job.get(120,TimeUnit.SECONDS);
+            assertEquals(count,SMS_DELIVERIES.get()-smsBefore);
+            var sorted=latencies.stream().sorted().toList();
+            var report=Map.of("users",count,"channel",american?"US phone":"email","concurrency",24,"elapsedMs",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started),
+                "providerHttpRequests",PROVIDER_REQUESTS.get()-requestsBefore,"simulatedSmsDeliveries",SMS_DELIVERIES.get()-smsBefore,
+                "nativeRequestP95Ms",sorted.get((int)(sorted.size()*0.95)),"simulatedProviderDelayMs",50,"environment","local H2 + simulated identity/SMS; not production capacity acceptance");
+            java.nio.file.Files.writeString(java.nio.file.Path.of("target/auth-summit-load.json"),JSON.writerWithDefaultPrettyPrinter().writeValueAsString(report));
+        } finally {pool.shutdownNow();BRIDGE_PORT=0;}
+    }
+    private static final class CapacityBrowser {
+        final CookieManager cookies;final String identifier;String csrf,creator;
+        CapacityBrowser(CookieManager cookies,String identifier){this.cookies=cookies;this.identifier=identifier;}
+    }
+    private HttpResponse<String> capacitySend(HttpClient client,CapacityBrowser b,String method,String path,Object data,String authorization)throws Exception {
+        var uri=URI.create("http://127.0.0.1:"+port+path);var builder=HttpRequest.newBuilder(uri).timeout(java.time.Duration.ofSeconds(30));
+        if(b.csrf!=null)builder.header("X-XSRF-TOKEN",b.csrf);
+        if(authorization!=null)builder.header("Authorization",authorization);
+        if(data!=null)builder.header("Content-Type","application/json");
+        b.cookies.get(uri,Map.of()).forEach((name,values)->values.forEach(value->builder.header(name,value)));
+        var response=client.send(builder.method(method,data==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(data))).build(),HttpResponse.BodyHandlers.ofString());
+        b.cookies.put(uri,response.headers().map());return response;
+    }
+    private static long selectorCount(){return Thread.getAllStackTraces().keySet().stream().filter(t->t.getName().startsWith("HttpClient-")&&t.getName().endsWith("SelectorManager")).count();}
 
     private static void handle(HttpExchange x)throws Exception{
+        PROVIDER_REQUESTS.incrementAndGet();
+        if(Boolean.getBoolean("qf.auth.capacity.load"))Thread.sleep(50);
         String path=x.getRequestURI().getPath();
+        if(path.equals("/api/.well-known/experience")&&EXPERIENCE_UNAVAILABLE){reply(x,503,Map.of("code","fixture.unavailable"));return;}
         if(path.equals("/oidc/jwks")){reply(x,200,new JWKSet(KEY.toPublicJWK()).toJSONObject());return;}
         if(path.equals("/api/.well-known/experience")){reply(x,200,Map.of("signIn",Map.of("methods",List.of(Map.of("identifier","email","password",true,"verificationCode",true),Map.of("identifier","phone","verificationCode",true))),"forgotPassword",Map.of("email",true)));return;}
         if(path.equals("/oidc/auth")){
@@ -249,6 +358,14 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/api/experience/verification/verification-code")){
             if(body.path("identifier").path("value").asText().startsWith("unavailable-")){reply(x,503,Map.of("code","connector.unavailable"));return;}
             SENT.incrementAndGet();f.channel=body.path("identifier").path("type").asText();f.value=body.path("identifier").path("value").asText();f.verification="v-"+f.id;
+            if(f.channel.equals("phone")&&Boolean.getBoolean("qf.auth.capacity.load")) {
+                assertTrue(BRIDGE_PORT>0);
+                var callback=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+BRIDGE_PORT+"/api/public/auth/sms/deliver"))
+                    .timeout(java.time.Duration.ofSeconds(15)).header("Content-Type","application/json")
+                    .header("Authorization","Bearer fixture_bridge_secret_with_at_least_43_safe_characters")
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("to",f.value,"type","SignIn","payload",Map.of("code","123456"),"ip","203.0.113.1")))).build();
+                assertEquals(200,SmsRelay.HTTP.send(callback,HttpResponse.BodyHandlers.ofString()).statusCode());
+            }
             if(f.channel.equals("phone"))assertTrue(f.value.matches("[0-9]+"));reply(x,200,Map.of("verificationId",f.verification));return;
         }
         if(path.equals("/api/experience/verification/verification-code/verify")){
@@ -273,6 +390,7 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/api/experience/submit")){assertTrue(f.identified);reply(x,200,Map.of("redirectTo",f.value.startsWith("redirect-")?"https://attacker.invalid/":f.event.equals("ForgotPassword")?"/sign-in":"/oidc/resume"));return;}
         reply(x,404,Map.of("code","not_found"));
     }
+    private static final class SmsRelay {private static final HttpClient HTTP=HttpClient.newHttpClient();}
     private static Flow flow(HttpExchange x){
         for(String header:x.getRequestHeaders().getOrDefault("Cookie",List.of()))for(String part:header.split(";")){
             String[] pair=part.trim().split("=",2);if(pair.length==2&&pair[0].equals("interaction"))return FLOWS.get(pair[1].replace("\"",""));

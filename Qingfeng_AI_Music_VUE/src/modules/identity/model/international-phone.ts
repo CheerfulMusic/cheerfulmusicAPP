@@ -24,10 +24,13 @@ export function internationalPhone(raw: string, country: PhoneCountry): string |
   return parseInternationalPhone(raw, country)?.number
 }
 
-/** SMS requires a mobile number with a region resolved from the number itself. */
+/** US metadata combines fixed/mobile allocations; OTP proves that the destination can receive SMS. */
 export function internationalSmsPhone(raw: string, country: PhoneCountry): { number: string; region: PhoneCountry } | undefined {
   const parsed = parseInternationalPhone(raw, country)
-  return parsed?.country && parsed.getType() === 'MOBILE' ? { number: parsed.number, region: parsed.country } : undefined
+  if (!parsed?.country) return undefined
+  const type = parsed.getType()
+  return type === 'MOBILE' || (parsed.country === 'US' && type === 'FIXED_LINE_OR_MOBILE')
+    ? { number: parsed.number, region: parsed.country } : undefined
 }
 
 /** An older server can still offer mainland China SMS without an international region list. */
