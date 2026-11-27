@@ -60,11 +60,12 @@ const nodes = computed<SpanNode[]>(() => {
 })
 const canNext = computed(() => !!result.value && page.value * result.value.size < result.value.total)
 function move(step: number) { page.value = Math.max(1, page.value + step); void load() }
+function percentile(value: number | null | undefined) { return value == null ? '—' : value < 0 ? '>60,000 ms' : `≤${value.toLocaleString(locale.value)} ms` }
 function when(value: string) { const d = new Date(value); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString(locale.value, { hour12: false }) }
 </script>
 <template>
   <div class="traces">
-    <p>{{ tr('查看服务端请求及数据库客户端耗时。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能因采集配置、权限或保留期限而缺失，并行步骤耗时不能直接相加。', 'Inspect server requests and database client timing. SQL shows its operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing due to collection settings, permissions or retention; parallel durations cannot be added directly.') }}</p>
+    <p>{{ tr('明细仅覆盖当前进程中获得授权的同步 HTTP 处理及 JDBC 调用，并非所有浏览器请求；异步任务、SSE 最终状态和外部调用尚未关联。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能缺失，并行步骤耗时不能直接相加。', 'Details cover authorized synchronous HTTP processing and JDBC calls in this process only, not all browser requests. Asynchronous jobs, final SSE outcomes and external calls are not yet linked. SQL shows operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing; parallel durations cannot be added directly.') }}</p>
     <form class="filters" @submit.prevent="load(true)">
       <label>{{ tr('用户 ID', 'User ID') }}<input v-model="userId" autocomplete="off"></label>
       <label>{{ tr('接口', 'Route') }}<input v-model="route" autocomplete="off"></label>
@@ -79,6 +80,19 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
     <template v-else-if="result">
       <p v-if="!result.enabled" role="status">{{ tr('请求追踪当前未启用。', 'Request tracing is disabled.') }}</p>
       <template v-else>
+        <div v-if="result.metrics" class="metrics">
+          <strong>{{ tr('服务稳定性（本进程）', 'Service stability (this process)') }}</strong>
+          <p>{{ tr('仅覆盖本进程启用追踪后的同步 API 请求；不含静态资源、追踪接口及异步最终状态。数据在内存中，重启后清零。耗时分位数为分桶上界估计。', 'Covers synchronous API requests in this process since tracing was enabled, excluding static assets, tracing endpoints and asynchronous outcomes. In-memory data resets on restart. Latency percentiles are bucket upper-bound estimates.') }}</p>
+          <div class="metric-values">
+            <span>{{ tr('开始', 'Since') }}: {{ when(result.metrics.startedAt) }}</span>
+            <span>{{ tr('请求', 'Requests') }}: {{ result.metrics.requests }}</span>
+            <span>{{ tr('错误（5xx / 异常）', 'Errors (5xx / exceptions)') }}: {{ result.metrics.errors }}</span>
+            <span>{{ tr('错误率', 'Error rate') }}: {{ result.metrics.requests ? (result.metrics.errors * 100 / result.metrics.requests).toFixed(2) + '%' : '—' }}</span>
+            <span>P50: {{ result.metrics.requests ? percentile(result.metrics.p50Ms) : '—' }}</span><span>P95: {{ result.metrics.requests ? percentile(result.metrics.p95Ms) : '—' }}</span><span>P99: {{ result.metrics.requests ? percentile(result.metrics.p99Ms) : '—' }}</span>
+            <span>{{ tr('聚合溢出', 'Aggregate overflow') }}: {{ result.metrics.overflowRequests }}</span>
+          </div>
+        </div>
+        <p v-else>{{ tr('稳定性聚合数据不可用。', 'Stability metrics are unavailable.') }}</p>
         <p>{{ tr('采集丢弃数', 'Dropped records') }}: {{ result.dropped }} · {{ tr('数据可能不完整。', 'Data may be incomplete.') }}</p>
         <p v-if="!result.traces.length">{{ tr('没有符合条件的追踪记录；这不代表没有请求。', 'No matching trace records; this does not mean there were no requests.') }}</p>
         <div v-else class="table-scroll"><table><thead><tr><th>{{ tr('时间', 'Time') }}</th><th>{{ tr('用户 ID', 'User ID') }}</th><th>{{ tr('请求', 'Request') }}</th><th>{{ tr('状态', 'Status') }}</th><th>{{ tr('耗时', 'Duration') }}</th><th>{{ tr('详情', 'Details') }}</th></tr></thead><tbody>
@@ -92,5 +106,6 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
   </div>
 </template>
 <style scoped>
+.metrics { border: 1px solid #f0e5e0; border-radius: 12px; padding: 14px; margin-top: 14px; background: #fffaf8; } .metric-values { display: flex; flex-wrap: wrap; gap: 10px 18px; }
 .traces { color: #493a35; font-size: 13px; } p { color: #82736e; line-height: 1.6; } .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; } label { display: grid; gap: 4px; color: #7d6f69; font-size: 12px; } input, button { border: 1px solid #f0e1dc; border-radius: 8px; background: #fff; padding: 7px 9px; color: inherit; font: inherit; } button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; } .table-scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: 10px; border-bottom: 1px solid #f0e5e0; white-space: nowrap; } .pages { display: flex; gap: 12px; align-items: center; margin-top: 12px; } .detail { padding: 15px; margin-top: 15px; background: #fffaf8; border: 1px solid #f0e5e0; border-radius: 12px; overflow-wrap: anywhere; } .detail ul { padding-left: 20px; }
 </style>
