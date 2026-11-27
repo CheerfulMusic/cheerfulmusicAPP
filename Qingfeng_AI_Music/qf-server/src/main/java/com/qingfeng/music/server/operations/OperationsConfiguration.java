@@ -4,13 +4,18 @@ import com.qingfeng.music.infrastructure.persistence.operations.JdbcEditorialRep
 import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.payment.PaymentOperationsView;
+import java.nio.file.Path;
 import java.time.Clock;
+import java.util.Optional;
+import com.qingfeng.music.media.application.MediaFileStore;
+import com.qingfeng.music.server.web.MediaCdnSigner;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -64,7 +69,16 @@ class OperationsConfiguration {
     @Bean PaymentOperationsView paymentOperationsView(JdbcTemplate jdbc) { return new PaymentOperationsView(jdbc); }
 
     @Bean OpsStaff opsStaff(JdbcTemplate jdbc) { return new OpsStaff(jdbc); }
-    @Bean OperationsCatalog operationsCatalog(ArtistProfileService artists) { return new OperationsCatalog(artists); }
+    @Bean OperationsCatalog operationsCatalog(ArtistProfileService artists, Optional<EditorialUploads> uploads) {
+        return new OperationsCatalog(artists, uploads);
+    }
+    @Bean
+    @ConditionalOnProperty(name = "qingfeng.operations.uploads.enabled", havingValue = "true")
+    EditorialUploads editorialUploads(JdbcTemplate jdbc, MediaFileStore files, MediaCdnSigner cdn, Environment env) {
+        return new EditorialUploads(jdbc, files, cdn,
+                Path.of(env.getProperty("qingfeng.media.staging-directory", "./data/staging")),
+                env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"));
+    }
 
     @Bean EditorialService editorialService(JdbcTemplate jdbc, TransactionTemplate transactions, OperationsCatalog catalog) {
         return new EditorialService(new JdbcEditorialRepository(jdbc, transactions), catalog, Clock.systemUTC());

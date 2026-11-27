@@ -25,18 +25,25 @@ final class OperationsCatalog implements EditorialCatalog {
             new RecommendationSamples.Song("christmas-feels-like-home", "CHRISTMAS FEELS LIKE HOME", "爵士", "/media/recommendations/christmas-feels-like-home-757a61943433-preview-128.mp3"),
             new RecommendationSamples.Song("zui-hua-jazz", "醉花 Jazz", "爵士", "/media/recommendations/zui-hua-jazz-40bfdd86480a-preview-128.mp3"));
     private final ArtistProfileService artists;
+    private final Optional<EditorialUploads> uploads;
 
-    OperationsCatalog(ArtistProfileService artists) { this.artists = artists; }
+    OperationsCatalog(ArtistProfileService artists, Optional<EditorialUploads> uploads) {
+        this.artists = artists;
+        this.uploads = uploads;
+    }
 
     @Override public List<Track> search(String query) {
         var keyword = query.strip().toLowerCase(Locale.ROOT);
         var releases = artists.discover(false, false, "", query.strip(), 0).songs().stream().map(OperationsCatalog::release);
         var samples = samples().filter(song -> song.title().toLowerCase(Locale.ROOT).contains(keyword)
                 || song.id().contains(keyword)).map(OperationsCatalog::sample);
-        return Stream.concat(releases, samples).limit(60).toList();
+        var uploaded = uploads.stream().flatMap(store -> store.search(keyword).stream());
+        return Stream.concat(uploaded, Stream.concat(releases, samples)).limit(60).toList();
     }
 
     @Override public Optional<Track> find(TrackRef ref) {
+        if (ref.source() == Source.UPLOADED)
+            return ref.version() == 0 ? uploads.flatMap(store -> store.find(ref.id())).map(EditorialUploads.Song::track) : Optional.empty();
         if (ref.source() == Source.SAMPLE) return samples()
                 .filter(song -> song.id().equals(ref.id())).findFirst().or(() -> RecommendationSamples.playbackSong(ref.id()))
                 .map(OperationsCatalog::sample);

@@ -6,7 +6,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface EditorialCatalog {
-    enum Source { SAMPLE, PUBLIC_RELEASE }
+    enum Source { SAMPLE, PUBLIC_RELEASE, UPLOADED }
 
     enum Jump { SONG, URL }
 
@@ -23,7 +23,12 @@ public interface EditorialCatalog {
     }
 
     record Track(TrackRef ref, String title, String artist, String audio, String cover,
-                 String artistId, String coverVersion, String genre) {}
+                 String artistId, String coverVersion, String genre, String lyrics) {
+        public Track(TrackRef ref, String title, String artist, String audio, String cover,
+                     String artistId, String coverVersion, String genre) {
+            this(ref, title, artist, audio, cover, artistId, coverVersion, genre, null);
+        }
+    }
 
     List<Track> search(String query);
     Optional<Track> find(TrackRef ref);

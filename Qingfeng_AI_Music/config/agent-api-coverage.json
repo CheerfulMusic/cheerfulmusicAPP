@@ -24,12 +24,13 @@
       "controller": "EditorialPublicController",
       "source": "com/qingfeng/music/server/operations/EditorialPublicController.java",
       "mappingDeclarations": [
+        "@GetMapping(\"/api/public/editorial/uploads/{id}/audio\")",
         "@GetMapping(\"/api/public/editorial/banner-images/{id}\")",
         "@GetMapping(\"/api/public/editorial\")"
       ],
       "mode": "native",
       "flows": [
-        "Public presentation data for the consumer homepage and discover pages"
+        "Public presentation data and CDN playback of visible published editorial tracks"
       ]
     },
     {
@@ -43,6 +44,8 @@
         "@GetMapping(\"/placements\")",
         "@GetMapping(\"/catalog/tracks\")",
         "@PostMapping(\"/catalog/resolve\")",
+        "@PostMapping(value = \"/catalog/uploads\", consumes = \"multipart/form-data\")",
+        "@GetMapping(\"/catalog/uploads/{id}/audio\")",
         "@GetMapping(\"/placements/{key}/releases\")",
         "@PutMapping(\"/placements/{key}/draft\")",
         "@PostMapping(\"/placements/{key}/import\")",
@@ -53,7 +56,7 @@
       ],
       "mode": "native",
       "flows": [
-        "Employee-only editorial and payment views with staff permissions"
+        "Employee-only editorial and payment views with staff permissions, including private media upload and preview"
       ]
     },
     {

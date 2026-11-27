@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { RequestError } from './client'
-import { layoutDiff, layoutHasVisibleItems, move, placementRefKey, placementVersion, refKey, slotLabel } from './model'
+import { layoutDiff, layoutHasVisibleItems, move, placementRefKey, placementVersion, refKey, slotLabel, trackSources } from './model'
 import { captureEditorialLayout } from './editorial-capture'
 import CarouselBannerEditor from './CarouselBannerEditor.vue'
+import EditorialSongUpload from './EditorialSongUpload.vue'
 import type { CarouselBanner, Employee, Layout, OperationsClient, Placement, Ref, Release, Track } from './model'
 
 const props = defineProps<{ area: string; title: string; employee: Employee; client: OperationsClient }>()
@@ -16,6 +17,8 @@ const history = ref<Release[]>([])
 const candidates = ref<Track[]>([])
 const picker = ref<HTMLDialogElement>()
 const pickerOpen = ref(false)
+const pickMode = ref<'library' | 'upload'>('library')
+const uploading = ref(false)
 const query = ref('')
 const audio = ref<Track>()
 const bannerReference = ref<Ref>()
@@ -62,6 +65,7 @@ const publishable = computed(() => !!current.value && !!currentRelease.value && 
   && !busy.value && !opening.value)
 const grouped = computed(() => key.value.startsWith('discover.genre.') && !!baseline.value)
 const selected = computed(() => new Set(draft.value.items.map(item => item.source + ':' + item.id)))
+const slotFull = computed(() => draft.value.items.length >= (props.area === 'featured' ? 7 : props.area === 'carousel' ? 10 : 64))
 const invalid = computed(() => items.value.some(item => !item.track))
 const formatDate = (when: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(when))
 
@@ -126,11 +130,24 @@ async function search() {
   } finally { if (request === searchRequest) searching.value = false }
 }
 function add(track: Track) {
-  if (selected.value.has(track.ref.source + ':' + track.ref.id)) return
+  if (slotFull.value || selected.value.has(track.ref.source + ':' + track.ref.id)) return
   const group = grouped.value ? 'square' : undefined
   const firstWide = draft.value.items.findIndex(item => item.group === 'wide')
   draft.value.items.splice(group === 'square' && firstWide >= 0 ? firstWide : draft.value.items.length, 0, { ...track.ref, group })
 }
+function openPicker() {
+  pickMode.value = 'library'
+  picker.value?.showModal()
+  pickerOpen.value = true
+  void search()
+}
+function useUpload(track: Track) {
+  remember([track])
+  add(track)
+  notice.value = '歌曲已上传并加入当前草稿，请保存草稿。'
+  picker.value?.close()
+}
+
 function canMoveToGroup(item: Ref, group: 'square' | 'wide') {
   return !draft.value.items.some(other => other !== item && other.source === item.source && other.id === item.id
     && (other.group ?? 'square') === group)
@@ -256,7 +273,7 @@ async function release(target?: number) {
     <div v-if="area !== 'history'" class="editor-grid">
       <section class="panel song-panel">
         <div class="panel-head"><h2>{{ area === 'carousel' ? '轮播曲目' : '推荐曲目' }}</h2>
-          <button class="button" :disabled="busy || !employee.canEdit" @click="picker?.showModal(); pickerOpen = true; search()">＋ 添加歌曲</button>
+          <button class="button" :disabled="busy || !employee.canEdit || slotFull" @click="openPicker">＋ 添加歌曲</button>
         </div>
         <div class="panel-meta">
           <label><input v-model="draft.enabled" type="checkbox" :disabled="busy || !employee.canEdit"> 启用栏目</label>
@@ -272,7 +289,7 @@ async function release(target?: number) {
               <button class="icon-button" :disabled="!employee.canEdit || busy || !canSwap(index, index + 1)" aria-label="下移" @click="swap(index, index + 1)">↓</button></td>
             <td><div class="song"><img v-if="track?.cover" :src="track.cover" alt="" width="52" height="52"><div>
               <strong>{{ track?.title ?? reference.id }}</strong><small>{{ track?.artist ?? '曲目已不可用' }}{{ reference.group === 'wide' ? ' · 横卡' : '' }}</small></div></div></td>
-            <td>{{ reference.source === 'SAMPLE' ? '站内样曲' : '公开作品' }}
+            <td>{{ trackSources[reference.source] }}
               <select v-if="grouped" :value="reference.group ?? 'square'" :aria-label="displayName(reference) + '展示分组'" :disabled="busy || !employee.canEdit"
                 @change="setGroup(reference, ($event.target as HTMLSelectElement).value as 'square' | 'wide')">
                 <option value="square" :disabled="!canMoveToGroup(reference, 'square')">方卡</option>
@@ -302,8 +319,18 @@ async function release(target?: number) {
   </template>
   <CarouselBannerEditor v-if="bannerReference" :client="client" :reference="bannerReference" :title="displayName(bannerReference)"
     @close="bannerReference = undefined" @apply="applyBanner" @expired="emit('expired')" />
-  <dialog ref="picker" class="picker" @close="pickerOpen = false">
-    <div class="panel-head"><h2>添加歌曲</h2><button class="plain" @click="picker?.close()">关闭</button></div>
+  <dialog ref="picker" class="picker" @close="pickerOpen = false; pickMode = 'library'"
+    @cancel="uploading && $event.preventDefault()">
+    <div class="panel-head"><h2>添加歌曲</h2><button class="plain" :disabled="uploading" @click="picker?.close()">关闭</button></div>
+    <div v-if="client.uploadSong" class="tools" aria-label="添加歌曲方式">
+      <button type="button" class="button" :class="{ primary: pickMode === 'library' }"
+        :aria-pressed="pickMode === 'library'" :disabled="uploading" @click="pickMode = 'library'; search()">搜索曲库</button>
+      <button type="button" class="button" :class="{ primary: pickMode === 'upload' }"
+        :aria-pressed="pickMode === 'upload'" :disabled="slotFull" @click="pickMode = 'upload'; audio = undefined">上传歌曲</button>
+    </div>
+    <EditorialSongUpload v-if="pickMode === 'upload' && client.uploadSong" :upload="client.uploadSong"
+      @uploaded="useUpload" @busy="uploading = $event" @expired="emit('expired')" />
+    <template v-else>
     <form class="tools" @submit.prevent="search"><input v-model="query" autofocus placeholder="搜索歌曲名称" aria-label="搜索歌曲名称"><button class="button">搜索</button></form>
     <p v-if="searchError" class="error">{{ searchError }}</p>
     <p v-else-if="candidates.length === 0" class="empty">{{ searching ? '正在搜索…' : '没有找到歌曲。' }}</p>
@@ -311,8 +338,9 @@ async function release(target?: number) {
       <div class="song"><img :src="track.cover" alt="" width="46" height="46"><div><strong>{{ track.title }}</strong><small>{{ track.artist }}</small></div></div>
       <audio v-if="audio && refKey(audio.ref) === refKey(track.ref)" :src="track.audio" autoplay controls preload="none" />
       <button v-else class="icon-button play" aria-label="试听" @click="audio = track">▶</button>
-      <button class="button" :disabled="selected.has(track.ref.source + ':' + track.ref.id)" @click="add(track)">{{ selected.has(track.ref.source + ':' + track.ref.id) ? '已添加' : '加入' }}</button>
+      <button class="button" :disabled="slotFull || selected.has(track.ref.source + ':' + track.ref.id)" @click="add(track)">{{ selected.has(track.ref.source + ':' + track.ref.id) ? '已添加' : '加入' }}</button>
     </div></div>
     <footer><button class="button primary" @click="picker?.close()">完成</button></footer>
+    </template>
   </dialog>
 </template>

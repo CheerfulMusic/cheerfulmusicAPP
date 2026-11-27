@@ -2,8 +2,10 @@ export type CarouselBanner = {
   desktopImage?: string | null; mobileImage?: string | null; jump?: 'SONG' | 'URL' | null
   url?: string | null; startsAt?: string | null; endsAt?: string | null
 }
-export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
-export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string }
+export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
+export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string; lyrics?: string | null }
+export type SongUpload = { uploadId: string; file: File; title: string; artist: string; lyrics: string }
+export const trackSources: Record<Ref['source'], string> = { SAMPLE: '站内样曲', PUBLIC_RELEASE: '公开作品', UPLOADED: '运营上传' }
 export type Layout = { enabled: boolean; items: Ref[]; publicItems?: Ref[] | null }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
 export type Release = { key: string; version: number; actor: string; publishedAt: string; restoredFrom: number | null; layout: Layout }
@@ -69,6 +71,7 @@ export interface OperationsClient {
   placements(): Promise<Placement[]>
   search(query: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>
+  uploadSong?(song: SongUpload): Promise<Track>
   uploadCarouselImage(file: File): Promise<string>
   carouselImageUrl(id: string): string
   save(key: string, version: Version, layout: Layout): Promise<Placement>

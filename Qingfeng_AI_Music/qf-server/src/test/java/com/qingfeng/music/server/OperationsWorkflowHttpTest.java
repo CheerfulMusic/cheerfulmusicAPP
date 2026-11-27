@@ -4,12 +4,21 @@ import com.qingfeng.music.distribution.DistributionChannels.Channel;
 import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.media.application.MediaFileStore;
+import com.qingfeng.music.infrastructure.storage.LocalMediaFileStore;
+import com.qingfeng.music.infrastructure.storage.OssMediaFileStore;
+import com.qingfeng.music.infrastructure.storage.RoutingMediaFileStore;
+import com.aliyun.oss.OSS;
+import com.aliyun.oss.model.PutObjectRequest;
+import com.aliyun.oss.model.PutObjectResult;
 import com.qingfeng.music.server.operations.OperationsPreviewFixture;
 import com.qingfeng.music.work.api.WorkApi;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.awt.image.BufferedImage;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import javax.imageio.ImageIO;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
@@ -23,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -32,14 +42,19 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.jdbc.Sql;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:operations_workflow;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "server.address=127.0.0.1", "qingfeng.operations.local-admin.enabled=true",
-        "qingfeng.operations.enabled=true", "qingfeng.distribution.preview-enabled=true", "qingfeng.invite-gate.enabled=false"
+        "qingfeng.operations.enabled=true", "qingfeng.distribution.preview-enabled=true", "qingfeng.invite-gate.enabled=false",
+        "qingfeng.operations.uploads.enabled=true", "qingfeng.media.staging-directory=target/editorial-test-staging",
+        "qingfeng.cdn.enabled=true", "qingfeng.cdn.domain=https://cdn.example.test", "qingfeng.cdn.key-primary=editorial-test-key"
 })
 @ActiveProfiles("test")
 @Import(OperationsPreviewFixture.class)
@@ -54,12 +69,114 @@ class OperationsWorkflowHttpTest {
     @Autowired WorkApi works;
     @Autowired MediaApi media;
     @Autowired JdbcTemplate jdbc;
+    @MockitoSpyBean MediaFileStore mediaFiles;
     @Value("${local.server.port}") int port;
 
     @DynamicPropertySource
     static void localAccount(DynamicPropertyRegistry registry) {
         String hash = new BCryptPasswordEncoder().encode("operations-http-test-only");
         registry.add("qingfeng.operations.local-admin.password-hash", () -> hash);
+        registry.add("qingfeng.video.ffmpeg", () -> System.getenv().getOrDefault("QF_EDITORIAL_TEST_FFMPEG", "ffmpeg"));
+    }
+
+    @Test
+    @Sql(executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD, statements = {
+            "DELETE FROM ops_placement_release WHERE placement_key='home.trending.electronic'",
+            "UPDATE ops_placement SET draft_revision=0,published_version=0,draft_payload='{\"enabled\":true,\"items\":[]}' WHERE placement_key='home.trending.electronic'",
+            "DELETE FROM ops_uploaded_track"
+    })
+    void uploadedSongsUsePrivateOssAndOnlyPublishedTracksRedirectPublicly(@TempDir Path temporary) throws Exception {
+        var client = mock(OSS.class);
+        var actualObjects = new java.util.concurrent.ConcurrentHashMap<String, byte[]>();
+        when(client.putObject(any(PutObjectRequest.class))).thenAnswer(invocation -> {
+            PutObjectRequest request = invocation.getArgument(0);
+            assertEquals("private", request.getMetadata().getRawMetadata().get("x-oss-object-acl"));
+            actualObjects.put(request.getKey(), request.getInputStream().readAllBytes());
+            return new PutObjectResult();
+        });
+        var local = new LocalMediaFileStore(temporary.resolve("local"));
+        var cloud = new OssMediaFileStore(client, "qingfeng-test", "qingfeng/audio/", new LocalMediaFileStore(temporary.resolve("staging")));
+        var routing = new RoutingMediaFileStore(local, cloud, false);
+        doReturn(true).when(mediaFiles).ossAvailable();
+        doAnswer(invocation -> routing.saveToOss(invocation.getArgument(0))).when(mediaFiles).saveToOss(any());
+        var visitor = browser();
+        var employee = loginStaff();
+        var csrf = ok(get(employee, "/api/admin/session")).path("csrfToken").asText();
+        var uploadId = UUID.randomUUID();
+
+        byte[] wav = new byte[48];
+        System.arraycopy("RIFF0000WAVEfmt ".getBytes(StandardCharsets.US_ASCII), 0, wav, 0, 16);
+        assertEquals(403, uploadTrack(employee, uploadId, "probe.wav", wav, null).statusCode());
+        assertEquals(422, uploadTrack(employee, uploadId, "probe.wav", new byte[]{1, 2}, csrf).statusCode());
+        assertTrue(actualObjects.isEmpty());
+        var track = ok(uploadTrack(employee, uploadId, "probe.wav", wav, csrf));
+        assertEquals("UPLOADED", track.path("ref").path("source").asText());
+        assertEquals("first line\nsecond line", track.path("lyrics").asText());
+        assertEquals(uploadId.toString(), track.path("ref").path("id").asText());
+        ok(uploadTrack(employee, uploadId, "probe.wav", wav, csrf));
+        assertEquals(1, actualObjects.size());
+        try (var localFiles = Files.list(temporary.resolve("local"))) {
+            assertTrue(localFiles.findAny().isEmpty());
+        }
+        var catalog = ok(get(employee, "/api/admin/catalog/tracks?q=editorial"));
+        assertEquals(uploadId.toString(), catalog.get(0).path("ref").path("id").asText());
+        var preview = get(employee, track.path("audio").asText());
+        assertEquals(302, preview.statusCode());
+        assertTrue(location(preview).startsWith("https://cdn.example.test/qingfeng/audio/"));
+        assertTrue(location(preview).contains(".wav?auth_key="));
+        assertEquals("no-store", preview.headers().firstValue("Cache-Control").orElseThrow());
+
+        String audio = "/api/public/editorial/uploads/" + uploadId + "/audio";
+        assertEquals(404, get(visitor, audio).statusCode());
+        var placement = "/api/admin/placements/home.trending.electronic";
+        var layout = Map.of("enabled", true, "items", List.of(Map.of("source", "UPLOADED", "id", uploadId.toString(), "version", 0)));
+        ok(send(employee, "POST", placement + "/import", Map.of("expectedDraftRevision", 0, "layout", Map.of("enabled", true, "items", List.of())), "X-CSRF-TOKEN", csrf));
+        ok(send(employee, "PUT", placement + "/draft", Map.of("expectedDraftRevision", 1, "expectedPublishedVersion", 0, "layout", layout), "X-CSRF-TOKEN", csrf));
+        assertEquals(404, get(visitor, audio).statusCode());
+        ok(send(employee, "POST", placement + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
+        assertEquals(302, get(visitor, audio).statusCode());
+        var live = ok(get(visitor, "/api/public/editorial?surface=home")).path("home.trending.electronic").path("tracks").get(0);
+        assertEquals(audio, live.path("audio").asText());
+        assertEquals("first line\nsecond line", live.path("lyrics").asText());
+        ok(send(employee, "POST", placement + "/restore", withEmptyConfirmation(publish(3, 1, 0L)), "X-CSRF-TOKEN", csrf));
+        assertEquals(404, get(visitor, audio).statusCode());
+
+        var ffmpeg = System.getenv("QF_EDITORIAL_TEST_FFMPEG");
+        if (ffmpeg != null) {
+            for (String extension : List.of("mp3", "mp4")) {
+                var source = temporary.resolve("recording." + extension);
+                var encoder = extension.equals("mp3") ? "libmp3lame" : "aac";
+                var process = new ProcessBuilder(ffmpeg, "-nostdin", "-y", "-v", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1", "-c:a", encoder, source.toString()).inheritIO().start();
+                assertEquals(0, process.waitFor());
+                var result = ok(uploadTrack(employee, UUID.randomUUID(), source.getFileName().toString(), Files.readAllBytes(source), csrf));
+                assertTrue(location(get(employee, result.path("audio").asText())).contains(".mp3?auth_key="));
+            }
+            assertEquals(3, actualObjects.size());
+        }
+    }
+
+    private static Map<String, Object> withEmptyConfirmation(Map<String, Object> publication) {
+        publication.put("confirmEmpty", true);
+        return publication;
+    }
+
+    private HttpResponse<String> uploadTrack(HttpClient account, UUID id, String filename, byte[] bytes, String csrf)
+            throws Exception {
+        String boundary = UUID.randomUUID().toString();
+        var body = new ByteArrayOutputStream();
+        Map.of("uploadId", id.toString(), "title", "Editorial upload", "artist", "Test artist",
+                "lyrics", "first line\nsecond line").forEach((key, value) -> body.writeBytes(
+                ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + key + "\"\r\n\r\n" + value + "\r\n")
+                        .getBytes(StandardCharsets.UTF_8)));
+        body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + filename
+                + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        body.writeBytes(bytes);
+        body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        var request = HttpRequest.newBuilder(uri("/api/admin/catalog/uploads"))
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary);
+        if (csrf != null) request.header("X-CSRF-TOKEN", csrf);
+        return account.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test void localPasswordLoginUsesCsrfAndTheStaffPermissionsFromTheDatabase() throws Exception {

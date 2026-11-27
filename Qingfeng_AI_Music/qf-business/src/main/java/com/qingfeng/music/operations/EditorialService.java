@@ -102,6 +102,17 @@ public final class EditorialService {
         return publicAudience ? publicItems : Stream.concat(layout.items().stream(), publicItems);
     }
 
+    public boolean uploadedTrackVisible(UUID id, boolean publicAudience) {
+        var now = clock.instant();
+        return store.list().stream().filter(row -> row.publishedVersion() > 0 && (!publicAudience || CAROUSEL.equals(row.key())))
+                .flatMap(row -> store.release(row.key(), row.publishedVersion()).stream())
+                .map(release -> publicAudience ? publicLayout(release.layout()) : release.layout())
+                .filter(layout -> layout != null && layout.enabled())
+                .flatMap(layout -> layout.items().stream())
+                .anyMatch(ref -> ref.source() == EditorialCatalog.Source.UPLOADED && ref.id().equals(id.toString())
+                        && visibleAt(ref, now));
+    }
+
     public List<Release> history(String key, int page) {
         var releases = store.history(key, page);
         if (page != 0) return releases;
@@ -162,7 +173,7 @@ public final class EditorialService {
     private Slot resolve(Layout layout, long version, Instant now) {
         var tracks = layout.enabled() ? layout.items().stream().flatMap(ref -> catalog.find(ref).stream()
                 .map(track -> new EditorialCatalog.Track(ref, track.title(), track.artist(), track.audio(), track.cover(),
-                        track.artistId(), track.coverVersion(), track.genre()))).toList() : List.<EditorialCatalog.Track>of();
+                        track.artistId(), track.coverVersion(), track.genre(), track.lyrics()))).toList() : List.<EditorialCatalog.Track>of();
         if (now == null) return new Slot(layout.enabled(), version, tracks, null, null);
         var next = tracks.stream().map(track -> track.ref().banner()).filter(Objects::nonNull)
                 .flatMap(banner -> Stream.of(banner.startsAt(), banner.endsAt()))
@@ -194,7 +205,7 @@ public final class EditorialService {
         for (var ref : items) {
             if (ref == null || ref.source() == null || ref.id() == null
                     || !ref.id().matches("[a-zA-Z0-9-]{1,64}") || ref.version() < 0
-                    || (ref.source() == EditorialCatalog.Source.SAMPLE && ref.version() != 0)
+                    || (ref.source() != EditorialCatalog.Source.PUBLIC_RELEASE && ref.version() != 0)
                     || (ref.source() == EditorialCatalog.Source.PUBLIC_RELEASE && ref.version() == 0))
                 throw invalid("歌曲引用无效");
             if (ref.group() != null && (!key.startsWith("discover.genre.") || !List.of("square", "wide").contains(ref.group())))

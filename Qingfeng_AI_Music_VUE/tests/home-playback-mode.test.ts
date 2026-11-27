@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import ExploreMusic from '../src/modules/home/components/ExploreMusic.vue'
+import { editorialPreviewTrack } from '../src/modules/home/model/editorial-tracks'
 import { usePlayer } from '../src/shared/player/store'
 
 vi.mock('../src/modules/home/model/published-recommendations', () => ({
@@ -31,6 +32,21 @@ class PreviewAudio extends EventTarget {
     this.dispatchEvent(new Event('play'))
   }
 }
+
+it('converts an uploaded editorial song into a playable track with the supplied lyrics', () => {
+  const id = '4c487bd7-77be-4afd-b75f-5501a0dd6a21'
+  const upload = {
+    ref: { source: 'UPLOADED' as const, id, version: 0 },
+    title: '运营曲目', artist: '运营艺人', audio: '/api/public/editorial/uploads/' + id + '/audio', cover: '/cover.svg',
+  }
+  const plain = editorialPreviewTrack({ ...upload, lyrics: '第一句\n第二句' }, [])
+  expect(plain.audio).toBe(upload.audio)
+  expect(plain.lyrics).toBe('第一句\n第二句')
+  expect(plain.lyricLines).toEqual([])
+  const timed = editorialPreviewTrack({ ...upload, lyrics: '[00:03.50]第二句\n[00:01.20]第一句' }, [])
+  expect(timed.lyricLines?.[0]).toEqual({ start: 1.2, end: 3.5, text: '第一句' })
+  expect(timed.lyricLines?.[1]?.text).toBe('第二句')
+})
 
 it('plays the complete ranked recommendation playlist even when the home preview is filtered', async () => {
   vi.stubGlobal('Audio', PreviewAudio)

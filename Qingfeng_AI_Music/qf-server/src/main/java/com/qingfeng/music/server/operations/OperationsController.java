@@ -32,16 +32,19 @@ public class OperationsController {
     private final EditorialService editorial;
     private final OperationsCatalog catalog;
     private final PaymentOperationsView payments;
+    private final Optional<EditorialUploads> uploads;
 
     private final Optional<DistributionPayments> distributionPayments;
 
     OperationsController(OpsStaff staff, EditorialService editorial, OperationsCatalog catalog,
-                         PaymentOperationsView payments, Optional<DistributionPayments> distributionPayments) {
+                         PaymentOperationsView payments, Optional<DistributionPayments> distributionPayments,
+                         Optional<EditorialUploads> uploads) {
         this.distributionPayments = distributionPayments;
         this.staff = staff;
         this.editorial = editorial;
         this.catalog = catalog;
         this.payments = payments;
+        this.uploads = uploads;
     }
 
     record Session(OpsStaff.Profile employee, String csrfToken) {}
@@ -77,7 +80,7 @@ public class OperationsController {
     @GetMapping("/catalog/tracks") Object catalog(Authentication authentication,
             @RequestParam(defaultValue = "") @Size(max = 100) String q) {
         staff.require(authentication);
-        return catalog.search(q);
+        return catalog.search(q).stream().map(EditorialUploads::forAdmin).toList();
     }
 
     @PostMapping("/catalog/resolve")
@@ -85,7 +88,25 @@ public class OperationsController {
             @RequestBody @Size(max = 64) List<com.qingfeng.music.operations.EditorialCatalog.TrackRef> refs) {
         staff.require(authentication);
         return refs.stream().filter(ref -> ref != null && ref.source() != null && ref.id() != null && ref.id().length() <= 64)
-                .flatMap(ref -> catalog.find(ref).stream()).toList();
+                .flatMap(ref -> catalog.find(ref).stream()).map(EditorialUploads::forAdmin).toList();
+    }
+
+    @PostMapping(value = "/catalog/uploads", consumes = "multipart/form-data")
+    Object uploadSong(Authentication authentication, @RequestParam UUID uploadId, @RequestParam String title,
+            @RequestParam String artist, @RequestParam(defaultValue = "") String lyrics, @RequestParam MultipartFile file)
+            throws java.io.IOException {
+        var employee = staff.require(authentication);
+        if (!employee.canEdit()) throw forbidden();
+        var service = uploads.orElseThrow(() -> EditorialUploads.Failure.unavailable("当前后端尚未启用运营歌曲上传"));
+        return EditorialUploads.forAdmin(service.upload(uploadId, employee.id(), title, artist, lyrics, file).track());
+    }
+
+    @GetMapping("/catalog/uploads/{id}/audio")
+    ResponseEntity<?> previewUpload(Authentication authentication, @PathVariable UUID id) {
+        staff.require(authentication);
+        return uploads.flatMap(service -> service.playback(id))
+                .map(com.qingfeng.music.server.web.AudioResponse::redirect)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     @GetMapping("/placements/{key}/releases") Object history(Authentication authentication, @PathVariable String key,
@@ -151,6 +172,11 @@ public class OperationsController {
     org.springframework.http.ResponseEntity<Problem> rejected(EditorialService.Rejected error) {
         return org.springframework.http.ResponseEntity.status(error.conflict() ? HttpStatus.CONFLICT : HttpStatus.UNPROCESSABLE_ENTITY)
                 .body(new Problem(error.getMessage()));
+    }
+
+    @ExceptionHandler(EditorialUploads.Failure.class)
+    ResponseEntity<Problem> uploadFailed(EditorialUploads.Failure error) {
+        return ResponseEntity.status(error.status).body(new Problem(error.getMessage()));
     }
 
     private static ResponseStatusException forbidden() { return new ResponseStatusException(HttpStatus.FORBIDDEN); }

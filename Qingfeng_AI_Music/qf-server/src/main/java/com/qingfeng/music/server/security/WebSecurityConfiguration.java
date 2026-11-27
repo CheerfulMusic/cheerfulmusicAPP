@@ -79,6 +79,8 @@ public class WebSecurityConfiguration {
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/hot-songs","/api/public/hot-songs/*/lyrics","/api/public/hot-songs/*/creation-reference").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/discover","/api/public/editorial","/api/public/editorial/banner-images/*").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/editorial/banner-images/*").permitAll()
+                .requestMatchers(HttpMethod.GET,"/api/public/editorial/uploads/*/audio").permitAll()
+                .requestMatchers(HttpMethod.HEAD,"/api/public/editorial/uploads/*/audio").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/discover").permitAll()
                 .requestMatchers(HttpMethod.GET,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/thumbnail.png").permitAll()
                 .requestMatchers(HttpMethod.HEAD,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/thumbnail.png").permitAll()

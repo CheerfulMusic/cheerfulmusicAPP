@@ -16,7 +16,8 @@ export function serverClient(): OperationsClient {
     if (!response.ok) {
       const error = await response.json().catch(() => null)
       const fallback = response.status === 401 ? '请重新登录' : response.status === 403 ? '当前账号没有操作权限'
-        : response.status === 409 ? '栏目版本已更新，请重新加载' : '请求失败，请重试'
+        : response.status === 409 ? '栏目版本已更新，请重新加载'
+        : response.status === 413 ? '上传文件太大' : '请求失败，请重试'
       throw new RequestError(response.status, error?.message || fallback)
     }
     if (method === 'POST' && path === '/auth/logout') return undefined as T
@@ -35,6 +36,11 @@ export function serverClient(): OperationsClient {
     placements: () => call<Placement[]>('/placements'),
     search: (query) => call<Track[]>('/catalog/tracks?q=' + encodeURIComponent(query)),
     resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),
+    uploadSong(song) {
+      const body = new FormData()
+      for (const [key, value] of Object.entries(song)) body.set(key, value)
+      return call<Track>('/catalog/uploads', 'POST', body)
+    },
     async uploadCarouselImage(file) {
       const body = new FormData()
       body.set('file', file)

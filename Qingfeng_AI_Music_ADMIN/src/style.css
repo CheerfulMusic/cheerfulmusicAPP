@@ -94,6 +94,10 @@ td:last-child { white-space: nowrap; }
 .pick-row .song { flex: 1; }
 .pick-row audio { width: min(168px, 26vw); height: 32px; }
 .picker footer { border-top: 1px solid var(--line); padding: 12px 16px; text-align: right; }
+.track-upload { display: grid; gap: 14px; padding: 16px; max-height: 60vh; overflow: auto; }
+.track-upload-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 12px; }
+.track-upload input, .track-upload textarea { width: 100%; min-width: 0; }
+.track-upload > .button { justify-self: end; }
 .workbench .panel, .summary { padding: 17px 20px; }
 .work-list { display: grid; margin-top: 12px; }
 .work-list a { padding: 11px 0; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }

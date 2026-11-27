@@ -10,7 +10,7 @@ export interface CarouselBanner {
 }
 
 export interface EditorialTrack {
-  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
+  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
   title: string
   artist: string
   audio: string
@@ -18,6 +18,7 @@ export interface EditorialTrack {
   artistId?: string | null
   coverVersion?: string | null
   genre?: string
+  lyrics?: string | null
 }
 export interface EditorialSlot { enabled: boolean; version: number; tracks: EditorialTrack[]; evaluatedAt?: string | null; nextChangeAt?: string | null }
 export type EditorialPage = Record<string, EditorialSlot>

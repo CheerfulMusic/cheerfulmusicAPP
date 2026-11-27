@@ -54,7 +54,8 @@ public class OperationsPreviewFixture {
                 throw new IllegalStateException("The operations preview requires an isolated H2 memory database.");
         }
         new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql"),
-                new ClassPathResource("db/operations/V2__carousel_banner_images.sql")).execute(source);
+                new ClassPathResource("db/operations/V2__carousel_banner_images.sql"),
+                new ClassPathResource("db/operations/V3__uploaded_tracks.sql")).execute(source);
         var identity = new PreviewIdentity();
         try {
             new JdbcTemplate(source).update("""

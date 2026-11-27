@@ -11,6 +11,12 @@ public final class RoutingMediaFileStore implements MediaFileStore {
         var saved=(cloud?oss:local).save(input,observe);
         return new Saved((cloud?"oss:":"local:")+saved.key(),saved.size(),saved.contentType(),saved.sha256());
     }
+    @Override public boolean ossAvailable() { return oss != null; }
+    @Override public Saved saveToOss(InputStream input) throws IOException {
+        if (!ossAvailable()) throw new UploadFailure(null);
+        var saved = oss.save(input);
+        return new Saved("oss:" + saved.key(), saved.size(), saved.contentType(), saved.sha256());
+    }
     private MediaFileStore store(String key){if(key.startsWith("oss:")){if(oss==null)throw new DomainException("MEDIA_STORAGE_UNAVAILABLE","此音频需要已配置的OSS存储");return oss;}return local;}
     private String value(String key){return key.startsWith("oss:")?key.substring(4):key.startsWith("local:")?key.substring(6):key;}
     public InputStream open(String key)throws IOException{return store(key).open(value(key));}

@@ -2,6 +2,7 @@ package com.qingfeng.music.server.operations;
 
 import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.server.invite.InviteGateService;
+import com.qingfeng.music.server.web.AudioResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import java.util.UUID;
@@ -20,10 +21,23 @@ import org.springframework.web.server.ResponseStatusException;
 public class EditorialPublicController {
     private final ObjectProvider<EditorialService> editorial;
     private final InviteGateService inviteGate;
+    private final ObjectProvider<EditorialUploads> uploads;
 
-    public EditorialPublicController(ObjectProvider<EditorialService> editorial, InviteGateService inviteGate) {
+    public EditorialPublicController(ObjectProvider<EditorialService> editorial, InviteGateService inviteGate,
+                                     ObjectProvider<EditorialUploads> uploads) {
         this.editorial = editorial;
         this.inviteGate = inviteGate;
+        this.uploads = uploads;
+    }
+
+    @GetMapping("/api/public/editorial/uploads/{id}/audio")
+    public ResponseEntity<?> uploadedAudio(@PathVariable UUID id, HttpServletRequest request) {
+        var editorialService = editorial.getIfAvailable();
+        var uploadService = uploads.getIfAvailable();
+        if (editorialService == null || uploadService == null || !editorialService.uploadedTrackVisible(id, publicVisitor(request)))
+            return ResponseEntity.notFound().build();
+        return uploadService.playback(id).map(AudioResponse::redirect)
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @GetMapping("/api/public/editorial/banner-images/{id}")
