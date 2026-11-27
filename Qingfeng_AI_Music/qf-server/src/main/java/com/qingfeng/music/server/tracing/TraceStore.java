@@ -5,6 +5,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -17,6 +22,7 @@ public class TraceStore {
     private record Grant(String token, long generation, Instant expiresAt) {}
     private final Map<String, Grant> grants = new HashMap<>();
     private final Clock clock;
+    private ScheduledExecutorService reaper;
     private static final Duration RETENTION = Duration.ofHours(24);
     private long nextGeneration;
     private final AtomicLong dropped = new AtomicLong();
@@ -37,6 +43,12 @@ public class TraceStore {
         this.clock = clock;
     }
     public boolean enabled() { return enabled; }
+    @PostConstruct void startReaper() {
+        if (!enabled) return;
+        reaper = Executors.newSingleThreadScheduledExecutor(r -> { Thread thread = new Thread(r, "diagnostic-retention"); thread.setDaemon(true); return thread; });
+        reaper.scheduleWithFixedDelay(() -> { try { sweep(); } catch (RuntimeException ignored) { } }, 1, 1, TimeUnit.MINUTES);
+    }
+    @PreDestroy void stopReaper() { if (reaper != null) reaper.shutdownNow(); }
     public long dropped() { return dropped.get(); }
     synchronized void recordRequest(String route, int status, long durationMs) {
         requests++;
@@ -72,6 +84,7 @@ public class TraceStore {
         records.removeIf(record -> !record.startedAt().plus(RETENTION).isAfter(now));
         nextSweep = now.plusSeconds(60);
     }
+    synchronized void sweep() { expire(true); }
     public synchronized List<TraceRecord> snapshot() { expire(true); return List.copyOf(records); }
     public synchronized String grantUser(String userId) {
         expire(true);

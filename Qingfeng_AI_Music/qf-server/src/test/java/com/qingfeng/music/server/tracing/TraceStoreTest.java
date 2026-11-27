@@ -68,6 +68,7 @@ class TraceStoreTest {
         var record = new TraceRecord("one", "user", "GET", "/api/test", 200, clock.instant(), 1, List.of());
         store.add(record, generation);
         clock.now = clock.now.plusSeconds(24 * 60 * 60);
+        store.sweep();
         assertFalse(store.authorized("user", token));
         assertTrue(store.snapshot().isEmpty());
         store.add(record, generation);
