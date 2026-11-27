@@ -1,6 +1,8 @@
 package com.qingfeng.music.server.tracing;
 
 import java.time.Instant;
+import java.time.Clock;
+import java.time.ZoneId;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,5 +53,25 @@ class TraceStoreTest {
         assertFalse(metrics.toString().contains("user"));
         for (int i = 0; i < 150; i++) store.recordRequest("/route/" + i, 200, 1);
         assertTrue((long) store.metrics().get("overflowRequests") > 0);
+    }
+    @Test void expiredGrantsAndRecordsCannotReturnOrReviveInFlightRequests() {
+        class MutableClock extends Clock {
+            Instant now = Instant.parse("2026-11-28T00:00:00Z");
+            @Override public ZoneId getZone() { return ZoneId.of("UTC"); }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return now; }
+        }
+        MutableClock clock = new MutableClock();
+        TraceStore store = new TraceStore(true, 2, clock);
+        String token = store.grantUser("user");
+        long generation = store.authorize("user", token);
+        var record = new TraceRecord("one", "user", "GET", "/api/test", 200, clock.instant(), 1, List.of());
+        store.add(record, generation);
+        clock.now = clock.now.plusSeconds(24 * 60 * 60);
+        assertFalse(store.authorized("user", token));
+        assertTrue(store.snapshot().isEmpty());
+        store.add(record, generation);
+        assertTrue(store.snapshot().isEmpty());
+        assertNotNull(store.grantUser("user"));
     }
 }

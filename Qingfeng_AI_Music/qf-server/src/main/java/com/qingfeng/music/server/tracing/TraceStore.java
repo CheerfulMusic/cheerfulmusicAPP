@@ -2,6 +2,9 @@ package com.qingfeng.music.server.tracing;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -11,8 +14,10 @@ public class TraceStore {
     private final boolean enabled;
     private final int capacity;
     private final Deque<TraceRecord> records = new ArrayDeque<>();
-    private record Grant(String token, long generation) {}
+    private record Grant(String token, long generation, Instant expiresAt) {}
     private final Map<String, Grant> grants = new HashMap<>();
+    private final Clock clock;
+    private static final Duration RETENTION = Duration.ofHours(24);
     private long nextGeneration;
     private final AtomicLong dropped = new AtomicLong();
     private final long[] bounds = {10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, Long.MAX_VALUE};
@@ -24,8 +29,12 @@ public class TraceStore {
 
     public TraceStore(@Value("${qingfeng.tracing.enabled:false}") boolean enabled,
                       @Value("${qingfeng.tracing.capacity:2000}") int capacity) {
+        this(enabled, capacity, Clock.systemUTC());
+    }
+    TraceStore(boolean enabled, int capacity, Clock clock) {
         this.enabled = enabled;
         this.capacity = Math.max(1, Math.min(capacity, 10000));
+        this.clock = clock;
     }
     public boolean enabled() { return enabled; }
     public long dropped() { return dropped.get(); }
@@ -55,22 +64,33 @@ public class TraceStore {
         }
         return 0;
     }
-    public synchronized List<TraceRecord> snapshot() { return List.copyOf(records); }
+    private Instant nextSweep = Instant.MIN;
+    private void expire(boolean force) {
+        Instant now = clock.instant();
+        if (!force && now.isBefore(nextSweep)) return;
+        grants.values().removeIf(grant -> !grant.expiresAt().isAfter(now));
+        records.removeIf(record -> !record.startedAt().plus(RETENTION).isAfter(now));
+        nextSweep = now.plusSeconds(60);
+    }
+    public synchronized List<TraceRecord> snapshot() { expire(true); return List.copyOf(records); }
     public synchronized String grantUser(String userId) {
+        expire(true);
         if (!enabled || userId == null || userId.isBlank() || (!grants.containsKey(userId) && grants.size() >= 2000)) return null;
         String token = UUID.randomUUID().toString() + UUID.randomUUID();
-        grants.put(userId, new Grant(token, ++nextGeneration));
+        grants.put(userId, new Grant(token, ++nextGeneration, clock.instant().plus(RETENTION)));
         return token;
     }
     synchronized long authorize(String userId, String token) {
+        expire(false);
         Grant grant = grants.get(userId);
-        if (!enabled || grant == null || token == null || !java.security.MessageDigest.isEqual(grant.token().getBytes(java.nio.charset.StandardCharsets.UTF_8), token.getBytes(java.nio.charset.StandardCharsets.UTF_8))) return -1;
+        if (!enabled || grant == null || !grant.expiresAt().isAfter(clock.instant()) || token == null || !java.security.MessageDigest.isEqual(grant.token().getBytes(java.nio.charset.StandardCharsets.UTF_8), token.getBytes(java.nio.charset.StandardCharsets.UTF_8))) return -1;
         return grant.generation();
     }
     public synchronized boolean authorized(String userId, String token) { return authorize(userId, token) >= 0; }
     synchronized void add(TraceRecord record, long generation) {
+        expire(false);
         Grant current = grants.get(record.userId());
-        if (!enabled || current == null || current.generation() != generation) return;
+        if (!enabled || current == null || !current.expiresAt().isAfter(clock.instant()) || current.generation() != generation || !record.startedAt().plus(RETENTION).isAfter(clock.instant())) return;
         if (records.size() >= capacity) { records.removeFirst(); dropped.incrementAndGet(); }
         records.addLast(record);
     }
