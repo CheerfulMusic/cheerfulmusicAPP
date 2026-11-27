@@ -269,6 +269,9 @@ watch([resumePublication, () => asset.value?.id, publicationCoverReady, tasksRea
   if (!publication.value) void openSongPublication('publish')
   void router.replace({ query, hash: route.hash })
 })
+watch(() => asset.value?.id, () => {
+  if (publicationDialog.value?.open) publicationDialog.value.close()
+})
 const displayedStyle=computed(()=>!asset.value?t(work.value?.style||''):asset.value.origin==='IMPORTED'?t('导入音频'):t(playingSettings.value?.style||'风格记录暂不可用'))
 watch([()=>asset.value?.id,()=>covers.value?.currentCoverId,songTitle],()=>{shared.value=false})
 let giftSequence=0
