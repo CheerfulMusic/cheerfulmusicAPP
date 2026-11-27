@@ -37,6 +37,7 @@ const navigation = computed(() => [
   { to: '/agent', label: '智能助手', icon: 'agent', agent: true },
   { to: '/#inspiration', label: '推荐', icon: 'music', agent: false },
   { to: discoverHref.value, label: '广场', icon: 'music', agent: false },
+  ...(isHome.value ? [{ to: newYorkSummit.path, label: newYorkSummit.copy[locale.value].name, icon: 'music', agent: false }] : []),
   ...(distributionAvailable ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
   { to: '/#how', label: '如何制作', icon: 'guide', agent: false },
 ])
@@ -90,7 +91,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent}">
+  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'signed-in-home':isHome && authenticated, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent}">
     <a class="skip-link" href="#main-content">{{ t('跳到主要内容') }}</a>
     <header v-if="!isDiscover && !isMusicEvent" class="consumer-header">
       <div class="consumer-header-inner">
@@ -101,12 +102,11 @@ onBeforeUnmount(() => {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16h5"/></svg>
               <span>{{ t(item.label) }}</span><span class="agent-nav-new">New</span>
             </RouterLink>
-            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
+            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'summit-nav-link':item.to === newYorkSummit.path}" :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
           </template>
         </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
-          <RouterLink v-if="isHome" class="consumer-event-link" :to="newYorkSummit.path" :aria-label="newYorkSummit.copy[locale].name">{{ t('纽约峰会') }} <span aria-hidden="true">↗</span></RouterLink>
           <LanguageSwitcher/>
           <RouterLink v-if="!publicListening" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works"><NavIcon name="music"/><span>{{ t('我的音乐') }}</span></RouterLink>
           <RouterLink v-if="!publicListening" class="consumer-recharge" to="/recharge">{{ locale === 'en' ? 'Credits' : '充值' }}</RouterLink>
@@ -141,8 +141,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .consumer-discover-link { color: var(--accent-text); font-size: .85rem; white-space: nowrap; }
-.consumer-event-link { display:inline-flex; flex:none; align-items:center; min-height:40px; padding-inline:10px; gap:4px; border-radius:20px; color:#963e30; background:#fff0e9; font-size:12px; font-weight:700; white-space:nowrap; text-decoration:none; }
-.consumer-event-link:hover { color:#833424; background:#ffe3d5; }
+.home-light-shell .consumer-navigation .summit-nav-link { position:relative; color:var(--accent-text); font-weight:700; }
+.summit-nav-link::after { content:''; position:absolute; bottom:1px; left:50%; width:26px; height:2px; border-radius:4px; background:#ed9c8e; transform:translateX(-50%); }
+.summit-nav-link:hover::after { background:var(--accent); }
 .music-event-shell, .music-event-shell .music-shell-body { background:#fff; }
 .music-event-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #eadede; border-radius:0; background:#fff9f8; color:#202027; padding:10px max(16px,calc((100vw - 1260px)/2)); }
 .music-event-shell :deep(.q-player-toggle) { background:#c91f27; color:#fff; }
@@ -154,21 +155,36 @@ onBeforeUnmount(() => {
   .music-event-shell :deep(.q-player .q-player-info) { flex:1; max-width:none; }
 }
 @media(min-width:1201px) {
-  .home-light-shell .consumer-header-inner { width:calc(100% - 48px); gap:14px; }
-  .home-light-shell .consumer-brand :deep(.brand-logo) { --brand-icon-size:35px; --brand-wordmark-height:29px; --brand-gap:7px; }
-  .home-light-shell .consumer-navigation { flex-wrap:wrap; min-width:0; gap:2px 13px; }
-  .home-light-shell .consumer-navigation a { padding-block:6px; }
-  .home-light-shell .consumer-navigation a, .home-light-shell .consumer-my-music { font-size:12px; }
-  .home-light-shell .consumer-header-actions { gap:9px; }
-  .home-light-shell .consumer-header-actions :deep(.account-login) { min-width:0; padding-inline:12px; }
-  .home-light-shell .consumer-header-actions :deep(.account-trigger-name) { max-width:55px; }
+  .home-light-shell .consumer-header-inner {
+    display:var(--home-header-layout, flex);
+    width:calc(100% - 32px);
+    gap:0 12px;
+    grid-template-columns:auto minmax(0,1fr) auto;
+    grid-template-rows:calc(var(--home-header-height) - 50px) 50px;
+  }
+  html[lang="zh-CN"] .signed-in-home .consumer-header-inner { max-width:1400px; }
+  .home-light-shell .consumer-brand { grid-column:1; }
+  .home-light-shell .consumer-header-actions { grid-column:3; justify-self:end; gap:10px; }
+  .home-light-shell .consumer-navigation {
+    grid-column:1 / -1;
+    grid-row:2;
+    justify-content:center;
+    gap:clamp(9px,calc(2vw - 15px),16px);
+  }
+  html[lang="en"] .home-light-shell .consumer-header-inner { max-width:1800px; }
+}
+@media(min-width:1201px) and (max-width:1839px) {
+  html[lang="en"] .home-light-shell { --home-header-layout:grid; --home-header-height:116px; }
+}
+@media(min-width:1201px) and (max-width:1439px) {
+  html[lang="zh-CN"] .signed-in-home { --home-header-layout:grid; --home-header-height:116px; }
 }
 @media(max-width:480px) {
-  .home-light-shell .consumer-brand :deep(.brand-logo) { --brand-visible-width:var(--brand-icon-size); --brand-lockup-width:var(--brand-icon-only-width); }
-  .home-light-shell .consumer-header-actions { gap:6px; }
-  .home-light-shell .consumer-header-actions :deep(.account-login) { width:38px; height:38px; padding:0; }
-  .home-light-shell .consumer-header-actions :deep(.account-login-icon) { display:block; width:17px; height:17px; }
-  .home-light-shell .consumer-header-actions :deep(.account-login-label) { display:none; }
+  .home-light-shell .consumer-header-inner,
+  .home-light-shell .consumer-header-actions { gap:5px; }
+  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login) { width:38px; padding:0; }
+  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login-icon) { display:block; width:17px; height:17px; }
+  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login-label) { display:none; }
 }
 .consumer-shell .workspace.photo-workspace { max-width:none; padding:0; }
 .discover-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #e8e8ed; border-radius:0; padding:12px max(24px, calc((100vw - 1600px) / 2)); gap:16px; background:#fffffff7; color:#252529; box-shadow:0 -4px 20px #00000005; }
@@ -211,8 +227,5 @@ onBeforeUnmount(() => {
   .consumer-header-inner { gap:6px; }
   .consumer-brand :deep(.brand-logo) { --brand-gap:6px; --brand-icon-size:30px; }
   .consumer-brand :deep(.brand-logo-type strong) { font-size:13px; }
-  .home-light-shell .consumer-header-actions { gap:4px; }
-  .consumer-event-link { padding-inline:6px; font-size:11px; }
-  .consumer-event-link span { display:none; }
 }
 </style>

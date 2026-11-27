@@ -2,11 +2,11 @@
 import { locale, t } from '../../shared/i18n'
 import type { MusicEvent } from './event'
 
-defineProps<{ event: MusicEvent }>()
+defineProps<{ event: MusicEvent; variant?: 'home' }>()
 </script>
 
 <template>
-  <RouterLink class="music-event-banner" :to="event.path">
+  <RouterLink class="music-event-banner" :class="{ 'music-event-banner--home': variant === 'home' }" :to="event.path">
     <img :src="event.artwork" :style="{ objectPosition: event.artworkPosition }" alt="" width="1500" height="1000" decoding="async">
     <span class="music-event-banner-copy">
       <span class="music-event-banner-date">{{ event.copy[locale].name }} <span aria-hidden="true">·</span> {{ event.copy[locale].date }}</span>
@@ -28,4 +28,26 @@ defineProps<{ event: MusicEvent }>()
 .music-event-banner-action { font-size:12px; font-weight:700; }
 .music-event-banner:hover .music-event-banner-action { text-decoration:underline; text-underline-offset:3px; }
 .music-event-banner:focus-visible { outline:2px solid #ffd6a4; outline-offset:-5px; }
+
+.music-event-banner--home {
+  align-items:center;
+  min-height:115px;
+  padding:14px max(28%, 82px) 14px 16px;
+  border:1px solid #efd3c7;
+  color:#33241f;
+  background:#fff0e9;
+}
+.music-event-banner--home::before { content:none; }
+.music-event-banner--home img {
+  inset-inline-start:auto;
+  width:34%;
+  filter:sepia(.62) saturate(1.1);
+  -webkit-mask-image:linear-gradient(90deg,transparent, #000 44%);
+  mask-image:linear-gradient(90deg,transparent, #000 44%);
+}
+.music-event-banner--home .music-event-banner-date { color:#785045; }
+.music-event-banner--home strong { max-width:none; font-size:clamp(21px, 2.25vw, 30px); line-height:1.12; letter-spacing:-.035em; }
+.music-event-banner--home .music-event-banner-action { color:#ac3827; }
+.music-event-banner--home:hover { border-color:#e7ad99; }
+.music-event-banner--home:focus-visible { outline-color:var(--accent-text); }
 </style>
