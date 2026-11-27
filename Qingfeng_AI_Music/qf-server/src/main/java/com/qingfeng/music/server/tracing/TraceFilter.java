@@ -22,8 +22,21 @@ public class TraceFilter extends OncePerRequestFilter {
     public TraceFilter(TraceStore store, ObjectProvider<IdentityApi> identity) { this.store = store; this.identity = identity; }
     @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
         String path = request.getRequestURI();
+        if (!store.enabled() || path == null || !path.startsWith("/api/") || path.startsWith("/api/app/analytics/trace")) { chain.doFilter(request, response); return; }
+        long start = System.nanoTime();
+        boolean failed = false;
+        try { trace(request, response, chain); }
+        catch (IOException | ServletException | RuntimeException e) { failed = true; throw e; }
+        finally {
+            Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+            String route = pattern == null ? "unmatched" : pattern.toString();
+            if (route.length() > 200) route = "unmatched";
+            store.recordRequest(route, failed ? 500 : response.getStatus(), Math.max(0, (System.nanoTime() - start) / 1_000_000));
+        }
+    }
+    private void trace(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
         String consent = request.getHeader("X-QF-Diagnostic-Consent");
-        if (!store.enabled() || consent == null || consent.length() > 128 || path == null || !path.startsWith("/api/") || path.startsWith("/api/app/analytics/trace")) { chain.doFilter(request, response); return; }
+        if (consent == null || consent.length() > 128) { chain.doFilter(request, response); return; }
         String user = "";
         try {
             var api = identity.getIfAvailable();

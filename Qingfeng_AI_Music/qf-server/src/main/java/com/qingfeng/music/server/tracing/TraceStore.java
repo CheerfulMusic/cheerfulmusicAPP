@@ -15,6 +15,12 @@ public class TraceStore {
     private final Map<String, Grant> grants = new HashMap<>();
     private long nextGeneration;
     private final AtomicLong dropped = new AtomicLong();
+    private final long[] bounds = {10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, Long.MAX_VALUE};
+    private final long[] histogram = new long[bounds.length];
+    private static final int MAX_ROUTES = 128;
+    private final Map<String, long[]> routes = new LinkedHashMap<>();
+    private final java.time.Instant startedAt = java.time.Instant.now();
+    private long requests, errors, overflowRequests;
 
     public TraceStore(@Value("${qingfeng.tracing.enabled:false}") boolean enabled,
                       @Value("${qingfeng.tracing.capacity:2000}") int capacity) {
@@ -23,6 +29,32 @@ public class TraceStore {
     }
     public boolean enabled() { return enabled; }
     public long dropped() { return dropped.get(); }
+    synchronized void recordRequest(String route, int status, long durationMs) {
+        requests++;
+        if (status >= 500) errors++;
+        String statusClass = status >= 100 && status < 600 ? (status / 100) + "xx" : "unknown";
+        String key = route + " " + statusClass;
+        if (!routes.containsKey(key) && routes.size() >= MAX_ROUTES) { key = "other " + statusClass; overflowRequests++; }
+        long[] buckets = routes.computeIfAbsent(key, ignored -> new long[bounds.length]);
+        for (int i = 0; i < bounds.length; i++) if (durationMs <= bounds[i]) { histogram[i]++; buckets[i]++; break; }
+    }
+    public synchronized Map<String, Object> metrics() {
+        var routeMetrics = new ArrayList<Map<String, Object>>();
+        routes.forEach((key, buckets) -> {
+            int split = key.lastIndexOf(' ');
+            routeMetrics.add(Map.of("route", key.substring(0, split), "statusClass", key.substring(split + 1), "buckets", Arrays.stream(buckets).boxed().toList()));
+        });
+        return Map.of("requests", requests, "errors", errors, "p50Ms", percentile(50), "p95Ms", percentile(95), "p99Ms", percentile(99), "startedAt", startedAt.toString(), "boundsMs", Arrays.stream(bounds).map(bound -> bound == Long.MAX_VALUE ? -1 : bound).boxed().toList(), "routes", routeMetrics, "overflowRequests", overflowRequests);
+    }
+    private long percentile(int percentile) {
+        if (requests == 0) return 0;
+        long target = Math.max(1, (long) Math.ceil(requests * (percentile / 100.0))), total = 0;
+        for (int i = 0; i < bounds.length; i++) {
+            total += histogram[i];
+            if (total >= target) return bounds[i] == Long.MAX_VALUE ? -1 : bounds[i];
+        }
+        return 0;
+    }
     public synchronized List<TraceRecord> snapshot() { return List.copyOf(records); }
     public synchronized String grantUser(String userId) {
         if (!enabled || userId == null || userId.isBlank() || (!grants.containsKey(userId) && grants.size() >= 2000)) return null;

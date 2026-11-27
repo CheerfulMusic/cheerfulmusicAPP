@@ -39,4 +39,17 @@ class TraceStoreTest {
         assertFalse(store.authorized("one", token));
         assertTrue(store.authorized("one", newer));
     }
+    @Test void aggregateUsesBoundedRouteAndLatencyBucketsWithoutIdentity() {
+        TraceStore store = new TraceStore(true, 2);
+        store.recordRequest("/api/items/{id}", 200, 40);
+        store.recordRequest("/api/items/{id}", 503, 1200);
+        var metrics = store.metrics();
+        assertEquals(2L, metrics.get("requests"));
+        assertEquals(1L, metrics.get("errors"));
+        assertEquals(50L, metrics.get("p50Ms"));
+        assertEquals(2500L, metrics.get("p95Ms"));
+        assertFalse(metrics.toString().contains("user"));
+        for (int i = 0; i < 150; i++) store.recordRequest("/route/" + i, 200, 1);
+        assertTrue((long) store.metrics().get("overflowRequests") > 0);
+    }
 }
