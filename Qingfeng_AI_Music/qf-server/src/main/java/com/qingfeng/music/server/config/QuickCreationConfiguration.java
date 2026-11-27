@@ -26,16 +26,19 @@ public class QuickCreationConfiguration {
     public static boolean acceptEnabled(Environment env){return env.getProperty("qingfeng.quick.accept-enabled",Boolean.class,schedulerEnabled(env));}
     @Bean(destroyMethod="close")
     @ConditionalOnExpression("${qingfeng.quick.enabled:true} && ${qingfeng.generation.enabled:false} && ${qingfeng.quick.scheduler-enabled:${qingfeng.generation.scheduler-enabled:true}}")
-    QuickRunner quickRunner(QuickCreationService service,Environment env){return new QuickRunner(service,env.getProperty("qingfeng.quick.workers",Integer.class,4));}
+    QuickRunner quickRunner(QuickCreationService service,Environment env){return new QuickRunner(service,env.getProperty("qingfeng.quick.workers",Integer.class,4),
+            env.getProperty("qingfeng.quick.scan-ms",Long.class,1000L));}
     @Bean org.springframework.context.ApplicationListener<org.springframework.boot.context.event.ApplicationReadyEvent> quickRunnerStartup(org.springframework.beans.factory.ObjectProvider<QuickRunner> runner){return event->runner.ifAvailable(QuickRunner::start);}
     static final class QuickRunner implements AutoCloseable {
-        private final ScheduledThreadPoolExecutor pool;private final QuickCreationService service;private final int workers;private boolean started;
-        QuickRunner(QuickCreationService service,int workers){
+        private final ScheduledThreadPoolExecutor pool;private final QuickCreationService service;private final int workers;private final long scanMillis;private boolean started;
+        QuickRunner(QuickCreationService service,int workers,long scanMillis){
+            if(scanMillis<25||scanMillis>60_000)throw new IllegalArgumentException("一键创作扫描间隔须在25至60000毫秒之间");
+            this.scanMillis=scanMillis;
             if(workers<1||workers>16)throw new IllegalArgumentException("一键创作线程数须在1到16之间");this.workers=workers;this.service=service;
             pool=new ScheduledThreadPoolExecutor(workers,r->{var t=new Thread(r,"quick-creation");t.setDaemon(true);return t;});
             pool.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);pool.setRemoveOnCancelPolicy(true);
         }
-        synchronized void start(){if(started)return;started=true;for(int i=0;i<workers;i++)pool.scheduleWithFixedDelay(()->{try{service.runOnce();}catch(RuntimeException e){System.getLogger(QuickRunner.class.getName()).log(System.Logger.Level.WARNING,"Quick scan interrupted: {0}",e.getClass().getSimpleName());}},0,1000,TimeUnit.MILLISECONDS);}
+        synchronized void start(){if(started)return;started=true;for(int i=0;i<workers;i++)pool.scheduleWithFixedDelay(()->{try{service.runOnce();}catch(RuntimeException e){System.getLogger(QuickRunner.class.getName()).log(System.Logger.Level.WARNING,"Quick scan interrupted: {0}",e.getClass().getSimpleName());}},0,scanMillis,TimeUnit.MILLISECONDS);}
         public void close(){pool.shutdown();try{if(!pool.awaitTermination(5,TimeUnit.SECONDS))pool.shutdownNow();}catch(InterruptedException e){pool.shutdownNow();Thread.currentThread().interrupt();}}
     }
 }

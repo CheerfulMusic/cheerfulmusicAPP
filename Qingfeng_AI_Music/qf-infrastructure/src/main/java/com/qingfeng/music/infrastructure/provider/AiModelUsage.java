@@ -33,7 +33,8 @@ public final class AiModelUsage implements AutoCloseable {
     static LongConsumer before(URI endpoint, String body) {
         if (GATE.get() == null) return NONE;
         String host = endpoint.getHost().toLowerCase(Locale.ROOT);
-        String provider = host.contains("dashscope") ? "qwen" : host.startsWith("ark.") ? "ark" : "openai";
+        String provider = "generativelanguage.googleapis.com".equals(host) ? "gemini"
+            : host.contains("dashscope") ? "qwen" : host.startsWith("ark.") ? "ark" : "openai";
         return before(provider, endpoint, body);
     }
 

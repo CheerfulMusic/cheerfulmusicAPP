@@ -38,6 +38,7 @@ public class LyricsCompositionConfiguration {
         return switch(env.getProperty("qingfeng.lyrics.provider","openai").trim().toLowerCase(java.util.Locale.ROOT)){
             case "openai" -> {
                 var primary = openAiWriter(env);
+                if (geminiEnabled(env)) yield FallbackLyricsWriter.beforeAcceptance(primary,gemini(env));
                 var backup = qwenLyricsWriter(env);
                 yield env.getProperty("qingfeng.lyrics.qwen-fallback-enabled",Boolean.class,true) && backup.isConfigured()
                     ? new FallbackLyricsWriter(primary,backup,backup.hasTimeoutFallback()) : primary;
@@ -48,9 +49,27 @@ public class LyricsCompositionConfiguration {
     }
     @Bean(defaultCandidate=false)
     LyricsWriter customLyricsWriter(Environment env){
+        if (geminiEnabled(env)) return FallbackLyricsWriter.beforeAcceptance(openAiWriter(env),gemini(env));
         var backup = qwenLyricsWriter(env);
         return new FallbackLyricsWriter(openAiWriter(env),backup,backup.hasTimeoutFallback());
     }
+    private static boolean geminiEnabled(Environment env) {
+        return env.getProperty("qingfeng.lyrics.gemini-fallback-enabled",Boolean.class,false);
+    }
+
+    private static LyricsWriter gemini(Environment env) {
+        if (!env.getProperty("qingfeng.ai.capacity.enabled",Boolean.class,false))
+            throw new IllegalArgumentException("Gemini fallback requires durable lyrics admission and quota accounting");
+        for (String dimension:java.util.List.of("rpm","tpm","daily-requests")) {
+            if (env.getProperty("qingfeng.ai.capacity.text.gemini."+dimension,Long.class,0L)<1)
+                throw new IllegalArgumentException("Missing project-specific Gemini quota: "+dimension);
+        }
+        String key=env.getProperty("qingfeng.providers.gemini.api-key",env.getProperty("GEMINI_API_KEY",""));
+        if(key.isBlank())throw new IllegalArgumentException("Gemini fallback needs a configured API key");
+        return new com.qingfeng.music.infrastructure.provider.GeminiLyricsWriter(key,
+            env.getProperty("qingfeng.providers.gemini.model","gemini-3.8-flash"));
+    }
+
     private static String openAiKey(Environment env){
         return env.getProperty("qingfeng.providers.openai.api-key",env.getProperty("OPENAI_API_KEY",""));
     }
@@ -101,8 +120,10 @@ public class LyricsCompositionConfiguration {
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.ai.LyricsCapacityHandler> queue){
         var service = new LyricsCompositionService(works,lyrics,new MyBatisLyricsRepository(mapper),writer,customWriter,requests,env.getProperty("qingfeng.lyrics.enabled",Boolean.class,false))
             .withCreativePlans(settings,plans).withPhotoWriter(photos.getIfAvailable());
-        if (env.getProperty("qingfeng.ai.capacity.enabled", Boolean.class, false))
+        if (env.getProperty("qingfeng.ai.capacity.enabled", Boolean.class, false)) {
             service.withQueue((owner, work, key, command, images) -> queue.getObject().compose(owner, work, key, command, images));
+            service.withWorkflowSubmission((owner, work, key, command) -> queue.getObject().submit(owner, work, key, command, java.util.List.of()));
+        }
         return service;
     }
 }

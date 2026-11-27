@@ -220,7 +220,11 @@ public final class LyricsPreparation {
                 else if(result.state().equals("REVIEW"))finish(job,"REVIEW",List.of());
                 else finish(job,result.state(),result.words());
             } else if(job.mode().equals("ORIGINAL")) {
-                var words=original.fetch(job.task(),job.audio());finish(job,PlaybackLyrics.lines(words).isEmpty()?"EMPTY":"READY",words);
+                String sourceQueue=db.queryForObject("""
+                    SELECT g.provider FROM media_asset m JOIN generation_task g ON g.id=m.generation_task_id
+                    WHERE m.id=? AND m.work_id=? AND g.provider_task_id=?
+                    """,String.class,job.asset(),job.work(),job.task());
+                var words=original.fetch(sourceQueue,job.task(),job.audio());finish(job,PlaybackLyrics.lines(words).isEmpty()?"EMPTY":"READY",words);
             } else {
                 String external=transcription.submit(job.audio());
                 db.update("UPDATE lyrics_preparation_job SET external_task_id=?,state='POLLING',lease_token=NULL,lease_until=NULL,next_attempt_at=?,updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND lease_token=?",external,Timestamp.from(Instant.now().plusSeconds(10)),job.source(),job.token());

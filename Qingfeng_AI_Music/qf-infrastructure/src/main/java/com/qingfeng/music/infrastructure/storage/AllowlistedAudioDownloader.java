@@ -7,10 +7,25 @@ import java.util.*;
 
 /** 允许配置的HTTPS域名或已认证供应商登记的精确结果URL；每次跳转重新校验，拒绝内部地址。 */
 public final class AllowlistedAudioDownloader implements AudioDownloader {
+    @FunctionalInterface public interface RecordedSources {
+        boolean matches(String task,String candidate,String url);
+    }
+    private RecordedSources recordedSources=(task,candidate,url)->false;
+    public AllowlistedAudioDownloader withRecordedSources(RecordedSources sources) {
+        recordedSources=Objects.requireNonNull(sources);
+        return this;
+    }
     private final Set<String> hosts;
     private final ProviderAudioUrls providerUrls;
     public AllowlistedAudioDownloader(Set<String> hosts){this(hosts,new ProviderAudioUrls());}
     public AllowlistedAudioDownloader(Set<String> hosts,ProviderAudioUrls providerUrls){this.hosts=Set.copyOf(hosts);this.providerUrls=providerUrls;}
+    @Override public void restoreApproval(String task,String candidate,String url) throws IOException {
+        URI uri;
+        try { uri=URI.create(url); } catch (RuntimeException invalid) { throw new DownloadFailure(Problem.INVALID_URL); }
+        if (uri.getHost()==null) throw new DownloadFailure(Problem.INVALID_URL);
+        if (hosts.contains(uri.getHost().toLowerCase(Locale.ROOT)) || providerUrls.contains(uri)) return;
+        if (recordedSources.matches(task,candidate,url)) providerUrls.approve(url);
+    }
     public InputStream open(String value)throws IOException{
         URI uri;
         try{uri=URI.create(value);}catch(RuntimeException e){throw new DownloadFailure(Problem.INVALID_URL);}

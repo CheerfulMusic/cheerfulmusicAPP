@@ -8,6 +8,11 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     private final ExecutionMapper mapper;
     public MyBatisExecutionRepository(ExecutionMapper mapper) { this.mapper=mapper; }
     private boolean mysql;
+    private boolean sharedAccountLimits;
+    public MyBatisExecutionRepository shareVocalAccountLimits(boolean value) {
+        sharedAccountLimits=value;
+        return this;
+    }
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
     private org.springframework.transaction.support.TransactionTemplate transactions;
     private org.springframework.transaction.support.TransactionTemplate claimTransactions;
@@ -41,12 +46,13 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             boolean submitting=phase==Phase.SUBMIT || phase==Phase.ANY;
             // Readers share the legacy lease gate. Only new submissions serialize capacity decisions.
             boolean shared=mysql && !submitting;
-            String gate=shared ? mapper.sharedGate(provider,token,now) : mapper.claimGate(provider,token,now);
-            if(gate==null){
-                mapper.ensureProvider(provider);
-                if(mapper.claimGate(provider,token,now)==null)return Optional.empty();
-            }
-            boolean allowSubmission=submitting && mapper.inFlight(provider,now)<maxInFlight;
+            boolean grouped = submitting && sharedAccountLimits && com.qingfeng.music.generation.application.MusicAccounts.isSuno(provider);
+            String account = grouped ? com.qingfeng.music.generation.application.MusicAccounts.musicQueue(provider) : provider;
+            if (!account.equals(provider) && !gate(account,token,now,false)) return Optional.empty();
+            if (!gate(provider,token,now,shared)) return Optional.empty();
+            int occupied = submitting ? mapper.inFlight(account,now) : 0;
+            if (grouped) occupied += mapper.inFlight(com.qingfeng.music.generation.application.MusicAccounts.vocalQueue(account),now);
+            boolean allowSubmission=submitting && occupied<maxInFlight;
             if(!allowSubmission && phase==Phase.SUBMIT)return Optional.empty();
             if(!allowSubmission && phase==Phase.ANY)candidates=mapper.candidates(provider,now,phase.name(),false);
             for(String id:candidates) if(mapper.claim(id,provider,phase.name(),allowSubmission,token,now,until)==1) {
@@ -56,6 +62,12 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             return Optional.empty();
         });
     }
+    private boolean gate(String queue,String token,Instant now,boolean shared) {
+        String held=shared ? mapper.sharedGate(queue,token,now) : mapper.claimGate(queue,token,now);
+        if (held!=null) return true;
+        mapper.ensureProvider(queue);
+        return mapper.claimGate(queue,token,now)!=null;
+    }
     public void release(String task,String token) { mapper.release(task,token); }
     public boolean renew(String provider,String task,String token,Instant now,Instant until){return mapper.renewTask(task,token,now,until)==1;}
     public boolean startSubmission(String task,String token,Instant now) { return mapper.start(task,token,now)==1; }
@@ -63,6 +75,9 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     public MyBatisExecutionRepository withPermitReset(Runnable reset) {
         resetMusicPermits=reset;
         return this;
+    }
+    public boolean deferUnaccepted(String task,String token,String code,Instant now,Instant next){
+        return mapper.deferUnaccepted(task,token,code,now,next)==1;
     }
     public void accepted(String task,String external,Instant now,Instant next) {
         if(mapper.accepted(task,external,now,next)==1)return;

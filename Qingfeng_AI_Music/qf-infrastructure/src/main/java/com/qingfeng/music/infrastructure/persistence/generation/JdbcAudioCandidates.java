@@ -10,6 +10,20 @@ public final class JdbcAudioCandidates implements AudioCandidates {
     private final JdbcTemplate jdbc;private final ObjectMapper json=new ObjectMapper();
     public JdbcAudioCandidates(JdbcTemplate jdbc){this.jdbc=jdbc;}
     public List<Candidate> get(String task){return jdbc.query("SELECT candidates_json FROM generation_audio_candidates WHERE task_id=?",(r,n)->List.of(json.readValue(r.getString(1),Candidate[].class)),task).stream().findFirst().orElse(List.of());}
+    /** Compare exact URLs in Java, independent of the database's case-insensitive collation. */
+    public boolean matchesRecordedUrl(String task,String candidate,String url) {
+        return jdbc.query("""
+            SELECT g.provider,g.audio_url,c.candidates_json FROM generation_task g
+            LEFT JOIN generation_audio_candidates c ON c.task_id=g.id
+            WHERE g.id=? AND g.status='SAVING' AND g.provider_task_id IS NOT NULL
+            """,(rs,n)->{
+                if (!com.qingfeng.music.generation.application.MusicAccounts.isSuno(rs.getString(1))) return false;
+                String tracks=rs.getString(3);
+                if (tracks==null) return "primary".equals(candidate) && url.equals(rs.getString(2));
+                return Arrays.stream(json.readValue(tracks,Candidate[].class))
+                    .anyMatch(track->candidate.equals(track.key()) && url.equals(track.audio().audioUrl()));
+            },task).stream().findFirst().orElse(false);
+    }
     public void remember(String task,List<AudioInfo> tracks){
         if(tracks==null||tracks.isEmpty())return;
         if(tracks.size()>8)throw new IllegalArgumentException("候选音频数量异常");

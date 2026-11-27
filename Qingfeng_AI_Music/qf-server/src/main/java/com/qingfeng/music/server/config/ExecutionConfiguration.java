@@ -18,8 +18,9 @@ public class ExecutionConfiguration {
             org.springframework.transaction.PlatformTransactionManager manager, com.qingfeng.music.credits.CreditsLedger credits,
             com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance,
             com.qingfeng.music.infrastructure.persistence.usage.JdbcUsageBudget budget,
-            org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs){
-        var repository = new MyBatisExecutionRepository(mapper)
+            org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs,
+            @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts){
+        var repository = new MyBatisExecutionRepository(mapper).shareVocalAccountLimits(!extraAccounts.isBlank())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
                 .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits);
         coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
@@ -28,18 +29,22 @@ public class ExecutionConfiguration {
     @Bean io.micrometer.core.instrument.binder.MeterBinder generationCapacityMetrics(
             ExecutionMapper mapper, MusicProvider provider) {
         return registry -> {
-            io.micrometer.core.instrument.Gauge.builder("qingfeng.generation.inflight", mapper,
-                    value -> value.inFlight(provider.name(), Instant.now())).register(registry);
-            io.micrometer.core.instrument.Gauge.builder("qingfeng.generation.oldest.ready.seconds", mapper, value -> {
+            io.micrometer.core.instrument.Gauge.<ExecutionMapper>builder("qingfeng.generation.inflight", mapper,
+                    value -> {
+                        var now=Instant.now();
+                        return MusicAccounts.of(provider).queues().stream().mapToInt(queue -> value.inFlight(queue,now)).sum();
+                    }).register(registry);
+            io.micrometer.core.instrument.Gauge.<ExecutionMapper>builder("qingfeng.generation.oldest.ready.seconds", mapper, value -> {
                 Instant now = Instant.now();
-                Instant oldest = value.oldestReadySubmission(provider.name(), now);
+                Instant oldest = MusicAccounts.of(provider).queues().stream().map(queue -> value.oldestReadySubmission(queue,now))
+                    .filter(Objects::nonNull).min(java.util.Comparator.naturalOrder()).orElse(null);
                 return oldest == null ? 0 : Duration.between(oldest, now).toMillis() / 1000.0;
             }).register(registry);
         };
     }
-    @Bean AudioDownloader audioDownloader(@Value("${qingfeng.generation.audio-hosts:}")String hosts,ProviderAudioUrls audioUrls){return new AllowlistedAudioDownloader(Arrays.stream(hosts.split(",")).map(String::trim).map(String::toLowerCase).filter(s->!s.isEmpty()).collect(Collectors.toSet()),audioUrls);}
-    @Bean AudioCandidates audioCandidates(org.springframework.jdbc.core.JdbcTemplate jdbc){return new JdbcAudioCandidates(jdbc);}
-    @Bean GenerationWorker generationWorker(ExecutionRepository repository,MusicProvider provider,AudioDownloader downloader,GeneratedAudioArchive archive,com.qingfeng.music.generation.application.SectionEditRepository edits,com.qingfeng.music.settings.MusicSettings settings,AudioCandidates candidates,AudioReferenceClips audioReferences,@Value("${qingfeng.generation.review-after-minutes:30}")long reviewMinutes,@Value("${qingfeng.generation.max-query-failures:6}")int queryFailures,@Value("${qingfeng.generation.max-in-flight:100}")int maxInFlight){return new GenerationWorker(repository,provider,downloader,archive,Clock.systemUTC(),Duration.ofMinutes(2),5).withSectionEdits(edits).withSettings(settings).withCandidates(candidates).withAudioReferences(audioReferences).withRecoveryPolicy(Duration.ofMinutes(reviewMinutes),queryFailures).withConcurrencyLimit(maxInFlight);}
+    @Bean AudioDownloader audioDownloader(@Value("${qingfeng.generation.audio-hosts:}")String hosts,ProviderAudioUrls audioUrls,JdbcAudioCandidates candidates){return new AllowlistedAudioDownloader(Arrays.stream(hosts.split(",")).map(String::trim).map(String::toLowerCase).filter(s->!s.isEmpty()).collect(Collectors.toSet()),audioUrls).withRecordedSources(candidates::matchesRecordedUrl);}
+    @Bean JdbcAudioCandidates audioCandidates(org.springframework.jdbc.core.JdbcTemplate jdbc){return new JdbcAudioCandidates(jdbc);}
+    @Bean GenerationWorker generationWorker(ExecutionRepository repository,MusicProvider provider,AudioDownloader downloader,GeneratedAudioArchive archive,com.qingfeng.music.generation.application.SectionEditRepository edits,com.qingfeng.music.settings.MusicSettings settings,AudioCandidates candidates,AudioReferenceClips audioReferences,@Value("${qingfeng.generation.review-after-minutes:30}")long reviewMinutes,@Value("${qingfeng.generation.max-query-failures:6}")int queryFailures,@Value("${qingfeng.generation.max-in-flight:100}")int maxInFlight,@Value("${qingfeng.generation.poll-seconds:10}")long pollSeconds){return new GenerationWorker(repository,provider,downloader,archive,Clock.systemUTC(),Duration.ofMinutes(2),5).withSectionEdits(edits).withSettings(settings).withCandidates(candidates).withAudioReferences(audioReferences).withRecoveryPolicy(Duration.ofMinutes(reviewMinutes),queryFailures).withConcurrencyLimit(maxInFlight).withPollingInterval(Duration.ofSeconds(pollSeconds));}
     @Bean(destroyMethod="close")
     @ConditionalOnProperty(name={"qingfeng.generation.enabled","qingfeng.generation.scheduler-enabled"},havingValue="true")
     GenerationDispatcher generationRunner(GenerationWorker worker,
