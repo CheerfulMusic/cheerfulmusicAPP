@@ -45,10 +45,12 @@ class TraceDataSourceConfiguration {
                     TraceContext context = TraceContext.CURRENT.get();
                     if (context == null) return invoke(statement, m, a);
                     String sql = template != null ? template : a != null && a.length > 0 && a[0] instanceof String s ? s : "";
-                    String label = operation(sql) + " #" + fingerprint(sql) + " " + source();
+                    String label;
+                    try { label = operation(sql) + " #" + fingerprint(sql) + " " + source(); }
+                    catch (RuntimeException ignored) { label = "SQL #unavailable unknown"; }
                     long start = System.nanoTime(); boolean success = false;
                     try { Object value = invoke(statement, m, a); success = true; return value; }
-                    finally { context.sql(label, start, success); }
+                    finally { try { context.sql(label, start, success); } catch (RuntimeException ignored) { } }
                 });
             }
             return result;

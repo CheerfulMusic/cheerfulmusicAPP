@@ -28,10 +28,12 @@ public class TraceFilter extends OncePerRequestFilter {
         try { trace(request, response, chain); }
         catch (IOException | ServletException | RuntimeException e) { failed = true; throw e; }
         finally {
-            Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            String route = pattern == null ? "unmatched" : pattern.toString();
-            if (route.length() > 200) route = "unmatched";
-            store.recordRequest(route, failed ? 500 : response.getStatus(), Math.max(0, (System.nanoTime() - start) / 1_000_000));
+            try {
+                Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+                String route = pattern == null ? "unmatched" : pattern.toString();
+                if (route.length() > 200) route = "unmatched";
+                store.recordRequest(route, failed ? 500 : response.getStatus(), Math.max(0, (System.nanoTime() - start) / 1_000_000));
+            } catch (RuntimeException ignored) { }
         }
     }
     private void trace(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
@@ -53,10 +55,12 @@ public class TraceFilter extends OncePerRequestFilter {
         catch (IOException | ServletException | RuntimeException e) { failed = true; throw e; }
         finally {
             TraceContext.CURRENT.remove();
-            Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            String route = pattern == null ? "unmatched" : pattern.toString();
-            if (route.length() > 200) route = "unmatched";
-            store.add(new TraceRecord(UUID.randomUUID().toString(), user, request.getMethod(), route, failed ? 500 : response.getStatus(), started, Math.max(0, (System.nanoTime() - context.started) / 1_000_000), List.copyOf(context.spans)), generation);
+            try {
+                Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+                String route = pattern == null ? "unmatched" : pattern.toString();
+                if (route.length() > 200) route = "unmatched";
+                store.add(new TraceRecord(UUID.randomUUID().toString(), user, request.getMethod(), route, failed ? 500 : response.getStatus(), started, Math.max(0, (System.nanoTime() - context.started) / 1_000_000), List.copyOf(context.spans)), generation);
+            } catch (RuntimeException ignored) { }
         }
     }
 }
