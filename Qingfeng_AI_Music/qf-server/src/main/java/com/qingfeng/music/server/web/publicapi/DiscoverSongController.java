@@ -47,16 +47,11 @@ public class DiscoverSongController {
 
     @GetMapping(value = PUBLIC + "/thumbnail.png", produces = "image/png")
     public ResponseEntity<byte[]> thumbnail(@PathVariable UUID song, @PathVariable @Positive long version) throws IOException {
-        String songId = song.toString();
-        var release = songs.sharingRelease(songId, version);
+        var release = songs.sharingRelease(song.toString(), version);
         byte[] thumbnail = null;
         if (release.song().hasCover()) {
-            try {
-                var cover = profiles.publicCover(release.artistId(), songId, version);
-                songs.sharingRelease(songId, version);
-                try (var source = cover.source().open(0)) {
-                    thumbnail = PublicSongController.thumbnailBytes(source);
-                }
+            try (var source = profiles.discoverCover(song.toString(), version).source().open(0)) {
+                thumbnail = PublicSongController.thumbnailBytes(source);
             } catch (DomainException missing) {
                 if (!"COVER_NOT_FOUND".equals(missing.code())) throw missing;
             } catch (IOException unreadable) {
