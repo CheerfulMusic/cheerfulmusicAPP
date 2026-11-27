@@ -95,6 +95,17 @@ it.each([{mode:'custom'},{revision:'photo-lyrics',language:'zh-CN'}])('loads the
  expect(api.retryArchive).toHaveBeenCalledExactlyOnceWith('work-a','task-a')
  expect(api.paid).not.toHaveBeenCalled()
 })
+it.each([
+ ['照片创作', '潮声里的晚安'],
+ ['我改的歌名', '我改的歌名'],
+])('displays the correct song title for a photo work saved as %s', async (workTitle, expected) => {
+ const work = await api.work('work-a')
+ api.work.mockResolvedValue({ ...work, title: workTitle })
+ api.tasks.mockResolvedValue([{ id: 'photo-task', status: 'SUCCEEDED', assetId: audio.id, title: '潮声里的晚安' }])
+ mount(); await flush()
+ expect(document.querySelector('#song-result h2')?.textContent).toBe(expected)
+})
+
 it('refreshes a cover that finishes before an active music task, even when the initial cover read preceded submission',async()=>{
  vi.useFakeTimers()
  api.tasks.mockResolvedValue([{id:'task-a',status:'RUNNING'}])

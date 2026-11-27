@@ -158,6 +158,7 @@ class PhotoLyricsIntegrationTest {
 
         var created=upload(session,root,key,png);
         String revision=field(created,"id");
+        assertEquals("海边",field(created,"title"));
         assertFalse(JSON.readTree(created.body()).path("confirmed").asBoolean());
         assertEquals("DOUBAO",field(created,"source"));
         assertEquals("ABCD",field(created,"templateId"));
@@ -174,7 +175,9 @@ class PhotoLyricsIntegrationTest {
         var generate=Map.of("revisionId",revision,"requestKey",UUID.randomUUID().toString());
         assertEquals(409,call(session,"POST",root+"/generations",generate).statusCode());
         assertEquals(200,call(session,"POST",root+"/lyrics/"+revision+"/confirm",Map.of()).statusCode());
-        String task=field(call(session,"POST",root+"/generations",generate),"id");
+        var generation=call(session,"POST",root+"/generations",generate);
+        String task=field(generation,"id");
+        assertEquals("海边",field(generation,"title"));
         var snapshot=call(session,"GET",root+"/generations/"+task+"/music-settings",null);
         assertTrue(field(snapshot,"style").contains(ARRANGEMENT));
     }

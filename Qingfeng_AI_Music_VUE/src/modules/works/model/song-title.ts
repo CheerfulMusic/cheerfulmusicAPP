@@ -4,7 +4,7 @@ import type { LibraryItem } from '../api/works'
 export function songBaseTitle(workTitle?: string | null, generatedTitle?: string | null) {
   const title = workTitle?.trim()
   const generated = generatedTitle?.trim()
-  return title && title !== '智能创作' ? title : generated || title || ''
+  return title && title !== '智能创作' && title !== '照片创作' ? title : generated || title || ''
 }
 
 export function songVersionTitle(title: string, version?: number) {
