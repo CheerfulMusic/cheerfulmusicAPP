@@ -815,12 +815,12 @@ onBeforeUnmount(() => {
           </section>
           <section id="discover-today" class="discover-shelf">
             <header class="discover-section-heading">
-              <div class="discover-shelf-heading"><h2>{{ t('今日热歌') }}</h2><p>{{ t(cumulativeHotSongs.length ? '暂按累计播放量排序' : '按当日播放量排序') }}</p></div>
+              <div class="discover-shelf-heading"><h2>{{ t('今日热歌') }}</h2><p>{{ t(cumulativeHotSongs.length ? '暂按累计播放量排序' : '新发布优先，同日按发布当天播放量排序') }}</p></div>
               <button v-if="rankingRows.length" type="button" :aria-expanded="expanded === 'today'"
                 @click="expanded = expanded === 'today' ? undefined : 'today'">{{ t(expanded === 'today' ? '收起' : '查看全部') }} ›</button>
             </header>
             <DiscoverShelf :label="t('今日热歌')" :rows="rankingRows" variant="square" :loading="editorialLoading" :failed="shelvesFailed"
-              :empty="t(shelves?.listeningDataAvailable ? '今天还没有播放记录。' : '今日播放排行暂不可用。')"
+              :empty="t(shelves?.listeningDataAvailable ? '广场还没有公开发布的歌曲。' : '今日播放排行暂不可用。')"
               :expanded="expanded === 'today'" show-plays @retry="loadShelves" @play="play($event, rankingRows)" />
           </section>
           <section v-for="section in genreShelves" :id="'discover-' + section.id" :key="section.id" class="discover-shelf">
@@ -893,7 +893,7 @@ onBeforeUnmount(() => {
             {{ t('今日播放排行暂不可用。') }}
             <button type="button" class="text-button" @click="loadShelves">{{ t('重试') }}</button>
           </div>
-          <p v-else class="discover-side-empty">{{ t(shelves?.listeningDataAvailable ? '今天还没有播放记录。' : '今日播放排行暂不可用。') }}</p>
+          <p v-else class="discover-side-empty">{{ t(shelves?.listeningDataAvailable ? '广场还没有公开发布的歌曲。' : '今日播放排行暂不可用。') }}</p>
         </section>
       </aside>
     </div>

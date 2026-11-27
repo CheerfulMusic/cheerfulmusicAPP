@@ -16,6 +16,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -122,6 +123,7 @@ public class ArtistProfileService {
             """;
     private static final ZoneId DISCOVER_DAY_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String DISCOVER_ORDER_NEWEST = " ORDER BY r.discover_published_at DESC,r.id DESC";
+    private static final int DISCOVER_CHART_SIZE = 12;
     private static final String CATALOG_SONGS = """
             SELECT r.id,r.version,r.title,p.public_id,p.stage_name,r.cover_id,r.discover_published_at
             """ + DISCOVER_RELEASES;
@@ -463,15 +465,25 @@ public class ArtistProfileService {
         }
         if (!discoverShelfStorageReady()) return new DiscoverShelves(false, List.of(), List.of(), genres);
 
-        var today = queryDiscoverSongs("d.plays", """
-                JOIN discover_daily_play d ON d.release_id=r.id AND d.release_version=r.version AND d.play_day=?
-                """, " ORDER BY d.plays DESC,r.discover_published_at DESC,r.id DESC LIMIT 12",
-                LocalDate.now(DISCOVER_DAY_ZONE));
+        var today = discoverChart();
         var vocal = discoverSongs("COALESCE(m.plays,0)", """
                  AND EXISTS (SELECT 1 FROM discover_vocal_approval a
                              WHERE a.release_id=r.id AND a.release_version=r.version)
                 """ + DISCOVER_ORDER_NEWEST + " LIMIT 12");
         return new DiscoverShelves(true, today, vocal, genres);
+    }
+
+    private List<DiscoverSong> discoverChart() {
+        // A release takes a seat even before its first play. Its publication-day score stays stable after midnight.
+        var recent = queryDiscoverSongs("COALESCE(d.plays,0)", """
+                LEFT JOIN discover_daily_play d ON d.release_id=r.id AND d.release_version=r.version
+                  AND d.play_day=CAST(TIMESTAMPADD(SECOND,FLOOR(UNIX_TIMESTAMP(r.discover_published_at)),
+                                                  TIMESTAMP '1970-01-01 08:00:00') AS DATE)
+                """, DISCOVER_ORDER_NEWEST + " LIMIT ?", DISCOVER_CHART_SIZE);
+        return recent.stream().sorted(Comparator
+                .comparing((DiscoverSong song) -> song.publishedAt().atZone(DISCOVER_DAY_ZONE).toLocalDate())
+                .thenComparingLong(DiscoverSong::plays)
+                .reversed()).toList();
     }
 
     private List<DiscoverSong> discoverSongs(String playExpression, String tail, Object... args) {

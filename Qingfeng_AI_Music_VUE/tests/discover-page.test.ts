@@ -272,7 +272,7 @@ describe('Discover editorial layout with real content', () => {
     ])
     expect(wrapper.get('#discover-vocal .shelf-wide').text()).toContain('歌曲真人')
     expect(wrapper.get('#discover-featured header').text()).toContain('编辑精选')
-    expect(wrapper.get('#discover-today header').text()).toContain('按当日播放量排序')
+    expect(wrapper.get('#discover-today header').text()).toContain('新发布优先，同日按发布当天播放量排序')
     const tiles = wrapper.findAll('.discover-playlist-tiles button')
     expect(tiles.map(tile => tile.get('strong').text())).toEqual(['华语流行', '电子', '欧美流行', 'Hip-Hop&R&B', '圣诞'])
     expect(tiles.map(tile => tile.get('.discover-playlist-title > span').text())).toEqual([
