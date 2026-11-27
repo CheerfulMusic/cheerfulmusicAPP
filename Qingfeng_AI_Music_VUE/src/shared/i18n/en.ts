@@ -1,5 +1,7 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '请求追踪': 'Request traces',
+  '查看请求追踪': 'View request traces',
   '当前版本仅自己可见 · 另一版本已上广场': 'This version is private · Another version is on Discover',
   '当前版本仅自己可见 · 另一版本在主页展示': 'This version is private · Another version is on your artist page',
   '查看广场版': 'View version on Discover',

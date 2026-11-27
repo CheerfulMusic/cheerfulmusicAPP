@@ -1,0 +1,96 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { locale } from '../../../shared/i18n'
+import { ApiError } from '../../../shared/http/api-client'
+import { fetchTrace, fetchTraces, type TraceList, type TraceRecord, type TraceSpan } from '../api/traces'
+import TraceSpanNode, { type SpanNode } from './TraceSpanNode.vue'
+
+const props = defineProps<{ userId: string; selection: number }>()
+const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
+const userId = ref(''), route = ref(''), status = ref(''), minDuration = ref(''), from = ref(''), to = ref('')
+const page = ref(1), result = ref<TraceList | null>(null), loading = ref(false), error = ref('')
+const selected = ref<TraceRecord | null>(null), detailLoading = ref(false), detailError = ref('')
+let listTurn = 0, detailTurn = 0
+function buildParams(): URLSearchParams {
+  const p = new URLSearchParams({ page: String(page.value), size: '20' })
+  for (const [key, value] of Object.entries({ userId: userId.value.trim(), route: route.value.trim(), status: status.value.trim(), minDurationMs: minDuration.value })) if (value) p.set(key, value)
+  if (from.value) p.set('from', new Date(from.value).toISOString())
+  if (to.value) p.set('to', new Date(to.value).toISOString())
+  return p
+}
+async function load(reset = false) {
+  if (reset) page.value = 1
+  const turn = ++listTurn; ++detailTurn
+  loading.value = true; error.value = ''; selected.value = null; result.value = null; detailLoading.value = false; detailError.value = ''
+  try {
+    const data = await fetchTraces(buildParams())
+    if (turn !== listTurn) return
+    if (data.allowed !== true || !Array.isArray(data.traces) || typeof data.enabled !== 'boolean') throw new Error('invalid')
+    result.value = data
+  } catch (e) {
+    if (turn === listTurn) error.value = e instanceof ApiError && e.status === 403 ? tr('无权查看请求追踪。', 'You do not have access to request traces.') : tr('请求追踪加载失败，请重试。', 'Could not load traces. Please retry.')
+  } finally { if (turn === listTurn) loading.value = false }
+}
+watch(() => props.selection, () => { userId.value = props.userId; void load(true) })
+async function show(id: string) {
+  const turn = ++detailTurn; selected.value = null; detailError.value = ''; detailLoading.value = true
+  try {
+    const data = await fetchTrace(id)
+    if (turn !== detailTurn) return
+    if (!data.allowed || !data.trace) throw new Error('missing')
+    selected.value = data.trace
+  } catch { if (turn === detailTurn) detailError.value = tr('追踪详情不可用，可能已过期或未采集。', 'Trace details are unavailable, expired or not collected.') }
+  finally { if (turn === detailTurn) detailLoading.value = false }
+}
+const nodes = computed<SpanNode[]>(() => {
+  const spans: TraceSpan[] = Array.isArray(selected.value?.spans) ? selected.value.spans : []
+  const byId = new Map<string, SpanNode>(), roots: SpanNode[] = []
+  for (const span of spans) if (span.id && !byId.has(span.id)) byId.set(span.id, { span, children: [] })
+  for (const node of byId.values()) {
+    let ancestor = node.span.parentId, cyclic = false
+    const visited = new Set([node.span.id])
+    while (ancestor && byId.has(ancestor)) {
+      if (visited.has(ancestor)) { cyclic = true; break }
+      visited.add(ancestor); ancestor = byId.get(ancestor)!.span.parentId
+    }
+    const parent = node.span.parentId ? byId.get(node.span.parentId) : undefined
+    if (parent && !cyclic) parent.children.push(node); else roots.push(node)
+  }
+  return roots
+})
+const canNext = computed(() => !!result.value && page.value * result.value.size < result.value.total)
+function move(step: number) { page.value = Math.max(1, page.value + step); void load() }
+function when(value: string) { const d = new Date(value); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString(locale.value, { hour12: false }) }
+</script>
+<template>
+  <div class="traces">
+    <p>{{ tr('查看服务端请求及数据库客户端耗时。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能因采集配置、权限或保留期限而缺失，并行步骤耗时不能直接相加。', 'Inspect server requests and database client timing. SQL shows its operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing due to collection settings, permissions or retention; parallel durations cannot be added directly.') }}</p>
+    <form class="filters" @submit.prevent="load(true)">
+      <label>{{ tr('用户 ID', 'User ID') }}<input v-model="userId" autocomplete="off"></label>
+      <label>{{ tr('接口', 'Route') }}<input v-model="route" autocomplete="off"></label>
+      <label>{{ tr('状态码', 'Status') }}<input v-model="status" inputmode="numeric"></label>
+      <label>{{ tr('最低耗时（毫秒）', 'Minimum duration (ms)') }}<input v-model="minDuration" type="number" min="0"></label>
+      <label>{{ tr('开始时间', 'From') }}<input v-model="from" type="datetime-local"></label>
+      <label>{{ tr('结束时间', 'To') }}<input v-model="to" type="datetime-local"></label>
+      <button type="submit" :disabled="loading">{{ tr('查询', 'Search') }}</button>
+    </form>
+    <p v-if="loading" role="status">{{ tr('正在加载请求追踪…', 'Loading traces…') }}</p>
+    <p v-else-if="error" role="alert">{{ error }}</p>
+    <template v-else-if="result">
+      <p v-if="!result.enabled" role="status">{{ tr('请求追踪当前未启用。', 'Request tracing is disabled.') }}</p>
+      <template v-else>
+        <p>{{ tr('采集丢弃数', 'Dropped records') }}: {{ result.dropped }} · {{ tr('数据可能不完整。', 'Data may be incomplete.') }}</p>
+        <p v-if="!result.traces.length">{{ tr('没有符合条件的追踪记录；这不代表没有请求。', 'No matching trace records; this does not mean there were no requests.') }}</p>
+        <div v-else class="table-scroll"><table><thead><tr><th>{{ tr('时间', 'Time') }}</th><th>{{ tr('用户 ID', 'User ID') }}</th><th>{{ tr('请求', 'Request') }}</th><th>{{ tr('状态', 'Status') }}</th><th>{{ tr('耗时', 'Duration') }}</th><th>{{ tr('详情', 'Details') }}</th></tr></thead><tbody>
+          <tr v-for="trace in result.traces" :key="trace.traceId"><td>{{ when(trace.startedAt) }}</td><td>{{ trace.userId || '—' }}</td><td>{{ trace.method }} {{ trace.route }}</td><td>{{ trace.status }}</td><td>{{ trace.durationMs }} ms</td><td><button type="button" @click="show(trace.traceId)">{{ tr('展开', 'Open') }}</button></td></tr>
+        </tbody></table></div>
+        <div class="pages"><button type="button" :disabled="page <= 1" @click="move(-1)">{{ tr('上一页', 'Previous') }}</button><span>{{ page }} · {{ tr('共', 'Total') }} {{ result.total }}</span><button type="button" :disabled="!canNext" @click="move(1)">{{ tr('下一页', 'Next') }}</button></div>
+      </template>
+    </template>
+    <p v-if="detailLoading" role="status">{{ tr('正在加载详情…', 'Loading details…') }}</p><p v-if="detailError" role="alert">{{ detailError }}</p>
+    <div v-if="selected" class="detail"><strong>{{ selected.method }} {{ selected.route }} · {{ selected.durationMs }} ms</strong><p>{{ tr('追踪编号', 'Trace ID') }}: {{ selected.traceId }}</p><p v-if="!nodes.length">{{ tr('没有可用的步骤明细，不代表没有 SQL 调用。', 'No step details are available; this does not mean there were no SQL calls.') }}</p><ul v-else><TraceSpanNode v-for="node in nodes" :key="node.span.id" :node="node" /></ul></div>
+  </div>
+</template>
+<style scoped>
+.traces { color: #493a35; font-size: 13px; } p { color: #82736e; line-height: 1.6; } .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; } label { display: grid; gap: 4px; color: #7d6f69; font-size: 12px; } input, button { border: 1px solid #f0e1dc; border-radius: 8px; background: #fff; padding: 7px 9px; color: inherit; font: inherit; } button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; } .table-scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: 10px; border-bottom: 1px solid #f0e5e0; white-space: nowrap; } .pages { display: flex; gap: 12px; align-items: center; margin-top: 12px; } .detail { padding: 15px; margin-top: 15px; background: #fffaf8; border: 1px solid #f0e5e0; border-radius: 12px; overflow-wrap: anywhere; } .detail ul { padding-left: 20px; }
+</style>

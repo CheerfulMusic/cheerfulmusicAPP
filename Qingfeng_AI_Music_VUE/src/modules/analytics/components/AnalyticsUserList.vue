@@ -15,7 +15,7 @@ const props = defineProps<{
   detailLoading?: boolean
   detailError?: string
 }>()
-const emit = defineEmits<{ toggle: [creatorId: string]; retrySort: []; denied: [] }>()
+const emit = defineEmits<{ toggle: [creatorId: string]; retrySort: []; denied: []; trace: [creatorId: string] }>()
 
 const filter = defineModel<UserFilter>('filter', { default: 'all' })
 const sort = defineModel<AnalyticsUserSort>('sort', { default: 'active' })
@@ -154,6 +154,7 @@ watch(sort, () => { page.value = 1 })
           <span class="caret" aria-hidden="true"></span>
         </button>
         <div v-if="openUser === row.creatorId" :id="`user-pages-${row.creatorId}`" class="user-detail">
+          <button type="button" class="trace-link" @click="$emit('trace', row.creatorId)">{{ t('查看请求追踪') }}</button>
           <p v-if="detailLoading" class="user-detail-state">{{ t('正在读取页面明细…') }}</p>
           <p v-else-if="detailError" class="user-detail-state error" role="alert">{{ t(detailError) }}</p>
           <p v-else-if="!(detailRows ?? []).length" class="user-detail-state">{{ t('这位用户在当前时间范围内没有有效停留记录。') }}</p>
@@ -210,6 +211,7 @@ watch(sort, () => { page.value = 1 })
 .caret::before { content: ''; width: 0; height: 0; border-left: 5px solid #c3b4ad; border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s ease; }
 .users-list > li.open .caret::before { transform: rotate(90deg); }
 .user-detail { margin: 0 0 12px 50px; padding: 10px 14px; border-radius: 12px; background: #fbf6f3; border: 1px solid #f0e5e0; }
+.trace-link { margin-bottom: 10px; padding: 5px 10px; border: 1px solid #e5d3cc; border-radius: 8px; background: #fff; color: #a23930; cursor: pointer; }
 .user-detail-state { margin: 0; color: #8a7c76; font-size: 12px; }
 .user-detail-state.error { color: #a0332a; }
 .user-pages { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

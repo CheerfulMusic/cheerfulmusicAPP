@@ -12,6 +12,7 @@ import AnalyticsPagePerformance from '../components/AnalyticsPagePerformance.vue
 import AnalyticsUserList from '../components/AnalyticsUserList.vue'
 import AnalyticsCountryDistribution from '../components/AnalyticsCountryDistribution.vue'
 import AnalyticsRechargeTable from '../components/AnalyticsRechargeTable.vue'
+import AnalyticsRequestTraces from '../components/AnalyticsRequestTraces.vue'
 import { buildTrend, formatDuration, pageUsersKey, type UserFilter } from '../model/dwell'
 
 const loading = ref(true)
@@ -35,6 +36,10 @@ const openPage = ref<string | null>(null)
 const pageUsers = ref<Record<string, AnalyticsPageUserRow[]>>({})
 const pageUsersLoading = ref('')
 const pageUsersError = ref('')
+
+const traceUser = ref('')
+const traceSelection = ref(0)
+function openTrace(creatorId: string) { traceUser.value = creatorId; traceSelection.value++; document.getElementById('sec-traces')?.scrollIntoView({ behavior: 'smooth' }) }
 
 const openUser = ref('')
 const userPages = ref<Record<string, AnalyticsUserPageRow[]>>({})
@@ -300,8 +305,14 @@ const detailRowsForUser = computed(() => userPages.value[pageUsersKey(days.value
           :detail-loading="userPagesLoading === pageUsersKey(days, openUser)"
           :detail-error="userPagesError"
           @toggle="toggleUser"
+          @trace="openTrace"
           @retry-sort="loadUserSort"
           @denied="denyAccess" />
+      </section>
+
+      <section class="block" aria-labelledby="sec-traces">
+        <div class="section-title"><h2 id="sec-traces">{{ t('请求追踪') }}</h2></div>
+        <AnalyticsRequestTraces :user-id="traceUser" :selection="traceSelection" />
       </section>
 
       <section class="block" aria-labelledby="sec-recharge">
