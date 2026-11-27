@@ -2,6 +2,23 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "TraceQueryController",
+      "source": "com/qingfeng/music/server/web/app/TraceQueryController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/analytics\")",
+        "@GetMapping(\"/traces\")",
+        "@GetMapping(\"/traces/{traceId}\")",
+        "@GetMapping(\"/trace-consent\")",
+        "@PostMapping(\"/trace-consent\")",
+        "@DeleteMapping(\"/trace-consent\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "restricted request tracing dashboard",
+        "explicit diagnostic consent and withdrawal"
+      ]
+    },
+    {
       "controller": "InviteGateController",
       "source": "com/qingfeng/music/server/invite/InviteGateController.java",
       "mappingDeclarations": [
