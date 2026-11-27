@@ -41,6 +41,39 @@ class AgentLibraryActionsTest {
     }
     static WorkApi.Work work(String id,String title,long version){return new WorkApi.Work(id,"妈妈","生日","原故事","祝福","民谣",title,version,NOW,NOW,"FEMALE");}
     static SongCard card(){return new SongCard("W","海风","民谣","歌词","","LYRICS_READY",null,2,"R",null,null);}
+    @Test void audioListDistinguishesHistoricalAudioFromTheCurrentLyrics() {
+        var old=new LyricsApi.Revision("old","W",2,"旧歌词","旧词","MANUAL",true,NOW);
+        var latest=new LyricsApi.Revision("R","W",2,"新歌词","新词","MANUAL",true,NOW.plusSeconds(10));
+        when(lyrics.list("owner","W")).thenReturn(List.of(latest,old));
+        var task=mock(GenerationApi.Task.class);when(task.id()).thenReturn("T");when(task.revisionId()).thenReturn("old");
+        when(generation.list("owner","W")).thenReturn(List.of(task));
+        when(media.list("owner","W")).thenReturn(List.of(
+            new MediaApi.Asset("A1","W","GENERATED","audio/mpeg",1,"h",NOW,false,"T","one"),
+            new MediaApi.Asset("A2","W","GENERATED","audio/mpeg",1,"h2",NOW.plusSeconds(1),false,"T","two")));
+        var result=run("list_audio",Map.of());
+        assertEquals(2,result.items().size());
+        assertTrue(result.reply().contains("已有 2 份历史音频"));
+        assertEquals("old",result.items().get(0).data().get("revisionId"));
+        assertFalse((Boolean)result.items().get(0).data().get("matchesCurrentLyrics"));
+        assertEquals("action",result.commands().get(0).kind());
+        verify(media,never()).select(anyString(),anyString(),anyString(),anyLong());
+    }
+    @Test void applyingAnExistingSuggestionOnlyChangesItsBoundLineAndOffersThePriorVersion() {
+        when(conversations.state("owner","C")).thenReturn(new ConversationState("C","{\"revisionId\":\"R\"}",5));
+        var base=new LyricsApi.Revision("R","W",2,"歌名","[Verse 1]\r\n旧句\r\n保留这一句","MANUAL",true,NOW);
+        var saved=new LyricsApi.Revision("new","W",2,"歌名","[Verse 1]\r\n新句\r\n保留这一句","MANUAL",true,NOW);
+        when(lyrics.get("owner","W","R")).thenReturn(base);
+        when(lyrics.save("owner","W",2,"歌名",saved.lyrics(),"R")).thenReturn(saved);
+        when(lyrics.confirm("owner","W","new")).thenReturn(saved);
+        var result=run("apply_lyric_line",Map.of("revisionId","R","expectedVersion",2,"lineIndex",1,"original","旧句","replacement","新句"));
+        verify(lyrics).save("owner","W",2,"歌名",saved.lyrics(),"R");
+        assertEquals("lyric_saved",result.kind());assertEquals("action",result.commands().get(0).kind());
+        verifyNoInteractions(generation);
+    }
+    @Test void staleSuggestionsNeverOverwriteTheNewerLyrics() {
+        assertThrows(DomainException.class,()->run("apply_lyric_line",Map.of("revisionId","old","expectedVersion",2,"lineIndex",0,"original","旧句","replacement","新句")));
+        verify(lyrics,never()).save(any(),any(),anyLong(),any(),any(),any());
+    }
     AgentApplicationActions.Result run(String action,Map<String,Object> args){return actions.execute("owner","C",action,args,"测试指令",KEY,card());}
     @Test void downloadsSelectedLyricsWithoutRewritingOrGenerating(){
         when(lyrics.get("owner","W","R")).thenReturn(new LyricsApi.Revision("R","W",2,"歌名","原歌词","MANUAL",true,NOW));

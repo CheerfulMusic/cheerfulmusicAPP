@@ -1,11 +1,11 @@
 import type { DisplayedContext, Message } from './conversation'
 
-export type AgentCommandKind = 'send' | 'login' | 'recharge' | 'account' | 'privacy' | 'photo' | 'upload' | 'upload_cover' | 'upload_audio' | 'feature'
-export interface AgentCommand { label: string; text: string; kind: AgentCommandKind }
+export type AgentCommandKind = 'send' | 'action' | 'login' | 'recharge' | 'account' | 'privacy' | 'photo' | 'upload' | 'upload_cover' | 'upload_audio' | 'feature'
+export interface AgentCommand { label: string; text: string; kind: AgentCommandKind; reference?: string }
 export interface AgentResultItem { id: string; title: string; subtitle: string; data: Record<string, unknown> }
 export interface AssistantResult { kind: string; items: AgentResultItem[]; commands: AgentCommand[] }
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
-const kinds: AgentCommandKind[] = ['send', 'login', 'recharge', 'account', 'privacy', 'photo', 'upload', 'upload_cover', 'upload_audio', 'feature']
+const kinds: AgentCommandKind[] = ['send', 'action', 'login', 'recharge', 'account', 'privacy', 'photo', 'upload', 'upload_cover', 'upload_audio', 'feature']
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 
 export function latestAssistantTurn(messages: Message[]): { id: string; kind: string; approval?: string } | undefined {
@@ -58,10 +58,15 @@ export function assistantResult(message: Message): AssistantResult | null {
   try {
     const body: unknown = JSON.parse(message.contentJson || '{}')
     if (!object(body) || body.kind === 'progress') return null
-    const commands = (Array.isArray(body.commands) ? body.commands : []).filter((c): c is AgentCommand =>
+    const storedCommands = Array.isArray(body.commands) ? body.commands : []
+    const commands = storedCommands.filter((c): c is AgentCommand =>
       object(c) && typeof c.kind === 'string' && kinds.includes(c.kind as AgentCommandKind)
       && typeof c.label === 'string' && c.label.trim().length > 0 && c.label.length <= 200
-      && typeof c.text === 'string' && c.text.length <= 4000 && (c.kind !== 'send' || !!c.text.trim())).slice(0, 50)
+      && typeof c.text === 'string' && c.text.length <= 4000 && (c.kind !== 'send' || !!c.text.trim())
+      && (c.kind !== 'action' || uuid.test(message.id) && Number.isSafeInteger(message.seq) && message.seq > 0))
+      .slice(0, 50).map(c => c.kind === 'action'
+        ? { ...c, reference: '#command:' + message.id + ':' + message.seq + ':' + storedCommands.indexOf(c) + ' ' + c.label }
+        : c)
     const items = (Array.isArray(body.items) ? body.items : []).filter(object).filter(i =>
       typeof i.id === 'string' && typeof i.title === 'string').slice(0, body.kind === 'capabilities' ? 200 : 100).map(i => ({
         id: i.id as string, title: i.title as string, subtitle: typeof i.subtitle === 'string' ? i.subtitle : '', data: object(i.data) ? i.data : {},

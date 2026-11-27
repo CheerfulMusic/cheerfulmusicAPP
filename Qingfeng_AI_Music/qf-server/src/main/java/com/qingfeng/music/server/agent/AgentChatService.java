@@ -61,7 +61,7 @@ public final class AgentChatService {
     private static final Set<String> CLIENT_MEDIA=Set.of("play","download");
     private static final Set<String> CANCEL_PLAN=Set.of("取消操作","取消确认","算了","不用了","停止后续操作");
     private static final Set<String> LYRIC_TARGET=Set.of("generate_song","generate_lyrics","replace_lyric_line","modify_section","save_lyrics",
-        "confirm_lyrics","rewrite_lyric_line","rewrite_lyric_selection","rhyme_lyric_line","sync_playback_lyrics",
+        "confirm_lyrics","rewrite_lyric_line","apply_lyric_line","rewrite_lyric_selection","rhyme_lyric_line","sync_playback_lyrics",
         "start_quick_creation","create_music_video","publish_to_discover","publish_artist_song","download_lyrics","generation_preflight");
     private static final Set<String> WORK_TARGET=Set.of("set_style","update_music_settings","edit_cover","delete_work","rename_work","update_work",
         "close_checking","retry_archive","remove_artist_song","withdraw_from_discover","retry_quick_creation");
@@ -137,7 +137,9 @@ public final class AgentChatService {
             var history=conversations.listMessagesBefore(owner,conversation,claim.userSeq(),80);
             SongCard current=current(owner);
             Pending pending=pending(history);
+            var lineRequest=AgentLyricLineRequest.resolve(text,current,history);
             var entry=AgentCreationRequest.from(displayedContext==null?null:displayedContext.creationAction(),text,displayedContext==null?null:displayedContext.creationChoice());
+            if(lineRequest!=null&&(displayedContext==null||displayedContext.creationAction()==null))entry=null;
             if(entry!=null && entry.action()==AgentCreationRequest.Action.GENERATE_SONG
                     && (displayedContext==null||displayedContext.creationAction()==null)
                     && !AgentCreationRequest.priceOnly(entry.brief())&&!AgentCreationRequest.paused(entry.brief())
@@ -187,6 +189,9 @@ public final class AgentChatService {
                     throw new DomainException("AGENT_PLAN_STALE","作品或任务状态已变化，之前的操作计划已停止。请重新说明要执行的操作。");
                 authorizedText=pending.authorizedText();
                 plan=new AgentChatModel.Plan(null,Map.of(),"",pending.steps());
+            } else if(lineRequest!=null&&executor("rewrite_lyric_line")!=null) {
+                authorizedText=lineRequest.instruction();
+                plan=lineRequest.plan();
             } else if (songStatus) {
                 plan=new AgentChatModel.Plan("get_current_song",Map.of(),"");
             } else if (videoChoice!=null) {
@@ -245,7 +250,9 @@ public final class AgentChatService {
                     String fast=AgentChatPolicy.currentSocial(text);
                     String lookup=AgentReadOnlyLookup.match(text,capabilities(),false);
                     var libraryCommand=libraryPlan(owner,conversation,text,displayedContext);
+                    var acceptedLine=AgentResultCommand.acceptLatest(text,history);
                     if(exact!=null)plan=new AgentChatModel.Plan("replace_lyric_line",Map.of(),"");
+                    else if(acceptedLine!=null){plan=acceptedLine;librarySelection=plan.orderedSteps().get(0);}
                     else if(lookup!=null)plan=new AgentChatModel.Plan(lookup,Map.of(),"");
                     else if(libraryCommand!=null&&executor(libraryCommand.action())!=null){
                         plan=libraryCommand;
@@ -275,7 +282,7 @@ public final class AgentChatService {
             // Confirmations/continuations already carry a server-frozen object binding.
             boolean resolvedWork=(confirmation||continuation)&&pending.workResolved(),resolvedVersion=(confirmation||continuation)&&pending.versionResolved();
             SongCard resolvedTarget=resolvedWork||resolvedVersion?current:null;
-            DisplayedContext expected=confirmation||continuation||((polish!=null||videoPreview||videoChoice!=null)&&displayedContext==null)?DisplayedContext.forCard(current):displayedContext;
+            DisplayedContext expected=confirmation||continuation||((polish!=null||lineRequest!=null||videoPreview||videoChoice!=null)&&displayedContext==null)?DisplayedContext.forCard(current):displayedContext;
             for(int i=0;i<steps.size();i++) {
                 AgentRequestScope.check();
                 turns.assertActive(owner,conversation,key);
@@ -475,11 +482,13 @@ public final class AgentChatService {
                     AgentRequestScope.check();
                     var observed=conversations.listRecentMessages(owner,conversation,80);var state=conversations.state(owner,conversation);
                     boolean videoQuote="video_capabilities".equals(proposed);
-                    boolean storyboard=videoQuote&&updated!=null&&updated.assetId()!=null
+                    boolean storyboard=videoQuote&&updated!=null&&(updated.assetId()!=null||updated.revisionId()!=null&&updated.lyrics()!=null&&!updated.lyrics().isBlank())
                         &&originalIntent.matches("(?is).*(?:MV|视频|分镜|music video|storyboard).*")&&executor("preview_music_video")!=null;
                     if(videoQuote&&!storyboard)break;
                     if(storyboard&&!sameTarget(current,updated))throw new DomainException("AGENT_MEDIA_TARGET_CHANGED","歌曲或音频版本已切换，请重新查看分镜与报价。");
-                    String followIntent=storyboard?originalIntent+"\n请调用 preview_music_video 交付完整分镜：依据真实时长每30秒一段，结合当前歌词与音乐风格，描述人物、场景、动作和镜头衔接。尚未选择分辨率时省略resolution，系统将返回三档报价。不要提交视频。":originalIntent;
+                    String followIntent=storyboard?originalIntent+(updated.assetId()==null
+                            ?"\n请调用 preview_music_video，结合当前歌词中的具体意象、故事和曲风，写3至6个连贯镜头，描述人物、场景、动作与镜头衔接。当前无音频，只交付创意草稿，不填写时长、assetId、分辨率或报价，不提交视频。"
+                            :"\n请调用 preview_music_video 交付完整分镜：依据真实时长每30秒一段，结合当前歌词与音乐风格，描述人物、场景、动作和镜头衔接。尚未选择分辨率时省略resolution，系统将返回三档报价。不要提交视频。"):originalIntent;
                     var context=new AgentChatModel.Context(followIntent,locale==null?"zh-CN":locale,history(observed),updated,
                         state==null?null:state.currentSongJson(),storyboard?List.of(capability("preview_music_video")):capabilities(),results(observed)).withExecution(execution);
                     AgentChatModel.Plan next;
@@ -605,6 +614,8 @@ public final class AgentChatService {
         if("generate_lyrics".equals(action))args.put("mode",current.revisionId()==null?"regenerate":"rewrite");
     }
     private AgentChatModel.Plan libraryPlan(String owner,String conversation,String text,DisplayedContext displayed){
+        var resultCommand=AgentResultCommand.resolve(text,owner,conversation,conversations);
+        if(resultCommand!=null)return resultCommand;
         var plan=AgentLibraryCommand.parse(text);
         if(plan==null||displayed==null||!(plan.args().get("index") instanceof Integer index))return plan;
         var ref=displayed.workList();
@@ -707,8 +718,8 @@ public final class AgentChatService {
                 return new AgentChatModel.Plan("video_capabilities",Map.of(),"");
         }
         // A plain model reply is never evidence that a write happened.
-        if(chat&&plan.reply()!=null&&plan.reply().matches("(?s).*(?:已打开|已保存|已生成|已经生成|已提交|已开始|已经开始|正在制作|已按.*准备生成).*"))
-            return new AgentChatModel.Plan("chat",Map.of(),"尚未取得该操作的成功结果。请查看当前作品或任务状态；我不会把口头回复当成已经执行。");
+        if(chat&&plan.reply()!=null&&plan.reply().matches("(?s).*(?:已打开|已保存|已生成|已经生成|已提交|已开始|已经开始|正在制作|已按.*准备生成|已列出|已查询|已找到|没有可选音频|没有音频).*"))
+            return new AgentChatModel.Plan("chat",Map.of(),"这一步还没有取得实际结果。你可以查看当前作品的音频或歌词版本，确认后继续；原作品保持原样。");
         return plan;
     }
     private void validatePlan(List<Step> steps) {
@@ -884,9 +895,10 @@ public final class AgentChatService {
             if(!"assistant".equals(m.role())||!AgentMessage.KIND_TEXT.equals(m.kind()))continue;
             var body=json.readTree(m.contentJson());
             var items=body.path("items");
-            if(!items.isArray()||items.isEmpty())continue;
+            if(!items.isArray()||items.isEmpty()&&!body.hasNonNull("action"))continue;
             String kind=body.path("kind").asText("");
-            values.add(Map.of("kind",kind,"items",Set.of("works","memory").contains(kind)?modelWorkList(items):items));
+            values.add(Map.of("kind",kind,"action",body.path("action").asText(""),"messageId",m.id(),
+                "text",body.path("text").asText(""),"items",Set.of("works","memory").contains(kind)?modelWorkList(items):items));
         }
         Collections.reverse(values);return json.writeValueAsString(values);
     }
