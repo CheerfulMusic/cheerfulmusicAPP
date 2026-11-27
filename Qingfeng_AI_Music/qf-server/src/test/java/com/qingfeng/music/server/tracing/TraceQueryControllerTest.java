@@ -55,4 +55,23 @@ class TraceQueryControllerTest {
         assertEquals(400, api.detail("../invalid").getStatusCode().value());
         assertEquals(404, api.detail("missing").getStatusCode().value());
     }
+    @Test void listsAndFiltersConsentedRequestsThenDeletesThem() {
+        login("user");
+        String token = (String) api.grant().getBody().get("token");
+        long generation = store.authorize("user", token);
+        store.add(new TraceRecord("trace-1", "user", "GET", "/api/items", 200,
+                Instant.parse("2026-11-28T01:00:00Z"), 70, List.of()), generation);
+        store.add(new TraceRecord("trace-2", "user", "POST", "/api/orders", 500,
+                Instant.parse("2026-11-29T01:00:00Z"), 100, List.of()), generation);
+        login("viewer");
+        env.setProperty("qingfeng.tracing.viewer-enabled", "true");
+        env.setProperty("qingfeng.tracing.viewer-creator-ids", "viewer");
+        var filtered = api.list(1, 20, "user", "orders", 500, 100, "2026-11-29", "2026-11-29");
+        assertEquals(1, filtered.getBody().get("total"));
+        assertEquals(200, api.detail("trace-2").getStatusCode().value());
+        login("user"); api.withdraw();
+        login("viewer");
+        assertEquals(0, api.list(1, 20, "", "", null, 0, null, null).getBody().get("total"));
+        assertEquals(404, api.detail("trace-2").getStatusCode().value());
+    }
 }
