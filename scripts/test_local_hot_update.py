@@ -9,6 +9,19 @@ import local_hot_update as hot
 
 
 class LocalMainUpdateTest(unittest.TestCase):
+    def test_compatibility_source_requires_an_explicit_ancestor_commit(self):
+        head, pinned = 'a' * 40, 'b' * 40
+        with patch.object(hot, 'git', return_value=head) as git:
+            self.assertEqual(head, hot.target_commit(Path('.'), {}))
+            self.assertEqual(pinned, hot.target_commit(Path('.'), {'compatibleSourceCommit': pinned}))
+            git.assert_called_with(Path('.'), 'merge-base', '--is-ancestor', pinned, head)
+            for invalid in ('main', '', 'b' * 7, True):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    hot.target_commit(Path('.'), {'compatibleSourceCommit': invalid})
+        with patch.object(hot, 'git', side_effect=[head, subprocess.CalledProcessError(1, 'git')]):
+            with self.assertRaises(subprocess.CalledProcessError):
+                hot.target_commit(Path('.'), {'compatibleSourceCommit': pinned})
+
     def test_unchanged_migrations_and_the_disabled_queue_are_compatible(self):
         base = {"migrations": {"V56.sql": "installed"}}
         hot.compatible_migrations(base, base)

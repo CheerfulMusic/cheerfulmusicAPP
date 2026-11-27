@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -56,6 +57,22 @@ def git(root, *args):
 
 def tree(root, ref, name):
     return git(root, "rev-parse", ref + ":" + name)
+
+
+def target_commit(root, config):
+    """An explicit compatibility pin must already belong to local main's history.
+
+    The pin only selects source. Artifact, migration and runtime checks below
+    still apply, so it cannot authorize a new database schema.
+    """
+    current = git(root, "rev-parse", "--verify", "refs/heads/main^{commit}")
+    pinned = config.get("compatibleSourceCommit")
+    if pinned is None:
+        return current
+    if not isinstance(pinned, str) or not re.fullmatch(r"[a-f0-9]{40}", pinned):
+        raise ValueError("compatibleSourceCommit must be a full lowercase commit SHA")
+    git(root, "merge-base", "--is-ancestor", pinned, current)
+    return pinned
 
 
 def checkout(root, slot, commit):
@@ -203,11 +220,14 @@ def prepare(root, config, cache, state, commit):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("watch", "prepare"))
+    parser.add_argument("mode", choices=("watch", "prepare", "target"))
     parser.add_argument("workspace", type=Path)
     args = parser.parse_args()
     root = args.workspace.resolve()
     config = read(root / ".secrets/local-hot-update.json")
+    if args.mode == "target":
+        print(target_commit(root, config))
+        return
     cache = get_cache(root, config)
     state_path = root / ".cache/runtime/local.json"
     run_id = read(state_path)["runId"]
@@ -219,7 +239,8 @@ def main():
         state = read(state_path)
         if state.get("runId") != run_id or state.get("mode") != "production-main":
             return
-        commit = git(root, "rev-parse", "--verify", "refs/heads/main^{commit}")
+        config = read(root / ".secrets/local-hot-update.json")
+        commit = target_commit(root, config)
         if args.mode == "watch" and (commit == last_good or (commit == last_failed and time.monotonic() < retry_at)):
             time.sleep(3)
             continue
@@ -228,9 +249,10 @@ def main():
                 state = read(state_path)
                 if state.get("runId") != run_id:
                     return
-                write(status_path, {"state": "building", "commit": commit})
+                source_mode = "compatible" if config.get("compatibleSourceCommit") else "main"
+                write(status_path, {"state": "building", "commit": commit, "sourceMode": source_mode})
                 plan = prepare(root, config, cache, state, commit)
-                if git(root, "rev-parse", "refs/heads/main") != commit:
+                if target_commit(root, read(root / ".secrets/local-hot-update.json")) != commit:
                     continue
                 write(cache / "plan.json", plan)
                 if args.mode == "prepare":
@@ -242,8 +264,9 @@ def main():
             last_failed = None
             current = read(state_path)
             write(status_path, {"state": "active", "mainCommit": commit, "backendCommit": current["sourceCommit"],
+                                "sourceMode": source_mode, "requestedMainCommit": git(root, "rev-parse", "refs/heads/main"),
                                 "jarSha256": current["jarSha256"], "frontendRoot": current["frontendRoot"]})
-            print("Local main active", commit, flush=True)
+            print("Local", source_mode, "source active", commit, flush=True)
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
             write(status_path, {"state": "failed", "commit": commit, "error": str(exc)})
             if args.mode == "prepare":
