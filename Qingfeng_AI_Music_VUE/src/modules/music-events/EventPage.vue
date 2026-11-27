@@ -57,7 +57,7 @@ async function loadCollections() {
       }))
     } else {
       const [curated, live, published] = await Promise.all([
-        loadEventPlaylist(props.event.recordings),
+        loadEventPlaylist(props.event.recordings, props.event.pinnedRecordingIds),
         loadEventPlaylist(props.event.guestRecordings),
         placement ? loadEditorialPage('summit').then(page => page[placement]) : undefined,
       ])
@@ -65,7 +65,7 @@ async function loadCollections() {
       guests.value = live.tracks
       unavailable.value = (!published && curated.unavailable) || live.unavailable
       if (capture && capture.key === placement) capture.send(curated.unavailable
-        ? undefined : eventPlaylistReferences(props.event.recordings))
+        ? undefined : eventPlaylistReferences(props.event.recordings, props.event.pinnedRecordingIds))
     }
   } finally { loading.value = false }
 }

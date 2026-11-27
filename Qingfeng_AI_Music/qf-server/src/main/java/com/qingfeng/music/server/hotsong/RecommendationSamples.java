@@ -52,6 +52,14 @@ public final class RecommendationSamples {
     }
 
     private static final Map<String, String> OBJECTS = Map.ofEntries(
+        Map.entry("recommendations/nyc-summit-crosstown-at-three-2e84182e9e81-original.mp3", "qingfeng/recommendation-samples/20261128/original/2e84182e9e81/nyc-summit-crosstown-at-three-2e84182e9e81-original.mp3"),
+        Map.entry("recommendations/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/07665451e6d0/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3", "qingfeng/recommendation-samples/20261128/original/e7d2c4adf8bc/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3"),
+        Map.entry("recommendations/nyc-summit-avenue-at-4-am-770d7ebb4e35-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/770d7ebb4e35/nyc-summit-avenue-at-4-am-770d7ebb4e35-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-new-york-feel-right-44f4aca56e11-original.mp3", "qingfeng/recommendation-samples/20261128/original/44f4aca56e11/nyc-summit-new-york-feel-right-44f4aca56e11-original.mp3"),
+        Map.entry("recommendations/nyc-summit-new-york-feel-right-4df0fd7041ce-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/4df0fd7041ce/nyc-summit-new-york-feel-right-4df0fd7041ce-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-you-and-me-455496d7a37a-original.mp3", "qingfeng/recommendation-samples/20261128/original/455496d7a37a/nyc-summit-you-and-me-455496d7a37a-original.mp3"),
+        Map.entry("recommendations/nyc-summit-you-and-me-aafce0998b2d-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/aafce0998b2d/nyc-summit-you-and-me-aafce0998b2d-cover.jpg"),
         Map.entry("recommendations/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3", "qingfeng/recommendation-samples/20261127/original/5e20350ed60f/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3"),
         Map.entry("recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg", "qingfeng/recommendation-samples/20261127/cover/01815718f853/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg"),
         Map.entry("recommendations/nyc-summit-i-crossed-new-york-b9474b5f8aba-original.mp3", "qingfeng/recommendation-samples/20261127/original/b9474b5f8aba/nyc-summit-i-crossed-new-york-b9474b5f8aba-original.mp3"),

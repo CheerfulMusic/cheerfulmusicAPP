@@ -16,11 +16,15 @@ export interface EventTrack {
 
 type Recording = EventRecording | EventMediaRecording
 
-const orderedRecordings = (recordings: readonly Recording[]) => [...recordings]
-  .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+function orderedRecordings(recordings: readonly Recording[], pinnedRecordingIds: readonly string[]) {
+  const pinnedOrder = new Map(pinnedRecordingIds.map((id, index) => [id, index]))
+  const rank = (id: string) => pinnedOrder.get(id) ?? pinnedRecordingIds.length
+  return [...recordings].sort((left, right) =>
+    rank(left.id) - rank(right.id) || Date.parse(right.createdAt) - Date.parse(left.createdAt))
+}
 
-export function eventPlaylistReferences(recordings: readonly Recording[]): EditorialTrack['ref'][] {
-  return orderedRecordings(recordings).map(recording => 'audio' in recording
+export function eventPlaylistReferences(recordings: readonly Recording[], pinnedRecordingIds: readonly string[] = []): EditorialTrack['ref'][] {
+  return orderedRecordings(recordings, pinnedRecordingIds).map(recording => 'audio' in recording
     ? { source: 'SAMPLE', id: recording.id, version: 0 }
     : { source: 'PUBLIC_RELEASE', id: recording.id, version: recording.version })
 }
@@ -37,9 +41,9 @@ export function publishedEventPlaylist(slot: EditorialSlot, originals: readonly 
   })
 }
 
-export async function loadEventPlaylist(recordings: readonly Recording[]) {
+export async function loadEventPlaylist(recordings: readonly Recording[], pinnedRecordingIds: readonly string[] = []) {
   // Event membership comes from the curated release references, independently of the daily charts.
-  const ordered = orderedRecordings(recordings)
+  const ordered = orderedRecordings(recordings, pinnedRecordingIds)
   const results = await Promise.allSettled(ordered.map(async (recording): Promise<EventTrack> => {
     if ('audio' in recording) {
       const { id, title, credit, audio, cover, durationSeconds } = recording

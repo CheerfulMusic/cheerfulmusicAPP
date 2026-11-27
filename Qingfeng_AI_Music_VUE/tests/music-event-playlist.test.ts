@@ -9,27 +9,29 @@ vi.mock('../src/modules/artist/api/discover-song', () => ({ getDiscoverSong: vi.
 afterEach(() => vi.useRealTimers())
 
 it('uses the published order and keeps the first-import references and original media consistent', async () => {
-  const { tracks: originals } = await loadEventPlaylist(newYorkSummit.recordings)
-  const refs = eventPlaylistReferences([...newYorkSummit.recordings].reverse())
+  const { recordings, pinnedRecordingIds } = newYorkSummit
+  const { tracks: originals } = await loadEventPlaylist(recordings, pinnedRecordingIds)
+  const refs = eventPlaylistReferences([...recordings].reverse(), pinnedRecordingIds)
   expect(refs.map(ref => ref.id)).toEqual(originals.map(({ track }) => track.id))
-  const track = { ref: refs[2]!, title: '', artist: '', audio: '', cover: '' }
+  const track = { ref: refs[1]!, title: '', artist: '', audio: '', cover: '' }
   const upload = { ref: { source: 'UPLOADED' as const, id: '29650fee-19f2-4e66-b536-0faa04e92835', version: 0 },
     title: 'Guest song', artist: 'Guest artist', audio: '', cover: '', lyrics: 'Guest lyrics' }
   const release = { enabled: true, version: 1, tracks: [track, upload, { ...track, ref: refs[0]! }] }
   const published = publishedEventPlaylist(release, originals)
-  expect(published.map(item => item.track.title)).toEqual(['I Come to New York', 'Guest song', 'Welcome to New York'])
-  expect(published[0]).toEqual(originals[2])
+  expect(published.map(item => item.track.title)).toEqual(['Crosstown at Three', 'Guest song', 'Avenue at 4 AM'])
+  expect(published[0]).toEqual(originals[1])
   expect(published[1]?.track.lyrics).toBe('Guest lyrics')
   expect(published[1]?.track.audio).toContain('/public/editorial/uploads/')
   expect(publishedEventPlaylist({ ...release, tracks: [] }, originals)).toEqual([])
   expect(publishedEventPlaylist({ ...release, enabled: false }, originals)).toEqual([])
 })
 
-it('loads all six summit masters with their covers and lyrics without using the public recording API', async () => {
+it('loads the summit masters with pinned tracks first and includes their covers and lyrics', async () => {
   vi.mocked(getDiscoverSong).mockClear()
-  const result = await loadEventPlaylist(newYorkSummit.recordings)
+  const result = await loadEventPlaylist(newYorkSummit.recordings, newYorkSummit.pinnedRecordingIds)
   expect(result.unavailable).toBe(false)
   expect(result.tracks.map(({ track }) => track.title)).toEqual([
+    'Avenue at 4 AM', 'Crosstown at Three', 'You and Me', 'New York feel right',
     'Welcome to New York', 'I Crossed New York', 'I Come to New York',
     'Calling My Name', 'Corner of New York', 'New York, Slow Tide',
   ])

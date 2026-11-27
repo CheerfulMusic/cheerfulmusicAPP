@@ -52,5 +52,41 @@
     "createdAt": "2026-11-27T13:05:01.8498992Z",
     "audio": "/media/recommendations/nyc-summit-new-york-slow-tide-9b7fedfb2c7f-original.mp3",
     "cover": "/media/recommendations/nyc-summit-new-york-slow-tide-077b5ef7614a-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-avenue-at-4-am",
+    "title": "Avenue at 4 AM",
+    "credit": "Ace007",
+    "durationSeconds": 274.56,
+    "createdAt": "2026-11-27T16:04:22.260494Z",
+    "audio": "/media/recommendations/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-avenue-at-4-am-770d7ebb4e35-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-crosstown-at-three",
+    "title": "Crosstown at Three",
+    "credit": "Ace007",
+    "durationSeconds": 218.96,
+    "createdAt": "2026-11-27T16:17:58.460889Z",
+    "audio": "/media/recommendations/nyc-summit-crosstown-at-three-2e84182e9e81-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-new-york-feel-right",
+    "title": "New York feel right",
+    "credit": "aug1566",
+    "durationSeconds": 212.8,
+    "createdAt": "2026-11-27T15:26:53.218765Z",
+    "audio": "/media/recommendations/nyc-summit-new-york-feel-right-44f4aca56e11-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-new-york-feel-right-4df0fd7041ce-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-you-and-me",
+    "title": "You and Me",
+    "credit": "aug1566",
+    "durationSeconds": 189.96,
+    "createdAt": "2026-11-27T15:39:09.313512Z",
+    "audio": "/media/recommendations/nyc-summit-you-and-me-455496d7a37a-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-you-and-me-aafce0998b2d-cover.jpg"
   }
 ]

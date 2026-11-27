@@ -25,7 +25,12 @@ class RecommendationOssRedirectTest {
         var redirect = new RecommendationOssRedirect(client, "private-bucket", true, Clock.systemUTC(), cdn);
         var withoutCdn = new RecommendationOssRedirect(client, "private-bucket", true, Clock.systemUTC());
 
-        for (String path : new String[]{audio, cover}) {
+        for (String path : new String[]{
+            audio,
+            cover,
+            "/media/recommendations/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3",
+            "/media/recommendations/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg",
+        }) {
             assertTrue(RecommendationOssRedirect.isSummitMediaPath(path));
             assertEquals("cdn.example.com", redirect.destination(path, "HEAD", false).orElseThrow().getHost());
             assertTrue(redirect.destination(path, "GET", true).orElseThrow().getQuery().startsWith("auth_key="));

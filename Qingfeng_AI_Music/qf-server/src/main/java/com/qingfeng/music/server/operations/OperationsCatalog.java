@@ -12,12 +12,16 @@ import java.util.stream.Stream;
 final class OperationsCatalog implements EditorialCatalog {
     private static final String DEFAULT_COVER = "/media/brand-cover-light.svg";
     private static final List<Track> SUMMIT_TRACKS = List.of(
-            summit("welcome-to-new-york", "Welcome to New York"),
-            summit("i-crossed-new-york", "I Crossed New York"),
-            summit("i-come-to-new-york", "I Come to New York"),
-            summit("calling-my-name", "Calling My Name"),
-            summit("corner-of-new-york", "Corner of New York"),
-            summit("new-york-slow-tide", "New York, Slow Tide"));
+            summit("avenue-at-4-am", "Avenue at 4 AM", "Ace007"),
+            summit("crosstown-at-three", "Crosstown at Three", "Ace007"),
+            summit("you-and-me", "You and Me", "aug1566"),
+            summit("new-york-feel-right", "New York feel right", "aug1566"),
+            summit("welcome-to-new-york", "Welcome to New York", "aug1566"),
+            summit("i-crossed-new-york", "I Crossed New York", "aug1566"),
+            summit("i-come-to-new-york", "I Come to New York", "aug1566"),
+            summit("calling-my-name", "Calling My Name", "aug1566"),
+            summit("corner-of-new-york", "Corner of New York", "aug1566"),
+            summit("new-york-slow-tide", "New York, Slow Tide", "aug1566"));
     private static final List<RecommendationSamples.Song> ORIGINAL_SAMPLES = List.of(
             new RecommendationSamples.Song("love", "把平凡唱给你", "流行", "/media/sample-love-v2-preview-128.mp3"),
             new RecommendationSamples.Song("family", "走了那么远", "流行", "/media/sample-family-v2-preview-128.mp3"),
@@ -86,9 +90,9 @@ final class OperationsCatalog implements EditorialCatalog {
                 song.audio(), cover, null, null, song.genre());
     }
 
-    private static Track summit(String slug, String title) {
+    private static Track summit(String slug, String title, String artist) {
         String id = "nyc-summit-" + slug;
-        return new Track(new TrackRef(Source.SAMPLE, id, 0), title, "aug1566",
+        return new Track(new TrackRef(Source.SAMPLE, id, 0), title, artist,
                 RecommendationSamples.originalAudioPath(id).orElseThrow(),
                 RecommendationSamples.coverPath(id).orElse(DEFAULT_COVER), null, null, null);
     }

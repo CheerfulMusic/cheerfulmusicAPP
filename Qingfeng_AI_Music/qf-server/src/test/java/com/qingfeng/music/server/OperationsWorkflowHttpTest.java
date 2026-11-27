@@ -178,10 +178,12 @@ class OperationsWorkflowHttpTest {
         String slot = "/api/admin/placements/summit.new-york";
         assertTrue(ok(get(visitor, guestFeed)).isEmpty());
         var originals = ok(get(staff, "/api/admin/catalog/tracks?q=&placement=summit.new-york"));
+        assertEquals("Avenue at 4 AM", originals.get(0).path("title").asText());
+        assertEquals("Crosstown at Three", originals.get(1).path("title").asText());
         var originalRefs = new ArrayList<JsonNode>();
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 10; i++) {
             var song = originals.get(i);
-            assertEquals("aug1566", song.path("artist").asText());
+            assertEquals(i < 2 ? "Ace007" : "aug1566", song.path("artist").asText());
             assertTrue(song.path("audio").asText().endsWith("-original.mp3"));
             assertTrue(song.path("cover").asText().endsWith("-cover.jpg"));
             originalRefs.add(song.path("ref"));
@@ -196,7 +198,7 @@ class OperationsWorkflowHttpTest {
         jdbc.update("INSERT INTO ops_uploaded_track (id,title,artist,lyrics,storage_key,uploaded_by,uploaded_at) VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)",
                 uploadId.toString(), "Summit upload", "Test artist", "A line", "oss:" + uploadId + ".mp3",
                 session.path("employee").path("id").asText());
-        var replacement = Map.of("enabled", true, "items", List.of(originalRefs.get(2),
+        var replacement = Map.of("enabled", true, "items", List.of(originalRefs.get(1),
                 Map.of("source", "UPLOADED", "id", uploadId.toString(), "version", 0), originalRefs.get(0)));
         ok(send(staff, "PUT", slot + "/draft", Map.of("expectedDraftRevision", 1,
                 "expectedPublishedVersion", 0, "layout", replacement), "X-CSRF-TOKEN", csrf));
@@ -205,8 +207,8 @@ class OperationsWorkflowHttpTest {
         ok(send(staff, "POST", slot + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
         var published = ok(get(visitor, guestFeed)).path("summit.new-york").path("tracks");
         assertEquals(3, published.size());
-        assertEquals("I Come to New York", published.get(0).path("title").asText());
-        assertEquals("Welcome to New York", published.get(2).path("title").asText());
+        assertEquals("Crosstown at Three", published.get(0).path("title").asText());
+        assertEquals("Avenue at 4 AM", published.get(2).path("title").asText());
         assertTrue(editorial.uploadedTrackVisible(uploadId, true));
         var audio = get(visitor, published.get(1).path("audio").asText());
         assertEquals(302, audio.statusCode());
@@ -214,8 +216,8 @@ class OperationsWorkflowHttpTest {
         assertFalse(ok(get(visitor, PUBLIC)).has("summit.new-york"));
         ok(send(staff, "POST", slot + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));
         var restored = ok(get(visitor, guestFeed)).path("summit.new-york").path("tracks");
-        assertEquals(6, restored.size());
-        for (int i = 0; i < 6; i++) assertEquals(originalRefs.get(i).path("id"), restored.get(i).path("ref").path("id"));
+        assertEquals(originalRefs.size(), restored.size());
+        for (int i = 0; i < originalRefs.size(); i++) assertEquals(originalRefs.get(i).path("id"), restored.get(i).path("ref").path("id"));
         assertFalse(editorial.uploadedTrackVisible(uploadId, true));
     }
 

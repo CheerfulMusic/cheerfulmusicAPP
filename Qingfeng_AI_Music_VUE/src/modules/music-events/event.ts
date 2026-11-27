@@ -36,6 +36,7 @@ export interface MusicEvent {
   date: string
   copy: Record<Locale, { name: string; date: string; guestTitle: string }>
   recordings: readonly (EventRecording | EventMediaRecording)[]
+  pinnedRecordingIds?: readonly string[]
   guestRecordings: readonly EventRecording[]
   artists: readonly EventArtist[]
 }
@@ -56,6 +57,7 @@ export const newYorkSummit: MusicEvent = {
     'zh-CN': { name: '纽约 AI 峰会', date: '2026 年 12 月 9 日', guestTitle: '现场创作作品' },
   },
   recordings: summitRecordings,
+  pinnedRecordingIds: ['nyc-summit-avenue-at-4-am', 'nyc-summit-crosstown-at-three'],
   guestRecordings: [],
   artists: [],
 }
