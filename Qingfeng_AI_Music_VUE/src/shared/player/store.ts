@@ -12,6 +12,8 @@ export interface PlayableTrack {
   provenance?: 'SAMPLE' | 'IMPORTED' | 'GENERATED'
   lyricLines?: readonly LyricLine[]
   lyrics?: string
+  editorialCounts?: { plays: number; likes: number } | null
+  editorialUpload?: boolean
   publication?: Pick<DiscoverSong, 'artistId' | 'stageName' | 'song'>
 }
 export type RepeatMode = 'default' | 'one' | 'list'

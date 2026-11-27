@@ -55,6 +55,7 @@ import static org.mockito.Mockito.*;
         "server.address=127.0.0.1", "qingfeng.operations.local-admin.enabled=true",
         "qingfeng.operations.enabled=true", "qingfeng.distribution.preview-enabled=true", "qingfeng.invite-gate.enabled=false",
         "qingfeng.operations.uploads.enabled=true", "qingfeng.media.staging-directory=target/editorial-test-staging",
+        "qingfeng.operations.song-metrics.enabled=true",
         "qingfeng.cdn.enabled=true", "qingfeng.cdn.domain=https://cdn.example.test", "qingfeng.cdn.key-primary=editorial-test-key"
 })
 @ActiveProfiles("test")
@@ -79,6 +80,77 @@ class OperationsWorkflowHttpTest {
         String hash = new BCryptPasswordEncoder().encode("operations-http-test-only");
         registry.add("qingfeng.operations.local-admin.password-hash", () -> hash);
         registry.add("qingfeng.video.ffmpeg", () -> System.getenv().getOrDefault("QF_EDITORIAL_TEST_FFMPEG", "ffmpeg"));
+    }
+
+    @Test
+    @Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql",
+            "classpath:db/migration/V56__discover_song_community.sql", "classpath:db/optional/public_song_listening.sql"})
+    void songMetricAdjustmentPreservesRealEngagementAndSupportsOwnerSearchAuditAndReset() throws Exception {
+        var browser = browser();
+        var csrf = ok(get(browser, "/api/public/csrf")).path("token").asText();
+        String owner = ok(send(browser, "POST", "/api/public/session", Map.of(), "X-XSRF-TOKEN", csrf)).path("creatorId").asText();
+        var work = works.create(owner, new WorkApi.Draft("", "", "", "", "", "Counter test"));
+        var asset = media.importAudio(owner, work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+        String release = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO artist_profile (creator_id,public_id,stage_name,tagline,published) VALUES (?,?,?,?,TRUE)",
+                owner, UUID.randomUUID().toString(), "Metric owner", "");
+        jdbc.update("""
+                INSERT INTO artist_song_release (id,creator_id,work_id,asset_id,title,version,show_on_profile,published_at,discover_published_at)
+                VALUES (?,?,?,?,?,1,TRUE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """, release, owner, work.id(), asset.id(), "Counter test");
+        jdbc.update("INSERT INTO hot_song_metric (track_id,plays) VALUES (?,4)", "discover:" + release);
+        jdbc.update("INSERT INTO discover_song_like (release_id,release_version,creator_id) VALUES (?,1,?)", release, owner);
+        String share = "songCounterShareFixture00000000000000000000";
+        assertEquals(43, share.length());
+        String shareRow = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO share_link (id,work_id,token_hash,asset_id,title,recipient,message,lyrics,audio_origin,active,created_at,expires_at,
+                                        public_song_id,playback_starts)
+                VALUES (?,?,?,?,?,'','','','UPLOAD',TRUE,CURRENT_TIMESTAMP,?,?,7)
+                """, shareRow, work.id(), shareRow, asset.id(), "Shared counter test",
+                java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(3600)), share);
+        jdbc.update("INSERT INTO listening_reaction (share_id,kind,creator_id) VALUES (?,'like',?)", shareRow, owner);
+
+        var staff = loginStaff();
+        var staffToken = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        String metrics = "/api/admin/song-metrics";
+        assertEquals(401, get(browser(), metrics).statusCode());
+        var found = ok(get(staff, metrics + "?source=RELEASE&owner=" + owner + "&q=Counter")).path("songs");
+        assertEquals(1, found.size());
+        assertEquals(release, found.get(0).path("id").asText());
+        assertEquals(owner, found.get(0).path("ownerId").asText());
+        assertEquals(4, found.get(0).path("real").path("plays").asLong());
+
+        var releaseEdit = Map.of("revision", 0, "plays", 80, "likes", 12, "reason", "Isolated test correction");
+        assertEquals(403, send(staff, "PUT", metrics + "/RELEASE/" + release, releaseEdit, null, null).statusCode());
+        var adjusted = ok(send(staff, "PUT", metrics + "/RELEASE/" + release, releaseEdit, "X-CSRF-TOKEN", staffToken));
+        assertEquals(80, adjusted.path("displayed").path("plays").asLong());
+        assertEquals(1, adjusted.path("real").path("likes").asLong());
+        assertEquals(409, send(staff, "PUT", metrics + "/RELEASE/" + release, releaseEdit, "X-CSRF-TOKEN", staffToken).statusCode());
+        var visitor = browser();
+        var data = ok(get(visitor, "/api/public/discover/songs/" + release + "/1"));
+        assertEquals(80, data.path("release").path("plays").asLong());
+        assertEquals(12, data.path("likes").path("count").asLong());
+        assertFalse(data.path("likes").path("liked").asBoolean());
+        assertEquals(4L, jdbc.queryForObject("SELECT plays FROM hot_song_metric WHERE track_id=?", Long.class, "discover:" + release));
+        assertEquals(1, ok(get(staff, metrics + "/RELEASE/" + release + "/history")).size());
+        ok(send(staff, "PUT", metrics + "/RELEASE/" + release, Map.of("revision", 1, "reset", true, "reason", "Reset"),
+                "X-CSRF-TOKEN", staffToken));
+        assertEquals(4, ok(get(browser, "/api/public/discover/songs/" + release + "/1")).path("release").path("plays").asLong());
+
+        assertEquals(1, ok(get(staff, metrics + "?source=SHARE&owner=" + owner + "&q=" + share)).path("songs").size());
+        ok(send(staff, "PUT", metrics + "/SHARE/" + share, Map.of("revision", 0, "plays", 17, "likes", 3, "reason", "Share correction"),
+                "X-CSRF-TOKEN", staffToken));
+        data = ok(get(browser, "/api/songs/" + share + "/community"));
+        assertEquals(17, data.path("plays").asLong());
+        assertEquals(3, data.path("likes").asLong());
+        assertEquals(7L, jdbc.queryForObject("SELECT playback_starts FROM share_link WHERE id=?", Long.class, shareRow));
+
+        ok(send(staff, "PUT", metrics + "/SAMPLE/after-midnight", Map.of("revision", 0, "plays", 20, "likes", 2, "reason", "Sample correction"),
+                "X-CSRF-TOKEN", staffToken));
+        var sample = ok(send(browser, "POST", "/api/public/hot-songs/after-midnight/play", null, null, null));
+        assertEquals(21, sample.path("plays").asLong());
+        assertEquals(2, sample.path("likes").asLong());
     }
 
     @Test

@@ -34,7 +34,7 @@ export function publishedEventPlaylist(slot: EditorialSlot, originals: readonly 
   return slot.tracks.map(item => {
     if (item.ref.source === 'SAMPLE') {
       const original = originals.find(({ track }) => track.id === item.ref.id)
-      if (original) return original
+      if (original) return item.counts ? { ...original, track: { ...original.track, editorialCounts: item.counts } } : original
     }
     const track = editorialPreviewTrack(item, [])
     return { track, credit: item.artist, durationSeconds: track.durationSeconds }

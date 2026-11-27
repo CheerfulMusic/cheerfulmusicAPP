@@ -9,7 +9,9 @@ import { usePlayer } from '../../shared/player/store'
 import BrandLogo from '../../shared/ui/BrandLogo.vue'
 import NavIcon from '../../shared/ui/NavIcon.vue'
 import PlaybackIcon from '../../shared/ui/PlaybackIcon.vue'
+import EditorialCounts from '../../shared/ui/EditorialCounts.vue'
 import { useDiscoverCoverFallback } from '../artist/model/discover-shelves'
+import { hotStat, loadHotSongs } from '../home/model/hot-songs'
 import nightStreet from '../../assets/discover/song-covers/rain-through-your-street.webp'
 import EventArtists from './EventArtists.vue'
 import { eventPublicUrl, type MusicEvent } from './event'
@@ -69,7 +71,14 @@ async function loadCollections() {
     }
   } finally { loading.value = false }
 }
-onMounted(() => { void loadCollections() })
+onMounted(() => { void loadCollections(); void loadHotSongs() })
+
+function displayCounts(track: EventTrack['track']) {
+  if (track.editorialCounts) return track.editorialCounts
+  if (track.publication || track.editorialUpload) return undefined
+  const stat = hotStat(track.id)
+  return stat.plays || stat.likes ? stat : undefined
+}
 
 function playing(item: EventTrack) {
   return player.current?.audio === item.track.audio && (player.playing || player.starting)
@@ -175,7 +184,9 @@ async function openQr() {
                 <button type="button" class="event-track" :aria-label="t(playing(item) ? '暂停 {title}' : '试听 {title}', { title: item.track.title })" @click="play(item, playlist)">
                   <span class="event-track-number" aria-hidden="true">{{ index + 1 }}</span>
                   <img :src="item.track.cover" alt="" width="44" height="44" loading="lazy" @error="useDiscoverCoverFallback">
-                  <span class="event-track-name"><strong>{{ item.track.title }}</strong><small>{{ showSamples ? t(item.credit) : item.credit }}</small></span>
+                  <span class="event-track-name"><strong>{{ item.track.title }}</strong><small>{{ showSamples ? t(item.credit) : item.credit }}
+                    <template v-if="displayCounts(item.track)"> · <EditorialCounts :counts="displayCounts(item.track)!" /></template>
+                  </small></span>
                   <span v-if="duration(item.durationSeconds)" class="event-track-time">{{ duration(item.durationSeconds) }}</span>
                   <span class="event-track-play"><PlaybackIcon :playing="playing(item)" /></span>
                 </button>

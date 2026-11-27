@@ -22,12 +22,14 @@ public class EditorialPublicController {
     private final ObjectProvider<EditorialService> editorial;
     private final InviteGateService inviteGate;
     private final ObjectProvider<EditorialUploads> uploads;
+    private final ObjectProvider<SongMetricAdjustments> metrics;
 
     public EditorialPublicController(ObjectProvider<EditorialService> editorial, InviteGateService inviteGate,
-                                     ObjectProvider<EditorialUploads> uploads) {
+                                     ObjectProvider<EditorialUploads> uploads, ObjectProvider<SongMetricAdjustments> metrics) {
         this.editorial = editorial;
         this.inviteGate = inviteGate;
         this.uploads = uploads;
+        this.metrics = metrics;
     }
 
     @GetMapping("/api/public/editorial/uploads/{id}/audio")
@@ -59,8 +61,11 @@ public class EditorialPublicController {
         if (!EditorialService.supportsSurface(surface))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var service = editorial.getIfAvailable();
+        var published = service == null ? Map.<String, EditorialService.Slot>of()
+                : service.published(surface, publicAudience || publicVisitor(request));
+        var adjusted = metrics.getIfAvailable();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(service == null ? Map.of() : service.published(surface, publicAudience || publicVisitor(request)));
+                .body(adjusted == null ? published : adjusted.withEditorialCounts(published));
     }
 
     private boolean publicVisitor(HttpServletRequest request) {

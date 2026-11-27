@@ -170,7 +170,7 @@ async function refreshEditorial(publicAudience = false) {
 function editorialRow(item: EditorialTrack): DiscoverShelfTrack {
   if (item.ref.source === 'SAMPLE') {
     const curated = [...vocalPerformanceRows, ...discoverJazzRows, ...discoverRockRows].find(row => row.track.id === item.ref.id)
-    if (curated) return curated
+    if (curated) return item.counts ? { ...curated, track: { ...curated.track, editorialCounts: item.counts } } : curated
   }
   const track = withDiscoverPreviewCover(editorialPreviewTrack(item, previewTracks.value))
   return { track, stageName: item.artist, artistId: item.artistId ?? undefined,

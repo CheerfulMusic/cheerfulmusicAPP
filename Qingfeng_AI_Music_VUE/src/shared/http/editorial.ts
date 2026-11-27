@@ -19,6 +19,7 @@ export interface EditorialTrack {
   coverVersion?: string | null
   genre?: string
   lyrics?: string | null
+  counts?: { plays: number; likes: number } | null
 }
 export interface EditorialSlot { enabled: boolean; version: number; tracks: EditorialTrack[]; evaluatedAt?: string | null; nextChangeAt?: string | null }
 export type EditorialPage = Record<string, EditorialSlot>

@@ -56,7 +56,8 @@ public class OperationsPreviewFixture {
         new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql"),
                 new ClassPathResource("db/operations/V2__carousel_banner_images.sql"),
                 new ClassPathResource("db/operations/V3__uploaded_tracks.sql"),
-                new ClassPathResource("db/operations/V4__summit_playlist.sql")).execute(source);
+                new ClassPathResource("db/operations/V4__summit_playlist.sql"),
+                new ClassPathResource("db/operations/V5__song_metric_adjustments.sql")).execute(source);
         var identity = new PreviewIdentity();
         try {
             new JdbcTemplate(source).update("""

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { locale, t } from '../../../shared/i18n'
 import { usePlayer } from '../../../shared/player/store'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
+import EditorialCounts from '../../../shared/ui/EditorialCounts.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { discoverSongHref } from '../api/discover-song'
 import { useDiscoverCoverFallback, type DiscoverShelfTrack } from '../model/discover-shelves'
@@ -59,6 +60,7 @@ function clock(seconds: number) {
             <span v-else-if="row.stageName" class="track-artist">{{ row.stageName }}</span>
             <span v-if="showPlays && row.plays !== undefined" class="track-count"><NavIcon name="play" />{{ formatCount.format(row.plays) }}</span>
           </span>
+          <EditorialCounts v-if="row.track.editorialCounts" class="track-meta" :counts="row.track.editorialCounts" />
           <span v-if="props.variant === 'compact'" class="track-progress" aria-hidden="true">
             <progress :value="isCurrent(row) ? player.time : 0" :max="(isCurrent(row) && player.duration) || row.durationSeconds || 1" />
             {{ clock(isCurrent(row) ? player.time : 0) }} / {{ isCurrent(row) && player.duration ? clock(player.duration) : row.durationSeconds ? clock(row.durationSeconds) : '—' }}

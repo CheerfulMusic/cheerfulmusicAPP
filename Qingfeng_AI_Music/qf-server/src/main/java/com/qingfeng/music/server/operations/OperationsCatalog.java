@@ -84,6 +84,14 @@ final class OperationsCatalog implements EditorialCatalog {
         return Stream.concat(RecommendationSamples.SONGS.stream(), ORIGINAL_SAMPLES.stream());
     }
 
+    static List<Track> metricSamples() {
+        return Stream.concat(Stream.concat(RecommendationSamples.playbackSongs(), ORIGINAL_SAMPLES.stream())
+                        .map(OperationsCatalog::sample), SUMMIT_TRACKS.stream())
+                .collect(java.util.stream.Collectors.toMap(track -> track.ref().id(), track -> track,
+                        (first, duplicate) -> first, java.util.LinkedHashMap::new))
+                .values().stream().toList();
+    }
+
     private static Track sample(RecommendationSamples.Song song) {
         var cover = RecommendationSamples.coverPath(song.id()).orElse(DEFAULT_COVER);
         return new Track(new TrackRef(Source.SAMPLE, song.id(), 0), song.title(), "Cheerful Music",

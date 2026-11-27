@@ -10,6 +10,14 @@ export type Layout = { enabled: boolean; items: Ref[]; publicItems?: Ref[] | nul
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
 export type Release = { key: string; version: number; actor: string; publishedAt: string; restoredFrom: number | null; layout: Layout }
 export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean }
+export type SongMetricSource = 'RELEASE' | 'SHARE' | 'SAMPLE' | 'UPLOAD'
+export type SongCounts = { plays: number; likes: number }
+export type SongMetric = { source: SongMetricSource; id: string; title: string; ownerId: string | null; artist: string
+  real: SongCounts; displayed: SongCounts; revision: number; adjusted: boolean }
+export type SongMetricPage = { songs: SongMetric[]; hasMore: boolean }
+export type SongMetricEdit = { revision: number; plays?: number; likes?: number; reset: boolean; reason: string }
+export type SongMetricChange = { revision: number; actor: string; at: string; reason: string
+  real: SongCounts; before: SongCounts; after: SongCounts }
 export type Payment = { orderId: string; userId: string; channel: string; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
@@ -68,6 +76,9 @@ export type Version = { expectedDraftRevision: number; expectedPublishedVersion:
 export interface OperationsClient {
   session(): Promise<Employee>
   logout(): Promise<void>
+  songMetrics?(source: SongMetricSource, q: string, owner: string, page: number): Promise<SongMetricPage>
+  editSongMetric?(source: SongMetricSource, id: string, edit: SongMetricEdit): Promise<SongMetric>
+  songMetricHistory?(source: SongMetricSource, id: string, page: number): Promise<SongMetricChange[]>
   placements(): Promise<Placement[]>
   search(query: string, placement?: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>

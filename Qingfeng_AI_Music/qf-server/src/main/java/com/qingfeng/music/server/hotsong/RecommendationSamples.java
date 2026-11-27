@@ -47,8 +47,11 @@ public final class RecommendationSamples {
         new Song("your-side-of-the-tape", "Your Side of the Tape", "摇滚", "/media/recommendations/your-side-of-the-tape-746cee268a24-preview-128.mp3"));
 
     public static Optional<Song> playbackSong(String id) {
-        return java.util.stream.Stream.concat(SONGS.stream(), DISCOVER_ROCK.stream())
-                .filter(song -> song.id().equals(id)).findFirst();
+        return playbackSongs().filter(song -> song.id().equals(id)).findFirst();
+    }
+
+    public static java.util.stream.Stream<Song> playbackSongs() {
+        return java.util.stream.Stream.concat(SONGS.stream(), DISCOVER_ROCK.stream());
     }
 
     private static final Map<String, String> OBJECTS = Map.ofEntries(

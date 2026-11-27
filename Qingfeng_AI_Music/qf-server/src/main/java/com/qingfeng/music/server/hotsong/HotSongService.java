@@ -1,6 +1,9 @@
 package com.qingfeng.music.server.hotsong;
 
 import com.qingfeng.music.common.exception.DomainException;
+import com.qingfeng.music.server.operations.SongMetricAdjustments;
+import com.qingfeng.music.server.operations.SongMetricAdjustments.Counts;
+import com.qingfeng.music.server.operations.SongMetricAdjustments.Source;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -41,31 +44,44 @@ public class HotSongService {
     public record Reactions(List<String> liked, List<String> favorited) {}
 
     private final JdbcTemplate db;
+    private final SongMetricAdjustments metrics;
 
-    public HotSongService(JdbcTemplate db) { this.db = db; }
+    public HotSongService(JdbcTemplate db, SongMetricAdjustments metrics) {
+        this.db = db;
+        this.metrics = metrics;
+    }
 
     /** 首页只需要聚合数字；没有记录时返回 0，不写空行。 */
     public List<Stat> stats() {
+        var ids = new java.util.LinkedHashSet<>(TRACKS);
+        ids.addAll(metrics.adjustedSampleIds());
         Map<String, Stat> found = new LinkedHashMap<>();
-        String placeholders = String.join(",", Collections.nCopies(TRACKS.size(), "?"));
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
         for (var row : db.queryForList("SELECT " + COLUMNS + " FROM hot_song_metric WHERE track_id IN (" + placeholders + ")",
-                TRACKS.toArray())) {
+                ids.toArray())) {
             var stat = new Stat(text(row.get("track_id")), number(row.get("plays")),
                     number(row.get("likes")), number(row.get("favorites")), number(row.get("comments")));
             found.put(stat.trackId(), stat);
         }
         List<Stat> result = new ArrayList<>();
-        for (var track : TRACKS) result.add(found.getOrDefault(track, new Stat(track, 0, 0, 0, 0)));
+        var adjustments = metrics.getAll(Source.SAMPLE, ids);
+        for (var track : ids) result.add(display(found.getOrDefault(track, new Stat(track, 0, 0, 0, 0)), adjustments.get(track)));
         return result;
     }
 
     public Stat stat(String trackId) {
         requireTrack(trackId);
         var rows = db.queryForList("SELECT " + COLUMNS + " FROM hot_song_metric WHERE track_id=?", trackId);
-        if (rows.isEmpty()) return new Stat(trackId, 0, 0, 0, 0);
-        var row = rows.get(0);
-        return new Stat(trackId, number(row.get("plays")), number(row.get("likes")),
+        var row = rows.isEmpty() ? Map.<String, Object>of() : rows.get(0);
+        var raw = new Stat(trackId, number(row.get("plays")), number(row.get("likes")),
                 number(row.get("favorites")), number(row.get("comments")));
+        return display(raw, metrics.get(Source.SAMPLE, trackId));
+    }
+
+    private static Stat display(Stat raw, SongMetricAdjustments.Adjustment adjustment) {
+        if (adjustment == null) return raw;
+        var visible = adjustment.display(new Counts(raw.plays(), raw.likes()));
+        return new Stat(raw.trackId(), visible.plays(), visible.likes(), raw.favorites(), raw.comments());
     }
 
     /** 每次开始播放 +1；前端已按会话去重，这里只保证并发下不丢计数。 */

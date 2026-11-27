@@ -2,6 +2,18 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "SongMetricsController",
+      "source": "com/qingfeng/music/server/operations/SongMetricsController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/song-metrics\")",
+        "@GetMapping",
+        "@PutMapping(\"/{source}/{id}\")",
+        "@GetMapping(\"/{source}/{id}/history\")"
+      ],
+      "mode": "native",
+      "flows": ["Employee-only review and adjustment of public song counters through the operations dashboard"]
+    },
+    {
       "controller": "DistributionLocalAcceptanceController",
       "source": "com/qingfeng/preview/DistributionLocalAcceptanceController.java",
       "mappingDeclarations": [

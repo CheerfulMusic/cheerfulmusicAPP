@@ -137,6 +137,7 @@ public class ArtistProfileService {
                     rs.getTimestamp("discover_published_at").toInstant(), rs.getString("genre"), rs.getLong("plays"));
 
     private final JdbcTemplate db;
+    private final com.qingfeng.music.server.operations.SongMetricAdjustments songMetrics;
     private final IdentityApi identity;
     private final LogtoIdentityService logto;
     private final MediaApi media;
@@ -149,7 +150,17 @@ public class ArtistProfileService {
     public ArtistProfileService(JdbcTemplate db, IdentityApi identity, LogtoIdentityService logto,
                                 MediaApi media, SharedMediaAccess audio, SharedCoverAccess covers,
                                 com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository playbackLyrics) {
+        this(db, identity, logto, media, audio, covers, playbackLyrics,
+                new com.qingfeng.music.server.operations.SongMetricAdjustments(db, false));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ArtistProfileService(JdbcTemplate db, IdentityApi identity, LogtoIdentityService logto,
+                                MediaApi media, SharedMediaAccess audio, SharedCoverAccess covers,
+                                com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository playbackLyrics,
+                                com.qingfeng.music.server.operations.SongMetricAdjustments songMetrics) {
         this.db = db;
+        this.songMetrics = songMetrics;
         this.identity = identity;
         this.logto = logto;
         this.media = media;
@@ -441,14 +452,14 @@ public class ArtistProfileService {
                 : DISCOVER_ORDER_NEWEST;
         // Keep legacy 'pop' searches inclusive of international pop.
         String genreFilter = "pop".equals(genre) ? " IN (?, 'global-pop')" : "=?";
-        var songs = discoverSongs("COALESCE(m.plays,0)", (featured ? " AND r.discover_featured=TRUE" : "") + """
+        var songs = discoverSongs(discoverDisplayPlays(), (featured ? " AND r.discover_featured=TRUE" : "") + """
                  AND (LOWER(r.title) LIKE ? ESCAPE '!' OR LOWER(p.stage_name) LIKE ? ESCAPE '!')
                  AND (?='' OR
                 """ + DISCOVER_GENRE + genreFilter + ")" + order + " LIMIT ? OFFSET ?",
                 keyword, keyword, genre, genre, pageSize + 1, offset);
         var artists = offset == 0 ? db.query("""
-                SELECT p.public_id,p.stage_name,p.avatar_key,COUNT(*) AS songs,COALESCE(SUM(m.plays),0) AS plays
-                """ + DISCOVER_JOINS + listingVisibility() + """
+                SELECT p.public_id,p.stage_name,p.avatar_key,COUNT(*) AS songs,COALESCE(SUM(
+                """ + discoverDisplayPlays() + "),0) AS plays " + DISCOVER_JOINS + discoverMetricJoin() + listingVisibility() + """
                 GROUP BY p.public_id,p.stage_name,p.avatar_key
                 ORDER BY plays DESC,songs DESC,p.public_id LIMIT 12
                 """, (rs, row) -> new DiscoverArtist(rs.getString("public_id"), rs.getString("stage_name"),
@@ -460,13 +471,13 @@ public class ArtistProfileService {
     public DiscoverShelves discoverShelves() {
         var genres = new LinkedHashMap<String, List<DiscoverSong>>();
         for (String genre : List.of("electronic", "global-pop", "folk", "rock", "jazz-soul")) {
-            genres.put(genre, discoverSongs("COALESCE(m.plays,0)", " AND " + DISCOVER_GENRE + "=?"
+            genres.put(genre, discoverSongs(discoverDisplayPlays(), " AND " + DISCOVER_GENRE + "=?"
                     + DISCOVER_ORDER_NEWEST + " LIMIT 12", genre));
         }
         if (!discoverShelfStorageReady()) return new DiscoverShelves(false, List.of(), List.of(), genres);
 
         var today = discoverChart();
-        var vocal = discoverSongs("COALESCE(m.plays,0)", """
+        var vocal = discoverSongs(discoverDisplayPlays(), """
                  AND EXISTS (SELECT 1 FROM discover_vocal_approval a
                              WHERE a.release_id=r.id AND a.release_version=r.version)
                 """ + DISCOVER_ORDER_NEWEST + " LIMIT 12");
@@ -493,8 +504,16 @@ public class ArtistProfileService {
     private List<DiscoverSong> queryDiscoverSongs(String playExpression, String join, String tail, Object... args) {
         return db.query("""
                 SELECT p.public_id,p.stage_name,r.id,r.version,r.title,r.cover_id,r.discover_published_at,
-                """ + playExpression + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + join + listingVisibility() + tail,
+                """ + playExpression + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + discoverMetricJoin() + join + listingVisibility() + tail,
                 DISCOVER_SONG_ROW, args);
+    }
+
+    private String discoverDisplayPlays() {
+        return songMetrics.enabled() ? "GREATEST(0,COALESCE(m.plays,0)+COALESCE(sm.plays_offset,0))" : "COALESCE(m.plays,0)";
+    }
+
+    private String discoverMetricJoin() {
+        return songMetrics.enabled() ? " LEFT JOIN ops_song_metric_adjustment sm ON sm.song_source='RELEASE' AND sm.song_id=r.id " : "";
     }
 
     // The app also runs against installations whose Flyway target predates these shelves.
@@ -567,8 +586,7 @@ public class ArtistProfileService {
         return db.query("""
                 SELECT p.public_id,p.stage_name,r.id,r.version,r.title,r.cover_id,r.discover_published_at,
                        r.creator_id,r.asset_id,a.duration_s,g.lyrics,
-                       COALESCE(m.plays,0) AS plays,
-                """ + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + """
+                """ + discoverDisplayPlays() + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + discoverMetricJoin() + """
                 LEFT JOIN generation_task g ON g.id=a.generation_task_id AND g.work_id=r.work_id
                 """ + DISCOVER_VISIBLE + """
                 AND r.id=? AND r.version=?

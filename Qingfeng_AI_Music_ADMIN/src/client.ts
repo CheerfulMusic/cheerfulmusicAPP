@@ -1,4 +1,4 @@
-import type { ChannelSettings, Distribution, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -26,6 +26,7 @@ export function serverClient(): OperationsClient {
 
   const placement = (key: string) => '/placements/' + encodeURIComponent(key)
   const order = (id: string) => '/distribution/orders/' + encodeURIComponent(id)
+  const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   return {
     async session() {
       const session = await call<{ employee: Employee; csrfToken: string }>('/session')
@@ -33,6 +34,9 @@ export function serverClient(): OperationsClient {
       return session.employee
     },
     logout: () => call<void>('/auth/logout', 'POST'),
+    songMetrics: (source, q, owner, page) => call<SongMetricPage>('/song-metrics?' + new URLSearchParams({ source, q, owner, page: String(page) })),
+    editSongMetric: (source, id, edit) => call<SongMetric>(metric(source, id), 'PUT', edit),
+    songMetricHistory: (source, id, page) => call<SongMetricChange[]>(metric(source, id) + '/history?page=' + page),
     placements: () => call<Placement[]>('/placements'),
     search: (q, placement = '') => call<Track[]>('/catalog/tracks?' + new URLSearchParams({ q, placement })),
     resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),

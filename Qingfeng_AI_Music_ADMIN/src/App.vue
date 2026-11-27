@@ -8,6 +8,7 @@ import DistributionView from './DistributionView.vue'
 import ChannelView from './ChannelView.vue'
 import WorkbenchTodos from './WorkbenchTodos.vue'
 import FailedDeliveryView from './FailedDeliveryView.vue'
+import SongMetricsView from './SongMetricsView.vue'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
@@ -46,6 +47,7 @@ const groups = [
     { key: 'playlists', name: '风格歌单', icon: '♫' },
     { key: 'trending', name: '首页热歌', icon: '♬' },
     { key: 'summit', name: '峰会歌单', icon: '♫' },
+    { key: 'song-metrics', name: '歌曲数据', icon: '▥' },
     { key: 'history', name: '发布记录', icon: '▤' },
   ] },
   { label: '全球发行', links: [
@@ -59,7 +61,8 @@ const groups = [
 const links = groups.flatMap(group => group.links)
 const active = computed(() => links.find(link => link.key === page.value) ?? links[0]!)
 const syncPage = () => { hash.value = location.hash.slice(1) }
-const isEditorial = computed(() => groups[1]!.links.some(link => link.key === active.value.key))
+const isEditorial = computed(() => active.value.key !== 'song-metrics' && groups[1]!.links.some(link => link.key === active.value.key))
+const canAdjustMetrics = computed(() => !!(employee.value?.canEdit && employee.value.canPublish && client.value.songMetrics))
 
 async function load() {
   loading.value = true
@@ -101,7 +104,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         <section v-for="group in groups" :key="group.label">
           <p v-if="group.label" class="group-label">{{ group.label }}</p>
           <template v-for="link in group.links" :key="link.key">
-            <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
+            <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'song-metrics' || canAdjustMetrics) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
               :aria-current="active.key === link.key ? 'page' : undefined" :class="{ selected: active.key === link.key }">
               <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.name }}
             </a>
@@ -116,6 +119,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       <div class="trail">运营后台 <span>›</span> {{ active.name }} <span v-if="demo" class="demo">本地演示</span></div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <EditorialView v-if="isEditorial" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
+      <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
       <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="hash"
         :client="client" :order-id="focusedOrder" :initial-issue="issue" :can-review="employee.canReviewDistribution" @expired="sessionExpired" />
       <DistributionView v-else-if="active.key === 'distribution' && employee.canReviewDistribution"
@@ -128,7 +132,9 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         <WorkbenchTodos v-if="active.key === 'workspace'" :client="client" :employee="employee" @expired="sessionExpired" />
         <div v-if="active.key === 'workspace'" class="workbench">
           <section class="panel"><h2>内容运营</h2><div class="work-list">
-            <a v-for="link in groups[1]!.links" :key="link.key" :href="'#' + link.key">{{ link.name }} <span>→</span></a>
+            <template v-for="link in groups[1]!.links" :key="link.key">
+              <a v-if="link.key !== 'song-metrics' || canAdjustMetrics" :href="'#' + link.key">{{ link.name }} <span>→</span></a>
+            </template>
           </div></section>
           <section class="panel"><h2>发行与财务</h2><div class="work-list">
             <a v-if="employee.canReviewDistribution" href="#distribution">全球发行申请 <span>→</span></a><a href="#channels">发行渠道 <span>→</span></a>

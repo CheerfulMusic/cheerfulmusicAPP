@@ -22,11 +22,21 @@ public interface EditorialCatalog {
         public TrackRef(Source source, String id, long version) { this(source, id, version, null, null, null); }
     }
 
+    record Counts(long plays, long likes) {}
+
     record Track(TrackRef ref, String title, String artist, String audio, String cover,
-                 String artistId, String coverVersion, String genre, String lyrics) {
+                 String artistId, String coverVersion, String genre, String lyrics, Counts counts) {
+        public Track(TrackRef ref, String title, String artist, String audio, String cover,
+                     String artistId, String coverVersion, String genre, String lyrics) {
+            this(ref, title, artist, audio, cover, artistId, coverVersion, genre, lyrics, null);
+        }
         public Track(TrackRef ref, String title, String artist, String audio, String cover,
                      String artistId, String coverVersion, String genre) {
             this(ref, title, artist, audio, cover, artistId, coverVersion, genre, null);
+        }
+
+        public Track withCounts(Counts counts) {
+            return new Track(ref, title, artist, audio, cover, artistId, coverVersion, genre, lyrics, counts);
         }
     }
 
