@@ -52,6 +52,16 @@ public final class RecommendationSamples {
     }
 
     private static final Map<String, String> OBJECTS = Map.ofEntries(
+        Map.entry("recommendations/nyc-summit-avenue-at-4-am-artwork-07a702c75de4-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/07a702c75de4/nyc-summit-avenue-at-4-am-artwork-07a702c75de4-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-crosstown-at-three-artwork-2fcbcba5717b-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/2fcbcba5717b/nyc-summit-crosstown-at-three-artwork-2fcbcba5717b-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-you-and-me-artwork-696b37216279-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/696b37216279/nyc-summit-you-and-me-artwork-696b37216279-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-new-york-feel-right-artwork-bf8a45a44332-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/bf8a45a44332/nyc-summit-new-york-feel-right-artwork-bf8a45a44332-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-welcome-to-new-york-artwork-ac9525df6bc0-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/ac9525df6bc0/nyc-summit-welcome-to-new-york-artwork-ac9525df6bc0-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-i-crossed-new-york-artwork-aaecf17a2f9d-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/aaecf17a2f9d/nyc-summit-i-crossed-new-york-artwork-aaecf17a2f9d-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-i-come-to-new-york-artwork-147eba53e95b-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/147eba53e95b/nyc-summit-i-come-to-new-york-artwork-147eba53e95b-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-calling-my-name-artwork-94ac8f3d4bf2-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/94ac8f3d4bf2/nyc-summit-calling-my-name-artwork-94ac8f3d4bf2-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-corner-of-new-york-artwork-19eae3899b24-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/19eae3899b24/nyc-summit-corner-of-new-york-artwork-19eae3899b24-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-new-york-slow-tide-artwork-3fe076dfbe6d-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/3fe076dfbe6d/nyc-summit-new-york-slow-tide-artwork-3fe076dfbe6d-cover.jpg"),
         Map.entry("recommendations/nyc-summit-crosstown-at-three-2e84182e9e81-original.mp3", "qingfeng/recommendation-samples/20261128/original/2e84182e9e81/nyc-summit-crosstown-at-three-2e84182e9e81-original.mp3"),
         Map.entry("recommendations/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/07665451e6d0/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg"),
         Map.entry("recommendations/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3", "qingfeng/recommendation-samples/20261128/original/e7d2c4adf8bc/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3"),
@@ -192,6 +202,13 @@ public final class RecommendationSamples {
     public static Optional<String> coverPath(String id) {
         var versioned = "sample-" + id + "-v1-cover.jpg";
         if (OBJECTS.containsKey(versioned)) return Optional.of("/media/" + versioned);
+        if (id.startsWith("nyc-summit-")) {
+            return hashedCoverPath(id + "-artwork").or(() -> hashedCoverPath(id));
+        }
+        return hashedCoverPath(id);
+    }
+
+    private static Optional<String> hashedCoverPath(String id) {
         var hashed = java.util.regex.Pattern.compile("recommendations/" + java.util.regex.Pattern.quote(id) + "-[0-9a-f]{12}-cover\\.jpg");
         return OBJECTS.keySet().stream().filter(name -> hashed.matcher(name).matches()).sorted()
                 .findFirst().map(name -> "/media/" + name);

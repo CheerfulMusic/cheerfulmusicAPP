@@ -20,6 +20,9 @@ class RecommendationOssRedirectTest {
     @Test void summitAssetsRequireCdnAndOnlyAllowKnownPaths() {
         String audio = "/media/recommendations/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3";
         String cover = "/media/recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg";
+        String artwork = "/media/recommendations/nyc-summit-avenue-at-4-am-artwork-07a702c75de4-cover.jpg";
+        assertEquals(artwork, com.qingfeng.music.server.hotsong.RecommendationSamples
+                .coverPath("nyc-summit-avenue-at-4-am").orElseThrow());
         var cdn = new MediaCdnSigner(true, "https://cdn.example.com", "test-key", "", 600, "0", "", "");
         OSS client = mock(OSS.class);
         var redirect = new RecommendationOssRedirect(client, "private-bucket", true, Clock.systemUTC(), cdn);
@@ -28,6 +31,7 @@ class RecommendationOssRedirectTest {
         for (String path : new String[]{
             audio,
             cover,
+            artwork,
             "/media/recommendations/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3",
             "/media/recommendations/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg",
         }) {

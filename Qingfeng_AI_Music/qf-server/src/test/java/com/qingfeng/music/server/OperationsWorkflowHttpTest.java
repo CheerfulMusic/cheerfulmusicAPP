@@ -185,7 +185,7 @@ class OperationsWorkflowHttpTest {
             var song = originals.get(i);
             assertEquals(i < 2 ? "Ace007" : "aug1566", song.path("artist").asText());
             assertTrue(song.path("audio").asText().endsWith("-original.mp3"));
-            assertTrue(song.path("cover").asText().endsWith("-cover.jpg"));
+            assertTrue(song.path("cover").asText().matches("/media/recommendations/nyc-summit-.+-artwork-[a-f0-9]{12}-cover\\.jpg"));
             originalRefs.add(song.path("ref"));
         }
         var baseline = Map.of("enabled", true, "items", originalRefs);

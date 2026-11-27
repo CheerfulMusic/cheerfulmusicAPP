@@ -37,7 +37,7 @@ it('loads the summit masters with pinned tracks first and includes their covers 
   ])
   for (const { track, durationSeconds } of result.tracks) {
     expect(track.audio).toMatch(/^\/media\/recommendations\/nyc-summit-.+-[a-f0-9]{12}-original\.mp3$/)
-    expect(track.cover).toMatch(/^\/media\/recommendations\/nyc-summit-.+-[a-f0-9]{12}-cover\.jpg$/)
+    expect(track.cover).toMatch(new RegExp(`^/media/recommendations/${track.id}-artwork-[a-f0-9]{12}-cover\\.jpg$`))
     expect(track.lyrics?.split('\n').length).toBeGreaterThan(10)
     expect(durationSeconds).toBeGreaterThan(0)
   }

@@ -6,7 +6,7 @@
     "durationSeconds": 223.2,
     "createdAt": "2026-11-27T13:13:50.5617168Z",
     "audio": "/media/recommendations/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-welcome-to-new-york-artwork-ac9525df6bc0-cover.jpg"
   },
   {
     "id": "nyc-summit-i-crossed-new-york",
@@ -15,7 +15,7 @@
     "durationSeconds": 237.2,
     "createdAt": "2026-11-27T13:13:07.1003318Z",
     "audio": "/media/recommendations/nyc-summit-i-crossed-new-york-b9474b5f8aba-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-i-crossed-new-york-f03d39630a54-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-i-crossed-new-york-artwork-aaecf17a2f9d-cover.jpg"
   },
   {
     "id": "nyc-summit-i-come-to-new-york",
@@ -24,7 +24,7 @@
     "durationSeconds": 207.96,
     "createdAt": "2026-11-27T13:07:09.7810285Z",
     "audio": "/media/recommendations/nyc-summit-i-come-to-new-york-afa118f0f352-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-i-come-to-new-york-fc766f5d31af-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-i-come-to-new-york-artwork-147eba53e95b-cover.jpg"
   },
   {
     "id": "nyc-summit-calling-my-name",
@@ -33,7 +33,7 @@
     "durationSeconds": 182.36,
     "createdAt": "2026-11-27T13:06:31.7893091Z",
     "audio": "/media/recommendations/nyc-summit-calling-my-name-d888eade954b-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-calling-my-name-bbbdfc7c86ba-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-calling-my-name-artwork-94ac8f3d4bf2-cover.jpg"
   },
   {
     "id": "nyc-summit-corner-of-new-york",
@@ -42,7 +42,7 @@
     "durationSeconds": 192.4,
     "createdAt": "2026-11-27T13:05:42.5301445Z",
     "audio": "/media/recommendations/nyc-summit-corner-of-new-york-11af77fbce2c-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-corner-of-new-york-b192c8ccf285-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-corner-of-new-york-artwork-19eae3899b24-cover.jpg"
   },
   {
     "id": "nyc-summit-new-york-slow-tide",
@@ -51,7 +51,7 @@
     "durationSeconds": 257.36,
     "createdAt": "2026-11-27T13:05:01.8498992Z",
     "audio": "/media/recommendations/nyc-summit-new-york-slow-tide-9b7fedfb2c7f-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-new-york-slow-tide-077b5ef7614a-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-new-york-slow-tide-artwork-3fe076dfbe6d-cover.jpg"
   },
   {
     "id": "nyc-summit-avenue-at-4-am",
@@ -60,7 +60,7 @@
     "durationSeconds": 274.56,
     "createdAt": "2026-11-27T16:04:22.260494Z",
     "audio": "/media/recommendations/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-avenue-at-4-am-770d7ebb4e35-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-avenue-at-4-am-artwork-07a702c75de4-cover.jpg"
   },
   {
     "id": "nyc-summit-crosstown-at-three",
@@ -69,7 +69,7 @@
     "durationSeconds": 218.96,
     "createdAt": "2026-11-27T16:17:58.460889Z",
     "audio": "/media/recommendations/nyc-summit-crosstown-at-three-2e84182e9e81-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-crosstown-at-three-07665451e6d0-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-crosstown-at-three-artwork-2fcbcba5717b-cover.jpg"
   },
   {
     "id": "nyc-summit-new-york-feel-right",
@@ -78,7 +78,7 @@
     "durationSeconds": 212.8,
     "createdAt": "2026-11-27T15:26:53.218765Z",
     "audio": "/media/recommendations/nyc-summit-new-york-feel-right-44f4aca56e11-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-new-york-feel-right-4df0fd7041ce-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-new-york-feel-right-artwork-bf8a45a44332-cover.jpg"
   },
   {
     "id": "nyc-summit-you-and-me",
@@ -87,6 +87,6 @@
     "durationSeconds": 189.96,
     "createdAt": "2026-11-27T15:39:09.313512Z",
     "audio": "/media/recommendations/nyc-summit-you-and-me-455496d7a37a-original.mp3",
-    "cover": "/media/recommendations/nyc-summit-you-and-me-aafce0998b2d-cover.jpg"
+    "cover": "/media/recommendations/nyc-summit-you-and-me-artwork-696b37216279-cover.jpg"
   }
 ]
