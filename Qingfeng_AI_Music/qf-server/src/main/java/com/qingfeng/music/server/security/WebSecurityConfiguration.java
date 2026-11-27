@@ -34,7 +34,7 @@ public class WebSecurityConfiguration {
             "/", "/index.html", "/create", "/create/photo", "/works", "/works/*",
             "/account", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/**", "/en/discover/songs/**",
             "/recharge", "/analytics", "/agent", "/distribution", "/distribution/mine",
-            "/distribution/orders/*", "/distribution/orders/*/apply"
+            "/distribution/orders/*", "/distribution/orders/*/apply", "/newyork"
     };
 
     @Bean UserDetailsService unavailableIdentity() {

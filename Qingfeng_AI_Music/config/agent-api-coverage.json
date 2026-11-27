@@ -918,7 +918,7 @@
       "source": "com/qingfeng/music/server/web/WebPageController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/\")",
-        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\"})",
+        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
         "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",

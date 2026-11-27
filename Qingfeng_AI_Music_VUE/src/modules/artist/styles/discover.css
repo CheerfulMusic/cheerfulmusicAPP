@@ -50,6 +50,16 @@
 .discover-intro-copy a { color: var(--discover-accent); text-decoration: underline; }
 .discover-hero-main.is-single { grid-column: 1 / -1; border-radius: 6px; }
 .discover-hero-main::after { position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, #052326a6, transparent 78%); content: ''; }
+.discover-hero .discover-event-slide { align-items: flex-end; border-radius: 0; padding: clamp(16px, 3vw, 37px); color:#fff9ef; }
+.discover-hero .discover-event-slide.is-single { border-radius: 6px; }
+.discover-hero .discover-event-slide::after { content: none; }
+.discover-hero .discover-event-slide strong { font-size: clamp(29px, 5vw, 61px); }
+.discover-summit-link { display: flex; align-items: center; gap: 12px; padding: 8px; min-height: 70px; max-width: 560px; border-radius: 8px; color: var(--discover-ink); background: #f1f3f7; text-decoration: none; }
+.discover-summit-link:hover { background: #e9edf4; }
+.discover-summit-link img { border-radius: 5px; object-fit: cover; flex: none; }
+.discover-summit-link strong, .discover-summit-link small { display: block; }
+.discover-summit-link small { margin-top: 3px; color: var(--discover-muted); font-size: 12px; }
+.discover-summit-action { margin-inline-start: auto; padding-inline: 8px; font-size: 22px; }
 .discover-hero-content { width: 90%; padding: 0 37px; }
 .discover-hero-link { position: absolute; inset: 0; z-index: 0; }
 .discover-hero-link:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
@@ -105,10 +115,11 @@
 @supports not selector(::-webkit-scrollbar) {
   .discover-playlist-tiles { scrollbar-width: thin; scrollbar-color: #aab2a9 #eef0ed; }
 }
-.discover-playlist-tiles button { position: relative; isolation: isolate; display: flex; align-items: flex-end; overflow: hidden; width: 100%; height: 117px; padding: 12px 14px; border: 0; border-radius: 6px; background: #27334a; color: white; text-align: start; }
-.discover-playlist-tiles button::after { position: absolute; z-index: -1; inset: 0; background: linear-gradient(0deg, #111924d9, transparent 80%); content: ''; }
-.discover-playlist-tiles button:focus-visible { outline-offset: -3px; }
+.discover-playlist-tiles :is(button, a) { position: relative; isolation: isolate; display: flex; align-items: flex-end; overflow: hidden; width: 100%; height: 117px; padding: 12px 14px; border: 0; border-radius: 6px; background: #27334a; color: white; text-align: start; text-decoration:none; }
+.discover-playlist-tiles :is(button, a)::after { position: absolute; z-index: -1; inset: 0; background: linear-gradient(0deg, #111924d9, transparent 80%); content: ''; }
+.discover-playlist-tiles :is(button, a):focus-visible { outline-offset: -3px; }
 .discover-playlist-tiles img { position: absolute; z-index: -2; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.discover-event-playlist img { object-position: 64% 55%; }
 .discover-playlist-tiles .discover-playlist-christmas { background: #241320; }
 .discover-playlist-tiles .discover-playlist-christmas img {
   inset-inline-start: auto;

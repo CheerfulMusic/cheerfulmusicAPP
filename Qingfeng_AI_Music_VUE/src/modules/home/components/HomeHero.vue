@@ -2,6 +2,9 @@
 import { t, locale } from '../../../shared/i18n'
 import { homeSeo } from '../../../shared/i18n/home-seo'
 import HomeBrandScene from './HomeBrandScene.vue'
+import EventBanner from '../../music-events/EventBanner.vue'
+import { newYorkSummit } from '../../music-events/event'
+import { platform } from '../../../platform'
 defineProps<{ brand: string }>()
 </script>
 
@@ -27,6 +30,7 @@ defineProps<{ brand: string }>()
         <RouterLink class="p-button" to="/create">{{ t('立即生成我的歌') }} <span aria-hidden="true">↗</span></RouterLink>
       </div>
       <p class="p-reassurance">{{ t('写下灵感 选择风格 创作出属于你的音乐') }}</p>
+      <EventBanner v-if="platform.kind === 'web'" class="home-event-banner" :event="newYorkSummit" />
     </div>
     <HomeBrandScene/>
     <ul class="hero-capabilities">
@@ -37,3 +41,7 @@ defineProps<{ brand: string }>()
     </ul>
   </section>
 </template>
+
+<style scoped>
+.home-event-banner { margin-top:18px; }
+</style>

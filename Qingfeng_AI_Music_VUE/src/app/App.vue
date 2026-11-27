@@ -15,10 +15,11 @@ import { t } from '../shared/i18n'
 import { homeBrand } from '../shared/i18n/home-seo'
 const route = useRoute()
 const discoverSong = computed(() => route.name === 'discover-song')
-const community = computed(() => route.name === 'artist-home' || route.name === 'discover' || discoverSong.value)
+const musicEvent = computed(() => route.name === 'music-event')
+const community = computed(() => route.name === 'artist-home' || route.name === 'discover' || discoverSong.value || musicEvent.value)
 const layout = computed(() => platform.kind === 'web' || community.value ? WebLayout : AppLayout)
 const publicListening = computed(() =>
-  route.name === 'gift' || route.name === 'artist-home' || discoverSong.value ||
+  route.name === 'gift' || route.name === 'artist-home' || discoverSong.value || musicEvent.value ||
   (platform.kind === 'web' && route.name === 'discover'))
 const standalonePreview = computed(() => import.meta.env.DEV && route.name === 'payment-preview')
 const publicPreview = computed(() => platform.kind === 'web' && route.name === 'help')

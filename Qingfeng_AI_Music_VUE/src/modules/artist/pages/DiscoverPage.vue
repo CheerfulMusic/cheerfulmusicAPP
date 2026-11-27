@@ -39,8 +39,11 @@ import {
 import walkedFar from '../../../assets/discover/carousel-walked-far.webp'
 import christmasSky from '../../../assets/discover/carousel-christmas-sky.webp'
 import christmasCover from '../../../assets/discover/playlists/christmas.webp'
+import EventBanner from '../../music-events/EventBanner.vue'
+import { newYorkSummit } from '../../music-events/event'
 
 const props = defineProps<{ publicEntry?: boolean }>()
+const showSummit = computed(() => !!props.publicEntry)
 // Editorial audio without a discover publication remains in the previously invited experience.
 const editorialAccess = ref(!props.publicEntry)
 const checkingEditorialAccess = ref(!!props.publicEntry)
@@ -100,7 +103,7 @@ const mascotRelease = ref<DiscoverSong>()
 const velvetHours = ref<PublishedShelfTrack>()
 const editorialLoading = ref(true)
 const waitingForEntry = computed(() => checkingEditorialAccess.value && editorialLoading.value)
-const selectedHeroTrackId = ref('')
+const selectedHeroId = ref('')
 const unavailableHeroImages = ref(new Set<string>())
 const heroPaused = ref(false)
 const heroHovered = ref(false)
@@ -283,17 +286,29 @@ function originalHeroSlides(invited: boolean): HeroSlide[] {
   return slides
 }
 
-const heroSlides = computed<HeroSlide[]>(() => {
+const songSlides = computed<HeroSlide[]>(() => {
   const slot = placed.value['discover.carousel']
   if (slot && !slot.enabled) return []
   if (slot) return slot.tracks.filter(item => !item.ref.banner?.endsAt
     || Date.parse(item.ref.banner.endsAt) > carouselTime.value).map(managedHero)
   return originalHeroSlides(editorialAccess.value)
 })
+const heroSlides = computed(() => {
+  const slides: { id: string; title: string; artwork: HeroArtwork; row?: DiscoverShelfTrack; target?: string }[] =
+    songSlides.value.map(({ row, artwork, target }) => ({ id: row.track.id, title: row.track.title, row, artwork, target }))
+  if (showSummit.value) slides.unshift({
+    id: newYorkSummit.path,
+    title: newYorkSummit.title,
+    artwork: { desktop: newYorkSummit.artwork, compact: newYorkSummit.artwork, position: newYorkSummit.artworkPosition },
+  })
+  return slides
+})
 const heroSlideCount = computed(() => heroSlides.value.length)
-const heroIndex = computed(() => Math.max(0, heroSlides.value.findIndex(slide => slide.row.track.id === selectedHeroTrackId.value)))
-const hero = computed(() => heroSlides.value[heroIndex.value]?.row)
-const heroRows = computed(() => heroSlides.value.map(slide => slide.row))
+const heroIndex = computed(() => Math.max(0, heroSlides.value.findIndex(slide => slide.id === selectedHeroId.value)))
+const activeHero = computed(() => heroSlides.value[heroIndex.value])
+const isSummitSlide = computed(() => activeHero.value?.id === newYorkSummit.path)
+const hero = computed(() => activeHero.value?.row)
+const heroRows = computed(() => songSlides.value.map(slide => slide.row))
 function displayedHeroArtwork(artwork: HeroArtwork): HeroArtwork {
   const { desktop, fallback } = artwork
   if (!fallback || !unavailableHeroImages.value.has(desktop)) return artwork
@@ -302,8 +317,8 @@ function displayedHeroArtwork(artwork: HeroArtwork): HeroArtwork {
 function useHeroImageFallback(artwork: HeroArtwork) {
   if (artwork.fallback) unavailableHeroImages.value.add(artwork.desktop)
 }
-const heroBackground = computed(() => hero.value && displayedHeroArtwork(heroSlides.value[heroIndex.value]!.artwork))
-const heroTarget = computed(() => heroSlides.value[heroIndex.value]?.target)
+const heroBackground = computed(() => activeHero.value && displayedHeroArtwork(activeHero.value.artwork))
+const heroTarget = computed(() => activeHero.value?.target)
 function heroIndexAt(step: number) {
   return (heroIndex.value + step + heroSlideCount.value) % heroSlideCount.value
 }
@@ -335,6 +350,8 @@ const visiblePlaylists = computed(() => {
   return playlists.value.filter(playlist => [playlist.title, playlist.subtitle]
     .some(label => label.toLocaleLowerCase().includes(keyword)))
 })
+const showSummitPlaylist = computed(() => showSummit.value && [newYorkSummit.playlistTitle, newYorkSummit.copy[locale.value].name]
+  .some(label => label.toLocaleLowerCase().includes(query.value.toLocaleLowerCase())))
 const playlistDetails = computed(() => playlists.value.find(playlist => playlist.id === selectedPlaylist.value))
 
 async function loadChristmasPlaylist() {
@@ -419,7 +436,7 @@ async function loadEditorial() {
 }
 
 function changeHero(direction: number) {
-  selectedHeroTrackId.value = heroSlides.value[heroIndexAt(direction)]!.row.track.id
+  selectedHeroId.value = heroSlides.value[heroIndexAt(direction)]!.id
 }
 function restartHeroRotation() {
   clearInterval(heroTimer)
@@ -652,7 +669,7 @@ onBeforeUnmount(() => {
 
     <div class="discover-width discover-body">
       <h1 class="discover-page-heading">{{ discoverSeo[locale].heading }}</h1>
-      <section v-if="!browseOpen && !waitingForEntry && heroSlideCount > 0 && heroBackground" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
+      <section v-if="!browseOpen && (!waitingForEntry || isSummitSlide) && activeHero" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
         @mouseenter="heroHovered = true" @mouseleave="heroHovered = false" @focusin="heroFocused = true" @focusout="heroFocusOut">
         <div v-if="heroSlideCount > 1" class="discover-hero-preview discover-hero-preview-before">
           <picture>
@@ -661,7 +678,8 @@ onBeforeUnmount(() => {
               @error="useHeroImageFallback(heroBefore)">
           </picture>
         </div>
-        <div class="discover-hero-main" :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId }">
+        <EventBanner v-if="isSummitSlide" class="discover-hero-main discover-event-slide" :class="{ 'is-single': heroSlideCount === 1 }" :event="newYorkSummit" />
+        <div v-else-if="hero && heroBackground" class="discover-hero-main" :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId }">
           <picture>
             <source media="(max-width: 760px)" :srcset="heroBackground.compact">
             <img class="discover-hero-background" :src="heroBackground.desktop"
@@ -688,9 +706,9 @@ onBeforeUnmount(() => {
           <button class="discover-hero-next" type="button" :aria-label="t('下一张推荐')" @click="changeHero(1)">›</button>
           <div class="discover-hero-controls">
             <div class="discover-hero-dots" role="group" :aria-label="t('切换推荐')">
-              <button v-for="(row, index) in heroRows" :key="row.track.id" type="button"
-                :aria-label="t('查看推荐：{title}', { title: row.track.title })" :aria-pressed="heroIndex === index"
-                @click="selectedHeroTrackId = row.track.id"></button>
+              <button v-for="(slide, index) in heroSlides" :key="slide.id" type="button"
+                :aria-label="t('查看推荐：{title}', { title: slide.title })" :aria-pressed="heroIndex === index"
+                @click="selectedHeroId = slide.id"></button>
             </div>
             <button class="discover-hero-rotation" type="button" :aria-label="t(heroPaused ? '继续轮播' : '暂停轮播')" :aria-pressed="heroPaused" @click="heroPaused = !heroPaused"><PlaybackIcon :playing="!heroPaused" /></button>
           </div>
@@ -707,11 +725,15 @@ onBeforeUnmount(() => {
 
     <div v-if="!waitingForEntry || browseOpen" class="discover-width discover-content">
       <section class="discover-main" :class="{ 'is-browsing': browseOpen }" :aria-label="t('音乐广场')">
-        <section v-if="editorialAccess" id="discover-playlists" class="discover-playlists" aria-labelledby="discover-playlists-title">
+        <section v-if="editorialAccess || showSummitPlaylist" id="discover-playlists" class="discover-playlists" aria-labelledby="discover-playlists-title">
           <header class="discover-section-heading">
             <h2 id="discover-playlists-title">{{ t('推荐歌单') }}</h2>
           </header>
-          <ul v-if="visiblePlaylists.length" class="discover-playlist-tiles">
+          <ul v-if="visiblePlaylists.length || showSummitPlaylist" class="discover-playlist-tiles">
+            <li v-if="showSummitPlaylist"><RouterLink :to="newYorkSummit.path" class="discover-event-playlist">
+              <img :src="newYorkSummit.artwork" alt="" loading="lazy">
+              <span class="discover-playlist-title"><strong lang="en">{{ newYorkSummit.title }}</strong><span>{{ newYorkSummit.copy[locale].name }}</span></span>
+            </RouterLink></li>
             <li v-for="playlist in visiblePlaylists" :key="playlist.id"><button type="button"
               :class="{ 'discover-playlist-christmas': playlist.id === 'christmas' }"
               @click="selectedPlaylist = playlist.id">
@@ -763,6 +785,14 @@ onBeforeUnmount(() => {
             </header>
             <DiscoverShelf :label="t('青风音乐')" :rows="featuredRows" variant="square" :loading="editorialLoading"
               :failed="featuredFailed" :empty="t('还没有精选歌曲。')" @retry="loadEditorial" @play="play($event, featuredRows)" />
+          </section>
+          <section v-if="showSummit" id="discover-summit" class="discover-shelf" aria-labelledby="discover-summit-title">
+            <header class="discover-section-heading"><h2 id="discover-summit-title">{{ t('峰会精选歌单') }}</h2></header>
+            <RouterLink :to="newYorkSummit.path" class="discover-summit-link">
+              <img :src="newYorkSummit.artwork" alt="" width="54" height="54" loading="lazy">
+              <span><strong lang="en">{{ newYorkSummit.title }}</strong><small>{{ newYorkSummit.copy[locale].name }}</small></span>
+              <span class="discover-summit-action" aria-hidden="true">›</span>
+            </RouterLink>
           </section>
           <section id="discover-latest" class="discover-shelf">
             <header class="discover-section-heading">

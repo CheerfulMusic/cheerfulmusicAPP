@@ -36,7 +36,7 @@ router.afterEach(to => {
 const isWeb = platform.kind === 'web'
 updatePageLocale(isWeb ? window.location.pathname : '')
 router.afterEach((to, _from, failure) => {
-  if (!failure) updatePageLocale(isWeb ? to.path : '')
+  if (!failure) updatePageLocale(isWeb ? to.path : '', to.name === 'music-event')
 })
 installPageLeaveTracking()
 router.afterEach(to => { trackPageView(String(to.name ?? 'unknown')) })

@@ -116,11 +116,11 @@ export function setLocale(value: Locale) {
   try { localStorage.setItem(localeStorageKey, value) } catch { /* Language switching still works without browser storage. */ }
   updateDocument()
 }
-export function updatePageLocale(path: string) {
+export function updatePageLocale(path: string, preferSaved = false) {
   if (path !== pagePath) discoverSong = undefined
   pagePath = path
   const songLocale = discoverSongPath.test(path) ? (path.startsWith('/en/') ? 'en' : 'zh-CN') : undefined
-  const routeLanguage = homeLocale(path) ?? discoverLocale(path) ?? songLocale
+  const routeLanguage = homeLocale(path) ?? discoverLocale(path) ?? songLocale ?? (preferSaved ? savedLocale() : undefined)
   if (routeLanguage) selected.value = routeLanguage
   updateDocument()
 }

@@ -48,7 +48,7 @@ async function open(publicEntry = false, url = '/discover') {
     routes: [{ path: '/discover', name: 'discover', component: DiscoverPage }],
   })
   await router.push(url)
-  const wrapper = mount(DiscoverPage, { props: { publicEntry }, global: { plugins: [router], stubs: { RouterLink: { template: '<a><slot /></a>' } } } })
+  const wrapper = mount(DiscoverPage, { props: { publicEntry }, global: { plugins: [router], stubs: { RouterLink: { props: ['to'], template: '<a :href="typeof to === \'string\' ? to : null"><slot /></a>' } } } })
   wrappers.push(wrapper)
   await flushPromises()
   return wrapper
@@ -94,8 +94,24 @@ it('browses published tracks without exposing the invited editorial catalog', as
   expect(wrapper.text()).toContain('歌曲featured')
   expect(wrapper.text()).not.toContain('CHRISTMAS FEELS LIKE HOME')
   expect(wrapper.text()).not.toContain('走了那么远')
-  expect(wrapper.find('#discover-playlists').exists()).toBe(false)
+  expect(wrapper.findAll('#discover-playlists li')).toHaveLength(1)
+  expect(wrapper.get('#discover-playlists a').attributes('href')).toBe('/newyork')
+  expect(wrapper.get('#discover-latest').element.previousElementSibling?.id).toBe('discover-summit')
+  expect(wrapper.get('#discover-summit a').attributes('href')).toBe('/newyork')
   expect(mocks.invite).toHaveBeenCalledOnce()
+})
+
+it('opens Discover on the summit slide and leaves the existing songs in their original order and queue', async () => {
+  mocks.invite.mockResolvedValue({ enabled: false, admitted: true })
+  const wrapper = await open(true)
+  expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+  expect(wrapper.get('.discover-hero-dots button').attributes('aria-pressed')).toBe('true')
+  await wrapper.get('[aria-label="下一张推荐"]').trigger('click')
+  expect(wrapper.get('.discover-hero h2').text()).toBe('走了那么远')
+  await wrapper.get('.discover-hero-listen').trigger('click')
+  expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id)).not.toContain('/newyork')
+  await wrapper.get('[aria-label="上一张推荐"]').trigger('click')
+  expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
 })
 
 it('restores a shared browse URL and updates it as filters change', async () => {
@@ -129,14 +145,18 @@ describe('Discover editorial layout with real content', () => {
     const wrapper = await open(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.editorial.mock.calls).toEqual([['discover', true]])
-    expect(wrapper.find('section.discover-hero').exists()).toBe(false)
+    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
     await vi.advanceTimersByTimeAsync(1100)
+    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    await wrapper.get('.discover-hero-next').trigger('click')
     expect(wrapper.get('.discover-hero-main img').attributes('src')).toContain('/editorial/banner-images/desktop-id')
     expect(wrapper.get('.discover-hero-main source').attributes('srcset')).toContain('/editorial/banner-images/mobile-id')
     expect(wrapper.get('.discover-hero-link').attributes('href')).toMatch(/\/discover\/songs\/release-id\/1$/)
     expect(wrapper.find('.discover-hero-listen').exists()).toBe(true)
     await vi.advanceTimersByTimeAsync(2100)
-    expect(wrapper.find('section.discover-hero').exists()).toBe(false)
+    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
   })
 
   it('preserves a published empty featured shelf and disables a published empty carousel', async () => {

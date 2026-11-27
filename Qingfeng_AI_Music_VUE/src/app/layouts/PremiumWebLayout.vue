@@ -16,13 +16,15 @@ import { logtoState, refreshLogtoState } from '../../shared/identity/logto-state
 import { creditBalance, refreshCreditBalance } from '../../shared/identity/credit-balance'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { distributionAvailable } from '../../modules/distribution/api'
+import { newYorkSummit } from '../../modules/music-events/event'
 
 const route = useRoute(), player = usePlayer()
 const screen = window.matchMedia('(max-width: 1200px)')
 const mobile = ref(screen.matches), menuOpen = ref(false)
 const menuButton = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
 const isDiscoverSong = computed(() => route.name === 'discover-song')
-const publicListening = computed(() => route.name === 'gift' || route.name === 'artist-home' || route.name === 'discover' || isDiscoverSong.value)
+const isMusicEvent = computed(() => route.name === 'music-event')
+const publicListening = computed(() => route.name === 'gift' || route.name === 'artist-home' || route.name === 'discover' || isDiscoverSong.value || isMusicEvent.value)
 const isHome = computed(() => route.name === 'home')
 const homePath = computed(() => homePaths[locale.value])
 const isAgent = computed(() => route.name === 'agent')
@@ -88,9 +90,9 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong}">
+  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent}">
     <a class="skip-link" href="#main-content">{{ t('跳到主要内容') }}</a>
-    <header v-if="!isDiscover" class="consumer-header">
+    <header v-if="!isDiscover && !isMusicEvent" class="consumer-header">
       <div class="consumer-header-inner">
         <RouterLink class="consumer-brand" :to="homePath" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo :compact="mobile || publicListening"/></RouterLink>
         <nav v-if="!publicListening" class="consumer-navigation" :aria-label="t('主导航')">
@@ -104,6 +106,7 @@ onBeforeUnmount(() => {
         </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
+          <RouterLink v-if="isHome" class="consumer-event-link" :to="newYorkSummit.path" :aria-label="newYorkSummit.copy[locale].name">{{ t('纽约峰会') }} <span aria-hidden="true">↗</span></RouterLink>
           <LanguageSwitcher/>
           <RouterLink v-if="!publicListening" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works"><NavIcon name="music"/><span>{{ t('我的音乐') }}</span></RouterLink>
           <RouterLink v-if="!publicListening" class="consumer-recharge" to="/recharge">{{ locale === 'en' ? 'Credits' : '充值' }}</RouterLink>
@@ -129,7 +132,7 @@ onBeforeUnmount(() => {
       </section>
     </template>
     <div class="music-shell-body">
-      <main id="main-content" :class="{workspace:!isHome && !isDiscover, 'photo-workspace':isPhotoStudio}" tabindex="-1"><slot/></main>
+      <main id="main-content" :class="{workspace:!isHome && !isDiscover && !isMusicEvent, 'photo-workspace':isPhotoStudio}" tabindex="-1"><slot/></main>
       <SiteFooter v-if="!isAgent && !isDiscoverSong"/>
     </div>
     <GlobalPlayer v-if="!isAgent" :show-subtitle="isDiscoverSong"/>
@@ -138,6 +141,26 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .consumer-discover-link { color: var(--accent-text); font-size: .85rem; white-space: nowrap; }
+.consumer-event-link { display:inline-flex; flex:none; align-items:center; min-height:40px; padding-inline:10px; gap:4px; border-radius:20px; color:#963e30; background:#fff0e9; font-size:12px; font-weight:700; white-space:nowrap; text-decoration:none; }
+.consumer-event-link:hover { color:#833424; background:#ffe3d5; }
+.music-event-shell, .music-event-shell .music-shell-body { background:#fff; }
+@media(min-width:1201px) {
+  .home-light-shell .consumer-header-inner { width:calc(100% - 48px); gap:14px; }
+  .home-light-shell .consumer-brand :deep(.brand-logo) { --brand-icon-size:35px; --brand-wordmark-height:29px; --brand-gap:7px; }
+  .home-light-shell .consumer-navigation { flex-wrap:wrap; min-width:0; gap:2px 13px; }
+  .home-light-shell .consumer-navigation a { padding-block:6px; }
+  .home-light-shell .consumer-navigation a, .home-light-shell .consumer-my-music { font-size:12px; }
+  .home-light-shell .consumer-header-actions { gap:9px; }
+  .home-light-shell .consumer-header-actions :deep(.account-login) { min-width:0; padding-inline:12px; }
+  .home-light-shell .consumer-header-actions :deep(.account-trigger-name) { max-width:55px; }
+}
+@media(max-width:480px) {
+  .home-light-shell .consumer-brand :deep(.brand-logo) { --brand-visible-width:var(--brand-icon-size); --brand-lockup-width:var(--brand-icon-only-width); }
+  .home-light-shell .consumer-header-actions { gap:6px; }
+  .home-light-shell .consumer-header-actions :deep(.account-login) { width:38px; height:38px; padding:0; }
+  .home-light-shell .consumer-header-actions :deep(.account-login-icon) { display:block; width:17px; height:17px; }
+  .home-light-shell .consumer-header-actions :deep(.account-login-label) { display:none; }
+}
 .consumer-shell .workspace.photo-workspace { max-width:none; padding:0; }
 .discover-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #e8e8ed; border-radius:0; padding:12px max(24px, calc((100vw - 1600px) / 2)); gap:16px; background:#fffffff7; color:#252529; box-shadow:0 -4px 20px #00000005; }
 .discover-shell :deep(.q-player-info) { flex:initial; width:210px; max-width:210px; }
@@ -179,5 +202,8 @@ onBeforeUnmount(() => {
   .consumer-header-inner { gap:6px; }
   .consumer-brand :deep(.brand-logo) { --brand-gap:6px; --brand-icon-size:30px; }
   .consumer-brand :deep(.brand-logo-type strong) { font-size:13px; }
+  .home-light-shell .consumer-header-actions { gap:4px; }
+  .consumer-event-link { padding-inline:6px; font-size:11px; }
+  .consumer-event-link span { display:none; }
 }
 </style>

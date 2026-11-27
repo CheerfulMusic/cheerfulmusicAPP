@@ -1,0 +1,32 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import type { DiscoverSongDetail } from '../src/modules/artist/api/discover-song'
+import { getDiscoverSong } from '../src/modules/artist/api/discover-song'
+import { loadEventPlaylist } from '../src/modules/music-events/playlist'
+
+vi.mock('../src/modules/artist/api/discover-song', () => ({ getDiscoverSong: vi.fn() }))
+afterEach(() => vi.useRealTimers())
+
+it('keeps the curated recordings across midnight, in creation order, and skips an unavailable version', async () => {
+  vi.useFakeTimers()
+  const records = [
+    { id: 'older', version: 2, createdAt: '2026-12-08T19:14:00Z' },
+    { id: 'unavailable', version: 7, createdAt: '2026-12-10T03:00:00Z' },
+    { id: 'newer', version: 3, createdAt: '2026-12-09T21:00:00Z' },
+  ]
+  vi.mocked(getDiscoverSong).mockImplementation(async (id, version): Promise<DiscoverSongDetail> => {
+    if (id === 'unavailable') throw new Error('Unavailable')
+    return {
+      release: { artistId: 'artist', stageName: 'Guest', song: { id, version, title: id, hasCover: false }, publishedAt: '2026-12-10T02:00:00Z' },
+      durationSeconds: 128,
+      lyrics: '', description: '', signedIn: false, canEditDescription: false,
+      likes: { count: 0, liked: false }, commentCount: 0, comments: { items: [], nextCursor: null },
+    }
+  })
+
+  for (const instant of ['2026-12-10T04:59:59Z', '2026-12-10T05:00:00Z']) {
+    vi.setSystemTime(new Date(instant))
+    const result = await loadEventPlaylist(records)
+    expect(result.tracks.map(({ track }) => [track.id, track.publication?.song.version])).toEqual([['newer', 3], ['older', 2]])
+    expect(result.unavailable).toBe(true)
+  }
+})
