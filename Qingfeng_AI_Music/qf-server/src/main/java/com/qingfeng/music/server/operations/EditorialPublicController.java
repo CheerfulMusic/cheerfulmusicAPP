@@ -1,6 +1,8 @@
 package com.qingfeng.music.server.operations;
 
 import com.qingfeng.music.operations.EditorialService;
+import com.qingfeng.music.server.invite.InviteGateService;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
@@ -17,14 +19,19 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 public class EditorialPublicController {
     private final ObjectProvider<EditorialService> editorial;
+    private final InviteGateService inviteGate;
 
-    public EditorialPublicController(ObjectProvider<EditorialService> editorial) { this.editorial = editorial; }
+    public EditorialPublicController(ObjectProvider<EditorialService> editorial, InviteGateService inviteGate) {
+        this.editorial = editorial;
+        this.inviteGate = inviteGate;
+    }
 
     @GetMapping("/api/public/editorial/banner-images/{id}")
-    public ResponseEntity<byte[]> image(@PathVariable UUID id) {
+    public ResponseEntity<byte[]> image(@PathVariable UUID id, HttpServletRequest request) {
         var service = editorial.getIfAvailable();
         if (service == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return imageResponse(service.banner(id, true).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)));
+        return imageResponse(service.banner(id, true, publicVisitor(request))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)));
     }
 
     static ResponseEntity<byte[]> imageResponse(byte[] data) {
@@ -33,11 +40,16 @@ public class EditorialPublicController {
     }
 
     @GetMapping("/api/public/editorial")
-    public ResponseEntity<Map<String, EditorialService.Slot>> list(@RequestParam String surface, @RequestParam(defaultValue = "false") boolean publicAudience) {
+    public ResponseEntity<Map<String, EditorialService.Slot>> list(@RequestParam String surface,
+            @RequestParam(defaultValue = "false") boolean publicAudience, HttpServletRequest request) {
         if (!"home".equals(surface) && !"discover".equals(surface))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var service = editorial.getIfAvailable();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(service == null ? Map.of() : service.published(surface, publicAudience));
+                .body(service == null ? Map.of() : service.published(surface, publicAudience || publicVisitor(request)));
+    }
+
+    private boolean publicVisitor(HttpServletRequest request) {
+        return inviteGate.settings().enabled() && inviteGate.expiresAt(request) == 0;
     }
 }

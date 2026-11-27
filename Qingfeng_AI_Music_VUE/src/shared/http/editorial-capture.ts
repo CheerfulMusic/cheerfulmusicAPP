@@ -26,9 +26,9 @@ export function editorialCapture(surface: 'home' | 'discover') {
   } catch { return }
   return {
     key,
-    send(items: Ref[] | undefined) {
+    send(items: Ref[] | undefined, publicItems?: Ref[]) {
       opener.postMessage({ kind: 'qingfeng-editorial-capture', token, key,
-        layout: items ? { enabled: true, items } : undefined }, origin)
+        layout: items ? { enabled: true, items, publicItems } : undefined }, origin)
     },
   }
 }

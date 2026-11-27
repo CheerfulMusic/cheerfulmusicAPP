@@ -252,26 +252,22 @@ function managedHero(item: EditorialTrack): HeroSlide {
   return { row: editorialRow(item), artworkKey: item.ref.artwork ?? undefined, artwork, target }
 }
 
-const heroSlides = computed<HeroSlide[]>(() => {
-  const slot = placed.value['discover.carousel']
-  if (slot && !slot.enabled) return []
-  if (slot) return slot.tracks.filter(item => !item.ref.banner?.endsAt
-    || Date.parse(item.ref.banner.endsAt) > carouselTime.value).map(managedHero)
+function originalHeroSlides(invited: boolean): HeroSlide[] {
   const streetlight = popularSongs.value.find(item => item.song.id === streetlightSongId) ?? supplementalHeroSong.value
   const mascot = popularSongs.value.find(item => item.song.id === mascotSongId) ?? mascotRelease.value
   const candidates = popularSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
   if (streetlight) candidates.splice(1, 0, streetlight)
-  const rankedSlots = discoverSongArtwork.length - Number(Boolean(mascot)) - Number(editorialAccess.value)
-  const releases = editorialAccess.value || candidates.length ? candidates : latestSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
+  const rankedSlots = discoverSongArtwork.length - Number(Boolean(mascot)) - Number(invited)
+  const releases = invited || candidates.length ? candidates : latestSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
   const ordered: DiscoverShelfTrack[] = withTracks(releases.slice(0, rankedSlots))
   if (mascot) {
     const track = publicTrack(mascot.artistId, mascot.song)
     ordered.splice(2, 0, { ...mascot, track: { ...track, publication: mascot } })
   }
-  if (editorialAccess.value) ordered.splice(3, 0, prayerBeneathTheStarsRow)
+  if (invited) ordered.splice(3, 0, prayerBeneathTheStarsRow)
 
   const slides: HeroSlide[] = [
-    ...(editorialAccess.value ? [{ row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedArtwork['walked-far']! }] : []),
+    ...(invited ? [{ row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedArtwork['walked-far']! }] : []),
     ...ordered.map((row, index) => {
       const artworkKey = row.track.id === mascotSongId ? 'mascot' : row === prayerBeneathTheStarsRow ? 'prayer' : 'slot-' + index
       return { row, artworkKey, artwork: inheritedArtwork[artworkKey]! }
@@ -279,12 +275,20 @@ const heroSlides = computed<HeroSlide[]>(() => {
   ]
   const release = latestSongs.value.find(item => item.song.id === christmasSongId)
     ?? popularSongs.value.find(item => item.song.id === christmasSongId)
-    ?? christmasTracks.value.find(track => track.id === christmasSongId)?.publication
+    ?? (invited ? christmasTracks.value.find(track => track.id === christmasSongId)?.publication : undefined)
   if (release) {
     const track = publicDiscoverTrack(release)
     slides.push({ row: { ...release, track }, artworkKey: 'christmas', artwork: inheritedArtwork.christmas! })
   }
   return slides
+}
+
+const heroSlides = computed<HeroSlide[]>(() => {
+  const slot = placed.value['discover.carousel']
+  if (slot && !slot.enabled) return []
+  if (slot) return slot.tracks.filter(item => !item.ref.banner?.endsAt
+    || Date.parse(item.ref.banner.endsAt) > carouselTime.value).map(managedHero)
+  return originalHeroSlides(editorialAccess.value)
 })
 const heroSlideCount = computed(() => heroSlides.value.length)
 const heroIndex = computed(() => Math.max(0, heroSlides.value.findIndex(slide => slide.row.track.id === selectedHeroTrackId.value)))
@@ -593,8 +597,12 @@ async function loadInvitedEditorial(editorial: ReturnType<typeof loadEditorial>)
     capture.key.endsWith('.electronic') ? loadHouseRecommendations() : Promise.resolve(true)])
     .then(([failed, christmasReady, , houseReady]) => {
       if (disposed || placed.value[capture.key]) return capture.send(undefined)
-      if (capture.key === 'discover.carousel') return capture.send(failed.has('carousel') || failed.has('latest') || !christmasReady
-        ? undefined : heroSlides.value.map(slide => captureRef(slide.row.track, undefined, slide.artworkKey)))
+      if (capture.key === 'discover.carousel') {
+        if (failed.has('carousel') || failed.has('latest') || !christmasReady) return capture.send(undefined)
+        const refs = (invited: boolean) => originalHeroSlides(invited)
+          .map(slide => captureRef(slide.row.track, undefined, slide.artworkKey))
+        return capture.send(refs(true), refs(false))
+      }
       if (capture.key === 'discover.featured') return capture.send(failed.has('latest') || failed.has('featured')
         ? undefined : featuredRows.value.map(row => captureRef(row.track)))
       const genre = genreShelves.value.find(section => capture.key === 'discover.genre.' + section.id)

@@ -260,6 +260,7 @@ async function release(target?: number) {
         </div>
         <div class="panel-meta">
           <label><input v-model="draft.enabled" type="checkbox" :disabled="busy || !employee.canEdit"> 启用栏目</label>
+          <span v-if="area === 'carousel' && draft.publicItems" class="quiet">已保留公开轮播 {{ draft.publicItems.length }} 张</span>
           <span>{{ area === 'trending' ? '前台按热度排序' : '拖动或使用箭头调整顺序' }}</span>
         </div>
         <div class="table-wrap"><table><thead><tr><th>排序</th><th>歌曲</th><th>来源</th><th>操作</th></tr></thead>

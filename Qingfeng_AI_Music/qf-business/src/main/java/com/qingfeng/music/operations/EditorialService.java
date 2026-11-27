@@ -17,7 +17,9 @@ import java.util.stream.Stream;
 
 public final class EditorialService {
     private static final String CAROUSEL = "discover.carousel";
-    public record Layout(boolean enabled, List<TrackRef> items) {}
+    public record Layout(boolean enabled, List<TrackRef> items, List<TrackRef> publicItems) {
+        public Layout(boolean enabled, List<TrackRef> items) { this(enabled, items, null); }
+    }
     public record Placement(String key, long revision, long publishedVersion, Layout draft) {}
     public record Release(String key, long version, String actor, Instant publishedAt, Layout layout,
                           Long restoredFrom, UUID requestId, long expectedRevision, long expectedVersion) {}
@@ -55,8 +57,7 @@ public final class EditorialService {
                 .filter(row -> row.key().startsWith(surface + ".") && row.publishedVersion() > 0)
                 .filter(row -> !publicAudience || CAROUSEL.equals(row.key()))
                 .map(row -> store.release(row.key(), row.publishedVersion()).orElseThrow())
-                .filter(release -> !publicAudience || !release.layout().enabled() || release.layout().items().isEmpty()
-                        || release.layout().items().stream().anyMatch(EditorialService::isPublicRelease))
+                .filter(release -> !publicAudience || publicLayout(release.layout()) != null)
                 .collect(Collectors.toMap(Release::key, release -> resolve(
                         publicAudience ? publicLayout(release.layout()) : release.layout(), release.version(),
                         CAROUSEL.equals(release.key()) ? now : null)));
@@ -67,7 +68,9 @@ public final class EditorialService {
     }
 
     private static Layout publicLayout(Layout layout) {
-        return new Layout(layout.enabled(), layout.items().stream().filter(EditorialService::isPublicRelease).toList());
+        if (layout.publicItems() != null) return new Layout(layout.enabled(), layout.publicItems());
+        // Older releases can still use the original public ranking until a public snapshot is available.
+        return !layout.enabled() || layout.items().isEmpty() ? new Layout(layout.enabled(), List.of()) : null;
     }
 
     public UUID uploadBanner(String actor, byte[] image) {
@@ -77,17 +80,26 @@ public final class EditorialService {
     }
 
     public Optional<byte[]> banner(UUID id, boolean publishedOnly) {
+        return banner(id, publishedOnly, false);
+    }
+
+    public Optional<byte[]> banner(UUID id, boolean publishedOnly, boolean publicAudience) {
         if (publishedOnly) {
             var now = clock.instant();
             boolean visible = store.list().stream().filter(row -> CAROUSEL.equals(row.key()) && row.publishedVersion() > 0)
                     .flatMap(row -> store.release(row.key(), row.publishedVersion()).stream())
                     .filter(release -> release.layout().enabled())
-                    .flatMap(release -> release.layout().items().stream())
+                    .flatMap(release -> bannerItems(release.layout(), publicAudience))
                     .anyMatch(ref -> ref.banner() != null && ref.banner().uses(id) && visibleAt(ref, now)
                             && catalog.find(ref).isPresent());
             if (!visible) return Optional.empty();
         }
         return store.banner(id);
+    }
+
+    private static Stream<TrackRef> bannerItems(Layout layout, boolean publicAudience) {
+        var publicItems = layout.publicItems() == null ? Stream.<TrackRef>empty() : layout.publicItems().stream();
+        return publicAudience ? publicItems : Stream.concat(layout.items().stream(), publicItems);
     }
 
     public List<Release> history(String key, int page) {
@@ -112,7 +124,9 @@ public final class EditorialService {
     public Placement save(String key, long revision, long published, Layout draft) {
         return store.edit(key, current -> {
             checkVersion(current, revision, published);
-            var updated = new Placement(key, revision + 1, published, validate(key, draft));
+            var next = draft != null && draft.publicItems() == null && current.draft().publicItems() != null
+                    ? new Layout(draft.enabled(), draft.items(), current.draft().publicItems()) : draft;
+            var updated = new Placement(key, revision + 1, published, validate(key, next));
             store.save(updated);
             return updated;
         });
@@ -162,10 +176,22 @@ public final class EditorialService {
 
     private Layout validate(String key, Layout layout) {
         if (layout == null || layout.items() == null) throw invalid("请提供栏目配置");
+        validateItems(key, layout.items());
+        if (layout.publicItems() != null) {
+            if (!CAROUSEL.equals(key)) throw invalid("公开轮播配置只适用于广场轮播");
+            validateItems(key, layout.publicItems());
+            if (!layout.publicItems().stream().allMatch(EditorialService::isPublicRelease))
+                throw invalid("公开轮播只支持已公开发布的歌曲");
+        }
+        return new Layout(layout.enabled(), List.copyOf(layout.items()),
+                layout.publicItems() == null ? null : List.copyOf(layout.publicItems()));
+    }
+
+    private void validateItems(String key, List<TrackRef> items) {
         int limit = key.equals("discover.featured") ? 7 : key.equals("discover.carousel") ? 10 : 64;
-        if (layout.items().size() > limit) throw invalid("曲目超过栏目容量");
+        if (items.size() > limit) throw invalid("曲目超过栏目容量");
         var ids = new HashSet<String>();
-        for (var ref : layout.items()) {
+        for (var ref : items) {
             if (ref == null || ref.source() == null || ref.id() == null
                     || !ref.id().matches("[a-zA-Z0-9-]{1,64}") || ref.version() < 0
                     || (ref.source() == EditorialCatalog.Source.SAMPLE && ref.version() != 0)
@@ -181,7 +207,6 @@ public final class EditorialService {
             if (!ids.add(ref.source() + ":" + ref.id() + ":" + group)) throw invalid("同一展示分组不能重复添加歌曲");
             if (catalog.find(ref).isEmpty()) throw invalid("有歌曲已不可推荐，请移出后重试");
         }
-        return new Layout(layout.enabled(), List.copyOf(layout.items()));
     }
 
     private void validateBanner(String key, TrackRef ref) {

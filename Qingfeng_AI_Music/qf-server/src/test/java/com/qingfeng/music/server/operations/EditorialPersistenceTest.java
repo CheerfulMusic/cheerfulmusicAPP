@@ -24,6 +24,8 @@ class EditorialPersistenceTest {
     private static final String SLOT = "discover.featured";
     private static final EditorialCatalog.TrackRef SONG = new EditorialCatalog.TrackRef(EditorialCatalog.Source.SAMPLE, "song", 0);
     private static final EditorialCatalog.TrackRef PUBLIC = new EditorialCatalog.TrackRef(EditorialCatalog.Source.PUBLIC_RELEASE, "public-song", 1);
+    private static final EditorialCatalog.TrackRef PUBLIC_EXTRA =
+            new EditorialCatalog.TrackRef(EditorialCatalog.Source.PUBLIC_RELEASE, "old-lane-lamp", 2, null, "slot-4", null);
     private static final Instant NOW = Instant.parse("2026-11-25T08:00:00Z");
     private EditorialService service;
     private JdbcEditorialRepository repository;
@@ -40,7 +42,7 @@ class EditorialPersistenceTest {
         catalog = new EditorialCatalog() {
             @Override public List<Track> search(String query) { return find(SONG).stream().toList(); }
             @Override public Optional<Track> find(TrackRef ref) {
-                return available && (ref.id().equals(SONG.id()) || ref.id().equals(PUBLIC.id()))
+                return available && (ref.id().equals(SONG.id()) || ref.id().equals(PUBLIC.id()) || ref.id().equals(PUBLIC_EXTRA.id()))
                         ? Optional.of(new Track(ref, "song", "artist", "/media/test.mp3", "/media/test.jpg", null, null, "pop"))
                         : Optional.empty();
             }
@@ -60,7 +62,7 @@ class EditorialPersistenceTest {
         UUID mobile = service.uploadBanner("employee", new byte[]{4, 5});
         var banner = new EditorialCatalog.Banner(desktop, mobile, EditorialCatalog.Jump.SONG, null, start, end);
         var track = new EditorialCatalog.TrackRef(PUBLIC.source(), PUBLIC.id(), PUBLIC.version(), null, null, banner);
-        var layout = new EditorialService.Layout(true, List.of(track));
+        var layout = new EditorialService.Layout(true, List.of(track), List.of(track));
         assertArrayEquals(new byte[]{1, 2, 3}, service.banner(desktop, false).orElseThrow());
         assertTrue(service.banner(desktop, true).isEmpty());
 
@@ -90,6 +92,24 @@ class EditorialPersistenceTest {
         assertTrue(at(start).published("discover", true).isEmpty());
         assertTrue(at(start).banner(desktop, true).isEmpty());
         assertArrayEquals(new byte[]{1, 2, 3}, at(start).banner(desktop, false).orElseThrow());
+    }
+
+    @Test void publishesThePublicCarouselInItsOwnOrderAndKeepsItThroughOlderDraftEditsAndRestore() {
+        String slot = "discover.carousel";
+        var invited = List.of(SONG, PUBLIC);
+        var publicItems = List.of(PUBLIC_EXTRA, PUBLIC);
+        assertThrows(EditorialService.Rejected.class, () -> service.importBaseline(slot, 0,
+                new EditorialService.Layout(true, invited, List.of(SONG)), "employee"));
+        var imported = service.importBaseline(slot, 0, new EditorialService.Layout(true, invited, publicItems), "employee");
+        var edited = service.save(slot, imported.revision(), 0, new EditorialService.Layout(true, List.of(PUBLIC, SONG)));
+        assertEquals(publicItems, edited.draft().publicItems());
+        assertFalse(service.published("discover", true).containsKey(slot));
+        service.publish(slot, edited.revision(), 0, UUID.randomUUID(), "employee", null, false);
+        assertEquals(List.of(PUBLIC, SONG), service.published("discover").get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertEquals(publicItems, service.published("discover", true).get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        service.publish(slot, edited.revision() + 1, 1, UUID.randomUUID(), "employee", 0L, false);
+        assertEquals(invited, service.published("discover").get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertEquals(publicItems, service.published("discover", true).get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
     }
 
     @Test void publishesIdempotentlyAndRestoresAnOlderReleaseWithoutOverwritingDraft() {
