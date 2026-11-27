@@ -4,10 +4,25 @@ import PlaybackModeButton from './PlaybackModeButton.vue'
 import { t, localizedCover } from '../i18n/index'
 import { usePlayer } from './store'
 import { useCurrentLyrics } from './current-lyrics'
-import { ref, watch, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 defineProps<{ showSubtitle?: boolean }>()
 const player = usePlayer()
 const { line } = useCurrentLyrics()
+const fullLyrics = computed(() => player.current?.lyricLines?.length ? '' : player.current?.lyrics?.trim() ?? '')
+const lyricPreview = computed(() => fullLyrics.value.split('\n')
+  .map(line => line.trim()).find(line => line && !/^\[.*\]$/.test(line)))
+const lyricsOpen = ref(false)
+const lyricsButton = ref<HTMLButtonElement>()
+const lyricsBody = ref<HTMLElement>()
+watch([() => player.current?.audio, fullLyrics], () => {
+  if (!fullLyrics.value) lyricsOpen.value = false
+  if (lyricsBody.value) lyricsBody.value.scrollTop = 0
+}, { flush: 'post' })
+function closeLyrics() {
+  lyricsOpen.value = false
+  lyricsButton.value?.focus()
+}
+
 const element=ref<HTMLElement>()
 let observer:ResizeObserver|undefined
 watch(element,value=>{
@@ -22,6 +37,7 @@ function status(){
   if(player.error)return t(player.error)
   if(player.starting)return t('正在连接音频，马上开始…')
   if(player.buffering)return t('正在缓冲…')
+  if(lyricPreview.value)return lyricPreview.value
   return line.value.literal ? line.value.text : t(line.value.text)
 }
 </script>
@@ -29,7 +45,22 @@ function status(){
   <aside ref="element" v-if="player.current" class="q-player" :aria-label="t('试听播放器')">
     <img :src="localizedCover(player.current.cover)" :alt="t('歌曲封面')">
     <div class="q-player-info"><strong>{{ player.current.titleKey ? t(player.current.titleKey) : player.current.title }}</strong><span v-if="showSubtitle && player.current.publication">{{ player.current.publication.stageName }}</span></div>
-    <span class="q-player-lyric" :title="status()">{{ status() }}</span>
+    <div v-if="fullLyrics" class="q-player-lyric q-player-lyric-summary">
+      <span :title="status()">{{ status() }}</span>
+      <button ref="lyricsButton" type="button" :aria-expanded="lyricsOpen"
+        :aria-controls="lyricsOpen ? 'q-player-lyrics' : undefined" @click="lyricsOpen = !lyricsOpen">
+        {{ t('歌词全文') }}
+      </button>
+    </div>
+    <span v-else class="q-player-lyric" :title="status()">{{ status() }}</span>
+    <section v-if="fullLyrics && lyricsOpen" id="q-player-lyrics" class="q-player-lyrics-sheet"
+      aria-labelledby="q-player-lyrics-title" @keydown.esc.stop="closeLyrics">
+      <header>
+        <h2 id="q-player-lyrics-title">{{ player.current.titleKey ? t(player.current.titleKey) : player.current.title }}</h2>
+        <button type="button" :aria-label="t('关闭')" @click="closeLyrics">×</button>
+      </header>
+      <div ref="lyricsBody" class="q-player-lyrics-body" tabindex="0">{{ fullLyrics }}</div>
+    </section>
     <button class="q-player-toggle" :aria-label="(player.playing || player.starting) ? t('暂停') : t('播放')" @click="player.toggle(player.current)"><PlaybackIcon :playing="player.playing||player.starting"/></button>
     <div class="q-player-navigation">
       <button v-if="player.hasQueue" type="button" class="q-player-step" :aria-label="t('上一首')" @click="player.next(-1)">‹</button>

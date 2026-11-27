@@ -3,11 +3,12 @@ import type { DiscoverSongDetail } from '../src/modules/artist/api/discover-song
 import { getDiscoverSong } from '../src/modules/artist/api/discover-song'
 import { loadEventPlaylist } from '../src/modules/music-events/playlist'
 import { newYorkSummit } from '../src/modules/music-events/event'
+import newYorkLyrics from '../src/modules/music-events/new-york-lyrics.json'
 
 vi.mock('../src/modules/artist/api/discover-song', () => ({ getDiscoverSong: vi.fn() }))
 afterEach(() => vi.useRealTimers())
 
-it('loads all six summit masters and covers without using the public recording API', async () => {
+it('loads all six summit masters with their covers and lyrics without using the public recording API', async () => {
   vi.mocked(getDiscoverSong).mockClear()
   const result = await loadEventPlaylist(newYorkSummit.recordings)
   expect(result.unavailable).toBe(false)
@@ -18,8 +19,10 @@ it('loads all six summit masters and covers without using the public recording A
   for (const { track, durationSeconds } of result.tracks) {
     expect(track.audio).toMatch(/^\/media\/recommendations\/nyc-summit-.+-[a-f0-9]{12}-original\.mp3$/)
     expect(track.cover).toMatch(/^\/media\/recommendations\/nyc-summit-.+-[a-f0-9]{12}-cover\.jpg$/)
+    expect(track.lyrics?.split('\n').length).toBeGreaterThan(10)
     expect(durationSeconds).toBeGreaterThan(0)
   }
+  expect(Object.fromEntries(result.tracks.map(({ track }) => [track.id, track.lyrics]))).toEqual(newYorkLyrics)
   expect(getDiscoverSong).not.toHaveBeenCalled()
 })
 
