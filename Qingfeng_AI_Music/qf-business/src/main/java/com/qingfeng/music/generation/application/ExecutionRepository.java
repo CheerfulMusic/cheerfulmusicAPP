@@ -21,6 +21,7 @@ public interface ExecutionRepository {
     void release(String task, String token);
     boolean renew(String provider,String task,String token,Instant now,Instant until);
     boolean startSubmission(String task, String token, Instant now);
+    default boolean deferUnaccepted(String task,String token,String code,Instant now,Instant next){return false;}
     void accepted(String task, String externalId, Instant now, Instant next);
     void unknown(String task, String token, String code, Instant now);
     void running(String task, String token, int failures, String code, Instant now, Instant next);

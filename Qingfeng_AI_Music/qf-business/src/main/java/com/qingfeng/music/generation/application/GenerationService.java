@@ -38,7 +38,7 @@ public class GenerationService implements GenerationApi {
  }
  private void available(){
   if(!enabled||!provider.isConfigured())throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","音乐生成暂不可用，内容已保留，尚未提交生成。");
-  provider.checkAdmission();
+  MusicAccounts.of(provider).checkAdmission();
  }
  private MusicProvider.Request request(WorkApi.Work work,LyricsApi.Revision revision,com.qingfeng.music.settings.MusicSettings.Direction direction){
   return direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),work.style(),work.vocalGender()):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),direction.effectiveVoice(work.vocalGender()),direction.negativeTags(),true);
@@ -82,7 +82,7 @@ public class GenerationService implements GenerationApi {
   String voice=direction==null?w.vocalGender():direction.effectiveVoice(arrangement==null?w.vocalGender():arrangement.preferences().vocalGender());
   provider.validate(direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),w.style(),voice):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),voice,direction.negativeTags(),true));
   Instant now=Instant.now();
-  String id=UUID.randomUUID().toString();var task=checked(repository.insertOrRead(new Task(id,work,revisionId,w.version(),key,revision.title(),revision.lyrics(),w.style(),provider.name(),GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),voice)),revisionId);
+  String id=UUID.randomUUID().toString();var task=checked(repository.insertOrRead(new Task(id,work,revisionId,w.version(),key,revision.title(),revision.lyrics(),w.style(),MusicAccounts.of(provider).select(id),GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),voice)),revisionId);
   if(task.id().equals(id)){
    if(clip!=null)references.freeze(id,clip);
    if(settings!=null)settings.snapshot(id,direction);
@@ -96,6 +96,10 @@ public class GenerationService implements GenerationApi {
   if(references.frozen(task.id()).isPresent()!=useReference)
    throw new DomainException("REQUEST_KEY_CONFLICT","该请求标识已用于另一种参考设置，请核对原任务。");
   return task;
+ }
+ @Override public Optional<Task> findRequest(String owner,String work,String key){
+  works.get(owner,work);
+  return repository.findRequest(work,key);
  }
  public List<Task> list(String owner,String work){works.get(owner,work);return repository.list(work);}
  public Task closeChecking(String owner,String work,String id,boolean acknowledge){

@@ -1,0 +1,37 @@
+# 峰会创作的账号、进程与验收
+
+这组改动以深圳、新加坡 2026-11-28 零点后核实的 `c5a119210830` 为基线。原业务状态、积分记录、供应商回执均沿用已有表。峰会改动没有新增迁移。深圳主库已登记 V60 `song finalization`（318142657），本地开发主线另有 V60 `creation quotes`。发布前须用实际 JAR 和主库履历完成迁移兼容检查。生产候选分支与本地集成分支可分别构建。
+
+## 配置四个账号
+
+使用 [创作配置示例](../Qingfeng_AI_Music/deploy/summit-creation.properties.example) 作为外部属性。保留原 `qingfeng.providers.kie.api-key` 或 `KIE_API_KEY` 以及原账号限流 scope。三个新账号注册后，在所有创作 API 和 Worker 的私有配置中提供 `KIE_MUSIC_B_API_KEY`、`KIE_MUSIC_C_API_KEY`、`KIE_MUSIC_D_API_KEY`。验证各自的账户、活动余额、在途额度和查询预算后，再将 `KIE_MUSIC_EXTRA_ACCOUNTS` 设为 `b,c,d`。空列表继续使用历史主账号。缺失凭据、重复凭据、重复别名会使多账号初始化失败。同一账户的多把不同密钥需要通过供应商账号后台识别。
+
+服务按本地任务 ID 为新单选账号，事务把账号写入已有 `generation_task.provider`。历史队列名 `kie-suno` 属于原账号。新增账号有独立队列，例如 `kie-suno:b`。所有角色使用相同的别名、顺序、在途总数和主账号 scope。新账号可以在末尾追加。别名永久对应同一供应商账户。轮换同一账户的密钥时保留别名，以便之后修复音频或编辑旧歌。
+
+按账号在 MySQL 协调提交和查询，相同账号的普通生成、片段编辑和时间轴按请求类型共用相应速率预算。音乐与唱法调整合算同一账号在途数。回执超时、5xx、发送后断线保留为待核对。明确未受理的临时故障可在多账号模式退回原队列，保留任务和原扣费。账号冷却写入共享锁表，其他实例可见。将某个 `ACCEPT_NEW` 设为 `false` 可停止为该账号分配新歌，已有歌仍可查单、归档或恢复。不要删除历史账号的读凭据。
+
+## 进程职责
+
+所有角色使用相同的已校验数据源和共享 OSS。API 只接纳峰会写词、作曲请求，后台采用已存在的 V59 持久队列。启用原有 `qingfeng.lyrics.enabled`、`qingfeng.generation.enabled` 和对应业务凭据。普通 API 和各 Worker 分开运行。外部属性的优先级须高于环境中旧的本机执行和调度开关。
+
+| 角色 | 关键配置 | 初始用途 |
+| --- | --- | --- |
+| API | 空 `SUMMIT_AI_WORKER_LANES`，各创作 Worker 开关关闭，`qingfeng.scheduling.enabled=false` | 持久接单、作者鉴权和读进度。关闭本机 Quick 直跑。峰会以外的同步 AI 工具入口需另外分流。 |
+| 一键编排、写词 | `SUMMIT_QUICK_WORKER=true`，`SUMMIT_AI_WORKER_LANES=lyrics` | 每实例 40 个写词位置，4 个实例共 160。Quick 入队即释放工位，再按原写词键恢复。 |
+| 音乐提交、查单 | `SUMMIT_MUSIC_WORKER=true`，每实例 `SUMMIT_SUBMIT_THREADS=4`、`SUMMIT_QUERY_THREADS=8`、归档为 0 | 多实例分摊查单；每个阶段允许独立缩到 0。 |
+| 音频归档 | `SUMMIT_MUSIC_WORKER=true`，仅设 `SUMMIT_ARCHIVE_THREADS=12` | 只下载、入 OSS、登记资产。跨进程按数据库内的任务、候选和精确 URL 恢复授权，并继续校验每次媒体跳转。第一条持久音频可通过现有作者试听接口访问。 |
+| 自动封面 | 保留 `qingfeng.cover.automatic.enabled=true`，仅封面角色设 `SUMMIT_COVER_WORKER=true` | 使用现有 Seedream，控每分钟提交和每天支出。达到每日上限可延后到下一 UTC 日。已送达结果不明时保留核对。 |
+
+专用 Worker 仅监听内网或回环端口，沿用现有生产入口单独运行支付、助手、头像、MV 和歌词时间轴等后台任务。现有 Rabbit 通知属于唤醒机制；没有已部署 broker 时应关闭 `qingfeng.events.rabbit.enabled` 和消费者，使用到期扫描。API profile 会开启 Rabbit，需核对最终属性。请保留现有通用 Outbox 的实际消费角色。不要把 Redis 或 Rabbit 当作资金账本。
+
+## 真实额度与上线判据
+
+- 1000 个创作者在 300 秒发起一次，对应平均 200 单/分。四个独立 KIE 账号各 20 次新建/10 秒名义合计 480 次/分，示例以 18 次/10 秒留余量，约 432 次/分。两条返回候选仍是一次普通创建。35 秒写词和 120 秒作曲的假设分别需要约 117 和 400 个在途。调整 `SUMMIT_MUSIC_ADMISSION=1000`、`SUMMIT_MUSIC_INFLIGHT=400` 前，先核四号各自能保持 100 个在途。400 个运行任务每 20 秒查一次平均约 20 次/秒，另给编辑、时间轴和重查留量。一个账号停止接新后，实际供给按剩余在途和时长重算。[KIE 官方限制](https://docs.kie.ai/getting-started)
+- GPT 采用项目提供的 100 万 TPM、5000 RPM、135 万 TPD。活动日 1000 首全走 GPT 时，按全天额度折合每首最多 1350 token，其他业务还会占用余量。写词含初稿和复核。Gemini 备用使用 `gemini-3.8-flash`，独立记录分钟和日用量。取得真实项目 RPM、TPM、RPD、费用额度及 `GEMINI_API_KEY` 后才开启 `SUMMIT_GEMINI_ENABLED`。同项目多 key 共用额度。程序保守计入输入和输出 token。外部调用结果未知或已取得待复核初稿时，保留原请求，避免切换后重复消费。[Gemini 模型](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) · [项目限额](https://ai.google.dev/gemini-api/docs/rate-limits)
+- 封面 500 IPM 是供应商预算，示例给自动封面留 400 IPM。若每个活动作品都承诺独立封面，需另行确定活动日上限及其他共用账号流量。归档实测历史成功均值约 43.54 秒，200 件/分钟、80% 占用率约需 182 个位置，重试会进一步提高需求。4×12 个归档位置只在等效工作缩短到约 8 秒后才有余量。需要分别测首条可播放、全部候选归档、纽约公网首播。
+- 单独记录 5000 在线背景下的首次注册、API P95/P99、持久接单延迟、按队列和账号的最老待办、未知回执、实际模型 token、首条与全部音频耗时、重扣和退款差额。跨区真实供给和全部端到端提前量需要真实账号和经授权预算验收。活动最后一分钟发起的歌可自然跨过五分钟窗口。
+- 旧 Worker 只认识原队列。先升级可排空所有队列的 Worker，再允许 API 分配新别名。回退时先把额外账号设为只排空，然后切换新入口；保留兼容 Worker、原密钥和共享队列直至已受理任务终结。历史歌曲时间轴、局部编辑与修复仍需原账号，以兼容版本承接这些入口。回滚不清理账本或已受理任务。
+
+## 本地真实 MySQL 验证
+
+`SummitSchedulingMySqlTest` 只连接回环 57xxx 端口的指定空库，并校验服务器 UUID。使用同版 MySQL 8.0.46，执行对应 Git 版本自带的 Flyway 迁移；不启动供应商，不向生产库写入夹具。Maven 只选此专项以遵守本轮禁用 Mock 的要求。覆盖重复接单、多个 Worker 竞争、未知回执围栏、明确拒绝后的延后、账号速率、每日文本限额及音频地址授权。请在新建的隔离空库中设置 `qf.summit.mysql-port`、`qf.summit.mysql-schema` 与 `qf.summit.mysql-uuid`，再执行 `mvn -Dtest=SummitSchedulingMySqlTest -Dsurefire.failIfNoSpecifiedTests=false verify`。

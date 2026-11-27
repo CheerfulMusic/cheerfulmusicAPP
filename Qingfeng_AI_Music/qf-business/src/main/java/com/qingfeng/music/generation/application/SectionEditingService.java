@@ -37,7 +37,7 @@ public final class SectionEditingService {
         var original=edits.source(work,asset).orElse(null);
         if(original==null||!supportsSource(original)||original.providerTaskId()==null)return unavailable("这首歌曲缺少可编辑的原曲信息。");
         if(original.audioId()==null||original.duration()==null){
-            try{var info=provider.sourceInfo(original.providerTaskId(),original.audioUrl());if(info!=null)edits.recordAudio(original.taskId(),info);original=edits.source(work,asset).orElse(null);}
+            try{var info=MusicAccounts.of(provider).provider(original.provider()).sourceInfo(original.providerTaskId(),original.audioUrl());if(info!=null)edits.recordAudio(original.taskId(),info);original=edits.source(work,asset).orElse(null);}
             catch(RuntimeException ignored){return unavailable("原曲信息暂时读取失败，请重试；不会重新生成歌曲。");}
         }
         if(original==null||original.audioId()==null||original.duration()==null||!Double.isFinite(original.duration())||original.duration()<20)return unavailable("这首歌曲暂时无法提供至少10秒的修改片段。");
@@ -69,10 +69,11 @@ public final class SectionEditingService {
             if(current.version()!=request.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","故事已更新，请重新打开局部改词。");
             if(adjustVocals&&!vocalAdjustmentEnabled)throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","调整唱法暂不可用，请稍后再试。");
             if(!enabled||!provider.isConfigured()||!provider.supportsSectionEditing())throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","局部改词服务暂不可用，请稍后再试。");
-            provider.checkAdmission();
+
             media.get(owner,work,request.sourceAssetId());
             var source=edits.source(work,request.sourceAssetId()).orElseThrow(()->new DomainException("SECTION_SOURCE_UNAVAILABLE","这首歌曲缺少可编辑的原曲信息。"));
             if(!supportsSource(source)||source.providerTaskId()==null||source.audioId()==null||source.duration()==null||!Double.isFinite(source.duration()))throw new DomainException("SECTION_SOURCE_UNAVAILABLE","请先重新读取原曲信息，再提交修改。");
+            MusicAccounts.of(provider).checkSourceAdmission(source.provider());
             if(request.start()<0||request.end()>source.duration()||request.end()-request.start()<10-1e-8||request.end()-request.start()>source.duration()/2+1e-8)throw new DomainException("INVALID_SECTION_RANGE","修改片段至少10秒，且不能超过原曲时长的一半。");
             String original=source.lyrics();int from=request.textStart(),to=request.textEnd();
             if(from<0||to<=from||to>original.length()||(from>0&&original.charAt(from-1)!='\n')||(to<original.length()&&original.charAt(to)!='\n'&&original.charAt(to)!='\r'))throw invalid();
@@ -99,7 +100,8 @@ public final class SectionEditingService {
                 revisionId=lyrics.confirm(owner,work,revision.id()).id();
             }
             Instant now=Instant.now();String id=UUID.randomUUID().toString();
-            String queue=adjustVocals?VOCAL_ADJUSTMENT_QUEUE:provider.name();
+            String originalQueue=MusicAccounts.musicQueue(source.provider());
+            String queue=adjustVocals?MusicAccounts.vocalQueue(originalQueue):originalQueue;
             var task=tasks.insertOrRead(new GenerationApi.Task(id,work,revisionId,current.version(),request.requestKey(),source.title(),full,source.style(),queue,GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),source.vocalGender()));
             // 相同请求的并发重放必须读取先前结果，事务与幂等键保证不重复计费。
             if(!task.id().equals(id)){
@@ -117,7 +119,7 @@ public final class SectionEditingService {
         });
     }
     private boolean supportsSource(SectionEditRepository.Source source){
-        return provider.name().equals(source.provider())||("kie-suno".equals(provider.name())&&VOCAL_ADJUSTMENT_QUEUE.equals(source.provider()));
+        return MusicAccounts.of(provider).queues().contains(MusicAccounts.musicQueue(source.provider()));
     }
     private boolean seconds(double value){return Double.isFinite(value)&&Math.abs(value*100-Math.rint(value*100))<1e-6;}
     private DomainException invalid(){return new DomainException("INVALID_SECTION_EDIT","请选择完整的歌词行并检查修改内容和时间范围。");}

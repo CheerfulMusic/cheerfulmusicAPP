@@ -29,7 +29,7 @@ public final class PlaybackLyricsService {
         var stored=repository.find(asset);
         String state=stored.map(PlaybackLyricsRepository.Stored::status).orElse("NOT_REQUESTED");
         var lines=stored.filter(s->s.status().equals("READY")).map(s->PlaybackLyrics.lines(s.words())).orElse(List.of());
-        boolean suno="kie-suno".equals(source.provider())||com.qingfeng.music.generation.application.SectionEditingService.VOCAL_ADJUSTMENT_QUEUE.equals(source.provider());
+        boolean suno=provider.supportsQueue(source.provider());
         boolean available=enabled&&provider.isConfigured()&&suno&&source.providerTaskId()!=null&&source.audioUrl()!=null;
         return new PlaybackLyrics.Snapshot(state,source.lyrics()==null?"":source.lyrics(),lines,available);
     }
@@ -42,7 +42,7 @@ public final class PlaybackLyricsService {
         if(queue.handle(owner,source,key))return get(owner,work,asset);
         if(!repository.claim(owner,source,key))return get(owner,work,asset);
         try{
-            var words=provider.fetch(source.providerTaskId(),source.audioUrl());
+            var words=provider.fetch(source.provider(),source.providerTaskId(),source.audioUrl());
             String state=PlaybackLyrics.lines(words).isEmpty()?"EMPTY":"READY";
             repository.finish(asset,key,state,words);
         }catch(LyricsTimingProvider.Rejected known){repository.finish(asset,key,"FAILED",List.of());}
