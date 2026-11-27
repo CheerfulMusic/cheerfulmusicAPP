@@ -65,6 +65,9 @@ export interface ConversationHistory {
 }
 
 export function displayTurnText(text: string): string {
+  const command = /^#command:[\da-f-]{36}:\d+:\d+ (.{1,200})$/i.exec(text)
+  if (command) return command[1]!
+  if (/^(?:查看|列出|显示)作品\s+[\da-f-]{36}\s+的音频(?:列表)?[。！!]*$/i.test(text)) return '查看作品的音频版本'
   if (/^#approve:[0-9a-f-]{36}$/.test(text)) return '确认执行'
   return /^#choice:[0-9a-f-]{36}:([1-9])$/.exec(text)?.[1] ?? text
 }

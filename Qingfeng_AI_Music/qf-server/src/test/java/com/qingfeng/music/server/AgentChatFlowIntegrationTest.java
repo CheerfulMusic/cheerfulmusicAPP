@@ -467,10 +467,11 @@ class AgentChatFlowIntegrationTest {
         String request="帮我设计当前歌曲的 MV，先给我分镜方案和费用，等我确认后再生成。 剧情短片";
         var preview=edit(user,request,key,card);
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM generation_task WHERE work_id=?",Integer.class,work));
-        assertEquals("video_capabilities",preview.path("action").asText());
+        assertEquals("preview_music_video",preview.path("action").asText());
+        assertEquals("video_concept",lastText(preview).path("kind").asText());
         assertTrue(lastText(preview).path("text").asText().contains("音频"),lastText(preview).toString());
-        assertEquals(3,lastText(preview).path("items").size());
-        assertTrue(lastText(preview).path("text").asText().contains("720P 2 积分"));
+        assertTrue(lastText(preview).path("items").size()>0);
+        assertFalse(lastText(preview).path("text").asText().contains("720P 2 积分"));
         assertEquals(card,edit(user,request,key,card).path("songCard"));
         assertEquals("video_capabilities",say(user,"确认生成").path("action").asText());
         var status=say(user,"歌曲呢");
@@ -650,7 +651,8 @@ class AgentChatFlowIntegrationTest {
         ok(fromTab(user,"先别生成",collision,music));
         assertEquals(409,fromTab(user,"先别生成",collision,entry(card,"PREVIEW_MV")).statusCode());
         var mv=ok(fromTab(user,"剧情短片，只要分镜和报价",UUID.randomUUID().toString(),entry(card,"PREVIEW_MV")));
-        assertEquals("video_capabilities",mv.path("action").asText());
+        assertEquals("preview_music_video",mv.path("action").asText());
+        assertEquals("video_concept",lastText(mv).path("kind").asText());
         var draft=say(user,"歌曲呢？");assertTrue(lastText(draft).path("text").asText().contains("音频"));
         var missing=ok(fromTab(user,"快一点",UUID.randomUUID().toString(),Map.of("creationAction","GENERATE_SONG")));
         assertEquals("AGENT_LYRIC_TARGET_CHANGED",lastText(missing).path("errorCode").asText());

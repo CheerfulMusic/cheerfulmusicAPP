@@ -5,6 +5,24 @@ import java.util.*;
 import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
 class AgentVideoActionsTest {
+ @Test void lyricsOnlyConceptAcceptsRealCreativeShotsWithoutInventingTimingOrSubmittingVideo(){
+  var service=mock(MusicVideoService.class);
+  var actions=new AgentVideoActions(service,mock(ConversationService.class),true);
+  var current=new com.qingfeng.music.agent.api.SongCard("w","泡水的碗","民谣","厨房的灯 把影子拉得很长","","LYRICS_READY",null,1,"r",null,null);
+  var result=actions.execute("owner","c","preview_music_video",Map.of("shots",List.of(Map.of("prompt","厨房暖灯落在水面，人物放下碗，镜头顺着倒影移向窗外。"))),"剧情短片","key",current);
+  assertEquals("video_concept",result.kind());assertTrue(result.items().get(0).subtitle().contains("厨房暖灯"));
+  assertTrue(result.reply().contains("未编排精确时长"));assertEquals("action",result.commands().get(0).kind());
+  verifyNoInteractions(service);
+ }
+ @Test void missingCreativePlanFallsBackToActualLyricsAndLabelsTheFallback(){
+  var service=mock(MusicVideoService.class);var actions=new AgentVideoActions(service,mock(ConversationService.class),true);
+  var kitchen=new com.qingfeng.music.agent.api.SongCard("w","碗","民谣","厨房灯光\n水面倒影","","LYRICS_READY",null,1,"r",null,null);
+  var space=new com.qingfeng.music.agent.api.SongCard("w","星空","电子","飞船远航\n星际救援","","LYRICS_READY",null,1,"r",null,null);
+  var a=actions.execute("o","c","preview_music_video",Map.of(),"剧情短片","k",kitchen);
+  var b=actions.execute("o","c","preview_music_video",Map.of(),"剧情短片","k",space);
+  assertNotEquals(a.items().get(0).subtitle(),b.items().get(0).subtitle());assertTrue(a.reply().contains("暂未取得 AI 分镜"));
+  verifyNoInteractions(service);
+ }
  @Test void previewUsesOwnedAudioAndCanReturnAStarterStoryboardWhenGenerationIsOffline(){
   var service=mock(MusicVideoService.class);
   when(service.quote("owner","w","a","480P")).thenReturn(new MusicVideoService.Quote(45000,45,45,"480P"));

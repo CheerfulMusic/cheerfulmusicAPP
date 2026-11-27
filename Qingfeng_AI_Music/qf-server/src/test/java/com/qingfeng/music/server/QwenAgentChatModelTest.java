@@ -77,7 +77,7 @@ class QwenAgentChatModelTest {
                 new com.qingfeng.music.server.agent.AgentAccountActions(null,null,null,null,null,null,null,null,null,null),
                 new com.qingfeng.music.server.agent.retrieval.SemanticRetrievalActions(null,null,null));
         var service=new com.qingfeng.music.server.agent.AgentChatService(null,null,null,null,null,applications);
-        var capabilities=service.capabilities();assertEquals(77,capabilities.size());
+        var capabilities=service.capabilities();assertEquals(78,capabilities.size());
         for(String action:List.of("download_lyrics","generation_preflight")) {
             var matches=capabilities.stream().filter(c -> c.id().equals(action)).toList();
             assertEquals(1,matches.size(),action);
@@ -91,7 +91,8 @@ class QwenAgentChatModelTest {
                 try(var scope=new com.qingfeng.music.common.concurrent.AgentRequestScope(java.time.Duration.ofSeconds(10),65536).enter()){
                     assertEquals("chat",model.respond(new AgentChatModel.Context("先聊这首歌","zh-CN",List.of(),song,null,capabilities,null)).action());
                     var tools=new ObjectMapper().readTree(request.get()).path("tools");
-                    assertEquals(capabilities.size(),tools.size());
+                    assertEquals(capabilities.size()-1,tools.size());
+                    assertFalse(tools.toString().contains("\"name\":\"apply_lyric_line\""));
                     for(String action:List.of("download_lyrics","generation_preflight")) {
                         var matches=java.util.stream.StreamSupport.stream(tools.spliterator(),false)
                             .map(tool -> tool.path("function")).filter(function -> function.path("name").asText().equals(action)).toList();

@@ -100,4 +100,14 @@ class AgentStudioActionsTest {
         var result=run("rewrite_lyric_line",Map.of("mode","RHYME","line","晚风吹过"));assertTrue(result.reply().contains("原歌词尚未改动"));assertTrue(result.reply().contains("晚风轻轻说"));
         verify(works,never()).update(any(),any(),anyLong(),any());
     }
+    @Test void aBoundPreviewCarriesAnApplyCommandWithTheOriginalVersion() {
+        when(lines.preview("owner","W",UUID.fromString(KEY),LyricLineRewriteService.Action.REWRITE,"歌词","","zh-CN")).thenReturn("新的歌词");
+        var result=run("rewrite_lyric_line",Map.of("line","歌词","lineIndex",0,"original","歌词"));
+        assertEquals("lyric_edit",result.kind());
+        assertEquals("R",result.items().get(0).data().get("revisionId"));
+        assertEquals("歌词",result.items().get(0).data().get("original"));
+        assertEquals("新的歌词",result.items().get(0).data().get("replacement"));
+        assertEquals("action",result.commands().get(0).kind());
+        verify(conversations,never()).applyToolResult(any(),any(),any(),any(),any(),any(),any(),anyLong());
+    }
 }
