@@ -17,6 +17,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,13 +28,17 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:operations_workflow;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "server.address=127.0.0.1", "qingfeng.operations.local-admin.enabled=true",
         "qingfeng.operations.enabled=true", "qingfeng.distribution.preview-enabled=true", "qingfeng.invite-gate.enabled=false"
 })
 @ActiveProfiles("test")
@@ -50,6 +55,44 @@ class OperationsWorkflowHttpTest {
     @Autowired MediaApi media;
     @Autowired JdbcTemplate jdbc;
     @Value("${local.server.port}") int port;
+
+    @DynamicPropertySource
+    static void localAccount(DynamicPropertyRegistry registry) {
+        String hash = new BCryptPasswordEncoder().encode("operations-http-test-only");
+        registry.add("qingfeng.operations.local-admin.password-hash", () -> hash);
+    }
+
+    @Test void localPasswordLoginUsesCsrfAndTheStaffPermissionsFromTheDatabase() throws Exception {
+        var browser = browser();
+        String path = "/api/admin/auth/local";
+        assertEquals(404, send(browser, "GET", path, null, "X-Forwarded-Host", "admin.example.test").statusCode());
+        assertEquals(403, send(browser, "POST", path, null, null, null).statusCode());
+        var form = get(browser, path);
+        assertEquals(200, form.statusCode());
+        var token = java.util.regex.Pattern.compile("name=\"_csrf\" value=\"([^\"]+)\"").matcher(form.body());
+        assertTrue(token.find());
+        String csrf = URLEncoder.encode(token.group(1), StandardCharsets.UTF_8);
+        assertTrue(localForm(browser, path, csrf, "incorrect").headers().firstValue("Location").orElseThrow().endsWith("?error=true"));
+        assertEquals(302, localForm(browser, path, csrf, "operations-http-test-only").statusCode());
+        assertEquals(403, get(browser, "/api/admin/session").statusCode());
+
+        String identity = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest("urn:qingfeng:operations:local-idea\nadmin".getBytes(StandardCharsets.UTF_8)));
+        jdbc.update("""
+                INSERT INTO ops_staff (id,identity_key,display_name,can_edit,can_publish,can_view_payments,can_review_distribution)
+                VALUES (?,?,?,TRUE,TRUE,TRUE,TRUE)
+                """, UUID.randomUUID().toString(), identity, "本机管理员");
+        var employee = ok(get(browser, "/api/admin/session")).path("employee");
+        for (String permission : List.of("canEdit", "canPublish", "canViewPayments", "canReviewDistribution"))
+            assertTrue(employee.path(permission).asBoolean());
+        assertEquals(200, get(browser, "/api/admin/placements").statusCode());
+    }
+
+    private HttpResponse<String> localForm(HttpClient client, String path, String csrf, String password) throws Exception {
+        var request = HttpRequest.newBuilder(uri(path)).header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("username=admin&password=" + password + "&_csrf=" + csrf));
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
 
     @Test void employeePublishesFromDraftAndPublicReadsTheDatabaseVersion() throws Exception {
         var visitor = browser();

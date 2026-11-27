@@ -6,6 +6,15 @@
 
 在 D 盘工作树的本目录运行 `npm ci`、`npm test`、`npm run build`。运行 `npm run dev -- --mode demo` 打开 http://127.0.0.1:5174/。演示只用当前浏览器的数据，生产构建不会打包演示入口。Vite 的普通开发模式将请求转发至本机 Java 服务。
 
+## IDEA 本机账号登录
+
+普通开发模式的后台默认通过本机 `5174` 把 API 转发到 IDEA 启动的 `127.0.0.1:8080`。
+运营表准备好后，可在 IDEA 的后端配置中导入未提交的私有属性文件，设置 `server.address=127.0.0.1`、
+`qingfeng.operations.enabled=true`、`qingfeng.operations.local-admin.enabled=true`，并通过
+`qingfeng.operations.local-admin.password-hash` 提供 BCrypt 哈希。
+在 `ops_staff` 登记 `identityKey("urn:qingfeng:operations:local-idea", "admin")` 对应的员工和权限。
+普通开发模式点击「使用本机账号登录」。公司单点登录仍可用于正式员工入口。
+
 ## 隔离联调
 
 后端测试启动类 `com.qingfeng.preview.OperationsPreviewLauncher` 只监听本机 18082，参数为创作者前端的 `public/media` 绝对路径。可在 D 盘工作树使用 IntelliJ 的 **Operations Integration - Backend** 启动。它为推荐、发行和员工账号初始化同一个 H2 内存数据库。IDEA 联调配置使用美元模拟支付，选 Apple Music 单个平台的订单金额为 US$0.01。重启会重置数据。

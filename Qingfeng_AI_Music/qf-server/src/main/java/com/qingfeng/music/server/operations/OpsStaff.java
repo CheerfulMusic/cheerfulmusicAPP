@@ -19,16 +19,23 @@ final class OpsStaff {
     OpsStaff(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     Profile require(Authentication authentication) {
+        if (authentication != null && authentication.isAuthenticated()
+                && authentication.getPrincipal() instanceof LocalOperationsLogin.StaffUser)
+            return lookup(identityKey(LocalOperationsLogin.ISSUER, LocalOperationsLogin.USERNAME));
         if (!(authentication instanceof OAuth2AuthenticationToken token)
                 || !"operations".equals(token.getAuthorizedClientRegistrationId())
                 || !(token.getPrincipal() instanceof OidcUser user)
                 || user.getIssuer() == null || user.getSubject() == null || user.getSubject().isBlank())
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return lookup(identityKey(user.getIssuer().toString(), user.getSubject()));
+    }
+
+    private Profile lookup(String identity) {
         return jdbc.query("""
                 SELECT id, display_name, can_edit, can_publish, can_view_payments, can_review_distribution
                 FROM ops_staff WHERE identity_key=? AND active=TRUE
                 """, (row, n) -> new Profile(row.getString(1), row.getString(2), row.getBoolean(3),
-                row.getBoolean(4), row.getBoolean(5), row.getBoolean(6)), identityKey(user.getIssuer().toString(), user.getSubject()))
+                row.getBoolean(4), row.getBoolean(5), row.getBoolean(6)), identity)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN));
     }
 

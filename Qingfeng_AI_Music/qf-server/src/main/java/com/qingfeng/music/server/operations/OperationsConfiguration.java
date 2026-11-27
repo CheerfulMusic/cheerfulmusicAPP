@@ -18,6 +18,7 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Configuration(proxyBeanMethods = false)
@@ -25,12 +26,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ConditionalOnProperty(name = "qingfeng.operations.enabled", havingValue = "true")
 class OperationsConfiguration {
     @Bean @Order(0)
-    SecurityFilterChain operationsSecurity(HttpSecurity http, ObjectProvider<ClientRegistrationRepository> registrations)
+    SecurityFilterChain operationsSecurity(HttpSecurity http, ObjectProvider<ClientRegistrationRepository> registrations,
+                                           ObjectProvider<LocalOperationsLogin> localLogins)
             throws Exception {
+        var local = localLogins.getIfAvailable();
         http.securityMatcher("/api/admin/**")
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.GET, "/api/admin/auth/start/operations", "/api/admin/auth/callback/operations").permitAll()
-                        .anyRequest().authenticated())
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers(HttpMethod.GET, "/api/admin/auth/start/operations", "/api/admin/auth/callback/operations").permitAll();
+                    if (local != null) auth.requestMatchers(LocalOperationsLogin.PATH).permitAll();
+                    auth.anyRequest().authenticated();
+                })
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(
                         (request, response, error) -> response.setStatus(401)))
                 .requestCache(AbstractHttpConfigurer::disable)
@@ -44,6 +49,14 @@ class OperationsConfiguration {
                     .redirectionEndpoint(endpoint -> endpoint.baseUri("/api/admin/auth/callback/*"))
                     .defaultSuccessUrl("/", true)
                     .failureHandler((request, response, error) -> response.sendRedirect("/?signIn=failed")));
+        }
+        if (local != null) {
+            http.addFilterBefore(local.guard(), UsernamePasswordAuthenticationFilter.class)
+                    .authenticationProvider(local.provider())
+                    .formLogin(form -> form.loginPage(LocalOperationsLogin.PATH)
+                            .loginProcessingUrl(LocalOperationsLogin.PATH)
+                            .defaultSuccessUrl("/", true)
+                            .failureUrl(LocalOperationsLogin.PATH + "?error=true"));
         }
         return http.build();
     }
