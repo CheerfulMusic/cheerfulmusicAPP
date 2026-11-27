@@ -58,7 +58,7 @@ export const usePlayer = defineStore('player', () => {
   const same=(track:PlayableTrack)=>current.value?.id===track.id&&current.value?.audio===track.audio
   function stopWaiting(){clearTimeout(waitingTimer);buffering.value=false}
   function readDuration(){duration.value=audio&&Number.isFinite(audio.duration)?audio.duration:0}
-  function isSample(){return /^\/media\/(?:sample-[a-z0-9-]+\.mp3|recommendations\/[a-z0-9-]+-[a-f0-9]{12}-preview-128\.mp3)$/.test(current.value?.audio||'')}
+  function isSample(){return /^\/media\/(?:sample-[a-z0-9-]+\.mp3|recommendations\/(?:[a-z0-9-]+-[a-f0-9]{12}-preview-128|nyc-summit-[a-z0-9-]+-[a-f0-9]{12}-original)\.mp3)$/.test(current.value?.audio||'')}
   function isPublicCdnAudio(){
     const url = current.value?.audio ?? ''
     return /^(?:https:\/\/cheerfulmusic\.com)?\/api\/public\/(?:artists\/[^/?#]+\/songs\/[^/?#]+\/\d+|editorial\/uploads\/[0-9a-f-]{36})\/audio(?:[?#]|$)/.test(url)

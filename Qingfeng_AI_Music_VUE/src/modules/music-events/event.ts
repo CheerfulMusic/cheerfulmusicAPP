@@ -1,5 +1,6 @@
 import type { Locale } from '../../shared/i18n/home-seo'
 import { siteOrigin } from '../../shared/i18n/home-seo'
+import summitRecordings from './new-york-recordings.json'
 
 export interface EventRecording {
   id: string
@@ -10,6 +11,16 @@ export interface EventRecording {
 export interface EventArtist {
   id: string
   description: Record<Locale, string>
+}
+
+export interface EventMediaRecording {
+  id: string
+  title: string
+  credit: string
+  createdAt: string
+  audio: string
+  cover: string
+  durationSeconds: number
 }
 
 export interface MusicEvent {
@@ -23,7 +34,7 @@ export interface MusicEvent {
   heroTitle: readonly [string, string]
   date: string
   copy: Record<Locale, { name: string; date: string; guestTitle: string }>
-  recordings: readonly EventRecording[]
+  recordings: readonly (EventRecording | EventMediaRecording)[]
   guestRecordings: readonly EventRecording[]
   artists: readonly EventArtist[]
 }
@@ -42,7 +53,7 @@ export const newYorkSummit: MusicEvent = {
     en: { name: 'New York AI Summit', date: 'Dec 9, 2026', guestTitle: 'Live Creations' },
     'zh-CN': { name: '纽约 AI 峰会', date: '2026 年 12 月 9 日', guestTitle: '现场创作作品' },
   },
-  recordings: [],
+  recordings: summitRecordings,
   guestRecordings: [],
   artists: [],
 }

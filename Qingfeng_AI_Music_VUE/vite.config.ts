@@ -54,6 +54,10 @@ export default defineConfig(({ mode, command, isPreview }) => {
       strictPort: true,
       proxy: {
         ...(localDistributionBackend ? distributionPreviewProxy(env.VITE_DISTRIBUTION_LOCAL_PORT || '18082') : {}),
+        '^/media/recommendations/nyc-summit-[a-z0-9-]+-[a-f0-9]{12}-original\\.mp3(?:[?]|$)': {
+          target: mainApiTarget,
+          changeOrigin: true,
+        },
         '^/media/(?:sample-[a-z0-9-]+-v[12](?:-preview-128\\.mp3|-cover\\.jpg)|explore-(?:(?:love|family|travel)-v1\\.webp|(?:disco|rock|electronic|instrumental)-v1\\.jpg|guofeng-v1\\.svg)|recommendations/[a-z0-9-]+-[a-f0-9]{12}-(?:preview-128\\.mp3|cover\\.jpg))(?:[?]|$)': {
           target: env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8080',
           changeOrigin: true,

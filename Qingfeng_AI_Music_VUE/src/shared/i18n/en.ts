@@ -13,6 +13,7 @@ export const english: Record<string, string> = {
   '可选全球发行': 'Optional global distribution',
   '让更多人听见你的作品': 'Share your music with a wider audience',
   '本地预览包含试听曲目与音乐人示例。': 'Local preview includes sample tracks and artist profiles.',
+  '音乐人资料为本地预览示例。': 'Artist profiles are samples for the local preview.',
   '纽约本地音乐人': 'NYC Local Artists',
   '正在加载音乐人…': 'Loading artists…',
   '音乐人名单即将公布。': 'The artist lineup is coming soon.',

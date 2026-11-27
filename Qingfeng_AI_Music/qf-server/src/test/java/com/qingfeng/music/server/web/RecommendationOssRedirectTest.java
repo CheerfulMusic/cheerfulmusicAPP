@@ -17,6 +17,26 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RecommendationOssRedirectTest {
+    @Test void summitAssetsRequireCdnAndOnlyAllowKnownPaths() {
+        String audio = "/media/recommendations/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3";
+        String cover = "/media/recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg";
+        var cdn = new MediaCdnSigner(true, "https://cdn.example.com", "test-key", "", 600, "0", "", "");
+        OSS client = mock(OSS.class);
+        var redirect = new RecommendationOssRedirect(client, "private-bucket", true, Clock.systemUTC(), cdn);
+        var withoutCdn = new RecommendationOssRedirect(client, "private-bucket", true, Clock.systemUTC());
+
+        for (String path : new String[]{audio, cover}) {
+            assertTrue(RecommendationOssRedirect.isSummitMediaPath(path));
+            assertEquals("cdn.example.com", redirect.destination(path, "HEAD", false).orElseThrow().getHost());
+            assertTrue(redirect.destination(path, "GET", true).orElseThrow().getQuery().startsWith("auth_key="));
+            assertTrue(redirect.destination(path, "POST", false).isEmpty());
+            assertTrue(withoutCdn.destination(path, "GET", false).isEmpty());
+        }
+        assertFalse(RecommendationOssRedirect.isSummitMediaPath(audio.replace("5e20350ed60f", "000000000000")));
+        assertFalse(RecommendationOssRedirect.isSummitMediaPath("/media/sample-love-v2-preview-128.mp3"));
+        verifyNoInteractions(client);
+    }
+
     @Test void restoredSamplesUseTheirLegacyAudioAndCheckedCoverObjects() {
         var cdn = new MediaCdnSigner(true, "https://cdn.example.com", "test-key", "", 600, "0", "qingfeng/audio/", "qingfeng/covers/");
         var redirect = new RecommendationOssRedirect(null, "", false, Clock.systemUTC(), cdn);

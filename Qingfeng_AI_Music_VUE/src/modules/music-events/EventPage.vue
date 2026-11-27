@@ -25,7 +25,7 @@ const preview = import.meta.env.DEV && import.meta.env.VITE_NEW_YORK_PREVIEW ===
 const showSampleArtists = preview && !props.event.artists.length
 const showSamples = preview &&
   !props.event.recordings.length && !props.event.guestRecordings.length
-const visibleTracks = computed(() => expanded.value ? playlist.value : playlist.value.slice(0, 4))
+const visibleTracks = computed(() => expanded.value ? playlist.value : playlist.value.slice(0, 6))
 const visibleGuests = computed(() => expandGuests.value ? guests.value : guests.value.slice(0, 4))
 const currentPlaylistTrack = computed(() => playlist.value.find(({ track }) => track.audio === player.current?.audio))
 const playlistPlaying = computed(() => !!currentPlaylistTrack.value && (player.playing || player.starting))
@@ -143,7 +143,8 @@ async function openQr() {
           <div><strong>{{ t(title) }}</strong><span>{{ t(detail) }}</span></div>
         </li>
       </ul>
-      <p v-if="showSamples || showSampleArtists" class="event-notice">{{ t('本地预览包含试听曲目与音乐人示例。') }}</p>
+      <p v-if="showSamples" class="event-notice">{{ t('本地预览包含试听曲目与音乐人示例。') }}</p>
+      <p v-else-if="showSampleArtists" class="event-notice">{{ t('音乐人资料为本地预览示例。') }}</p>
       <div v-if="unavailable" class="event-notice" role="status">
         {{ t('部分峰会歌曲暂时无法加载。') }}
         <button type="button" class="event-retry" :disabled="loading" @click="loadCollections">{{ t('重试') }}</button>
@@ -174,7 +175,7 @@ async function openQr() {
               </li>
             </ol>
             <p v-else class="event-placeholder" role="status">{{ t(loading ? '正在加载歌曲…' : unavailable ? '暂时无法加载峰会歌单。' : '峰会歌单即将公布。') }}</p>
-            <button v-if="playlist.length > 4" type="button" class="event-more" :aria-expanded="expanded" @click="expanded = !expanded">
+            <button v-if="playlist.length > 6" type="button" class="event-more" :aria-expanded="expanded" @click="expanded = !expanded">
               {{ t(expanded ? '收起' : '查看全部 {count} 首', { count: playlist.length }) }}
             </button>
           </div>

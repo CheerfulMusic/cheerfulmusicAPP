@@ -1,0 +1,56 @@
+[
+  {
+    "id": "nyc-summit-welcome-to-new-york",
+    "title": "Welcome to New York",
+    "credit": "aug1566",
+    "durationSeconds": 223.2,
+    "createdAt": "2026-11-27T13:13:50.5617168Z",
+    "audio": "/media/recommendations/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-i-crossed-new-york",
+    "title": "I Crossed New York",
+    "credit": "aug1566",
+    "durationSeconds": 237.2,
+    "createdAt": "2026-11-27T13:13:07.1003318Z",
+    "audio": "/media/recommendations/nyc-summit-i-crossed-new-york-b9474b5f8aba-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-i-crossed-new-york-f03d39630a54-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-i-come-to-new-york",
+    "title": "I Come to New York",
+    "credit": "aug1566",
+    "durationSeconds": 207.96,
+    "createdAt": "2026-11-27T13:07:09.7810285Z",
+    "audio": "/media/recommendations/nyc-summit-i-come-to-new-york-afa118f0f352-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-i-come-to-new-york-fc766f5d31af-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-calling-my-name",
+    "title": "Calling My Name",
+    "credit": "aug1566",
+    "durationSeconds": 182.36,
+    "createdAt": "2026-11-27T13:06:31.7893091Z",
+    "audio": "/media/recommendations/nyc-summit-calling-my-name-d888eade954b-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-calling-my-name-bbbdfc7c86ba-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-corner-of-new-york",
+    "title": "Corner of New York",
+    "credit": "aug1566",
+    "durationSeconds": 192.4,
+    "createdAt": "2026-11-27T13:05:42.5301445Z",
+    "audio": "/media/recommendations/nyc-summit-corner-of-new-york-11af77fbce2c-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-corner-of-new-york-b192c8ccf285-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-new-york-slow-tide",
+    "title": "New York, Slow Tide",
+    "credit": "aug1566",
+    "durationSeconds": 257.36,
+    "createdAt": "2026-11-27T13:05:01.8498992Z",
+    "audio": "/media/recommendations/nyc-summit-new-york-slow-tide-9b7fedfb2c7f-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-new-york-slow-tide-077b5ef7614a-cover.jpg"
+  }
+]

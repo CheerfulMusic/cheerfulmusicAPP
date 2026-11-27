@@ -52,6 +52,18 @@ public final class RecommendationSamples {
     }
 
     private static final Map<String, String> OBJECTS = Map.ofEntries(
+        Map.entry("recommendations/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3", "qingfeng/recommendation-samples/20261127/original/5e20350ed60f/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3"),
+        Map.entry("recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg", "qingfeng/recommendation-samples/20261127/cover/01815718f853/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-i-crossed-new-york-b9474b5f8aba-original.mp3", "qingfeng/recommendation-samples/20261127/original/b9474b5f8aba/nyc-summit-i-crossed-new-york-b9474b5f8aba-original.mp3"),
+        Map.entry("recommendations/nyc-summit-i-crossed-new-york-f03d39630a54-cover.jpg", "qingfeng/recommendation-samples/20261127/cover/f03d39630a54/nyc-summit-i-crossed-new-york-f03d39630a54-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-i-come-to-new-york-afa118f0f352-original.mp3", "qingfeng/recommendation-samples/20261127/original/afa118f0f352/nyc-summit-i-come-to-new-york-afa118f0f352-original.mp3"),
+        Map.entry("recommendations/nyc-summit-i-come-to-new-york-fc766f5d31af-cover.jpg", "qingfeng/recommendation-samples/20261127/cover/fc766f5d31af/nyc-summit-i-come-to-new-york-fc766f5d31af-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-calling-my-name-d888eade954b-original.mp3", "qingfeng/recommendation-samples/20261127/original/d888eade954b/nyc-summit-calling-my-name-d888eade954b-original.mp3"),
+        Map.entry("recommendations/nyc-summit-calling-my-name-bbbdfc7c86ba-cover.jpg", "qingfeng/recommendation-samples/20261127/cover/bbbdfc7c86ba/nyc-summit-calling-my-name-bbbdfc7c86ba-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-corner-of-new-york-11af77fbce2c-original.mp3", "qingfeng/recommendation-samples/20261127/original/11af77fbce2c/nyc-summit-corner-of-new-york-11af77fbce2c-original.mp3"),
+        Map.entry("recommendations/nyc-summit-corner-of-new-york-b192c8ccf285-cover.jpg", "qingfeng/recommendation-samples/20261127/cover/b192c8ccf285/nyc-summit-corner-of-new-york-b192c8ccf285-cover.jpg"),
+        Map.entry("recommendations/nyc-summit-new-york-slow-tide-9b7fedfb2c7f-original.mp3", "qingfeng/recommendation-samples/20261127/original/9b7fedfb2c7f/nyc-summit-new-york-slow-tide-9b7fedfb2c7f-original.mp3"),
+        Map.entry("recommendations/nyc-summit-new-york-slow-tide-077b5ef7614a-cover.jpg", "qingfeng/recommendation-samples/20261127/cover/077b5ef7614a/nyc-summit-new-york-slow-tide-077b5ef7614a-cover.jpg"),
         Map.entry("recommendations/bicycle-weather-efad57f38eeb-preview-128.mp3", "qingfeng/recommendation-samples/20261125/audio/efad57f38eeb/bicycle-weather-efad57f38eeb-preview-128.mp3"),
         Map.entry("recommendations/bicycle-weather-3c00cac6dfa5-cover.jpg", "qingfeng/recommendation-samples/20261125/cover/3c00cac6dfa5/bicycle-weather-3c00cac6dfa5-cover.jpg"),
         Map.entry("recommendations/southbank-under-rain-d3e9a13d8ce0-preview-128.mp3", "qingfeng/recommendation-samples/20261125/audio/d3e9a13d8ce0/southbank-under-rain-d3e9a13d8ce0-preview-128.mp3"),

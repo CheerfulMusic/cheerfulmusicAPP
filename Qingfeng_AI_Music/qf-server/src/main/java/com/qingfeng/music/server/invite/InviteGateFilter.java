@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.invite;
 
 import com.qingfeng.music.server.web.publicapi.WechatSelfCardController;
+import com.qingfeng.music.server.web.RecommendationOssRedirect;
 
 import com.qingfeng.music.server.security.CreatorSessionFilter;
 import jakarta.servlet.FilterChain;
@@ -54,7 +55,8 @@ public final class InviteGateFilter extends OncePerRequestFilter {
         boolean hotSong = ("GET".equals(request.getMethod()) && ("/api/public/hot-songs".equals(path) || "/api/public/editorial".equals(path)))
                 || ("GET".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[a-z0-9-]{1,64}/(?:lyrics|creation-reference)"))
                 || ("POST".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[A-Za-z0-9_-]{1,64}/play"));
-        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist || publicDiscoverSong || ENTRANCES.contains(path) || analytics || hotSong || webhook
+        boolean summitMedia = read && RecommendationOssRedirect.isSummitMediaPath(path);
+        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
                 || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response);
             return;

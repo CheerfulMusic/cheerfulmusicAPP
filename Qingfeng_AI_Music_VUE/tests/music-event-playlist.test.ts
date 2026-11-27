@@ -2,9 +2,26 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { DiscoverSongDetail } from '../src/modules/artist/api/discover-song'
 import { getDiscoverSong } from '../src/modules/artist/api/discover-song'
 import { loadEventPlaylist } from '../src/modules/music-events/playlist'
+import { newYorkSummit } from '../src/modules/music-events/event'
 
 vi.mock('../src/modules/artist/api/discover-song', () => ({ getDiscoverSong: vi.fn() }))
 afterEach(() => vi.useRealTimers())
+
+it('loads all six summit masters and covers without using the public recording API', async () => {
+  vi.mocked(getDiscoverSong).mockClear()
+  const result = await loadEventPlaylist(newYorkSummit.recordings)
+  expect(result.unavailable).toBe(false)
+  expect(result.tracks.map(({ track }) => track.title)).toEqual([
+    'Welcome to New York', 'I Crossed New York', 'I Come to New York',
+    'Calling My Name', 'Corner of New York', 'New York, Slow Tide',
+  ])
+  for (const { track, durationSeconds } of result.tracks) {
+    expect(track.audio).toMatch(/^\/media\/recommendations\/nyc-summit-.+-[a-f0-9]{12}-original\.mp3$/)
+    expect(track.cover).toMatch(/^\/media\/recommendations\/nyc-summit-.+-[a-f0-9]{12}-cover\.jpg$/)
+    expect(durationSeconds).toBeGreaterThan(0)
+  }
+  expect(getDiscoverSong).not.toHaveBeenCalled()
+})
 
 it('keeps the curated recordings across midnight, in creation order, and skips an unavailable version', async () => {
   vi.useFakeTimers()
