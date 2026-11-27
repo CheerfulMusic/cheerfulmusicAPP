@@ -4,6 +4,7 @@ import { platform } from '../../platform'
 import { browserDistributionApi, browserDistributionFile, sampleMedia } from './browser-preview'
 import { distributionPreviewApiBase } from './preview-endpoint'
 import { platformInfo } from './platforms'
+import { computed, ref } from 'vue'
 
 export const distributionFormal = import.meta.env.VITE_DISTRIBUTION_ENABLED === 'true' && platform.kind === 'web'
 const localWeb = import.meta.env.DEV && platform.kind === 'web' && typeof window !== 'undefined'
@@ -11,8 +12,10 @@ const localHost = localWeb && ['localhost', '127.0.0.1', '[::1]'].includes(windo
 export const distributionLocalBackend = !distributionFormal && localHost && import.meta.env.VITE_DISTRIBUTION_LOCAL_BACKEND === 'true'
 export const distributionServerPreview = distributionLocalBackend
   || (!distributionFormal && localWeb && import.meta.env.VITE_DISTRIBUTION_PREVIEW === 'true')
-export const distributionBrowserPreview = !distributionFormal && localHost && !distributionServerPreview
-export const distributionPreview = distributionServerPreview || distributionBrowserPreview
+const browserPreviewAllowed = !distributionFormal && localHost && !distributionServerPreview
+export const distributionLocalAcceptance = ref(false)
+export const distributionBrowserPreview = computed(() => browserPreviewAllowed && !distributionLocalAcceptance.value)
+export const distributionPreview = distributionServerPreview || browserPreviewAllowed
 export const distributionAvailable = distributionFormal || distributionPreview
 export const copy = (zh: string, en: string) => locale.value === 'en' ? en : zh
 
@@ -41,8 +44,27 @@ export interface Order {
 }
 
 const root = 'app/distribution'
+const acceptanceRoot = 'app/distribution-acceptance'
+const acceptanceScope = { apiBase: '/api' }
 const path = (id: string) => root + '/orders/' + encodeURIComponent(id)
 let previewSession: Promise<{ apiBase: string; csrf: string }> | undefined
+
+export async function detectDistributionAcceptance() {
+  if (!localHost || distributionFormal || distributionLocalAcceptance.value) return
+  try {
+    const result = await requestJson<{ localAcceptance: boolean }>(acceptanceRoot + '/status', 'GET', undefined, 5000, acceptanceScope)
+    distributionLocalAcceptance.value = result.localAcceptance === true
+  } catch (error) {
+    if (!(error instanceof ApiError) || ![0, 401, 403, 404, 408].includes(error.status)) throw error
+  }
+}
+
+async function acceptanceWriteScope() {
+  const { token } = await requestJson<{ token: string }>('public/csrf', 'GET', undefined, 10000, acceptanceScope)
+  return { ...acceptanceScope, csrf: token }
+}
+
+function acceptancePath(url: string) { return acceptanceRoot + url.slice(root.length) }
 
 function resetDistributionPreviewSession() { previewSession = undefined }
 
@@ -65,9 +87,17 @@ function ensurePreviewSession() {
   return previewSession
 }
 
-export const distributionMediaUrl = (path: string) => apiUrl(path, distributionLocalBackend ? distributionPreviewApiBase : undefined)
+export function distributionMediaUrl(path: string) {
+  if (distributionLocalAcceptance.value)
+    return apiUrl(path.startsWith(root + '/') ? acceptancePath(path) : path, acceptanceScope.apiBase)
+  return apiUrl(path, distributionLocalBackend ? distributionPreviewApiBase : undefined)
+}
 
 async function call<T>(url: string, method = 'GET', body?: unknown) {
+  if (distributionLocalAcceptance.value) {
+    const scope = method === 'GET' ? acceptanceScope : await acceptanceWriteScope()
+    return requestJson<T>(acceptancePath(url), method, body, 65000, scope)
+  }
   const scope = distributionLocalBackend ? await ensurePreviewSession() : await ensureCreator()
   return requestJson<T>(url, method, body, 30000, scope || undefined)
 }
@@ -116,12 +146,17 @@ const serverDistributionApi = {
   upload: async (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File) => {
     const body = new FormData()
     body.set('file', file)
+    const url = path(id) + '/files/' + kind + '?revision=' + revision
+    if (distributionLocalAcceptance.value) return uploadForm<Order>(acceptancePath(url), body, await acceptanceWriteScope())
     const scope = distributionLocalBackend ? await ensurePreviewSession() : undefined
-    return uploadForm<Order>(path(id) + '/files/' + kind + '?revision=' + revision, body, scope)
+    return uploadForm<Order>(url, body, scope)
   },
 }
 
-export const distributionApi: typeof serverDistributionApi = distributionBrowserPreview ? browserDistributionApi : serverDistributionApi
+export const distributionApi: typeof serverDistributionApi = browserPreviewAllowed ? browserDistributionApi : serverDistributionApi
+export const distributionPageApi = computed<typeof serverDistributionApi>(
+  () => distributionBrowserPreview.value ? browserDistributionApi : serverDistributionApi,
+)
 
 export type CheckoutMethod = 'WECHAT_PAY' | 'CARD' | 'APPLE_PAY' | 'PAYPAL'
 export interface CheckoutOption {
@@ -160,10 +195,10 @@ export const checkoutMoney = (minor: number, currency: string) =>
   currency === 'CNY' ? yuan(minor) : 'US$' + (minor / 100).toLocaleString(locale.value, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 export const distributionFile = (order: Order, kind: 'AUDIO' | 'COVER' | 'EVIDENCE') =>
-  distributionBrowserPreview ? browserDistributionFile(order, kind) : distributionMediaUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)
+  distributionBrowserPreview.value ? browserDistributionFile(order, kind) : distributionMediaUrl(path(order.id) + '/files/' + kind + '?v=' + order.revision)
 
 export const distributionSampleMedia = (recording: Recording, kind: 'AUDIO' | 'COVER') =>
-  distributionBrowserPreview ? sampleMedia(recording, kind) : undefined
+  distributionBrowserPreview.value ? sampleMedia(recording, kind) : undefined
 
 export function platformLabel(id: string) {
   const platform = platformInfo[id]

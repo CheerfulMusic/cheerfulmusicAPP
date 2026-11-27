@@ -10,8 +10,8 @@ import { domesticPlatforms, overseasPlatforms } from './platforms'
 import PlatformMark from './PlatformMark.vue'
 import { readAccountRecordings, readAccountWorkRecordings } from './account-recordings'
 import {
-  copy as c, distributionApi, distributionBrowserPreview, distributionCheckout, distributionFile, distributionFormal, distributionSampleMedia,
-  createOwnedPreviewOrder, distributionLocalBackend, distributionMediaUrl,
+  copy as c, distributionPageApi, distributionBrowserPreview, distributionCheckout, distributionFile, distributionFormal, distributionSampleMedia,
+  createOwnedPreviewOrder, detectDistributionAcceptance, distributionLocalAcceptance, distributionLocalBackend, distributionMediaUrl,
   checkoutMethodLabel, checkoutMoney, distributionPayment, distributionPaymentOptions, distributionCapture, distributionCloseCheckout,
   applicantGenderLabel, paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel,
   type Catalog, type CheckoutAttempt, type CheckoutMethod, type CheckoutOption, type CheckoutView, type Draft, type Offer, type Order, type Recording,
@@ -24,8 +24,9 @@ const route = useRoute()
 const router = useRouter()
 const fallbackCover = '/brand/share-default-cover.png'
 const screen = computed(() => route.name === 'distribution-list' ? 'list' : route.name === 'distribution-detail' ? 'detail' : 'apply')
-const accountSelection = computed(() => distributionLocalBackend && screen.value === 'apply'
+const accountSelection = computed(() => !distributionLocalAcceptance.value && distributionLocalBackend && screen.value === 'apply'
   && !route.params.id && route.query.source !== 'preview')
+const paymentChannelsAvailable = computed(() => distributionFormal || distributionLocalAcceptance.value)
 const stageLabels = computed(() => [
   c('选择歌曲', 'Choose song'), c('选择平台', 'Choose platforms'), c('确认支付', 'Payment'),
   c('填写资料', 'Release details'), c('提交审核', 'Submit for review'),
@@ -65,7 +66,8 @@ const activeAttempt = computed(() => paymentAttempt.value
 const checkoutChoice = computed(() => activeAttempt.value ?? paymentOptions.value.find(item => item.method === paymentMethod.value))
 const confirmAmount = computed(() => checkoutChoice.value
   ? checkoutMoney(checkoutChoice.value.amountMinor, checkoutChoice.value.currency) : checkoutMoney(total.value, quoteCurrency.value))
-const requestStorageKey = 'qingfeng.distribution.pending-checkout' + (distributionLocalBackend ? '.local-backend' : '')
+const requestStorageKey = computed(() => 'qingfeng.distribution.pending-checkout'
+  + (distributionLocalAcceptance.value ? '.acceptance' : distributionLocalBackend ? '.local-backend' : ''))
 
 const intake = computed(() => screen.value === 'apply' && step.value < 2)
 const platformGroups = computed(() => {
@@ -150,13 +152,13 @@ function assignPayment(value: CheckoutView) {
   choosePaymentOptions(value.options ?? [])
 }
 async function readOrderPayment(id: string) {
-  if (!distributionFormal) return
+  if (!paymentChannelsAvailable.value) return
   try { return await distributionPayment(id) }
   catch (cause) { if (!(cause instanceof ApiError) || cause.status !== 404) throw cause }
 }
 function confirmPlatforms() {
   return run(async current => {
-    if (distributionFormal) {
+    if (paymentChannelsAvailable.value) {
       const result = await distributionPaymentOptions(platforms.value)
       if (!current()) return
       multichannel.value = result.multichannel
@@ -218,7 +220,6 @@ async function load() {
   clearPaymentTimer()
   const turn = ++loadSequence
   const mode = screen.value
-  const useAccountRecordings = accountSelection.value
   const id = routeValue(route.params.id)
   const work = routeValue(route.query.work)
   const asset = routeValue(route.query.asset)
@@ -231,6 +232,7 @@ async function load() {
   page.value = 0
   more.value = false
   order.value = undefined
+  if (mode === 'apply' && !id) step.value = 0
   draft.value = undefined
   selected.value = undefined
   platforms.value = []
@@ -243,8 +245,10 @@ async function load() {
   orders.value = []
   search.value = ''
   try {
+    await detectDistributionAcceptance()
+    if (turn !== loadSequence) return
     if (mode === 'list') {
-      const result = await distributionApi.list(0)
+      const result = await distributionPageApi.value.list(0)
       if (turn !== loadSequence) return
       orders.value = result
       more.value = result.length === 20
@@ -252,19 +256,19 @@ async function load() {
     }
     if (mode === 'detail' && id) {
       const payment = await readOrderPayment(id)
-      const result = payment?.order ?? await distributionApi.get(id)
+      const result = payment?.order ?? await distributionPageApi.value.get(id)
       if (turn === loadSequence) {
         if (payment) assignPayment(payment)
         else assignOrder(result)
       }
       return
     }
-    if (useAccountRecordings) {
+    if (accountSelection.value) {
       step.value = 0
       const [result, pinned, available] = await Promise.all([
         readAccountRecordings(0),
         work ? readAccountWorkRecordings(work) : [],
-        distributionApi.catalog().catch(() => undefined),
+        distributionPageApi.value.catalog().catch(() => undefined),
       ])
       if (turn !== loadSequence) return
       catalog.value = available
@@ -278,12 +282,12 @@ async function load() {
         feedback.value = c('该录音版本不可用于发行，请选择其他版本。', 'That version is unavailable for distribution. Choose another recording.')
       return
     }
-    const available = await distributionApi.catalog()
+    const available = await distributionPageApi.value.catalog()
     if (turn !== loadSequence) return
     catalog.value = available
     if (id) {
       const payment = await readOrderPayment(id)
-      const result = payment?.order ?? await distributionApi.get(id)
+      const result = payment?.order ?? await distributionPageApi.value.get(id)
       if (turn !== loadSequence) return
       multichannel.value = payment != null
       if (payment) assignPayment(payment)
@@ -296,7 +300,7 @@ async function load() {
           const choice = autoPayChoice
           autoPayChoice = undefined
           await startPayment(id, current, choice)
-        } else if (route.query.checkout === 'paypal-return' && payment?.attempt?.method === 'PAYPAL'
+        } else if (distributionFormal && route.query.checkout === 'paypal-return' && payment?.attempt?.method === 'PAYPAL'
           && payment.attempt.id === route.query.attempt && activeAttempt.value) {
           await finishCheckout(id, await distributionCapture(id, payment.attempt.id), current, 'PAYPAL')
         } else if (distributionFormal && route.query.checkout) {
@@ -310,7 +314,7 @@ async function load() {
     }
     step.value = 0
     const [result, pinned] = await Promise.all([
-      distributionApi.songs(0), work ? distributionApi.songs(0, work).catch(() => undefined) : undefined,
+      distributionPageApi.value.songs(0), work ? distributionPageApi.value.songs(0, work).catch(() => undefined) : undefined,
     ])
     if (turn !== loadSequence) return
     songs.value = [...(pinned?.recordings ?? []), ...result.recordings.filter(song => song.workId !== work || !pinned)]
@@ -320,7 +324,8 @@ async function load() {
       feedback.value = c('该录音版本不可用于发行，请选择其他版本。', 'That version is unavailable for distribution. Choose another recording.')
   } catch (cause) {
     if (turn === loadSequence) {
-      if (useAccountRecordings && cause instanceof ApiError && cause.status === 401) accountLoginRequired.value = true
+      if ((accountSelection.value || distributionLocalAcceptance.value) && mode === 'apply'
+          && cause instanceof ApiError && cause.status === 401) accountLoginRequired.value = true
       else error.value = message(cause)
     }
   } finally {
@@ -343,7 +348,7 @@ async function run(action: (current: () => boolean) => Promise<void>) {
 }
 
 async function refreshPlatforms(current: () => boolean) {
-  const available = await distributionApi.catalog()
+  const available = await distributionPageApi.value.catalog()
   if (!current()) return
   catalog.value = available
   platforms.value = platforms.value.filter(id => available.platforms.some(offer => offer.id === id))
@@ -360,12 +365,12 @@ function loadMore() {
   return run(async current => {
     const next = page.value + 1
     if (screen.value === 'list') {
-      const result = await distributionApi.list(next)
+      const result = await distributionPageApi.value.list(next)
       if (!current()) return
       orders.value.push(...result.filter(item => !orders.value.some(order => order.id === item.id)))
       more.value = result.length === 20
     } else {
-      const result = await (accountSelection.value ? readAccountRecordings(next) : distributionApi.songs(next))
+      const result = await (accountSelection.value ? readAccountRecordings(next) : distributionPageApi.value.songs(next))
       if (!current()) return
       songs.value.push(...result.recordings.filter(song => !songs.value.some(item => item.assetId === song.assetId)))
       more.value = result.hasMore
@@ -375,7 +380,7 @@ function loadMore() {
 }
 function loadSamples() {
   return run(async current => {
-    const result = await distributionApi.samples()
+    const result = await distributionPageApi.value.samples()
     if (!current()) return
     songs.value = result.recordings
     more.value = result.hasMore
@@ -395,17 +400,17 @@ function createAndPay() {
     if (lastRequest.signature !== signature) {
       let key: string | undefined
       try {
-        const stored = JSON.parse(sessionStorage.getItem(requestStorageKey) ?? 'null')
+        const stored = JSON.parse(sessionStorage.getItem(requestStorageKey.value) ?? 'null')
         if (stored?.signature === signature && /^[0-9a-f-]{36}$/.test(stored.key)) key = stored.key
       } catch { /* Checkout still works when browser storage is unavailable. */ }
       lastRequest = { signature, key: key ?? crypto.randomUUID() }
-      try { sessionStorage.setItem(requestStorageKey, JSON.stringify(lastRequest)) } catch { /* Keep the in-page retry key. */ }
+      try { sessionStorage.setItem(requestStorageKey.value, JSON.stringify(lastRequest)) } catch { /* Keep the in-page retry key. */ }
     }
     let result: Order | undefined
     try {
       result = owned
         ? await createOwnedPreviewOrder(song, destinations, lastRequest.key, terms, revision, current)
-        : await distributionApi.create(song, destinations, lastRequest.key, terms, revision)
+        : await distributionPageApi.value.create(song, destinations, lastRequest.key, terms, revision)
     } catch (cause) {
       if (!(cause instanceof ApiError) || cause.code !== 'DISTRIBUTION_CHANNEL_CONFLICT') throw cause
       if (!current()) return
@@ -419,31 +424,33 @@ function createAndPay() {
     await router.replace(applyRoute(result.id))
     if (route.params.id === result.id) {
       lastRequest = { signature: '', key: '' }
-      try { sessionStorage.removeItem(requestStorageKey) } catch { /* The order is now addressable directly. */ }
+      try { sessionStorage.removeItem(requestStorageKey.value) } catch { /* The order is now addressable directly. */ }
     }
   })
 }
 async function startPayment(id: string, current: () => boolean, choice = checkoutChoice.value) {
   if (multichannel.value && !choice) return
   let checkout: CheckoutView
-  if (activeAttempt.value?.status === 'CAPTURING' && activeAttempt.value.method === 'PAYPAL') {
+  if (distributionFormal && activeAttempt.value?.status === 'CAPTURING' && activeAttempt.value.method === 'PAYPAL') {
     checkout = await distributionCapture(id, activeAttempt.value.id)
   } else {
-    checkout = distributionFormal
+    checkout = paymentChannelsAvailable.value
       ? await distributionCheckout(id, multichannel.value ? choice : undefined)
-      : { order: await distributionApi.pay(id), checkoutUrl: null }
+      : { order: await distributionPageApi.value.pay(id), checkoutUrl: null }
   }
   if (!current()) return
-  if (checkout.captureReady && checkout.attempt?.method === 'PAYPAL')
+  if (distributionFormal && checkout.captureReady && checkout.attempt?.method === 'PAYPAL')
     checkout = await distributionCapture(id, checkout.attempt.id)
   await finishCheckout(id, checkout, current, choice?.method)
+  if (current() && distributionLocalAcceptance.value && checkout.order.payment === 'PAID')
+    feedback.value = c('模拟支付回调已验证。请继续填写发行资料。', 'The simulated payment callback was verified. Continue with your release details.')
 }
 
 async function finishCheckout(id: string, checkout: CheckoutView, current: () => boolean, method?: CheckoutMethod) {
   if (!current()) return
   if (multichannel.value) assignPayment(checkout)
   else assignOrder(checkout.order)
-  if (checkout.checkoutUrl) {
+  if (distributionFormal && checkout.checkoutUrl) {
     window.location.assign(trustedCheckoutUrl(checkout.checkoutUrl, method === 'PAYPAL' ? 'paypal' : 'stripe'))
   } else if (editable.value) {
     advance(3)
@@ -468,7 +475,7 @@ function pollPayment(id: string, turn: number, remaining = 6) {
     if (!busy.value) {
       try {
         const payment = await readOrderPayment(id)
-        const updated = payment?.order ?? await distributionApi.get(id)
+        const updated = payment?.order ?? await distributionPageApi.value.get(id)
         if (turn !== loadSequence || step.value !== 2 || busy.value) return
         if (payment) assignPayment(payment)
         else assignOrder(updated)
@@ -488,7 +495,7 @@ function refreshPayment() {
   return run(async current => {
     if (!order.value) return
     const payment = await readOrderPayment(order.value.id)
-    const result = payment?.order ?? await distributionApi.get(order.value.id)
+    const result = payment?.order ?? await distributionPageApi.value.get(order.value.id)
     if (!current()) return
     if (payment) assignPayment(payment)
     else assignOrder(result)
@@ -510,15 +517,15 @@ function closeCheckout() {
 function cancel() {
   return run(async current => {
     if (!order.value) { await router.push({ name: 'distribution-list' }); return }
-    if (distributionFormal) { await router.push(detailRoute(order.value.id)); return }
-    const result = await distributionApi.cancel(order.value.id)
+    if (paymentChannelsAvailable.value) { await router.push(detailRoute(order.value.id)); return }
+    const result = await distributionPageApi.value.cancel(order.value.id)
     if (current()) await router.replace(detailRoute(result.id))
   })
 }
 function save(next: boolean) {
   return run(async current => {
     if (!order.value || !draft.value) return
-    const saved = await distributionApi.save(order.value.id, order.value.revision, draft.value)
+    const saved = await distributionPageApi.value.save(order.value.id, order.value.revision, draft.value)
     if (!current()) return
     assignOrder(saved)
     if (next) advance(4)
@@ -528,7 +535,7 @@ function save(next: boolean) {
 function upload(kind: 'COVER' | 'EVIDENCE', file: File) {
   return run(async current => {
     if (!order.value) return
-    const updated = await distributionApi.upload(order.value.id, order.value.revision, kind, file)
+    const updated = await distributionPageApi.value.upload(order.value.id, order.value.revision, kind, file)
     if (!current()) return
     order.value = updated
     feedback.value = c('文件已上传。', 'File uploaded.')
@@ -537,7 +544,7 @@ function upload(kind: 'COVER' | 'EVIDENCE', file: File) {
 function submit() {
   return run(async current => {
     if (!order.value) return
-    const result = await distributionApi.submit(order.value.id, order.value.revision)
+    const result = await distributionPageApi.value.submit(order.value.id, order.value.revision)
     if (current()) await router.replace(detailRoute(result.id))
   })
 }
@@ -596,7 +603,10 @@ function eventName(type: string) {
         {{ c('我的发行', 'My releases') }} <span aria-hidden="true">↗</span>
       </RouterLink>
     </header>
-    <p v-if="!intake && distributionBrowserPreview" class="distribution-subtitle">
+    <p v-if="distributionLocalAcceptance" class="distribution-subtitle">
+      {{ c('本机发行验收。付款是模拟的，订单和审核申请会在后端重启后清空。', 'Local release acceptance. Payments are simulated. Orders and applications are cleared when the backend restarts.') }}
+    </p>
+    <p v-else-if="!intake && distributionBrowserPreview" class="distribution-subtitle">
       {{ c('本地模拟。请使用示例歌曲和资料，测试订单仅保存在当前浏览器。', 'Local simulation. Use sample recordings and details. Test orders stay in this browser.') }}
     </p>
     <p v-else-if="!intake && distributionLocalBackend" class="distribution-subtitle">
@@ -610,7 +620,7 @@ function eventName(type: string) {
     </div>
     <p v-if="feedback" class="distribution-feedback" role="status">{{ feedback }}</p>
 
-    <template v-if="!loading && screen === 'apply' && (catalog || accountSelection)">
+    <template v-if="!loading && screen === 'apply' && (catalog || accountSelection || accountLoginRequired)">
       <ol class="distribution-steps" :aria-label="c('申请进度', 'Application steps')">
         <li v-for="(label, index) in stageLabels" :key="index" :aria-current="step === index ? 'step' : undefined" :class="{ done: step > index }">
           <span aria-hidden="true">{{ step > index ? '✓' : index + 1 }}</span>{{ label }}
@@ -646,14 +656,14 @@ function eventName(type: string) {
             </div>
           </div>
           <p v-else-if="accountLoginRequired" class="distribution-subtitle">{{ c('请先登录，再查看你的录音。', 'Sign in to view your recordings.') }}</p>
-          <p v-else-if="!error" class="distribution-subtitle">{{ accountSelection && !songs.length && !more
+          <p v-else-if="!error" class="distribution-subtitle">{{ (accountSelection || distributionLocalAcceptance) && !songs.length && !more
             ? c('暂无已生成、可用于发行的录音。', 'You have no generated recordings eligible for distribution.')
             : c('当前没有匹配的录音版本。', 'No recordings match this view.') }}</p>
           <button v-if="more" type="button" class="distribution-button" :disabled="busy" @click="loadMore">{{ c('加载更多歌曲', 'Load more songs') }}</button>
           <div v-if="!songs.length && !more" class="distribution-actions">
             <RouterLink class="distribution-button" :to="{ name: 'works' }">{{ c('返回我的音乐', 'Back to My music') }}</RouterLink>
             <button v-if="accountLoginRequired" type="button" class="distribution-button" @click="showLoginDialog()">{{ c('登录', 'Sign in') }}</button>
-            <button v-else-if="!distributionFormal && !accountSelection" type="button" class="distribution-button" :disabled="busy" @click="loadSamples">{{ c('载入预览歌曲', 'Load preview songs') }}</button>
+            <button v-else-if="!distributionFormal && !accountSelection && !distributionLocalAcceptance" type="button" class="distribution-button" :disabled="busy" @click="loadSamples">{{ c('载入预览歌曲', 'Load preview songs') }}</button>
           </div>
         </section>
         <section v-else-if="step === 1 && catalog" class="distribution-panel distribution-platform-panel">
@@ -732,7 +742,7 @@ function eventName(type: string) {
           <p v-if="activeAttempt" class="distribution-subtitle">
             {{ checkoutMethodLabel(activeAttempt.method) }} · {{ c('当前付款方式', 'Current payment method') }}
           </p>
-          <p v-if="checkoutChoice?.method === 'APPLE_PAY'" class="distribution-subtitle">
+          <p v-if="distributionFormal && checkoutChoice?.method === 'APPLE_PAY'" class="distribution-subtitle">
             {{ c('Apple Pay 在兼容设备显示，也可在收银台使用银行卡。', 'Apple Pay appears on supported devices. You can also pay by card.') }}
           </p>
           <div class="distribution-row distribution-price"><span>{{ c('应付金额', 'Amount due') }}</span>
@@ -750,13 +760,14 @@ function eventName(type: string) {
             <template v-else>
               {{ distributionFormal
                 ? checkoutChoice ? checkoutMethodLabel(checkoutChoice.method) : c('微信支付', 'WeChat Pay')
+                : distributionLocalAcceptance ? c('模拟支付并验证回调', 'Simulate payment and verify callback')
                 : c('模拟支付', 'Simulate payment') }} {{ confirmAmount }}
             </template>
           </button>
           <button v-if="activeAttempt?.status === 'OPEN'" type="button" class="distribution-button full" :disabled="busy"
             @click="closeCheckout">{{ c('关闭当前付款并更换方式', 'Close current checkout to change method') }}</button>
           <button v-if="distributionFormal && order" type="button" class="distribution-button full" :disabled="busy" @click="refreshPayment">{{ c('刷新支付状态', 'Refresh payment status') }}</button>
-          <button type="button" class="distribution-button full" :disabled="busy" @click="cancel">{{ distributionFormal ? c('返回订单', 'Back to order') : c('取消支付', 'Cancel payment') }}</button>
+          <button type="button" class="distribution-button full" :disabled="busy" @click="cancel">{{ paymentChannelsAvailable ? c('返回订单', 'Back to order') : c('取消支付', 'Cancel payment') }}</button>
         </aside>
         <aside v-else class="distribution-panel distribution-summary" :class="{ 'distribution-intake-summary': intake }">
           <template v-if="step === 0">
