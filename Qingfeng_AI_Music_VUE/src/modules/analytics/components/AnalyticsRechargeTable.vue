@@ -22,6 +22,13 @@ const statusLabel = (status: string) => t(Object.hasOwn(statuses, status) ? stat
 const currencyLabel = (currency: string) => /^[A-Z]{3}$/.test(currency)
   ? new Intl.DisplayNames(locale.value, { type: 'currency', fallback: 'none' }).of(currency) ?? t('未知币种')
   : t('未知币种')
+const countryNames = computed(() => new Intl.DisplayNames(locale.value, { type: 'region', fallback: 'none' }))
+function countryLabel(row: AnalyticsRechargeRow): string {
+  const code = row.countryCode ?? ''
+  if (/^[A-Z]{2}$/.test(code)) return countryNames.value.of(code) ?? t('未知')
+  if (row.country && locale.value === 'zh-CN') return row.country
+  return row.country ? t('其他国家或地区') : t('未知')
+}
 
 const user = ref('')
 const status = ref('')
@@ -63,6 +70,7 @@ const { page, displayed } = useAnalyticsPagination(visible)
         <thead>
           <tr>
             <th class="col-user">{{ t('用户') }}</th>
+            <th class="col-country" :title="t('下单前最近访问地，仅供参考')">{{ t('国家') }} <span aria-hidden="true">ⓘ</span><span class="sr-only">{{ t('下单前最近访问地，仅供参考') }}</span></th>
             <th class="col-type">{{ t('账号') }}</th>
             <th class="col-pkg">{{ t('套餐') }}</th>
             <th class="col-amount">{{ t('金额') }}</th>
@@ -79,6 +87,7 @@ const { page, displayed } = useAnalyticsPagination(visible)
                 <small v-if="accountDetail(row)">{{ accountDetail(row) }}</small>
               </div>
             </td>
+            <td class="col-country">{{ countryLabel(row) }}</td>
             <td class="col-type">
               <span class="type-badge" :class="{ guest: isGuest(row.accountType) }">{{ accountTypeLabel(row.accountType) }}</span>
             </td>
@@ -106,6 +115,8 @@ const { page, displayed } = useAnalyticsPagination(visible)
 .recharge-table tbody tr:last-child td { border-bottom: 0; }
 .recharge-table tbody tr:hover td { background: #fff7f4; }
 .user-cell { display: grid; gap: 2px; min-width: 0; }
+.col-country { white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .user-cell strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .type-badge { padding: 2px 9px; border-radius: 999px; background: #eef1f6; color: #4b5a6b; font-size: 11px; white-space: nowrap; }
 .type-badge.guest { background: #f6ece6; color: #92684a; }

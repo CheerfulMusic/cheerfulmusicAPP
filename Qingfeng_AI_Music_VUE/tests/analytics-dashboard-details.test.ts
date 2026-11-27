@@ -45,6 +45,21 @@ it('paginates recharge details and combines filters across pages', async () => {
   wrapper.unmount()
 })
 
+it('shows the most recent visit country for recharge orders and handles unknown locations', async () => {
+  const order = { creatorId: 'one', accountType: 'GOOGLE', name: 'Alice', email: null, phoneMasked: null,
+    packageId: 'p', amount: 10, currency: 'USD', credits: 100, status: 'PAID', createdAt: '2026-11-19T00:00:00Z' }
+  const wrapper = mount(AnalyticsRechargeTable, { props: { rows: [
+    { ...order, country: '美国', countryCode: 'US' },
+    { ...order, creatorId: 'two', country: null, countryCode: '' },
+  ] } })
+  expect(wrapper.get('th.col-country').attributes('title')).toContain('下单前最近访问地')
+  expect(wrapper.findAll('td.col-country').map(cell => cell.text())).toEqual(['美国', '未知'])
+  setLocale('en')
+  await flushPromises()
+  expect(wrapper.findAll('td.col-country').map(cell => cell.text())).toEqual(['United States', 'Unknown'])
+  wrapper.unmount()
+})
+
 it('filters countries and shows only the selected country’s users when expanded', async () => {
   const fetch = vi.fn(async (_url: string) => new Response(JSON.stringify({
     allowed: true,
