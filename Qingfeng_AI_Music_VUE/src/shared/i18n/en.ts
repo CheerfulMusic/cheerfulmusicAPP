@@ -1832,6 +1832,7 @@ export const english: Record<string, string> = {
   "其他音频与导入": "Other audio and imports",
   "待完善歌词": "Lyrics to finish",
   "待生成歌曲": "Ready to create",
+  "待生成": "Ready to create",
   "生成中": "Creating",
   "结果待核对": "Checking your request",
   "已完成": "Completed",
