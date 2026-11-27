@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
       <main id="main-content" :class="{workspace:!isHome && !isDiscover && !isMusicEvent, 'photo-workspace':isPhotoStudio}" tabindex="-1"><slot/></main>
       <SiteFooter v-if="!isAgent && !isDiscoverSong"/>
     </div>
-    <GlobalPlayer v-if="!isAgent" :show-subtitle="isDiscoverSong"/>
+    <GlobalPlayer v-if="!isAgent" :show-subtitle="isDiscoverSong || isMusicEvent"/>
   </div>
 </template>
 
@@ -144,6 +144,15 @@ onBeforeUnmount(() => {
 .consumer-event-link { display:inline-flex; flex:none; align-items:center; min-height:40px; padding-inline:10px; gap:4px; border-radius:20px; color:#963e30; background:#fff0e9; font-size:12px; font-weight:700; white-space:nowrap; text-decoration:none; }
 .consumer-event-link:hover { color:#833424; background:#ffe3d5; }
 .music-event-shell, .music-event-shell .music-shell-body { background:#fff; }
+.music-event-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #eadede; border-radius:0; background:#fff9f8; color:#202027; padding:10px max(16px,calc((100vw - 1260px)/2)); }
+.music-event-shell :deep(.q-player-toggle) { background:#c91f27; color:#fff; }
+.music-event-shell :deep(.q-player input) { accent-color:#c91f27; }
+.music-event-shell :deep(.q-player > .q-player-lyric:empty) { display:none; }
+@media (max-width:650px) {
+  .music-event-shell :deep(.q-player) { gap:5px 8px; padding:8px 12px max(8px,env(safe-area-inset-bottom)); }
+  .music-event-shell :deep(.q-player .q-player-volume) { display:none; }
+  .music-event-shell :deep(.q-player .q-player-info) { flex:1; max-width:none; }
+}
 @media(min-width:1201px) {
   .home-light-shell .consumer-header-inner { width:calc(100% - 48px); gap:14px; }
   .home-light-shell .consumer-brand :deep(.brand-logo) { --brand-icon-size:35px; --brand-wordmark-height:29px; --brand-gap:7px; }

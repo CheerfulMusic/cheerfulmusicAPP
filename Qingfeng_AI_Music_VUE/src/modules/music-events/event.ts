@@ -7,16 +7,25 @@ export interface EventRecording {
   createdAt: string
 }
 
+export interface EventArtist {
+  id: string
+  description: Record<Locale, string>
+}
+
 export interface MusicEvent {
   path: string
   title: string
   playlistTitle: string
   artwork: string
   artworkPosition: string
+  heroArtwork: string
+  heroArtworkPosition: string
+  heroTitle: readonly [string, string]
   date: string
   copy: Record<Locale, { name: string; date: string; guestTitle: string }>
   recordings: readonly EventRecording[]
   guestRecordings: readonly EventRecording[]
+  artists: readonly EventArtist[]
 }
 
 export const newYorkSummit: MusicEvent = {
@@ -25,13 +34,17 @@ export const newYorkSummit: MusicEvent = {
   playlistTitle: 'Sounds of New York — AI Summit 2026',
   artwork: '/brand/events/new-york-2026/skyline.webp',
   artworkPosition: '64% 55%',
+  heroArtwork: '/brand/events/new-york-2026/summit-twilight.webp',
+  heroArtworkPosition: '68% 23%',
+  heroTitle: ['New York', 'AI Summit 2026'],
   date: '2026-12-09',
   copy: {
-    en: { name: 'New York AI Summit', date: 'Dec 9, 2026', guestTitle: 'Created at the summit' },
-    'zh-CN': { name: '纽约 AI 峰会', date: '2026 年 12 月 9 日', guestTitle: '纽约现场创作' },
+    en: { name: 'New York AI Summit', date: 'Dec 9, 2026', guestTitle: 'Live Creations' },
+    'zh-CN': { name: '纽约 AI 峰会', date: '2026 年 12 月 9 日', guestTitle: '现场创作作品' },
   },
   recordings: [],
   guestRecordings: [],
+  artists: [],
 }
 
 export const eventPublicUrl = (event: MusicEvent) => siteOrigin + event.path
