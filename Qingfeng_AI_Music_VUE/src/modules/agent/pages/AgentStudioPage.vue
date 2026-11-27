@@ -454,7 +454,10 @@ onBeforeUnmount(() => { avatarDisposed = true; window.removeEventListener('qingf
                     :placeholder="selectedChoice !== null ? tr('还可以补充细节（选填）…', 'Add any details (optional)…') : tr('也可以直接打字，描述你的想法…', 'Or type your idea here…')"
                     :aria-label="tr('创作消息', 'Message')" :aria-invalid="messageTooLong" :aria-describedby="messageTooLong ? 'agent-message-limit' : undefined" @keydown.enter.exact="onEnter"/>
           <div class="agent-composer-row"><div class="agent-composer-tools">
-            <button type="button" class="agent-composer-clip" :aria-label="tr('参考音乐', 'Reference audio')" @click="fileInput?.click()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L10 17.6a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
+            <button type="button" class="agent-composer-add" :aria-label="tr('添加参考音频', 'Add reference audio')"
+                    :title="tr('添加参考音频', 'Add reference audio')" @click="fileInput?.click()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
+            </button>
             <button type="button" class="agent-composer-mic" :aria-label="tr('语音输入', 'Voice input')" @click="startVoice"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
             <details ref="composerMore" class="composer-more" @keydown.esc.prevent="closeComposerTools(true)">
               <summary :aria-label="tr('更多对话工具', 'More conversation tools')" :title="tr('更多对话工具', 'More conversation tools')"><NavIcon name="more"/></summary>
@@ -464,7 +467,7 @@ onBeforeUnmount(() => { avatarDisposed = true; window.removeEventListener('qingf
           <button type="submit" class="agent-composer-send" :class="{ 'is-busy': sending }" :disabled="!messageDraft || messageTooLong || blocked" :aria-busy="sending" :aria-label="tr('发送', 'Send')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 18-7-6 18-3.5-8.5L3 10Zm8.5 2.5L21 3"/></svg></button>
         </form>
         <p v-if="messageTooLong" id="agent-message-limit" class="agent-upload-error" role="status">{{ tr('消息超过 4000 字，请缩短描述。', 'The message exceeds 4,000 characters. Shorten your description.') }}</p>
-        <input ref="fileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" hidden @change="attach"/>
+        <input ref="fileInput" type="file" hidden @change="attach"/>
         <p v-if="reference" class="agent-upload-file"><span>{{ reference.name }}</span><button type="button" @click="playReference">{{ tr('试听', 'Listen') }}</button><button v-if="reference.summary && !analyzing" type="button" @click="useReference">{{ tr('将特征加入输入', 'Use audio features') }}</button><button type="button" :aria-label="tr('移除参考', 'Remove reference')" @click="clearReference">×</button></p>
         <p v-if="reference" class="agent-section-hint">{{ analyzing ? tr('正在分析参考音乐…', 'Analysing audio…') : reference.summary || tr('音频仅供本机试听。', 'Audio stays on this device.') }}</p>
         <p v-if="referenceError" class="agent-upload-error" role="status">{{ referenceError }}</p>
