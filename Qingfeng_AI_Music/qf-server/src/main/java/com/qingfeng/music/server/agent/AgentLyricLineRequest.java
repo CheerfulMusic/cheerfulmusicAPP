@@ -13,11 +13,12 @@ import tools.jackson.databind.ObjectMapper;
 final class AgentLyricLineRequest {
     private static final Pattern POSITION=Pattern.compile("第\\s*([一二三四五六七八九十百0-9]{1,3})\\s*[句行]|(最后)[一]?[句行]|(?i)(first|last|second|third) (?:lyric )?line");
     private static final Pattern CHANGE=Pattern.compile("改|润色|顺口|画面感|押韵|口语|缩短|精炼|简短|更短|rewrite|polish|rhyme|colloquial|shorten",Pattern.CASE_INSENSITIVE);
+    private static final Pattern OTHER_MEDIA=Pattern.compile("音高|音量|伴奏|旋律|编曲|和声|音色|唱法|唱腔|混音|节拍|分镜|视频|MV|melody|pitch|volume|accompaniment|arrangement|vocal|tempo|storyboard|video",Pattern.CASE_INSENSITIVE);
     private static final ObjectMapper JSON=new ObjectMapper();
     record Resolved(AgentChatModel.Plan plan,String instruction){}
 
     static Resolved resolve(String text,SongCard current,List<AgentMessage> history) {
-        if(text==null||text.length()>400||AgentChatPolicy.deniesAction(text)||ExactLyricEdit.parse(text)!=null
+        if(text==null||text.length()>400||AgentChatPolicy.deniesAction(text)||ExactLyricEdit.parse(text)!=null||OTHER_MEDIA.matcher(text).find()
                 ||!CHANGE.matcher(text).find()||text.matches("(?is).*(?:整首|整段|所有歌词|音频|录音|重唱|重录|片段|副歌|主歌|桥段|audio|recording|chorus|verse|bridge|whole song|all lyrics|《|》|[0-9a-f]{8}-|(?:另一|上一|下一)首|然后|并且|先聊|只讨论|只解释|(?:等|待).{0,12}(?:确认|同意)|确认后|(?:别|不要|不用|不想|不需要|不)(?:再)?(?:改|润色|重写)).*"))return null;
         var position=POSITION.matcher(text);
         boolean explicit=position.find();
