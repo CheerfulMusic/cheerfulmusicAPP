@@ -1,5 +1,6 @@
 import { apiUrl, ensureCreator, requestJson } from '../../../shared/http/api-client'
 import { discoverHref } from '../../../shared/i18n'
+import { siteOrigin } from '../../../shared/i18n/home-seo'
 import { publicSongPlaceholder, type DiscoverSong, type PublishedSong } from './artist'
 
 export interface DiscoverLikes { count: number; liked: boolean }
@@ -25,6 +26,11 @@ export const discoverAudioUrl = (song: PublishedSong) => apiUrl(`${readPath(song
 export function discoverCoverUrl(song: PublishedSong) {
   const query = song.coverVersion ? `?cover=${encodeURIComponent(song.coverVersion)}` : ''
   return song.hasCover ? apiUrl(`${readPath(song)}/cover${query}`) : publicSongPlaceholder
+}
+export function discoverThumbnailUrl(song: PublishedSong) {
+  const url = new URL(`/api/${readPath(song)}/thumbnail.png`, siteOrigin)
+  if (song.coverVersion) url.searchParams.set('v', song.coverVersion)
+  return url.href
 }
 const writePath = (song: PublishedSong) => `app/discover/songs/${versionPath(song)}`
 

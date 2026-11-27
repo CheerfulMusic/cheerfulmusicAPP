@@ -50,10 +50,10 @@ public class DiscoverSongController {
         var release = songs.sharingRelease(song.toString(), version);
         byte[] thumbnail = null;
         if (release.song().hasCover()) {
-            try (var source = profiles.publicCover(release.artistId(), song.toString(), version).source().open(0)) {
+            try (var source = profiles.discoverCover(song.toString(), version).source().open(0)) {
                 thumbnail = PublicSongController.thumbnailBytes(source);
             } catch (DomainException missing) {
-                if (!"COVER_NOT_FOUND".equals(missing.code()) && !"ARTIST_NOT_FOUND".equals(missing.code())) throw missing;
+                if (!"COVER_NOT_FOUND".equals(missing.code())) throw missing;
             } catch (IOException unreadable) {
                 // Use the default artwork when the cover cannot be decoded.
             }

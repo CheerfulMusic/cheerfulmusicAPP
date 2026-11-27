@@ -57,7 +57,7 @@ public class DiscoverController {
 
     @GetMapping("/songs/{song}/{version}/cover")
     public ResponseEntity<Resource> cover(@PathVariable UUID song, @PathVariable @Positive long version) {
-        return AudioResponse.from(profiles.discoverCover(song.toString(), version), false);
+        return AudioResponse.cover(profiles.discoverCover(song.toString(), version));
     }
 
     @GetMapping("/songs/{song}/{version}/lyrics")

@@ -25,6 +25,6 @@ public class GiftController {
  public ResponseEntity<Resource> audio(String token,boolean download){return audio(token,download,null,null);}
  public ResponseEntity<Resource> audio(String token,boolean download,String range){return audio(token,download,range,null);}
  @GetMapping("/cover") public ResponseEntity<Resource> cover(@PathVariable String token){
-  return AudioResponse.from(sharing.cover(token),false);
+  return AudioResponse.cover(sharing.cover(token));
  }
 }
