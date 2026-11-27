@@ -78,7 +78,7 @@ public class TraceQueryController {
             return item;
         }).toList();
         AUDIT.info("trace list viewed by creator {}", actor);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"enabled",store.enabled(),"dropped",store.dropped(),"total",matches.size(),"page",page,"size",size,"traces",items));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"enabled",store.enabled(),"dropped",store.dropped(),"total",matches.size(),"page",page,"size",size,"traces",items,"metrics",store.metrics()));
     }
     @GetMapping("/traces/{traceId}")
     public ResponseEntity<Map<String,Object>> detail(@PathVariable String traceId) {
