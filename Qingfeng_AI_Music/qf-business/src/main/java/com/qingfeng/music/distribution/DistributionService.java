@@ -110,6 +110,7 @@ public final class DistributionService {
 
         var work = works.get(owner, workId);
         var asset = media.get(owner, workId, assetId);
+        asset.requireFinalized();
         if (!eligible(asset)) invalid("请选择已生成并可试听的歌曲版本。");
         String coverId = covers.state(owner, workId).currentCoverId();
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
@@ -376,11 +377,11 @@ public final class DistributionService {
     }
 
     private static Recording recording(WorkApi.Work work, MediaApi.Asset asset, String cover) {
-        return new Recording(work.id(), asset.id(), work.title(), asset.versionNumber(), cover);
+        return new Recording(work.id(), asset.id(), asset.finalizedTitle() == null ? work.title() : asset.finalizedTitle(), asset.versionNumber(), cover);
     }
 
     private static boolean eligible(MediaApi.Asset asset) {
-        return "GENERATED".equals(asset.origin()) && asset.byteSize() > 0;
+        return "GENERATED".equals(asset.origin()) && asset.byteSize() > 0 && !asset.awaitingFinalization();
     }
 
     private static DistributionOrder sameRequest(DistributionOrder order, String work, String asset, Set<String> platforms) {

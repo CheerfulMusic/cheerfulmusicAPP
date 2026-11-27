@@ -33,6 +33,7 @@ public final class SectionEditingService {
     public Context context(String owner,String work,String asset){
         works.get(owner,work);var audio=media.get(owner,work,asset);
         if(!audio.origin().equals("GENERATED"))return unavailable("局部改词目前仅支持本站生成的歌曲。");
+        if(audio.finalizedTitle()!=null)return unavailable("此版本已定稿，请基于此版本新建草稿。");
         if(!enabled||!provider.isConfigured()||!provider.supportsSectionEditing())return unavailable("局部改词服务暂不可用，请稍后再试。");
         var original=edits.source(work,asset).orElse(null);
         if(original==null||!supportsSource(original)||original.providerTaskId()==null)return unavailable("这首歌曲缺少可编辑的原曲信息。");
@@ -70,7 +71,8 @@ public final class SectionEditingService {
             if(adjustVocals&&!vocalAdjustmentEnabled)throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","调整唱法暂不可用，请稍后再试。");
             if(!enabled||!provider.isConfigured()||!provider.supportsSectionEditing())throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","局部改词服务暂不可用，请稍后再试。");
             provider.checkAdmission();
-            media.get(owner,work,request.sourceAssetId());
+            if(media.get(owner,work,request.sourceAssetId()).finalizedTitle()!=null)
+                throw new DomainException("SONG_ALREADY_FINALIZED","此版本已定稿，请基于此版本新建草稿。");
             var source=edits.source(work,request.sourceAssetId()).orElseThrow(()->new DomainException("SECTION_SOURCE_UNAVAILABLE","这首歌曲缺少可编辑的原曲信息。"));
             if(!supportsSource(source)||source.providerTaskId()==null||source.audioId()==null||source.duration()==null||!Double.isFinite(source.duration()))throw new DomainException("SECTION_SOURCE_UNAVAILABLE","请先重新读取原曲信息，再提交修改。");
             if(request.start()<0||request.end()>source.duration()||request.end()-request.start()<10-1e-8||request.end()-request.start()>source.duration()/2+1e-8)throw new DomainException("INVALID_SECTION_RANGE","修改片段至少10秒，且不能超过原曲时长的一半。");

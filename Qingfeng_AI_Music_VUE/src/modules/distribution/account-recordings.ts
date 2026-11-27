@@ -5,6 +5,7 @@ import type { CoverState } from '../works/api/covers'
 import type { AudioAsset } from '../works/api/detail'
 import type { LibraryItem } from '../works/api/works'
 import { librarySongTitle, songBaseTitle } from '../works/model/song-title'
+import { awaitingFinalization } from '../works/model/song-finalization'
 import type { Recording } from './api'
 
 const workPath = (id: string) => 'app/works/' + encodeURIComponent(id)
@@ -13,8 +14,8 @@ const batchSize = 5
 
 async function readVersions(workId: string, title: string, coverId: string | null): Promise<Recording[]> {
   const versions = await requestJson<AudioAsset[]>(workPath(workId) + '/audio')
-  return versions.filter(asset => asset.origin === 'GENERATED' && asset.byteSize > 0).map(asset => ({
-    workId, assetId: asset.id, title, version: asset.versionNumber ?? null, coverId,
+  return versions.filter(asset => asset.origin === 'GENERATED' && asset.byteSize > 0 && !awaitingFinalization(asset)).map(asset => ({
+    workId, assetId: asset.id, title: asset.finalizedTitle || title, version: asset.versionNumber ?? null, coverId,
   }))
 }
 

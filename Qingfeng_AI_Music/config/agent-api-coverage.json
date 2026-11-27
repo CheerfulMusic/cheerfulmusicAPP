@@ -506,6 +506,7 @@
         "@PostMapping(\"/{asset}/download\")",
         "@GetMapping",
         "@PutMapping(\"/{asset}/note\")",
+        "@PostMapping(\"/{asset}/finalize\")",
         "@DeleteMapping(\"/{asset}\")",
         "@GetMapping(\"/selection\")",
         "@PutMapping(\"/selection\")",

@@ -5,7 +5,7 @@ import AudioPanel from '../src/modules/works/components/AudioPanel.vue'
 import type {AudioAsset} from '../src/modules/works/api/detail'
 import type {Work} from '../src/modules/studio'
 import type {Order, Platform} from '../src/modules/distribution/api'
-const api=vi.hoisted(()=>({list:vi.fn(),selection:vi.fn(),select:vi.fn(),save:vi.fn(),remove:vi.fn(),close:vi.fn(),queue:vi.fn(),orders:vi.fn(),publish:vi.fn()}))
+const api=vi.hoisted(()=>({list:vi.fn(),selection:vi.fn(),select:vi.fn(),save:vi.fn(),remove:vi.fn(),close:vi.fn(),queue:vi.fn(),orders:vi.fn(),publish:vi.fn(),finalize:vi.fn()}))
 vi.mock('../src/modules/distribution/api',async original=>({
  ...await original<typeof import('../src/modules/distribution/api')>(),
  distributionFormal:true,distributionApi:{list:api.orders},
@@ -18,7 +18,7 @@ const first=asset('a',1),second=asset('b',2),work={id:'work',title:'晚风'} as 
 let app:App|undefined
 async function flush(){for(let i=0;i<12;i++)await nextTick()}
 function mount(){
- app=createApp({render:()=>h(AudioPanel,{work,title:work.title,tasks:[],publicationKnown:true,onPublish:api.publish,
+ app=createApp({render:()=>h(AudioPanel,{work,title:work.title,tasks:[],publicationKnown:true,onPublish:api.publish,onFinalize:api.finalize,canFinalize:()=>true,
   publicRelease:{id:'public-id',version:7,assetId:first.id,workId:work.id,title:work.title,coverId:null,onDiscover:true},
  })})
  app.component('RouterLink',{props:['to'],template:`<a :href="typeof to==='string'?to:to.name"
@@ -34,6 +34,21 @@ it('saves a private per-version note and renders the saved text after remount',a
  const textarea=row().querySelector('textarea')!;textarea.value='婚礼入场用';textarea.dispatchEvent(new Event('input'));button('保存备注',row()).click();await flush()
  expect(api.save).toHaveBeenCalledWith('work','a','婚礼入场用',0);expect(row().textContent).toContain('婚礼入场用');expect(api.select).not.toHaveBeenCalled()
  app!.unmount();app=undefined;document.body.innerHTML='';api.list.mockResolvedValue([second,{...first,note:'婚礼入场用',noteVersion:1}]);mount();await flush();expect(row().textContent).toContain('婚礼入场用')
+})
+
+it('replaces public actions with finalization only on versions still in draft',async()=>{
+ const draft={...second,finalizationRequired:true}
+ api.list.mockResolvedValue([draft,{...first,finalizationRequired:true,finalizedTitle:'已锁定歌名'}])
+ api.selection.mockResolvedValue({asset:draft,version:3})
+ mount();await flush()
+ expect(row('b').textContent).toContain('待定稿')
+ expect(button('替换广场版本',row('b'))).toBeUndefined()
+ expect(row('b').querySelector('a[data-asset="b"]')).toBeNull()
+ button('确认定稿',row('b')).click()
+ expect(api.finalize).toHaveBeenCalledExactlyOnceWith(draft)
+ expect(row().textContent).toContain('已定稿')
+ expect(row().textContent).toContain('已锁定歌名 · 版本 1')
+ expect(row().querySelector('a[data-asset="a"]')).toBeTruthy()
 })
 it('retains unsaved text on save failure and cancels without a request',async()=>{
  api.save.mockRejectedValue(new Error('备注已修改，请刷新'));mount();await flush();button('添加备注',row()).click();await flush();const textarea=row().querySelector('textarea')!;textarea.value='保留这句';textarea.dispatchEvent(new Event('input'));button('保存备注',row()).click();await flush()

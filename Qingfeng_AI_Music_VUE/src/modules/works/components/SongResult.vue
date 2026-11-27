@@ -11,8 +11,9 @@ import type { Work } from '../../studio'
 import SyncedLyrics from './SyncedLyrics.vue'
 import type { EditHint } from '../model/section-edit'
 import { songVersionTitle } from '../model/song-title'
-const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;canReplacePublication?:boolean}>()
-defineEmits<{gift:[];premium:[];publish:[];replacePublication:[];regenerate:[];cover:[];edit:[hint?:EditHint]}>()
+import { awaitingFinalization } from '../model/song-finalization'
+const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
+defineEmits<{gift:[];premium:[];publish:[];replacePublication:[];regenerate:[];cover:[];edit:[hint?:EditHint];finalize:[];unsaved:[dirty:boolean]}>()
 const mvOpen=ref(false)
 const player=usePlayer()
 const downloadPath=computed(()=>`app/works/${encodeURIComponent(props.work.id)}/audio/${encodeURIComponent(props.asset.id)}/download`)
@@ -30,8 +31,13 @@ function leaveActions(event: FocusEvent) {
 }
 onMounted(() => document.addEventListener('pointerdown', outsideActions))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', outsideActions))
-watch(() => props.asset.id, () => closeMore())
+watch(() => props.asset.id, () => {
+  closeMore()
+  editingTitle.value = false
+  titleSaved.value = false
+})
 const versionTitle = computed(() => songVersionTitle(props.title, props.version))
+const draft = computed(() => awaitingFinalization(props.asset))
 async function download() {
   const extension = props.asset.contentType === 'audio/wav' ? '.wav' : '.mp3'
   const title = versionTitle.value
@@ -96,10 +102,10 @@ async function saveTitle() {
       <button type="button" class="cover-change" aria-haspopup="dialog" @click="$emit('cover')">{{ t('更换封面') }}</button>
     </div>
     <div class="song-result-copy">
-      <span class="completion-label">{{ asset.origin==='GENERATED'?t('你的专属歌曲，完成了。'):t('你的音乐礼物，准备好了。') }}</span>
+      <span class="completion-label">{{ t(draft ? '待定稿 · 仅自己可见' : asset.finalizedTitle ? '已定稿' : asset.origin==='GENERATED' ? '你的专属歌曲，完成了。' : '你的音乐礼物，准备好了。') }}</span>
       <div v-if="!editingTitle" class="song-title-row">
         <h2>{{ versionTitle }}</h2>
-        <button v-if="asset.origin === 'GENERATED'" ref="renameButton" type="button" class="song-rename-button"
+        <button v-if="asset.origin === 'GENERATED' && !asset.finalizedTitle" ref="renameButton" type="button" class="song-rename-button"
           :aria-label="t('修改歌名')" :title="t('修改歌名')" @click="beginRename">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l4 4M5 15l10-10a2.83 2.83 0 0 1 4 4L9 19l-5 1z"/></svg>
         </button>
@@ -120,29 +126,31 @@ async function saveTitle() {
       <AudioPreparation :track="track"/>
       <div class="song-actions">
         <div class="song-primary-actions">
-          <button class="button" type="button" @click="$emit('gift')">{{ t('分享歌曲') }}</button>
+          <button v-if="draft" class="button" type="button" :disabled="!finalizeReady || editingTitle || savingTitle" @click="$emit('finalize')">{{ t('确认定稿') }}</button>
+          <button v-else class="button" type="button" @click="$emit('gift')">{{ t('分享歌曲') }}</button>
           <button class="button secondary premium-studio-entry" type="button" aria-haspopup="dialog" @click="$emit('premium')">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v7m0 4v7M12 3v12m0 4v2M19 3v2m0 4v12M2 10h6v4H2zm7 5h6v4H9zm7-10h6v4h-6z"/></svg>
             <span>{{ t('定制化音乐制作') }}</span>
           </button>
         </div>
         <div class="song-secondary-actions">
-          <button class="button secondary" type="button" :disabled="busy" @click="$emit('regenerate')">{{ pending?t('查看生成进度'):checking?t('核对生成进度'):asset.origin==='GENERATED'?t('调整音乐'):t('重新制作一首') }}</button>
+          <button class="button secondary" type="button" :disabled="busy" @click="$emit('regenerate')">{{ t(pending ? '查看生成进度' : checking ? '核对生成进度' : asset.finalizedTitle ? (hasContinuation ? '打开新版草稿' : '基于此版本新建草稿') : asset.origin==='GENERATED' ? '调整音乐' : '重新制作一首') }}</button>
           <button class="button secondary" type="button" @click="download">{{ t('下载') }}</button>
           <details ref="moreActions" class="song-more-actions" @focusout="leaveActions" @keydown.esc.stop.prevent="closeMore(true)">
             <summary class="button secondary">{{ t('更多') }} <span aria-hidden="true">⌄</span></summary>
             <div class="song-more-panel" @click="closeMore(true)">
               <button type="button" aria-haspopup="dialog" @click="mvOpen=true">{{ t('制作 MV') }}</button>
-              <button type="button" :disabled="publicationBusy" @click="$emit('publish')">{{ t(publicationAction) }}</button>
-              <button v-if="canReplacePublication" type="button" :disabled="publicationBusy" @click="$emit('replacePublication')">{{ t('发布当前版本') }}</button>
+              <button v-if="!draft" type="button" :disabled="publicationBusy" @click="$emit('publish')">{{ t(publicationAction) }}</button>
+              <button v-if="!draft && canReplacePublication" type="button" :disabled="publicationBusy" @click="$emit('replacePublication')">{{ t('发布当前版本') }}</button>
             </div>
           </details>
         </div>
         <p v-if="publicationLabel" class="publication-status" role="status">{{ t(publicationLabel) }}</p>
       </div>
-      <p class="save-info">{{ work.recipient?t('先听一遍，再把这份心意送给 TA。'):t('先听一遍，继续打磨你的作品。') }}</p>
+      <p v-if="draft" class="save-info">{{ t('可以先改歌词或生成新版。定稿后即可分享、发布或发行。') }}</p>
+      <p v-else-if="!asset.finalizedTitle" class="save-info">{{ work.recipient?t('先听一遍，再把这份心意送给 TA。'):t('先听一遍，继续打磨你的作品。') }}</p>
     </div>
-    <SyncedLyrics :work-id="work.id" :asset-id="asset.id" :lyrics="lyrics" :language="language" :editable="asset.origin==='GENERATED'" :section-open="sectionOpen" @seek="playFrom" @edit="$emit('edit',$event)"/>
+    <SyncedLyrics :work-id="work.id" :asset-id="asset.id" :lyrics="lyrics" :language="language" :editable="asset.origin==='GENERATED' && !asset.finalizedTitle" :section-open="sectionOpen" @seek="playFrom" @edit="$emit('edit',$event)" @unsaved="$emit('unsaved',$event)"/>
   </section>
   <MusicVideoEditor v-if="mvOpen" :key="asset.id" :work-id="work.id" :asset-id="asset.id" :title="title" @close="mvOpen=false"/>
 </template>

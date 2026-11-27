@@ -8,6 +8,7 @@ import { usePlayer } from '../../../shared/player/store'
 import {getAudioSelection,selectAudio} from '../api/section-edits'
 import { songSettings } from '../model/song-settings'
 import { songBaseTitle, songVersionTitle } from '../model/song-title'
+import { awaitingFinalization } from '../model/song-finalization'
 import type { ArtistRelease } from '../../artist/api/artist'
 import { discoverSongHref } from '../../artist/api/discover-song'
 import { distributionFormal, distributionServerPreview, platformLabel, progressLabel } from '../../distribution/api'
@@ -15,11 +16,13 @@ import { readVersionPlatformStatuses, type VersionPlatformStatus } from '../../d
 const props = defineProps<{
   work: Work; title: string; tasks: GenerationTask[]; cover?: string
   publicRelease?: ArtistRelease | null; publicationKnown?: boolean; publicationBusy?: boolean
+  finalizedAsset?: AudioAsset; canFinalize?: (asset: AudioAsset) => boolean
 }>()
 const emit = defineEmits<{
   selected: [asset: AudioAsset | null]; compare: [assetId: string]; 'load-state': [state: 'loading' | 'ready' | 'failed']
   'selected-version': [number | undefined]; 'version-numbers': [numbers: ReadonlyMap<string, number>]
   publish: [asset: AudioAsset]
+  finalize: [asset: AudioAsset]
 }>()
 const assets = ref<AudioAsset[]>([]), selected = ref(''), error = ref(''), player = usePlayer()
 let selectionVersion=0,epoch=0,alive=true
@@ -39,7 +42,7 @@ const versionNumbers = computed(() => {
 watchEffect(() => emit('selected-version', versionNumbers.value.get(selected.value)))
 watchEffect(() => emit('version-numbers', versionNumbers.value))
 const distributionEnabled = distributionFormal || distributionServerPreview
-const canDistribute = (item: AudioAsset) => item.origin === 'GENERATED' && item.byteSize > 0
+const canDistribute = (item: AudioAsset) => item.origin === 'GENERATED' && item.byteSize > 0 && !awaitingFinalization(item)
 const readDistribution = computed(() => distributionEnabled && assets.value.some(canDistribute))
 const distributionStatuses = ref(new Map<string, VersionPlatformStatus[]>())
 const distributionStatus = ref<'loading' | 'ready' | 'failed'>('loading')
@@ -65,7 +68,7 @@ onMounted(() => window.addEventListener('qingfeng:identity-changed', refreshDist
 onBeforeUnmount(() => window.removeEventListener('qingfeng:identity-changed', refreshDistribution))
 function recordingTitle(item: AudioAsset) {
  if (item.origin === 'IMPORTED') return props.title
- const base = songBaseTitle(props.work.title, songSettings(item, props.tasks)?.title) || props.title
+ const base = item.finalizedTitle || songBaseTitle(props.work.title, songSettings(item, props.tasks)?.title) || props.title
  return songVersionTitle(base, versionNumbers.value.get(item.id))
 }
 watch(
@@ -82,6 +85,9 @@ watch(
  },
 )
 function show(asset:AudioAsset){selected.value=asset.id;emit('selected',asset)}
+watch(() => props.finalizedAsset, updated => {
+ if (updated) assets.value = assets.value.map(item => item.id === updated.id ? updated : item)
+})
 async function select(asset: AudioAsset) {
  if(deleting.value)return
  const turn=epoch
@@ -89,7 +95,7 @@ async function select(asset: AudioAsset) {
   const saved=await selectAudio(props.work.id,asset.id,selectionVersion)
   if(!alive||turn!==epoch)return
   selectionVersion=saved.version
-  show(asset)
+  show(saved.asset ?? asset)
  } catch(e) {
   if(alive&&turn===epoch)error.value=e instanceof Error?e.message:'当前歌曲版本已改变，请刷新后再选择。'
  }
@@ -167,6 +173,7 @@ async function play(asset: AudioAsset) {
         </label>
         <div class="audio-version-status">
           <span v-if="selected === item.id" class="audio-status-pill current">{{ t('当前选中') }}</span>
+          <span v-if="item.finalizationRequired" class="audio-status-pill" :class="{ live: !!item.finalizedTitle }">{{ t(item.finalizedTitle ? '已定稿' : '待定稿') }}</span>
           <RouterLink v-if="publicRelease?.assetId === item.id && publicRelease.onDiscover" class="audio-status-pill live"
             :to="discoverSongHref(publicRelease)" :title="t('查看广场')">{{ t('广场展示中') }}</RouterLink>
           <span v-else class="audio-status-pill">{{ t(publicRelease?.assetId === item.id ? '已在主页展示'
@@ -186,7 +193,10 @@ async function play(asset: AudioAsset) {
           <AudioVersionNote :asset="item" :disabled="!!deleting" @updated="noteUpdated" />
           <div class="audio-actions">
           <button class="button secondary" :disabled="!!deleting" @click="play(item)">{{ item.sectionEdit&&item.id!==selected?t('对比修改版'):player.current?.id===item.id&&player.playing?t('暂停'):t('试听') }}</button>
-          <button v-if="!(publicRelease?.assetId === item.id && publicRelease.onDiscover)" type="button" class="button secondary"
+          <button v-if="awaitingFinalization(item)" type="button" class="button secondary"
+            :disabled="!!deleting || !canFinalize?.(item)"
+            @click="emit('finalize', item)">{{ t('确认定稿') }}</button>
+          <button v-else-if="!(publicRelease?.assetId === item.id && publicRelease.onDiscover)" type="button" class="button secondary"
             :disabled="publicationBusy || !!deleting"
             @click="emit('publish', item)">{{ t(publicRelease?.onDiscover ? '替换广场版本' : '发布本版本到广场') }}</button>
           <RouterLink v-if="distributionEnabled && canDistribute(item)" class="button secondary"

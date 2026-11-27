@@ -282,7 +282,8 @@ public class ArtistProfileService {
         lockCreator(job.owner());
         if (db.queryForList("SELECT id FROM task_event_outbox WHERE id=? AND state=? FOR UPDATE",
                 job.id(), WAITING_FOR_AUDIO).isEmpty()) return;
-        if (hasAccount(job.owner()) && ownerRelease(job.owner(), job.work()).isEmpty()) {
+        if (hasAccount(job.owner()) && ownerRelease(job.owner(), job.work()).isEmpty()
+                && !media.get(job.owner(), job.work(), job.asset()).finalizationRequired()) {
             publishEverywhere(job.owner(), job.work(), job.asset(), covers.current(job.work()), job.title());
         }
         db.update("UPDATE task_event_outbox SET state='SENT',published_at=CURRENT_TIMESTAMP WHERE id=?", job.id());
@@ -340,7 +341,10 @@ public class ArtistProfileService {
             throw new DomainException("MEDIA_NOT_FOUND", "歌曲版本已删除，请选择其他版本。");
         if (source.size() <= 0) throw new DomainException("INVALID_ARTIST_AUDIO", "这首歌暂时无法试听。");
         if (coverId != null) covers.ref(work, coverId);
-        String publicTitle = text(title, 100, "INVALID_ARTIST_SONG_TITLE", "歌名最多 100 个字符。", false);
+        var recording = media.get(creator, work, assetId);
+        recording.requireFinalized();
+        String publicTitle = text(recording.finalizedTitle() == null ? title : recording.finalizedTitle(),
+                100, "INVALID_ARTIST_SONG_TITLE", "歌名最多 100 个字符。", false);
         if (publicTitle.isBlank()) {
             throw new DomainException("INVALID_ARTIST_SONG_TITLE", "请先填写歌名。");
         }
@@ -387,6 +391,7 @@ public class ArtistProfileService {
             throw new DomainException("ARTIST_RELEASE_CHANGED", "主页上的歌曲版本已更新，请重新确认后发布。");
         }
         if (song.onDiscover()) return song;
+        media.get(creator, work, song.assetId()).requireFinalized();
         db.update("UPDATE artist_song_release SET discover_published_at=? WHERE id=?",
                 Timestamp.from(Instant.now()), song.id());
         return ownerRelease(creator, work).orElseThrow(ArtistProfileService::missing);

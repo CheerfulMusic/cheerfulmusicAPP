@@ -10,7 +10,7 @@ import { rhymeSectionAt, type LyricRhymeSection } from '../model/lyric-rhyme'
 import { isLyricLine } from '../model/lyric-line-edit'
 import LyricRhymeEditor from './LyricRhymeEditor.vue'
 const props=withDefaults(defineProps<{workId:string;assetId:string;lyrics?:string;showTimes?:boolean;language?:string|null;editable?:boolean;sectionOpen?:boolean;playerTrackId?:string;autoSyncEnabled?:boolean;followEnabled?:boolean;refreshKey?:number}>(),{autoSyncEnabled:true,followEnabled:true})
-const emit=defineEmits<{seek:[time:number];edit:[hint?:EditHint]}>()
+const emit=defineEmits<{seek:[time:number];edit:[hint?:EditHint];unsaved:[dirty:boolean]}>()
 const player=usePlayer(),data=ref<PlaybackLyrics>(),loading=ref(false),syncing=ref(false),error=ref(''),following=ref(true),viewport=ref<HTMLElement>()
 const rows=computed(()=>data.value?.lines||[])
 const plain=computed(()=>plainLyricLines(data.value?.text||props.lyrics||''))
@@ -21,6 +21,7 @@ const timed=computed(()=>data.value?.status==='READY'&&rows.value.length>0)
 const phase=computed(()=>!isCurrent.value?'播放歌曲，歌词会随歌声滚动。':player.time<(rows.value[0]?.start||0)?'前奏':player.time>=(rows.value.at(-1)?.end||Infinity)?'尾奏':active.value<0?'间奏':player.playing?'正在演唱':'已暂停')
 const canSync=computed(()=>data.value?.canSync&&['NOT_REQUESTED','FAILED'].includes(data.value.status))
 const lineDraft=ref<{hint:EditHint;index:number;text:string;context:string}>()
+watch(() => !!lineDraft.value && lineDraft.value.text !== lineDraft.value.hint.text, dirty => emit('unsaved', dirty))
 const validDraft=computed(()=>{
   const text=lineDraft.value?.text.trim()
   return !!text&&!/[\r\n\u2028\u2029]/.test(text)

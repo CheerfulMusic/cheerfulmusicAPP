@@ -27,6 +27,14 @@ public class MediaController {
  @GetMapping public List<MediaApi.Asset> list(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work){return media.list(creator.id(),work);}
  public record NoteRequest(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Size(max=500) String note,@jakarta.validation.constraints.PositiveOrZero long version){}
  @PutMapping("/{asset}/note") public MediaApi.Asset note(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset,@jakarta.validation.Valid @RequestBody NoteRequest request){return media.saveNote(creator.id(),work,asset,request.note(),request.version());}
+ public record FinalizeRequest(@jakarta.validation.constraints.Positive int version,
+     @jakarta.validation.constraints.PositiveOrZero long workVersion,
+     @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=100) String title){}
+ @PostMapping("/{asset}/finalize")
+ public MediaApi.Asset finalizeVersion(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,
+     @PathVariable String asset,@jakarta.validation.Valid @RequestBody FinalizeRequest request){
+  return media.finalizeVersion(creator.id(),work,asset,request.version(),request.workVersion(),request.title());
+ }
  public record DeletedVersion(boolean deleted,String assetId){}
  @DeleteMapping("/{asset}") public DeletedVersion delete(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){media.deleteVersion(creator.id(),work,asset);return new DeletedVersion(true,asset);}
  @GetMapping("/selection") public MediaApi.Selection selection(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work){return media.selection(creator.id(),work);}

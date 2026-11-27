@@ -6,15 +6,16 @@ import type { Work } from '../../studio'
 import type { GenerationTask, Revision } from '../api/detail'
 import { loadMusicCatalog, loadMusicSettings, loadTaskMusicSettings, musicBriefAvailable, previewWorkMusicSettings, suggestMusicBrief, type MusicCatalog, type MusicDirection, type MusicPreferences } from '../api/music-settings'
 import { legacyPreferences, toggleMusicOption, validMusicPreferences } from '../model/music-preferences'
+import type { ContinuationDraft } from '../model/song-finalization'
 import MusicPreferenceGroup from './MusicPreferenceGroup.vue'
 import RemakeLyricsEditor from './RemakeLyricsEditor.vue'
 
-const props = defineProps<{ work: Work; busy: boolean; remake: { task: GenerationTask; revision: Revision }; submitError?: string }>()
-const emit = defineEmits<{ apply: [value: { expectedVersion: number; preferences: MusicPreferences; lyrics: string }]; close: [] }>()
+const props = defineProps<{ work: Work; busy: boolean; remake: { task: GenerationTask; revision: Revision }; submitError?: string; continuation?: ContinuationDraft }>()
+const emit = defineEmits<{ apply: [value: { expectedVersion: number; preferences: MusicPreferences; lyrics: string }]; close: []; draftChange: [draft: ContinuationDraft] }>()
 
 const dialog = ref<HTMLDialogElement>()
 const pane = ref<'lyrics' | 'music'>('lyrics')
-const lyrics = ref(props.remake.revision.lyrics)
+const lyrics = ref(props.continuation?.lyrics ?? props.remake.revision.lyrics)
 const catalog = ref<MusicCatalog>()
 const prefs = ref<MusicPreferences>(legacyPreferences(props.work))
 const direction = ref<MusicDirection>()
@@ -75,6 +76,9 @@ watch(() => JSON.stringify({
   timer = setTimeout(() => { void preview() }, 350)
 })
 watch(() => props.work.version, version => { baseVersion.value = version })
+watch([lyrics, prefs], () => {
+  if (props.continuation) emit('draftChange', { lyrics: lyrics.value, preferences: initialized ? prefs.value : props.continuation.preferences })
+}, { deep: true })
 
 function choose(group: string, option: string) {
   if (!catalog.value) return
@@ -136,8 +140,10 @@ onMounted(async () => {
     if (!alive) return
     catalog.value = options
     baseVersion.value = saved.work.version
+    const restored = props.continuation?.preferences
     const historical = original?.preferences
-    if (historical && validMusicPreferences(historical, options) && Object.keys(historical.choices).length) {
+    if (restored && validMusicPreferences(restored, options)) prefs.value = restored
+    else if (historical && validMusicPreferences(historical, options) && Object.keys(historical.choices).length) {
       prefs.value = historical
     } else {
       // 旧版快照可能只有曲风和人声，没有结构化选项。
@@ -170,7 +176,7 @@ onBeforeUnmount(() => {
 <template>
   <dialog ref="dialog" id="music-settings" class="music-settings-dialog" aria-labelledby="music-settings-title" @cancel.prevent="close">
     <header class="music-settings-header">
-      <div><span>{{ remake.revision.title }}</span><h2 id="music-settings-title">{{ t('调整音乐') }}</h2></div>
+      <div><span>{{ remake.revision.title }}</span><h2 id="music-settings-title">{{ t(continuation ? '新版草稿' : '调整音乐') }}</h2></div>
       <button type="button" class="music-settings-close" :disabled="busy" :aria-label="t('关闭音乐设置')" @click="close">×</button>
     </header>
 
@@ -229,11 +235,11 @@ onBeforeUnmount(() => {
     </div>
     <footer class="music-settings-footer">
       <p>
-        {{ t('本次设置和歌词用于整首新版。') }}
+        {{ t(continuation ? '新版草稿保存在当前浏览器。生成后会保留原定稿和分享链接。' : '本次设置和歌词用于整首新版。') }}
         <template v-if="credits && credits.musicCost > 0">{{ t('每次歌曲生成消耗 {count} 积分', { count: credits.musicCost }) }}</template>
       </p>
       <div>
-        <button type="button" class="button secondary" :disabled="busy" @click="close">{{ t('暂不修改') }}</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="close">{{ t(continuation ? '关闭草稿' : '暂不修改') }}</button>
         <button type="button" class="button" :disabled="!canApply" @click="apply">{{ busy ? t('正在准备歌曲…') : t('生成整首新版') }}</button>
       </div>
     </footer>
