@@ -61,7 +61,8 @@ class SongFinalizationIntegrationTest {
         var old=works.create(owner,new WorkApi.Draft("","","Old story","","民谣","Old song"));
         var legacy=media.importAudio(owner,old.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
         db.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?",legacy.id());
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V60__song_finalization.sql"))
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V54__song_share_statistics.sql"),
+            new ClassPathResource("db/migration/V60__song_finalization.sql"))
             .execute(db.getDataSource());
         assertFalse(media.get(owner,old.id(),legacy.id()).awaitingFinalization());
 
@@ -100,7 +101,10 @@ class SongFinalizationIntegrationTest {
         assertEquals(409,post(session.token(),finalize,Map.of("version",1,"workVersion",work.version(),"title","Changed")).statusCode());
         assertNull(artists.selection(owner,work.id()).song());
         String token=value(post(session.token(),root+"/shares",share),"token");
-        assertEquals(asset,artists.publishEverywhere(owner,work.id(),asset,null,"The tide","Test artist").song().assetId());
+        var released=send(session.token(),"PUT",publishPath,Map.of("assetId",asset,"title","Another name","stageName","Test artist"));
+        assertEquals(200,released.statusCode(),released.body());
+        assertEquals(asset,artists.selection(owner,work.id()).song().assetId());
+        assertEquals("The tide",artists.selection(owner,work.id()).song().title());
         assertEquals("The tide",distribution.songs(owner,work.id(),0).recordings().get(0).title());
         assertFalse(value(post(session.token(),"/api/app/distribution/orders",order),"id").isBlank());
 
@@ -111,6 +115,7 @@ class SongFinalizationIntegrationTest {
         String second=archive(next);
         completeTask(next,second);
         assertTrue(media.get(owner,work.id(),second).awaitingFinalization());
+        blocked(post(session.token(),root+"/shares",Map.of("assetId",second,"revisionId",draft.id())));
         assertEquals(asset,artists.selection(owner,work.id()).song().assetId());
         assertEquals(first.id(),media.generatedRevision(owner,work.id(),asset).orElseThrow());
         assertEquals("[Verse]\nThe first tide",sharing.get(token).lyrics());
