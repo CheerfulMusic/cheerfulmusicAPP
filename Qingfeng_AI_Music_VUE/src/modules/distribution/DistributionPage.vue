@@ -13,8 +13,8 @@ import {
   copy as c, distributionApi, distributionBrowserPreview, distributionCheckout, distributionFile, distributionFormal, distributionSampleMedia,
   createOwnedPreviewOrder, distributionLocalBackend, distributionMediaUrl,
   checkoutMethodLabel, checkoutMoney, distributionPayment, distributionPaymentOptions, distributionCapture, distributionCloseCheckout,
-  applicantGenderLabel, paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel, yuan,
-  type Catalog, type CheckoutAttempt, type CheckoutMethod, type CheckoutOption, type CheckoutView, type Draft, type Order, type Recording,
+  applicantGenderLabel, paymentLabel, platformLabel, progressLabel, releaseLink, reviewLabel,
+  type Catalog, type CheckoutAttempt, type CheckoutMethod, type CheckoutOption, type CheckoutView, type Draft, type Offer, type Order, type Recording,
 } from './api'
 import { trustedCheckoutUrl } from '../identity/model/order-history'
 import { artistProfileLink } from './artist-profiles'
@@ -64,7 +64,7 @@ const activeAttempt = computed(() => paymentAttempt.value
   && ['CREATING', 'OPEN', 'CAPTURING'].includes(paymentAttempt.value.status) ? paymentAttempt.value : undefined)
 const checkoutChoice = computed(() => activeAttempt.value ?? paymentOptions.value.find(item => item.method === paymentMethod.value))
 const confirmAmount = computed(() => checkoutChoice.value
-  ? checkoutMoney(checkoutChoice.value.amountMinor, checkoutChoice.value.currency) : yuan(total.value))
+  ? checkoutMoney(checkoutChoice.value.amountMinor, checkoutChoice.value.currency) : checkoutMoney(total.value, quoteCurrency.value))
 const requestStorageKey = 'qingfeng.distribution.pending-checkout' + (distributionLocalBackend ? '.local-backend' : '')
 
 const intake = computed(() => screen.value === 'apply' && step.value < 2)
@@ -73,14 +73,23 @@ const platformGroups = computed(() => {
   const offersById = new Map(offers.map(offer => [offer.id, offer]))
   return [
     { title: c('国内平台', 'China platforms'), offers: domesticPlatforms.flatMap(id => offersById.get(id) ?? []) },
-    { title: c('海外平台', 'International platforms'), offers: overseasPlatforms.flatMap(id => offersById.get(id) ?? [])
-      .concat(offers.filter(offer => !domesticPlatforms.includes(offer.id) && !overseasPlatforms.includes(offer.id))) },
+    { title: c('海外平台', 'International platforms'), offers: overseasPlatforms.flatMap(id => offersById.get(id) ?? []) },
   ].filter(group => group.offers.length)
 })
 
 const currentSong = computed(() => order.value?.recording ?? selected.value)
 const selectedOffers = computed(() => order.value?.platforms ?? catalog.value?.platforms.filter(row => platforms.value.includes(row.id)) ?? [])
+const quoteCurrency = computed(() => order.value?.currency ?? catalog.value?.currency ?? 'CNY')
 const total = computed(() => order.value?.totalMinor ?? selectedOffers.value.reduce((sum, row) => sum + row.priceMinor, 0))
+const selectionEstimate = computed(() => {
+  const byCurrency = new Map<string, number>()
+  for (const offer of selectedOffers.value) {
+    const [minor, currency] = listedPrice(offer)
+    byCurrency.set(currency, (byCurrency.get(currency) ?? 0) + minor)
+  }
+  return byCurrency.size ? [...byCurrency].map(([minorCurrency, minor]) => checkoutMoney(minor, minorCurrency)).join(' + ')
+    : checkoutMoney(0, quoteCurrency.value)
+})
 const availableSongs = computed(() => songs.value.filter(song => song.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 const allPlatforms = computed(() => !!catalog.value?.platforms.length && platforms.value.length === catalog.value.platforms.length)
 const readyPlatforms = computed(() => order.value?.platforms.filter(p => order.value?.review === 'APPROVED' && p.progress === 'LIVE').length ?? 0)
@@ -130,7 +139,10 @@ function assignOrder(value: Order) {
 }
 function choosePaymentOptions(options: CheckoutOption[]) {
   paymentOptions.value = options
-  if (!options.some(item => item.method === paymentMethod.value)) paymentMethod.value = options[0]?.method
+  if (!options.some(item => item.method === paymentMethod.value)) {
+    const onlyOverseas = selectedOffers.value.length > 0 && selectedOffers.value.every(offer => overseasPlatforms.includes(offer.id))
+    paymentMethod.value = (onlyOverseas ? options.find(item => item.currency === 'USD') : undefined)?.method ?? options[0]?.method
+  }
 }
 function assignPayment(value: CheckoutView) {
   assignOrder(value.order)
@@ -153,10 +165,16 @@ function confirmPlatforms() {
     advance(2)
   })
 }
-function platformPrice(id: string, minor: number) {
+function listedPrice(offer: Offer): [number, 'CNY' | 'USD'] {
+  if (quoteCurrency.value === 'CNY' && overseasPlatforms.includes(offer.id) && offer.usdPriceMinor != null)
+    return [offer.usdPriceMinor, 'USD']
+  return [offer.priceMinor, quoteCurrency.value]
+}
+
+function platformPrice(offer: Offer) {
   const option = checkoutChoice.value
-  return option && option.platformAmounts[id] != null
-    ? checkoutMoney(option.platformAmounts[id], option.currency) : yuan(minor)
+  return option && option.platformAmounts[offer.id] != null
+    ? checkoutMoney(option.platformAmounts[offer.id], option.currency) : checkoutMoney(offer.priceMinor, quoteCurrency.value)
 }
 async function focusHeading() { await nextTick(); heading.value?.focus() }
 function advance(value: number) {
@@ -645,6 +663,9 @@ function eventName(type: string) {
               :indeterminate="platforms.length > 0 && !allPlatforms"
               @change="platforms = allPlatforms ? [] : catalog.platforms.map(row => row.id)">{{ c('全选', 'Select all') }}</label>
           </div>
+          <p v-if="catalog.currency === 'USD' && !distributionFormal" class="distribution-subtitle">
+            {{ c('隔离测试。这里的订单使用美元模拟支付。', 'Isolated test. Orders here use simulated USD payments.') }}
+          </p>
           <p v-if="!catalog.platforms.length" class="distribution-subtitle" role="status">
             {{ c('目前没有开放的发行渠道。已有订单仍可在「我的发行」查看。', 'No distribution platforms are currently available. Existing orders are still in My releases.') }}
           </p>
@@ -653,7 +674,7 @@ function eventName(type: string) {
             <div class="distribution-platforms">
               <label v-for="row in group.offers" :key="row.id" class="distribution-platform">
                 <PlatformMark :id="row.id"/>
-                <span><strong>{{ platformLabel(row.id) }}</strong><small>{{ yuan(row.priceMinor) }}</small></span>
+                <span><strong>{{ platformLabel(row.id) }}</strong><small>{{ checkoutMoney(...listedPrice(row)) }}</small></span>
                 <input v-model="platforms" type="checkbox" :value="row.id">
               </label>
             </div>
@@ -672,7 +693,7 @@ function eventName(type: string) {
             <button v-if="!order" class="distribution-link" type="button" @click="choosePlatforms">{{ c('修改平台', 'Edit platforms') }}</button>
           </div>
           <ul class="distribution-lines">
-            <li v-for="row in selectedOffers" :key="row.id"><PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong><span>{{ platformPrice(row.id, row.priceMinor) }}</span></li>
+            <li v-for="row in selectedOffers" :key="row.id"><PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong><span>{{ platformPrice(row) }}</span></li>
           </ul>
         </section>
         <DistributionDraft v-else-if="step === 3 && order && draft && catalog" v-model="draft" :order="order" :authorization-version="catalog.authorizationVersion"
@@ -765,7 +786,7 @@ function eventName(type: string) {
               <p class="distribution-selected-platforms">{{ selectedOffers.map(row => platformLabel(row.id)).join(' · ') || '—' }}</p>
             </div>
             <div class="distribution-row distribution-divider">
-              <span>{{ c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
+              <span>{{ c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ selectionEstimate }}</strong>
             </div>
             <button type="button" class="distribution-button primary full" :disabled="!platforms.length || busy" @click="confirmPlatforms">
               {{ c('确认订单', 'Confirm order') }} <NavIcon name="arrow"/>
@@ -782,7 +803,7 @@ function eventName(type: string) {
               <p class="distribution-subtitle">{{ selectedOffers.map(row => platformLabel(row.id)).join(' · ') || '—' }}</p>
             </div>
             <div class="distribution-row distribution-divider">
-              <span>{{ order ? paymentLabel(order.payment) : c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ yuan(total) }}</strong>
+              <span>{{ order ? paymentLabel(order.payment) : c('预计合计', 'Estimated total') }}</span><strong class="distribution-total">{{ confirmAmount }}</strong>
             </div>
           </template>
         </aside>
@@ -824,7 +845,7 @@ function eventName(type: string) {
             <img :src="cover(item.recording, item)" alt="" @error="coverFallback">
             <span><strong>{{ item.draft.title || item.recording.title }}</strong><small>{{ formatDate(item.createdAt) }} · {{ item.platforms.length }} {{ c('个平台', 'platforms') }}</small></span>
             <span class="distribution-status">{{ reviewLabel(item) }}</span>
-            <strong>{{ distributionFormal ? c('发行报价 ', 'Release quote ') : '' }}{{ yuan(item.totalMinor) }}</strong>
+            <strong>{{ distributionFormal ? c('发行报价 ', 'Release quote ') : '' }}{{ checkoutMoney(item.totalMinor, item.currency) }}</strong>
           </RouterLink>
         </li>
       </ul>
@@ -864,7 +885,7 @@ function eventName(type: string) {
           <h2>{{ c('订单信息', 'Order information') }}</h2>
           <div class="distribution-row distribution-divider"><span>{{ c('申请状态', 'Application') }}</span><strong>{{ reviewLabel(order) }}</strong></div>
           <div class="distribution-row"><span>{{ paymentAttempt?.status === 'PAID' ? c('实付金额', 'Amount paid') : c('发行报价', 'Release quote') }}</span>
-            <strong>{{ paymentAttempt?.status === 'PAID' ? checkoutMoney(paymentAttempt.amountMinor, paymentAttempt.currency) : yuan(order.totalMinor) }}</strong></div>
+            <strong>{{ paymentAttempt?.status === 'PAID' ? checkoutMoney(paymentAttempt.amountMinor, paymentAttempt.currency) : checkoutMoney(order.totalMinor, order.currency) }}</strong></div>
           <div v-if="paymentAttempt?.actualMethod" class="distribution-row"><span>{{ c('付款方式', 'Payment method') }}</span>
             <strong>{{ checkoutMethodLabel(paymentAttempt.actualMethod) }}</strong></div>
           <div class="distribution-row"><span>{{ c('支付状态', 'Payment') }}</span><strong>{{ paymentLabel(order.payment) }}</strong></div>

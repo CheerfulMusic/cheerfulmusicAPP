@@ -326,7 +326,7 @@ class OperationsWorkflowHttpTest {
             var oldRequest = channelOrder(work.id(), asset.id(), "apple", 0);
             var oldOrder = ok(send(creator, "POST", DISTRIBUTION, oldRequest, "X-XSRF-TOKEN", csrf));
             String id = oldOrder.path("id").asText();
-            assertEquals(5000, oldOrder.path("totalMinor").asInt());
+            assertEquals(4000, oldOrder.path("totalMinor").asInt());
 
             var config = ok(get(staff, channels));
             var rows = new ArrayList<Channel>();
@@ -354,7 +354,8 @@ class OperationsWorkflowHttpTest {
             var active = ok(response);
             assertEquals(1, active.path("revision").asLong());
             assertEquals("qq", active.path("platforms").get(0).path("id").asText());
-            assertEquals(7300, active.path("platforms").get(1).path("priceMinor").asInt());
+            assertEquals(7300, active.path("platforms").valueStream().filter(item -> item.path("id").asText().equals("spotify"))
+                    .findFirst().orElseThrow().path("priceMinor").asInt());
             assertFalse(active.toString().contains("apple"));
             assertFalse(active.toString().contains("@example.test"));
 
@@ -369,8 +370,8 @@ class OperationsWorkflowHttpTest {
             assertEquals(7300, fresh.path("totalMinor").asInt());
             var retry = ok(send(creator, "POST", DISTRIBUTION, oldRequest, "X-XSRF-TOKEN", csrf));
             assertEquals(id, retry.path("id").asText());
-            assertEquals(5000, retry.path("totalMinor").asInt());
-            assertEquals(5000, retry.path("platforms").get(0).path("priceMinor").asInt());
+            assertEquals(4000, retry.path("totalMinor").asInt());
+            assertEquals(4000, retry.path("platforms").get(0).path("priceMinor").asInt());
 
             var paid = ok(send(creator, "POST", DISTRIBUTION + "/" + id + "/simulate-payment", null, "X-XSRF-TOKEN", csrf));
             long submitted = submit(creator, csrf, DISTRIBUTION + "/" + id, paid.path("revision").asLong(), "停用前已下单");

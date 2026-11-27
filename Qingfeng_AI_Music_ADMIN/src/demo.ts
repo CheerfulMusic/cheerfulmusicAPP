@@ -4,6 +4,7 @@ import coast from '../../Qingfeng_AI_Music_VUE/src/assets/discover/editorial-coa
 import night from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/after-midnight.webp?url'
 import dream from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/dream-wings.webp?url'
 import previewAudio from '../../Qingfeng_AI_Music_VUE/public/media/sample-ocean-travel-v2-preview-128.mp3?url'
+import { domesticPlatforms, overseasPlatforms } from '../../Qingfeng_AI_Music_VUE/src/modules/distribution/platforms'
 import twilight from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/summer-on-repeat.webp?url'
 
 const tracks: Track[] = [
@@ -34,11 +35,14 @@ export function demoClient(): OperationsClient {
 
   const channelKey = 'qf-admin-local-channels-v1'
   let settings: ChannelSettings = { revision: 0, updatedBy: null, updatedAt: null,
-    channels: ['qq', 'kugou', 'kuwo', 'netease', 'huawei', 'qishui', 'spotify', 'apple', 'youtube', 'amazon', 'tiktok']
-      .map(id => ({ id, enabled: true, priceMinor: 5000, recipient: '' })) }
+    channels: [...domesticPlatforms, ...overseasPlatforms]
+      .map(id => ({ id, enabled: true, priceMinor: domesticPlatforms.includes(id) ? 3000 : 4000, recipient: '' })) }
   try {
     const stored = localStorage.getItem(channelKey)
-    if (stored) settings = JSON.parse(stored)
+    if (stored) {
+      settings = JSON.parse(stored)
+      settings.channels = settings.channels.filter(channel => domesticPlatforms.includes(channel.id) || overseasPlatforms.includes(channel.id))
+    }
   } catch { /* Preview remains usable without browser storage. */ }
 
   const demoOrders: Distribution[] = [{

@@ -4,7 +4,7 @@
     <module name="qf-server" />
     <option name="PROGRAM_PARAMETERS" value="&quot;$PROJECT_DIR$/../Qingfeng_AI_Music_VUE/public/media&quot;" />
     <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/qf-server" />
-    <option name="VM_PARAMETERS" value="-Djava.io.tmpdir=&quot;$PROJECT_DIR$/qf-server/target&quot;" />
+    <option name="VM_PARAMETERS" value="-Dqingfeng.distribution.preview-usd-test-platform=apple -Djava.io.tmpdir=&quot;$PROJECT_DIR$/qf-server/target&quot;" />
     <shortenClasspath name="ARGS_FILE" />
     <method v="2">
       <option name="Make" enabled="true" />

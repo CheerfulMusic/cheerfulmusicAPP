@@ -61,7 +61,8 @@ class DistributionCreatorHttpTest {
         assertEquals(404, send(other, "POST", ROOT + "/orders", spec).statusCode());
         var order = order(send(owner, "POST", ROOT + "/orders", spec));
         String path = ROOT + "/orders/" + order.id();
-        assertEquals(15_000, order.totalMinor());
+        assertEquals(11_000, order.totalMinor());
+        assertEquals(596, order.platforms().stream().filter(item -> item.id().equals("spotify")).findFirst().orElseThrow().usdPriceMinor());
         assertEquals("CNY", order.currency());
         assertEquals(3, order.platforms().size());
         assertEquals(order.id(), order(send(owner, "POST", ROOT + "/orders", spec)).id());
@@ -124,7 +125,7 @@ class DistributionCreatorHttpTest {
                 "title", "我的录音", "version", 2, "platforms", List.of("qq"), "termsVersion", DistributionService.TERMS);
         var copied = order(copyOwned(owner, spec, audio));
         assertEquals(new DistributionOrder.Recording("account-work", "account-v2", "我的录音", 2, null), copied.recording());
-        assertEquals(5000, copied.totalMinor());
+        assertEquals(3000, copied.totalMinor());
         assertEquals(List.of("qq"), copied.platforms().stream().map(DistributionOrder.Platform::id).toList());
         assertEquals(copied.id(), order(copyOwned(owner, spec, audio)).id());
         var invalid = new java.util.HashMap<String, Object>(spec);
@@ -141,15 +142,20 @@ class DistributionCreatorHttpTest {
     }
 
     @Test
-    void allPlatformsCost550AndCancelledOrderCannotBePaid() throws Exception {
+    void allActivePlatformsCost300AndRetiredPlatformsCannotBeOrdered() throws Exception {
         var owner = browser();
         var work = works.create(owner.creator(), new WorkApi.Draft("", "", "Story", "", "", "Recording two"));
         var asset = media.importAudio(owner.creator(), work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
         jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
-        var keys = List.of("qq", "kugou", "kuwo", "netease", "huawei", "qishui", "spotify", "apple", "youtube", "amazon", "tiktok");
+        var keys = List.of("qq", "kugou", "kuwo", "netease", "huawei", "qishui", "spotify", "apple", "youtube");
+        for (var retired : List.of("amazon", "tiktok")) {
+            assertEquals(400, send(owner, "POST", ROOT + "/orders", Map.of("requestKey", UUID.randomUUID().toString(),
+                    "workId", work.id(), "assetId", asset.id(), "platforms", List.of(retired),
+                    "termsVersion", DistributionService.TERMS)).statusCode());
+        }
         var order = order(send(owner, "POST", ROOT + "/orders", Map.of("requestKey", UUID.randomUUID().toString(),
                 "workId", work.id(), "assetId", asset.id(), "platforms", keys, "termsVersion", DistributionService.TERMS)));
-        assertEquals(55_000, order.totalMinor());
+        assertEquals(30_000, order.totalMinor());
         assertEquals(java.util.Set.copyOf(keys), order.platforms().stream()
                 .map(DistributionOrder.Platform::id).collect(java.util.stream.Collectors.toSet()));
         String path = ROOT + "/orders/" + order.id();

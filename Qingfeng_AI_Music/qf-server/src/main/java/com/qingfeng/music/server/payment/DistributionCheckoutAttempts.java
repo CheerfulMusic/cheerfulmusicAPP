@@ -77,7 +77,9 @@ public final class DistributionCheckoutAttempts {
         this.paypal = paypal;
         this.enabledMethods = Set.copyOf(Arrays.stream(methods.split(",")).map(String::strip)
                 .filter(value -> !value.isEmpty()).map(Method::valueOf).toList());
-        this.usdPrices = parsePrices(prices);
+        var legacyPrices = new LinkedHashMap<>(parsePrices(prices));
+        DistributionService.standardOffers().forEach(offer -> legacyPrices.putIfAbsent(offer.id(), offer.usdPriceMinor()));
+        this.usdPrices = Map.copyOf(legacyPrices);
     }
 
     private static Map<String, Integer> parsePrices(String prices) {
@@ -97,7 +99,7 @@ public final class DistributionCheckoutAttempts {
         var lookup = releases.catalog().platforms();
         var platforms = lookup.stream().filter(offer -> platformIds.contains(offer.id()))
                 .map(offer -> new DistributionOrder.Platform(offer.id(), offer.priceMinor(),
-                        DistributionOrder.Progress.WAITING_REVIEW, null, null)).toList();
+                        DistributionOrder.Progress.WAITING_REVIEW, null, null, offer.usdPriceMinor())).toList();
         return platforms.isEmpty() || platforms.size() != platformIds.size() ? List.of() : optionsFor(platforms);
     }
 
@@ -109,7 +111,9 @@ public final class DistributionCheckoutAttempts {
     private Option quote(List<DistributionOrder.Platform> platforms, Method method) {
         var amounts = new LinkedHashMap<String, Integer>();
         for (var platform : platforms) {
-            Integer amount = method == Method.WECHAT_PAY ? Integer.valueOf(platform.priceMinor()) : usdPrices.get(platform.id());
+            Integer usdAmount = platform.usdPriceMinor();
+            Integer amount = method == Method.WECHAT_PAY ? Integer.valueOf(platform.priceMinor())
+                    : usdAmount == null ? usdPrices.get(platform.id()) : usdAmount;
             if (amount == null) return null;
             amounts.put(platform.id(), amount);
         }

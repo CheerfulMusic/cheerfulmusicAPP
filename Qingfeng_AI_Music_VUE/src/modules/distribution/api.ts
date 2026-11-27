@@ -17,11 +17,11 @@ export const distributionAvailable = distributionFormal || distributionPreview
 export const copy = (zh: string, en: string) => locale.value === 'en' ? en : zh
 
 export interface Recording { workId: string; assetId: string; title: string; version: number | null; coverId: string | null }
-export interface Offer { id: string; priceMinor: number }
+export interface Offer { id: string; priceMinor: number; usdPriceMinor?: number | null }
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
 export interface Platform extends Offer { progress: Progress; note: string | null; url: string | null }
 export interface Catalog {
-  currency: 'CNY'; platforms: Offer[]; paymentTermsVersion: string; authorizationVersion: string; revision?: number
+  currency: 'CNY' | 'USD'; platforms: Offer[]; paymentTermsVersion: string; authorizationVersion: string; revision?: number
   paymentTermsUrl?: string | null; authorizationUrl?: string | null
 }
 export type Payment = 'PENDING' | 'SIMULATED_PAID' | 'CANCELLED' | 'PAID' | 'FAILED' | 'EXPIRED' | 'PARTIALLY_REFUNDED' | 'REFUNDED'
@@ -33,7 +33,7 @@ export interface Draft {
   aiUses: string[]; authorizationVersion: string
 }
 export interface Order {
-  id: string; revision: number; recording: Recording; platforms: Platform[]; currency: 'CNY'; totalMinor: number
+  id: string; revision: number; recording: Recording; platforms: Platform[]; currency: 'CNY' | 'USD'; totalMinor: number
   payment: Payment
   review: 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
   draft: Draft; cover: { name: string } | null; evidence: { name: string } | null

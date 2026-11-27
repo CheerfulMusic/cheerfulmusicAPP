@@ -21,7 +21,6 @@ import static com.qingfeng.music.distribution.DistributionRepository.Binary;
 public final class DistributionService {
     public static final String TERMS = "preview-payment-v1";
     public static final String AUTHORIZATION = "preview-authorization-v1";
-    private static final int UNIT_PRICE = 5_000;
     private static final int MAX_AUDIO = 20 * 1024 * 1024;
     private static final int MAX_ATTACHMENT = 5 * 1024 * 1024;
     private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
@@ -29,7 +28,15 @@ public final class DistributionService {
     public static final int MAX_PLATFORMS = 11;
     public static final List<String> PLATFORM_IDS = List.of(
             "spotify", "apple", "youtube", "amazon", "tiktok", "qq", "netease", "kugou", "kuwo", "huawei", "qishui");
-    private static final List<Offer> OFFERS = PLATFORM_IDS.stream().map(id -> new Offer(id, UNIT_PRICE)).toList();
+    public static final List<String> DOMESTIC_PLATFORM_IDS = List.of("qq", "kugou", "kuwo", "netease", "huawei", "qishui");
+    public static final List<String> OVERSEAS_PLATFORM_IDS = List.of("spotify", "apple", "youtube");
+    public static final List<String> AVAILABLE_PLATFORM_IDS =
+            java.util.stream.Stream.concat(DOMESTIC_PLATFORM_IDS.stream(), OVERSEAS_PLATFORM_IDS.stream()).toList();
+
+    public static List<Offer> standardOffers() {
+        return AVAILABLE_PLATFORM_IDS.stream().map(id -> DOMESTIC_PLATFORM_IDS.contains(id)
+                ? new Offer(id, 3_000, 447) : new Offer(id, 4_000, 596)).toList();
+    }
 
     private final DistributionRepository repository;
     private final WorkApi works;
@@ -52,19 +59,29 @@ public final class DistributionService {
         this.channels = channels;
     }
 
-    public record Offer(String id, int priceMinor) {}
+    public record Offer(String id, int priceMinor, Integer usdPriceMinor) {}
     public record Catalog(String currency, List<Offer> platforms, String paymentTermsVersion, String authorizationVersion,
                           String paymentTermsUrl, String authorizationUrl, long revision) {}
 
     public static Catalog previewCatalog() {
-        return new Catalog("CNY", OFFERS, TERMS, AUTHORIZATION, null, null, 0);
+        return new Catalog("CNY", standardOffers(), TERMS, AUTHORIZATION, null, null, 0);
+    }
+
+    public static Catalog usdPreviewCatalog(String testPlatform) {
+        if (!OVERSEAS_PLATFORM_IDS.contains(testPlatform)) throw new IllegalArgumentException("Choose an active overseas test platform.");
+        var offers = standardOffers().stream()
+                .map(offer -> new Offer(offer.id(), offer.id().equals(testPlatform) ? 1 : offer.usdPriceMinor(), null)).toList();
+        return new Catalog("USD", offers, TERMS, AUTHORIZATION, null, null, 0);
     }
     public record Songs(List<Recording> recordings, boolean hasMore) {}
 
     public Catalog catalog() {
         var settings = channels.current();
+        var defaults = new HashMap<String, Offer>();
+        baseCatalog.platforms().forEach(offer -> defaults.put(offer.id(), offer));
         var offers = settings.channels().stream().filter(DistributionChannels.Channel::enabled)
-                .map(channel -> new Offer(channel.id(), channel.priceMinor())).toList();
+                .filter(channel -> defaults.containsKey(channel.id()) && AVAILABLE_PLATFORM_IDS.contains(channel.id()))
+                .map(channel -> new Offer(channel.id(), channel.priceMinor(), defaults.get(channel.id()).usdPriceMinor())).toList();
         return new Catalog(baseCatalog.currency(), offers, baseCatalog.paymentTermsVersion(),
                 baseCatalog.authorizationVersion(), baseCatalog.paymentTermsUrl(), baseCatalog.authorizationUrl(),
                 settings.revision());
@@ -131,7 +148,7 @@ public final class DistributionService {
         var catalog = catalog();
         if (catalog.revision() != (revision == null ? 0L : revision)) throw DistributionChannels.stale();
         var platforms = catalog.platforms().stream().filter(offer -> selected.contains(offer.id()))
-                .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null)).toList();
+                .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null, offer.usdPriceMinor())).toList();
         if (platforms.size() != selected.size() || !catalog.paymentTermsVersion().equals(acceptedTerms)) invalid("请核对平台及服务说明。");
         return platforms;
     }
@@ -266,7 +283,7 @@ public final class DistributionService {
         String explanation = note == null ? "" : note.strip();
         if (decision != Review.APPROVED && explanation.isEmpty()) invalid("请填写处理原因。");
         var platforms = decision == Review.APPROVED ? order.platforms().stream()
-                .map(platform -> new Platform(platform.id(), platform.priceMinor(), Progress.CHECKING, "", "")).toList()
+                .map(platform -> platform.withProgress(Progress.CHECKING, "", "")).toList()
                 : order.platforms();
         var changed = previewUpdate(order, platforms, decision, explanation, decision.name());
         return saveReview(entry, changed,
@@ -310,7 +327,7 @@ public final class DistributionService {
         if (reference.length() > 300 || reference.chars().anyMatch(Character::isISOControl))
             invalid("请核对平台回执。");
         var next = order.platforms().stream().map(item -> item.id().equals(platformId)
-                ? new Platform(item.id(), item.priceMinor(), progress, explanation, link) : item).toList();
+                ? item.withProgress(progress, explanation, link) : item).toList();
         var changed = previewUpdate(order, next, order.review(), order.reviewNote(), progress.name());
         return saveReview(entry, changed, new DistributionRepository.Action(staff, progress.name(), platformId,
                 explanation, link, recipientEmail, reference, actualSentAt));

@@ -1,5 +1,5 @@
 export const domesticPlatforms = ['qq', 'kugou', 'kuwo', 'netease', 'huawei', 'qishui']
-export const overseasPlatforms = ['spotify', 'apple', 'youtube', 'amazon', 'tiktok']
+export const overseasPlatforms = ['spotify', 'apple', 'youtube']
 
 // Local marks keep the catalog readable without loading assets from the destinations.
 export const platformInfo: Record<string, { name: string; english: string; glyph: string; background: string; color: string }> = {

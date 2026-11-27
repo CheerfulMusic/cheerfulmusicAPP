@@ -24,7 +24,15 @@ public record DistributionOrder(String id, long revision, Recording recording, L
     }
 
     public record Recording(String workId, String assetId, String title, Integer version, String coverId) {}
-    public record Platform(String id, int priceMinor, Progress progress, String note, String url) {}
+    public record Platform(String id, int priceMinor, Progress progress, String note, String url, Integer usdPriceMinor) {
+        public Platform(String id, int priceMinor, Progress progress, String note, String url) {
+            this(id, priceMinor, progress, note, url, null);
+        }
+
+        Platform withProgress(Progress progress, String note, String url) {
+            return new Platform(id, priceMinor, progress, note, url, usdPriceMinor);
+        }
+    }
     public record Attachment(String name, String contentType) {}
     public record Event(String type, Instant at) {}
     public record Draft(String title, String artist, String language, String genre, String lyricist, String composer,

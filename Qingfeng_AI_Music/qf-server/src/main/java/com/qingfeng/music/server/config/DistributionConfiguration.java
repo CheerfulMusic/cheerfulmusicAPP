@@ -10,8 +10,8 @@ import com.qingfeng.music.work.api.WorkApi;
 import java.net.URI;
 import java.time.Clock;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -25,12 +25,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Profile({"mysql", "test"})
 @ConditionalOnProperty(name = "qingfeng.distribution.enabled", havingValue = "true")
 class DistributionConfiguration {
-    private static final Set<String> PLATFORMS = Set.copyOf(DistributionService.PLATFORM_IDS);
 
     @Bean
     DistributionService distributionService(JdbcTemplate jdbc, TransactionTemplate transactions,
                                             WorkApi works, MediaApi media, CoverApi covers, Environment environment,
                                             @Value("${qingfeng.distribution.prices:}") String prices,
+                                            @Value("${qingfeng.distribution.multichannel.usd-prices:}") String usdPrices,
                                             @Value("${qingfeng.distribution.payment-terms-version:}") String terms,
                                             @Value("${qingfeng.distribution.authorization-version:}") String authorization,
                                             @Value("${qingfeng.distribution.payment-terms-url:}") String termsUrl,
@@ -40,14 +40,13 @@ class DistributionConfiguration {
         if (!terms.matches("[a-zA-Z0-9._-]{1,40}") || !authorization.matches("[a-zA-Z0-9._-]{1,40}")
                 || terms.startsWith("preview-") || authorization.startsWith("preview-"))
             throw new IllegalStateException("Configure the formal distribution agreement versions.");
-        var seen = new HashSet<String>();
-        var offers = Arrays.stream(prices.split(",", -1)).map(entry -> {
-            var parts = entry.strip().split("=", -1);
-            if (parts.length != 2 || !PLATFORMS.contains(parts[0]) || !seen.add(parts[0])
-                    || !parts[1].matches("[1-9][0-9]{0,5}"))
-                throw new IllegalStateException("Configure each formal distribution price in CNY minor units.");
-            return new DistributionService.Offer(parts[0], Integer.parseInt(parts[1]));
-        }).toList();
+        var cnyOverrides = parsePrices(prices);
+        var usdOverrides = parsePrices(usdPrices);
+        var offers = DistributionService.standardOffers().stream()
+                .filter(offer -> cnyOverrides.isEmpty() || cnyOverrides.containsKey(offer.id()))
+                .map(offer -> new DistributionService.Offer(offer.id(),
+                        cnyOverrides.getOrDefault(offer.id(), offer.priceMinor()),
+                        usdOverrides.getOrDefault(offer.id(), offer.usdPriceMinor()))).toList();
         var catalog = new DistributionService.Catalog("CNY", offers, terms, authorization,
                 agreementUrl(termsUrl), agreementUrl(authorizationUrl), 0);
         return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers,
@@ -60,6 +59,17 @@ class DistributionConfiguration {
                 offer.priceMinor(), environment.getProperty("qingfeng.distribution.delivery." + offer.id() + ".recipient", "").strip()))
                 .toList();
         return new DistributionChannels(new JdbcDistributionChannels(jdbc, transactions), Clock.systemUTC(), defaults);
+    }
+
+    private static Map<String, Integer> parsePrices(String configured) {
+        var prices = new LinkedHashMap<String, Integer>();
+        if (configured.isBlank()) return prices;
+        Arrays.stream(configured.split(",", -1)).map(entry -> entry.strip().split("=", -1)).forEach(parts -> {
+            if (parts.length != 2 || !DistributionService.PLATFORM_IDS.contains(parts[0])
+                    || !parts[1].matches("[1-9][0-9]{0,5}") || prices.putIfAbsent(parts[0], Integer.parseInt(parts[1])) != null)
+                throw new IllegalStateException("Configure unique distribution prices in minor units.");
+        });
+        return prices;
     }
 
     private static String agreementUrl(String value) {

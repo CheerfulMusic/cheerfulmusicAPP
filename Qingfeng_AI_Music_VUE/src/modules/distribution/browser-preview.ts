@@ -6,7 +6,10 @@ import { domesticPlatforms, overseasPlatforms } from './platforms'
 
 const catalog: Catalog = {
   currency: 'CNY',
-  platforms: [...domesticPlatforms, ...overseasPlatforms].map(id => ({ id, priceMinor: 5000 })),
+  platforms: [
+    ...domesticPlatforms.map(id => ({ id, priceMinor: 3000, usdPriceMinor: 447 })),
+    ...overseasPlatforms.map(id => ({ id, priceMinor: 4000, usdPriceMinor: 596 })),
+  ],
   paymentTermsVersion: 'browser-payment-v1',
   authorizationVersion: 'browser-authorization-v1',
 }
