@@ -43,7 +43,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool
 report['meetsInitialBudget']=all(row['p95MsIncrease']<=.05 and row['p99MsIncrease']<=.05 and row['throughputDecrease']<=.05 for row in report['rounds'])
 expected=1000+args.requests*3;collected=0;deadline=time.monotonic()+90
 while time.monotonic()<deadline:
-    body={'size':0,'query':{'bool':{'filter':[{'terms':{'span.attributes.qf@diagnostic@subject':[u['subject'] for u in users]}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}}}
+    body={'size':0,'track_total_hits':True,'query':{'bool':{'filter':[{'terms':{'span.attributes.qf@diagnostic@subject':[u['subject'] for u in users]}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}}}
     try:
         request=urllib.request.Request('http://127.0.0.1:19210/otel-v1-apm-span*/_search',data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
         response=json.load(urllib.request.urlopen(request,timeout=5))
