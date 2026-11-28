@@ -1,3 +1,4 @@
+import { diagnosticToken } from '../../../shared/analytics/diagnostic-consent'
 import { ApiError, apiUrl } from '../../../shared/http/api-client'
 
 export interface InviteStatus {
@@ -21,7 +22,7 @@ export async function fetchInviteStatus(): Promise<InviteStatus> {
   try {
     response = await fetch(apiUrl('public/invite/status'), {
       method: 'GET', credentials: 'same-origin', cache: 'no-store',
-      headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000)
+      headers: { Accept: 'application/json', ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}) }, signal: AbortSignal.timeout(10000)
     })
   } catch { throw unavailable() }
   const data = await readJson(response)
@@ -41,7 +42,7 @@ export async function submitInviteCode(csrfToken: string, code: string): Promise
     response = await fetch(apiUrl('public/invite/enter'), {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: {
-        Accept: 'application/json', 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrfToken
+        Accept: 'application/json', ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrfToken
       },
       body: JSON.stringify({ code }), signal: AbortSignal.timeout(10000)
     })

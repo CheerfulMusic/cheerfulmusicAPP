@@ -9,6 +9,7 @@ const props = defineProps<{ userId: string; selection: number }>()
 const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
 const userId = ref(''), route = ref(''), status = ref(''), minDuration = ref(''), from = ref(''), to = ref('')
 const page = ref(1), result = ref<TraceList | null>(null), loading = ref(false), error = ref('')
+const children = ref<TraceRecord[]>([])
 const selected = ref<TraceRecord | null>(null), detailLoading = ref(false), detailError = ref('')
 let listTurn = 0, detailTurn = 0
 function buildParams(): URLSearchParams {
@@ -21,7 +22,7 @@ function buildParams(): URLSearchParams {
 async function load(reset = false) {
   if (reset) page.value = 1
   const turn = ++listTurn; ++detailTurn
-  loading.value = true; error.value = ''; selected.value = null; result.value = null; detailLoading.value = false; detailError.value = ''
+  loading.value = true; error.value = ''; selected.value = null; children.value = []; result.value = null; detailLoading.value = false; detailError.value = ''
   try {
     const data = await fetchTraces(buildParams())
     if (turn !== listTurn) return
@@ -33,17 +34,18 @@ async function load(reset = false) {
 }
 watch(() => props.selection, () => { userId.value = props.userId; void load(true) })
 async function show(id: string) {
-  const turn = ++detailTurn; selected.value = null; detailError.value = ''; detailLoading.value = true
+  const turn = ++detailTurn; selected.value = null; children.value = []; detailError.value = ''; detailLoading.value = true
   try {
     const data = await fetchTrace(id)
     if (turn !== detailTurn) return
     if (!data.allowed || !data.trace) throw new Error('missing')
     selected.value = data.trace
+    children.value = Array.isArray(data.children) ? data.children : []
   } catch { if (turn === detailTurn) detailError.value = tr('追踪详情不可用，可能已过期或未采集。', 'Trace details are unavailable, expired or not collected.') }
   finally { if (turn === detailTurn) detailLoading.value = false }
 }
-const nodes = computed<SpanNode[]>(() => {
-  const spans: TraceSpan[] = Array.isArray(selected.value?.spans) ? selected.value.spans : []
+function spanNodes(trace: TraceRecord | null): SpanNode[] {
+  const spans: TraceSpan[] = Array.isArray(trace?.spans) ? trace.spans : []
   const byId = new Map<string, SpanNode>(), roots: SpanNode[] = []
   for (const span of spans) if (span.id && !byId.has(span.id)) byId.set(span.id, { span, children: [] })
   for (const node of byId.values()) {
@@ -57,7 +59,8 @@ const nodes = computed<SpanNode[]>(() => {
     if (parent && !cyclic) parent.children.push(node); else roots.push(node)
   }
   return roots
-})
+}
+const nodes = computed(() => spanNodes(selected.value))
 const canNext = computed(() => !!result.value && page.value * result.value.size < result.value.total)
 function move(step: number) { page.value = Math.max(1, page.value + step); void load() }
 function percentile(value: number | null | undefined) { return value == null ? '—' : value < 0 ? '>60,000 ms' : `≤${value.toLocaleString(locale.value)} ms` }
@@ -65,7 +68,7 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
 </script>
 <template>
   <div class="traces">
-    <p>{{ tr('明细仅覆盖当前进程中获得授权的同步 HTTP 处理及 JDBC 调用，并非所有浏览器请求；异步任务和 SSE 最终状态尚未关联；外部调用仅覆盖部分歌词和音乐服务。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能缺失，并行步骤耗时不能直接相加。', 'Details cover authorized synchronous HTTP processing and JDBC calls in this process only, not all browser requests. Asynchronous jobs and final SSE outcomes are not linked; external call coverage is limited to some lyrics and music services. SQL shows operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing; parallel durations cannot be added directly.') }}</p>
+    <p>{{ tr('明细仅覆盖当前进程中获得授权的同步 HTTP 处理及 JDBC 调用，并非所有浏览器请求；部分一键创作任务在同进程关联，其他异步任务和 SSE 最终状态尚未完整关联；外部调用仅覆盖部分歌词和音乐服务。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能缺失，并行步骤耗时不能直接相加。', 'Details cover authorized synchronous HTTP processing and JDBC calls in this process only, not all browser requests. Some quick-creation jobs are linked in the same process; other asynchronous jobs and final SSE outcomes are not fully linked; external call coverage is limited to some lyrics and music services. SQL shows operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing; parallel durations cannot be added directly.') }}</p>
     <form class="filters" @submit.prevent="load(true)">
       <label>{{ tr('用户 ID', 'User ID') }}<input v-model="userId" autocomplete="off"></label>
       <label>{{ tr('接口', 'Route') }}<input v-model="route" autocomplete="off"></label>
@@ -102,7 +105,10 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
       </template>
     </template>
     <p v-if="detailLoading" role="status">{{ tr('正在加载详情…', 'Loading details…') }}</p><p v-if="detailError" role="alert">{{ detailError }}</p>
-    <div v-if="selected" class="detail"><strong>{{ selected.method }} {{ selected.route }} · {{ selected.durationMs }} ms</strong><p>{{ tr('追踪编号', 'Trace ID') }}: {{ selected.traceId }}</p><p v-if="!nodes.length">{{ tr('没有可用的步骤明细，不代表没有 SQL 调用。', 'No step details are available; this does not mean there were no SQL calls.') }}</p><ul v-else><TraceSpanNode v-for="node in nodes" :key="node.span.id" :node="node" /></ul></div>
+    <div v-if="selected" class="detail"><strong>{{ selected.method }} {{ selected.route }} · {{ selected.durationMs }} ms</strong><p>{{ tr('追踪编号', 'Trace ID') }}: {{ selected.traceId }}</p><p v-if="!nodes.length">{{ tr('没有可用的步骤明细，不代表没有 SQL 调用。', 'No step details are available; this does not mean there were no SQL calls.') }}</p><ul v-else><TraceSpanNode v-for="node in nodes" :key="node.span.id" :node="node" /></ul>
+      <p v-if="children.length">{{ tr('关联异步任务（同进程尽力采集，可能缺失；不计入请求总数）', 'Associated asynchronous jobs (best effort in this process; may be missing; excluded from request totals)') }}</p>
+      <details v-for="child in children" :key="child.traceId"><summary>{{ child.route }} · {{ when(child.startedAt) }} · {{ child.durationMs }} ms</summary><p v-if="!spanNodes(child).length">{{ tr('没有可用的步骤明细。', 'No step details are available.') }}</p><ul v-else><TraceSpanNode v-for="node in spanNodes(child)" :key="node.span.id" :node="node" /></ul></details>
+    </div>
   </div>
 </template>
 <style scoped>

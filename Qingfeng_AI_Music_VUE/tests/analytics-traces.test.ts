@@ -32,3 +32,18 @@ it('禁用及拒绝授权都不会呈现为零请求', async () => {
   expect(wrapper.text()).toContain('无权查看请求追踪')
   wrapper.unmount()
 })
+
+it('shows associated asynchronous job detail without adding it to request totals', async () => {
+  const child = { ...record, traceId: 'child', parentTraceId: 't-1', method: 'ASYNC', route: 'quick-creation/advance', durationMs: 80, spans: [{ id: 'sql-child', parentId: null, name: 'SELECT #123 repository.find', kind: 'SQL', startOffsetMs: 2, durationMs: 12, status: 'OK' }] }
+  vi.stubGlobal('fetch', vi.fn((url: unknown) => Promise.resolve(String(url).includes('/t-1')
+    ? json({ allowed: true, trace: record, children: [child] })
+    : json({ allowed: true, enabled: true, dropped: 0, total: 1, page: 1, size: 20, traces: [record] }))))
+  const wrapper = mount(AnalyticsRequestTraces, { props: { userId: 'u1', selection: 0 } })
+  await wrapper.setProps({ selection: 1 }); await flushPromises()
+  await wrapper.find('tbody button').trigger('click'); await flushPromises()
+  expect(wrapper.text()).toContain('关联异步任务')
+  expect(wrapper.text()).toContain('quick-creation/advance')
+  expect(wrapper.text()).toContain('SELECT #123 repository.find')
+  expect(wrapper.text()).toContain('共 1')
+  wrapper.unmount()
+})
