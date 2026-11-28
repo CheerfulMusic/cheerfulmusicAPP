@@ -29,7 +29,7 @@ services:
     ports: ['127.0.0.1:19210:9200']
     volumes: ['observation-search:/usr/share/opensearch/data']
     healthcheck:
-      test: ['CMD-SHELL', 'curl -fsS http://localhost:9200/_cluster/health >/dev/null']
+      test: ['CMD-SHELL', 'curl -fsS http://localhost:9200/_cluster/health | grep -Eq ''"status":"(green|yellow)"''']
       interval: 5s
       timeout: 3s
       retries: 60
