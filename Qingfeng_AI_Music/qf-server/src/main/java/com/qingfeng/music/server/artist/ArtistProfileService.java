@@ -459,7 +459,7 @@ public class ArtistProfileService {
                 keyword, keyword, genre, genre, pageSize + 1, offset);
         var artists = offset == 0 ? db.query("""
                 SELECT p.public_id,p.stage_name,p.avatar_key,COUNT(*) AS songs,COALESCE(SUM(
-                """ + discoverDisplayPlays() + "),0) AS plays " + DISCOVER_JOINS + discoverMetricJoin() + listingVisibility() + """
+                """ + discoverDisplayPlays() + "),0) AS plays " + DISCOVER_JOINS + songMetrics.discoverReleaseJoin() + listingVisibility() + """
                 GROUP BY p.public_id,p.stage_name,p.avatar_key
                 ORDER BY plays DESC,songs DESC,p.public_id LIMIT 12
                 """, (rs, row) -> new DiscoverArtist(rs.getString("public_id"), rs.getString("stage_name"),
@@ -504,16 +504,13 @@ public class ArtistProfileService {
     private List<DiscoverSong> queryDiscoverSongs(String playExpression, String join, String tail, Object... args) {
         return db.query("""
                 SELECT p.public_id,p.stage_name,r.id,r.version,r.title,r.cover_id,r.discover_published_at,
-                """ + playExpression + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + discoverMetricJoin() + join + listingVisibility() + tail,
+                """ + playExpression + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + songMetrics.discoverReleaseJoin()
+                + join + listingVisibility() + tail,
                 DISCOVER_SONG_ROW, args);
     }
 
     private String discoverDisplayPlays() {
         return songMetrics.enabled() ? "GREATEST(0,COALESCE(m.plays,0)+COALESCE(sm.plays_offset,0))" : "COALESCE(m.plays,0)";
-    }
-
-    private String discoverMetricJoin() {
-        return songMetrics.enabled() ? " LEFT JOIN ops_song_metric_adjustment sm ON sm.song_source='RELEASE' AND sm.song_id=r.id " : "";
     }
 
     // The app also runs against installations whose Flyway target predates these shelves.
@@ -586,7 +583,7 @@ public class ArtistProfileService {
         return db.query("""
                 SELECT p.public_id,p.stage_name,r.id,r.version,r.title,r.cover_id,r.discover_published_at,
                        r.creator_id,r.asset_id,a.duration_s,g.lyrics,
-                """ + discoverDisplayPlays() + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + discoverMetricJoin() + """
+                """ + discoverDisplayPlays() + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + songMetrics.discoverReleaseJoin() + """
                 LEFT JOIN generation_task g ON g.id=a.generation_task_id AND g.work_id=r.work_id
                 """ + DISCOVER_VISIBLE + """
                 AND r.id=? AND r.version=?

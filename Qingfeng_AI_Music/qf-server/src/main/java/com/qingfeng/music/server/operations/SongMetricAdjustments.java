@@ -8,8 +8,11 @@ import java.util.List;
 import java.util.Map;
 import com.qingfeng.music.operations.EditorialCatalog;
 import com.qingfeng.music.operations.EditorialService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -36,13 +39,31 @@ public class SongMetricAdjustments {
 
     private final JdbcTemplate db;
     private final boolean enabled;
+    private final String discoverReleaseJoin;
 
-    public SongMetricAdjustments(JdbcTemplate db, @Value("${qingfeng.operations.song-metrics.enabled:false}") boolean enabled) {
+    public SongMetricAdjustments(JdbcTemplate db, boolean enabled) {
+        this(db, enabled, false);
+    }
+
+    @Autowired
+    public SongMetricAdjustments(JdbcTemplate db, @Value("${qingfeng.operations.song-metrics.enabled:false}") boolean enabled,
+                                 Environment environment) {
+        this(db, enabled, environment.acceptsProfiles(Profiles.of("mysql")));
+    }
+
+    private SongMetricAdjustments(JdbcTemplate db, boolean enabled, boolean mysql) {
         this.db = db;
         this.enabled = enabled;
+        // Compare against the collation of the indexed V5 song ID, including with older release tables.
+        this.discoverReleaseJoin = enabled
+                ? " LEFT JOIN ops_song_metric_adjustment sm ON sm.song_source='RELEASE' AND sm.song_id=r.id"
+                    + (mysql ? " COLLATE utf8mb4_0900_ai_ci" : "") + " "
+                : "";
     }
 
     public boolean enabled() { return enabled; }
+
+    public String discoverReleaseJoin() { return discoverReleaseJoin; }
 
     public Adjustment get(Source source, String id) {
         return getAll(source, List.of(id)).getOrDefault(id, Adjustment.NONE);
