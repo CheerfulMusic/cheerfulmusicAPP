@@ -14,7 +14,7 @@
 
 关键业务方法采用 `observability/agent.properties` 的显式列表，不全量反射每个方法。启用 `jdbc-datasource` 单独采集连接获取；MySQL Connector/J 9.7.0 的 `openTelemetry=DISABLED` 避免与 JDBC agent 重复产生 SQL 步骤。Java agent 在入批处理队列前排除无诊断授权的记录，出口再次执行字段白名单，去掉 URL、请求正文、SQL 参数、异常消息、事件、链接和进程命令行。只向第三方传播标准 tracecontext，私有用户授权不通过 baggage 出站。
 
-一键创作任务插入与诊断上下文写入处于同一业务事务。任务执行时重新校验持久授权，并恢复提交请求的父级 trace，支持另一实例执行和双实例重启。显示排队时间、执行次数、任务状态及实例；观测失败不会拒绝已批准的业务创作。其他独立队列没有自动获得同一任务的持久关联，需按相同入口接入，不能将其描述为已完成的跨进程覆盖。
+一键创作任务插入与诊断上下文写入处于同一业务事务。任务执行时重新校验持久授权，并恢复提交请求的父级 trace，支持另一实例执行和双实例重启。显示排队时间、执行次数、任务状态及实例；排队耗时受业务库对应时间戳字段的精度影响。观测失败不会拒绝已批准的业务创作。其他独立队列没有自动获得同一任务的持久关联，需按相同入口接入，不能将其描述为已完成的跨进程覆盖。
 
 明细存于独立 OpenSearch；主业务库只放授权、任务关联和独立迁移版本。列表采用 PIT / search_after，长请求的步骤每页 200 条，没有 2,000 条截断。快照不包含后续入库的步骤，页面提供刷新入口。撤回会立即使后续查询不可见；远程查询返回前再次核对授权，覆盖撤回竞态。
 
@@ -72,7 +72,9 @@ Prometheus 启动需显式指定 `--storage.tsdb.retention.time=30d` 和 `--web.
 
 Collector 文件队列可跨重启保留，但不是端到端零丢失承诺。Data Prepper 2.13.0 的 trace source 没有端到端确认，进程内缓冲仍可能在崩溃时丢失；SDK 队列满、重试耗尽、磁盘及存储故障也会造成缺失，必须告警并保留 UNKNOWN。后台任务耗时不与 HTTP 请求数量混算，父子步骤并行时不能直接相加。
 
-本机 Docker 只有 2 GB。Windows 共享目录出现过 `DirectoryIteratorException / Cannot allocate memory`；共享文件上的 loop 文件系统也因 9p 写入分配失败而被内核切成只读，因此两种存储方式均未通过最终故障门槛，原数据保留。最终隔离存储使用专用 WSL 2 发行版 `qf-observation-storage` 的原生 ext4 目录，虚拟磁盘直接位于 `D:/it_ai/qf-observability-isolation/linux-vhd/ext4.vhdx`。启动器用已缓存的固定 Temurin 镜像创建根文件系统，每次核对注册位置、文件系统 UUID 和四个专用目录，通过 `/mnt/wsl` 的原生 bind 挂载交给 Docker 命名卷，业务数据不经过 Windows 共享目录，也不写回 C 盘。映射记录在 `storage-devices.json`，不改其他发行版、Docker 全局磁盘或全局内存配置，不需要特权容器。停止服务保留测试数据；Docker／WSL 重启后由准备脚本恢复专用挂载。生产仍使用独立 Linux 原生存储。文件系统故障期间不能声称数据零损失。
+本机 Docker 只有 2 GB。Windows 共享目录出现过 `DirectoryIteratorException / Cannot allocate memory`；共享文件上的 loop 文件系统也因 9p 写入分配失败而被内核切成只读，因此两种存储方式均未通过最终故障门槛，原数据保留。最终隔离存储使用专用 WSL 2 发行版 `qf-observation-storage` 的原生 ext4 目录，虚拟磁盘直接位于 `D:/it_ai/qf-observability-isolation/linux-vhd/ext4.vhdx`。启动器用已缓存的固定 Temurin 镜像创建根文件系统，关闭该环境的 Windows 盘符自动挂载，并保留隐藏的存储会话。首次绑定核对 UUID，复用时核对文件系统标识、专用标记、卷标签和四个目录，通过 `/mnt/wsl` 的原生 bind 挂载交给 Docker 命名卷。业务数据不经过 Windows 共享目录，也不写回 C 盘。映射记录在 `storage-devices.json`，不改其他发行版、Docker 全局磁盘或全局内存配置，正常准备和复用不需要特权容器。
+
+本次宿主机还出现过内核连续内存分配失败和 WSL 控制连接超时，诊断时做过临时内存整理；没有把这类宿主操作加入应用启动流程。最终完成了专用环境关闭、冷启动恢复、重复身份校验和再次关闭。`stop-observability-isolation.ps1 -Services` 移除本次容器及网络，解除专用挂载后仅终止本次存储发行版，保留虚拟磁盘和测试数据。生产使用独立 Linux 原生存储。文件系统故障期间不能声称数据零损失。
 
 | 阶段 | 已获得的证据 |
 | --- | --- |
@@ -81,12 +83,26 @@ Collector 文件队列可跨重启保留，但不是端到端零丢失承诺。D
 | 3 业务与 SQL 层级 | 指定业务方法、连接获取、211 次 SQL 的多页读取、稳定指纹、微秒耗时 |
 | 4 后台任务 | A 提交后双实例重启，B 执行，仍归属原请求；排队与执行次数验证 |
 | 5 查询与撤回 | PIT 列表和步骤分页、账号绑定、撤回后跨实例不可见及实际物理删除 |
-| 6 故障与性能 | 45 项端到端检查；13 项断连／队列重启／Search 重启／迟到投递撤回检查通过；性能门槛单独列报 |
+| 6 故障与性能 | 最终 48 项端到端检查、14 项断连／队列重启／Search 重启／迟到投递撤回检查通过；性能门槛未通过 |
 
-完整前端测试 148 文件／1,301 项通过，生产构建通过。后端全量与最终性能记录以本次完成时的报告为准，不以脚本存在代替执行通过。全量验证还修正了一条已有执行器测试：单阶段 0 线程用于停用阶段，非法边界应为负数或所有阶段均为 0，未修改执行器业务行为。
+2026-11-28 完整前端测试 148 文件／1,301 项通过，前端发布构建通过。后端在专用 MySQL 财务和兼容性验证实例上完成 `mvn clean verify`：2,303 项中 2,216 项通过、87 项按条件跳过，失败与错误均为 0。全量验证源码为 `d5f33868`，保留同期主分支的音频归档修复。随后又合入 `6b638e58` 的启动参数校验，最终源码 `17bebaa3` 完成专项 clean verify 和双实例实际启动；Java 业务代码此后未改动。自动化验证没有连接主库。
+
+全量验证修正了一条已有执行器测试：单阶段 0 线程用于停用阶段，非法边界应为负数或所有阶段均为 0，未修改执行器业务行为。另将两条已有 PayPal 场景的测试收件箱处理相互隔离，保留金额、退款及幂等断言，未改支付业务逻辑。独立迁移工具在专用 MySQL 8.4 上验证了默认只读、身份不符拒绝、独立迁移历史、未创建核心迁移历史和重复执行幂等；私有凭据未进入日志或仓库。生产 Collector 配置通过固定版本 validate，Prometheus 配置及 4 条告警规则通过 promtool；这些证据不代表已验证生产 TLS 和账号权限。
+
+最终性能对照使用相同 JAR，A 开启完整采集，B 关闭新观测及 agent，8 并发、每区块 1,000 次空作品列表请求，预热后交替执行三轮。开启侧预热及正式请求共 4,000 条，实际全部入库，`deliveryConfirmed=true`。结果如下：
+
+| 轮次 | P95 关闭→开启（ms） | P99 关闭→开启（ms） | 吞吐关闭→开启（请求／秒） |
+| --- | --- | --- | --- |
+| 1 | 8.502→15.240（+79.3%） | 10.717→28.099（+162.2%） | 1254.7→831.3（下降 33.7%） |
+| 2 | 8.473→9.733（+14.9%） | 13.672→19.051（+39.3%） | 1333.3→1122.3（下降 15.8%） |
+| 3 | 7.905→9.349（+18.3%） | 13.232→11.077（−16.3%） | 1524.4→1122.3（下降 26.4%） |
+
+原定 P95／P99 增幅和吞吐下降均不超过 5% 的门槛未达到，`meetsInitialBudget=false`。当前开关保持默认关闭，性能放行条件尚未满足。这个共享桌面上的短时结果不能用来估计生产长期表现；后续须分析授权查询、span 生成与导出成本，并使用独立资源、代表性流量和更长稳定窗口复测，保留授权明细全量采集与匿名指标覆盖。
+
+最终应用 JAR 的 SHA-256 为 `35c44f4ac5c884d52b2a0906d994f6513d45133aadb38f66c73080622102f089`，扩展 JAR 为 `874d68e7355fec17da352d2d9d9414e7f1432c20fc7e055bd6754ab30f5b1a9d`。二者位于 D 盘工作树的对应 Maven target 中。
 
 运行报告保存在 `D:/it_ai/qf-observability-isolation/` 的 `verification.json`、`fault-verification.json`、`benchmark.json` 和构建验证日志中，不提交令牌及原始诊断数据。
 
 版本配置依据：[Java agent 支持范围](https://opentelemetry.io/docs/zero-code/java/agent/supported-libraries/)、[SDK 1.57.0 自定义接口](https://github.com/open-telemetry/opentelemetry-java/blob/v1.57.0/sdk-extensions/autoconfigure-spi/src/main/java/io/opentelemetry/sdk/autoconfigure/spi/AutoConfigurationCustomizer.java)、[Data Prepper 2.13.0 trace source](https://github.com/opensearch-project/data-prepper/blob/2.13.0/data-prepper-plugins/otel-trace-source/README.md)、[MySQL 驱动追踪开关](https://dev.mysql.com/doc/connector-j/en/connector-j-opentelemetry.html)。
 
-本次只完成开发、隔离验证及本地 main 合入。未发布线上，未迁移主库，未切换或重启线上服务；日常运行版本须另查运行清单。
+本次完成开发、上述隔离验证及本地 main 合入，性能启用门槛仍未通过。未推送远端、未发布线上、未迁移主库、未切换或重启线上服务。核对时日常 8080／5173 均未监听，运行清单的 sourceCommit／hotMainCommit 仍为 `f68ec5ff`；本次没有启动或更新日常实例。隔离测试实例与专用存储会话已停止，其他 Docker 服务保留运行。

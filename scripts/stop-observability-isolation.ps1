@@ -32,8 +32,10 @@ if($Services){
       if($identifier -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid storage identity.'}
       $scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($runtimePath.TrimEnd('\','/').ToLowerInvariant()))).Substring(0,12).ToLowerInvariant()
       $unmount='set -eu; [ "$(findmnt -n -o UUID -T /srv/qf-observation/data)" = "$2" ]; if mountpoint -q "$1"; then umount "$1"; fi'
-      & wsl.exe -d qf-observation-storage -u root --cd / -- sh -c $unmount qf-observation-stop "/mnt/wsl/qf-observation-$scope" $identifier
-      if($LASTEXITCODE -ne 0){throw 'Storage mount is still active; its environment was kept running.'}
+      $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($unmount+[char]10))
+      $invoke="printf %s '$payload' | base64 -d | sh -s -- '/mnt/wsl/qf-observation-$scope' '$identifier'"
+      & wsl.exe -d qf-observation-storage -u root --cd / --exec sh -c $invoke
+      if($LASTEXITCODE -ne 0){throw 'Storage unmount could not be confirmed; its environment was kept running.'}
       & wsl.exe --terminate qf-observation-storage | Out-Null
       if($LASTEXITCODE -ne 0){throw 'Owned storage environment did not stop.'}
       $keeperFile=Join-Path $runtimePath 'storage-keeper.json'

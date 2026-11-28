@@ -51,7 +51,7 @@ if(Test-Path -LiteralPath $keeperFile){
 if(!$keeper){
   # Keep the owning distro alive while Docker retains mounts from its filesystem.
   $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
-  $keeper=Start-Process -FilePath wsl.exe -ArgumentList @('-d',$distro,'-u','root','--cd','/','--','sleep','infinity') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory "storage-keeper-$stamp.out.log") -RedirectStandardError (Join-Path $directory "storage-keeper-$stamp.err.log")
+  $keeper=Start-Process -FilePath wsl.exe -ArgumentList @('-d',$distro,'-u','root','--cd','/','--exec','sleep','infinity') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory "storage-keeper-$stamp.out.log") -RedirectStandardError (Join-Path $directory "storage-keeper-$stamp.err.log")
   [IO.File]::WriteAllText($keeperFile,(@{id=$keeper.Id;started=$keeper.StartTime.ToUniversalTime().Ticks;distribution=$distro} | ConvertTo-Json))
 }
 $scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($directory.ToLowerInvariant()))).Substring(0,12).ToLowerInvariant()
@@ -104,7 +104,7 @@ $result=& docker run --rm --pull never --mount "type=bind,source=/run/desktop/mn
 if($LASTEXITCODE -ne 0){
   $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($initializer.Replace([string][char]13,'')+[char]10))
   $invoke="printf %s '$payload' | base64 -d | sh -s -- '$scope'"
-  $result=& wsl.exe -d $distro -u root --cd / -- sh -c $invoke 2>> $log
+  $result=& wsl.exe -d $distro -u root --cd / --exec sh -c $invoke 2>> $log
   if($LASTEXITCODE -ne 0){throw "Native observation storage preparation failed; see $log"}
 }
 $keys=@{db='QF_OBS_DB_VOLUME';search='QF_OBS_SEARCH_VOLUME';prom='QF_OBS_PROM_VOLUME';collect='QF_OBS_COLLECTOR_VOLUME'}
