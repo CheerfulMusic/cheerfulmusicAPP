@@ -1,4 +1,4 @@
-import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -31,6 +31,7 @@ export function serverClient(): OperationsClient {
   const refundRequest = (id: string, refundId: string) => distributionPayment(id) + '/refunds/' + encodeURIComponent(refundId)
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   const review = (id: string) => '/image-reviews/' + encodeURIComponent(id)
+  const librarySong = (id: string) => '/catalog/library/' + encodeURIComponent(id)
   return {
     async session() {
       const session = await call<{ employee: Employee; csrfToken: string; distributionAcceptance?: boolean }>('/session')
@@ -44,6 +45,18 @@ export function serverClient(): OperationsClient {
     songMetrics: (source, q, owner, page) => call<SongMetricPage>('/song-metrics?' + new URLSearchParams({ source, q, owner, page: String(page) })),
     editSongMetric: (source, id, edit) => call<SongMetric>(metric(source, id), 'PUT', edit),
     songMetricHistory: (source, id, page) => call<SongMetricChange[]>(metric(source, id) + '/history?page=' + page),
+    songLibrary: {
+      search: (q, page) => call<LibraryPage>('/catalog/library?' + new URLSearchParams({ q, page: String(page) })),
+      detail: id => call<LibrarySong>(librarySong(id)),
+      storage: id => call<SongStorage>(librarySong(id) + '/storage'),
+      save: (id, revision, lyrics, cover) => {
+        const body = new FormData()
+        body.set('revision', String(revision))
+        body.set('lyrics', lyrics)
+        if (cover) body.set('cover', cover)
+        return call<LibrarySong>(librarySong(id) + '/metadata', 'POST', body)
+      },
+    },
     placements: () => call<Placement[]>('/placements'),
     search: (q, placement = '') => call<Track[]>('/catalog/tracks?' + new URLSearchParams({ q, placement })),
     resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),

@@ -1,5 +1,7 @@
 package com.qingfeng.music.server;
 
+import com.qingfeng.music.cover.application.CoverFileStore;
+import com.qingfeng.music.infrastructure.storage.CoverImageStore;
 import com.qingfeng.music.distribution.DistributionChannels.Channel;
 import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
@@ -74,6 +76,7 @@ class OperationsWorkflowHttpTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired EditorialService editorial;
     @MockitoSpyBean MediaFileStore mediaFiles;
+    @MockitoSpyBean CoverFileStore coverFiles;
     @Value("${local.server.port}") int port;
 
     @DynamicPropertySource
@@ -158,6 +161,8 @@ class OperationsWorkflowHttpTest {
     @Sql(executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD, statements = {
             "DELETE FROM ops_placement_release WHERE placement_key='home.trending.electronic'",
             "UPDATE ops_placement SET draft_revision=0,published_version=0,draft_payload='{\"enabled\":true,\"items\":[]}' WHERE placement_key='home.trending.electronic'",
+            "DELETE FROM ops_placement_release WHERE placement_key='summit.new-york'",
+            "UPDATE ops_placement SET draft_revision=0,published_version=0,draft_payload='{\"enabled\":true,\"items\":[]}' WHERE placement_key='summit.new-york'",
             "DELETE FROM ops_uploaded_track"
     })
     void uploadedSongsUsePrivateOssAndOnlyPublishedTracksRedirectPublicly(@TempDir Path temporary) throws Exception {
@@ -174,6 +179,27 @@ class OperationsWorkflowHttpTest {
         var routing = new RoutingMediaFileStore(local, cloud, false);
         doReturn(true).when(mediaFiles).ossAvailable();
         doAnswer(invocation -> routing.saveToOss(invocation.getArgument(0))).when(mediaFiles).saveToOss(any());
+        when(client.doesObjectExist(eq("qingfeng-test"), anyString())).thenAnswer(invocation -> actualObjects.containsKey(invocation.getArgument(1)));
+        doAnswer(invocation -> routing.exists(invocation.getArgument(0))).when(mediaFiles).exists(anyString());
+
+        var coverClient = mock(OSS.class);
+        var actualCovers = new java.util.concurrent.ConcurrentHashMap<String, byte[]>();
+        when(coverClient.putObject(eq("qingfeng-test"), anyString(), any(java.io.InputStream.class),
+                any(com.aliyun.oss.model.ObjectMetadata.class))).thenAnswer(invocation -> {
+            com.aliyun.oss.model.ObjectMetadata metadata = invocation.getArgument(3);
+            assertEquals("private", metadata.getRawMetadata().get("x-oss-object-acl"));
+            java.io.InputStream contents = invocation.getArgument(2);
+            actualCovers.put(invocation.getArgument(1), contents.readAllBytes());
+            return new PutObjectResult();
+        });
+        when(coverClient.doesObjectExist(eq("qingfeng-test"), anyString())).thenAnswer(invocation -> actualCovers.containsKey(invocation.getArgument(1)));
+        doAnswer(invocation -> { actualCovers.remove(invocation.getArgument(1)); return null; })
+                .when(coverClient).deleteObject(eq("qingfeng-test"), anyString());
+        var cloudCovers = new CoverImageStore(temporary.resolve("covers"), coverClient, "qingfeng-test", "qingfeng/covers/", false);
+        doAnswer(invocation -> cloudCovers.saveToOss(invocation.getArgument(0))).when(coverFiles).saveToOss(any());
+        doAnswer(invocation -> cloudCovers.existsOnOss(invocation.getArgument(0))).when(coverFiles).existsOnOss(anyString());
+        doAnswer(invocation -> { cloudCovers.discard(invocation.getArgument(0)); return null; })
+                .when(coverFiles).discard(anyString());
         var visitor = browser();
         var employee = loginStaff();
         var csrf = ok(get(employee, "/api/admin/session")).path("csrfToken").asText();
@@ -213,8 +239,74 @@ class OperationsWorkflowHttpTest {
         var live = ok(get(visitor, "/api/public/editorial?surface=home")).path("home.trending.electronic").path("tracks").get(0);
         assertEquals(audio, live.path("audio").asText());
         assertEquals("first line\nsecond line", live.path("lyrics").asText());
-        ok(send(employee, "POST", placement + "/restore", withEmptyConfirmation(publish(3, 1, 0L)), "X-CSRF-TOKEN", csrf));
+
+        String library = "/api/admin/catalog/library";
+        String detail = library + "/" + uploadId;
+        assertEquals(401, get(visitor, library).statusCode());
+        assertEquals(1, ok(get(employee, library + "?q=test%20artist")).path("tracks").size());
+        assertTrue(ok(get(employee, library + "?q=%25")).path("tracks").isEmpty());
+        assertEquals(0, ok(get(employee, detail)).path("revision").asLong());
+
+        String summit = "/api/admin/placements/summit.new-york";
+        String summitFeed = "/api/public/editorial?surface=summit&publicAudience=true";
+        var empty = Map.of("enabled", true, "items", List.of());
+        ok(send(employee, "POST", summit + "/import", Map.of("expectedDraftRevision", 0, "layout", empty), "X-CSRF-TOKEN", csrf));
+        ok(send(employee, "PUT", summit + "/draft", Map.of("expectedDraftRevision", 1, "expectedPublishedVersion", 0,
+                "layout", layout), "X-CSRF-TOKEN", csrf));
+        var used = ok(get(employee, detail)).path("usage");
+        assertEquals(2, used.size());
+        assertTrue(used.get(0).path("published").asBoolean());
+        assertFalse(used.get(1).path("published").asBoolean());
+        ok(send(employee, "POST", summit + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
+
+        var png = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", png));
+        assertEquals(403, editTrack(employee, detail, 0, "two fresh lines", png.toByteArray(), null).statusCode());
+        assertEquals(422, editTrack(employee, detail, 0, "invalid cover", new byte[]{1}, csrf).statusCode());
+        var edited = ok(editTrack(employee, detail, 0, "[00:01.00]新版歌词\r\n[00:02.00]第二句", png.toByteArray(), csrf));
+        assertEquals(1, edited.path("revision").asInt());
+        assertEquals(1, actualCovers.size());
+        var adminCover = get(employee, edited.path("track").path("cover").asText());
+        assertEquals(302, adminCover.statusCode());
+        assertTrue(location(adminCover).startsWith("https://cdn.example.test/qingfeng/covers/"));
+        assertEquals(401, get(visitor, edited.path("track").path("cover").asText()).statusCode());
+        assertEquals(409, editTrack(employee, detail, 0, "stale write", png.toByteArray(), csrf).statusCode());
+        assertEquals(1, actualCovers.size());
+
+        var status = ok(get(employee, detail + "/storage"));
+        assertEquals("AVAILABLE", status.path("audio").path("oss").asText());
+        assertEquals("SIGNABLE", status.path("audio").path("cdn").asText());
+        assertEquals("AVAILABLE", status.path("cover").path("oss").asText());
+        assertEquals("SIGNABLE", status.path("cover").path("cdn").asText());
+        var updatedHome = ok(get(visitor, "/api/public/editorial?surface=home")).path("home.trending.electronic").path("tracks").get(0);
+        var updatedSummit = ok(get(visitor, summitFeed)).path("summit.new-york").path("tracks").get(0);
+        assertEquals(updatedHome.path("cover"), updatedSummit.path("cover"));
+        assertEquals("[00:01.00]新版歌词\n[00:02.00]第二句", updatedSummit.path("lyrics").asText());
+        assertEquals(updatedHome.path("lyrics"), updatedSummit.path("lyrics"));
+        String publicCover = updatedSummit.path("cover").asText();
+        assertEquals(location(adminCover).split("\\?")[0], location(get(visitor, publicCover)).split("\\?")[0]);
+
+        ok(send(employee, "PUT", placement + "/draft", Map.of("expectedDraftRevision", 3, "expectedPublishedVersion", 1,
+                "layout", empty), "X-CSRF-TOKEN", csrf));
+        var homeUsage = ok(get(employee, detail)).path("usage").get(0);
+        assertFalse(homeUsage.path("draft").asBoolean());
+        assertTrue(homeUsage.path("published").asBoolean());
+        ok(send(employee, "POST", placement + "/publish", withEmptyConfirmation(publish(4, 1, null)), "X-CSRF-TOKEN", csrf));
+        var retained = ok(get(employee, detail)).path("usage");
+        assertEquals(1, retained.size());
+        assertEquals("summit.new-york", retained.get(0).path("key").asText());
+        assertTrue(ok(get(visitor, "/api/public/editorial?surface=home")).path("home.trending.electronic").path("tracks").isEmpty());
+        assertEquals(updatedSummit, ok(get(visitor, summitFeed)).path("summit.new-york").path("tracks").get(0));
+        assertEquals(302, get(visitor, audio).statusCode());
+        assertEquals(302, get(visitor, publicCover).statusCode());
+        assertEquals(1, actualObjects.size());
+        assertEquals(1, actualCovers.size());
+
+        ok(send(employee, "POST", summit + "/restore", withEmptyConfirmation(publish(3, 1, 0L)), "X-CSRF-TOKEN", csrf));
         assertEquals(404, get(visitor, audio).statusCode());
+        assertEquals(404, get(visitor, publicCover).statusCode());
+        assertEquals(302, get(employee, track.path("audio").asText()).statusCode());
+        assertTrue(ok(get(employee, detail)).path("usage").get(0).path("draft").asBoolean());
 
         var ffmpeg = System.getenv("QF_EDITORIAL_TEST_FFMPEG");
         if (ffmpeg != null) {
@@ -313,17 +405,28 @@ class OperationsWorkflowHttpTest {
 
     private HttpResponse<String> uploadTrack(HttpClient account, UUID id, String filename, byte[] bytes, String csrf)
             throws Exception {
+        return multipart(account, "/api/admin/catalog/uploads", Map.of("uploadId", id.toString(), "title", "Editorial upload",
+                "artist", "Test artist", "lyrics", "first line\nsecond line"), "file", filename, bytes, csrf);
+    }
+
+    private HttpResponse<String> editTrack(HttpClient account, String library, long revision, String lyrics, byte[] cover,
+                                           String csrf) throws Exception {
+        return multipart(account, library + "/metadata", Map.of("revision", Long.toString(revision), "lyrics", lyrics),
+                "cover", "cover.png", cover, csrf);
+    }
+
+    private HttpResponse<String> multipart(HttpClient account, String path, Map<String, String> fields, String fileField,
+                                           String filename, byte[] bytes, String csrf) throws Exception {
         String boundary = UUID.randomUUID().toString();
         var body = new ByteArrayOutputStream();
-        Map.of("uploadId", id.toString(), "title", "Editorial upload", "artist", "Test artist",
-                "lyrics", "first line\nsecond line").forEach((key, value) -> body.writeBytes(
+        fields.forEach((key, value) -> body.writeBytes(
                 ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + key + "\"\r\n\r\n" + value + "\r\n")
                         .getBytes(StandardCharsets.UTF_8)));
-        body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + filename
+        body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + fileField + "\"; filename=\"" + filename
                 + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         body.writeBytes(bytes);
         body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        var request = HttpRequest.newBuilder(uri("/api/admin/catalog/uploads"))
+        var request = HttpRequest.newBuilder(uri(path))
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary);
         if (csrf != null) request.header("X-CSRF-TOKEN", csrf);
         return account.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());

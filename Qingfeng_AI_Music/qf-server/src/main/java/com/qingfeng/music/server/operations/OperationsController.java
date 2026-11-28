@@ -1,6 +1,9 @@
 package com.qingfeng.music.server.operations;
 
+import com.qingfeng.music.operations.EditorialCatalog;
 import com.qingfeng.music.operations.EditorialService;
+import com.qingfeng.music.server.web.AudioResponse;
+import java.time.Instant;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -105,8 +108,7 @@ public class OperationsController {
             throws java.io.IOException {
         var employee = staff.require(authentication);
         if (!employee.canEdit()) throw forbidden();
-        var service = uploads.orElseThrow(() -> EditorialUploads.Failure.unavailable("当前后端尚未启用运营歌曲上传"));
-        return EditorialUploads.forAdmin(service.upload(uploadId, employee.id(), title, artist, lyrics, file).track());
+        return EditorialUploads.forAdmin(uploadLibrary().upload(uploadId, employee.id(), title, artist, lyrics, file).track());
     }
 
     @GetMapping("/catalog/uploads/{id}/audio")
@@ -115,6 +117,52 @@ public class OperationsController {
         return uploads.flatMap(service -> service.playback(id))
                 .map(com.qingfeng.music.server.web.AudioResponse::redirect)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    @GetMapping("/catalog/uploads/{id}/cover")
+    ResponseEntity<?> previewUploadedCover(Authentication authentication, @PathVariable UUID id) {
+        staff.require(authentication);
+        return uploads.flatMap(service -> service.cover(id)).map(AudioResponse::redirect)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    record LibrarySong(EditorialCatalog.Track track, long revision, Instant uploadedAt, List<EditorialService.UploadUsage> usage) {}
+
+    @GetMapping("/catalog/library")
+    EditorialUploads.LibraryPage library(Authentication authentication, @RequestParam(defaultValue = "") @Size(max = 100) String q,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        staff.require(authentication);
+        return uploadLibrary().library(q, page);
+    }
+
+    @GetMapping("/catalog/library/{id}")
+    LibrarySong librarySong(Authentication authentication, @PathVariable UUID id) {
+        staff.require(authentication);
+        return librarySong(uploadLibrary().require(id));
+    }
+
+    @GetMapping("/catalog/library/{id}/storage")
+    EditorialUploads.StorageStatus libraryStorage(Authentication authentication, @PathVariable UUID id) {
+        staff.require(authentication);
+        return uploadLibrary().storage(id);
+    }
+
+    @PostMapping(value = "/catalog/library/{id}/metadata", consumes = "multipart/form-data")
+    LibrarySong editLibrarySong(Authentication authentication, @PathVariable UUID id,
+            @RequestParam @Min(0) long revision, @RequestParam String lyrics,
+            @RequestParam(required = false) MultipartFile cover) {
+        var employee = staff.require(authentication);
+        if (!employee.canEdit() || !employee.canPublish()) throw forbidden();
+        return librarySong(uploadLibrary().update(id, revision, lyrics, cover));
+    }
+
+    private LibrarySong librarySong(EditorialUploads.Song song) {
+        return new LibrarySong(EditorialUploads.forAdmin(song.track()), song.revision(), song.uploadedAt(),
+                editorial.uploadedTrackUsage(song.id()));
+    }
+
+    private EditorialUploads uploadLibrary() {
+        return uploads.orElseThrow(() -> EditorialUploads.Failure.unavailable("当前后端尚未启用运营歌曲上传"));
     }
 
     @GetMapping("/placements/{key}/releases") Object history(Authentication authentication, @PathVariable String key,

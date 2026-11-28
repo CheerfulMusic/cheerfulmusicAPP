@@ -3,7 +3,17 @@ export type CarouselBanner = {
   url?: string | null; startsAt?: string | null; endsAt?: string | null
 }
 export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
-export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string; lyrics?: string | null }
+export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string; lyrics?: string | null; coverVersion?: string | null }
+export type LibraryPage = { tracks: Track[]; hasMore: boolean; editable: boolean }
+export type LibrarySong = {
+  track: Track; revision: number; uploadedAt: string
+  usage: { key: string; draft: boolean; published: boolean; publishedVersion: number }[]
+}
+export type AssetStatus = {
+  oss: 'AVAILABLE' | 'MISSING' | 'NOT_CONFIGURED' | 'UNAVAILABLE'
+  cdn: 'SIGNABLE' | 'NOT_CONFIGURED' | 'INVALID_PATH'
+}
+export type SongStorage = { audio: AssetStatus; cover: AssetStatus | null; checkedAt: string }
 export type SongUpload = { uploadId: string; file: File; title: string; artist: string; lyrics: string }
 export const trackSources: Record<Ref['source'], string> = { SAMPLE: '站内样曲', PUBLIC_RELEASE: '公开作品', UPLOADED: '运营上传' }
 export type Layout = { enabled: boolean; items: Ref[]; publicItems?: Ref[] | null }
@@ -140,6 +150,12 @@ export interface OperationsClient {
   songMetrics?(source: SongMetricSource, q: string, owner: string, page: number): Promise<SongMetricPage>
   editSongMetric?(source: SongMetricSource, id: string, edit: SongMetricEdit): Promise<SongMetric>
   songMetricHistory?(source: SongMetricSource, id: string, page: number): Promise<SongMetricChange[]>
+  songLibrary?: {
+    search(q: string, page: number): Promise<LibraryPage>
+    detail(id: string): Promise<LibrarySong>
+    storage(id: string): Promise<SongStorage>
+    save(id: string, revision: number, lyrics: string, cover?: File): Promise<LibrarySong>
+  }
   placements(): Promise<Placement[]>
   search(query: string, placement?: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>

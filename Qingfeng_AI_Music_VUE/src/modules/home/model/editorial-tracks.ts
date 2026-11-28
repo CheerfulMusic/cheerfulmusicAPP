@@ -12,11 +12,14 @@ export function editorialPreviewTrack(track: EditorialTrack, legacy: readonly Pr
   const trackData = track.ref.source === 'PUBLIC_RELEASE' && track.artistId
     ? publicTrack(track.artistId, song) : { id: track.ref.id, title: track.title, audio: track.audio, cover: track.cover }
   const lyrics = track.lyrics?.trim() || undefined
-  const audio = track.ref.source === 'UPLOADED'
-    ? apiUrl('public/editorial/uploads/' + encodeURIComponent(track.ref.id) + '/audio') : trackData.audio
+  const uploaded = track.ref.source === 'UPLOADED'
+  const asset = 'public/editorial/uploads/' + encodeURIComponent(track.ref.id)
+  const audio = uploaded ? apiUrl(asset + '/audio') : trackData.audio
+  const cover = uploaded && track.coverVersion != null
+    ? apiUrl(asset + '/cover?v=' + encodeURIComponent(track.coverVersion)) : trackData.cover
   return {
-    ...trackData, audio, lyrics, lyricLines: lyrics ? parseEditorialLrc(lyrics) : undefined,
-    editorialCounts: track.counts, editorialUpload: track.ref.source === 'UPLOADED',
+    ...trackData, audio, cover, lyrics, lyricLines: lyrics ? parseEditorialLrc(lyrics) : undefined,
+    editorialCounts: track.counts, editorialUpload: uploaded,
     authoredTitle: true, recipient: '', subtitle: track.artist, category: track.genre ?? '',
     style: track.genre ?? '', occasion: '', description: '', quote: '', durationSeconds: 0, filters: [], tags: [],
     ...(track.artistId ? { publication: { artistId: track.artistId, stageName: track.artist, song } } : {}),
