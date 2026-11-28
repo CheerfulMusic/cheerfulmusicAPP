@@ -20,6 +20,7 @@ export const english: Record<string, string> = {
   '部分音乐人资料暂时无法加载。': 'Some artist profiles are temporarily unavailable.',
   '查看 {name} 的主页': 'Visit the profile of {name}',
   '进入峰会专区': 'Explore the summit',
+  '立即进入纽约专区': 'Enter the New York summit',
   '活动二维码': 'Event QR code',
   '扫描二维码打开峰会页面': 'Scan to open the summit page',
   '二维码暂不可用，可以复制活动链接。': 'The QR code is unavailable. You can copy the event link.',
