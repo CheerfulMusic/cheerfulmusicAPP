@@ -245,6 +245,12 @@ public final class DistributionService {
                 kind == FileKind.EVIDENCE ? attachment : before.evidence(), null), kind, new Binary(attachment, bytes));
     }
 
+    public DistributionOrder requireEditable(String owner, String id, long revision) {
+        var order = get(owner, id);
+        checkEditable(order, revision);
+        return order;
+    }
+
     public DistributionOrder submit(String owner, String id, long revision) {
         var before = get(owner, id);
         if (before.review() == Review.SUBMITTED && before.revision() == revision + 1) return before;

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError } from '../../../shared/http/api-client'
+import { getImageReviews, imageReviewMessage, type ImageReviewKind, type ImageReviewStatus } from '../../../shared/http/image-reviews'
 import { t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import {
@@ -20,6 +21,12 @@ import PublishSongDialog from '../components/PublishSongDialog.vue'
 interface ImageDraft { file: File; url: string; source: File | string; position: CropPosition }
 
 const profile = ref<ArtistProfile>()
+const imageReviews = ref<Partial<Record<ImageReviewKind, ImageReviewStatus>>>({})
+const hasPendingImage = computed(() => Object.values(imageReviews.value).includes('PENDING'))
+const profileImageReviews = [
+  { kind: 'PROFILE_AVATAR', name: '头像' },
+  { kind: 'PROFILE_COVER', name: '主页封面' },
+] as const
 const route = useRoute()
 const stageName = ref('')
 const tagline = ref('')
@@ -167,9 +174,16 @@ function report(cause: unknown, fallback: string) {
 async function load() {
   loading.value = true
   error.value = ''
-  try { apply(await getArtistProfile()) }
+  try {
+    apply(await getArtistProfile())
+    await refreshImageReviews()
+  }
   catch (cause) { report(cause, '暂时无法读取资料，请重试。') }
   finally { loading.value = false }
+}
+async function refreshImageReviews() {
+  const reviews = await getImageReviews()
+  if (reviews) imageReviews.value = Object.fromEntries(reviews.map(({ kind, status }) => [kind, status]))
 }
 async function save() {
   if (busy.value || !dirty.value) return
@@ -182,7 +196,8 @@ async function save() {
       removeCover: removeCover.value,
       featuredReleaseId: featuredChanged.value ? featuredReleaseId.value : undefined,
     }))
-    notice.value = profile.value?.published ? '歌手主页已更新。' : '资料已保存。'
+    await refreshImageReviews()
+    notice.value = '资料已保存。'
   } catch (cause) {
     report(cause, '资料保存失败，请重试。')
     if (cause instanceof ApiError && cause.code === 'INVALID_ARTIST_FEATURED_RELEASE') {
@@ -256,6 +271,14 @@ onBeforeUnmount(clearImageDrafts)
   <div class="my-artist" :class="{ 'showing-home-preview': preview }">
     <p v-if="notice" class="notice" role="status">{{ t(notice) }}</p>
     <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
+    <template v-for="item in profileImageReviews" :key="item.kind">
+      <p v-if="imageReviewMessage(imageReviews[item.kind])" class="notice" role="status">
+        <strong>{{ t(item.name) }}</strong> {{ t(imageReviewMessage(imageReviews[item.kind])) }}
+      </p>
+    </template>
+    <button v-if="hasPendingImage && !editing" class="profile-pill" type="button" :disabled="loading" @click="load">
+      {{ t('刷新审核状态') }}
+    </button>
     <p v-if="loading" class="notice" role="status">{{ t('正在读取资料…') }}</p>
     <button v-else-if="!profile" type="button" class="button secondary" @click="load">{{ t('重试') }}</button>
     <template v-else-if="preview">

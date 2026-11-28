@@ -1,4 +1,4 @@
-import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -20,7 +20,7 @@ export function serverClient(): OperationsClient {
         : response.status === 413 ? '上传文件太大' : '请求失败，请重试'
       throw new RequestError(response.status, error?.message || fallback)
     }
-    if (method === 'POST' && path === '/auth/logout') return undefined as T
+    if (response.status === 204 || method === 'POST' && path === '/auth/logout') return undefined as T
     return response.json() as Promise<T>
   }
 
@@ -30,6 +30,7 @@ export function serverClient(): OperationsClient {
   const distributionPayment = (id: string) => '/distribution/payments/' + encodeURIComponent(id)
   const refundRequest = (id: string, refundId: string) => distributionPayment(id) + '/refunds/' + encodeURIComponent(refundId)
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
+  const review = (id: string) => '/image-reviews/' + encodeURIComponent(id)
   return {
     async session() {
       const session = await call<{ employee: Employee; csrfToken: string; distributionAcceptance?: boolean }>('/session')
@@ -37,6 +38,9 @@ export function serverClient(): OperationsClient {
       return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
     },
     logout: () => call<void>('/auth/logout', 'POST'),
+    imageReviews: () => call<PendingImageReview[]>('/image-reviews'),
+    imageReviewPreview: id => '/api/admin' + review(id) + '/preview',
+    decideImageReview: (id, approve, note) => call<void>(review(id), 'PUT', { approve, note }),
     songMetrics: (source, q, owner, page) => call<SongMetricPage>('/song-metrics?' + new URLSearchParams({ source, q, owner, page: String(page) })),
     editSongMetric: (source, id, edit) => call<SongMetric>(metric(source, id), 'PUT', edit),
     songMetricHistory: (source, id, page) => call<SongMetricChange[]>(metric(source, id) + '/history?page=' + page),

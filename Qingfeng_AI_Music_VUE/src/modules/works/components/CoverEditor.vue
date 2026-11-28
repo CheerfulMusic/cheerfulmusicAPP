@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { getImageReviews, imageReviewMessage, imageReviewStatus, type ImageReviewStatus } from '../../../shared/http/image-reviews'
 import { formatDate, t } from '../../../shared/i18n'
 import { decodeUploadImage, encodeUploadJpeg, imageUploadAccept } from '../../../shared/media/image-upload'
 import { getUsage } from '../api/detail'
@@ -19,6 +20,7 @@ const busy = ref(false)
 const decoding = ref(false)
 const loading = ref(false)
 const error = ref('')
+const review = ref<ImageReviewStatus>()
 const prompt = ref('')
 const remaining = ref<number>()
 const currentCover = computed(() => coverUrl(props.workId, props.state?.currentCoverId))
@@ -100,11 +102,16 @@ async function refreshCovers() {
   return state
 }
 
+async function refreshReview() {
+  const statuses = await getImageReviews(props.workId)
+  if (statuses && mounted) review.value = statuses.find(item => item.kind === 'SONG_COVER')?.status
+}
+
 async function load() {
   if (loading.value) return
   loading.value = true
   error.value = ''
-  try { await refreshCovers() }
+  try { await Promise.all([refreshCovers(), refreshReview()]) }
   catch (cause) { error.value = cause instanceof Error ? cause.message : '封面读取失败' }
   finally { loading.value = false }
 }
@@ -154,7 +161,12 @@ async function upload() {
       finish()
     }
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '封面上传失败'
+    const status = imageReviewStatus(cause)
+    if (status) {
+      review.value = status
+    } else {
+      error.value = cause instanceof Error ? cause.message : '封面上传失败'
+    }
     const state = await refreshCovers().catch(() => undefined)
     if (mounted && uploadedId && state?.currentCoverId === uploadedId) finish()
   } finally { busy.value = false }
@@ -199,6 +211,7 @@ async function process() {
 onMounted(() => {
   dialog.value?.showModal()
   if (!props.state) void load()
+  else void refreshReview()
   void refreshUsage()
 })
 onBeforeUnmount(() => {
@@ -244,6 +257,10 @@ onBeforeUnmount(() => {
       <p v-if="published" class="save-info">{{ t('保存后将同步更新歌手主页和广场搜索结果里的歌曲封面。') }}</p>
       <p v-if="!state && loading" role="status">{{ t('正在读取封面…') }}</p>
       <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
+      <p v-if="imageReviewMessage(review)" class="notice" role="status">
+        {{ t(imageReviewMessage(review)) }}
+        <button v-if="review === 'PENDING'" type="button" :disabled="busy || loading" @click="load">{{ t('刷新审核状态') }}</button>
+      </p>
       <button v-if="!state && !loading" type="button" class="button secondary" @click="load">{{ t('重试') }}</button>
 
       <details v-if="state" class="cover-ai">

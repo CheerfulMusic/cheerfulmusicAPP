@@ -4,6 +4,7 @@ import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.artist.ArtistProfileService.MyProfile;
 import com.qingfeng.music.server.artist.ArtistProfileService.Release;
 import com.qingfeng.music.server.artist.ArtistProfileService.ReleaseSelection;
+import com.qingfeng.music.server.moderation.ImageModerationWorkflow;
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -25,9 +26,11 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/app/artist-profile")
 public class ArtistProfileController {
     private final ArtistProfileService profiles;
+    private final ImageModerationWorkflow images;
 
-    public ArtistProfileController(ArtistProfileService profiles) {
+    public ArtistProfileController(ArtistProfileService profiles, ImageModerationWorkflow images) {
         this.profiles = profiles;
+        this.images = images;
     }
 
     public record Visibility(@NotNull Boolean published) {}
@@ -50,7 +53,7 @@ public class ArtistProfileController {
             @RequestParam(defaultValue = "false") boolean removeCover,
             @RequestParam(required = false) MultipartFile cover,
             @RequestParam(required = false) String featuredReleaseId) {
-        return noStore(profiles.save(account(principal), stageName, tagline, avatar, removeAvatar,
+        return noStore(images.saveProfile(account(principal), stageName, tagline, avatar, removeAvatar,
                 cover, removeCover, featuredReleaseId));
     }
 

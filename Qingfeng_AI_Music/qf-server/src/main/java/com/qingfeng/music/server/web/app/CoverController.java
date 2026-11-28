@@ -11,9 +11,11 @@ import jakarta.validation.constraints.*;
 import java.io.IOException;
 @RestController @Profile({"mysql","test"}) @RequestMapping("/api/app/works/{work}/covers")
 public class CoverController {
- private final CoverApi covers;public CoverController(CoverApi covers){this.covers=covers;}
+ private final CoverApi covers;
+ private final com.qingfeng.music.server.moderation.ImageModerationWorkflow images;
+ public CoverController(CoverApi covers, com.qingfeng.music.server.moderation.ImageModerationWorkflow images){this.covers=covers;this.images=images;}
  @GetMapping public CoverApi.State state(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work){return covers.state(creator.id(),work);}
- @PostMapping(consumes="multipart/form-data") public CoverApi.Asset upload(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@RequestParam("file")MultipartFile file)throws IOException{try(var in=file.getInputStream()){return covers.upload(creator.id(),work,in);}}
+ @PostMapping(consumes="multipart/form-data") public CoverApi.Asset upload(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@RequestParam("file")MultipartFile file)throws IOException{return images.uploadSongCover(creator.id(),work,file);}
  public record Selection(@Pattern(regexp="[0-9a-fA-F-]{36}")String coverId,@PositiveOrZero long expectedVersion){}
  @PutMapping("/selection") public CoverApi.State select(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@Valid @RequestBody Selection selection){return covers.select(creator.id(),work,selection.coverId(),selection.expectedVersion());}
  @GetMapping("/{cover}") public org.springframework.http.ResponseEntity<org.springframework.core.io.Resource> image(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String cover){return AudioResponse.from(covers.open(creator.id(),work,cover),false);}

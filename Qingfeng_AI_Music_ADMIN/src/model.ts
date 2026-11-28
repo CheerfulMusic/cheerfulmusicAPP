@@ -116,9 +116,16 @@ export type Distribution = {
   history: DistributionAudit[]
 }
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
+export type PendingImageReview = {
+  id: string; owner: string; target: string; createdAt: string; labels?: string
+  kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
+}
 export interface OperationsClient {
   session(): Promise<Employee>
   logout(): Promise<void>
+  imageReviews?(): Promise<PendingImageReview[]>
+  imageReviewPreview?(id: string): string
+  decideImageReview?(id: string, approve: boolean, note: string): Promise<void>
   songMetrics?(source: SongMetricSource, q: string, owner: string, page: number): Promise<SongMetricPage>
   editSongMetric?(source: SongMetricSource, id: string, edit: SongMetricEdit): Promise<SongMetric>
   songMetricHistory?(source: SongMetricSource, id: string, page: number): Promise<SongMetricChange[]>

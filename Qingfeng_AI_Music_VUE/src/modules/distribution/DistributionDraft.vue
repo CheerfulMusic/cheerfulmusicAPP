@@ -6,8 +6,8 @@ import DistributionAgreement from './DistributionAgreement.vue'
 import { embedsServiceAuthorization } from './service-agreement'
 
 const draft = defineModel<Draft>({ required: true })
-const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean }>()
-const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File] }>()
+const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean; coverReviewMessage?: string; coverPending?: boolean }>()
+const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File]; refreshCover: [] }>()
 const sections = computed(() => [c('歌曲信息', 'Song details'), c('申请人信息', 'Applicant'), c('版权与发行授权', 'Rights and authorization')])
 const section = ref(0)
 const error = ref('')
@@ -124,6 +124,12 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         <small>{{ order.cover ? order.cover.name : c('可上传 JPG 或 PNG', 'Upload a JPG or PNG') }}</small>
         <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="choose('COVER', $event)">
       </label>
+      <div v-if="coverReviewMessage" class="distribution-wide" role="status">
+        <p>{{ coverReviewMessage }}</p>
+        <button v-if="coverPending" class="distribution-button" type="button" :disabled="busy" @click="emit('refreshCover')">
+          {{ c('刷新审核状态', 'Refresh review status') }}
+        </button>
+      </div>
     </div>
     <div v-else-if="section === 1" class="distribution-fields">
       <label class="distribution-wide">{{ c('申请人姓名 / 主体名称', 'Applicant or entity name') }}<input v-model.trim="draft.applicant" maxlength="100" required></label>

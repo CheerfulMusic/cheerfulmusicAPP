@@ -2,6 +2,28 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "ImageModerationReviewController",
+      "source": "com/qingfeng/music/server/operations/ImageModerationReviewController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/image-reviews\")",
+        "@GetMapping",
+        "@GetMapping(\"/{id}/preview\")",
+        "@PutMapping(\"/{id}\")"
+      ],
+      "mode": "native",
+      "flows": ["Authorized operations staff preview and resolve queued image moderation decisions"]
+    },
+    {
+      "controller": "ImageModerationController",
+      "source": "com/qingfeng/music/server/web/app/ImageModerationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/image-reviews\")",
+        "@GetMapping"
+      ],
+      "mode": "native",
+      "flows": ["Read the signed-in creator's image moderation state for profile and release settings"]
+    },
+    {
       "controller": "SongMetricsController",
       "source": "com/qingfeng/music/server/operations/SongMetricsController.java",
       "mappingDeclarations": [
@@ -41,7 +63,11 @@
         "@GetMapping(\"/orders/{id}\")",
         "@PutMapping(\"/orders/{id}/review\")",
         "@PutMapping(\"/orders/{id}/platforms/{platform}\")",
-        "@GetMapping(\"/orders/{id}/files/{kind}\")"
+        "@PutMapping(\"/orders/{id}/platforms/{platform}/receipt\")",
+        "@GetMapping(\"/orders/{id}/platforms/{platform}/mail-draft\")",
+        "@GetMapping(\"/orders/{id}/platforms/{platform}/package\")",
+        "@GetMapping(\"/orders/{id}/files/{kind}\")",
+        "@GetMapping(\"/orders/{id}/comparison/files/{kind}\")"
       ],
       "mode": "native",
       "flows": ["Employee-only review of submitted distribution applications and versioned snapshot files"]
@@ -78,7 +104,11 @@
         "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
         "@GetMapping(\"/payments\")",
         "@GetMapping(\"/distribution/payments\")",
-        "@GetMapping(\"/distribution/payment-todos\")"
+        "@GetMapping(\"/distribution/payment-todos\")",
+        "@GetMapping(\"/distribution/payments/{id}\")",
+        "@PostMapping(\"/distribution/payments/{id}/refunds\")",
+        "@PutMapping(\"/distribution/payments/{id}/refunds/{refund}/review\")",
+        "@PutMapping(\"/distribution/payments/{id}/refunds/{refund}/receipt\")"
       ],
       "mode": "native",
       "flows": [

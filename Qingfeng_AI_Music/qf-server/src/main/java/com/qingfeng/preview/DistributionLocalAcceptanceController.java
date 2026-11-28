@@ -27,7 +27,7 @@ class DistributionLocalAcceptanceController extends DistributionController {
     private final DistributionLocalAcceptance acceptance;
 
     DistributionLocalAcceptanceController(DistributionLocalAcceptance acceptance) {
-        super(acceptance.distribution(), Optional.of(acceptance.payments()), Optional.of(acceptance.attempts()));
+        super(acceptance.distribution(), Optional.of(acceptance.payments()), Optional.of(acceptance.attempts()), Optional.empty());
         this.acceptance = acceptance;
     }
 

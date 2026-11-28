@@ -183,12 +183,20 @@ public class ArtistProfileService {
     @Transactional
     public MyProfile save(String creator, String name, String tagline, MultipartFile avatarFile, boolean removeAvatar,
                           MultipartFile coverFile, boolean removeCover, String featuredReleaseId) {
+        return savePrepared(creator, name, tagline, prepareAvatar(avatarFile), removeAvatar,
+                prepareCover(coverFile), removeCover, featuredReleaseId);
+    }
+
+    public byte[] prepareAvatar(MultipartFile file) { return file == null ? null : ArtistImage.jpeg(file, AVATAR); }
+    public byte[] prepareCover(MultipartFile file) { return file == null ? null : ArtistImage.jpeg(file, COVER); }
+
+    @Transactional
+    public MyProfile savePrepared(String creator, String name, String tagline, byte[] avatar, boolean removeAvatar,
+                                  byte[] cover, boolean removeCover, String featuredReleaseId) {
         String stageName = text(name, 30, "INVALID_ARTIST_NAME", "艺名最多 30 个字符。", false);
         String signature = text(tagline, 120, "INVALID_ARTIST_TAGLINE", "个性签名最多 120 个字符。", true);
-        if (avatarFile != null && removeAvatar) throw AVATAR.invalid("请重新选择头像后保存。");
-        if (coverFile != null && removeCover) throw COVER.invalid("请重新选择封面后保存。");
-        byte[] avatar = avatarFile == null ? null : ArtistImage.jpeg(avatarFile, AVATAR);
-        byte[] cover = coverFile == null ? null : ArtistImage.jpeg(coverFile, COVER);
+        if (avatar != null && removeAvatar) throw AVATAR.invalid("请重新选择头像后保存。");
+        if (cover != null && removeCover) throw COVER.invalid("请重新选择封面后保存。");
         lockCreator(creator);
         var existing = findOwner(creator, true);
         String featured = requestedFeature(creator, featuredReleaseId, existing.map(ProfileRow::featuredReleaseId).orElse(null));
@@ -202,9 +210,13 @@ public class ArtistProfileService {
             db.update("UPDATE artist_profile SET stage_name=?,tagline=?,featured_release_id=? WHERE creator_id=?",
                     stageName, signature, featured, creator);
         }
-        if (avatarFile != null || removeAvatar) updateImage(creator, AVATAR, avatar);
-        if (coverFile != null || removeCover) updateImage(creator, COVER, cover);
+        if (avatar != null || removeAvatar) updateImage(creator, AVATAR, avatar);
+        if (cover != null || removeCover) updateImage(creator, COVER, cover);
         return ownerView(findOwner(creator, false).orElseThrow());
+    }
+
+    public void applyReviewedImage(String creator, boolean avatar, byte[] jpeg) {
+        updateImage(creator, avatar ? AVATAR : COVER, jpeg);
     }
 
     @Transactional

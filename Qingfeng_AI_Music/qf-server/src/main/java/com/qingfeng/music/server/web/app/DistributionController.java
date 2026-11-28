@@ -6,6 +6,7 @@ import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import com.qingfeng.music.server.payment.DistributionPayments;
 import com.qingfeng.music.server.payment.DistributionCheckoutAttempts;
+import com.qingfeng.music.server.moderation.ImageModerationWorkflow;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
 import com.qingfeng.music.server.web.AudioResponse;
@@ -38,12 +39,14 @@ public class DistributionController {
 
     private final Optional<DistributionPayments> payments;
     private final Optional<DistributionCheckoutAttempts> attempts;
+    private final Optional<ImageModerationWorkflow> images;
 
     public DistributionController(DistributionService service, Optional<DistributionPayments> payments,
-                                  Optional<DistributionCheckoutAttempts> attempts) {
+                                  Optional<DistributionCheckoutAttempts> attempts, Optional<ImageModerationWorkflow> images) {
         this.service = service;
         this.payments = payments;
         this.attempts = attempts;
+        this.images = images;
     }
 
     public record NewOrder(@NotBlank @Size(max = 64) String workId, @NotBlank @Size(max = 64) String assetId,
@@ -149,13 +152,16 @@ public class DistributionController {
     @PostMapping("/orders/{id}/submit")
     public DistributionOrder submit(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String id,
                                     @RequestBody @Valid Submit request) {
-        return service.submit(creator.id(), id, request.revision());
+        return images.map(review -> review.submitDistribution(service, creator.id(), id, request.revision()))
+                .orElseGet(() -> service.submit(creator.id(), id, request.revision()));
     }
 
     @PostMapping(path = "/orders/{id}/files/{kind}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public DistributionOrder upload(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String id,
                                     @PathVariable FileKind kind, @RequestParam @Min(0) long revision,
                                     @RequestParam MultipartFile file) throws IOException {
+        if (kind == FileKind.COVER && images.isPresent())
+            return images.get().uploadDistributionCover(service, creator.id(), id, revision, file);
         try (var stream = file.getInputStream()) { return service.upload(creator.id(), id, revision, kind, stream); }
     }
 
