@@ -14,6 +14,7 @@ import io.opentelemetry.api.common.Attributes;
 /** Unsampled, anonymous API metrics, including security rejection and asynchronous completion. */
 @Order(Ordered.HIGHEST_PRECEDENCE+10)
 public final class ApiMetricsFilter extends OncePerRequestFilter {
+    private static final java.util.Set<String> METHODS=java.util.Set.of("GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS","TRACE","CONNECT");
     private final io.opentelemetry.api.metrics.LongCounter starts=GlobalOpenTelemetry.getMeter("qingfeng.api").counterBuilder("qingfeng.api.started").build();
     private final io.opentelemetry.api.metrics.LongCounter completions=GlobalOpenTelemetry.getMeter("qingfeng.api").counterBuilder("qingfeng.api.completed").build();
     private final io.opentelemetry.api.metrics.DoubleHistogram durations=GlobalOpenTelemetry.getMeter("qingfeng.api").histogramBuilder("qingfeng.api.duration").setUnit("s").build();
@@ -24,7 +25,7 @@ public final class ApiMetricsFilter extends OncePerRequestFilter {
             if(!done.compareAndSet(false,true))return;
             Object pattern=request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
             String route=pattern==null?"unmatched":pattern.toString();if(route.length()>200)route="unmatched";
-            var attrs=Attributes.builder().put("route",route).put("status",Integer.toString(status)).put("method",request.getMethod()).build();
+            var attrs=Attributes.builder().put("route",route).put("status",Integer.toString(status)).put("method",METHODS.contains(request.getMethod())?request.getMethod():"OTHER").build();
             completions.add(1,attrs);durations.record((System.nanoTime()-started)/1e9,attrs);
         };
         try{chain.doFilter(request,response);}

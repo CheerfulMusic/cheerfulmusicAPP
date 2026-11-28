@@ -52,6 +52,7 @@ try:
     api(18081,'/api/app/analytics/trace-consent','POST',expected=403)
     grant=api(18081,'/api/app/analytics/trace-consent','POST',csrf=csrf)[0]['token']
     marker='PRIVATE_DIAGNOSTIC_FIXTURE_'+uuid.uuid4().hex
+    api(18081,'/api/public/csrf',method=marker,expected=403,quiet=True)
     traces=[]
     def correlation(headers):
         value=next((v for k,v in headers.items() if k.lower()=='x-qf-trace-id'),None)
@@ -109,6 +110,7 @@ try:
         time.sleep(1)
     check('anonymous security rejections included in aggregate metrics',any(line.startswith('qingfeng_api_completed_total') and 'status="401"' in line for line in text.splitlines()))
     check('metrics resources do not expose process command lines','process_command_line=' not in text)
+    check('unrecognized client method is not exported as a metric label',marker not in text)
     metrics=api(18081,'/api/app/analytics/trace-metrics?windowSeconds=900&instanceId=a')[0]['metrics']
     check('metrics are service/environment/instance scoped',metrics['service']=='qingfeng-isolation' and metrics['environment']=='isolation' and metrics['instanceId']=='a')
     first=api(18081,'/api/app/analytics/traces?size=1')[0]

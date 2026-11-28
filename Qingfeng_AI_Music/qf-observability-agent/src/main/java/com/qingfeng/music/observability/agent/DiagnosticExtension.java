@@ -20,6 +20,7 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
     private static final Pattern SUBJECT_ID=Pattern.compile("[a-f0-9-]{36}"),SQL_ID=Pattern.compile("[A-Za-z0-9_.$-]{1,240}"),OPERATION=Pattern.compile("[A-Za-z0-9_.:/{}-]{1,160}"),NUMERIC=Pattern.compile("\\b(?:[0-9]+|0[xX][a-fA-F0-9]+)\\b"),WHITESPACE=Pattern.compile("\\s+");
     private static final Set<String> RESOURCE_KEYS=Set.of("service.name","service.version","service.instance.id","deployment.environment.name","telemetry.sdk.name","telemetry.sdk.version","telemetry.sdk.language");
     private static final Map<String,String> FINGERPRINTS=new ConcurrentHashMap<>();
+    private static final Set<String> HTTP_METHODS=Set.of("GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS","TRACE","CONNECT");
     private static final Set<String> ALLOWED=Set.of(SUBJECT,"qf.operation","qf.kind","qf.sql.id","qf.task.id","qf.task.attempt","qf.task.queue_us","qf.task.result",
         "http.route","http.request.method","http.response.status_code","http.method","http.status_code","db.system","db.system.name","db.operation","db.operation.name","error.type");
     @Override public void customize(AutoConfigurationCustomizer builder) {
@@ -64,7 +65,7 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
                 String subject=span.getAttributes().get(AttributeKey.stringKey(SUBJECT));
                 if(subject==null || !SUBJECT_ID.matcher(subject).matches())continue;
                 var attributes=Attributes.builder();
-                span.getAttributes().forEach((key,value)->{if(ALLOWED.contains(key.getKey()))copy(attributes,key,value);});
+                span.getAttributes().forEach((key,value)->{if(Set.of("http.method","http.request.method").contains(key.getKey()))attributes.put(key.getKey(),HTTP_METHODS.contains(value)?value.toString():"OTHER");else if(ALLOWED.contains(key.getKey()))copy(attributes,key,value);});
                 // Trust neither raw statement configuration nor provider content: only a short
                 // parameterized, already sanitized template without literal/comment syntax may leave.
                 for(String key:List.of("db.statement","db.query.text")){
