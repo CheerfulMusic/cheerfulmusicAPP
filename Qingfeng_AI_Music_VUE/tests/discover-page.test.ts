@@ -89,13 +89,17 @@ afterEach(() => {
 })
 
 it('browses published tracks without exposing the invited editorial catalog', async () => {
+  setLocale('zh-CN')
   mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
   const wrapper = await open(true)
   expect(wrapper.text()).toContain('歌曲featured')
   expect(wrapper.text()).not.toContain('CHRISTMAS FEELS LIKE HOME')
   expect(wrapper.text()).not.toContain('走了那么远')
   expect(wrapper.findAll('#discover-playlists li')).toHaveLength(1)
-  expect(wrapper.get('#discover-playlists a').attributes('href')).toBe('/newyork')
+  const summitPlaylist = wrapper.get('#discover-playlists .discover-event-playlist')
+  expect(summitPlaylist.attributes('href')).toBe('/newyork#event-playlist')
+  expect(summitPlaylist.get('strong').text()).toBe('纽约 AI 峰会')
+  expect(summitPlaylist.get('.discover-playlist-title > span').text()).toBe('Sounds of New York')
   expect(wrapper.get('#discover-latest').element.previousElementSibling?.id).toBe('discover-summit')
   expect(wrapper.get('#discover-summit a').attributes('href')).toBe('/newyork')
   expect(mocks.invite).toHaveBeenCalledOnce()

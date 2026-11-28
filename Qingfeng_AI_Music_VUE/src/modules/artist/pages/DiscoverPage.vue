@@ -730,9 +730,9 @@ onBeforeUnmount(() => {
             <h2 id="discover-playlists-title">{{ t('推荐歌单') }}</h2>
           </header>
           <ul v-if="visiblePlaylists.length || showSummitPlaylist" class="discover-playlist-tiles">
-            <li v-if="showSummitPlaylist"><RouterLink :to="newYorkSummit.path" class="discover-event-playlist">
+            <li v-if="showSummitPlaylist"><RouterLink :to="newYorkSummit.path + '#event-playlist'" class="discover-event-playlist">
               <img :src="newYorkSummit.artwork" alt="" loading="lazy">
-              <span class="discover-playlist-title"><strong lang="en">{{ newYorkSummit.title }}</strong><span>{{ newYorkSummit.copy[locale].name }}</span></span>
+              <span class="discover-playlist-title"><strong>{{ newYorkSummit.copy[locale].name }}</strong><span lang="en">{{ newYorkSummit.title }}</span></span>
             </RouterLink></li>
             <li v-for="playlist in visiblePlaylists" :key="playlist.id"><button type="button"
               :class="{ 'discover-playlist-christmas': playlist.id === 'christmas' }"
