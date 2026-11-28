@@ -278,8 +278,12 @@ public final class DistributionCheckoutAttempts {
                     lock(owner, id);
                     var current = requireActive(owner, id, attemptId);
                     if (!"OPEN".equals(current.status())) throw conflict("付款状态已变化，请刷新。");
-                    db.update("UPDATE distribution_payment_attempt SET status='CLOSED' WHERE id=?", attemptId);
+                    db.update("""
+                            UPDATE distribution_payment_attempt SET status='CLOSED', failure_code='USER_CLOSED',
+                              checked_at=CURRENT_TIMESTAMP(6) WHERE id=?
+                            """, attemptId);
                     db.update("UPDATE distribution_payment SET failure_code=NULL WHERE order_id=?", id);
+                    checked(attemptId, "CHECKOUT", "CLOSED", "USER_CLOSED");
                 });
             }
         } else {
@@ -288,7 +292,8 @@ public final class DistributionCheckoutAttempts {
             if ("open".equals(session.path("status").asString()) && "unpaid".equals(session.path("payment_status").asString())) {
                 try { stripe.expireSession(row.remote()); }
                 catch (StripeCheckoutGateway.StripeRemoteException ignored) { /* It might have paid concurrently. */ }
-                stripeResult(row, stripe.retrieveSession(row.remote()), "");
+                String state = stripeResult(row, stripe.retrieveSession(row.remote()), "");
+                checked(attemptId, "CHECKOUT", state, failureCode(state));
             }
         }
         return view(owner, id, null, false);
@@ -316,16 +321,22 @@ public final class DistributionCheckoutAttempts {
                 """, row.id()) != 1) return;
         try {
             requireScope(row);
-            if (row.method() == Method.PAYPAL) paypalResult(row, paypal.gateway().retrieve(row.remote()));
-            else stripeResult(row, stripe.retrieveSession(row.remote()), "");
-        } catch (RuntimeException ignored) { /* Retain the last verified state and retry with authoritative checks. */ }
+            String result = row.method() == Method.PAYPAL ? paypalResult(row, paypal.gateway().retrieve(row.remote()))
+                    : stripeResult(row, stripe.retrieveSession(row.remote()), "");
+            checked(row.id(), "RECONCILE", result, failureCode(result));
+        } catch (RuntimeException ignored) {
+            checked(row.id(), "RECONCILE", "UNVERIFIED", "PROVIDER_CHECK_UNAVAILABLE");
+        }
     }
 
     StripePaymentService.Resolution stripeEvent(String kind, JsonNode session, String reference) {
         var row = byReference(reference, STRIPE_PREFIX);
         var facts = verifyStripe(row, session, kind);
         return new StripePaymentService.Resolution(true, "distribution-attempt:" + row.id() + ":" + facts.state(),
-                () -> apply(row, facts.remote(), facts.transaction(), facts.state(), facts.actualMethod()),
+                () -> {
+                    apply(row, facts.remote(), facts.transaction(), facts.state(), facts.actualMethod());
+                    checked(row.id(), "WEBHOOK", facts.state(), failureCode(facts.state()));
+                },
                 row.owner(), "OPEN".equals(facts.state()));
     }
 
@@ -335,7 +346,10 @@ public final class DistributionCheckoutAttempts {
         var row = byReference(reference, PAYPAL_PREFIX);
         verifyPayPal(row, snapshot);
         if (!isPayPalPaid(snapshot)) throw conflict("PayPal 付款待核对。");
-        inbox.completeOwned(event, row.owner(), () -> paypalResult(row, snapshot), "distribution-capture:" + row.id());
+        inbox.completeOwned(event, row.owner(), () -> {
+            String result = paypalResult(row, snapshot);
+            checked(row.id(), "WEBHOOK", result, failureCode(result));
+        }, "distribution-capture:" + row.id());
         return true;
     }
 
@@ -430,9 +444,12 @@ public final class DistributionCheckoutAttempts {
                 return;
             }
             if ("OPEN".equals(state) && "CAPTURING".equals(actual.status())) return;
+            String failure = failureCode(state);
             db.update("""
-                    UPDATE distribution_payment_attempt SET remote_id=?, transaction_id=?, status=?, actual_method=? WHERE id=?
-                    """, remote, transaction, state, actualMethod, row.id());
+                    UPDATE distribution_payment_attempt
+                    SET remote_id=?, transaction_id=?, status=?, actual_method=?, failure_code=?, checked_at=CURRENT_TIMESTAMP(6)
+                    WHERE id=?
+                    """, remote, transaction, state, actualMethod, failure, row.id());
             if ("PAID".equals(state)) {
                 db.update("""
                         UPDATE distribution_payment SET session_id=?, intent_id=?, status='PAID', failure_code=NULL
@@ -440,11 +457,6 @@ public final class DistributionCheckoutAttempts {
                         """, remote, transaction, row.orderId());
                 releases.recordVerifiedPayment(row.owner(), row.orderId(), DistributionOrder.Payment.PAID);
             } else {
-                String failure = switch (state) {
-                    case "EXPIRED" -> "CHECKOUT_EXPIRED";
-                    case "FAILED" -> "PAYMENT_ATTEMPT_FAILED";
-                    default -> null;
-                };
                 db.update("UPDATE distribution_payment SET failure_code=? WHERE order_id=?", failure, row.orderId());
             }
         });
@@ -456,6 +468,36 @@ public final class DistributionCheckoutAttempts {
                 AND active_attempt_id=? AND status='PENDING'
                 AND EXISTS (SELECT 1 FROM distribution_payment_attempt WHERE id=? AND status IN ('CREATING','CAPTURING'))
                 """, row.orderId(), row.id(), row.id());
+        if (db.update("""
+                UPDATE distribution_payment_attempt SET failure_code='CHECKOUT_RESULT_UNKNOWN'
+                WHERE id=? AND status IN ('CREATING','CAPTURING')
+                """, row.id()) == 1) checked(row.id(), "CHECKOUT", "UNVERIFIED", "CHECKOUT_RESULT_UNKNOWN");
+    }
+
+    private static String failureCode(String state) {
+        return switch (state) {
+            case "EXPIRED" -> "CHECKOUT_EXPIRED";
+            case "FAILED" -> "PAYMENT_ATTEMPT_FAILED";
+            default -> null;
+        };
+    }
+
+    private void checked(String attemptId, String source, String result, String failure) {
+        db.update("""
+                INSERT INTO distribution_attempt_check(id,attempt_id,source,result,failure_code,checked_at)
+                VALUES (?,?,?,?,?,CURRENT_TIMESTAMP(6))
+                """, java.util.UUID.randomUUID().toString(), attemptId, source, result, failure);
+    }
+
+    PayPalEntitlementAdapter.Fact verifiedPayPalRefund(String owner, String orderId, String refundId) {
+        var row = active(owner, orderId);
+        if (row == null || row.method() != Method.PAYPAL || !"PAID".equals(row.status()))
+            throw conflict("没有可核对的 PayPal 实付记录。");
+        requireScope(row);
+        var fact = PayPalEntitlementAdapter.refund(paypal.gateway().retrieveRefund(refundId), row.scope().environment());
+        if (!refundId.equals(fact.id()) || !fact.capture().equals(row.transaction()) || !fact.currency().equals(row.currency()))
+            throw conflict("PayPal 退款回执与实付交易不一致。");
+        return fact;
     }
 
     private Checkout view(String owner, String id, String url, boolean captureReady) {

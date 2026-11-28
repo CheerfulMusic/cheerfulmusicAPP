@@ -7,7 +7,14 @@ import java.util.Map;
 public record DistributionOrder(String id, long revision, Recording recording, List<Platform> platforms,
                                 String currency, int totalMinor, Payment payment, Review review,
                                 String paymentTermsVersion, Draft draft, Attachment cover, Attachment evidence,
-                                String reviewNote, List<Event> events, Instant createdAt) {
+                                String reviewNote, List<Event> events, Instant createdAt, boolean refundsAllocated) {
+    public DistributionOrder(String id, long revision, Recording recording, List<Platform> platforms,
+                             String currency, int totalMinor, Payment payment, Review review,
+                             String paymentTermsVersion, Draft draft, Attachment cover, Attachment evidence,
+                             String reviewNote, List<Event> events, Instant createdAt) {
+        this(id, revision, recording, platforms, currency, totalMinor, payment, review, paymentTermsVersion,
+                draft, cover, evidence, reviewNote, events, createdAt, false);
+    }
     public enum Payment { PENDING, SIMULATED_PAID, CANCELLED, PAID, FAILED, EXPIRED, PARTIALLY_REFUNDED, REFUNDED }
     public enum Review { DRAFT, SUBMITTED, NEEDS_CHANGES, APPROVED, REJECTED }
     public enum Progress { WAITING_REVIEW, CHECKING, DELIVERED, LIVE, FAILED }
@@ -15,22 +22,35 @@ public record DistributionOrder(String id, long revision, Recording recording, L
     public enum WorkbenchStage { PAID_DRAFT, SUBMITTED, NEEDS_CHANGES, TO_DELIVER, APPROVED, REJECTED, PAYMENT_HOLD }
 
     public WorkbenchStage workbenchStage() {
-        boolean funded = payment == Payment.PAID || payment == Payment.SIMULATED_PAID;
+        boolean funded = hasFundsForDelivery();
         if (review == Review.DRAFT) return funded ? WorkbenchStage.PAID_DRAFT : null;
         if (!funded) return WorkbenchStage.PAYMENT_HOLD;
-        if (review == Review.APPROVED && platforms.stream().anyMatch(platform -> platform.progress() == Progress.CHECKING))
+        if (review == Review.APPROVED && platforms.stream().anyMatch(platform -> !platform.refunded() && platform.progress() == Progress.CHECKING))
             return WorkbenchStage.TO_DELIVER;
         return WorkbenchStage.valueOf(review.name());
     }
 
+    public boolean hasFundsForDelivery() {
+        return payment == Payment.PAID || payment == Payment.SIMULATED_PAID
+                || payment == Payment.PARTIALLY_REFUNDED && refundsAllocated;
+    }
+
     public record Recording(String workId, String assetId, String title, Integer version, String coverId) {}
-    public record Platform(String id, int priceMinor, Progress progress, String note, String url, Integer usdPriceMinor) {
+    public record Platform(String id, int priceMinor, Progress progress, String note, String url, Integer usdPriceMinor,
+                           boolean refunded) {
         public Platform(String id, int priceMinor, Progress progress, String note, String url) {
-            this(id, priceMinor, progress, note, url, null);
+            this(id, priceMinor, progress, note, url, null, false);
+        }
+        public Platform(String id, int priceMinor, Progress progress, String note, String url, Integer usdPriceMinor) {
+            this(id, priceMinor, progress, note, url, usdPriceMinor, false);
         }
 
         Platform withProgress(Progress progress, String note, String url) {
-            return new Platform(id, priceMinor, progress, note, url, usdPriceMinor);
+            return new Platform(id, priceMinor, progress, note, url, usdPriceMinor, refunded);
+        }
+
+        Platform withRefunded(boolean value) {
+            return new Platform(id, priceMinor, progress, note, url, usdPriceMinor, value);
         }
     }
     public record Attachment(String name, String contentType) {}

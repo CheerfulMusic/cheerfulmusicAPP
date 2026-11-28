@@ -4,7 +4,9 @@ import com.qingfeng.music.operations.EditorialService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
@@ -15,6 +17,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MultipartFile;
 import com.qingfeng.music.server.payment.PaymentOperationsView;
 import com.qingfeng.music.server.payment.DistributionPayments;
+import com.qingfeng.music.server.payment.DistributionPaymentFinance;
 import java.util.Optional;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.core.Authentication;
@@ -166,6 +169,58 @@ public class OperationsController {
     @GetMapping("/distribution/payment-todos")
     java.util.Map<DistributionPayments.PaymentIssue, Long> paymentTodos(Authentication authentication) {
         return requireDistributionFinance(authentication).todoCounts();
+    }
+
+    record RefundApplication(@NotBlank @Pattern(regexp="[a-z0-9-]{1,32}") String platform,
+                             @NotBlank @Size(max=300) String reason) {}
+    record RefundReview(@NotNull Boolean approve, @NotBlank @Size(max=300) String note) {}
+    record RefundReceipt(@Size(max=128) @Pattern(regexp="[A-Za-z0-9_]{1,128}") String receiptId, Boolean simulate) {}
+
+    @GetMapping("/distribution/payments/{id}")
+    DistributionPaymentFinance.Detail paymentDetail(Authentication auth, @PathVariable String id) {
+        var employee = staff.require(auth);
+        return requireDistributionFinance(auth).finance().detail(id, employee.id(), employee.canReviewDistribution(),
+                localRefundAdmin(auth, employee), acceptance.getIfAvailable() != null);
+    }
+
+    @PostMapping("/distribution/payments/{id}/refunds")
+    DistributionPaymentFinance.Detail requestRefund(Authentication auth, @PathVariable String id,
+                                                     @Valid @RequestBody RefundApplication request) {
+        var employee = staff.require(auth);
+        if (!employee.canReviewDistribution()) throw forbidden();
+        requireDistributionFinance(auth).finance().request(id, request.platform(), request.reason(), employee.id());
+        return paymentDetail(auth, id);
+    }
+
+    @PutMapping("/distribution/payments/{id}/refunds/{refund}/review")
+    DistributionPaymentFinance.Detail reviewRefund(Authentication auth, @PathVariable String id, @PathVariable String refund,
+                                                    @Valid @RequestBody RefundReview review) {
+        var employee = staff.require(auth);
+        requireDistributionFinance(auth).finance().review(id, refund, review.approve(), review.note(), employee.id(),
+                localRefundAdmin(auth, employee));
+        return paymentDetail(auth, id);
+    }
+
+    @PutMapping("/distribution/payments/{id}/refunds/{refund}/receipt")
+    DistributionPaymentFinance.Detail confirmRefund(Authentication auth, @PathVariable String id, @PathVariable String refund,
+                                                     @Valid @RequestBody RefundReceipt receipt) {
+        var employee = staff.require(auth);
+        var finance = requireDistributionFinance(auth).finance();
+        boolean localAdmin = localRefundAdmin(auth, employee);
+        String reference = receipt.receiptId();
+        if (Boolean.TRUE.equals(receipt.simulate())) {
+            if (!localAdmin) throw forbidden();
+            var request = finance.receiptRequest(id, refund, employee.id(), true);
+            reference = request.receiptId() == null ? acceptance.getObject().prepareRefundFixture(id, request.amountMinor()) : request.receiptId();
+        }
+        if (reference == null || reference.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请填写支付渠道的退款编号。");
+        finance.confirm(id, refund, reference, employee.id(), localAdmin);
+        return paymentDetail(auth, id);
+    }
+
+    private boolean localRefundAdmin(Authentication auth, OpsStaff.Profile employee) {
+        return acceptance.getIfAvailable() != null && auth.getPrincipal() instanceof LocalOperationsLogin.StaffUser
+                && employee.canViewPayments() && employee.canReviewDistribution() && employee.canEdit() && employee.canPublish();
     }
 
     private DistributionPayments requireDistributionFinance(Authentication authentication) {

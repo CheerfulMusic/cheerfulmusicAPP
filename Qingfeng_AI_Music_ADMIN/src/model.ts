@@ -19,6 +19,24 @@ export type SongMetricEdit = { revision: number; plays?: number; likes?: number;
 export type SongMetricChange = { revision: number; actor: string; at: string; reason: string
   real: SongCounts; before: SongCounts; after: SongCounts }
 export type Payment = { orderId: string; userId: string; channel: string; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
+export type DistributionFinance = {
+  orderId: string; currency: string; paidMinor: number; refundedMinor: number; unallocatedMinor: number; refundStatus: string
+  employeeId: string; canReview: boolean; localAcceptance: boolean
+  attempts: { id: string; method: string; provider: string; currency: string; amountMinor: number; status: string
+    failureCode: string | null; transactionId: string | null; createdAt: string; checkedAt: string | null }[]
+  checks: { attemptId: string; source: string; result: string; failureCode: string | null; at: string }[]
+  receipts: { id: string; provider: string; amountMinor: number; status: string; at: string }[]
+  channels: { platform: string; amountMinor: number; refunded: boolean; canRequest: boolean }[]
+  requests: { id: string; platform: string; amountMinor: number; currency: string; status: string; reason: string
+    requestedBy: string; requestedAt: string; reviewedBy: string | null; reviewedAt: string | null; reviewNote: string | null
+    receiptId: string | null; receiptBy: string | null; receiptAt: string | null; resolvedAt: string | null }[]
+}
+export interface DistributionFinanceClient {
+  detail(orderId: string): Promise<DistributionFinance>
+  request(orderId: string, platform: string, reason: string): Promise<DistributionFinance>
+  review(orderId: string, refundId: string, approve: boolean, note: string): Promise<DistributionFinance>
+  confirm(orderId: string, refundId: string, receiptId: string | null, simulate: boolean): Promise<DistributionFinance>
+}
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
 export type DistributionStage = 'PAID_DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'TO_DELIVER' | 'APPROVED' | 'REJECTED' | 'PAYMENT_HOLD'
@@ -90,10 +108,11 @@ export type SubmissionComparison = {
 }
 export type Distribution = {
   id: string; userId: string; revision: number; payment: string; review: Review; stage: DistributionStage | null
+  fundsForDelivery?: boolean
   reviewNote?: string | null; audio: string | null; cover?: string | null; evidence?: string | null
   recording: { title: string; version: number | null }
   draft: DistributionDraft | null; submissionRevision?: number | null; comparison?: SubmissionComparison | null
-  platforms: { id: string; progress: Progress; note: string | null; url: string | null; recipient: string }[]
+  platforms: { id: string; progress: Progress; note: string | null; url: string | null; recipient: string; refunded?: boolean }[]
   history: DistributionAudit[]
 }
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
@@ -115,6 +134,7 @@ export interface OperationsClient {
   publish(key: string, version: Version, requestId: string, targetVersion?: number, confirmEmpty?: boolean): Promise<Release>
   history(key: string, page?: number): Promise<Release[]>
   payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string, issue?: PaymentIssue | ''): Promise<Payment[]>
+  distributionFinance?: DistributionFinanceClient
   distributionTodos(): Promise<DistributionTodos>
   failedDeliveries(page: number): Promise<FailedDeliveryPage>
   paymentTodos(): Promise<PaymentTodos>

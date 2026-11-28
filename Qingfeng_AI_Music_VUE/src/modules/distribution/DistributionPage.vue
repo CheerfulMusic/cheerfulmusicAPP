@@ -99,8 +99,9 @@ const selectionEstimate = computed(() => {
 })
 const availableSongs = computed(() => songs.value.filter(song => song.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 const allPlatforms = computed(() => !!catalog.value?.platforms.length && platforms.value.length === catalog.value.platforms.length)
-const readyPlatforms = computed(() => order.value?.platforms.filter(p => order.value?.review === 'APPROVED' && p.progress === 'LIVE').length ?? 0)
-const editable = computed(() => order.value && ['PAID', 'SIMULATED_PAID'].includes(order.value.payment)
+const readyPlatforms = computed(() => order.value?.platforms.filter(p => order.value?.review === 'APPROVED' && p.progress === 'LIVE' && !p.refunded).length ?? 0)
+const editable = computed(() => order.value && (['PAID', 'SIMULATED_PAID'].includes(order.value.payment)
+  || (order.value.payment === 'PARTIALLY_REFUNDED' && order.value.refundsAllocated))
   && ['DRAFT', 'NEEDS_CHANGES'].includes(order.value.review))
 const title = computed(() => {
   if (screen.value === 'list') return c('我的发行', 'My releases')
@@ -586,6 +587,7 @@ const reviewFields = computed(() => {
 function eventName(type: string) {
   if (type === 'CREATED') return c('订单已创建', 'Order created')
   if (type === 'SIMULATED_PAID') return c('模拟支付已确认', 'Simulated payment confirmed')
+  if (type === 'REFUND_ALLOCATION_UPDATED') return c('渠道退款已核对', 'Channel refund verified')
   if (['PAID', 'FAILED', 'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'].includes(type)) return paymentLabel(type as Order['payment'])
   if (type === 'SUBMITTED') return c('已提交发行申请', 'Application submitted')
   return c('进度已更新', 'Progress updated')
@@ -891,9 +893,10 @@ function eventName(type: string) {
           <ul class="distribution-lines distribution-progress-list">
             <li v-for="row in order.platforms" :key="row.id">
               <PlatformMark :id="row.id"/><strong>{{ platformLabel(row.id) }}</strong>
-              <span class="distribution-status" :class="{ success: order.review === 'APPROVED' && row.progress === 'LIVE' }">{{ progressLabel(order, row) }}</span>
-              <a v-if="order.review === 'APPROVED' && row.progress === 'LIVE' && releaseLink(row.url)" :href="releaseLink(row.url)" target="_blank" rel="noopener noreferrer">{{ c('查看作品', 'Open release') }} ↗</a>
-              <p v-if="order.review === 'APPROVED' && row.note" class="distribution-subtitle">{{ row.note }}</p>
+              <span class="distribution-status" :class="{ success: order.review === 'APPROVED' && row.progress === 'LIVE' && !row.refunded }">
+                {{ row.refunded ? c('已退款', 'Refunded') : progressLabel(order, row) }}</span>
+              <a v-if="order.review === 'APPROVED' && row.progress === 'LIVE' && !row.refunded && releaseLink(row.url)" :href="releaseLink(row.url)" target="_blank" rel="noopener noreferrer">{{ c('查看作品', 'Open release') }} ↗</a>
+              <p v-if="order.review === 'APPROVED' && row.note && !row.refunded" class="distribution-subtitle">{{ row.note }}</p>
             </li>
           </ul>
           <details class="distribution-divider">

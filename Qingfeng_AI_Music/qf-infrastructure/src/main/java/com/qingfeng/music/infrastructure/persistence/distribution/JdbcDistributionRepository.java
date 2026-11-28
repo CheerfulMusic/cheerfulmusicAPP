@@ -20,7 +20,7 @@ public final class JdbcDistributionRepository implements DistributionRepository 
             JOIN distribution_order o ON o.id=ch.order_id
             """;
     private static final String ACTIONABLE_FAILURE = """
-            WHERE ch.progress='FAILED' AND o.workbench_stage IN ('APPROVED','TO_DELIVER')
+            WHERE ch.progress='FAILED' AND ch.refunded=FALSE AND o.workbench_stage IN ('APPROVED','TO_DELIVER')
             """;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
@@ -42,7 +42,7 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                     OR LOWER(o.recording_title) LIKE ? ESCAPE '!' OR LOWER(o.submitted_title) LIKE ? ESCAPE '!')
                   AND (?='' OR o.workbench_stage=? OR (?='APPROVED' AND o.workbench_stage='TO_DELIVER'))
                   AND (?='' OR EXISTS (SELECT 1 FROM distribution_order_channel ch
-                    WHERE ch.order_id=o.id AND ch.platform_id=? AND (?<>'TO_DELIVER' OR ch.progress='CHECKING')))
+                    WHERE ch.order_id=o.id AND ch.platform_id=? AND (?<>'TO_DELIVER' OR (ch.progress='CHECKING' AND ch.refunded=FALSE))))
                 ORDER BY CASE o.workbench_stage WHEN 'SUBMITTED' THEN 0 WHEN 'TO_DELIVER' THEN 1
                     WHEN 'NEEDS_CHANGES' THEN 2 WHEN 'PAID_DRAFT' THEN 3 ELSE 4 END,
                     o.created_at DESC, o.id DESC LIMIT 21 OFFSET ?
@@ -221,9 +221,9 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                         WHERE creator_id = ? AND id = ? AND revision = ?
                         """.formatted(column(kind)), order.revision(), payload, binary.bytes(), owner, order.id(), expected);
             }
-            if (changed == 1 && kind == null && order.review() == Review.APPROVED) {
-                jdbc.batchUpdate("UPDATE distribution_order_channel SET progress=? WHERE order_id=? AND platform_id=?",
-                        order.platforms().stream().map(channel -> new Object[]{channel.progress().name(), order.id(), channel.id()}).toList());
+            if (changed == 1 && kind == null) {
+                jdbc.batchUpdate("UPDATE distribution_order_channel SET progress=?, refunded=? WHERE order_id=? AND platform_id=?",
+                        order.platforms().stream().map(channel -> new Object[]{channel.progress().name(), channel.refunded(), order.id(), channel.id()}).toList());
             }
             if (changed == 1 && submitted) {
                 jdbc.update("""

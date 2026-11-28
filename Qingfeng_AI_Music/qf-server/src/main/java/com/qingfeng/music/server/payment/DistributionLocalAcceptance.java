@@ -69,7 +69,8 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
             var scripts = List.of("distribution-local-acceptance.sql",
                     "db/distribution/V1__orders_and_payments.sql", "db/distribution/V2__operations_workbench.sql",
                     "db/distribution/V3__channel_management.sql", "db/distribution/V4__checkout_attempts.sql",
-                    "db/distribution/V5__review_and_delivery_details.sql");
+                    "db/distribution/V5__review_and_delivery_details.sql",
+                    "db/distribution/V6__channel_refunds_and_payment_checks.sql");
             new ResourceDatabasePopulator(scripts.stream().map(ClassPathResource::new).toArray(ClassPathResource[]::new)).execute(source);
             var tx = new TransactionTemplate(new DataSourceTransactionManager(source));
             var defaults = DistributionService.previewCatalog();
@@ -128,6 +129,23 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
 
     @Override public void rememberOperator(String id, String name) {
         db.update("MERGE INTO ops_staff (id,display_name) KEY(id) VALUES (?,?)", id, name);
+    }
+
+    @Override public String prepareRefundFixture(String orderId, long amountMinor) {
+        var order = payments.financeOrder(orderId);
+        if (order.intent() == null || !"PAID".equals(order.status()) || amountMinor <= 0 || amountMinor > order.amount())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "本地测试回执需要已核验的验收支付。");
+        String reference = UUID.randomUUID().toString().replace("-", "");
+        if ("PAYPAL_SANDBOX".equals(order.provider())) {
+            paypalFixture.refunds.put(reference, json.valueToTree(Map.of("id", reference, "status", "COMPLETED",
+                    "amount", Map.of("value", java.math.BigDecimal.valueOf(amountMinor, 2).toPlainString(), "currency_code", order.currency()),
+                    "supplementary_data", Map.of("related_ids", Map.of("capture_id", order.intent())))));
+            return reference;
+        }
+        String id = "re_local_" + reference;
+        stripeFixture.refunds.put(id, json.valueToTree(Map.of("id", id, "status", "succeeded",
+                "amount", amountMinor, "currency", order.currency(), "payment_intent", order.intent(), "livemode", false)));
+        return id;
     }
 
     public void registerCreator(String owner) {
@@ -205,10 +223,15 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
         private static final String SESSIONS = "/checkout/sessions";
         private final Map<String, Map<String, String>> orders = new ConcurrentHashMap<>();
         private final Map<String, JsonNode> sessions = new ConcurrentHashMap<>();
+        private final Map<String, JsonNode> refunds = new ConcurrentHashMap<>();
 
         String sessionId(String attempt) { return "cs_" + attempt; }
 
         JsonNode send(String method, String path, Map<String, String> fields) {
+            if ("GET".equals(method) && path.startsWith("/refunds/")) {
+                var refund = refunds.get(path.substring("/refunds/".length()));
+                if (refund != null) return refund;
+            }
             if ("GET".equals(method) && "/account".equals(path))
                 return json.valueToTree(Map.of("id", STRIPE_ACCOUNT, "country", "GB", "charges_enabled", true));
             if ("POST".equals(method) && SESSIONS.equals(path)) {
@@ -256,11 +279,16 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
     private final class PayPalFixture {
         private static final String ORDERS = "/v2/checkout/orders";
         private final Map<String, JsonNode> amounts = new ConcurrentHashMap<>();
+        private final Map<String, JsonNode> refunds = new ConcurrentHashMap<>();
         private final Set<String> paid = ConcurrentHashMap.newKeySet();
 
         String captureId(String attempt) { return "C" + attempt.substring(1); }
 
         JsonNode send(String method, String path, Map<String, String> headers, String body) {
+            if ("GET".equals(method) && path.startsWith("/v2/payments/refunds/")) {
+                var refund = refunds.get(path.substring("/v2/payments/refunds/".length()));
+                if (refund != null) return refund;
+            }
             if (path.equals("/v1/notifications/verify-webhook-signature")) {
                 var verification = json.readTree(body);
                 boolean valid = paypalSignature.equals(verification.path("transmission_sig").asString())

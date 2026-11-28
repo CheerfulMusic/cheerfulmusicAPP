@@ -102,13 +102,13 @@ public class DistributionReviewController {
                    String stage, String currency, Integer totalMinor, int platformCount) {}
     record Queue(List<Summary> items, boolean hasMore) {}
     record RecordingView(String title, Integer version) {}
-    record Channel(String id, Progress progress, String note, String url, String recipient) {}
+    record Channel(String id, Progress progress, String note, String url, String recipient, boolean refunded) {}
     record Comparison(long previousRevision, Draft previousDraft, boolean coverChanged, boolean evidenceChanged,
                       boolean previousCover, boolean previousEvidence) {}
     record Detail(String id, String userId, long revision, Payment payment, Review review, WorkbenchStage stage,
                   String reviewNote, RecordingView recording, Draft draft, List<Channel> platforms,
                   String audio, String cover, String evidence, List<Audit> history,
-                  Long submissionRevision, Comparison comparison) {}
+                  Long submissionRevision, Comparison comparison, boolean fundsForDelivery) {}
 
     @GetMapping("/todos")
     TodoCounts todos(Authentication authentication) {
@@ -274,7 +274,8 @@ public class DistributionReviewController {
         String query = submitted == null ? "" : "?submission=" + submitted.revision();
         var settings = distributions.channels().current();
         var channels = order.platforms().stream().map(platform -> new Channel(platform.id(), platform.progress(),
-                platform.note(), platform.url(), settings.recipient(platform.id()).orElseGet(() -> recipient(platform.id())))).toList();
+                platform.note(), platform.url(), settings.recipient(platform.id()).orElseGet(() -> recipient(platform.id())),
+                platform.refunded())).toList();
         var comparison = submitted == null ? null : distributions.previousSubmission(submitted)
                 .map(previous -> new Comparison(previous.order().revision(), previous.order().draft(),
                         previous.coverChanged(), previous.evidenceChanged(),
@@ -284,7 +285,7 @@ public class DistributionReviewController {
                 submitted == null ? null : submitted.draft(), channels, submitted == null ? null : files + "AUDIO" + query,
                 submitted == null || submitted.cover() == null ? null : files + "COVER" + query,
                 submitted == null || submitted.evidence() == null ? null : files + "EVIDENCE" + query,
-                distributions.reviewHistory(order), submitted == null ? null : submitted.revision(), comparison);
+                distributions.reviewHistory(order), submitted == null ? null : submitted.revision(), comparison, order.hasFundsForDelivery());
     }
 
     private String configuredRecipient(String platform) {

@@ -2,7 +2,8 @@
 import { onMounted, ref } from 'vue'
 import { RequestError } from './client'
 import { orderLink, paymentIssueLabels } from './model'
-import type { OperationsClient, Payment, PaymentIssue } from './model'
+import type { DistributionFinance, OperationsClient, Payment, PaymentIssue } from './model'
+import DistributionFinancePanel from './DistributionFinancePanel.vue'
 
 const props = defineProps<{
   client: OperationsClient; orderId?: string; initialIssue?: PaymentIssue | ''; canReview: boolean; distributionAcceptance?: boolean
@@ -57,6 +58,12 @@ function switchPurpose(next: 'credits' | 'distribution') {
   purpose.value = next; status.value = ''; refund.value = ''; issue.value = ''
   void load(0)
 }
+function syncRefund(finance: DistributionFinance) {
+  if (detail.value?.orderId !== finance.orderId) return
+  const update = { refundedAmount: finance.refundedMinor / 100, refundStatus: finance.refundStatus }
+  detail.value = { ...detail.value, ...update }
+  rows.value = rows.value.map(row => row.orderId === finance.orderId ? { ...row, ...update } : row)
+}
 onMounted(() => void load(0, props.orderId))
 </script>
 
@@ -109,4 +116,6 @@ onMounted(() => void load(0, props.orderId))
     </dl>
     <a v-if="purpose === 'distribution' && canReview" class="button link" :href="orderLink('distribution', detail.orderId)">查看发行申请</a>
   </section>
+  <DistributionFinancePanel v-if="detail && purpose === 'distribution' && client.distributionFinance"
+    :key="detail.orderId" :order-id="detail.orderId" :client="client.distributionFinance" @expired="emit('expired')" @updated="syncRefund" />
 </template>

@@ -8,4 +8,5 @@ public interface DistributionOperationsBackend {
     DistributionService distribution();
     DistributionPayments payments();
     void rememberOperator(String id, String name);
+    String prepareRefundFixture(String orderId, long amountMinor);
 }

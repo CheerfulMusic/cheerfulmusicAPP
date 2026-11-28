@@ -1,4 +1,4 @@
-import type { ChannelSettings, Distribution, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -27,6 +27,8 @@ export function serverClient(): OperationsClient {
   const placement = (key: string) => '/placements/' + encodeURIComponent(key)
   const order = (id: string) => '/distribution/orders/' + encodeURIComponent(id)
   const delivery = (id: string, platform: string) => order(id) + '/platforms/' + encodeURIComponent(platform)
+  const distributionPayment = (id: string) => '/distribution/payments/' + encodeURIComponent(id)
+  const refundRequest = (id: string, refundId: string) => distributionPayment(id) + '/refunds/' + encodeURIComponent(refundId)
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   return {
     async session() {
@@ -66,6 +68,12 @@ export function serverClient(): OperationsClient {
       return call<Payment[]>((purpose === 'distribution' ? '/distribution/payments?' : '/payments?') + query)
     },
     distributionTodos: () => call<DistributionTodos>('/distribution/todos'),
+    distributionFinance: {
+      detail: id => call<DistributionFinance>(distributionPayment(id)),
+      request: (id, platform, reason) => call<DistributionFinance>(distributionPayment(id) + '/refunds', 'POST', { platform, reason }),
+      review: (id, refundId, approve, note) => call<DistributionFinance>(refundRequest(id, refundId) + '/review', 'PUT', { approve, note }),
+      confirm: (id, refundId, receiptId, simulate) => call<DistributionFinance>(refundRequest(id, refundId) + '/receipt', 'PUT', { receiptId, simulate }),
+    },
     failedDeliveries: page => call<FailedDeliveryPage>('/distribution/failed-deliveries?page=' + page),
     paymentTodos: () => call<PaymentTodos>('/distribution/payment-todos'),
     channels: () => call<ChannelSettings>('/distribution/channels'),

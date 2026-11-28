@@ -199,6 +199,22 @@ public final class DistributionService {
         saveChange(owner, next, null, null);
     }
 
+    public void recordVerifiedRefunds(String owner, String id, Payment payment, Set<String> refundedPlatforms,
+                                      boolean fullyAllocated) {
+        var before = get(owner, id);
+        var platforms = before.platforms().stream().map(platform ->
+                platform.withRefunded(refundedPlatforms.contains(platform.id()))).toList();
+        if (before.payment() == payment && before.refundsAllocated() == fullyAllocated
+                && before.platforms().equals(platforms)) return;
+        var events = new ArrayList<>(before.events());
+        events.add(new Event(before.payment() == payment ? "REFUND_ALLOCATION_UPDATED" : payment.name(), clock.instant()));
+        var updated = new DistributionOrder(before.id(), before.revision() + 1, before.recording(), platforms,
+                before.currency(), before.totalMinor(), payment, before.review(), before.paymentTermsVersion(),
+                before.draft(), before.cover(), before.evidence(), before.reviewNote(), List.copyOf(events),
+                before.createdAt(), fullyAllocated);
+        saveChange(owner, updated, null, null);
+    }
+
     private DistributionOrder transitionPayment(String owner, String id, Payment payment, String event) {
         var before = get(owner, id);
         if (before.payment() == payment) return before;
@@ -274,9 +290,9 @@ public final class DistributionService {
     public DeliveryMaterials deliveryMaterials(String id, String platformId, long submissionRevision) {
         var entry = previewEntry(id);
         var order = entry.order();
-        if (!editablePayment(order.payment()) || order.review() != Review.APPROVED
+        if (!editablePayment(order) || order.review() != Review.APPROVED
                 || entry.submission() == null || entry.submission().revision() != submissionRevision) conflict();
-        return new DeliveryMaterials(entry.submission(), deliveryPlatform(order, platformId));
+        return new DeliveryMaterials(entry.submission(), activeDeliveryPlatform(order, platformId));
     }
 
     public Optional<Binary> deliveryFile(DeliveryMaterials materials, FileKind kind) {
@@ -309,7 +325,7 @@ public final class DistributionService {
                                     DistributionReview.Details details) {
         var entry = previewEntry(id);
         var order = entry.order();
-        if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.SUBMITTED) conflict();
+        if (!editablePayment(order) || order.revision() != revision || order.review() != Review.SUBMITTED) conflict();
         if (!Set.of(Review.APPROVED, Review.NEEDS_CHANGES, Review.REJECTED).contains(decision)) invalid("审核结论无效。");
         String explanation = note == null ? "" : note.strip();
         if (decision != Review.APPROVED && explanation.isEmpty()) invalid("请填写处理原因。");
@@ -319,7 +335,7 @@ public final class DistributionService {
         var reviewDetails = new DistributionReview.Details(details.checks(),
                 decision == Review.NEEDS_CHANGES ? details.returnReasons() : List.of(), details.internalNote(), null);
         var platforms = decision == Review.APPROVED ? order.platforms().stream()
-                .map(platform -> platform.withProgress(Progress.CHECKING, "", "")).toList()
+                .map(platform -> platform.refunded() ? platform : platform.withProgress(Progress.CHECKING, "", "")).toList()
                 : order.platforms();
         var changed = previewUpdate(order, platforms, decision, explanation, decision.name());
         return saveReview(entry, changed,
@@ -332,8 +348,8 @@ public final class DistributionService {
                                       String internalNote, DistributionReview.Failure failure) {
         var entry = previewEntry(id);
         var order = entry.order();
-        if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
-        var platform = deliveryPlatform(order, platformId);
+        if (!editablePayment(order) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
+        var platform = activeDeliveryPlatform(order, platformId);
         boolean permitted = switch (progress) {
             case DELIVERED -> platform.progress() == Progress.CHECKING;
             case LIVE -> platform.progress() == Progress.DELIVERED;
@@ -375,8 +391,8 @@ public final class DistributionService {
                                            String receipt, String internalNote) {
         var entry = previewEntry(id);
         var order = entry.order();
-        if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
-        var progress = deliveryPlatform(order, platformId).progress();
+        if (!editablePayment(order) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
+        var progress = activeDeliveryPlatform(order, platformId).progress();
         if (progress != Progress.DELIVERED && progress != Progress.LIVE) conflict();
         String reference = receiptReference(receipt);
         if (reference.isEmpty()) invalid("请填写平台回执。");
@@ -386,9 +402,11 @@ public final class DistributionService {
                 new DistributionReview.Details(null, null, internalNote, null)));
     }
 
-    private static Platform deliveryPlatform(DistributionOrder order, String id) {
-        return order.platforms().stream().filter(item -> item.id().equals(id)).findFirst()
+    private static Platform activeDeliveryPlatform(DistributionOrder order, String id) {
+        var platform = order.platforms().stream().filter(item -> item.id().equals(id)).findFirst()
                 .orElseThrow(() -> missing("发行平台不存在。"));
+        if (platform.refunded()) invalid("这个发行渠道已退款。");
+        return platform;
     }
 
     private static String receiptReference(String receipt) {
@@ -422,7 +440,7 @@ public final class DistributionService {
         if (event != null) events.add(new Event(event, clock.instant()));
         return new DistributionOrder(before.id(), before.revision() + 1, before.recording(), platforms, before.currency(),
                 before.totalMinor(), before.payment(), review, before.paymentTermsVersion(), before.draft(), before.cover(),
-                before.evidence(), note, List.copyOf(events), before.createdAt());
+                before.evidence(), note, List.copyOf(events), before.createdAt(), before.refundsAllocated());
     }
 
     private DistributionOrder saveChange(String owner, DistributionOrder next, FileKind kind, Binary file) {
@@ -436,7 +454,7 @@ public final class DistributionService {
         if (event != null) events.add(new Event(event, clock.instant()));
         return new DistributionOrder(order.id(), order.revision()+1, order.recording(), order.platforms(), order.currency(),
                 order.totalMinor(), payment, review, order.paymentTermsVersion(), draft, cover, evidence,
-                review == Review.NEEDS_CHANGES ? order.reviewNote() : null, List.copyOf(events), order.createdAt());
+                review == Review.NEEDS_CHANGES ? order.reviewNote() : null, List.copyOf(events), order.createdAt(), order.refundsAllocated());
     }
 
     private static Recording recording(WorkApi.Work work, MediaApi.Asset asset, String cover) {
@@ -453,12 +471,13 @@ public final class DistributionService {
         return order;
     }
 
-    private boolean editablePayment(Payment payment) {
-        return payment == (simulation ? Payment.SIMULATED_PAID : Payment.PAID);
+    private boolean editablePayment(DistributionOrder order) {
+        return simulation ? order.payment() == Payment.SIMULATED_PAID
+                : order.payment() == Payment.PAID || order.payment() == Payment.PARTIALLY_REFUNDED && order.refundsAllocated();
     }
 
     private void checkEditable(DistributionOrder order, long revision) {
-        if (!editablePayment(order.payment()) || (order.review() != Review.DRAFT && order.review() != Review.NEEDS_CHANGES)
+        if (!editablePayment(order) || (order.review() != Review.DRAFT && order.review() != Review.NEEDS_CHANGES)
                 || order.revision() != revision) conflict();
     }
 

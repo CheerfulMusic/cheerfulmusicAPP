@@ -5,6 +5,7 @@ import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.media.application.MediaFileStore;
 import com.qingfeng.music.work.api.WorkApi;
+import com.qingfeng.music.server.payment.DistributionLocalAcceptance;
 import com.qingfeng.preview.DistributionLocalAcceptanceConfiguration;
 import java.io.ByteArrayInputStream;
 import java.net.CookieManager;
@@ -57,6 +58,7 @@ class DistributionLocalAcceptanceHttpTest {
     @Autowired JdbcTemplate main;
     @Autowired WorkApi works;
     @Autowired MediaApi media;
+    @Autowired DistributionLocalAcceptance acceptance;
     @MockitoSpyBean MediaFileStore mediaFiles;
     @Value("${local.server.port}") int port;
 
@@ -158,15 +160,18 @@ class DistributionLocalAcceptanceHttpTest {
                 new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
         main.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
         var created = ok(send(owner, "POST", ROOT + "/orders", Map.of(
-                "workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify", "qq"),
+                "workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify", "qq", "apple"),
                 "requestKey", UUID.randomUUID().toString(), "termsVersion", DistributionService.TERMS,
                 "catalogRevision", 0)));
         String id = created.path("id").asString();
         String path = ROOT + "/orders/" + id;
         String detail = ADMIN + "/orders/" + id;
-        var options = ok(send(owner, "GET", ROOT + "/payment-options?platforms=spotify,qq", null)).path("options");
+        var options = ok(send(owner, "GET", ROOT + "/payment-options?platforms=spotify,qq,apple", null)).path("options");
         var card = java.util.stream.StreamSupport.stream(options.spliterator(), false)
                 .filter(option -> "CARD".equals(option.path("method").asString())).findFirst().orElseThrow();
+        var firstAttempt = acceptance.attempts().checkout(owner.id(), id, "CARD", card.path("amountMinor").asLong()).attempt();
+        assertEquals("EXPIRED", ok(send(owner, "POST", path + "/checkout/close",
+                Map.of("attemptId", firstAttempt.id()))).path("attempt").path("status").asString());
         var paid = ok(send(owner, "POST", path + "/checkout",
                 Map.of("method", "CARD", "amountMinor", card.path("amountMinor").asLong()))).path("order");
         assertEquals(id, paid.path("id").asString());
@@ -253,7 +258,7 @@ class DistributionLocalAcceptanceHttpTest {
         assertEquals(id, finished.path("id").asString());
         var progress = new java.util.HashMap<String, String>();
         finished.path("platforms").forEach(platform -> progress.put(platform.path("id").asString(), platform.path("progress").asString()));
-        assertEquals(Map.of("spotify", "LIVE", "qq", "FAILED"), progress);
+        assertEquals(Map.of("spotify", "LIVE", "qq", "FAILED", "apple", "CHECKING"), progress);
         var review = ok(send(staff, "GET", detail, null));
         assertEquals(6, review.path("history").size());
         assertEquals("本机验收管理员", review.path("history").get(0).path("operator").asString());
@@ -263,6 +268,56 @@ class DistributionLocalAcceptanceHttpTest {
         assertEquals("CHECKING", retry.path("history").get(0).path("type").asString());
         assertEquals("内部：重试说明", retry.path("history").get(0).path("details").path("internalNote").asString());
         assertEquals(0, ok(send(staff, "GET", ADMIN + "/failed-deliveries", null)).path("items").size());
+        String finance = ADMIN + "/payments/" + id;
+        var financial = ok(send(staff, "GET", finance, null));
+        assertEquals(2, financial.path("attempts").size());
+        assertTrue(financial.path("attempts").toString().contains("CHECKOUT_EXPIRED"));
+        assertTrue(financial.path("checks").toString().contains("WEBHOOK"));
+        assertTrue(financial.path("checks").toString().contains("EXPIRED"));
+        var refund = ok(send(staff, "POST", finance + "/refunds", Map.of("platform", "qq", "reason", "测试渠道未完成")))
+                .path("requests").get(0);
+        String refundPath = finance + "/refunds/" + refund.path("id").asString();
+        assertEquals(card.path("platformAmounts").path("qq").asLong(), refund.path("amountMinor").asLong());
+        assertEquals(409, send(staff, "POST", finance + "/refunds", Map.of("platform", "qq", "reason", "重复申请")).statusCode());
+        assertEquals(409, send(staff, "PUT", refundPath + "/receipt", Map.of("simulate", true)).statusCode());
+        ok(send(staff, "PUT", refundPath + "/review", Map.of("approve", true, "note", "本地逐渠道金额已复核")));
+        assertEquals(409, send(staff, "PUT", refundPath + "/receipt", Map.of("receiptId", "re_unknown_fixture")).statusCode());
+        var confirmed = ok(send(staff, "PUT", refundPath + "/receipt", Map.of("simulate", true)));
+        assertEquals("CONFIRMED", confirmed.path("requests").get(0).path("status").asString());
+        assertEquals(refund.path("amountMinor").asLong(), confirmed.path("refundedMinor").asLong());
+        assertEquals(0, confirmed.path("unallocatedMinor").asLong());
+        assertEquals(1, ok(send(staff, "PUT", refundPath + "/receipt", Map.of("simulate", true))).path("receipts").size());
+        var partial = ok(send(staff, "GET", detail, null));
+        assertEquals("PARTIALLY_REFUNDED", partial.path("payment").asString());
+        assertTrue(partial.path("fundsForDelivery").asBoolean());
+        assertEquals(400, send(staff, "PUT", detail + "/platforms/qq", Map.of(
+                "revision", revision(partial), "progress", "DELIVERED", "recipient", "qq@example.test")).statusCode());
+        var remaining = ok(send(staff, "PUT", detail + "/platforms/apple", Map.of(
+                "revision", revision(partial), "progress", "DELIVERED", "recipient", "apple@example.test")));
+        var states = new java.util.HashMap<String, JsonNode>();
+        remaining.path("platforms").forEach(row -> states.put(row.path("id").asString(), row));
+        assertEquals("LIVE", states.get("spotify").path("progress").asString());
+        assertEquals("https://example.test/spotify-release", states.get("spotify").path("url").asString());
+        assertTrue(states.get("qq").path("refunded").asBoolean());
+        assertEquals("DELIVERED", states.get("apple").path("progress").asString());
+
+        var paypalOrder = ok(send(owner, "POST", ROOT + "/orders", Map.of(
+                "workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify"),
+                "requestKey", UUID.randomUUID().toString(), "termsVersion", DistributionService.TERMS, "catalogRevision", 0)));
+        String paypalId = paypalOrder.path("id").asString();
+        var paypalOptions = ok(send(owner, "GET", ROOT + "/payment-options?platforms=spotify", null)).path("options");
+        var paypalOption = java.util.stream.StreamSupport.stream(paypalOptions.spliterator(), false)
+                .filter(option -> "PAYPAL".equals(option.path("method").asString())).findFirst().orElseThrow();
+        ok(send(owner, "POST", ROOT + "/orders/" + paypalId + "/checkout",
+                Map.of("method", "PAYPAL", "amountMinor", paypalOption.path("amountMinor").asLong())));
+        String paypalFinance = ADMIN + "/payments/" + paypalId;
+        var paypalRequest = ok(send(staff, "POST", paypalFinance + "/refunds", Map.of("platform", "spotify", "reason", "PayPal 回执验收")))
+                .path("requests").get(0);
+        String paypalRefund = paypalFinance + "/refunds/" + paypalRequest.path("id").asString();
+        ok(send(staff, "PUT", paypalRefund + "/review", Map.of("approve", true, "note", "复核通过")));
+        var paypalConfirmed = ok(send(staff, "PUT", paypalRefund + "/receipt", Map.of("simulate", true)));
+        assertEquals("REFUNDED", paypalConfirmed.path("refundStatus").asString());
+        assertEquals("PAYPAL_SANDBOX", paypalConfirmed.path("receipts").get(0).path("provider").asString());
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_name LIKE 'distribution_%'", Integer.class));
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM payment_order", Integer.class));
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM payment_webhook_inbox", Integer.class));

@@ -51,13 +51,14 @@ const amount = (order: DistributionSummary) => order.totalMinor !== null && orde
   ? new Intl.NumberFormat('zh-CN', { style: 'currency', currency: order.currency }).format(order.totalMinor / 100)
   : ''
 const selectedChannel = computed(() => current.value?.platforms.find(item => item.id === selected.value))
-const reviewBlocked = computed(() => !!current.value && !['PAID', 'SIMULATED_PAID'].includes(current.value.payment))
+const reviewBlocked = computed(() => !!current.value &&
+  !(current.value.fundsForDelivery ?? ['PAID', 'SIMULATED_PAID'].includes(current.value.payment)))
 const decisions: { state: Review; label: string }[] = [
   { state: 'NEEDS_CHANGES', label: '退回补件' }, { state: 'REJECTED', label: '驳回' }, { state: 'APPROVED', label: '审核通过' },
 ]
 const deliveryContext = computed(() => {
   const order = current.value
-  if (order?.review !== 'APPROVED' || reviewBlocked.value || !selectedChannel.value) return undefined
+  if (order?.review !== 'APPROVED' || reviewBlocked.value || !selectedChannel.value || selectedChannel.value.refunded) return undefined
   const submission = order.submissionRevision ?? (props.client.deliveryPackageUrl ? null : 1)
   return submission === null ? undefined : { id: order.id, platform: selectedChannel.value.id, submission }
 })
@@ -319,9 +320,11 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
               <button v-for="platform in current.platforms" :key="platform.id" type="button" class="platform-row"
                 :aria-pressed="selected === platform.id" :disabled="busy" @click="selectChannel(platform.id)">
                 {{ channel(platform.id) }} <span class="tag">{{ progressNames[platform.progress] }}</span>
+                <span v-if="platform.refunded" class="tag">已退款</span>
               </button>
             </div>
-            <template v-if="selectedChannel">
+            <p v-if="selectedChannel?.refunded" class="quiet">此渠道已退款，投递和上架记录可在下方查看。</p>
+            <template v-else-if="selectedChannel">
               <p v-if="selectedChannel.note" class="quiet">{{ selectedChannel.note }}</p>
               <a v-if="selectedChannel.url" class="link" :href="selectedChannel.url" target="_blank" rel="noopener noreferrer">查看上架作品</a>
               <details class="delivery-materials" v-if="deliveryContext" :key="selectedChannel.id" :open="selectedChannel.progress === 'CHECKING'">

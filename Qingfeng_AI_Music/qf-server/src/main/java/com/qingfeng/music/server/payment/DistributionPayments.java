@@ -35,6 +35,7 @@ public final class DistributionPayments {
     private final DistributionService distribution;
     private final StripeCheckoutGateway stripe;
     private final ObjectProvider<StripePaymentService> settlement;
+    private final DistributionPaymentFinance finance;
 
     @Value("${qingfeng.distribution.accepting-new-payments:false}") private boolean accepting;
     @Value("${qingfeng.stripe.enabled:false}") private boolean stripeEnabled;
@@ -52,7 +53,10 @@ public final class DistributionPayments {
         this.distribution = distribution;
         this.stripe = stripe;
         this.settlement = settlement;
+        this.finance = new DistributionPaymentFinance(db, tx, distribution, this);
     }
+
+    public DistributionPaymentFinance finance() { return finance; }
 
     public record Checkout(DistributionOrder order, String checkoutUrl) {}
 
@@ -69,8 +73,14 @@ public final class DistributionPayments {
         PaymentIssue(String predicate) { this.predicate = predicate; }
     }
 
-    private record Order(String id, String owner, String provider, String merchant, String environment, String currency,
-                         long amount, String status, String session, String intent, Instant createdAt) {}
+    record Order(String id, String owner, String provider, String merchant, String environment, String currency,
+                 long amount, String status, String session, String intent, Instant createdAt) {}
+    record RefundCheck(long amount, Runnable apply) {}
+
+    Order financeOrder(String id) {
+        return db.query(SELECT + "order_id=?", DistributionPayments::readOrder, id).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "发行支付订单不存在。"));
+    }
 
     public DistributionOrder create(String owner, String key, String work, String asset, List<String> platforms, String terms, Long catalogRevision) {
         var checkoutAttempts = attempts == null ? null : attempts.getIfAvailable();
@@ -246,6 +256,45 @@ public final class DistributionPayments {
                 id, row.provider(), row.merchant(), row.environment()).stream().findFirst().orElse("");
     }
 
+    RefundCheck verifiedRefund(Order order, String id) {
+        if (!"PAID".equals(order.status()) || order.intent() == null)
+            throw DistributionPaymentFinance.conflict("订单没有已核验的付款。");
+        try {
+            if (currentScope(order)) {
+                if (!stripeEnabled || !id.matches("re_[A-Za-z0-9_]{1,124}"))
+                    throw DistributionPaymentFinance.conflict("请填写当前商户的 Stripe 退款编号。");
+                JsonNode proof = stripe.retrieveRefund(id);
+                String intent = reference(proof.path("payment_intent"));
+                if (intent.isBlank()) {
+                    String charge = reference(proof.path("charge"));
+                    if (!charge.isBlank()) intent = reference(stripe.retrieveCharge(charge).path("payment_intent"));
+                }
+                if (!id.equals(text(proof.path("id"))) || !order.intent().equals(intent))
+                    throw DistributionPaymentFinance.conflict("回执与原支付交易不一致。");
+                var result = reconcileRefund(proof, intent);
+                if (result != null) return new RefundCheck(proof.path("amount").asLong(), result.apply());
+            } else if (order.provider().startsWith("PAYPAL_") && id.matches("[A-Za-z0-9]{1,32}")
+                    && attempts != null && attempts.getIfAvailable() != null) {
+                var proof = attempts.getObject().verifiedPayPalRefund(order.owner(), order.id(), id);
+                String status = switch (proof.state()) {
+                    case "COMPLETED" -> "SUCCEEDED";
+                    case "PENDING" -> "PENDING";
+                    case "FAILED", "CANCELLED" -> "FAILED";
+                    default -> throw mismatch();
+                };
+                if (proof.amount() <= 0 || proof.amount() > order.amount()) throw mismatch();
+                return new RefundCheck(proof.amount(), () -> applyRefund(order, id, proof.amount(), status, false));
+            }
+        } catch (ResponseStatusException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw DistributionPaymentFinance.conflict("无法核验退款回执，请核对编号与原支付渠道。");
+        }
+        throw DistributionPaymentFinance.conflict("当前支付商户不可核对该退款回执。");
+    }
+
+    private static String reference(JsonNode value) { return text(value.isObject() ? value.path("id") : value); }
+
     private void applyRefund(Order row, String id, long amount, String status, boolean verifiedReversal) {
         tx.executeWithoutResult(transaction -> {
             var current = lockOrder(row);
@@ -265,18 +314,7 @@ public final class DistributionPayments {
                 db.update("UPDATE distribution_refund SET status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE refund_id=? AND " + SCOPE,
                         status, id, row.provider(), row.merchant(), row.environment());
             }
-            var refunds = db.queryForList("""
-                    SELECT status, SUM(amount_minor) AS total FROM distribution_refund WHERE order_id=? GROUP BY status
-                    """, row.id());
-            long settled = refunds.stream().filter(refund -> "SUCCEEDED".equals(refund.get("status")))
-                    .mapToLong(refund -> ((Number) refund.get("total")).longValue()).sum();
-            if (settled > current.amount()) throw mismatch();
-            boolean pending = refunds.stream().anyMatch(refund -> "PENDING".equals(refund.get("status")));
-            Payment payment = settled == current.amount() ? Payment.REFUNDED : settled > 0 ? Payment.PARTIALLY_REFUNDED : Payment.PAID;
-            String summary = payment == Payment.REFUNDED ? "REFUNDED" : pending ? "PENDING"
-                    : payment == Payment.PARTIALLY_REFUNDED ? "PARTIALLY_REFUNDED" : "FAILED";
-            db.update("UPDATE distribution_payment SET refund_status=?,refunded_minor=? WHERE order_id=?", summary, settled, row.id());
-            distribution.recordVerifiedPayment(current.owner(), current.id(), payment);
+            finance.refresh(current);
         });
     }
 
@@ -341,7 +379,7 @@ public final class DistributionPayments {
                 && row.environment().equals(stripe.environment());
     }
 
-    private Order lockOrder(Order row) {
+    Order lockOrder(Order row) {
         lockCreator(row.owner());
         return db.query(SELECT + "order_id=? AND creator_id=? AND " + SCOPE + " FOR UPDATE", DistributionPayments::readOrder,
                 row.id(), row.owner(), row.provider(), row.merchant(), row.environment()).stream().findFirst()
