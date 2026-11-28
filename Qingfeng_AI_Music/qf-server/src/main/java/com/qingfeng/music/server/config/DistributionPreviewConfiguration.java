@@ -31,7 +31,8 @@ public class DistributionPreviewConfiguration {
         }
         new ResourceDatabasePopulator(new ClassPathResource("db/preview/distribution.sql"),
                 new ClassPathResource("db/distribution/V2__operations_workbench.sql"),
-                new ClassPathResource("db/distribution/V3__channel_management.sql")).execute(dataSource);
+                new ClassPathResource("db/distribution/V3__channel_management.sql"),
+                new ClassPathResource("db/distribution/V5__review_and_delivery_details.sql")).execute(dataSource);
         var testPlatform = environment.getProperty("qingfeng.distribution.preview-usd-test-platform", "");
         var catalog = testPlatform.isBlank() ? DistributionService.previewCatalog() : DistributionService.usdPreviewCatalog(testPlatform);
         return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers, Clock.systemUTC(),

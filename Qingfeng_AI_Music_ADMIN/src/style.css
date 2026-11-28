@@ -108,6 +108,14 @@ td:last-child { white-space: nowrap; }
 .summary dd { margin: 0; overflow-wrap: anywhere; }
 .distribution-detail { margin-top: 15px; }
 .distribution-detail .summary { margin-top: 0; }
+.distribution-materials { min-width: 0; }
+.distribution-checks { min-width: 0; margin: 12px 0; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: 7px; }
+.distribution-checks legend { padding-inline: 5px; font-weight: 650; }
+.distribution-checks label, .distribution-check { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.delivery-materials { border-block: 1px solid var(--line); padding: 12px 0; margin: 12px 0; }
+.delivery-materials summary { cursor: pointer; font-weight: 650; }
+.delivery-files { margin-top: 8px; font-size: .9rem; }
+.review-internal { padding: 6px 10px; border-inline-start: 2px solid var(--line); background: var(--wash); }
 .distribution-history { margin: 0; padding-inline-start: 22px; }
 .distribution-history li { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .distribution-history p { margin: 4px 0; white-space: pre-wrap; }

@@ -1,4 +1,4 @@
-import type { ChannelSettings, Distribution, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -26,6 +26,7 @@ export function serverClient(): OperationsClient {
 
   const placement = (key: string) => '/placements/' + encodeURIComponent(key)
   const order = (id: string) => '/distribution/orders/' + encodeURIComponent(id)
+  const delivery = (id: string, platform: string) => order(id) + '/platforms/' + encodeURIComponent(platform)
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   return {
     async session() {
@@ -76,8 +77,14 @@ export function serverClient(): OperationsClient {
       return call<DistributionPage>('/distribution/queue?' + query)
     },
     distributionOrder: (id) => call<Distribution>(order(id)),
-    reviewDistribution: (id, revision, review, note) => call<Distribution>(order(id) + '/review', 'PUT', { revision, review, note }),
+    reviewDistribution: (id, revision, decision) => call<Distribution>(order(id) + '/review', 'PUT', { revision, ...decision }),
     updateDelivery: (id, revision, platform, update) => call<Distribution>(
-      order(id) + '/platforms/' + encodeURIComponent(platform), 'PUT', { revision, ...update }),
+      delivery(id, platform), 'PUT', { revision, ...update }),
+    recordDeliveryReceipt: (id, revision, platform, receipt, internalNote) => call<Distribution>(
+      delivery(id, platform) + '/receipt', 'PUT', { revision, receipt, internalNote }),
+    deliveryMail: (id, platform, submission) => call<MailDraft>(
+      delivery(id, platform) + '/mail-draft?' + new URLSearchParams({ submission: String(submission) })),
+    deliveryPackageUrl: (id, platform, submission, includeEvidence) => '/api/admin' + delivery(id, platform) + '/package?'
+      + new URLSearchParams({ submission: String(submission), includeEvidence: String(includeEvidence) }),
   }
 }

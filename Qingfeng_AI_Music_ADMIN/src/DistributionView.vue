@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { distributionQueueLink, distributionTodoLabels, orderLink } from './model'
-import type { Distribution, DistributionFilters, DistributionStage, DistributionSummary, OperationsClient, Progress, Review } from './model'
+import { deliveryFailures, distributionQueueLink, distributionTodoLabels, orderLink, returnReasons, reviewChecks } from './model'
+import type { DeliveryFailure, Distribution, DistributionFilters, DistributionStage, DistributionSummary, MailDraft,
+  OperationsClient, Progress, ReturnReason, Review, ReviewCheck } from './model'
 import { RequestError } from './client'
 import { channelName as channel, channelNames } from './model'
 import DistributionSubmission from './DistributionSubmission.vue'
+import DistributionSubmissionDiff from './DistributionSubmissionDiff.vue'
 
 const props = defineProps<{ client: OperationsClient; orderId?: string; initialStage?: DistributionStage | ''; initialPlatform?: string; canViewPayments: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -15,6 +17,13 @@ let searched: DistributionFilters = { ...filters.value }
 const page = ref(0)
 const hasMore = ref(false)
 const note = ref('')
+const internalNote = ref('')
+const checks = ref<ReviewCheck[]>([])
+const reasons = ref<ReturnReason[]>([])
+const failure = ref<DeliveryFailure | ''>('')
+const mail = ref<MailDraft>()
+const mailError = ref('')
+const includeEvidence = ref(false)
 const link = ref('')
 const recipient = ref('')
 const receipt = ref('')
@@ -36,7 +45,7 @@ const paymentNames: Record<string, string> = {
   PENDING: '待支付', SIMULATED_PAID: '模拟已付', PAID: '支付成功', CANCELLED: '已取消', FAILED: '支付失败',
   EXPIRED: '已过期', REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款',
 }
-const auditNames: Record<string, string> = { ...reviewNames, ...progressNames, CHECKING: '恢复待投递' }
+const auditNames: Record<string, string> = { ...reviewNames, ...progressNames, CHECKING: '登记重试', RECEIPT: '补录平台回执' }
 const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value))
 const amount = (order: DistributionSummary) => order.totalMinor !== null && order.currency
   ? new Intl.NumberFormat('zh-CN', { style: 'currency', currency: order.currency }).format(order.totalMinor / 100)
@@ -46,26 +55,30 @@ const reviewBlocked = computed(() => !!current.value && !['PAID', 'SIMULATED_PAI
 const decisions: { state: Review; label: string }[] = [
   { state: 'NEEDS_CHANGES', label: '退回补件' }, { state: 'REJECTED', label: '驳回' }, { state: 'APPROVED', label: '审核通过' },
 ]
-const mail = computed(() => {
+const deliveryContext = computed(() => {
   const order = current.value
-  const platform = selectedChannel.value
-  if (!order?.draft || !platform) return ''
-  const draft = order.draft
-  return [
-    '主题｜音乐发行申请 ' + order.id + ' · ' + draft.title,
-    '',
-    '您好，请协助处理以下单曲发行申请。',
-    '发行平台：' + channel(platform.id),
-    '发行单号：' + order.id,
-    '歌曲：' + draft.title,
-    '艺人：' + draft.artist,
-    '录音版本：' + (order.recording.version ?? '—'),
-    '语言与曲风：' + draft.language + ' / ' + draft.genre,
-    '词曲署名：' + (draft.lyricist || '—') + ' / ' + (draft.composer || '—'),
-    '期望发行日：' + (draft.requestedDate || '由平台安排'),
-    '',
-    '请确认是否收到音频、封面及所需授权材料，并回复处理进度。',
-  ].join('\n')
+  if (order?.review !== 'APPROVED' || reviewBlocked.value || !selectedChannel.value) return undefined
+  const submission = order.submissionRevision ?? (props.client.deliveryPackageUrl ? null : 1)
+  return submission === null ? undefined : { id: order.id, platform: selectedChannel.value.id, submission }
+})
+const packageUrl = computed(() => {
+  const context = deliveryContext.value
+  return context && props.client.deliveryPackageUrl?.(context.id, context.platform, context.submission, includeEvidence.value)
+})
+watch(deliveryContext, async (context, _previous, onCleanup) => {
+  mail.value = undefined
+  mailError.value = ''
+  if (!context) return
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const result = await props.client.deliveryMail(context.id, context.platform, context.submission)
+    if (active) mail.value = result
+  } catch (cause) {
+    if (!active) return
+    if (cause instanceof RequestError && cause.status === 401) emit('expired')
+    else mailError.value = '暂时无法生成邮件草稿，请重新加载申请。'
+  }
 })
 
 function fail(cause: unknown, fallback: string) {
@@ -99,6 +112,9 @@ function search() {
 function selectChannel(id: string) {
   selected.value = id
   note.value = ''
+  internalNote.value = ''
+  failure.value = ''
+  includeEvidence.value = false
   link.value = ''
   receipt.value = ''
   recipient.value = selectedChannel.value?.recipient ?? ''
@@ -112,12 +128,15 @@ async function open(id: string, platform?: string) {
   error.value = ''
   notice.value = ''
   current.value = undefined
+  checks.value = []
+  reasons.value = []
   selectChannel('')
   try {
     const result = await props.client.distributionOrder(id)
     if (turn === request) {
       current.value = result
       if (platform && result.platforms.some(item => item.id === platform)) selectChannel(platform)
+      else if (result.review === 'APPROVED') selectChannel(result.platforms[0]?.id ?? '')
     }
   } catch (cause) {
     if (turn === request) fail(cause, '找不到对应的发行订单。')
@@ -135,7 +154,7 @@ async function update(operation: () => Promise<Distribution>) {
     const result = await operation()
     if (turn !== request) return
     current.value = result
-    selectChannel(selected.value)
+    selectChannel(selected.value || (result.review === 'APPROVED' ? result.platforms[0]?.id ?? '' : ''))
     notice.value = '处理结果已保存'
   } catch (cause) {
     if (turn === request) fail(cause, '无法保存处理结果。')
@@ -148,13 +167,21 @@ function review(decision: Review) {
   const order = current.value
   if (!order || busy.value) return
   if (decision !== 'APPROVED' && !note.value.trim()) { error.value = '请先填写处理原因'; return }
-  void update(() => props.client.reviewDistribution(order.id, order.revision, decision, note.value))
+  if (decision === 'NEEDS_CHANGES' && !reasons.value.length) { error.value = '请选择退补原因'; return }
+  if (decision === 'APPROVED' && checks.value.length !== Object.keys(reviewChecks).length) {
+    error.value = '请先完成全部资料检查'; return
+  }
+  void update(() => props.client.reviewDistribution(order.id, order.revision, {
+    review: decision, note: note.value, internalNote: internalNote.value,
+    checks: checks.value, returnReasons: decision === 'NEEDS_CHANGES' ? reasons.value : [],
+  }))
 }
 
 function progress(state: Progress) {
   const order = current.value
   const platform = selectedChannel.value
   if (!order || !platform || busy.value) return
+  if (state === 'FAILED' && (!failure.value || !note.value.trim())) { error.value = '请选择失败类型并填写说明'; return }
   let sent: string | undefined
   if (state === 'DELIVERED') {
     const actualTime = new Date(sentAt.value)
@@ -164,14 +191,24 @@ function progress(state: Progress) {
   }
   void update(() => props.client.updateDelivery(order.id, order.revision, platform.id, {
     progress: state, note: note.value, url: link.value, recipient: recipient.value, receipt: receipt.value, sentAt: sent,
+    internalNote: internalNote.value, failure: state === 'FAILED' ? failure.value || undefined : undefined,
   }))
 }
 
 async function copyEmail() {
+  const draft = mail.value
+  if (!draft) return
   try {
-    await navigator.clipboard.writeText(mail.value)
+    await navigator.clipboard.writeText(['收件人：' + (recipient.value || draft.recipient), '主题：' + draft.subject, '', draft.body].join('\n'))
     notice.value = '邮件草稿已复制'
   } catch { error.value = '无法访问剪贴板，请在邮件草稿里手动复制。' }
+}
+
+function recordReceipt() {
+  const order = current.value
+  const platform = selectedChannel.value
+  if (!order || !platform || busy.value || !receipt.value.trim()) return
+  void update(() => props.client.recordDeliveryReceipt(order.id, order.revision, platform.id, receipt.value, internalNote.value))
 }
 
 watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const, ([id, stage, platform], previous) => {
@@ -251,13 +288,26 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
       </section>
       <section v-if="!current.draft" class="panel empty">创作者尚未提交发行资料。</section>
       <div v-else class="editor-grid distribution-detail">
-        <DistributionSubmission :draft="current.draft" :cover="current.cover" :evidence="current.evidence"
-          :review-note="current.reviewNote" />
+        <div class="distribution-materials">
+          <DistributionSubmissionDiff v-if="current.comparison && current.submissionRevision" :comparison="current.comparison"
+            :draft="current.draft" :order-id="current.id" :revision="current.submissionRevision" :cover="current.cover" :evidence="current.evidence" />
+          <DistributionSubmission :draft="current.draft" :cover="current.cover" :evidence="current.evidence"
+            :review-note="current.reviewNote" />
+        </div>
         <section class="panel summary">
           <p v-if="reviewBlocked" role="status">当前为{{ paymentNames[current.payment] ?? current.payment }}，审核和渠道操作已暂停。</p>
           <template v-else-if="current.review === 'SUBMITTED'">
             <h2>审核结论</h2>
+            <fieldset class="distribution-checks" :disabled="busy">
+              <legend>资料检查项</legend>
+              <label v-for="(label, key) in reviewChecks" :key="key"><input type="checkbox" v-model="checks" :value="key">{{ label }}</label>
+            </fieldset>
+            <fieldset class="distribution-checks" :disabled="busy">
+              <legend>退补原因</legend>
+              <label v-for="(label, key) in returnReasons" :key="key"><input type="checkbox" v-model="reasons" :value="key">{{ label }}</label>
+            </fieldset>
             <label class="field">用户可见说明<textarea v-model="note" maxlength="300" rows="4"></textarea></label>
+            <label class="field">内部备注<textarea v-model="internalNote" maxlength="1000" rows="3" placeholder="仅后台审核人员可见"></textarea></label>
             <div class="actions">
               <button v-for="decision in decisions" :key="decision.state" class="button"
                 :class="{ primary: decision.state === 'APPROVED' }" :disabled="busy" @click="review(decision.state)">{{ decision.label }}</button>
@@ -274,29 +324,51 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
             <template v-if="selectedChannel">
               <p v-if="selectedChannel.note" class="quiet">{{ selectedChannel.note }}</p>
               <a v-if="selectedChannel.url" class="link" :href="selectedChannel.url" target="_blank" rel="noopener noreferrer">查看上架作品</a>
+              <details class="delivery-materials" v-if="deliveryContext" :key="selectedChannel.id" :open="selectedChannel.progress === 'CHECKING'">
+                <summary>{{ channel(selectedChannel.id) }}邮件草稿与发行包</summary>
+                <p class="quiet">在邮箱手动发送，发送后回到此处登记。</p>
+                <p v-if="mailError" class="error" role="alert">{{ mailError }}</p>
+                <template v-else-if="mail">
+                  <label class="field">邮件主题<input :value="mail.subject" readonly></label>
+                  <label class="field">邮件正文<textarea :value="mail.body" readonly rows="8"></textarea></label>
+                </template>
+                <label v-if="packageUrl && current.evidence" class="distribution-check">
+                  <input type="checkbox" v-model="includeEvidence">按平台要求将授权证明加入 ZIP
+                </label>
+                <div class="actions">
+                  <button type="button" class="button" :disabled="busy || !mail" @click="copyEmail">复制邮件草稿</button>
+                  <a v-if="packageUrl" class="button" :href="packageUrl" download>下载发行包（ZIP）</a>
+                </div>
+                <div class="actions delivery-files">
+                  <a v-if="current.audio" class="link" :href="downloadFile(current.audio)" download>单独下载录音</a>
+                  <a v-if="current.cover" class="link" :href="downloadFile(current.cover)" download>单独下载封面</a>
+                </div>
+              </details>
               <template v-if="selectedChannel.progress === 'CHECKING'">
                 <label class="field">投递收件邮箱<input v-model.trim="recipient" type="email" maxlength="320" :placeholder="selectedChannel.recipient ? '' : '填写实际收件邮箱'"></label>
                 <label class="field">实际发送时间<input v-model="sentAt" type="datetime-local" step="1"></label>
-                <details>
-                  <summary>邮件草稿与发行文件</summary>
-                  <label class="field">邮件草稿<textarea :value="mail" readonly rows="10"></textarea></label>
-                  <div class="actions">
-                    <a v-if="current.audio" class="link" :href="downloadFile(current.audio)" download>下载录音</a>
-                    <a v-if="current.cover" class="link" :href="downloadFile(current.cover)" download>下载封面</a>
-                    <button type="button" class="button" :disabled="busy" @click="copyEmail">复制邮件草稿</button>
-                  </div>
-                </details>
               </template>
-              <template v-if="selectedChannel.progress === 'CHECKING' || selectedChannel.progress === 'DELIVERED'">
+              <template v-if="['CHECKING', 'DELIVERED', 'LIVE'].includes(selectedChannel.progress)">
                 <label class="field">平台回执（选填）<input v-model.trim="receipt" maxlength="300" placeholder="平台单号或邮件回执"></label>
+              </template>
+              <template v-if="['CHECKING', 'DELIVERED', 'FAILED'].includes(selectedChannel.progress)">
                 <label class="field">用户可见说明<textarea v-model.trim="note" maxlength="300" rows="2"></textarea></label>
               </template>
+              <label class="field">{{ selectedChannel.progress === 'FAILED' ? '重试备注（仅内部可见）' : '内部备注' }}
+                <textarea v-model.trim="internalNote" maxlength="1000" rows="2" placeholder="仅后台审核人员可见"></textarea>
+              </label>
+              <label v-if="['CHECKING', 'DELIVERED'].includes(selectedChannel.progress)" class="field">失败类型
+                <select v-model="failure"><option value="">选择失败类型</option>
+                  <option v-for="(label, key) in deliveryFailures" :key="key" :value="key">{{ label }}</option>
+                </select>
+              </label>
               <label v-if="selectedChannel.progress === 'DELIVERED'" class="field">上架链接<input v-model.trim="link" type="url" maxlength="500" placeholder="https://"></label>
               <div class="actions">
                 <button v-if="selectedChannel.progress === 'CHECKING'" class="button primary" :disabled="busy || !recipient" @click="progress('DELIVERED')">登记已发送</button>
                 <button v-if="selectedChannel.progress === 'DELIVERED'" class="button primary" :disabled="busy || !link" @click="progress('LIVE')">登记已上架</button>
-                <button v-if="['CHECKING', 'DELIVERED'].includes(selectedChannel.progress)" class="button" :disabled="busy || !note" @click="progress('FAILED')">记录失败</button>
-                <button v-if="selectedChannel.progress === 'FAILED'" class="button" :disabled="busy" @click="progress('CHECKING')">恢复待投递</button>
+                <button v-if="['DELIVERED', 'LIVE'].includes(selectedChannel.progress)" class="button" :disabled="busy || !receipt" @click="recordReceipt">补录平台回执</button>
+                <button v-if="['CHECKING', 'DELIVERED'].includes(selectedChannel.progress)" class="button" :disabled="busy || !note || !failure" @click="progress('FAILED')">记录失败</button>
+                <button v-if="selectedChannel.progress === 'FAILED'" class="button" :disabled="busy" @click="progress('CHECKING')">登记重试并恢复待投递</button>
               </div>
             </template>
           </template>
@@ -311,7 +383,11 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
           <li v-for="row in current.history" :key="row.revision">
             <div><strong>{{ auditNames[row.type] ?? row.type }}</strong> <span v-if="row.platform">· {{ channel(row.platform) }}</span></div>
             <p class="quiet"><time :datetime="row.at">{{ date(row.at) }}</time> · {{ row.operator || row.staff }}</p>
-            <p v-if="row.note">{{ row.note }}</p>
+            <p v-if="row.note">用户可见说明｜{{ row.note }}</p>
+            <p v-if="row.details?.checks.length">已检查｜{{ row.details.checks.map(key => reviewChecks[key]).join('、') }}</p>
+            <p v-if="row.details?.returnReasons.length">退补原因｜{{ row.details.returnReasons.map(key => returnReasons[key]).join('、') }}</p>
+            <p v-if="row.details?.failure">失败类型｜{{ deliveryFailures[row.details.failure] }}</p>
+            <p v-if="row.details?.internalNote" class="review-internal">内部备注｜{{ row.details.internalNote }}</p>
             <p v-if="row.recipient">收件邮箱 {{ row.recipient }}</p>
             <p v-if="row.sentAt">实际发送时间 <time :datetime="row.sentAt">{{ date(row.sentAt) }}</time></p>
             <p v-if="row.receipt">平台回执 {{ row.receipt }}</p>

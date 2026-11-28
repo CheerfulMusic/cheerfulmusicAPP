@@ -1,5 +1,5 @@
 import type { ChannelSettings, Distribution, DistributionSummary, OperationsClient, Payment, Placement, Release, Track, Version } from './model'
-import { distributionTodoLabels, layoutHasVisibleItems, refKey, shelves, type DistributionTodoStage } from './model'
+import { channelName, distributionTodoLabels, layoutHasVisibleItems, refKey, shelves, type DistributionTodoStage } from './model'
 import coast from '../../Qingfeng_AI_Music_VUE/src/assets/discover/editorial-coast.webp?url'
 import night from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/after-midnight.webp?url'
 import dream from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/dream-wings.webp?url'
@@ -180,17 +180,17 @@ export function demoClient(): OperationsClient {
       return clone(settings)
     },
     async distributionOrder(id) { return clone(order(id)) },
-    async reviewDistribution(id, revision, review, note) {
+    async reviewDistribution(id, revision, { review, note, checks, returnReasons, internalNote }) {
       const item = order(id, revision)
       if (review === 'DRAFT' || review === 'SUBMITTED') throw new Error('请选择审核结论')
       item.revision++; item.review = review; item.reviewNote = note
       item.stage = review === 'APPROVED' ? 'TO_DELIVER' : review
       if (review === 'APPROVED') item.platforms.forEach(platform => { platform.progress = 'CHECKING' })
       item.history.unshift({ revision: item.revision, at: new Date().toISOString(), staff: 'local-preview',
-        operator: '内容运营', type: review, note })
+        operator: '内容运营', type: review, note, details: { checks, returnReasons, internalNote } })
       return clone(item)
     },
-    async updateDelivery(id, revision, platform, { progress, note, url, recipient, receipt, sentAt }) {
+    async updateDelivery(id, revision, platform, { progress, note, url, recipient, receipt, sentAt, internalNote, failure }) {
       const item = order(id, revision)
       const target = item.platforms.find(entry => entry.id === platform)
       if (!target) throw new Error('发行平台不存在')
@@ -200,7 +200,21 @@ export function demoClient(): OperationsClient {
       item.revision++
       item.stage = item.platforms.some(entry => entry.progress === 'CHECKING') ? 'TO_DELIVER' : 'APPROVED'
       item.history.unshift({ revision: item.revision, at: new Date().toISOString(), staff: 'local-preview',
-        operator: '内容运营', type: progress, platform, note, url, recipient: progress === 'DELIVERED' ? recipient : '', receipt, sentAt })
+        operator: '内容运营', type: progress, platform, note, url, recipient: progress === 'DELIVERED' ? recipient : '', receipt, sentAt,
+        details: { checks: [], returnReasons: [], internalNote: internalNote ?? '', failure } })
+      return clone(item)
+    },
+    async deliveryMail(id, platform) {
+      const item = order(id)
+      return { recipient: item.platforms.find(row => row.id === platform)?.recipient ?? '',
+        subject: '[' + channelName(platform) + '] 发行申请 ' + id,
+        body: '请协助处理 ' + (item.draft?.title ?? item.recording.title) + ' 的发行申请。' }
+    },
+    async recordDeliveryReceipt(id, revision, platform, receipt, internalNote) {
+      const item = order(id, revision)
+      item.revision++
+      item.history.unshift({ revision: item.revision, at: new Date().toISOString(), staff: 'local-preview',
+        operator: '内容运营', type: 'RECEIPT', platform, receipt, details: { checks: [], returnReasons: [], internalNote } })
       return clone(item)
     },
   }

@@ -87,13 +87,15 @@ public final class JdbcDistributionRepository implements DistributionRepository 
     public List<Audit> reviewHistory(String id, long revision) {
         return jdbc.query("""
                 SELECT a.revision, a.created_at, a.staff_id, e.display_name, a.action, a.platform_id,
-                       a.note, a.release_url, a.recipient, a.receipt, a.sent_at
+                       a.note, a.release_url, a.recipient, a.receipt, a.sent_at, a.details_json
                 FROM distribution_review_audit a LEFT JOIN ops_staff e ON e.id=a.staff_id
                 WHERE a.order_id=? AND a.revision<=? ORDER BY a.revision DESC
                 """, (row, n) -> new Audit(row.getLong(1), row.getTimestamp(2).toInstant(), row.getString(3),
                 row.getString(4), row.getString(5), row.getString(6), row.getString(7), row.getString(8),
                 row.getString(9), row.getString(10),
-                row.getTimestamp(11) == null ? null : row.getTimestamp(11).toInstant()), id, revision);
+                row.getTimestamp(11) == null ? null : row.getTimestamp(11).toInstant(),
+                row.getString(12) == null ? null : json.readValue(row.getString(12),
+                        com.qingfeng.music.distribution.DistributionReview.Details.class)), id, revision);
     }
 
     @Override
@@ -105,6 +107,22 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                 """, (row, n) -> new ReviewEntry(row.getString(1),
                 json.readValue(row.getString(2), DistributionOrder.class),
                 row.getString(3) == null ? null : json.readValue(row.getString(3), DistributionOrder.class)), id).stream().findFirst();
+    }
+
+    @Override
+    public Optional<PreviousSubmission> previousSubmission(String id, long currentRevision) {
+        return jdbc.query("""
+                SELECT earlier.payload,
+                    CASE WHEN earlier.cover_data=latest.cover_data OR
+                        (earlier.cover_data IS NULL AND latest.cover_data IS NULL) THEN FALSE ELSE TRUE END,
+                    CASE WHEN earlier.evidence_data=latest.evidence_data OR
+                        (earlier.evidence_data IS NULL AND latest.evidence_data IS NULL) THEN FALSE ELSE TRUE END
+                FROM distribution_submission earlier
+                JOIN distribution_submission latest ON latest.order_id=earlier.order_id AND latest.revision=?
+                WHERE earlier.order_id=? AND earlier.revision < latest.revision
+                ORDER BY earlier.revision DESC LIMIT 1
+                """, (row, n) -> new PreviousSubmission(json.readValue(row.getString(1), DistributionOrder.class),
+                row.getBoolean(2), row.getBoolean(3)), currentRevision, id).stream().findFirst();
     }
 
     @Override
@@ -124,12 +142,13 @@ public final class JdbcDistributionRepository implements DistributionRepository 
             if (!update(owner, order, null, null)) return false;
             jdbc.update("""
                     INSERT INTO distribution_review_audit
-                      (order_id, revision, staff_id, action, platform_id, created_at, note, release_url, recipient, receipt, sent_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                      (order_id, revision, staff_id, action, platform_id, created_at, note, release_url, recipient, receipt, sent_at, details_json)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                     """, order.id(), order.revision(), action.staff(), action.type(), action.platform(),
-                    java.sql.Timestamp.from(order.events().get(order.events().size() - 1).at()),
+                    java.sql.Timestamp.from(action.at()),
                     action.note(), action.url(), action.recipient(), action.receipt(),
-                    action.sentAt() == null ? null : java.sql.Timestamp.from(action.sentAt()));
+                    action.sentAt() == null ? null : java.sql.Timestamp.from(action.sentAt()),
+                    action.details() == null ? null : json.writeValueAsString(action.details()));
             return true;
         }));
     }

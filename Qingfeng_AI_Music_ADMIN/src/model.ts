@@ -41,9 +41,27 @@ export type DistributionSummary = {
   stage: DistributionStage; currency: string | null; totalMinor: number | null; platformCount: number
 }
 export type DistributionPage = { items: DistributionSummary[]; hasMore: boolean }
+export const reviewChecks = {
+  AUDIO: '已试听音频并核对录音版本', COVER: '已核对封面及平台要求',
+  CREDITS: '已核对歌名、艺人和署名', RIGHTS: '已核对版权及授权证明', AI_DISCLOSURE: '已核对 AI 参与声明',
+} as const
+export const returnReasons = {
+  AUDIO: '音频信息需确认', COVER: '封面需调整', METADATA: '歌曲信息或署名需补充',
+  ARTIST_PROFILE: '艺人主页需核对', RIGHTS: '版权或授权证明不完整', AI_DISCLOSURE: 'AI 参与声明需补充', OTHER: '其他',
+} as const
+export const deliveryFailures = {
+  EMAIL_SEND_FAILED: '邮件发送失败', PLATFORM_REJECTED: '平台拒绝', NO_RESPONSE: '未收到平台回复', OTHER: '其他',
+} as const
+export type ReviewCheck = keyof typeof reviewChecks
+export type ReturnReason = keyof typeof returnReasons
+export type DeliveryFailure = keyof typeof deliveryFailures
+export type ReviewDetails = { checks: ReviewCheck[]; returnReasons: ReturnReason[]; internalNote: string; failure?: DeliveryFailure | null }
+export type ReviewDecision = Omit<ReviewDetails, 'failure'> & { review: Review; note: string }
+export type MailDraft = { recipient: string; subject: string; body: string }
 export type DistributionAudit = {
   revision: number; at: string; staff: string; operator?: string | null; type: string; platform?: string | null
   note?: string | null; url?: string | null; recipient?: string | null; receipt?: string | null; sentAt?: string | null
+  details?: ReviewDetails | null
 }
 export type Channel = { id: string; enabled: boolean; priceMinor: number; recipient: string }
 export type ChannelSettings = { revision: number; channels: Channel[]; updatedBy: string | null; updatedAt: string | null }
@@ -53,7 +71,8 @@ export const channelNames: Record<string, string> = {
 }
 export const channelName = (id: string) => channelNames[id] ?? id
 
-export type DeliveryUpdate = { progress: Progress; note: string; url: string; recipient: string; receipt: string; sentAt?: string }
+export type DeliveryUpdate = { progress: Progress; note: string; url: string; recipient: string; receipt: string; sentAt?: string
+  internalNote?: string; failure?: DeliveryFailure }
 export function orderLink(area: 'distribution' | 'payments', id: string, options: { platform?: string; stage?: string } = {}) {
   const query = new URLSearchParams({ order: id })
   if (options.platform) query.set('channel', options.platform)
@@ -61,14 +80,19 @@ export function orderLink(area: 'distribution' | 'payments', id: string, options
   return '#' + area + '?' + query
 }
 export const distributionQueueLink = (stage: string) => stage ? '#distribution?stage=' + encodeURIComponent(stage) : '#distribution'
+export type DistributionDraft = { title: string; artist: string; applicant: string; language: string; genre: string; lyricist: string; composer: string
+  email: string; country: string; explicit: boolean | null; requestedDate: string; rights: string; coverRights: string
+  recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[]
+  applicantGender?: string; hasArtistProfiles?: boolean | null; artistProfileUrls?: Record<string, string> }
+export type SubmissionComparison = {
+  previousRevision: number; previousDraft: DistributionDraft; coverChanged: boolean; evidenceChanged: boolean
+  previousCover: boolean; previousEvidence: boolean
+}
 export type Distribution = {
   id: string; userId: string; revision: number; payment: string; review: Review; stage: DistributionStage | null
   reviewNote?: string | null; audio: string | null; cover?: string | null; evidence?: string | null
   recording: { title: string; version: number | null }
-  draft: { title: string; artist: string; applicant: string; language: string; genre: string; lyricist: string; composer: string
-    email: string; country: string; explicit: boolean | null; requestedDate: string; rights: string; coverRights: string
-    recordingOwner: string; compositionOwner: string; authorizationVersion: string; aiUses: string[]
-    applicantGender?: string; hasArtistProfiles?: boolean | null; artistProfileUrls?: Record<string, string> } | null
+  draft: DistributionDraft | null; submissionRevision?: number | null; comparison?: SubmissionComparison | null
   platforms: { id: string; progress: Progress; note: string | null; url: string | null; recipient: string }[]
   history: DistributionAudit[]
 }
@@ -98,8 +122,11 @@ export interface OperationsClient {
   saveChannels(revision: number, channels: Channel[]): Promise<ChannelSettings>
   distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>
   distributionOrder(id: string): Promise<Distribution>
-  reviewDistribution(id: string, revision: number, review: Review, note: string): Promise<Distribution>
+  reviewDistribution(id: string, revision: number, decision: ReviewDecision): Promise<Distribution>
   updateDelivery(id: string, revision: number, platform: string, update: DeliveryUpdate): Promise<Distribution>
+  recordDeliveryReceipt(id: string, revision: number, platform: string, receipt: string, internalNote: string): Promise<Distribution>
+  deliveryMail(id: string, platform: string, submission: number): Promise<MailDraft>
+  deliveryPackageUrl?(id: string, platform: string, submission: number, includeEvidence: boolean): string
 }
 
 export const shelves: Record<string, string> = {

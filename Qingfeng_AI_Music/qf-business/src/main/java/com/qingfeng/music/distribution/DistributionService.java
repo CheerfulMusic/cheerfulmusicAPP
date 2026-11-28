@@ -264,7 +264,25 @@ public final class DistributionService {
         return repository.reviewHistory(order.id(), order.revision());
     }
 
+    public Optional<DistributionRepository.PreviousSubmission> previousSubmission(DistributionOrder submission) {
+        return repository.previousSubmission(submission.id(), submission.revision());
+    }
+
     public record ReviewView(String owner, DistributionOrder current, DistributionOrder submission) {}
+    public record DeliveryMaterials(DistributionOrder submission, Platform platform) {}
+
+    public DeliveryMaterials deliveryMaterials(String id, String platformId, long submissionRevision) {
+        var entry = previewEntry(id);
+        var order = entry.order();
+        if (!editablePayment(order.payment()) || order.review() != Review.APPROVED
+                || entry.submission() == null || entry.submission().revision() != submissionRevision) conflict();
+        return new DeliveryMaterials(entry.submission(), deliveryPlatform(order, platformId));
+    }
+
+    public Optional<Binary> deliveryFile(DeliveryMaterials materials, FileKind kind) {
+        var snapshot = materials.submission();
+        return repository.previewReviewFile(snapshot.id(), snapshot.revision(), kind);
+    }
 
     public ReviewView previewReviewDetail(String id) {
         var entry = previewEntry(id);
@@ -278,28 +296,44 @@ public final class DistributionService {
         return repository.previewReviewFile(id, submission, kind).orElseThrow(() -> missing("发行文件不存在。"));
     }
 
-    public ReviewView previewReview(String staff, String id, long revision, Review decision, String note) {
+    public Binary comparisonFile(String id, long currentRevision, FileKind kind) {
+        var submission = previewEntry(id).submission();
+        if (submission == null || submission.revision() != currentRevision) conflict();
+        if (kind == FileKind.AUDIO) invalid("补件对比仅提供历史封面和授权证明。");
+        return previousSubmission(submission).flatMap(previous ->
+                repository.previewReviewFile(id, previous.order().revision(), kind))
+                .orElseThrow(() -> missing("上次提交的文件不存在。"));
+    }
+
+    public ReviewView previewReview(String staff, String id, long revision, Review decision, String note,
+                                    DistributionReview.Details details) {
         var entry = previewEntry(id);
         var order = entry.order();
         if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.SUBMITTED) conflict();
         if (!Set.of(Review.APPROVED, Review.NEEDS_CHANGES, Review.REJECTED).contains(decision)) invalid("审核结论无效。");
         String explanation = note == null ? "" : note.strip();
         if (decision != Review.APPROVED && explanation.isEmpty()) invalid("请填写处理原因。");
+        if (decision == Review.APPROVED && !details.checks().containsAll(java.util.EnumSet.allOf(DistributionReview.Check.class)))
+            invalid("请完成所有资料检查项。");
+        if (decision == Review.NEEDS_CHANGES && details.returnReasons().isEmpty()) invalid("请至少选择一项退补原因。");
+        var reviewDetails = new DistributionReview.Details(details.checks(),
+                decision == Review.NEEDS_CHANGES ? details.returnReasons() : List.of(), details.internalNote(), null);
         var platforms = decision == Review.APPROVED ? order.platforms().stream()
                 .map(platform -> platform.withProgress(Progress.CHECKING, "", "")).toList()
                 : order.platforms();
         var changed = previewUpdate(order, platforms, decision, explanation, decision.name());
         return saveReview(entry, changed,
-                new DistributionRepository.Action(staff, decision.name(), null, explanation, null, null, null, null));
+                new DistributionRepository.Action(staff, decision.name(), null, explanation, null, null, null,
+                        null, clock.instant(), reviewDetails));
     }
 
     public ReviewView previewPlatform(String staff, String id, long revision, String platformId, Progress progress,
-                                      String note, String url, String recipient, String receipt, Instant sentAt) {
+                                      String note, String url, String recipient, String receipt, Instant sentAt,
+                                      String internalNote, DistributionReview.Failure failure) {
         var entry = previewEntry(id);
         var order = entry.order();
         if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
-        var platform = order.platforms().stream().filter(item -> item.id().equals(platformId)).findFirst()
-                .orElseThrow(() -> missing("发行平台不存在。"));
+        var platform = deliveryPlatform(order, platformId);
         boolean permitted = switch (progress) {
             case DELIVERED -> platform.progress() == Progress.CHECKING;
             case LIVE -> platform.progress() == Progress.DELIVERED;
@@ -326,14 +360,41 @@ public final class DistributionService {
             if (actualSentAt.isAfter(now) || actualSentAt.isBefore(order.createdAt().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)))
                 invalid("发送时间须介于下单后和当前时间之间。");
         }
-        String reference = receipt == null ? "" : receipt.strip();
-        if (reference.length() > 300 || reference.chars().anyMatch(Character::isISOControl))
-            invalid("请核对平台回执。");
+        String reference = receiptReference(receipt);
         var next = order.platforms().stream().map(item -> item.id().equals(platformId)
                 ? item.withProgress(progress, explanation, link) : item).toList();
         var changed = previewUpdate(order, next, order.review(), order.reviewNote(), progress.name());
+        var cause = progress == Progress.FAILED
+                ? (failure == null ? DistributionReview.Failure.OTHER : failure) : null;
         return saveReview(entry, changed, new DistributionRepository.Action(staff, progress.name(), platformId,
-                explanation, link, recipientEmail, reference, actualSentAt));
+                explanation, link, recipientEmail, reference, actualSentAt, clock.instant(),
+                new DistributionReview.Details(null, null, internalNote, cause)));
+    }
+
+    public ReviewView recordDeliveryReceipt(String staff, String id, long revision, String platformId,
+                                           String receipt, String internalNote) {
+        var entry = previewEntry(id);
+        var order = entry.order();
+        if (!editablePayment(order.payment()) || order.revision() != revision || order.review() != Review.APPROVED) conflict();
+        var progress = deliveryPlatform(order, platformId).progress();
+        if (progress != Progress.DELIVERED && progress != Progress.LIVE) conflict();
+        String reference = receiptReference(receipt);
+        if (reference.isEmpty()) invalid("请填写平台回执。");
+        var changed = previewUpdate(order, order.platforms(), order.review(), order.reviewNote(), null);
+        return saveReview(entry, changed, new DistributionRepository.Action(staff, "RECEIPT", platformId,
+                null, null, null, reference, null, clock.instant(),
+                new DistributionReview.Details(null, null, internalNote, null)));
+    }
+
+    private static Platform deliveryPlatform(DistributionOrder order, String id) {
+        return order.platforms().stream().filter(item -> item.id().equals(id)).findFirst()
+                .orElseThrow(() -> missing("发行平台不存在。"));
+    }
+
+    private static String receiptReference(String receipt) {
+        String reference = receipt == null ? "" : receipt.strip();
+        if (reference.length() > 300 || reference.chars().anyMatch(Character::isISOControl)) invalid("请核对平台回执。");
+        return reference;
     }
 
     private ReviewView saveReview(DistributionRepository.ReviewEntry before, DistributionOrder changed,
@@ -358,7 +419,7 @@ public final class DistributionService {
     private DistributionOrder previewUpdate(DistributionOrder before, List<Platform> platforms, Review review,
                                             String note, String event) {
         var events = new ArrayList<>(before.events());
-        events.add(new Event(event, clock.instant()));
+        if (event != null) events.add(new Event(event, clock.instant()));
         return new DistributionOrder(before.id(), before.revision() + 1, before.recording(), platforms, before.currency(),
                 before.totalMinor(), before.payment(), review, before.paymentTermsVersion(), before.draft(), before.cover(),
                 before.evidence(), note, List.copyOf(events), before.createdAt());

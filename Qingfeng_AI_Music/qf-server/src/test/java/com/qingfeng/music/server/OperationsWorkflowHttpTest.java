@@ -66,6 +66,7 @@ class OperationsWorkflowHttpTest {
     private static final String DISTRIBUTION = "/api/app/distribution/orders";
     private static final String STAFF_ORDERS = "/api/admin/distribution/orders";
     private static final String QUEUE = "/api/admin/distribution/queue";
+    private static final List<String> REVIEW_CHECKS = List.of("AUDIO", "COVER", "CREDITS", "RIGHTS", "AI_DISCLOSURE");
     private final ObjectMapper json = new ObjectMapper();
 
     @Autowired WorkApi works;
@@ -503,7 +504,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(401, get(creator, firstAudio).statusCode());
 
         var returned = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "NEEDS_CHANGES",
-                "note", "请补齐作曲署名"), "X-CSRF-TOKEN", staffCsrf));
+                "note", "请补齐作曲署名", "returnReasons", List.of("METADATA")), "X-CSRF-TOKEN", staffCsrf));
         var afterReturn = ok(get(creator, creatorOrder));
         assertEquals("NEEDS_CHANGES", afterReturn.path("review").asText());
         assertTrue(ok(get(staff, todos)).path("queues").path("NEEDS_CHANGES").asInt() >= 1);
@@ -516,7 +517,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(409, get(staff, firstAudio).statusCode());
         assertEquals(409, send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "APPROVED"),
                 "X-CSRF-TOKEN", staffCsrf).statusCode());
-        var approved = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", second, "review", "APPROVED"),
+        var approved = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", second, "review", "APPROVED", "checks", REVIEW_CHECKS),
                 "X-CSRF-TOKEN", staffCsrf));
         assertEquals("补充后的资料", approved.path("draft").path("title").asText());
         assertEquals(400, send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", approved.path("revision").asLong(),
@@ -673,7 +674,7 @@ class OperationsWorkflowHttpTest {
             var paid = ok(send(creator, "POST", DISTRIBUTION + "/" + id + "/simulate-payment", null, "X-XSRF-TOKEN", csrf));
             long submitted = submit(creator, csrf, DISTRIBUTION + "/" + id, paid.path("revision").asLong(), "停用前已下单");
             String staffOrder = STAFF_ORDERS + "/" + id;
-            var reviewed = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", submitted, "review", "APPROVED"),
+            var reviewed = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", submitted, "review", "APPROVED", "checks", REVIEW_CHECKS),
                     "X-CSRF-TOKEN", staffCsrf));
             String recipient = reviewed.path("platforms").get(0).path("recipient").asText();
             assertEquals("apple-delivery@example.test", recipient);

@@ -353,7 +353,8 @@ class DistributionPaymentHttpTest {
                 new ResourceDatabasePopulator(new ClassPathResource("db/distribution/V1__orders_and_payments.sql"),
                         new ClassPathResource("db/distribution/V2__operations_workbench.sql"),
                         new ClassPathResource("db/distribution/V3__channel_management.sql"),
-                        new ClassPathResource("db/distribution/V4__checkout_attempts.sql")).execute(source);
+                        new ClassPathResource("db/distribution/V4__checkout_attempts.sql"),
+                        new ClassPathResource("db/distribution/V5__review_and_delivery_details.sql")).execute(source);
             };
         }
     }

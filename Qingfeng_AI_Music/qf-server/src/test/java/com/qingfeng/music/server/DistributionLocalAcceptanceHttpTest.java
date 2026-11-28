@@ -20,6 +20,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.ZipInputStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -180,40 +181,88 @@ class DistributionLocalAcceptanceHttpTest {
         assertEquals("PAID_DRAFT", ok(send(staff, "GET", detail, null)).path("stage").asString());
         ok(send(staff, "GET", ADMIN + "/payment-todos", null));
 
-        var submitted = submit(owner, path, paid, "初次提交");
+        var originalEvidence = uploadEvidence(owner, path, paid, "original");
+        var submitted = submit(owner, path, originalEvidence, "初次提交");
         var queue = ok(send(staff, "GET", ADMIN + "/queue?q=" + id, null)).path("items");
         assertEquals(1, queue.size());
         assertEquals(id, queue.get(0).path("id").asString());
         var first = ok(send(staff, "GET", detail, null));
         assertEquals("初次提交", first.path("draft").path("title").asString());
         assertTrue(send(staff, "GET", first.path("audio").asString(), null).body().startsWith("RIFF"));
+        assertEquals(400, send(staff, "PUT", detail + "/review", Map.of(
+                "revision", revision(submitted), "review", "APPROVED")).statusCode());
+        assertEquals(400, send(staff, "PUT", detail + "/review", Map.of(
+                "revision", revision(submitted), "review", "NEEDS_CHANGES", "note", "请补充标题")).statusCode());
         var returned = ok(send(staff, "PUT", detail + "/review", Map.of(
-                "revision", revision(submitted), "review", "NEEDS_CHANGES", "note", "请补充标题")));
+                "revision", revision(submitted), "review", "NEEDS_CHANGES", "note", "请补充标题",
+                "returnReasons", List.of("METADATA", "RIGHTS"), "checks", List.of("AUDIO"),
+                "internalNote", "内部：核对版权说明")));
+        var lastReview = returned.path("history").get(0).path("details");
+        assertEquals("内部：核对版权说明", lastReview.path("internalNote").asString());
+        assertEquals(2, lastReview.path("returnReasons").size());
         var visible = ok(send(owner, "GET", path, null));
         assertEquals("NEEDS_CHANGES", visible.path("review").asString());
         assertEquals("请补充标题", visible.path("reviewNote").asString());
+        assertFalse(visible.toString().contains("核对版权说明"));
 
-        var resubmitted = submit(owner, path, returned, "已补充标题");
+        var newEvidence = uploadEvidence(owner, path, returned, "replacement");
+        var resubmitted = submit(owner, path, newEvidence, "已补充标题");
         var second = ok(send(staff, "GET", detail, null));
         assertEquals("已补充标题", second.path("draft").path("title").asString());
+        var comparison = second.path("comparison");
+        assertEquals(revision(submitted), comparison.path("previousRevision").asLong());
+        assertEquals("初次提交", comparison.path("previousDraft").path("title").asString());
+        assertTrue(comparison.path("evidenceChanged").asBoolean());
+        assertFalse(comparison.path("coverChanged").asBoolean());
+        long submission = second.path("submissionRevision").asLong();
+        String previousEvidence = detail + "/comparison/files/EVIDENCE?submission=" + submission;
+        assertTrue(send(staff, "GET", previousEvidence, null).body().contains("original"));
+        assertEquals(401, send(owner, "GET", previousEvidence, null).statusCode());
         var approved = ok(send(staff, "PUT", detail + "/review",
-                Map.of("revision", revision(resubmitted), "review", "APPROVED")));
+                Map.of("revision", revision(resubmitted), "review", "APPROVED",
+                        "checks", List.of("AUDIO", "COVER", "CREDITS", "RIGHTS", "AI_DISCLOSURE"))));
+        String spotify = detail + "/platforms/spotify";
+        var mail = ok(send(staff, "GET", spotify + "/mail-draft?submission=" + submission, null));
+        assertTrue(mail.path("subject").asString().contains("Spotify"));
+        assertTrue(mail.path("body").asString().contains("已补充标题"));
+        assertEquals(409, send(staff, "GET", spotify + "/mail-draft?submission=" + revision(submitted), null).statusCode());
+        String archive = spotify + "/package?submission=" + submission;
+        assertEquals(401, send(owner, "GET", archive, null).statusCode());
+        var files = archive(staff, archive);
+        assertTrue(files.get("release-audio.wav").startsWith("RIFF"));
+        assertEquals("spotify", json.readTree(files.get("metadata.json")).path("platform").asString());
+        assertFalse(files.get("metadata.json").contains("artist@example.test"));
+        assertFalse(files.containsKey("release-evidence.pdf"));
+        assertTrue(archive(staff, archive + "&includeEvidence=true").get("release-evidence.pdf").contains("replacement"));
+
         var sent = ok(send(staff, "PUT", detail + "/platforms/spotify", Map.of(
                 "revision", revision(approved), "progress", "DELIVERED", "recipient", "spotify@example.test",
                 "receipt", "test-spotify-1")));
+        var receipt = ok(send(staff, "PUT", spotify + "/receipt", Map.of(
+                "revision", revision(sent), "receipt", "platform-ack-2", "internalNote", "内部回执备注")));
+        assertEquals("RECEIPT", receipt.path("history").get(0).path("type").asString());
+        assertEquals("platform-ack-2", receipt.path("history").get(0).path("receipt").asString());
+        assertFalse(ok(send(owner, "GET", path, null)).toString().contains("platform-ack-2"));
         var live = ok(send(staff, "PUT", detail + "/platforms/spotify", Map.of(
-                "revision", revision(sent), "progress", "LIVE", "url", "https://example.test/spotify-release")));
-        ok(send(staff, "PUT", detail + "/platforms/qq", Map.of(
-                "revision", revision(live), "progress", "FAILED", "note", "测试渠道退回")));
+                "revision", revision(receipt), "progress", "LIVE", "url", "https://example.test/spotify-release")));
+        var failed = ok(send(staff, "PUT", detail + "/platforms/qq", Map.of(
+                "revision", revision(live), "progress", "FAILED", "note", "测试渠道退回",
+                "failure", "PLATFORM_REJECTED", "internalNote", "内部失败分类")));
+        assertEquals("PLATFORM_REJECTED", failed.path("history").get(0).path("details").path("failure").asString());
         var finished = ok(send(owner, "GET", path, null));
         assertEquals(id, finished.path("id").asString());
         var progress = new java.util.HashMap<String, String>();
         finished.path("platforms").forEach(platform -> progress.put(platform.path("id").asString(), platform.path("progress").asString()));
         assertEquals(Map.of("spotify", "LIVE", "qq", "FAILED"), progress);
         var review = ok(send(staff, "GET", detail, null));
-        assertEquals(5, review.path("history").size());
+        assertEquals(6, review.path("history").size());
         assertEquals("本机验收管理员", review.path("history").get(0).path("operator").asString());
         assertEquals(1, ok(send(staff, "GET", ADMIN + "/failed-deliveries", null)).path("items").size());
+        var retry = ok(send(staff, "PUT", detail + "/platforms/qq", Map.of(
+                "revision", revision(failed), "progress", "CHECKING", "internalNote", "内部：重试说明")));
+        assertEquals("CHECKING", retry.path("history").get(0).path("type").asString());
+        assertEquals("内部：重试说明", retry.path("history").get(0).path("details").path("internalNote").asString());
+        assertEquals(0, ok(send(staff, "GET", ADMIN + "/failed-deliveries", null)).path("items").size());
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_name LIKE 'distribution_%'", Integer.class));
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM payment_order", Integer.class));
         assertEquals(0, main.queryForObject("SELECT COUNT(*) FROM payment_webhook_inbox", Integer.class));
@@ -230,6 +279,30 @@ class DistributionLocalAcceptanceHttpTest {
     }
 
     private static long revision(JsonNode order) { return order.path("revision").asLong(); }
+
+    private JsonNode uploadEvidence(Browser browser, String path, JsonNode order, String mark) throws Exception {
+        String boundary = "dist-evidence-fixture";
+        String data = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"evidence.pdf\"\r\n"
+                + "Content-Type: application/pdf\r\n\r\n%PDF-1.4 " + mark + "\r\n--" + boundary + "--\r\n";
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path + "/files/EVIDENCE?revision=" + revision(order)))
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .header("X-XSRF-TOKEN", browser.csrf()).POST(HttpRequest.BodyPublishers.ofString(data)).build();
+        return ok(browser.client().send(request, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    private Map<String, String> archive(Browser staff, String path) throws Exception {
+        var response = staff.client().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, response.statusCode());
+        assertTrue(response.headers().firstValue("Content-Disposition").orElseThrow().contains(".zip"));
+        Map<String, String> files = new java.util.HashMap<>();
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(response.body()))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                files.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        return files;
+    }
 
     private Browser signInStaff() throws Exception {
         String identity = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
