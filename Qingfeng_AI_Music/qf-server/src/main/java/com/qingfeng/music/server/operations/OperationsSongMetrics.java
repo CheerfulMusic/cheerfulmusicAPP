@@ -8,6 +8,8 @@ import java.util.Locale;
 import java.util.Optional;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -21,7 +23,8 @@ class OperationsSongMetrics {
     private static final String RELEASES = """
             SELECT r.id song_id,r.title title,r.creator_id owner_id,p.stage_name artist,r.published_at sort_at,
                    COALESCE(m.plays,0) real_plays,
-                   (SELECT COUNT(*) FROM discover_song_like l WHERE l.release_id=r.id AND l.release_version=r.version) real_likes
+                   (SELECT COUNT(*) FROM discover_song_like l
+                    WHERE l.release_id=r.id%s AND l.release_version=r.version) real_likes
             FROM artist_song_release r JOIN artist_profile p ON p.creator_id=r.creator_id
             JOIN music_work w ON w.id=r.work_id
             LEFT JOIN hot_song_metric m ON m.track_id=CONCAT('discover:',r.id)
@@ -57,11 +60,16 @@ class OperationsSongMetrics {
     private final JdbcTemplate db;
     private final SongMetricAdjustments metrics;
     private final Optional<EditorialUploads> uploads;
+    private final String releases;
 
-    OperationsSongMetrics(JdbcTemplate db, SongMetricAdjustments metrics, Optional<EditorialUploads> uploads) {
+    OperationsSongMetrics(JdbcTemplate db, SongMetricAdjustments metrics, Optional<EditorialUploads> uploads,
+                          Environment environment) {
         this.db = db;
         this.metrics = metrics;
         this.uploads = uploads;
+        // Match the collation of the indexed like ID on MySQL. The H2 test profile uses plain equality.
+        this.releases = RELEASES.formatted(environment.acceptsProfiles(Profiles.of("mysql"))
+                ? " COLLATE utf8mb4_0900_ai_ci" : "");
     }
 
     Page search(Source source, String query, String owner, int page) {
@@ -93,7 +101,7 @@ class OperationsSongMetrics {
         if (source == Source.UPLOAD && uploads.isEmpty())
             throw new Unavailable("当前环境尚未开启运营上传曲库");
         var base = switch (source) {
-            case RELEASE -> RELEASES;
+            case RELEASE -> releases;
             case SHARE -> SHARES;
             case UPLOAD -> UPLOADS;
             default -> throw new IllegalStateException("Unsupported metric source");
