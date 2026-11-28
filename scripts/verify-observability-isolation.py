@@ -28,20 +28,20 @@ def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False
 def search(query):
     request=urllib.request.Request('http://127.0.0.1:19210/otel-v1-apm-span*/_search',data=json.dumps(query).encode(),headers={'Content-Type':'application/json'})
     return json.load(urllib.request.urlopen(request,timeout=10))
-def wait_trace(trace):
+def wait_trace(trace,condition=None):
     until=time.monotonic()+60
     while time.monotonic()<until:
         data,_=api(18081,'/api/app/analytics/traces/'+trace,expected=200 if search({'query':{'bool':{'filter':[{'term':{'traceId':trace}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}},'size':0})['hits']['total']['value'] else 404,quiet=True)
-        if data.get('trace'):return data
+        if data.get('trace') and (condition is None or condition(data)):return data
         time.sleep(.5)
     raise AssertionError('Trace not stored within 60 seconds')
 
-def settle_trace(trace):
+def settle_trace(trace,minimum):
     # A PIT is a snapshot. Wait for ingestion to settle before checking every page of this fixture.
-    previous=-1;stable=0;until=time.monotonic()+30
+    previous=-1;stable=0;until=time.monotonic()+60
     while time.monotonic()<until:
         count=search({'size':0,'query':{'term':{'traceId':trace}}})['hits']['total']['value']
-        stable=stable+1 if count==previous and count>0 else 0;previous=count
+        stable=stable+1 if count==previous and count>=minimum else 0;previous=count
         if stable>=3:return
         time.sleep(1)
     raise AssertionError('Fixture trace ingestion did not settle')
@@ -71,17 +71,19 @@ try:
     task_data,headers=api(18081,'/api/app/observability-isolation/tasks','POST',token=grant,csrf=csrf)
     task_trace=next(v for k,v in headers.items() if k.lower()=='x-qf-trace-id')
     traces.append(task_trace)
-    wait_trace(sql_trace);settle_trace(sql_trace)
+    # 211 SQL calls + 211 acquisitions + controller, service and HTTP root.
+    # A quiet partial batch is not evidence that ingestion has completed.
+    wait_trace(sql_trace);settle_trace(sql_trace,425)
     first_detail=wait_trace(sql_trace);all_spans=list(first_detail['trace']['spans']);cursor=first_detail.get('nextSpanCursor');pages=1
     while cursor:
         more=api(18081,'/api/app/analytics/traces/'+sql_trace+'?spanCursor='+urllib.parse.quote(cursor,safe=''))[0];all_spans.extend(more['trace']['spans']);cursor=more.get('nextSpanCursor');pages+=1
     check('long SQL trace paginated without duplicate or truncated steps',pages>1 and len(all_spans)==len({s['id'] for s in all_spans}) and sum(s['kind']=='SQL' for s in all_spans)>=211)
     check('connection acquisition spans captured separately',any(s['kind']=='CONNECTION' for s in all_spans))
     check('stable SQL fingerprints present',any(len(s.get('sqlFingerprint',''))==64 for s in all_spans))
-    work_spans=wait_trace(works_trace)['trace']['spans']
+    work_spans=wait_trace(works_trace,lambda d:any('WorkService.list' in s['name'] for s in d['trace']['spans']) and any(s['kind']=='MAPPER' for s in d['trace']['spans']) and any(s['kind']=='SQL' for s in d['trace']['spans']))['trace']['spans']
     check('targeted business method boundary captured',any('WorkService.list' in s['name'] for s in work_spans))
     check('Mapper overhead is distinct from JDBC SQL timing',any(s['kind']=='MAPPER' for s in work_spans) and any(s['kind']=='SQL' for s in work_spans))
-    check('external HTTP child captured',any(s['kind']=='SPAN_KIND_CLIENT' for s in wait_trace(external_trace)['trace']['spans']))
+    check('external HTTP child captured',any(s['kind']=='SPAN_KIND_CLIENT' for s in wait_trace(external_trace,lambda d:any(s['kind']=='SPAN_KIND_CLIENT' for s in d['trace']['spans']))['trace']['spans']))
     check('security rejection status stored',wait_trace(rejected_trace)['trace']['status']==403)
     check('failed request status stored',wait_trace(failed_trace)['trace']['status']==500)
     wait_trace(task_trace)
