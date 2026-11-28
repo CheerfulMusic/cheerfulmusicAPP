@@ -349,10 +349,12 @@ class OperationsWorkflowHttpTest {
         assertEquals("Ace007", originals.get(2).path("artist").asText());
         var originalRefs = new ArrayList<JsonNode>();
         for (var song : originals) {
-            if (!song.path("ref").path("id").asText().startsWith("nyc-summit-")) break;
+            String trackId = song.path("ref").path("id").asText();
+            if (!trackId.startsWith("nyc-summit-")) break;
             assertFalse(song.path("artist").asText().isBlank());
-            assertTrue(song.path("audio").asText().endsWith("-original.mp3"));
-            assertTrue(song.path("cover").asText().matches("/media/recommendations/nyc-summit-.+-artwork-[a-f0-9]{12}-cover\\.jpg"));
+            String prefix = "/media/recommendations/" + trackId;
+            assertTrue(song.path("audio").asText().matches(prefix + "-[a-f0-9]{12}-original\\.mp3"));
+            assertTrue(song.path("cover").asText().matches(prefix + "(?:-artwork)?-[a-f0-9]{12}-cover\\.jpg"));
             originalRefs.add(song.path("ref"));
         }
         var baseline = Map.of("enabled", true, "items", originalRefs);
