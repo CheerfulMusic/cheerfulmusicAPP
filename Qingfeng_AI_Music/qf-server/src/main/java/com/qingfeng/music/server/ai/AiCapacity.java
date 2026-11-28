@@ -18,6 +18,9 @@ public final class AiCapacity {
         Arrays.stream(environment.getProperty("qingfeng.ai.capacity.worker-lanes", "").split(","))
             .map(String::trim).filter(lane -> !lane.isEmpty())
             .map(lane -> Lane.valueOf(lane.toUpperCase(Locale.ROOT))).forEach(workers::add);
+        // Every API and orchestrator can enqueue work, including processes with no execution lanes.
+        // Reject a bad deployment property before any accepted work can be marked failed.
+        for (Lane lane : Lane.values()) limits(lane);
     }
 
     public boolean runs(Lane lane) {
