@@ -174,6 +174,7 @@ def deploy():
         contract=json.loads((STAGE/'release-contract.json').read_text())
         assert before_contract['sourceCommit']==plan['baselineCommit']
         assert contract['sourceCommit']==source and contract['migrations']==before_contract['migrations']
+        assert contract.get('moduleMigrations', {}) == before_contract.get('moduleMigrations', {})
         assert sql("SELECT COUNT(*) FROM qingfeng_music.flyway_schema_history WHERE success=0").strip()==b'0'
         assert len(sql(HISTORY).splitlines())==len(contract['migrations'])
         verify_release(old)
