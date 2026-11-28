@@ -675,7 +675,8 @@ def build(workspace, baseline, java_home, cache_root, isolated_mysql_cohort=None
     (metadata / "release-commit.txt").write_text(source["sourceCommit"] + "\n", encoding="utf-8")
     epoch = git(workspace, "show", "-s", "--format=%ct", source["sourceCommit"])
     backend_env = {**env, **backend_settings}
-    execute("backendVerify", [mvn, "-o", "-B", "-ntp", "--settings", str(empty),
+    execute("backendVerify", [mvn, "-o", "-B", "-ntp",
+              "--settings", str(empty), "--global-settings", str(empty),
               "-Dmaven.repo.local=" + str(cache_root / "maven"), "-Duser.home=" + str(home),
               "-Dproject.build.outputTimestamp=" + epoch, "clean", "verify"], export / "Qingfeng_AI_Music",
             child_env=backend_env, redactions=backend_secrets)
