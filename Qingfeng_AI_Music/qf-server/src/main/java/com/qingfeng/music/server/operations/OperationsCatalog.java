@@ -14,6 +14,7 @@ final class OperationsCatalog implements EditorialCatalog {
     private static final List<Track> SUMMIT_TRACKS = List.of(
             summit("avenue-at-4-am", "Avenue at 4 AM", "Ace007"),
             summit("crosstown-at-three", "Crosstown at Three", "Ace007"),
+            summit("iron-and-steam", "Iron and Steam", "Ace007"),
             summit("you-and-me", "You and Me", "aug1566"),
             summit("new-york-feel-right", "New York feel right", "aug1566"),
             summit("welcome-to-new-york", "Welcome to New York", "aug1566"),
