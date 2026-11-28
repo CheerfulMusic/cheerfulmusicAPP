@@ -318,6 +318,18 @@ class SummitSchedulingMySqlTest {
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND ended_at IS NULL",Integer.class,task));
     }
 
+    @Test void invalidLyricsBacklogRejectsEvenAnApiOnlyInstanceAtStartup() {
+        var env=new StandardEnvironment();
+        var props=new java.util.HashMap<String,Object>();
+        props.put("qingfeng.ai.capacity.worker-lanes","");
+        props.put("qingfeng.ai.capacity.lyrics.backlog","2000");
+        env.getPropertySources().addFirst(new MapPropertySource("deployment",props));
+        assertThrows(IllegalArgumentException.class,()->new com.qingfeng.music.server.ai.AiCapacity(env));
+        props.put("qingfeng.ai.capacity.lyrics.backlog","1000");
+        var settings=new com.qingfeng.music.server.ai.AiCapacity(env);
+        assertEquals(1000,settings.limits(com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Lane.LYRICS).backlog());
+    }
+
     private MyBatisExecutionRepository repository(){
         return new MyBatisExecutionRepository(mapper).withCredits(db,tx,null).shareVocalAccountLimits(true);
     }
