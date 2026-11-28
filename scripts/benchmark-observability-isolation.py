@@ -1,5 +1,5 @@
 """Persistent-connection HTTP comparison on the two dedicated test instances, never ports 8080/5173."""
-import argparse, base64, concurrent.futures, hashlib, http.client, json, math, pathlib, secrets, statistics, subprocess, threading, time, uuid
+import argparse, base64, concurrent.futures, hashlib, http.client, json, math, pathlib, secrets, statistics, subprocess, threading, time, urllib.request, uuid
 parser=argparse.ArgumentParser();parser.add_argument('--runtime',default='D:/it_ai/qf-observability-isolation');parser.add_argument('--enabled-port',type=int,choices=[18081,18082],default=18081);parser.add_argument('--requests',type=int,default=1000);parser.add_argument('--concurrency',type=int,default=8);args=parser.parse_args()
 if not 100<=args.requests<=5000 or not 1<=args.concurrency<=16:raise SystemExit('Unsafe load arguments')
 runtime=pathlib.Path(args.runtime).resolve()
@@ -17,7 +17,7 @@ for _ in range(max(32,math.ceil((args.requests*3+1000)/140))):
     statements.append(f"INSERT INTO creator(id,created_at) VALUES ('{creator}',CURRENT_TIMESTAMP);")
     statements.append(f"INSERT INTO creator_session(token_hash,creator_id,expires_at) VALUES ('{digest(session)}','{creator}',TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP));")
     statements.append(f"INSERT INTO diagnostic_authorization(subject_id,creator_id,token_hash,expires_at) VALUES ('{subject}','{creator}','{digest(grant)}',TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP));")
-    users.append({'creator':creator,'session':session,'grant':grant})
+    users.append({'creator':creator,'session':session,'grant':grant,'subject':subject})
 fixture_sql('\n'.join(statements))
 thread=threading.local()
 def invoke(port,enabled,index):
@@ -41,4 +41,18 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool
         for key in ['p95Ms','p99Ms']:row[key+'Increase']=row['enabled'][key]/row['disabled'][key]-1
         row['throughputDecrease']=1-row['enabled']['requestsPerSecond']/row['disabled']['requestsPerSecond'];report['rounds'].append(row);print(json.dumps(row),flush=True)
 report['meetsInitialBudget']=all(row['p95MsIncrease']<=.05 and row['p99MsIncrease']<=.05 and row['throughputDecrease']<=.05 for row in report['rounds'])
+expected=1000+args.requests*3;collected=0;deadline=time.monotonic()+90
+while time.monotonic()<deadline:
+    body={'size':0,'query':{'bool':{'filter':[{'terms':{'span.attributes.qf@diagnostic@subject':[u['subject'] for u in users]}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}}}
+    try:
+        request=urllib.request.Request('http://127.0.0.1:19210/otel-v1-apm-span*/_search',data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+        response=json.load(urllib.request.urlopen(request,timeout=5))
+        if response.get('timed_out') or response.get('_shards',{}).get('failed',0):raise RuntimeError('Incomplete search')
+        collected=response['hits']['total']['value']
+        if collected==expected:break
+    except (OSError,ValueError,KeyError,RuntimeError):pass
+    time.sleep(.5)
+report.update({'expectedCollectedRequests':expected,'collectedRequests':collected,'deliveryConfirmed':collected==expected})
+report['meetsInitialBudget']=report['meetsInitialBudget'] and report['deliveryConfirmed']
+fixture_sql("UPDATE diagnostic_authorization SET revoked_at=CURRENT_TIMESTAMP,purge_after=TIMESTAMPADD(HOUR,25,CURRENT_TIMESTAMP) WHERE creator_id IN ("+','.join("'"+u['creator']+"'" for u in users)+');')
 target=runtime/'benchmark.json';target.write_text(json.dumps(report,indent=2));print('Initial budget passed:',report['meetsInitialBudget'],'Report:',target,flush=True)
