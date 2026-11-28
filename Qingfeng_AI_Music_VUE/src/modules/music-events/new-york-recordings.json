@@ -88,5 +88,14 @@
     "createdAt": "2026-11-27T15:39:09.313512Z",
     "audio": "/media/recommendations/nyc-summit-you-and-me-455496d7a37a-original.mp3",
     "cover": "/media/recommendations/nyc-summit-you-and-me-artwork-696b37216279-cover.jpg"
+  },
+  {
+    "id": "nyc-summit-iron-and-steam",
+    "title": "Iron and Steam",
+    "credit": "Ace007",
+    "durationSeconds": 253.04,
+    "createdAt": "2026-11-27T16:31:32.331576Z",
+    "audio": "/media/recommendations/nyc-summit-iron-and-steam-cfa3642f9867-original.mp3",
+    "cover": "/media/recommendations/nyc-summit-iron-and-steam-6e69c519f13c-cover.jpg"
   }
 ]

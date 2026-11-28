@@ -55,6 +55,8 @@ public final class RecommendationSamples {
     }
 
     private static final Map<String, String> OBJECTS = Map.ofEntries(
+        Map.entry("recommendations/nyc-summit-iron-and-steam-cfa3642f9867-original.mp3", "qingfeng/recommendation-samples/20261128/original/cfa3642f9867/nyc-summit-iron-and-steam-cfa3642f9867-original.mp3"),
+        Map.entry("recommendations/nyc-summit-iron-and-steam-6e69c519f13c-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/6e69c519f13c/nyc-summit-iron-and-steam-6e69c519f13c-cover.jpg"),
         Map.entry("recommendations/nyc-summit-avenue-at-4-am-artwork-07a702c75de4-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/07a702c75de4/nyc-summit-avenue-at-4-am-artwork-07a702c75de4-cover.jpg"),
         Map.entry("recommendations/nyc-summit-crosstown-at-three-artwork-2fcbcba5717b-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/2fcbcba5717b/nyc-summit-crosstown-at-three-artwork-2fcbcba5717b-cover.jpg"),
         Map.entry("recommendations/nyc-summit-you-and-me-artwork-696b37216279-cover.jpg", "qingfeng/recommendation-samples/20261128/cover/696b37216279/nyc-summit-you-and-me-artwork-696b37216279-cover.jpg"),
