@@ -35,3 +35,11 @@
 ## 本地真实 MySQL 验证
 
 `SummitSchedulingMySqlTest` 只连接回环 57xxx 端口的指定空库，并校验服务器 UUID。使用同版 MySQL 8.0.46，执行对应 Git 版本自带的 Flyway 迁移；不启动供应商，不向生产库写入夹具。Maven 只选此专项以遵守本轮禁用 Mock 的要求。覆盖重复接单、多个 Worker 竞争、未知回执围栏、明确拒绝后的延后、账号速率、每日文本限额及音频地址授权。请在新建的隔离空库中设置 `qf.summit.mysql-port`、`qf.summit.mysql-schema` 与 `qf.summit.mysql-uuid`，再执行 `mvn -Dtest=SummitSchedulingMySqlTest -Dsurefire.failIfNoSpecifiedTests=false verify`。
+
+## 音频归档
+
+归档进程按任务租约领取 `SAVING` 状态的任务。领取和写入本次 `ARCHIVE` 尝试处于同一事务。Worker 中断后，下一个领取者标记前次尝试为 `UNKNOWN / WORKER_INTERRUPTED`，再核对已登记候选的长度和 SHA-256。任务完成或重试与本次尝试的结算在同一事务内提交。已登记的候选按 `(generation_task_id, candidate_key)` 复用，容量按实际落盘字节随资产登记一次提交。数据库提交结果不明时保留可能已引用的私有文件供恢复。
+
+`SUMMIT_ARCHIVE_PREFETCH_WORKERS` 默认为 0。在归档 Worker 上设为 1 至 16 可在保存主候选时提前下载第二个候选。每个预读占用最多 20 MiB 临时空间。池满时回到顺序下载。暂存目录使用 `qingfeng.media.staging-directory`。候选按原顺序登记，每个成品保留完整性校验。扩容时同时查看最老待归档任务的年龄、成功归档速率、源站下载、OSS 上传与完整性回读的带宽，以及暂存磁盘余量。在同规格 Worker 上做对照后再扩大启用范围。回退时可把预读设为 0，并让原 Worker 退出或交还租约。
+
+2026-11-28 的真实验收发现香港 OSS 的对象 ACL 与 Bucket ACL 均为 `private`，Bucket Policy 仍允许匿名读取，授权范围覆盖生产音频前缀。独立验收前缀中的示例录音返回了真实音频字节。活动发布前应收窄匿名授权，公开素材按用途单独授权，私有作品由受权的应用或 CDN 回源。用一份确认存在的自有示例同时验证作者能播放、其他账号无法播放、匿名源站返回 403，并检查公开首页的样本播放。源站及 CDN 策略变更需要单独的生产授权。

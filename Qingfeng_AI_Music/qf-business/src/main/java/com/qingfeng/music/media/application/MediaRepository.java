@@ -24,6 +24,10 @@ public interface MediaRepository extends com.qingfeng.music.media.api.MediaCapac
     Stored insertGenerated(Asset asset,String storageKey,String task);
     boolean reserve(String work,long bytes,long capacity);
     void release(String work,long bytes);
+    /** A cheap admission check. The registration transaction enforces the actual byte limit. */
+    boolean hasRoom(String work, long capacity);
+    Stored registerWithinCapacity(Asset asset, String key, String task, String candidate,
+            com.qingfeng.music.generation.application.port.MusicProvider.AudioInfo source, long capacity);
     /** 文件已经写完；实现必须原子登记、选用与结算容量。提交未知不能补偿删除。 */
     default Stored register(Asset asset,String key,String task,long reserved){
         Stored effective;

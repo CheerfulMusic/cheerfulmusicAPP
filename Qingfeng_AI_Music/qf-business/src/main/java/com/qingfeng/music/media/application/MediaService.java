@@ -82,16 +82,20 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
         return save(work,origin,task,input,"primary",null);
     }
     private Asset save(String work,String origin,String task,InputStream input,String candidate,com.qingfeng.music.generation.application.port.MusicProvider.AudioInfo source){
-        // 先原子预留单文件最大容量，阻止并发上传绕过总量限制；只结算实际登记成功的字节。
-        if(!repository.reserve(work,MAX_AUDIO,capacity))throw new DomainException("STORAGE_QUOTA_EXCEEDED","作品音频容量不足，请联系维护人员扩容");
+        // Concurrent deliveries of the same generated candidate may reuse the winner even at full quota.
+        if(task==null && !repository.hasRoom(work,capacity))throw new DomainException("STORAGE_QUOTA_EXCEEDED","作品音频容量不足，请联系维护人员扩容");
         MediaFileStore.Saved saved=null;boolean registering=false,rollback=false;MediaRepository.Stored effective=null;
         try{
             saved=task==null?files.save(input):files.save(input,(stage,nanos)->logArchiveStep(task,candidate,stage,nanos));
             var asset=new Asset(UUID.randomUUID().toString(),work,origin,saved.contentType(),saved.size(),saved.sha256(),Instant.now());
             registering=true;
             long registrationStarted=System.nanoTime();
-            try{effective=task==null?repository.register(asset,saved.key(),null,MAX_AUDIO):repository.registerCandidate(asset,saved.key(),task,MAX_AUDIO,candidate,source);}
-            catch(MediaRepository.RegistrationFailure error){rollback=error.rolledBack();throw error;}
+            try{effective=repository.registerWithinCapacity(asset,saved.key(),task,candidate,source,capacity);}
+            catch(MediaRepository.RegistrationFailure error){
+                rollback=error.rolledBack();
+                if(rollback && error.getCause() instanceof DomainException domain) throw domain;
+                throw error;
+            }
             finally{if(task!=null)logArchiveStep(task,candidate,MediaFileStore.Stage.REGISTER,System.nanoTime()-registrationStarted);}
             if (task != null && !intact(effective)) {
                 if (effective.storageKey().equals(saved.key())) throw new IOException("新归档未通过完整性核验");
@@ -104,11 +108,10 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
             throw failure;
         }
         finally{
-            // 只有从未登记或事务明确回滚时才退额并删文件；提交未知保留文件与预留供核对。
+            // A lost commit acknowledgement may refer to a durable asset. Keep its bytes for recovery.
             boolean compensate=!registering||rollback;
             try{if(saved!=null&&(compensate||effective!=null&&!effective.storageKey().equals(saved.key())))files.discard(saved.key());}
             catch(IOException cleanup){/* 孤儿文件由停机维护扫描隔离，避免覆盖原始数据库错误。 */}
-            finally{if(compensate)repository.release(work,MAX_AUDIO);}
         }
     }
     private void logArchiveStep(String task,String candidate,MediaFileStore.Stage stage,long nanos){

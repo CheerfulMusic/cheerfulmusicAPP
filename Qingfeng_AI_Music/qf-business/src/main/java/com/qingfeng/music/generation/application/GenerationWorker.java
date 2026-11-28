@@ -32,6 +32,8 @@ public final class GenerationWorker implements AutoCloseable {
     private AudioReferenceClips references=AudioReferenceClips.NONE;
     public GenerationWorker withAudioReferences(AudioReferenceClips clips){references=java.util.Objects.requireNonNull(clips);return this;}
     private AudioCandidates candidates;
+    private ArchiveReadAhead archiveReadAhead;
+    public GenerationWorker withArchiveReadAhead(ArchiveReadAhead value) { archiveReadAhead=value; return this; }
     private Duration pollInterval=Duration.ofSeconds(10);
     public GenerationWorker withPollingInterval(Duration interval) {
         if(interval.compareTo(Duration.ofSeconds(1))<0 || interval.compareTo(Duration.ofMinutes(5))>0)
@@ -113,7 +115,10 @@ public final class GenerationWorker implements AutoCloseable {
         }
     }
 
-    @Override public void close() { heartbeats.shutdownNow(); }
+    @Override public void close() {
+        heartbeats.shutdownNow();
+        if (archiveReadAhead != null) archiveReadAhead.close();
+    }
 
     private void submit(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
@@ -212,8 +217,8 @@ public final class GenerationWorker implements AutoCloseable {
 
     private void save(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
-        String attempt=repository.attempt(task.id(),"ARCHIVE",now());
         String candidate="primary";
+        ArchiveReadAhead.Pending prefetched = null;
         try {
             String asset=null;
             var tracks=candidates==null?java.util.List.<AudioCandidates.Candidate>of():candidates.get(task.id());
@@ -222,17 +227,25 @@ public final class GenerationWorker implements AutoCloseable {
                 if(asset==null)try(var input=download(task.id(),candidate,execution.audioUrl())){
                     asset=archive.store(task.id(),task.workId(),input);
                 }
-            }else for(var track:tracks){
+            }else for(int index=0; index<tracks.size(); index++){
+                var track=tracks.get(index);
                 candidate=track.key();
                 String saved=archive.existingCandidate(task.id(),candidate).orElse(null);
-                if(saved==null)try(var input=download(task.id(),candidate,track.audio().audioUrl())){
-                    saved=archive.storeCandidate(task.id(),task.workId(),candidate,track.audio(),input);
+                if(saved==null){
+                    if (index==0 && candidate.equals("primary") && tracks.size()>1 && archiveReadAhead!=null
+                            && execution.archiveAttempts()==0) {
+                        var next=tracks.get(1);
+                        prefetched=archiveReadAhead.tryStart(() -> download(task.id(),next.key(),next.audio().audioUrl()));
+                    }
+                    ArchiveReadAhead.Source source=() -> download(task.id(),track.key(),track.audio().audioUrl());
+                    try(var input=index==1 && prefetched!=null ? prefetched.open(source) : source.open()){
+                        saved=archive.storeCandidate(task.id(),task.workId(),candidate,track.audio(),input);
+                    }
                 }
                 if(candidate.equals("primary"))asset=saved;
             }
             if(asset==null)throw new IllegalStateException("主候选音频未保存");
             repository.succeeded(task.id(),token,asset,now());
-            repository.finishAttempt(attempt,"COMPLETED",null,now());
         } catch (Exception error) {
             var downloadFailure=findCause(error,AudioDownloader.DownloadFailure.class);
             var uploadFailure=findCause(error,MediaFileStore.UploadFailure.class);
@@ -241,7 +254,6 @@ public final class GenerationWorker implements AutoCloseable {
             if(refresh&&execution.providerTaskId()!=null)refreshArchiveLinks(execution,bound);
             int attempts=execution.archiveAttempts()+1;
             repository.archiveFailed(task.id(),token,attempts,attempts>=maxArchiveAttempts,now(),now().plusSeconds(Math.min(300,15L<<Math.min(4,attempts))));
-            repository.finishAttempt(attempt,"RETRY","AUDIO_ARCHIVE_FAILED",now());
             String reason=downloadFailure!=null?"DOWNLOAD_"+downloadFailure.problem()
                 :uploadFailure!=null?"OSS_UPLOAD"
                 :error instanceof MediaRepository.RegistrationFailure?"REGISTER"
@@ -249,6 +261,8 @@ public final class GenerationWorker implements AutoCloseable {
                 :"ARCHIVE_INTERNAL";
             LOG.warning("music_task task="+task.id()+" phase=ARCHIVE code=AUDIO_ARCHIVE_FAILED exception="
                 +error.getClass().getSimpleName()+" candidate="+candidate+" reason="+reason);
+        } finally {
+            if (prefetched!=null) prefetched.close();
         }
     }
     private void refreshArchiveLinks(ExecutionRepository.Execution execution,MusicProvider bound){

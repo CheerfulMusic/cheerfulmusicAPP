@@ -19,6 +19,7 @@ qingfeng.generation.scheduler-enabled=${SUMMIT_MUSIC_WORKER:false}
 qingfeng.generation.submit-workers=${SUMMIT_SUBMIT_THREADS:0}
 qingfeng.generation.query-workers=${SUMMIT_QUERY_THREADS:0}
 qingfeng.generation.archive-workers=${SUMMIT_ARCHIVE_THREADS:0}
+qingfeng.generation.archive-prefetch-workers=${SUMMIT_ARCHIVE_PREFETCH_WORKERS:0}
 qingfeng.generation.vocal-adjustment-worker-enabled=${SUMMIT_VOCAL_WORKER:false}
 qingfeng.quick.accept-enabled=true
 qingfeng.quick.local-execution-enabled=false

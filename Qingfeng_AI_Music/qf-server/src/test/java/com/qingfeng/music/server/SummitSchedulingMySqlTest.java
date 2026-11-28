@@ -55,6 +55,7 @@ class SummitSchedulingMySqlTest {
     private TransactionTemplate tx;
     private ExecutionMapper mapper;
     private WorkMapper workMapper;
+    private com.qingfeng.music.infrastructure.persistence.media.MediaMapper mediaMapper;
 
     @BeforeAll void openDedicatedDatabase() throws Exception {
         String port=System.getProperty("qf.summit.mysql-port","");
@@ -78,9 +79,11 @@ class SummitSchedulingMySqlTest {
         factory.getConfiguration().setMapUnderscoreToCamelCase(true);
         factory.getConfiguration().addMapper(ExecutionMapper.class);
         factory.getConfiguration().addMapper(WorkMapper.class);
+        factory.getConfiguration().addMapper(com.qingfeng.music.infrastructure.persistence.media.MediaMapper.class);
         var session=new SqlSessionTemplate(factory);
         mapper=session.getMapper(ExecutionMapper.class);
         workMapper=session.getMapper(WorkMapper.class);
+        mediaMapper=session.getMapper(com.qingfeng.music.infrastructure.persistence.media.MediaMapper.class);
     }
 
     @AfterAll void close(){if(pool!=null)pool.close();}
@@ -253,6 +256,66 @@ class SummitSchedulingMySqlTest {
         assertFalse(archive.matchesRecordedUrl(task,"primary",url.toLowerCase(java.util.Locale.ROOT)));
         assertFalse(archive.matchesRecordedUrl(task,"other",url));
         assertFalse(archive.matchesRecordedUrl(id(),"primary",url));
+    }
+
+    @Test void archiveChargesActualBytesOnceAndRollsBackAnOverCapacityCandidate(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        String work=work(), task=insertTask(work,"kie-suno:quota");
+        var repo=new com.qingfeng.music.infrastructure.persistence.media.MyBatisMediaRepository(mediaMapper,tx.getTransactionManager());
+        long limit=20L*1024*1024;
+        var media=new com.qingfeng.music.media.application.MediaService(new WorkService(new MyBatisWorkRepository(workMapper)),
+                repo,new com.qingfeng.music.infrastructure.storage.LocalMediaFileStore(directory),limit);
+        var format=new javax.sound.sampled.AudioFormat(8000,16,1,true,false);
+        var bytes=new java.io.ByteArrayOutputStream();
+        try(var pcm=new javax.sound.sampled.AudioInputStream(new java.io.ByteArrayInputStream(new byte[16000]),format,8000)){
+            javax.sound.sampled.AudioSystem.write(pcm,javax.sound.sampled.AudioFileFormat.Type.WAVE,bytes);
+        }
+        byte[] wav=bytes.toByteArray();
+        db.update("UPDATE creator SET media_bytes=? WHERE id=?",limit-wav.length-1,work);
+        var start=new CountDownLatch(1);
+        var pool=Executors.newFixedThreadPool(4);
+        try {
+            var copies=new ArrayList<java.util.concurrent.Future<String>>();
+            for(int i=0;i<4;i++) copies.add(pool.submit(()->{
+                start.await();
+                return media.storeCandidate(task,work,"primary",null,new java.io.ByteArrayInputStream(wav));
+            }));
+            start.countDown();
+            var ids=new HashSet<String>();
+            for(var copy:copies) ids.add(copy.get(20,TimeUnit.SECONDS));
+            assertEquals(1,ids.size());
+            assertEquals(limit-1,db.queryForObject("SELECT media_bytes FROM creator WHERE id=?",Long.class,work));
+            String id=ids.iterator().next();
+            assertEquals(id,media.existingCandidate(task,"primary").orElseThrow());
+            var denied=assertThrows(DomainException.class,()->media.storeCandidate(task,work,"alternate",null,new java.io.ByteArrayInputStream(wav)));
+            assertEquals("STORAGE_QUOTA_EXCEEDED",denied.code());
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM media_asset WHERE generation_task_id=?",Integer.class,task));
+            assertEquals(limit-1,db.queryForObject("SELECT media_bytes FROM creator WHERE id=?",Long.class,work));
+            try(var objects=java.nio.file.Files.list(directory)){assertEquals(1,objects.count());}
+        } finally {pool.shutdownNow();}
+    }
+
+    @Test void recoveredArchiveOwnsItsAttemptAndSettlesItWithTheTask() {
+        String queue="kie-suno:reclaim", work=work(), task=insertTask(work,queue);
+        db.update("UPDATE generation_task SET status='SAVING' WHERE id=?",task);
+        var repo=repository();
+        var now=Instant.now().plusSeconds(2);
+        String expired=id(), active=id(), last=id();
+        assertTrue(repo.claim(queue,expired,now,now.plusSeconds(2),ExecutionRepository.Phase.ARCHIVE,3).isPresent());
+        var next=now.plusSeconds(3);
+        assertTrue(repo.claim(queue,active,next,next.plusSeconds(4),ExecutionRepository.Phase.ARCHIVE,3).isPresent());
+        repo.archiveFailed(task,expired,5,true,next,next);
+        repo.succeeded(task,expired,id(),next);
+        assertEquals("UNKNOWN",db.queryForObject("SELECT outcome FROM generation_attempt WHERE id=? AND error_code='WORKER_INTERRUPTED' AND ended_at IS NOT NULL",String.class,expired));
+        assertEquals("STARTED",db.queryForObject("SELECT outcome FROM generation_attempt WHERE id=?",String.class,active));
+        repo.archiveFailed(task,active,1,false,next,next);
+        assertEquals("RETRY",db.queryForObject("SELECT outcome FROM generation_attempt WHERE id=? AND ended_at IS NOT NULL",String.class,active));
+        repo.release(task,active);
+        assertTrue(repo.claim(queue,last,next,next.plusSeconds(4),ExecutionRepository.Phase.ARCHIVE,3).isPresent());
+        repo.succeeded(task,last,id(),next);
+        assertEquals("SUCCEEDED",db.queryForObject("SELECT status FROM generation_task WHERE id=?",String.class,task));
+        assertEquals("COMPLETED",db.queryForObject("SELECT outcome FROM generation_attempt WHERE id=? AND ended_at IS NOT NULL",String.class,last));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND ended_at IS NULL",Integer.class,task));
     }
 
     private MyBatisExecutionRepository repository(){

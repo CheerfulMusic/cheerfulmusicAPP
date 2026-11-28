@@ -57,6 +57,11 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             if(!allowSubmission && phase==Phase.ANY)candidates=mapper.candidates(provider,now,phase.name(),false);
             for(String id:candidates) if(mapper.claim(id,provider,phase.name(),allowSubmission,token,now,until)==1) {
                 var row=mapper.find(id);
+                if ("SAVING".equals(row.status)) {
+                    // The task row is locked by this claim. Its new lease owns exactly one archive attempt.
+                    mapper.interruptArchiveAttempts(id, now);
+                    mapper.attempt(token, id, "ARCHIVE", now);
+                }
                 return Optional.of(new Execution(MyBatisTaskRepository.toTask(row),row.providerTaskId,row.audioUrl,row.submitAttempts,row.archiveAttempts,row.queryFailures,token));
             }
             return Optional.empty();
@@ -94,20 +99,35 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     public void review(String task,String token,String code,Instant now,Instant next){mapper.review(task,token,code,now,next);}
     public void saving(String task,String token,String url,Instant now) { mapper.saving(task,token,url,now); }
     public void refreshAudioUrl(String task,String token,String url){mapper.refreshUrl(task,token,url);}
-    public void archiveFailed(String task,String token,int attempts,boolean terminal,Instant now,Instant next) { mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next); }
+    public void archiveFailed(String task,String token,int attempts,boolean terminal,Instant now,Instant next) {
+        if (transactions==null) { mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next); return; }
+        transactions.executeWithoutResult(tx -> {
+            if (mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next)==1)
+                mapper.finishArchiveAttempt(task,token,terminal?"FAILED":"RETRY","AUDIO_ARCHIVE_FAILED",now);
+        });
+    }
     public void succeeded(String task,String token,String asset,Instant now) {
-        if(transactions==null||lyricFreeAllowance==null){mapper.succeeded(task,token,asset,now);return;}
+        if (transactions==null) { mapper.succeeded(task,token,asset,now); return; }
         transactions.executeWithoutResult(tx->{
+            if (lyricFreeAllowance==null) {
+                if (mapper.succeeded(task,token,asset,now)==1)
+                    mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);
+                return;
+            }
             var owners=jdbc.query("SELECT w.owner_id,t.work_id FROM generation_task t JOIN music_work w ON w.id=t.work_id WHERE t.id=?",
                 (rs,n)->new String[]{rs.getString(1),rs.getString(2)},task);
             if(owners.size()!=1)throw new IllegalStateException("Music task owner missing");
             var row=owners.get(0);
             lockCreator(row[0]);
             jdbc.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='LYRICS' FOR UPDATE",String.class);
-            if(mapper.finishRepair(task,token,asset,now)==1)return;
+            if(mapper.finishRepair(task,token,asset,now)==1){
+                mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);
+                return;
+            }
             if(mapper.succeeded(task,token,asset,now)==1){
                 lyricFreeAllowance.grantMusic(row[0],row[1],task);
                 automaticCover.accept(task);
+                mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);
             }
         });
     }
