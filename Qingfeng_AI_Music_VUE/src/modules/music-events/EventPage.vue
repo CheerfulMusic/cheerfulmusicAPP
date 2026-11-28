@@ -177,8 +177,11 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
         </header>
         <div class="event-playlist-layout">
           <div class="event-album">
-            <img :src="event.heroArtwork" alt="" width="260" height="260" loading="lazy">
-            <strong lang="en">{{ event.title }}</strong><span lang="en">{{ event.heroTitle[1] }}</span>
+            <img :src="event.artwork" :style="{ objectPosition: event.artworkPosition }" alt="" width="1500" height="1000" loading="lazy">
+            <span class="event-album-copy">
+              <strong>{{ event.copy[locale].name }}</strong>
+              <span lang="en">{{ event.title }}</span>
+            </span>
             <button v-if="playlist.length" class="event-cover-play" type="button" :aria-label="t(playlistPlaying ? '暂停峰会歌单' : '播放峰会歌单')" @click="playPlaylist"><PlaybackIcon :playing="playlistPlaying" /></button>
           </div>
           <div class="event-playlist-songs">
@@ -274,12 +277,25 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
 .event-playlist { scroll-margin-top:12px; }
 .event-playlist-layout { display:grid; align-items:start; gap:8px; }
 .event-playlist-songs { min-width:0; }
-.event-album { position:relative; isolation:isolate; display:grid; align-content:center; justify-items:center; min-height:136px; overflow:hidden; border-radius:9px; color:#fff; background:#131c31; text-align:center; }
+.event-album {
+  position:relative;
+  isolation:isolate;
+  display:flex;
+  align-items:flex-end;
+  aspect-ratio:9 / 4;
+  padding:12px 50px 13px 14px;
+  overflow:hidden;
+  border-radius:6px;
+  color:#fff;
+  background:#27334a;
+}
 .event-album::after, .event-album img { position:absolute; inset:0; width:100%; height:100%; }
-.event-album img { z-index:-2; object-fit:cover; object-position:64% 53%; }
-.event-album::after { z-index:-1; background:linear-gradient(180deg,#152037b3,#0a132986); content:''; }
-.event-album strong { max-width:11ch; font-family:Georgia,serif; font-size:clamp(24px,6vw,35px); line-height:1.03; }
-.event-album > span { margin-top:6px; font-size:11px; font-weight:650; letter-spacing:.06em; }
+.event-album img { z-index:-2; object-fit:cover; }
+.event-album::after { z-index:-1; background:linear-gradient(0deg,#111924d9,transparent 80%); content:''; }
+.event-album-copy { display:grid; gap:4px; line-height:1.2; }
+.event-album-copy strong { font-size:clamp(16px,4.6vw,18px); font-weight:750; }
+.event-album-copy > span { font-size:12px; }
+.event-cover-play:focus-visible { outline:2px solid white; outline-offset:2px; }
 .event-cover-play, .event-guest-play { position:absolute; right:8px; bottom:8px; display:grid; place-items:center; width:34px; height:34px; padding:0; border:1px solid #fff; border-radius:50%; color:white; background:#111724b8; }
 .event-cover-play svg, .event-guest-play svg { width:14px; height:14px; }
 .event-tracks, .event-guests { margin:0; padding:0; list-style:none; }
@@ -326,8 +342,7 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
   .event-highlights svg { width:22px; height:22px; }
   .event-highlights strong { font-size:13px; }
   .event-highlights span { font-size:12px; }
-  .event-playlist-layout { grid-template-columns:minmax(135px,222px) minmax(0,1fr); gap:18px; }
-  .event-album { min-height:0; aspect-ratio:1; }
+  .event-playlist-layout { grid-template-columns:264px minmax(0,1fr); gap:18px; }
   .event-track { grid-template-columns:18px 44px minmax(0,1fr) 50px 36px; gap:11px; min-height:55px; }
   .event-track img { width:44px; height:44px; }
   .event-track-name strong { font-size:14px; }
