@@ -15,7 +15,7 @@ public interface ExecutionRepository {
     default Optional<Execution> claim(String provider, String token, Instant now, Instant until) {
         return claim(provider, token, now, until, Phase.ANY, 3);
     }
-    /** 在短事务内原子领取；排队任务的有效租约也占用在途名额，防止并发超发。 */
+    /** 领取排队任务时占用在途名额。归档租约与尝试记录一同创建，结束归档时一同结算。 */
     Optional<Execution> claim(String provider, String token, Instant now, Instant until,
                               Phase phase, int maxInFlight);
     void release(String task, String token);

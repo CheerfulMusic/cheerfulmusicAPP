@@ -76,7 +76,7 @@ public interface ExecutionMapper {
     @Update("UPDATE generation_task SET status='SUCCEEDED',last_error_code=NULL,updated_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING' AND asset_id=#{asset}")
     int finishRepair(@Param("id")String id,@Param("token")String token,@Param("asset")String asset,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status=#{status},archive_attempts=#{attempts},last_error_code='AUDIO_ARCHIVE_FAILED',updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")
-    void archiveFailed(@Param("id")String id,@Param("token")String token,@Param("attempts")int attempts,@Param("status")String status,@Param("now")Instant now,@Param("next")Instant next);
+    int archiveFailed(@Param("id")String id,@Param("token")String token,@Param("attempts")int attempts,@Param("status")String status,@Param("now")Instant now,@Param("next")Instant next);
     @Update("UPDATE generation_task SET status='SUCCEEDED',asset_id=#{asset},last_error_code=NULL,updated_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")
     int succeeded(@Param("id")String id,@Param("token")String token,@Param("asset")String asset,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='FAILED',last_error_code=#{code},updated_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status IN ('QUEUED','SUBMITTING','RUNNING','SUBMISSION_UNKNOWN')")
@@ -89,6 +89,11 @@ public interface ExecutionMapper {
     int closeChecking(@Param("work")String work,@Param("id")String id,@Param("now")Instant now,@Param("cutoff")Instant cutoff);
     @Insert("INSERT INTO generation_attempt(id,task_id,phase,outcome,started_at) VALUES(#{id},#{task},#{phase},'STARTED',#{now})")
     void attempt(@Param("id")String id,@Param("task")String task,@Param("phase")String phase,@Param("now")Instant now);
+    @Update("UPDATE generation_attempt SET outcome='UNKNOWN',error_code='WORKER_INTERRUPTED',ended_at=#{now} WHERE task_id=#{task} AND phase='ARCHIVE' AND ended_at IS NULL")
+    void interruptArchiveAttempts(@Param("task") String task, @Param("now") Instant now);
+    @Update("UPDATE generation_attempt SET outcome=#{outcome},error_code=#{code},ended_at=#{now} WHERE task_id=#{task} AND phase='ARCHIVE' AND id=#{token} AND ended_at IS NULL")
+    void finishArchiveAttempt(@Param("task") String task, @Param("token") String token,
+            @Param("outcome") String outcome, @Param("code") String code, @Param("now") Instant now);
     @Update("UPDATE generation_attempt SET outcome=#{outcome},error_code=#{code},ended_at=#{now} WHERE id=#{id}")
     void finish(@Param("id")String id,@Param("outcome")String outcome,@Param("code")String code,@Param("now")Instant now);
 }

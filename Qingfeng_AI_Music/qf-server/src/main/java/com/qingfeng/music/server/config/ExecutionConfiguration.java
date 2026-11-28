@@ -44,7 +44,23 @@ public class ExecutionConfiguration {
     }
     @Bean AudioDownloader audioDownloader(@Value("${qingfeng.generation.audio-hosts:}")String hosts,ProviderAudioUrls audioUrls,JdbcAudioCandidates candidates){return new AllowlistedAudioDownloader(Arrays.stream(hosts.split(",")).map(String::trim).map(String::toLowerCase).filter(s->!s.isEmpty()).collect(Collectors.toSet()),audioUrls).withRecordedSources(candidates::matchesRecordedUrl);}
     @Bean JdbcAudioCandidates audioCandidates(org.springframework.jdbc.core.JdbcTemplate jdbc){return new JdbcAudioCandidates(jdbc);}
-    @Bean GenerationWorker generationWorker(ExecutionRepository repository,MusicProvider provider,AudioDownloader downloader,GeneratedAudioArchive archive,com.qingfeng.music.generation.application.SectionEditRepository edits,com.qingfeng.music.settings.MusicSettings settings,AudioCandidates candidates,AudioReferenceClips audioReferences,@Value("${qingfeng.generation.review-after-minutes:30}")long reviewMinutes,@Value("${qingfeng.generation.max-query-failures:6}")int queryFailures,@Value("${qingfeng.generation.max-in-flight:100}")int maxInFlight,@Value("${qingfeng.generation.poll-seconds:10}")long pollSeconds){return new GenerationWorker(repository,provider,downloader,archive,Clock.systemUTC(),Duration.ofMinutes(2),5).withSectionEdits(edits).withSettings(settings).withCandidates(candidates).withAudioReferences(audioReferences).withRecoveryPolicy(Duration.ofMinutes(reviewMinutes),queryFailures).withConcurrencyLimit(maxInFlight).withPollingInterval(Duration.ofSeconds(pollSeconds));}
+    @Bean GenerationWorker generationWorker(ExecutionRepository repository, MusicProvider provider,
+            AudioDownloader downloader, GeneratedAudioArchive archive, SectionEditRepository edits,
+            com.qingfeng.music.settings.MusicSettings settings, AudioCandidates candidates, AudioReferenceClips audioReferences,
+            @Value("${qingfeng.generation.review-after-minutes:30}") long reviewMinutes,
+            @Value("${qingfeng.generation.max-query-failures:6}") int queryFailures,
+            @Value("${qingfeng.generation.max-in-flight:100}") int maxInFlight,
+            @Value("${qingfeng.generation.poll-seconds:10}") long pollSeconds,
+            @Value("${qingfeng.generation.archive-prefetch-workers:0}") int prefetchWorkers,
+            @Value("${qingfeng.media.staging-directory:./data/staging}") String stagingDirectory) throws java.io.IOException {
+        var worker = new GenerationWorker(repository, provider, downloader, archive, Clock.systemUTC(), Duration.ofMinutes(2), 5)
+                .withSectionEdits(edits).withSettings(settings).withCandidates(candidates).withAudioReferences(audioReferences)
+                .withRecoveryPolicy(Duration.ofMinutes(reviewMinutes), queryFailures).withConcurrencyLimit(maxInFlight)
+                .withPollingInterval(Duration.ofSeconds(pollSeconds));
+        if (prefetchWorkers != 0)
+            worker.withArchiveReadAhead(new ArchiveReadAhead(java.nio.file.Path.of(stagingDirectory), prefetchWorkers));
+        return worker;
+    }
     @Bean(destroyMethod="close")
     @ConditionalOnProperty(name={"qingfeng.generation.enabled","qingfeng.generation.scheduler-enabled"},havingValue="true")
     GenerationDispatcher generationRunner(GenerationWorker worker,

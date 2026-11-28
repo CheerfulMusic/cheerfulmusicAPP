@@ -26,8 +26,14 @@ public interface MediaMapper {
     List<MediaRow> repairCandidates(@Param("work")String work,@Param("task")String task);
     @Select("SELECT * FROM media_asset WHERE generation_task_id=#{task} AND candidate_key='primary'") MediaRow generated(String task);
     @Select("SELECT * FROM media_asset WHERE generation_task_id=#{task} AND candidate_key=#{candidate}") MediaRow candidate(@Param("task")String task,@Param("candidate")String candidate);
+    @Select("SELECT * FROM media_asset WHERE generation_task_id=#{task} AND candidate_key=#{candidate} FOR UPDATE")
+    MediaRow lockCandidate(@Param("task") String task, @Param("candidate") String candidate);
     @Insert("INSERT INTO media_asset(id,work_id,storage_key,origin,content_type,byte_size,sha256,created_at,generation_task_id,candidate_key,provider_audio_id,source_audio_url,duration_s) VALUES(#{asset.id},#{asset.workId},#{asset.storageKey},#{asset.origin},#{asset.contentType},#{asset.byteSize},#{asset.sha256},#{asset.createdAt},#{task},#{asset.candidateKey},#{asset.providerAudioId},#{asset.sourceAudioUrl},#{asset.durationS}) ON DUPLICATE KEY UPDATE generation_task_id=generation_task_id")
     void insertGenerated(@Param("asset")MediaRow asset,@Param("task")String task);
+    @Select("SELECT COUNT(*) FROM creator WHERE id=(SELECT owner_id FROM music_work WHERE id=#{work}) AND media_bytes<#{capacity}")
+    int hasRoom(@Param("work") String work, @Param("capacity") long capacity);
+    @Select("SELECT id FROM creator WHERE id=(SELECT owner_id FROM music_work WHERE id=#{work}) FOR UPDATE")
+    String lockOwner(String work);
     @Update("UPDATE creator SET media_bytes=media_bytes+#{bytes} WHERE id=(SELECT owner_id FROM music_work WHERE id=#{work}) AND media_bytes<=#{capacity}-#{bytes}")
     int reserve(@Param("work")String work,@Param("bytes")long bytes,@Param("capacity")long capacity);
     @Update("UPDATE creator SET media_bytes=media_bytes-#{bytes} WHERE id=(SELECT owner_id FROM music_work WHERE id=#{work}) AND media_bytes>=#{bytes}")
