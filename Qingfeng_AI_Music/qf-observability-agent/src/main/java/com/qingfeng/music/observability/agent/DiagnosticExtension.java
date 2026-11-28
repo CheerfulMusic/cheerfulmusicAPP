@@ -65,7 +65,7 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
                 String subject=span.getAttributes().get(AttributeKey.stringKey(SUBJECT));
                 if(subject==null || !SUBJECT_ID.matcher(subject).matches())continue;
                 var attributes=Attributes.builder();
-                span.getAttributes().forEach((key,value)->{if(Set.of("http.method","http.request.method").contains(key.getKey()))attributes.put(key.getKey(),HTTP_METHODS.contains(value)?value.toString():"OTHER");else if(ALLOWED.contains(key.getKey()))copy(attributes,key,value);});
+                span.getAttributes().forEach((key,value)->{if("http.method".equals(key.getKey())||"http.request.method".equals(key.getKey()))attributes.put(key.getKey(),HTTP_METHODS.contains(value)?value.toString():"OTHER");else if(ALLOWED.contains(key.getKey()))copy(attributes,key,value);});
                 // Trust neither raw statement configuration nor provider content: only a short
                 // parameterized, already sanitized template without literal/comment syntax may leave.
                 for(String key:List.of("db.statement","db.query.text")){

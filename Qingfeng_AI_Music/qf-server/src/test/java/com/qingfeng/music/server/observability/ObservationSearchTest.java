@@ -10,6 +10,12 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ObservationSearchTest {
+    @Test void proxyOrExpiredSnapshot404CannotMasqueradeAsAnEmptyIndex()throws Exception{
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/",exchange->{String type=exchange.getRequestURI().getPath().equals("/missing-index")?"index_not_found_exception":"resource_not_found_exception";byte[] bytes=("{\"error\":{\"type\":\""+type+"\"}}").getBytes(StandardCharsets.UTF_8);exchange.sendResponseHeaders(404,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();});server.start();
+        try{var search=new ObservationSearch("http://127.0.0.1:"+server.getAddress().getPort(),"","",true);assertTrue(search.call("/missing-index",Map.of()).path("hits").path("hits").isEmpty());assertThrows(IllegalStateException.class,()->search.call("/wrong-endpoint",Map.of()));}
+        finally{server.stop(0);}
+    }
     @Test void partialShardResultsCannotBeReportedAsAnEmptySuccessfulQuery()throws Exception{
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/",exchange->{byte[] bytes="{\"_shards\":{\"failed\":1},\"hits\":{\"hits\":[]}}".getBytes(StandardCharsets.UTF_8);exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();});server.start();

@@ -28,7 +28,10 @@ public final class ObservationSearch {
             var response=client.send(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),HttpResponse.BodyHandlers.ofInputStream());
             try(var input=response.body()){
                 byte[] bytes=input.readNBytes(4*1024*1024+1);if(bytes.length>4*1024*1024)throw new IllegalStateException("Observation response exceeds limit");
-                if(response.statusCode()==404)return json.readTree("{\"hits\":{\"total\":{\"value\":0},\"hits\":[]}}");
+                if(response.statusCode()==404){
+                    if("index_not_found_exception".equals(json.readTree(bytes).path("error").path("type").asText()))return json.readTree("{\"hits\":{\"total\":{\"value\":0},\"hits\":[]}}");
+                    throw new IllegalStateException("Observation endpoint or snapshot unavailable");
+                }
                 if(response.statusCode()/100!=2)throw new IllegalStateException("Observation backend unavailable");
                 var result=json.readTree(bytes);
                 if(result.path("timed_out").asBoolean()||result.path("_shards").path("failed").asInt()>0)throw new IllegalStateException("Observation search incomplete");
