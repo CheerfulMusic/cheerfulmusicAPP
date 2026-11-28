@@ -2,61 +2,82 @@
 [CmdletBinding()]
 param([string]$Runtime='D:/it_ai/qf-observability-isolation')
 $ErrorActionPreference='Stop'
-$directory=[IO.Path]::GetFullPath($Runtime)
-if($directory -notmatch '(?i)^D:[\\/]'){throw 'Observation disk images must stay on D drive.'}
+$directory=[IO.Path]::GetFullPath($Runtime).TrimEnd('\','/')
+if($directory -notmatch '(?i)^D:[\\/]'){throw 'Observation storage must stay on D drive.'}
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
-foreach($name in @('db','search','prom','collect')){
-  $file=Join-Path $directory "obs-$name.ext4"
-  if((Test-Path -LiteralPath $file) -and ((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Linked observation disk images are not permitted.'}
+$ancestor=Get-Item -LiteralPath $directory -Force
+while($ancestor){
+  if($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Linked observation storage directories are not permitted.'}
+  $ancestor=$ancestor.Parent
 }
+$distro='qf-observation-storage'
+$install=Join-Path $directory 'linux-vhd'
+$log=Join-Path $directory 'storage-prepare.log'
+$registration=@(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | ForEach-Object {Get-ItemProperty $_.PSPath} | Where-Object {$_.DistributionName -eq $distro})
+if($registration.Count -gt 1){throw 'Ambiguous observation storage registration.'}
+if(!$registration.Count){
+  # Export the already pinned, cached image. The new WSL virtual disk is created directly on D.
+  $archive=Join-Path $directory 'storage-rootfs.tar'
+  if(!(Test-Path -LiteralPath $archive)){
+    $container=& docker create --name ('qf-observation-storage-bootstrap-'+[guid]::NewGuid().ToString('N')) --entrypoint sh eclipse-temurin:17.0.18_8-jre 2>> $log
+    if($LASTEXITCODE -ne 0){throw 'Storage bootstrap image is unavailable.'}
+    try{& docker export --output $archive $container 2>> $log;if($LASTEXITCODE -ne 0){throw 'Storage bootstrap export failed.'}}
+    finally{& docker rm $container 2>> $log | Out-Null}
+  }
+  & wsl.exe --import $distro $install $archive --version 2 >> $log 2>&1
+  if($LASTEXITCODE -ne 0){throw "Native observation storage import failed; see $log"}
+  $registration=@(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | ForEach-Object {Get-ItemProperty $_.PSPath} | Where-Object {$_.DistributionName -eq $distro})
+}
+if($registration.Count -ne 1 -or [IO.Path]::GetFullPath(($registration[0].BasePath -replace '^\\\\\?\\','')).TrimEnd('\') -ne $install){throw 'Observation WSL virtual disk is not in the expected D drive directory.'}
+if((Get-Item -LiteralPath $install -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Linked WSL virtual disks are not permitted.'}
+$scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($directory.ToLowerInvariant()))).Substring(0,12).ToLowerInvariant()
 $initializer=@'
 set -eu
-umask 077
-for spec in 'db 2G qf-obs-db' 'search 4G qf-obs-search' 'prom 1G qf-obs-prom' 'collect 512M qf-obs-collect'; do
-  set -- $spec
-  role=$1; size=$2; label=$3; image=/data/obs-$role.ext4
-  if [ -L "$image" ]; then exit 2; fi
-  if [ ! -e "$image" ]; then
-    (set -C; : > "$image")
-    truncate -s "$size" "$image"
-    mke2fs -q -t ext4 -F -L "$label" "$image" >/dev/null
-  fi
-  [ "$(blkid -s TYPE -o value "$image")" = ext4 ]
-  [ "$(blkid -s LABEL -o value "$image")" = "$label" ]
-  identifier=$(blkid -s UUID -o value "$image")
-  device=$(losetup --associated "$image" --noheadings --output NAME | head -n 1)
-  if [ -z "$device" ]; then device=$(losetup --find --show "$image"); fi
-  [ "$(blkid -s UUID -o value "$device")" = "$identifier" ]
-  printf '%s|%s|%s\n' "$role" "$identifier" "$device"
+scope=$1
+case "$scope" in *[!a-f0-9]*|'') exit 2;; esac
+root=/srv/qf-observation/data
+shared=/mnt/wsl/qf-observation-$scope
+[ ! -L "$root" ]
+mkdir -p "$root" "$shared"
+[ "$(findmnt -n -o FSTYPE -T "$root")" = ext4 ]
+identity=$(findmnt -n -o UUID -T "$root")
+[ -n "$identity" ]
+if mountpoint -q "$shared"; then
+  [ "$(stat -c '%d:%i' "$root")" = "$(stat -c '%d:%i' "$shared")" ]
+else
+  mount --bind "$root" "$shared"
+fi
+for role in db search prom collect; do
+  [ ! -L "$root/$role" ]
+  mkdir -p "$root/$role"
+  printf '%s|%s|%s\n' "$role" "$identity" "/run/desktop/mnt/host/wsl/qf-observation-$scope/$role"
 done
+mkdir -p "$root/search/store"
+chown 1000:1000 "$root/search/store"
 '@
-$script=Join-Path $directory 'linux-storage-init.sh'
-[IO.File]::WriteAllText($script,$initializer.Replace("`r`n","`n")+"`n",[Text.UTF8Encoding]::new($false))
-$log=Join-Path $directory 'storage-prepare.log'
-$result=& docker run --rm --privileged --pull never --mount "type=bind,source=$directory,target=/data" --entrypoint sh eclipse-temurin:17.0.18_8-jre /data/linux-storage-init.sh 2>> $log
-if($LASTEXITCODE -ne 0){throw "Linux observation storage preparation failed; see $log"}
+$script=Join-Path $directory 'linux-storage-mount.sh'
+[IO.File]::WriteAllText($script,$initializer.Replace([string][char]13,'')+[char]10,[Text.UTF8Encoding]::new($false))
+$linuxScript='/mnt/d/'+$script.Substring(3).Replace('\','/')
+$result=& wsl.exe -d $distro -u root -- sh $linuxScript $scope 2>> $log
+if($LASTEXITCODE -ne 0){throw "Native observation storage preparation failed; see $log"}
 $keys=@{db='QF_OBS_DB_VOLUME';search='QF_OBS_SEARCH_VOLUME';prom='QF_OBS_PROM_VOLUME';collect='QF_OBS_COLLECTOR_VOLUME'}
 $environment=@{};$records=@()
 foreach($line in $result){
   $parts=$line.Split('|')
-  if($parts.Count -ne 3 -or !$keys.ContainsKey($parts[0]) -or $parts[1] -notmatch '^[a-f0-9-]{36}$' -or $parts[2] -notmatch '^/dev/loop[0-9]+$'){throw 'Unexpected observation disk identity.'}
+  if($parts.Count -ne 3 -or !$keys.ContainsKey($parts[0]) -or $parts[1] -notmatch '^[a-f0-9-]{36}$' -or $parts[2] -notmatch '^/run/desktop/mnt/host/wsl/qf-observation-[a-f0-9]{12}/(db|search|prom|collect)$'){throw 'Unexpected observation disk identity.'}
   $role,$identifier,$device=$parts
-  $name='qf-observation-isolation-'+$role+'-'+$identifier.Replace('-','').Substring(0,12)+'-'+($device -replace '^/dev/','')
+  $name='qf-observation-native-'+$scope+'-'+$role
   $existing=& docker volume inspect $name 2>> $log
   if($LASTEXITCODE -ne 0){
-    & docker volume create --driver local --label 'com.qingfeng.observation.isolation=true' --label "com.qingfeng.observation.filesystem=$identifier" --opt type=ext4 --opt "device=$device" --opt o=rw $name | Out-Null
-    if($LASTEXITCODE -ne 0){throw 'Could not register the observation disk.'}
+    & docker volume create --driver local --label 'com.qingfeng.observation.isolation=true' --label "com.qingfeng.observation.filesystem=$identifier" --opt type=none --opt "device=$device" --opt o=bind $name | Out-Null
+    if($LASTEXITCODE -ne 0){throw 'Could not register native observation storage.'}
     $existing=& docker volume inspect $name
   }
   $volume=@($existing | ConvertFrom-Json)[0]
-  if($volume.Driver -ne 'local' -or $volume.Options.type -ne 'ext4' -or $volume.Options.device -ne $device -or $volume.Labels.'com.qingfeng.observation.filesystem' -ne $identifier){throw 'Observation volume identity mismatch.'}
-  if($role -eq 'search'){
-    & docker run --rm --pull never --mount "type=volume,source=$name,target=/storage" --entrypoint sh eclipse-temurin:17.0.18_8-jre -c 'mkdir -p /storage/store; chown 1000:1000 /storage/store' 2>> $log
-    if($LASTEXITCODE -ne 0){throw 'Search data directory permissions could not be prepared.'}
-  }
+  if($volume.Driver -ne 'local' -or $volume.Options.type -ne 'none' -or $volume.Options.device -ne $device -or $volume.Options.o -ne 'bind' -or $volume.Labels.'com.qingfeng.observation.filesystem' -ne $identifier){throw 'Observation volume identity mismatch.'}
   $environment[$keys[$role]]=$name
-  $records+=@{role=$role;filesystemUuid=$identifier;device=$device;volume=$name;backingFile=(Join-Path $directory "obs-$role.ext4")}
+  $records+=@{role=$role;filesystemUuid=$identifier;device=$device;volume=$name;distribution=$distro;backingFile=(Join-Path $install 'ext4.vhdx')}
 }
-if($records.Count -ne 4){throw 'Four independent observation disks are required.'}
+if($records.Count -ne 4){throw 'Four independent observation directories are required.'}
 [IO.File]::WriteAllText((Join-Path $directory 'storage-devices.json'),($records | ConvertTo-Json))
 $environment
