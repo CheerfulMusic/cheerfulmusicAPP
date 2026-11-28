@@ -313,6 +313,7 @@ class GateTests(unittest.TestCase):
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V61__image_moderation.sql", "61", "imageModerationVersion"),
             ("V60__song_finalization.sql", "60", "songFinalizationVersion"),
             ("V59__ai_capacity_queue.sql", "59", "aiCapacityVersion"),
             ("V58__wechat_self_card.sql", "58", "wechatSelfCardVersion"),
