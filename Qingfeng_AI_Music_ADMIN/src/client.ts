@@ -1,4 +1,4 @@
-import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -60,6 +60,11 @@ export function serverClient(): OperationsClient {
     carouselImageUrl: (id) => '/api/admin/carousel/banner-images/' + encodeURIComponent(id),
     save: (key: string, version: Version, layout: Layout) => call<Placement>(placement(key) + '/draft', 'PUT', { ...version, layout }),
     importBaseline: (key, revision, layout) => call<Placement>(placement(key) + '/import', 'POST', { expectedDraftRevision: revision, layout }),
+    publicationCheck: (key, version, targetVersion) => call<PublicationReview>(placement(key) + '/publication-check?' +
+      new URLSearchParams({
+        expectedDraftRevision: String(version.expectedDraftRevision), expectedPublishedVersion: String(version.expectedPublishedVersion),
+        ...(targetVersion == null ? {} : { targetVersion: String(targetVersion) }),
+      })),
     publish: (key, version, requestId, targetVersion, confirmEmpty) => call<Release>(
       placement(key) + (targetVersion == null ? '/publish' : '/restore'), 'POST', { ...version, requestId, targetVersion, confirmEmpty }),
     history: (key, page = 0) => call<Release[]>(placement(key) + '/releases?page=' + page),

@@ -15,7 +15,7 @@ import ArtistAvatar from '../components/ArtistAvatar.vue'
 import DiscoverSongCard from '../components/DiscoverSongCard.vue'
 import DiscoverShelf from '../components/DiscoverShelf.vue'
 import { withDiscoverEditorialCover } from '../model/discover-editorial-artwork'
-import { discoverSongArtwork, jixiangwuHeroArtwork, prayerHeroArtwork, type HeroArtwork } from '../model/discover-hero-artwork'
+import { discoverSongArtwork, inheritedHeroArtwork, type HeroArtwork } from '../model/discover-hero-artwork'
 import { discoverJazzRows, discoverRockRows, prayerBeneathTheStarsRow } from '../model/discover-genre-tracks'
 import {
   christmasSongId, discoverGenres, globalPopWideCoverPositions, publicDiscoverTrack, useDiscoverCoverFallback, withDiscoverPreviewCover,
@@ -26,7 +26,7 @@ import PlaylistDetails from '../../home/components/PlaylistDetails.vue'
 import { usePreviewPlaylists, type PreviewPlaylist } from '../../home/model/playlists'
 import { editorialPreviewTrack } from '../../home/model/editorial-tracks'
 import { loadHouseRecommendations } from '../../home/model/published-recommendations'
-import { captureRef, editorialCapture } from '../../../shared/http/editorial-capture'
+import { captureRef, editorialCapture, editorialPublicationReporter } from '../../../shared/http/editorial-capture'
 import { apiUrl } from '../../../shared/http/api-client'
 import { loadEditorialPage, type EditorialPage, type EditorialTrack } from '../../../shared/http/editorial'
 import { usePreviewTracks, type PreviewTrack } from '../../home/model/tracks'
@@ -36,8 +36,6 @@ import {
   getDiscoverShelves, getPublicArtist, listDiscoverSongs, publicAvatarUrl, publicTrack,
   type DiscoverArtist, type DiscoverShelves, type DiscoverSong,
 } from '../api/artist'
-import walkedFar from '../../../assets/discover/carousel-walked-far.webp'
-import christmasSky from '../../../assets/discover/carousel-christmas-sky.webp'
 import christmasCover from '../../../assets/discover/playlists/christmas.webp'
 import EventBanner from '../../music-events/EventBanner.vue'
 import { newYorkSummit } from '../../music-events/event'
@@ -232,19 +230,12 @@ const genreShelves = computed(() => discoverGenres.map(section => {
   return { ...section, square, wide }
 }))
 const walkedFarRow = vocalPerformanceRows.find(row => row.track.id === 'vocal-zou-le-na-me-yuan')!
-const inheritedArtwork: Record<string, HeroArtwork> = {
-  'walked-far': { desktop: walkedFar, compact: walkedFar, position: '68% center' },
-  mascot: jixiangwuHeroArtwork,
-  prayer: prayerHeroArtwork,
-  christmas: { desktop: christmasSky, compact: christmasSky, position: '67% center' },
-  ...Object.fromEntries(discoverSongArtwork.map((artwork, index) => ['slot-' + index, artwork])),
-}
 type HeroSlide = { row: DiscoverShelfTrack; artwork: HeroArtwork; artworkKey?: string; target?: string }
 const bannerImageUrl = (id: string) => apiUrl('public/editorial/banner-images/' + encodeURIComponent(id))
 
 function managedHero(item: EditorialTrack): HeroSlide {
   const banner = item.ref.banner
-  const original = inheritedArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' }
+  const original = inheritedHeroArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' }
   const desktop = banner?.desktopImage ? bannerImageUrl(banner.desktopImage) : undefined
   const compact = banner?.mobileImage ? bannerImageUrl(banner.mobileImage) : desktop
   const artwork = desktop || compact ? {
@@ -271,10 +262,10 @@ function originalHeroSlides(invited: boolean): HeroSlide[] {
   if (invited) ordered.splice(3, 0, prayerBeneathTheStarsRow)
 
   const slides: HeroSlide[] = [
-    ...(invited ? [{ row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedArtwork['walked-far']! }] : []),
+    ...(invited ? [{ row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedHeroArtwork['walked-far']! }] : []),
     ...ordered.map((row, index) => {
       const artworkKey = row.track.id === mascotSongId ? 'mascot' : row === prayerBeneathTheStarsRow ? 'prayer' : 'slot-' + index
-      return { row, artworkKey, artwork: inheritedArtwork[artworkKey]! }
+      return { row, artworkKey, artwork: inheritedHeroArtwork[artworkKey]! }
     }),
   ]
   const release = latestSongs.value.find(item => item.song.id === christmasSongId)
@@ -282,7 +273,7 @@ function originalHeroSlides(invited: boolean): HeroSlide[] {
     ?? (invited ? christmasTracks.value.find(track => track.id === christmasSongId)?.publication : undefined)
   if (release) {
     const track = publicDiscoverTrack(release)
-    slides.push({ row: { ...release, track }, artworkKey: 'christmas', artwork: inheritedArtwork.christmas! })
+    slides.push({ row: { ...release, track }, artworkKey: 'christmas', artwork: inheritedHeroArtwork.christmas! })
   }
   return slides
 }
@@ -632,7 +623,13 @@ async function loadInvitedEditorial(editorial: ReturnType<typeof loadEditorial>)
     }).catch(() => capture.send(undefined))
 }
 
-onMounted(() => { initializeHeroRotation(); readBrowseUrl(); void loadInvitedEditorial(loadEditorial()) })
+onMounted(() => {
+  const report = editorialPublicationReporter('discover')
+  if (report) { void report(); return }
+  initializeHeroRotation()
+  readBrowseUrl()
+  void loadInvitedEditorial(loadEditorial())
+})
 onActivated(() => { inactive = false; readBrowseUrl(); restartHeroRotation() })
 onDeactivated(() => { inactive = true; heroHovered.value = false; heroFocused.value = false; restartHeroRotation() })
 onBeforeUnmount(() => {

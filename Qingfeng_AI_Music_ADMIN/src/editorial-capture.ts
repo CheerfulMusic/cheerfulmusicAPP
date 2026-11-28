@@ -1,13 +1,57 @@
-import type { Layout } from './model'
+import type { EditorialAudience, FrontPublication, Layout } from './model'
 
-export function captureEditorialLayout(key: string, signal: AbortSignal): Promise<Layout> {
+function editorialTarget(key: string) {
   const local = ['127.0.0.1', 'localhost'].includes(window.location.hostname)
   const defaultOrigin = local
     ? 'http://127.0.0.1:' + (import.meta.env.MODE === 'integration' ? '15177' : '5173')
     : 'https://cheerfulmusic.com'
   const origin = import.meta.env.VITE_EDITORIAL_SOURCE_ORIGIN || defaultOrigin
   const path = key === 'summit.new-york' ? '/newyork' : key.startsWith('home.') ? '/' : '/discover'
-  const target = new URL(path, origin)
+  return new URL(path, origin)
+}
+
+export function verifyEditorialPublication(key: string, audience: EditorialAudience, signal: AbortSignal): Promise<FrontPublication> {
+  const target = editorialTarget(key)
+  const token = crypto.randomUUID()
+  target.search = new URLSearchParams({ verify: token, audience, placement: key, replyTo: window.location.origin }).toString()
+  const popup = window.open(target, '_blank', 'popup')
+  if (!popup) return Promise.reject(new Error('浏览器拦截了前台窗口，请允许弹窗后重试。'))
+  return new Promise((resolve, reject) => {
+    function finish(result?: FrontPublication, error?: string) {
+      window.clearInterval(timer)
+      window.removeEventListener('message', receive)
+      signal.removeEventListener('abort', cancel)
+      popup?.close()
+      if (result) resolve(result)
+      else reject(new Error(error ?? '前台核验已取消。'))
+    }
+    function cancel() { finish() }
+    function receive(event: MessageEvent) {
+      const value = event.data
+      if (event.origin !== target.origin || event.source !== popup || value?.kind !== 'qingfeng-editorial-verification'
+          || value.token !== token || value.key !== key) return
+      if (value.status === 'loaded' && Number.isSafeInteger(value.version) && value.version > 0
+          && Number.isSafeInteger(value.count) && value.count >= 0 && typeof value.enabled === 'boolean') {
+        finish({ status: 'loaded', version: value.version, enabled: value.enabled, count: value.count })
+      } else if (['fallback', 'invite-required', 'unavailable'].includes(value.status)) {
+        finish({ status: value.status })
+      } else {
+        finish({ status: 'unavailable' })
+      }
+    }
+    const deadline = Date.now() + 20_000
+    const timer = window.setInterval(() => {
+      if (popup.closed) finish(undefined, '前台窗口已关闭，请重试。')
+      else if (Date.now() >= deadline) finish(undefined, '前台未回复，请检查前台地址及当前前台版本。')
+    }, 250)
+    window.addEventListener('message', receive)
+    signal.addEventListener('abort', cancel, { once: true })
+    if (signal.aborted) cancel()
+  })
+}
+
+export function captureEditorialLayout(key: string, signal: AbortSignal): Promise<Layout> {
+  const target = editorialTarget(key)
   const token = crypto.randomUUID()
   target.search = new URLSearchParams({ takeover: token, placement: key, replyTo: window.location.origin }).toString()
   const popup = window.open(target, '_blank', 'popup')

@@ -9,6 +9,17 @@ export const trackSources: Record<Ref['source'], string> = { SAMPLE: '站内样�
 export type Layout = { enabled: boolean; items: Ref[]; publicItems?: Ref[] | null }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
 export type Release = { key: string; version: number; actor: string; publishedAt: string; restoredFrom: number | null; layout: Layout }
+export type ReleaseEntry = { ref: Ref; title: string; audio: string; cover: string; jump?: string | null; visible: boolean }
+export type AudienceReview = { entries: ReleaseEntry[]; fallback: boolean; empty: boolean }
+export type PublicationReview = {
+  publishedVersion: number; targetVersion: number | null; enabled: boolean; checkedAt: string
+  invited: AudienceReview | null; guest: AudienceReview | null; error: string | null
+}
+export type EditorialAudience = 'invited' | 'guest'
+export type FrontPublication =
+  | { status: 'loaded'; version: number; count: number; enabled: boolean }
+  | { status: 'fallback' | 'invite-required' | 'unavailable' }
+
 export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean }
 export type SongMetricSource = 'RELEASE' | 'SHARE' | 'SAMPLE' | 'UPLOAD'
 export type SongCounts = { plays: number; likes: number }
@@ -138,6 +149,7 @@ export interface OperationsClient {
   save(key: string, version: Version, layout: Layout): Promise<Placement>
   importBaseline(key: string, revision: number, layout: Layout): Promise<Placement>
   captureExample?(key: string): Layout
+  publicationCheck?(key: string, version: Version, targetVersion?: number): Promise<PublicationReview>
   publish(key: string, version: Version, requestId: string, targetVersion?: number, confirmEmpty?: boolean): Promise<Release>
   history(key: string, page?: number): Promise<Release[]>
   payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string, issue?: PaymentIssue | ''): Promise<Payment[]>
@@ -195,7 +207,8 @@ export function layoutDiff(base: Layout, next: Layout) {
     enabledChanged: base.enabled !== next.enabled,
     bannerChanged: next.items.filter(item => {
       const original = originals.get(placementRefKey(item))
-      return !!original && bannerSignature(item.banner) !== bannerSignature(original.banner)
+      return !!original && ((item.artwork ?? null) !== (original.artwork ?? null)
+        || bannerSignature(item.banner) !== bannerSignature(original.banner))
     }),
     added: next.items.filter(item => !before.has(placementRefKey(item))),
     removed: base.items.filter(item => !after.has(placementRefKey(item))),

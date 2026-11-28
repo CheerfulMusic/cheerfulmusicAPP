@@ -136,6 +136,14 @@ public class OperationsController {
         return editorial.importBaseline(key, request.expectedDraftRevision(), request.layout(), employee.id());
     }
 
+    @GetMapping("/placements/{key}/publication-check")
+    EditorialService.PublicationReview checkPublication(Authentication authentication, @PathVariable String key,
+            @RequestParam @Min(0) long expectedDraftRevision, @RequestParam @Min(0) long expectedPublishedVersion,
+            @RequestParam(required = false) @Min(0) Long targetVersion) {
+        if (!staff.require(authentication).canPublish()) throw forbidden();
+        return editorial.checkPublication(key, expectedDraftRevision, expectedPublishedVersion, targetVersion);
+    }
+
     @PostMapping({"/placements/{key}/publish", "/placements/{key}/restore"})
     Object publish(Authentication authentication, @PathVariable String key, @Valid @RequestBody Publish request,
                    jakarta.servlet.http.HttpServletRequest http) {

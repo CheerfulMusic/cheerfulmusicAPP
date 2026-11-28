@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { discoverHref, locale, t } from '../../shared/i18n'
 import { homePaths } from '../../shared/i18n/home-seo'
 import { loadEditorialPage } from '../../shared/http/editorial'
-import { editorialCapture } from '../../shared/http/editorial-capture'
+import { editorialCapture, editorialPublicationReporter } from '../../shared/http/editorial-capture'
 import LanguageSwitcher from '../../shared/i18n/LanguageSwitcher.vue'
 import { usePlayer } from '../../shared/player/store'
 import BrandLogo from '../../shared/ui/BrandLogo.vue'
@@ -71,7 +71,12 @@ async function loadCollections() {
     }
   } finally { loading.value = false }
 }
-onMounted(() => { void loadCollections(); void loadHotSongs() })
+onMounted(() => {
+  const report = props.event.editorialPlacement === 'summit.new-york' ? editorialPublicationReporter('summit') : undefined
+  if (report) { void report(); return }
+  void loadCollections()
+  void loadHotSongs()
+})
 
 function displayCounts(track: EventTrack['track']) {
   if (track.editorialCounts) return track.editorialCounts

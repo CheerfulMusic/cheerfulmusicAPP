@@ -148,3 +148,8 @@ td:last-child { white-space: nowrap; }
   .main { padding-top: 13px; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+
+.publication-status { margin-bottom: 16px; }
+.publication-status .panel-head { padding: 0 0 8px; }
+.publication-status-row { display: grid; grid-template-columns: minmax(90px, 0.5fr) 1fr auto; align-items: center; gap: 12px; padding-block: 8px; }
+.publication-confirmed { color: #28754c; }
