@@ -19,7 +19,26 @@ if(Test-Path -LiteralPath $stateFile){
 }
 if($Services){
   $root=Split-Path $PSScriptRoot -Parent
-  & docker compose --env-file (Join-Path $runtimePath '.env') -f (Join-Path $root 'observability/isolation/compose.yml') stop
+  & docker compose --env-file (Join-Path $runtimePath '.env') -f (Join-Path $root 'observability/isolation/compose.yml') down
   if($LASTEXITCODE -ne 0){throw 'Some isolated services did not stop.'}
+  $storageFile=Join-Path $runtimePath 'storage-devices.json'
+  if(Test-Path -LiteralPath $storageFile){
+    $storage=@(Get-Content -LiteralPath $storageFile -Raw | ConvertFrom-Json)
+    if($storage.Count -eq 4 -and @($storage | Where-Object {$_.distribution -eq 'qf-observation-storage'}).Count -eq 4){
+      $install=Join-Path $runtimePath.TrimEnd('\','/') 'linux-vhd'
+      $registration=@(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | ForEach-Object {Get-ItemProperty $_.PSPath} | Where-Object {$_.DistributionName -eq 'qf-observation-storage'})
+      if($registration.Count -ne 1 -or [IO.Path]::GetFullPath(($registration[0].BasePath -replace '^\\\\\?\\','')).TrimEnd('\') -ne $install){throw 'Storage environment identity changed; it was not stopped.'}
+      $identifier=$storage[0].filesystemUuid
+      if($identifier -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid storage identity.'}
+      $scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($runtimePath.TrimEnd('\','/').ToLowerInvariant()))).Substring(0,12).ToLowerInvariant()
+      $unmount='set -eu; [ "$(findmnt -n -o UUID -T /srv/qf-observation/data)" = "$2" ]; if mountpoint -q "$1"; then umount "$1"; fi'
+      & wsl.exe -d qf-observation-storage -u root --cd / -- sh -c $unmount qf-observation-stop "/mnt/wsl/qf-observation-$scope" $identifier
+      if($LASTEXITCODE -ne 0){throw 'Storage mount is still active; its environment was kept running.'}
+      & wsl.exe --terminate qf-observation-storage | Out-Null
+      if($LASTEXITCODE -ne 0){throw 'Owned storage environment did not stop.'}
+      $keeperFile=Join-Path $runtimePath 'storage-keeper.json'
+      if(Test-Path -LiteralPath $keeperFile){Remove-Item -LiteralPath $keeperFile}
+    }
+  }
 }
 'Owned test instances stopped; test data retained.'

@@ -17,11 +17,16 @@ $registration=@(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\L
 if($registration.Count -gt 1){throw 'Ambiguous observation storage registration.'}
 if(!$registration.Count){
   # Export the already pinned, cached image. The new WSL virtual disk is created directly on D.
-  $archive=Join-Path $directory 'storage-rootfs.tar'
+  $archive=Join-Path $directory 'storage-rootfs-no-drives-v1.tar'
   if(!(Test-Path -LiteralPath $archive)){
     $container=& docker create --name ('qf-observation-storage-bootstrap-'+[guid]::NewGuid().ToString('N')) --entrypoint sh eclipse-temurin:17.0.18_8-jre 2>> $log
     if($LASTEXITCODE -ne 0){throw 'Storage bootstrap image is unavailable.'}
-    try{& docker export --output $archive $container 2>> $log;if($LASTEXITCODE -ne 0){throw 'Storage bootstrap export failed.'}}
+    try{
+      & docker cp (Join-Path $PSScriptRoot '../observability/isolation/storage-wsl.conf') "$($container):/etc/wsl.conf" 2>> $log
+      if($LASTEXITCODE -ne 0){throw 'Storage bootstrap configuration failed.'}
+      & docker export --output $archive $container 2>> $log
+      if($LASTEXITCODE -ne 0){throw 'Storage bootstrap export failed.'}
+    }
     finally{& docker rm $container 2>> $log | Out-Null}
   }
   & wsl.exe --import $distro $install $archive --version 2 >> $log 2>&1
@@ -33,6 +38,22 @@ foreach($path in @($install,(Join-Path $install 'ext4.vhdx'))){
   if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Linked WSL virtual disks are not permitted.'}
 }
 if($registration[0].Version -ne 2){throw 'Native observation storage requires WSL 2.'}
+$keeperFile=Join-Path $directory 'storage-keeper.json'
+$keeper=$null
+if(Test-Path -LiteralPath $keeperFile){
+  $record=Get-Content -LiteralPath $keeperFile -Raw | ConvertFrom-Json
+  $candidate=Get-Process -Id $record.id -ErrorAction SilentlyContinue
+  if($candidate -and $candidate.StartTime.ToUniversalTime().Ticks -eq $record.started){
+    $command=(Get-CimInstance Win32_Process -Filter "ProcessId=$($candidate.Id)").CommandLine
+    if($candidate.ProcessName -eq 'wsl' -and $command -match '\bqf-observation-storage\b' -and $command -match '\bsleep\s+infinity\b'){$keeper=$candidate}
+  }
+}
+if(!$keeper){
+  # Keep the owning distro alive while Docker retains mounts from its filesystem.
+  $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
+  $keeper=Start-Process -FilePath wsl.exe -ArgumentList @('-d',$distro,'-u','root','--cd','/','--','sleep','infinity') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory "storage-keeper-$stamp.out.log") -RedirectStandardError (Join-Path $directory "storage-keeper-$stamp.err.log")
+  [IO.File]::WriteAllText($keeperFile,(@{id=$keeper.Id;started=$keeper.StartTime.ToUniversalTime().Ticks;distribution=$distro} | ConvertTo-Json))
+}
 $scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($directory.ToLowerInvariant()))).Substring(0,12).ToLowerInvariant()
 $initializer=@'
 set -eu
