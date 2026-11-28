@@ -785,8 +785,8 @@ onBeforeUnmount(() => {
               :failed="featuredFailed" :empty="t('还没有精选歌曲。')" @retry="loadEditorial" @play="play($event, featuredRows)" />
           </section>
           <section v-if="showSummit" id="discover-summit" class="discover-shelf" aria-labelledby="discover-summit-title">
-            <header class="discover-section-heading"><h2 id="discover-summit-title">{{ t('纽约峰会 · 用户创作') }}</h2></header>
-            <DiscoverShelf :label="t('纽约峰会 · 用户创作')" :rows="summitRows" variant="compact"
+            <header class="discover-section-heading"><h2 id="discover-summit-title">{{ t('纽约峰会 · 现场作品') }}</h2></header>
+            <DiscoverShelf :label="t('纽约峰会 · 现场作品')" :rows="summitRows" variant="compact"
               :loading="editorialLoading && !shelves" :failed="shelvesFailed"
               :empty="t('还没有公开发布的峰会作品。')" @retry="loadShelves" @play="play($event, summitRows)" />
           </section>

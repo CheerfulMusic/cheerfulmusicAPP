@@ -207,7 +207,7 @@ const publicationLabel = computed(() => {
   return visibleRelease.value.onDiscover ? '已公开 · 广场和歌手主页' : '已在主页展示'
 })
 const publicationAction = computed(() => visibleRelease.value || publicationState.value?.publicationPending
-  ? '设为私密' : '发布到广场')
+  ? '设为私密' : publicationState.value?.summitWork ? '发布到峰会广场' : '发布到广场')
 const canReplacePublication = computed(() => !!visibleRelease.value && (!visibleRelease.value.onDiscover || !publicationMatches.value))
 
 function discoverRelease(state: Awaited<ReturnType<typeof getSongPublication>>) {
@@ -685,7 +685,7 @@ async function backToStory(){
     </form>
   </dialog>
   <dialog v-if="publication" ref="publicationDialog" class="song-publication-dialog" aria-labelledby="publish-song-heading" @close="publication=undefined">
-    <h2 id="publish-song-heading">{{ t(replacingPublication ? '替换广场版本' : '发布到广场') }}</h2>
+    <h2 id="publish-song-heading">{{ t(replacingPublication ? '替换广场版本' : publicationState?.summitWork ? '发布到峰会广场' : '发布到广场') }}</h2>
     <p><strong>{{ songVersionTitle(publication.song.title, publication.version) }}</strong></p>
     <p v-if="replacingPublication && publication.previous">
       {{ t('将广场展示从「{from}」替换为「{to}」。', {
@@ -693,14 +693,14 @@ async function backToStory(){
         to: publicationVersionLabel(publication.song.assetId, '本次选定的版本'),
       }) }}
     </p>
-    <p>{{ t('发布后，访客可在广场和歌手主页试听。') }}</p>
+    <p>{{ t(publicationState?.summitWork ? '发布后，访客可在峰会现场作品区、广场和歌手主页试听。' : '发布后，访客可在广场和歌手主页试听。') }}</p>
     <p v-if="publicationState?.reopensSongs">{{ t('公开主页后，此前展示在主页上的歌曲也会恢复可见。') }}</p>
     <form @submit.prevent="confirmPublication">
       <label v-if="!publicationState?.profileReady" class="publication-name">{{ t('艺名') }} <input v-model="stageName" required maxlength="30"></label>
       <p v-if="publicationError" role="alert">{{ t(publicationError) }}</p>
       <div class="actions">
         <button type="button" class="button secondary" :disabled="publicationBusy" @click="publicationDialog?.close()">{{ t('取消') }}</button>
-        <button type="submit" class="button primary" :disabled="publicationBusy || !publicationState?.profileReady && !stageName.trim()">{{ t(replacingPublication ? '确认替换广场版本' : '确认发布到广场') }}</button>
+        <button type="submit" class="button primary" :disabled="publicationBusy || !publicationState?.profileReady && !stageName.trim()">{{ t(replacingPublication ? '确认替换广场版本' : publicationState?.summitWork ? '确认发布到峰会广场' : '确认发布到广场') }}</button>
       </div>
     </form>
   </dialog>

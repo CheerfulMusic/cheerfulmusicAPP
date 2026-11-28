@@ -17,21 +17,27 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 class DiscoverShelvesTest {
     @Test
-    void listsTheNewest32PublicSummitCreationsInEitherLanguage() {
+    void listsOnlyTheNewest32ManuallyPublishedSummitWorks() {
         var db = discoverShelfDatabase();
         var profiles = new ArtistProfileService(db, null, null, null, null, null, null);
-        var publishedAt = Instant.parse("2026-12-09T14:00:00Z");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V62__summit_check_in.sql"))
+                .execute(java.util.Objects.requireNonNull(db.getDataSource()));
+        db.update("INSERT INTO summit_participant VALUES ('owner',CURRENT_TIMESTAMP)");
+        var publishedAt = Instant.parse("2026-12-10T14:00:00Z");
         for (int i = 1; i <= 35; i++) {
             String id = "summit-" + i;
             addSong(db, id, "folk");
-            db.update("UPDATE music_work SET occasion=? WHERE id=?",
-                    i % 2 == 0 ? "纽约 AI 峰会" : "New York AI Summit", id);
+            db.update("INSERT INTO summit_work(work_id,published_asset_id) VALUES (?,?)", id, id);
             setDiscoverPublishedAt(db, id, publishedAt.plusSeconds(i));
         }
         setDiscoverPublishedAt(db, "summit-35", null);
         db.update("INSERT INTO media_asset_annotation(asset_id,deleted_at) VALUES ('summit-34',CURRENT_TIMESTAMP)");
         addSong(db, "general", "folk");
+        db.update("UPDATE music_work SET occasion='纽约 AI 峰会' WHERE id='general'");
         setDiscoverPublishedAt(db, "general", publishedAt.plusSeconds(36));
+        addSong(db, "auto", "folk");
+        db.update("INSERT INTO summit_work(work_id) VALUES ('auto')");
+        setDiscoverPublishedAt(db, "auto", publishedAt.plusSeconds(37));
 
         var actual = profiles.discoverShelves().summit().stream().map(row -> row.song().id()).toList();
         assertEquals(IntStream.rangeClosed(2, 33).mapToObj(i -> "summit-" + (35 - i)).toList(), actual);

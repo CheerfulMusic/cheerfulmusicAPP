@@ -76,8 +76,8 @@ public class WebSecurityConfiguration {
             .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()).csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
             .authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/invite/enter").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status", "/api/public/summit/status").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/invite/enter", "/api/public/summit/scan").permitAll()
                 .requestMatchers(HttpMethod.GET, SPA_PAGES).permitAll()
                 .requestMatchers(HttpMethod.HEAD, SPA_PAGES).permitAll()
                 .requestMatchers(HttpMethod.GET, SEO_PAGES).permitAll()

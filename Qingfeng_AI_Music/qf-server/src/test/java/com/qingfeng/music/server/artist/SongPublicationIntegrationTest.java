@@ -73,6 +73,24 @@ class SongPublicationIntegrationTest {
                 .song().onDiscover());
     }
 
+    @Test void aSummitSongEntersTheShelfOnlyAfterManualPublicationAndLeavesWhenPrivate() throws Exception {
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V62__summit_check_in.sql"))
+                .execute(java.util.Objects.requireNonNull(jdbc.getDataSource()));
+        var song = generate(true);
+        jdbc.update("INSERT INTO summit_participant(creator_id,checked_in_at) VALUES (?,?)", song.owner(),
+                java.sql.Timestamp.from(java.time.Instant.parse("2026-12-09T14:30:00Z")));
+        jdbc.update("INSERT INTO summit_work(work_id) VALUES (?)", song.work());
+        var asset = archive(song);
+
+        profiles.finishPublication(profiles.readyPublications().get(0));
+        assertTrue(profiles.selection(song.owner(), song.work()).summitWork());
+        assertTrue(profiles.discoverShelves().summit().isEmpty());
+        var manual = profiles.publishEverywhere(song.owner(), song.work(), asset, null, song.task().title(), null);
+        assertEquals(manual.song().id(), profiles.discoverShelves().summit().get(0).song().id());
+        profiles.makePrivate(song.owner(), song.work());
+        assertTrue(profiles.discoverShelves().summit().isEmpty());
+    }
+
     @Test void privateGenerationDoesNotQueuePublicationAndCanLaterPublishWithAnArtistName() throws Exception {
         var song = generate(false);
         String asset = archive(song);

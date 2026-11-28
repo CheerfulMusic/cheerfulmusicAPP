@@ -2,6 +2,7 @@ import type { RouterScrollBehavior } from 'vue-router'
 
 export const scrollBehavior: RouterScrollBehavior = (to, from, savedPosition) => {
   if (savedPosition) return savedPosition
+  if (to.name === 'music-event' && to.hash.startsWith('#join=')) return { top: 0 }
 
   // 保存歌词只更新版本参数；不要打断用户当前的滚动和编辑位置。
   if (to.name === 'work-detail' && from.name === 'work-detail'

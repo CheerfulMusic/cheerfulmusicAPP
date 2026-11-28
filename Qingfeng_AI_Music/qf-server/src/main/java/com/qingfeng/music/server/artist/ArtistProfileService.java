@@ -42,7 +42,12 @@ public class ArtistProfileService {
                                 String featuredReleaseId, List<PublicSong> songs) {}
     public record PublicSong(String id, long version, String title, boolean hasCover, String coverVersion) {}
     public record ReleaseSelection(boolean profileReady, boolean published, String publicId, String stageName, Release song,
-                                   boolean publicationPending, boolean reopensSongs) {}
+                                   boolean publicationPending, boolean reopensSongs, boolean summitWork) {
+        public ReleaseSelection(boolean profileReady, boolean published, String publicId, String stageName, Release song,
+                                boolean publicationPending, boolean reopensSongs) {
+            this(profileReady, published, publicId, stageName, song, publicationPending, reopensSongs, false);
+        }
+    }
     record PublicationJob(String id, String owner, String work, String asset, String title) {}
     private static final String PUBLICATION_TOPIC = "music.publish";
     // The worker or the owner's result page can finish this event once audio is archived.
@@ -145,6 +150,7 @@ public class ArtistProfileService {
     private final SharedMediaAccess audio;
     private final SharedCoverAccess covers;
     private final com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository playbackLyrics;
+    private final com.qingfeng.music.server.summit.SummitStorage summitStorage;
     private volatile Boolean discoverShelfStorageReady;
     private volatile boolean audioAnnotationsReady;
 
@@ -161,6 +167,7 @@ public class ArtistProfileService {
                                 com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository playbackLyrics,
                                 com.qingfeng.music.server.operations.SongMetricAdjustments songMetrics) {
         this.db = db;
+        this.summitStorage = new com.qingfeng.music.server.summit.SummitStorage(db);
         this.songMetrics = songMetrics;
         this.identity = identity;
         this.logto = logto;
@@ -250,7 +257,7 @@ public class ArtistProfileService {
                         Long.class, creator) > 0;
         return new ReleaseSelection(profile.filter(row -> !row.stageName().isBlank()).isPresent(), published,
                 profile.map(ProfileRow::publicId).orElse(null), profile.map(ProfileRow::stageName).orElse(""),
-                ownerRelease(creator, work).orElse(null), pending, reopensSongs);
+                ownerRelease(creator, work).orElse(null), pending, reopensSongs, summitStorage.contains(work, creator));
     }
 
     /** Called only for a newly accepted generation and in that same database transaction. */
@@ -273,7 +280,7 @@ public class ArtistProfileService {
                                               String stageName) {
         lockCreator(creator);
         prepareStageName(creator, stageName);
-        publishEverywhere(creator, work, asset, cover, title);
+        publishEverywhere(creator, work, asset, cover, title, true);
         cancelPendingPublications(creator, work);
         return selection(creator, work);
     }
@@ -310,7 +317,7 @@ public class ArtistProfileService {
                 job.id(), WAITING_FOR_AUDIO).isEmpty()) return;
         if (hasAccount(job.owner()) && ownerRelease(job.owner(), job.work()).isEmpty()
                 && !media.get(job.owner(), job.work(), job.asset()).finalizationRequired()) {
-            publishEverywhere(job.owner(), job.work(), job.asset(), covers.current(job.work()), job.title());
+            publishEverywhere(job.owner(), job.work(), job.asset(), covers.current(job.work()), job.title(), false);
         }
         db.update("UPDATE task_event_outbox SET state='SENT',published_at=CURRENT_TIMESTAMP WHERE id=?", job.id());
     }
@@ -323,12 +330,12 @@ public class ArtistProfileService {
                 """, permanent ? "DEAD" : WAITING_FOR_AUDIO, job.id(), WAITING_FOR_AUDIO);
     }
 
-    private void publishEverywhere(String creator, String work, String asset, String cover, String title) {
+    private void publishEverywhere(String creator, String work, String asset, String cover, String title, boolean manual) {
         var profile = requireOwnerProfile(creator);
         var release = publishSong(creator, work, asset, cover, title);
         if (!profile.published())
             db.update("UPDATE artist_profile SET published=TRUE WHERE creator_id=?", creator);
-        publishToDiscover(creator, work, release.version());
+        publishToDiscover(creator, work, release.version(), manual);
     }
 
     private void prepareStageName(String creator, String name) {
@@ -408,6 +415,11 @@ public class ArtistProfileService {
 
     @Transactional
     public Release publishToDiscover(String creator, String work, long version) {
+        lockCreator(creator);
+        return publishToDiscover(creator, work, version, true);
+    }
+
+    private Release publishToDiscover(String creator, String work, long version, boolean manual) {
         var profile = requireOwnerProfile(creator);
         if (!profile.published()) {
             throw new DomainException("ARTIST_HOME_REQUIRED", "请先公开歌手主页，再发布到广场。");
@@ -416,18 +428,24 @@ public class ArtistProfileService {
         if (song.version() != version) {
             throw new DomainException("ARTIST_RELEASE_CHANGED", "主页上的歌曲版本已更新，请重新确认后发布。");
         }
-        if (song.onDiscover()) return song;
+        if (song.onDiscover()) {
+            if (manual) summitStorage.updatePublication(work, song.assetId());
+            return song;
+        }
         media.get(creator, work, song.assetId()).requireFinalized();
         db.update("UPDATE artist_song_release SET discover_published_at=? WHERE id=?",
                 Timestamp.from(Instant.now()), song.id());
+        summitStorage.updatePublication(work, manual ? song.assetId() : null);
         return ownerRelease(creator, work).orElseThrow(ArtistProfileService::missing);
     }
 
     @Transactional
     public MyProfile withdrawFromDiscover(String creator, String work) {
+        lockCreator(creator);
         requireOwnerProfile(creator);
         var song = ownerRelease(creator, work).orElseThrow(ArtistProfileService::missing);
         db.update("UPDATE artist_song_release SET discover_published_at=NULL,discover_featured=FALSE WHERE id=?", song.id());
+        summitStorage.updatePublication(work, null);
         return ownerView(findOwner(creator, false).orElseThrow());
     }
 
@@ -482,9 +500,10 @@ public class ArtistProfileService {
 
     @Transactional(readOnly = true)
     public DiscoverShelves discoverShelves() {
-        // Both labels are persisted by the summit's localized creation link.
-        var summit = discoverSongs(discoverDisplayPlays(), " AND w.occasion IN (?,?)"
-                + DISCOVER_ORDER_NEWEST + " LIMIT 32", "纽约 AI 峰会", "New York AI Summit");
+        var summit = summitStorage.ready() ? discoverSongs(discoverDisplayPlays(), """
+                 AND EXISTS (SELECT 1 FROM summit_work s JOIN summit_participant g ON g.creator_id=w.owner_id
+                             WHERE s.work_id=w.id AND s.published_asset_id=r.asset_id)
+                """ + DISCOVER_ORDER_NEWEST + " LIMIT 32") : List.<DiscoverSong>of();
         var genres = new LinkedHashMap<String, List<DiscoverSong>>();
         for (String genre : List.of("electronic", "global-pop", "folk", "rock", "jazz-soul")) {
             genres.put(genre, discoverSongs(discoverDisplayPlays(), " AND " + DISCOVER_GENRE + "=?"

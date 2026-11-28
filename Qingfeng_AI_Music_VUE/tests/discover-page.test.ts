@@ -113,7 +113,7 @@ it('shows up to 32 public summit songs in the compact shelf with a dedicated pla
 
   const wrapper = await open(true)
   const shelf = wrapper.get('#discover-summit')
-  expect(shelf.get('h2').text()).toBe('纽约峰会 · 用户创作')
+  expect(shelf.get('h2').text()).toBe('纽约峰会 · 现场作品')
   expect(shelf.findAll('.shelf-compact > li')).toHaveLength(32)
   expect(shelf.text()).not.toContain('歌曲regular')
   await shelf.get('.shelf-track-play').trigger('click')

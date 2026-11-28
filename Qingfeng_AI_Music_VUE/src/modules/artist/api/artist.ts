@@ -53,6 +53,7 @@ interface ReleaseSelection {
   song: ArtistRelease | null
   publicationPending?: boolean
   reopensSongs?: boolean
+  summitWork?: boolean
 }
 
 export interface DiscoverSong {

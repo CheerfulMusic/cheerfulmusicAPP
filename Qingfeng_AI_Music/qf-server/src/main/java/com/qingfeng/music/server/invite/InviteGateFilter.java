@@ -48,7 +48,8 @@ public final class InviteGateFilter extends OncePerRequestFilter {
                 || path.equals(WechatSelfCardController.CALLBACK));
         boolean songPlay = "POST".equals(request.getMethod()) && path.matches("/api/songs/[A-Za-z0-9_-]{43}/play");
         boolean publicArtist = read && ARTIST_READ.matcher(path).matches();
-        boolean publicDiscoverSong = read && ("/api/public/discover".equals(path) || DISCOVER_SONG_READ.matcher(path).matches()
+        boolean publicDiscoverSong = read && ("/api/public/discover".equals(path) || "/api/public/summit/status".equals(path)
+                || DISCOVER_SONG_READ.matcher(path).matches()
                 || path.matches("/api/public/editorial/banner-images/" + PUBLIC_ID)
                 || path.matches("/api/public/editorial/uploads/" + PUBLIC_ID + "/audio"));
         boolean analytics = ANALYTICS.contains(path) || ("POST".equals(request.getMethod()) && path.equals("/api/wechat/jssdk-error"));

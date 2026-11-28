@@ -12,13 +12,18 @@ import PlaybackIcon from '../../shared/ui/PlaybackIcon.vue'
 import EditorialCounts from '../../shared/ui/EditorialCounts.vue'
 import { useDiscoverCoverFallback } from '../artist/model/discover-shelves'
 import { hotStat, loadHotSongs } from '../home/model/hot-songs'
-import nightStreet from '../../assets/discover/song-covers/rain-through-your-street.webp'
+import { getDiscoverShelves } from '../artist/api/artist'
+import { publicDiscoverTrack } from '../artist/model/discover-shelves'
+import { useSummitAccess } from './use-summit-access'
 import EventArtists from './EventArtists.vue'
 import { eventPublicUrl, type MusicEvent } from './event'
 import { eventPlaylistReferences, loadEventPlaylist, publishedEventPlaylist, type EventTrack } from './playlist'
 
 const props = defineProps<{ event: MusicEvent }>()
 const player = usePlayer()
+const { canCreate, canResume, awaitingLogin, loading: accessLoading, starting, message: accessMessage, errorKey,
+  start, login, retry } = useSummitAccess(props.event.path)
+const guestsUnavailable = ref(false)
 const playlist = ref<EventTrack[]>([])
 const guests = ref<EventTrack[]>([])
 const loading = ref(false)
@@ -28,7 +33,7 @@ const expandGuests = ref(false)
 const preview = import.meta.env.DEV && import.meta.env.VITE_NEW_YORK_PREVIEW === 'true'
 const showSampleArtists = preview && !props.event.artists.length
 const showSamples = preview &&
-  !props.event.recordings.length && !props.event.guestRecordings.length
+  !props.event.recordings.length
 const visibleTracks = computed(() => expanded.value ? playlist.value : playlist.value.slice(0, 6))
 const visibleGuests = computed(() => expandGuests.value ? guests.value : guests.value.slice(0, 4))
 const currentPlaylistTrack = computed(() => playlist.value.find(({ track }) => track.audio === player.current?.audio))
@@ -42,6 +47,7 @@ const highlights = [
 ]
 async function loadCollections() {
   loading.value = true
+  const live = getDiscoverShelves().catch(() => null)
   const placement = props.event.editorialPlacement
   const capture = placement ? editorialCapture('summit') : undefined
   try {
@@ -52,23 +58,21 @@ async function loadCollections() {
         return track ? [{ track, credit: track.subtitle, durationSeconds: track.durationSeconds }] : []
       })
       playlist.value = samples(['river-instrumental', 'hometown-electronic', 'rain-disco', 'love'])
-      const guestCovers = [props.event.artwork, nightStreet, props.event.heroArtwork]
-      guests.value = samples(['tomorrow-rock', 'scenery-folk', 'family', 'travel']).map((item, index) => ({
-        ...item,
-        track: { ...item.track, cover: guestCovers[index] ?? item.track.cover },
-      }))
     } else {
-      const [curated, live, published] = await Promise.all([
+      const [curated, published] = await Promise.all([
         loadEventPlaylist(props.event.recordings, props.event.pinnedRecordingIds),
-        loadEventPlaylist(props.event.guestRecordings),
         placement ? loadEditorialPage('summit').then(page => page[placement]) : undefined,
       ])
       playlist.value = published ? publishedEventPlaylist(published, curated.tracks) : curated.tracks
-      guests.value = live.tracks
-      unavailable.value = (!published && curated.unavailable) || live.unavailable
+      unavailable.value = !published && curated.unavailable
       if (capture && capture.key === placement) capture.send(curated.unavailable
         ? undefined : eventPlaylistReferences(props.event.recordings, props.event.pinnedRecordingIds))
     }
+    const shelves = await live
+    guestsUnavailable.value = shelves === null
+    guests.value = (shelves?.summit ?? []).map(row => ({
+      track: publicDiscoverTrack(row), credit: row.stageName, durationSeconds: 0,
+    }))
   } finally { loading.value = false }
 }
 onMounted(() => {
@@ -102,21 +106,8 @@ function duration(seconds: number) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
 }
 
-const qrDialog = ref<HTMLDialogElement>()
-const qrCode = ref('')
-const qrLoading = ref(false)
+const shareDialog = ref<HTMLDialogElement>()
 const shareUrl = computed(() => eventPublicUrl(props.event))
-async function openQr() {
-  qrDialog.value?.showModal()
-  if (qrCode.value || qrLoading.value) return
-  qrLoading.value = true
-  try {
-    const { default: QRCode } = await import('qrcode')
-    qrCode.value = await QRCode.toDataURL(shareUrl.value, { width: 224, margin: 4, errorCorrectionLevel: 'M' })
-  } catch {
-    // The link underneath is available even if QR generation fails.
-  } finally { qrLoading.value = false }
-}
 </script>
 
 <template>
@@ -132,8 +123,8 @@ async function openQr() {
       </nav>
       <div class="event-top-actions">
         <LanguageSwitcher />
-        <button class="event-qr-button" type="button" :aria-label="t('活动二维码')" @click="openQr">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM13 13h4v4m4-4v3m-8 5v-4m4 4h4v-2M6 6h.01m12 0h.01M6 18h.01"/></svg>
+        <button class="event-share-button" type="button" :aria-label="t('分享峰会页面')" @click="shareDialog?.showModal()">
+          <NavIcon name="share" />
         </button>
       </div>
     </header>
@@ -146,14 +137,21 @@ async function openQr() {
         <p class="event-tagline">{{ t('人人都能成为创作者') }}</p>
         <p class="event-hero-date"><time :datetime="event.date">{{ event.copy[locale].date }}</time></p>
         <div class="event-hero-actions">
-          <RouterLink class="event-main-action" :to="{ name: 'studio', query: { occasion: event.copy[locale].name } }">
-            {{ t('创作我的纽约歌曲') }} <span aria-hidden="true">↗</span>
-          </RouterLink>
+          <button v-if="canCreate" type="button" class="event-main-action" :disabled="starting" @click="start">
+            {{ t(starting ? '正在开启创作…' : '创作我的纽约歌曲') }} <span aria-hidden="true">↗</span>
+          </button>
+          <button v-else-if="awaitingLogin" type="button" class="event-main-action" @click="login">
+            {{ t('登录并解锁创作') }}
+          </button>
+          <RouterLink v-else-if="canResume" to="/works" class="event-main-action">{{ t('我的音乐') }}</RouterLink>
           <button v-if="playlist.length" type="button" class="event-listen-action" @click="playPlaylist">
             <PlaybackIcon :playing="playlistPlaying" />{{ t(playlistPlaying ? '暂停峰会歌单' : '试听活动歌单') }}
           </button>
           <a v-else class="event-listen-action" href="#event-playlist">{{ t('查看峰会歌单') }}</a>
         </div>
+        <p class="event-access-note" role="status">{{ accessLoading ? t('正在确认签到状态…') : accessMessage }}
+          <button v-if="errorKey === '暂时无法确认峰会签到，请重试。'" type="button" class="event-access-retry" @click="retry">{{ t('重试') }}</button>
+        </p>
       </div>
     </section>
 
@@ -216,20 +214,20 @@ async function openQr() {
                 <img :src="item.track.cover" alt="" width="260" height="146" loading="lazy" @error="useDiscoverCoverFallback">
                 <span class="event-guest-play"><PlaybackIcon :playing="playing(item)" /></span>
               </span>
-              <span class="event-track-name"><strong>{{ item.track.title }}</strong><small>{{ showSamples ? t(item.credit) : item.credit }}</small></span>
+              <span class="event-track-name"><strong>{{ item.track.title }}</strong><small>{{ item.credit }}</small></span>
             </button>
           </li>
         </ul>
-        <p v-else class="event-placeholder" role="status">{{ t(loading ? '正在加载歌曲…' : '这里将展示现场嘉宾的作品。') }}</p>
+        <p v-else class="event-placeholder" role="status">
+          {{ t(loading ? '正在加载歌曲…' : guestsUnavailable ? '暂时无法加载现场作品。' : '这里将展示现场嘉宾的作品。') }}
+          <button v-if="guestsUnavailable && !loading" type="button" class="event-retry" @click="loadCollections">{{ t('重试') }}</button>
+        </p>
       </section>
       <EventArtists :artists="event.artists" :preview="showSampleArtists" />
     </div>
-    <dialog ref="qrDialog" class="event-share" aria-labelledby="event-share-title">
-      <header><h2 id="event-share-title">{{ t('活动二维码') }}</h2><button type="button" :aria-label="t('关闭')" @click="qrDialog?.close()"><NavIcon name="close" /></button></header>
-      <img v-if="qrCode" :src="qrCode" :alt="t('扫描二维码打开峰会页面')" width="224" height="224">
-      <p v-else-if="qrLoading" role="status">{{ t('加载中…') }}</p>
-      <p v-else role="status">{{ t('二维码暂不可用，可以复制活动链接。') }}</p>
-      <p class="event-share-url">{{ shareUrl }}</p>
+    <dialog ref="shareDialog" class="event-share" aria-labelledby="event-share-title">
+      <header><h2 id="event-share-title">{{ t('分享峰会页面') }}</h2><button type="button" :aria-label="t('关闭')" @click="shareDialog?.close()"><NavIcon name="close" /></button></header>
+      <a class="event-share-url" :href="shareUrl">{{ shareUrl }}</a>
     </dialog>
   </div>
 </template>
@@ -239,8 +237,8 @@ async function openQr() {
 .event-top { display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:64px; padding-inline:16px; }
 .event-top-nav { display:none; }
 .event-top-actions { display:flex; align-items:center; gap:6px; }
-.event-qr-button, .event-share header button { display:grid; place-items:center; width:44px; height:44px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--event-ink); }
-.event-qr-button:hover, .event-share header button:hover { background:var(--event-pink); }
+.event-share-button, .event-share header button { display:grid; place-items:center; width:44px; height:44px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--event-ink); }
+.event-share-button:hover, .event-share header button:hover { background:var(--event-pink); }
 .event-top-actions svg, .event-share header svg { width:20px; height:20px; }
 .event-hero { position:relative; isolation:isolate; display:flex; align-items:center; min-height:345px; padding:28px 18px; overflow:hidden; color:#fff; background:#102038; }
 .event-hero-photo, .event-hero::before { position:absolute; inset:0; height:100%; width:100%; }
@@ -270,6 +268,9 @@ async function openQr() {
 .event-section-note { margin:4px 0 0; color:var(--event-muted); font-size:12px; font-weight:600; }
 .event-play-all { flex:none; min-height:36px; padding-inline:10px; color:var(--event-ink); background:white; border-color:var(--event-line); }
 .event-play-all:hover { background:var(--event-pink); }
+.event-access-note { margin:12px 0 0; font-size:14px; line-height:1.5; color:#fff; }
+.event-access-retry { border:0; background:none; color:inherit; text-decoration:underline; padding:4px 8px; }
+.event-main-action:disabled { opacity:.7; }
 .event-playlist { scroll-margin-top:12px; }
 .event-playlist-layout { display:grid; align-items:start; gap:8px; }
 .event-playlist-songs { min-width:0; }
@@ -308,9 +309,7 @@ async function openQr() {
 .event-share::backdrop { background:#111a36ac; }
 .event-share header { display:flex; justify-content:space-between; align-items:center; gap:7px; text-align:left; }
 .event-share h2 { margin:0; font-size:18px; }
-.event-share p { margin:8px 0 0; font-size:13px; }
-.event-share img { display:block; max-width:100%; height:auto; margin-inline:auto; }
-.event-share-url { overflow-wrap:anywhere; user-select:all; }
+.event-share-url { display:block; margin-top:8px; font-size:13px; overflow-wrap:anywhere; user-select:all; }
 @media (min-width:650px) {
   .event-top { padding-inline:28px; }
   .event-hero { min-height:380px; padding:32px clamp(28px,5vw,65px); }

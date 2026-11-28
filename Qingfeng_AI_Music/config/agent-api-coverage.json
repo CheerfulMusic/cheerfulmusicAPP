@@ -2,6 +2,18 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "SummitController",
+      "source": "com/qingfeng/music/server/summit/SummitController.java",
+      "mappingDeclarations": [
+        "@PostMapping(\"/api/public/summit/scan\")",
+        "@GetMapping(\"/api/public/summit/status\")",
+        "@PostMapping(\"/api/app/summit/check-in\")",
+        "@PostMapping(\"/api/app/summit/work\")"
+      ],
+      "mode": "protocol",
+      "flows": ["Validate the venue QR, claim event access as a signed-in creator and start an attributed summit work from the event page"]
+    },
+    {
       "controller": "ImageModerationReviewController",
       "source": "com/qingfeng/music/server/operations/ImageModerationReviewController.java",
       "mappingDeclarations": [
