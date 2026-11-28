@@ -17,7 +17,15 @@ $compose=Join-Path $root 'observability/isolation/compose.yml'
 $environmentFile=Join-Path $runtimePath '.env'
 [IO.File]::WriteAllText($environmentFile,"QF_OBSERVABILITY_DATA=$($runtimePath.Replace('\','/'))`nQF_ISOLATION_PASSWORD=$($settings.password)`nQF_ISOLATION_ROOT_PASSWORD=$($settings.rootPassword)`n")
 if($PrepareOnly){'Private isolation configuration prepared; no services started.';return}
-& docker compose --env-file $environmentFile -f $compose up --detach --pull never
+$diskState=Join-Path $runtimePath 'storage-devices.json'
+$previousDisks=if(Test-Path -LiteralPath $diskState){@(Get-Content -LiteralPath $diskState -Raw | ConvertFrom-Json)}else{@()}
+$disks=& (Join-Path $PSScriptRoot 'prepare-observability-storage.ps1') -Runtime $runtimePath
+if($disks -isnot [hashtable]){throw 'Independent Linux observation storage is unavailable.'}
+foreach($key in $disks.Keys){[IO.File]::AppendAllText($environmentFile,"$key=$($disks[$key])`n")}
+$changedDisk=@($previousDisks | Where-Object {$_.volume -notin @($disks.Values)}).Count -gt 0
+$composeArguments=@('compose','--env-file',$environmentFile,'-f',$compose,'up','--detach','--pull','never')
+if($changedDisk){$composeArguments+='--force-recreate'}
+& docker @composeArguments
 if($LASTEXITCODE -ne 0){throw 'Isolation services did not start.'}
 $stateFile=Join-Path $runtimePath 'processes.json'
 $previous=if(Test-Path -LiteralPath $stateFile){@(Get-Content $stateFile -Raw | ConvertFrom-Json)}else{@()}
@@ -68,7 +76,7 @@ foreach($instance in @('a','b')){
   if(!$up){throw "Isolation instance $instance did not become healthy."}
 }
 $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($settings.session))).ToLowerInvariant()
-$seed="INSERT IGNORE INTO creator(id,created_at) VALUES ('$($settings.viewer)',CURRENT_TIMESTAMP); INSERT IGNORE INTO creator_session(token_hash,creator_id,expires_at) VALUES ('$hash','$($settings.viewer)',TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP));"
+$seed="INSERT IGNORE INTO creator(id,created_at) VALUES ('$($settings.viewer)',CURRENT_TIMESTAMP); INSERT INTO creator_session(token_hash,creator_id,expires_at) VALUES ('$hash','$($settings.viewer)',TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP)) ON DUPLICATE KEY UPDATE expires_at=TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP);"
 $seed | & docker compose --env-file $environmentFile -f $compose exec -T business-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot qf_observability_isolation'
 if($LASTEXITCODE -ne 0){throw 'Isolation viewer setup failed.'}
 'Isolation instances are healthy on 127.0.0.1:18081 and 127.0.0.1:18082.'

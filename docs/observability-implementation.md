@@ -30,6 +30,7 @@ Prometheus 指标保留 30 天，按配置的服务和环境隔离，可再选�
 # 生成私有测试配置，再准备固定版本镜像。
 pwsh -NoProfile -File scripts/start-observability-isolation.ps1 -PrepareOnly
 docker compose --env-file D:/it_ai/qf-observability-isolation/.env -f observability/isolation/compose.yml pull
+docker pull eclipse-temurin:17.0.18_8-jre
 pwsh -NoProfile -File scripts/start-observability-isolation.ps1 -Build
 python scripts/verify-observability-isolation.py --restart
 python scripts/fault-test-observability-isolation.py
@@ -71,7 +72,7 @@ Prometheus 启动需显式指定 `--storage.tsdb.retention.time=30d` 和 `--web.
 
 Collector 文件队列可跨重启保留，但不是端到端零丢失承诺。Data Prepper 2.13.0 的 trace source 没有端到端确认，进程内缓冲仍可能在崩溃时丢失；SDK 队列满、重试耗尽、磁盘及存储故障也会造成缺失，必须告警并保留 UNKNOWN。后台任务耗时不与 HTTP 请求数量混算，父子步骤并行时不能直接相加。
 
-本机 Docker 最初只有 2 GB，压测期间发生文件系统内存分配失败，原测试索引被标记损坏。原索引已关闭保留，未删除；新测试索引重新验收。已降低隔离栈堆和线程数。这个真实失败不能当成生产容量通过，也不能声称此前数据零损失。
+本机 Docker 只有 2 GB。Windows 共享目录出现过 `DirectoryIteratorException / Cannot allocate memory`，并在重启故障重测中复现。原 Windows 测试目录保留，不删除或自动修复其损坏索引。本机隔离存储改用 D 盘普通文件承载的 ext4 文件系统：数据库 2 GB、Search 4 GB、Prometheus 1 GB、Collector 512 MB，文件稀疏分配。命名卷通过已核对 UUID 的 loop 设备挂载，数据并未写回 C 盘；映射记录在运行目录 `storage-devices.json`。初始化助手仅在创建这些新文件时格式化，已存在文件必须有预期类型与标签，不格式化其他设备。准备过程使用短时特权辅助容器，每次启动核对挂载；Docker 虚拟机重启后重新关联。这是 Windows 隔离验证的做法，生产使用独立 Linux 原生存储。文件系统故障期间不能声称数据零损失。
 
 | 阶段 | 已获得的证据 |
 | --- | --- |
