@@ -89,12 +89,13 @@
       "source": "com/qingfeng/music/server/operations/EditorialPublicController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/api/public/editorial/uploads/{id}/audio\")",
+        "@GetMapping(\"/api/public/editorial/uploads/{id}/cover\")",
         "@GetMapping(\"/api/public/editorial/banner-images/{id}\")",
         "@GetMapping(\"/api/public/editorial\")"
       ],
       "mode": "native",
       "flows": [
-        "Public presentation data and CDN playback of visible published editorial tracks"
+        "Public presentation, CDN playback and covers for visible published editorial tracks"
       ]
     },
     {
@@ -110,9 +111,15 @@
         "@PostMapping(\"/catalog/resolve\")",
         "@PostMapping(value = \"/catalog/uploads\", consumes = \"multipart/form-data\")",
         "@GetMapping(\"/catalog/uploads/{id}/audio\")",
+        "@GetMapping(\"/catalog/uploads/{id}/cover\")",
+        "@GetMapping(\"/catalog/library\")",
+        "@GetMapping(\"/catalog/library/{id}\")",
+        "@GetMapping(\"/catalog/library/{id}/storage\")",
+        "@PostMapping(value = \"/catalog/library/{id}/metadata\", consumes = \"multipart/form-data\")",
         "@GetMapping(\"/placements/{key}/releases\")",
         "@PutMapping(\"/placements/{key}/draft\")",
         "@PostMapping(\"/placements/{key}/import\")",
+        "@GetMapping(\"/placements/{key}/publication-check\")",
         "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
         "@GetMapping(\"/payments\")",
         "@GetMapping(\"/distribution/payments\")",
@@ -124,7 +131,7 @@
       ],
       "mode": "native",
       "flows": [
-        "Employee-only editorial and payment views with staff permissions, including private media upload and preview"
+        "Employee-only editorial and payment views with staff permissions, including private media preview, library updates and publication review"
       ]
     },
     {
