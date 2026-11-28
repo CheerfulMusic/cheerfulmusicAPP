@@ -90,7 +90,8 @@ public final class ObservationSearch {
         var result=call(pit.isBlank()?"/otel-v1-apm-span*/_search":"/_search",query);
         var start=Instant.parse(root.path("startTime").asText());var spans=new ArrayList<Map<String,Object>>();JsonNode last=null;
         for(var hit:result.path("hits").path("hits")){var doc=hit.path("_source");last=hit.path("sort");long offset=Duration.between(start,Instant.parse(doc.path("startTime").asText())).toNanos();
-            String id=doc.path("spanId").asText(),parent=doc.path("parentSpanId").asText();String kind=doc.path("span.attributes.qf@sql@id").isMissingNode()?doc.path("kind").asText():"SQL";
+            String id=doc.path("spanId").asText(),parent=doc.path("parentSpanId").asText();String kind=doc.path("kind").asText();
+            if(!doc.path("span.attributes.qf@sql@id").isMissingNode()&&"qingfeng.business".equals(doc.path("instrumentationScope.name").asText()))kind="MAPPER";
             if("CONNECTION".equals(doc.path("span.attributes.qf@kind").asText()))kind="CONNECTION";
             else if(!doc.path("span.attributes.db@system").isMissingNode()||!doc.path("span.attributes.db@system@name").isMissingNode())kind="SQL";
             if(!doc.path("span.attributes.qf@task@id").isMissingNode())kind="ASYNC";

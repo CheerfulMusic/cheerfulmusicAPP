@@ -20,4 +20,5 @@ const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
 </template>
 <style scoped>
 li { margin: 6px 0; } summary { cursor: pointer; overflow-wrap: anywhere; } summary span, p { color: #82736e; font-size: 12px; } p { margin: 5px 0; } ul { padding-left: 22px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 8px; border-radius: 6px; background: #f7f1ed; }
 </style>
