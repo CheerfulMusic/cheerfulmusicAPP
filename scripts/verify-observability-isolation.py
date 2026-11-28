@@ -93,7 +93,10 @@ try:
     until=time.monotonic()+60;detail=None
     while time.monotonic()<until:
         detail=api(18081,'/api/app/analytics/traces/'+task_trace,quiet=True)[0]
-        if any(span['name']=='probe.worker' for span in detail['trace']['spans']):break
+        # Parent and child batches can be indexed in either order. Wait for both
+        # the worker and its durable metadata before evaluating the assertions.
+        spans=detail['trace']['spans']
+        if any(span['name']=='probe.worker' for span in spans) and any(span.get('attempt')==1 and span.get('queueUs',-1)>=0 for span in spans):break
         time.sleep(.5)
     check('cross-instance worker attached to submitting trace',any(span['name']=='probe.worker' and span.get('instanceId')=='b' for span in detail['trace']['spans']))
     check('real parent-child span hierarchy',any(span['parentId'] and span['kind']=='SQL' for span in detail['trace']['spans']))

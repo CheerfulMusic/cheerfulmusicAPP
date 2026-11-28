@@ -67,6 +67,7 @@ mkdir -p "$root" "$shared"
 identity=$(findmnt -n -o UUID -T "$root")
 [ -n "$identity" ]
 marker=$root/.qf-observation-uuid
+[ ! -L "$marker" ]
 if [ -e "$marker" ]; then [ "$(cat "$marker")" = "$identity" ]; else printf '%s\n' "$identity" > "$marker"; fi
 filesystem=$(stat -f -c '%i' "$root")
 if mountpoint -q "$shared"; then
@@ -112,6 +113,11 @@ foreach($line in $result){
   $parts=$line.Split('|')
   if($parts.Count -ne 4 -or !$keys.ContainsKey($parts[0]) -or $parts[1] -notmatch '^[a-f0-9-]{36}$' -or $parts[2] -notmatch '^/run/desktop/mnt/host/wsl/qf-observation-[a-f0-9]{12}/(db|search|prom|collect)$' -or $parts[3] -notmatch '^[a-f0-9]{1,16}$'){throw 'Unexpected observation disk identity.'}
   $role,$identifier,$device,$filesystem=$parts
+  $state=Join-Path $directory 'storage-devices.json'
+  if(Test-Path -LiteralPath $state){
+    $prior=@(Get-Content -LiteralPath $state -Raw | ConvertFrom-Json | Where-Object {$_.role -eq $role -and $_.distribution -eq $distro})
+    if($prior.Count -and $prior[0].filesystemId -and ($prior[0].filesystemUuid -ne $identifier -or $prior[0].filesystemId -ne $filesystem)){throw 'The native observation filesystem identity changed.'}
+  }
   $name='qf-observation-native-'+$scope+'-'+$role
   $existing=& docker volume inspect $name 2>> $log
   if($LASTEXITCODE -ne 0){
