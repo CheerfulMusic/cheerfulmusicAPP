@@ -16,6 +16,7 @@ import org.springframework.web.multipart.MultipartFile;
 import com.qingfeng.music.server.payment.PaymentOperationsView;
 import com.qingfeng.music.server.payment.DistributionPayments;
 import java.util.Optional;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.validation.annotation.Validated;
@@ -35,11 +36,14 @@ public class OperationsController {
     private final Optional<EditorialUploads> uploads;
 
     private final Optional<DistributionPayments> distributionPayments;
+    private final ObjectProvider<DistributionOperationsBackend> acceptance;
 
     OperationsController(OpsStaff staff, EditorialService editorial, OperationsCatalog catalog,
                          PaymentOperationsView payments, Optional<DistributionPayments> distributionPayments,
+                         ObjectProvider<DistributionOperationsBackend> acceptance,
                          Optional<EditorialUploads> uploads) {
         this.distributionPayments = distributionPayments;
+        this.acceptance = acceptance;
         this.staff = staff;
         this.editorial = editorial;
         this.catalog = catalog;
@@ -47,7 +51,7 @@ public class OperationsController {
         this.uploads = uploads;
     }
 
-    record Session(OpsStaff.Profile employee, String csrfToken) {}
+    record Session(OpsStaff.Profile employee, String csrfToken, boolean distributionAcceptance) {}
     record Save(long expectedDraftRevision, long expectedPublishedVersion, @NotNull EditorialService.Layout layout) {}
     record ImportBaseline(long expectedDraftRevision, @NotNull EditorialService.Layout layout) {}
     record Publish(long expectedDraftRevision, long expectedPublishedVersion, @NotNull UUID requestId,
@@ -55,7 +59,7 @@ public class OperationsController {
     record Problem(String message) {}
 
     @GetMapping("/session") Session session(Authentication authentication, CsrfToken csrf) {
-        return new Session(staff.require(authentication), csrf.getToken());
+        return new Session(staff.require(authentication), csrf.getToken(), acceptance.getIfAvailable() != null);
     }
 
     @PostMapping(value="/carousel/banner-images", consumes="multipart/form-data")
@@ -166,6 +170,8 @@ public class OperationsController {
 
     private DistributionPayments requireDistributionFinance(Authentication authentication) {
         if (!staff.require(authentication).canViewPayments()) throw forbidden();
+        var local = acceptance.getIfAvailable();
+        if (local != null) return local.payments();
         return distributionPayments.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 

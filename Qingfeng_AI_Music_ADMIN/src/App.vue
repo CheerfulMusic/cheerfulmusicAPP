@@ -116,12 +116,17 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       </div>
     </aside>
     <main class="main">
-      <div class="trail">运营后台 <span>›</span> {{ active.name }} <span v-if="demo" class="demo">本地演示</span></div>
+      <div class="trail">运营后台 <span>›</span> {{ active.name }}
+        <span v-if="demo" class="demo">本地演示</span>
+        <span v-else-if="employee.distributionAcceptance && ['distribution', 'delivery-failures', 'channels'].includes(active.key)"
+          class="demo">本地发行验收</span>
+      </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <EditorialView v-if="isEditorial" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
       <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="hash"
-        :client="client" :order-id="focusedOrder" :initial-issue="issue" :can-review="employee.canReviewDistribution" @expired="sessionExpired" />
+        :client="client" :order-id="focusedOrder" :initial-issue="issue" :can-review="employee.canReviewDistribution"
+        :distribution-acceptance="employee.distributionAcceptance" @expired="sessionExpired" />
       <DistributionView v-else-if="active.key === 'distribution' && employee.canReviewDistribution"
         :client="client" :order-id="focusedOrder" :initial-stage="stage" :initial-platform="focusedChannel" :can-view-payments="employee.canViewPayments" @expired="sessionExpired" />
       <FailedDeliveryView v-else-if="active.key === 'delivery-failures' && employee.canReviewDistribution"

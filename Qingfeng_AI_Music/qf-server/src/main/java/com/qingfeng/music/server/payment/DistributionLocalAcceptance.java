@@ -9,6 +9,7 @@ import com.qingfeng.music.infrastructure.persistence.credits.JdbcCreditsLedger;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionChannels;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionRepository;
 import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.server.operations.DistributionOperationsBackend;
 import com.qingfeng.music.work.api.WorkApi;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -37,7 +38,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** The fixture owns all writable data and both provider transports. */
-public final class DistributionLocalAcceptance implements AutoCloseable {
+public final class DistributionLocalAcceptance implements AutoCloseable, DistributionOperationsBackend {
     private static final String STRIPE_ACCOUNT = "acct_distribution123456";
     private static final String PAYPAL_MERCHANT = "FIXTUREMERCHANT";
     private static final String PAYPAL_WEBHOOK = "fixture-webhook";
@@ -120,9 +121,13 @@ public final class DistributionLocalAcceptance implements AutoCloseable {
         });
     }
 
-    public DistributionService distribution() { return distribution; }
-    public DistributionPayments payments() { return payments; }
+    @Override public DistributionService distribution() { return distribution; }
+    @Override public DistributionPayments payments() { return payments; }
     public DistributionCheckoutAttempts attempts() { return attempts; }
+
+    @Override public void rememberOperator(String id, String name) {
+        db.update("MERGE INTO ops_staff (id,display_name) KEY(id) VALUES (?,?)", id, name);
+    }
 
     public void registerCreator(String owner) {
         // The HTTP layer already authenticated this creator. These rows only satisfy the isolated payment fence.

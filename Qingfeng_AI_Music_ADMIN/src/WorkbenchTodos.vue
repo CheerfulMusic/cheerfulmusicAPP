@@ -40,6 +40,7 @@ onMounted(refresh)
       <h2>全球发行待办</h2>
       <button class="button" type="button" :disabled="loading" @click="refresh">刷新待办</button>
     </div>
+    <p v-if="employee.distributionAcceptance" class="quiet">本地发行验收数据</p>
     <section v-if="employee.canReviewDistribution" class="todo-group">
       <h3>发行处理</h3>
       <p v-if="releaseError" class="quiet" role="status">{{ releaseError }}</p>
