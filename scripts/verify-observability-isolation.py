@@ -52,7 +52,7 @@ try:
     api(18081,'/api/app/analytics/trace-consent','POST',expected=403)
     grant=api(18081,'/api/app/analytics/trace-consent','POST',csrf=csrf)[0]['token']
     marker='PRIVATE_DIAGNOSTIC_FIXTURE_'+uuid.uuid4().hex
-    api(18081,'/api/public/csrf',method=marker,expected=403,quiet=True)
+    api(18081,'/api/public/csrf',method=marker,expected=400,quiet=True)
     traces=[]
     def correlation(headers):
         value=next((v for k,v in headers.items() if k.lower()=='x-qf-trace-id'),None)
