@@ -20,6 +20,18 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 class TraceDataSourceConfiguration {
     private static final byte[] FINGERPRINT_KEY = new byte[32];
     static { new SecureRandom().nextBytes(FINGERPRINT_KEY); }
+    private static final java.util.regex.Pattern COMMENTS = java.util.regex.Pattern.compile("(?s)/\\*.*?\\*/|--[^\\r\\n]*");
+    private static final java.util.regex.Pattern STRINGS = java.util.regex.Pattern.compile("'(?:''|[^'])*'");
+    private static final java.util.regex.Pattern NUMBERS = java.util.regex.Pattern.compile("\\b[0-9]+(?:\\.[0-9]+)?\\b");
+    private static final java.util.regex.Pattern SPACES = java.util.regex.Pattern.compile("\\s+");
+    private static final StackWalker WALKER = StackWalker.getInstance();
+    // Cache keys are keyed hashes, never raw SQL. Bounded globally; eviction changes no results.
+    private static final int CACHE_LIMIT = 1024;
+    private static final java.util.concurrent.ConcurrentMap<String, String> FINGERPRINTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final ThreadLocal<Mac> MAC = ThreadLocal.withInitial(() -> {
+        try { var mac = Mac.getInstance("HmacSHA256"); mac.init(new SecretKeySpec(FINGERPRINT_KEY, "HmacSHA256")); return mac; }
+        catch (java.security.GeneralSecurityException e) { throw new IllegalStateException(e); }
+    });
     @Bean static BeanPostProcessor tracingDataSourcePostProcessor() {
         return new BeanPostProcessor() {
             @Override public Object postProcessAfterInitialization(Object bean, String name) throws BeansException {
@@ -43,7 +55,7 @@ class TraceDataSourceConfiguration {
                 return Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (p, m, a) -> {
                     if (!m.getName().startsWith("execute")) return invoke(statement, m, a);
                     TraceContext context = TraceContext.CURRENT.get();
-                    if (context == null) return invoke(statement, m, a);
+                    if (context == null || context.saturated()) return invoke(statement, m, a);
                     String sql = template != null ? template : a != null && a.length > 0 && a[0] instanceof String s ? s : "";
                     String label;
                     try { label = operation(sql) + " #" + fingerprint(sql) + " " + source(); }
@@ -62,19 +74,22 @@ class TraceDataSourceConfiguration {
             if (cleaned.startsWith(verb + " ") || cleaned.startsWith(verb + "\n")) return verb;
         return "SQL";
     }
-    private static String fingerprint(String sql) {
+    static String fingerprint(String sql) {
         try {
-            String normalized = sql.replaceAll("(?s)/\\*.*?\\*/|--[^\\r\\n]*", " ")
-                    .replaceAll("'(?:''|[^'])*'", "?")
-                    .replaceAll("\\b[0-9]+(?:\\.[0-9]+)?\\b", "?")
-                    .replaceAll("\\s+", " ").trim().toUpperCase(Locale.ROOT);
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(FINGERPRINT_KEY, "HmacSHA256"));
-            return HexFormat.of().formatHex(mac.doFinal(normalized.getBytes(java.nio.charset.StandardCharsets.UTF_8))).substring(0, 16);
-        } catch (Exception ignored) { return "unavailable"; }
+            Mac mac = MAC.get();
+            String key = HexFormat.of().formatHex(mac.doFinal(sql.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            String cached = FINGERPRINTS.get(key);
+            if (cached != null) return cached;
+            String normalized = SPACES.matcher(NUMBERS.matcher(STRINGS.matcher(COMMENTS.matcher(sql).replaceAll(" ")).replaceAll("?")).replaceAll("?")).replaceAll(" ").trim().toUpperCase(Locale.ROOT);
+            String value = HexFormat.of().formatHex(mac.doFinal(normalized.getBytes(java.nio.charset.StandardCharsets.UTF_8))).substring(0, 16);
+            if (FINGERPRINTS.size() < CACHE_LIMIT) synchronized (FINGERPRINTS) {
+                if (FINGERPRINTS.size() < CACHE_LIMIT) FINGERPRINTS.putIfAbsent(key, value);
+            }
+            return value;
+        } catch (RuntimeException ignored) { return "unavailable"; }
     }
     private static String source() {
-        return StackWalker.getInstance().walk(frames -> frames
+        return WALKER.walk(frames -> frames
                 .filter(frame -> frame.getClassName().startsWith("com.qingfeng.music.") && !frame.getClassName().startsWith("com.qingfeng.music.server.tracing."))
                 .findFirst().map(frame -> frame.getClassName() + "." + frame.getMethodName()).orElse("unknown"));
     }

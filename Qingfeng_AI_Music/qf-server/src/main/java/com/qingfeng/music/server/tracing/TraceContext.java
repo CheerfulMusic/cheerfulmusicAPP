@@ -8,6 +8,7 @@ final class TraceContext {
     static final ThreadLocal<TraceContext> CURRENT = new ThreadLocal<>();
     final long started = System.nanoTime();
     final List<TraceSpan> spans = new ArrayList<>();
+    boolean saturated() { return spans.size() > 100; }
     void sql(String operation, long start, boolean success) { record(operation, "SQL", start, success); }
     void external(String operation, long start, boolean success) { record(operation, "EXTERNAL", start, success); }
     private void record(String operation, String kind, long start, boolean success) {
