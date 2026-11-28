@@ -26,6 +26,15 @@ public final class EditorialService {
                           Long restoredFrom, UUID requestId, long expectedRevision, long expectedVersion) {}
     public record Slot(boolean enabled, long version, List<EditorialCatalog.Track> tracks, Instant evaluatedAt, Instant nextChangeAt) {}
 
+    public record ReviewEntry(TrackRef ref, String title, String audio, String cover, String jump, boolean visible) {}
+    public record AudienceReview(List<ReviewEntry> entries, boolean fallback, boolean empty) {}
+    public record PublicationReview(long publishedVersion, Long targetVersion, boolean enabled, Instant checkedAt,
+                                    AudienceReview invited, AudienceReview guest, String error) {
+        public boolean requiresEmptyConfirmation() {
+            return (invited != null && invited.empty()) || (guest != null && guest.empty());
+        }
+    }
+
     public static final class Rejected extends RuntimeException {
         private final boolean conflict;
         public Rejected(boolean conflict, String message) {
@@ -158,6 +167,59 @@ public final class EditorialService {
         });
     }
 
+    public PublicationReview checkPublication(String key, long revision, long published, Long restoreVersion) {
+        if (!checksPublication(key)) throw invalid("此栏目暂未启用发布检查");
+        var current = store.list().stream().filter(row -> row.key().equals(key)).findFirst()
+                .orElseThrow(() -> invalid("栏目不存在"));
+        checkVersion(current, revision, published);
+        var now = clock.instant();
+        try {
+            return reviewPublication(key, current, restoreVersion, now);
+        } catch (Rejected error) {
+            if (error.conflict()) throw error;
+            return new PublicationReview(published, restoreVersion, false, now, null, null, error.getMessage());
+        }
+    }
+
+    private PublicationReview reviewPublication(String key, Placement current, Long restoreVersion, Instant now) {
+        var layout = validate(key, publicationLayout(key, current, restoreVersion));
+        return reviewLayout(key, current.publishedVersion(), restoreVersion, layout, now);
+    }
+
+    private PublicationReview reviewLayout(String key, long published, Long target, Layout layout, Instant now) {
+        var invited = audienceReview(layout, now);
+        var guest = CAROUSEL.equals(key) ? audienceReview(publicLayout(layout), now) : null;
+        return new PublicationReview(published, target, layout.enabled(), now, invited, guest, null);
+    }
+
+    private AudienceReview audienceReview(Layout layout, Instant now) {
+        if (layout == null) return new AudienceReview(List.of(), true, false);
+        var entries = layout.items().stream().map(ref -> {
+            var track = catalog.find(ref).orElseThrow(() -> invalid("曲目 " + ref.id() + " 已不可用"));
+            if (layout.enabled() && (track.audio() == null || track.audio().isBlank()))
+                throw invalid("《" + track.title() + "》缺少音频地址");
+            if (layout.enabled() && (track.cover() == null || track.cover().isBlank()) && ref.artwork() == null
+                    && (ref.banner() == null || ref.banner().desktopImage() == null))
+                throw invalid("《" + track.title() + "》缺少封面或桌面轮播图");
+            var jump = ref.source() == EditorialCatalog.Source.PUBLIC_RELEASE
+                    ? "/discover/songs/" + ref.id() + "/" + ref.version() : null;
+            if (ref.banner() != null && ref.banner().jump() == EditorialCatalog.Jump.URL) jump = ref.banner().url();
+            return new ReviewEntry(ref, track.title(), track.audio(), track.cover(), jump, layout.enabled() && visibleAt(ref, now));
+        }).toList();
+        return new AudienceReview(entries, false, entries.stream().noneMatch(ReviewEntry::visible));
+    }
+
+    private static boolean checksPublication(String key) {
+        return CAROUSEL.equals(key) || SUMMIT_PLAYLIST.equals(key);
+    }
+
+    private Layout publicationLayout(String key, Placement current, Long restoreVersion) {
+        if (current.publishedVersion() == 0 && store.release(key, 0).isEmpty())
+            throw invalid("请先导入前台现有内容，保存接管前快照");
+        if (restoreVersion == null) return current.draft();
+        return store.release(key, restoreVersion).orElseThrow(() -> invalid("历史版本不存在")).layout();
+    }
+
     public Release publish(String key, long revision, long published, UUID requestId, String actor, Long restoreVersion,
                            boolean confirmEmpty) {
         return store.edit(key, current -> {
@@ -170,13 +232,13 @@ public final class EditorialService {
                 return saved;
             }
             checkVersion(current, revision, published);
-            if (published == 0 && store.release(key, 0).isEmpty()) throw invalid("请先导入前台现有内容，保存接管前快照");
-            var layout = restoreVersion == null ? current.draft() : store.release(key, restoreVersion)
-                    .orElseThrow(() -> invalid("历史版本不存在")).layout();
-            var checked = validate(key, layout);
+            var checked = validate(key, publicationLayout(key, current, restoreVersion));
             var now = clock.instant();
-            if ((!checked.enabled() || checked.items().stream().noneMatch(ref -> visibleAt(ref, now))) && !confirmEmpty)
-                throw invalid("发布后该栏目当前时段无展示内容，请确认后再发布");
+            boolean empty = checksPublication(key)
+                    ? reviewLayout(key, published, restoreVersion, checked, now).requiresEmptyConfirmation()
+                    : !checked.enabled() || checked.items().stream().noneMatch(ref -> visibleAt(ref, now));
+            if (empty && !confirmEmpty)
+                throw invalid("发布后至少一种访问方式当前时段无展示内容，请检查后确认");
             var release = new Release(key, published + 1, actor, now, checked, restoreVersion,
                     requestId, revision, published);
             store.insert(release);
@@ -231,9 +293,9 @@ public final class EditorialService {
             if (ref.banner() != null) validateBanner(key, ref);
             String group = "wide".equals(ref.group()) ? "wide" : "default";
             if (!ids.add(ref.source() + ":" + ref.id() + ":" + group)) throw invalid("同一展示分组不能重复添加歌曲");
-            var track = catalog.find(ref).orElseThrow(() -> invalid("有歌曲已不可推荐，请移出后重试"));
+            var track = catalog.find(ref).orElseThrow(() -> invalid("曲目 " + ref.id() + " 已不可推荐，请移出后重试"));
             if (SUMMIT_PLAYLIST.equals(key) && ref.source() == EditorialCatalog.Source.SAMPLE
-                    && !track.audio().startsWith("/media/recommendations/nyc-summit-"))
+                    && (track.audio() == null || !track.audio().startsWith("/media/recommendations/nyc-summit-")))
                 throw invalid("峰会歌单只支持公开作品、峰会曲目和运营上传");
         }
     }

@@ -277,6 +277,12 @@ class OperationsWorkflowHttpTest {
                 "expectedPublishedVersion", 0, "layout", replacement), "X-CSRF-TOKEN", csrf));
         assertTrue(ok(get(visitor, guestFeed)).isEmpty());
         assertFalse(editorial.uploadedTrackVisible(uploadId, true));
+        String check = slot + "/publication-check?expectedDraftRevision=";
+        assertEquals(401, get(visitor, check + "2&expectedPublishedVersion=0").statusCode());
+        var review = ok(get(staff, check + "2&expectedPublishedVersion=0"));
+        assertTrue(review.path("error").isNull());
+        assertEquals("Summit upload", review.path("invited").path("entries").get(1).path("title").asText());
+        assertEquals(409, get(staff, check + "1&expectedPublishedVersion=0").statusCode());
         ok(send(staff, "POST", slot + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
         var published = ok(get(visitor, guestFeed)).path("summit.new-york").path("tracks");
         assertEquals(3, published.size());
@@ -287,7 +293,18 @@ class OperationsWorkflowHttpTest {
         assertEquals(302, audio.statusCode());
         assertTrue(location(audio).startsWith("https://cdn.example.test/"));
         assertFalse(ok(get(visitor, PUBLIC)).has("summit.new-york"));
-        ok(send(staff, "POST", slot + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));
+        ok(send(staff, "PUT", slot + "/draft", Map.of("expectedDraftRevision", 3,
+                "expectedPublishedVersion", 1, "layout", baseline), "X-CSRF-TOKEN", csrf));
+        ok(send(staff, "POST", slot + "/publish", publish(4, 1, null), "X-CSRF-TOKEN", csrf));
+        assertFalse(editorial.uploadedTrackVisible(uploadId, true));
+        assertEquals(404, get(visitor, published.get(1).path("audio").asText()).statusCode());
+        var restore = ok(get(staff, check + "5&expectedPublishedVersion=2&targetVersion=1"));
+        assertEquals(1, restore.path("targetVersion").asInt());
+        assertEquals("Summit upload", restore.path("invited").path("entries").get(1).path("title").asText());
+        ok(send(staff, "POST", slot + "/restore", publish(5, 2, 1L), "X-CSRF-TOKEN", csrf));
+        assertEquals(published, ok(get(visitor, guestFeed)).path("summit.new-york").path("tracks"));
+        assertTrue(editorial.uploadedTrackVisible(uploadId, true));
+        ok(send(staff, "POST", slot + "/restore", publish(6, 3, 0L), "X-CSRF-TOKEN", csrf));
         var restored = ok(get(visitor, guestFeed)).path("summit.new-york").path("tracks");
         assertEquals(originalRefs.size(), restored.size());
         for (int i = 0; i < originalRefs.size(); i++) assertEquals(originalRefs.get(i).path("id"), restored.get(i).path("ref").path("id"));

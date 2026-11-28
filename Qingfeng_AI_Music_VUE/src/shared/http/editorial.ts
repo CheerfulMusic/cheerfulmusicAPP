@@ -27,11 +27,16 @@ export type EditorialPage = Record<string, EditorialSlot>
 type EditorialSurface = 'home' | 'discover' | 'summit'
 const last: Partial<Record<EditorialSurface | 'discover-public', EditorialPage>> = {}
 
+export async function requestEditorialPage(surface: EditorialSurface, publicAudience = false): Promise<EditorialPage> {
+  const result = await requestJson<EditorialPage>('public/editorial?surface=' + surface + (publicAudience ? '&publicAudience=true' : ''))
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid editorial response')
+  return result
+}
+
 export async function loadEditorialPage(surface: EditorialSurface, publicAudience = false): Promise<EditorialPage> {
   const key = publicAudience ? 'discover-public' : surface
   try {
-    const result = await requestJson<EditorialPage>('public/editorial?surface=' + surface + (publicAudience ? '&publicAudience=true' : ''))
-    if (result && typeof result === 'object' && !Array.isArray(result)) last[key] = result
+    last[key] = await requestEditorialPage(surface, publicAudience)
   } catch {
     // Keep the last successful placement configuration for the SPA lifetime.
   }

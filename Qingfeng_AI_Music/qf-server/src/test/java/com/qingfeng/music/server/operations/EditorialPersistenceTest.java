@@ -87,6 +87,10 @@ class EditorialPersistenceTest {
         assertTrue(at(end).published("discover", true).get(slot).tracks().isEmpty());
         assertTrue(at(end).banner(desktop, true).isEmpty());
 
+        var review = at(start).checkPublication(slot, 3, 1, 0L);
+        assertNull(review.error());
+        assertTrue(review.guest().fallback());
+        assertFalse(review.requiresEmptyConfirmation());
         var restored = at(start).publish(slot, 3, 1, UUID.randomUUID(), "employee", 0L, false);
         assertNull(restored.layout().items().get(0).banner());
         assertTrue(at(start).published("discover", true).isEmpty());

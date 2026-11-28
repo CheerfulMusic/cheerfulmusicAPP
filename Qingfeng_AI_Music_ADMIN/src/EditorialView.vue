@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { RequestError } from './client'
 import { layoutDiff, layoutHasVisibleItems, move, placementRefKey, placementVersion, refKey, slotLabel, trackSources } from './model'
-import { captureEditorialLayout } from './editorial-capture'
+import { captureEditorialLayout, verifyEditorialPublication } from './editorial-capture'
 import CarouselBannerEditor from './CarouselBannerEditor.vue'
 import EditorialSongUpload from './EditorialSongUpload.vue'
-import type { CarouselBanner, Employee, Layout, OperationsClient, Placement, Ref, Release, Track } from './model'
+import EditorialReleaseReview from './EditorialReleaseReview.vue'
+import type { CarouselBanner, EditorialAudience, Employee, FrontPublication, Layout, OperationsClient, Placement, PublicationReview, Ref, Release, Track } from './model'
 
 const props = defineProps<{ area: string; title: string; employee: Employee; client: OperationsClient }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -30,6 +31,10 @@ const error = ref('')
 const searchError = ref('')
 const held = ref<number>()
 const opening = ref(false)
+const publicationReview = ref<PublicationReview>()
+const checkingFront = ref<EditorialAudience>()
+const frontResults = ref<Partial<Record<EditorialAudience, FrontPublication | string>>>({})
+let verification: AbortController | undefined
 let captureOperation: AbortController | undefined
 let selection = 0
 let searchRequest = 0
@@ -47,6 +52,11 @@ const items = computed(() => draft.value.items.map(item => ({
   reference: item,
   track: known.value[refKey(item)],
 })))
+const checkedPlacement = computed(() => !!props.client.publicationCheck
+  && (key.value === 'discover.carousel' || key.value === 'summit.new-york'))
+const audiences = computed<EditorialAudience[]>(() => key.value === 'discover.carousel' ? ['invited', 'guest'] : ['guest'])
+const audienceLabel = (audience: EditorialAudience) => key.value === 'summit.new-york' ? '公开峰会页'
+  : audience === 'guest' ? '无邀请码' : '有邀请码'
 const baseline = computed(() => history.value.find(item => item.version === 0))
 const currentRelease = computed(() => history.value.find(item => item.version === current.value?.publishedVersion))
 const comparison = computed(() => currentRelease.value ? layoutDiff(currentRelease.value.layout, draft.value) : undefined)
@@ -114,9 +124,19 @@ async function load() {
   } catch (cause) { fail(cause) }
   finally { busy.value = false }
 }
-watch(key, () => { notice.value = ''; error.value = ''; if (current.value) void openPlacement(current.value) })
+watch(key, () => {
+  notice.value = ''
+  error.value = ''
+  publicationReview.value = undefined
+  verification?.abort()
+  frontResults.value = {}
+  if (current.value) void openPlacement(current.value)
+})
 onMounted(() => void load())
-onBeforeUnmount(() => captureOperation?.abort())
+onBeforeUnmount(() => {
+  captureOperation?.abort()
+  verification?.abort()
+})
 
 async function search() {
   const request = ++searchRequest
@@ -199,22 +219,72 @@ async function importCurrent() {
   }
 }
 
-async function release(target?: number) {
+async function prepareRelease(target?: number) {
+  const row = current.value
+  if (!row || !publishable.value) return
+  if (!checkedPlacement.value || !props.client.publicationCheck) {
+    await release(target)
+    return
+  }
+  busy.value = true; notice.value = ''; error.value = ''
+  try {
+    publicationReview.value = await props.client.publicationCheck(row.key, placementVersion(row), target)
+  } catch (cause) { fail(cause) } finally { busy.value = false }
+}
+
+async function verifyFront(audience: EditorialAudience) {
+  if (!current.value?.publishedVersion || checkingFront.value) return
+  const operation = new AbortController()
+  const verifyingKey = key.value
+  checkingFront.value = audience
+  verification = operation
+  try {
+    const result = await verifyEditorialPublication(verifyingKey, audience, operation.signal)
+    if (!operation.signal.aborted) frontResults.value[audience] = result
+  } catch (cause) {
+    if (!operation.signal.aborted) frontResults.value[audience] = cause instanceof Error ? cause.message : '前台核验失败'
+  } finally {
+    verification = undefined
+    checkingFront.value = undefined
+  }
+}
+
+function frontStatus(audience: EditorialAudience) {
+  const found = frontResults.value[audience]
+  if (typeof found === 'string') return found
+  if (!found) return '待核验'
+  if (found.status === 'invite-required') return '请先在前台通过邀请码验证'
+  if (found.status === 'fallback') return '前台仍显示原始内容'
+  if (found.status === 'unavailable') return '前台暂时无法读取'
+  if (found.status !== 'loaded') return ''
+  if (found.version !== current.value?.publishedVersion) return '前台读取 v' + found.version + '，与后台版本不同'
+  return '已读到 v' + found.version + (found.enabled ? ' · ' + found.count + ' 首曲目' : ' · 已停用')
+}
+
+function frontMatches(audience: EditorialAudience) {
+  const found = frontResults.value[audience]
+  return typeof found === 'object' && found.status === 'loaded' && found.version === current.value?.publishedVersion
+}
+
+async function release(target?: number, confirmEmpty?: boolean) {
   const row = current.value
   if (!row || !publishable.value) return
   const label = slotLabel(row.key)
   const prepared = target === undefined ? draft.value : history.value.find(item => item.version === target)?.layout
   if (!prepared) return
-  const isEmpty = !layoutHasVisibleItems(prepared)
+  const isEmpty = confirmEmpty ?? !layoutHasVisibleItems(prepared)
   const operation = target === undefined ? '发布当前草稿' : target === 0 ? '恢复接管前内容' : '恢复至 v' + target
   const impact = isEmpty ? '\n操作后前台该栏目在当前时段没有可展示内容。' : ''
-  if (!window.confirm('「' + label + '」' + operation + '？' + impact)) return
+  if (confirmEmpty === undefined && !window.confirm('「' + label + '」' + operation + '？' + impact)) return
   busy.value = true; notice.value = ''; error.value = ''
   try {
     const fingerprint = JSON.stringify([row.key, row.revision, row.publishedVersion, target])
     if (publishAttempt?.fingerprint !== fingerprint) publishAttempt = { fingerprint, id: crypto.randomUUID() }
     const version = await props.client.publish(row.key, placementVersion(row), publishAttempt.id, target, isEmpty)
     publishAttempt = undefined
+    publicationReview.value = undefined
+    verification?.abort()
+    frontResults.value = {}
     await load()
     notice.value = target === undefined ? `已发布 v${version.version}` : `已恢复并发布 v${version.version}`
   } catch (cause) { fail(cause) } finally { busy.value = false }
@@ -229,7 +299,7 @@ async function release(target?: number) {
       <button v-if="current && !current.publishedVersion && !baseline" class="button"
         :disabled="busy || opening || !employee.canEdit" @click="importCurrent">导入前台现有内容</button>
       <button class="button" :disabled="!dirty || busy || opening || !employee.canEdit" @click="save">保存草稿</button>
-      <button class="button primary" :disabled="!publishable || invalid" @click="release()">发布更新</button>
+      <button class="button primary" :disabled="!publishable || (!checkedPlacement && invalid)" @click="prepareRelease()">{{ checkedPlacement ? '检查并发布' : '发布更新' }}</button>
     </div>
   </header>
   <p v-if="notice" class="notice" role="status">{{ notice }}</p>
@@ -242,17 +312,28 @@ async function release(target?: number) {
         <option v-for="row in available" :key="row.key" :value="row.key">{{ slotLabel(row.key) }}</option>
       </select>
     </div>
+    <section v-if="checkedPlacement && current.publishedVersion" class="panel summary publication-status">
+      <div class="panel-head"><h2>前台生效确认</h2><span class="quiet">后台已发布 v{{ current.publishedVersion }}</span></div>
+      <div v-for="audience in audiences" :key="audience" class="publication-status-row">
+        <strong>{{ audienceLabel(audience) }}</strong>
+        <span :class="{ 'publication-confirmed': frontMatches(audience) }" role="status">{{ frontStatus(audience) }}</span>
+        <button class="button" :disabled="!!checkingFront || busy || opening" @click="verifyFront(audience)">
+          {{ checkingFront === audience ? '正在读取…' : '核验前台' }}
+        </button>
+      </div>
+    </section>
     <section v-if="area === 'history'" class="panel">
       <div class="panel-head"><h2>{{ slotLabel(key) }}</h2></div>
-      <div class="table-wrap"><table><thead><tr><th>版本</th><th>操作</th><th>曲目数</th><th>发布时间</th><th>状态</th><th>操作</th></tr></thead>
+      <div class="table-wrap"><table><thead><tr><th>版本</th><th>操作</th><th>曲目数</th><th>时间</th><th>操作人</th><th>状态</th><th>操作</th></tr></thead>
       <tbody><tr v-for="record in history" :key="record.version">
         <td>{{ record.version === 0 ? '接管前快照' : 'v' + record.version }}</td>
         <td>{{ record.version === 0 ? '导入' : record.restoredFrom === 0 ? '恢复接管前内容'
           : record.restoredFrom == null ? '发布' : '恢复 v' + record.restoredFrom }}</td>
         <td>{{ record.layout.items.length }}</td><td>{{ formatDate(record.publishedAt) }}</td>
+        <td>{{ record.actor === employee.id ? employee.name : record.actor }}</td>
         <td><span class="tag" :class="record.version !== 0 && record.version === current.publishedVersion ? 'paid' : ''">{{ record.version === 0 ? '原始快照' : record.version === current.publishedVersion ? '已生效' : '历史版本' }}</span></td>
         <td><button class="plain link" :disabled="!publishable || record.version === current.publishedVersion"
-          @click="release(record.version)">{{ record.version === 0 ? '恢复接管前内容' : '恢复此版本' }}</button></td>
+          @click="prepareRelease(record.version)">{{ checkedPlacement ? '检查并恢复' : record.version === 0 ? '恢复接管前内容' : '恢复此版本' }}</button></td>
       </tr></tbody></table></div>
       <p v-if="history.length === 0" class="empty">该栏目暂无发布记录。</p>
     </section>
@@ -318,6 +399,10 @@ async function release(target?: number) {
       </section>
     </div>
   </template>
+  <EditorialReleaseReview v-if="publicationReview"
+    :review="publicationReview" :carousel="key === 'discover.carousel'" :before="currentRelease?.layout"
+    :busy="busy" :error="error" :image-url="client.carouselImageUrl"
+    @close="publicationReview = undefined" @confirm="confirmEmpty => release(publicationReview?.targetVersion ?? undefined, confirmEmpty)" />
   <CarouselBannerEditor v-if="bannerReference" :client="client" :reference="bannerReference" :title="displayName(bannerReference)"
     @close="bannerReference = undefined" @apply="applyBanner" @expired="emit('expired')" />
   <dialog ref="picker" class="picker" @close="pickerOpen = false; pickMode = 'library'"
