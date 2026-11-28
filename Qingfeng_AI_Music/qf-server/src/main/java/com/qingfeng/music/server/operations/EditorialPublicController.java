@@ -42,6 +42,15 @@ public class EditorialPublicController {
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
+    @GetMapping("/api/public/editorial/uploads/{id}/cover")
+    public ResponseEntity<?> uploadedCover(@PathVariable UUID id, HttpServletRequest request) {
+        var service = editorial.getIfAvailable();
+        if (service == null || !service.uploadedTrackVisible(id, publicVisitor(request))) return ResponseEntity.notFound().build();
+        var uploadService = uploads.getIfAvailable();
+        if (uploadService == null) return ResponseEntity.notFound().build();
+        return uploadService.cover(id).map(AudioResponse::redirect).orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
     @GetMapping("/api/public/editorial/banner-images/{id}")
     public ResponseEntity<byte[]> image(@PathVariable UUID id, HttpServletRequest request) {
         var service = editorial.getIfAvailable();

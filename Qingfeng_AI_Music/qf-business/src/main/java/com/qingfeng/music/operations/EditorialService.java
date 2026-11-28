@@ -125,6 +125,26 @@ public final class EditorialService {
         return publicAudience ? publicItems : Stream.concat(layout.items().stream(), publicItems);
     }
 
+    public record UploadUsage(String key, boolean draft, boolean published, long publishedVersion) {}
+
+    public List<UploadUsage> uploadedTrackUsage(UUID id) {
+        return store.list().stream().flatMap(row -> {
+            boolean draft = referencesUpload(row.draft(), id);
+            boolean published = row.publishedVersion() > 0 && store.release(row.key(), row.publishedVersion())
+                    .map(release -> referencesUpload(release.layout(), id)).orElse(false);
+            return draft || published ? Stream.of(new UploadUsage(row.key(), draft, published, row.publishedVersion()))
+                    : Stream.<UploadUsage>empty();
+        }).toList();
+    }
+
+    private static boolean referencesUpload(Layout layout, UUID id) {
+        return bannerItems(layout, false).anyMatch(ref -> isUpload(ref, id));
+    }
+
+    private static boolean isUpload(TrackRef ref, UUID id) {
+        return ref.source() == EditorialCatalog.Source.UPLOADED && ref.id().equals(id.toString());
+    }
+
     public boolean uploadedTrackVisible(UUID id, boolean publicAudience) {
         var now = clock.instant();
         return store.list().stream().filter(row -> row.publishedVersion() > 0)
@@ -133,8 +153,7 @@ public final class EditorialService {
                 .map(release -> visibleLayout(release, publicAudience))
                 .filter(layout -> layout != null && layout.enabled())
                 .flatMap(layout -> layout.items().stream())
-                .anyMatch(ref -> ref.source() == EditorialCatalog.Source.UPLOADED && ref.id().equals(id.toString())
-                        && visibleAt(ref, now));
+                .anyMatch(ref -> isUpload(ref, id) && visibleAt(ref, now));
     }
 
     public List<Release> history(String key, int page) {

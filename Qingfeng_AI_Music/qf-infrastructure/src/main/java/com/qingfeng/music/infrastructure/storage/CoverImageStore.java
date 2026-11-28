@@ -26,9 +26,26 @@ public final class CoverImageStore implements CoverFileStore {
   return write(prepare(source,title));
  }
  @Override public Stored saveReviewed(byte[] jpeg)throws IOException{return write(jpeg);}
+ @Override public Stored saveToOss(InputStream source)throws IOException{
+  if(oss==null)throw new IOException("OSS cover storage is unavailable");
+  return writeOss(prepare(source,null),true);
+ }
+ @Override public boolean existsOnOss(String key){
+  cloudKey(key);
+  return oss.doesObjectExist(bucket,key.substring(4));
+ }
+ private Stored writeOss(byte[] jpeg,boolean privateAccess){
+  String key=prefix+UUID.randomUUID()+".jpg";
+  var metadata=new ObjectMetadata();
+  metadata.setContentType("image/jpeg");
+  metadata.setContentLength(jpeg.length);
+  if(privateAccess)metadata.setObjectAcl(com.aliyun.oss.model.CannedAccessControlList.Private);
+  oss.putObject(bucket,key,new ByteArrayInputStream(jpeg),metadata);
+  return new Stored("oss:"+key,jpeg.length);
+ }
  private Stored write(byte[] jpeg)throws IOException{
+  if(cloud)return writeOss(jpeg,false);
   String name=UUID.randomUUID()+".jpg";
-  if(cloud){var metadata=new ObjectMetadata();metadata.setContentType("image/jpeg");metadata.setContentLength(jpeg.length);oss.putObject(bucket,prefix+name,new ByteArrayInputStream(jpeg),metadata);return new Stored("oss:"+prefix+name,jpeg.length);}
   Path temp=Files.createTempFile(root,"cover-",".part");try{Files.write(temp,jpeg);try{Files.move(temp,root.resolve(name),StandardCopyOption.ATOMIC_MOVE);}catch(AtomicMoveNotSupportedException e){Files.move(temp,root.resolve(name));}}finally{Files.deleteIfExists(temp);}return new Stored("local:"+name,jpeg.length);
  }
  public static byte[] prepareUpload(InputStream source)throws IOException{return prepare(source,null);}

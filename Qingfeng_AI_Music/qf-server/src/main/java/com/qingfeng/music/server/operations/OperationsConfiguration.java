@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.operations;
 
+import com.qingfeng.music.cover.application.CoverFileStore;
 import com.qingfeng.music.infrastructure.persistence.operations.JdbcEditorialRepository;
 import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.server.artist.ArtistProfileService;
@@ -74,8 +75,8 @@ class OperationsConfiguration {
     }
     @Bean
     @ConditionalOnProperty(name = "qingfeng.operations.uploads.enabled", havingValue = "true")
-    EditorialUploads editorialUploads(JdbcTemplate jdbc, MediaFileStore files, MediaCdnSigner cdn, Environment env) {
-        return new EditorialUploads(jdbc, files, cdn,
+    EditorialUploads editorialUploads(JdbcTemplate jdbc, MediaFileStore files, CoverFileStore covers, MediaCdnSigner cdn, Environment env) {
+        return new EditorialUploads(jdbc, files, covers, cdn,
                 Path.of(env.getProperty("qingfeng.media.staging-directory", "./data/staging")),
                 env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"));
     }

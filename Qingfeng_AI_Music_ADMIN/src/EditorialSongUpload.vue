@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import { RequestError } from './client'
 import type { SongUpload, Track } from './model'
 
-const props = defineProps<{ upload: (song: SongUpload) => Promise<Track> }>()
+const props = defineProps<{ upload: (song: SongUpload) => Promise<Track>; submitLabel?: string }>()
 const emit = defineEmits<{ uploaded: [track: Track]; busy: [busy: boolean]; expired: [] }>()
 const file = ref<File>()
 const title = ref('')
@@ -82,6 +82,6 @@ async function submit() {
     </label>
     <label class="field">导入歌词文件<input type="file" accept=".txt,.lrc" :disabled="uploading" @change="readLyrics"></label>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <button type="submit" class="button primary" :disabled="uploading || !file">{{ uploading ? '正在上传…' : '上传并加入' }}</button>
+    <button type="submit" class="button primary" :disabled="uploading || !file">{{ uploading ? '正在上传…' : submitLabel ?? '上传并加入' }}</button>
   </form>
 </template>

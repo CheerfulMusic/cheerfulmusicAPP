@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, shallowRef, ref } from 'vue'
 import { RequestError, serverClient } from './client'
 import { distributionTodoLabels, paymentIssueLabels, type DistributionTodoStage, type Employee, type OperationsClient, type PaymentIssue } from './model'
 import EditorialView from './EditorialView.vue'
+import SongLibraryView from './SongLibraryView.vue'
 import PaymentView from './PaymentView.vue'
 import DistributionView from './DistributionView.vue'
 import ChannelView from './ChannelView.vue'
@@ -48,6 +49,7 @@ const groups = [
     { key: 'playlists', name: '风格歌单', icon: '♫' },
     { key: 'trending', name: '首页热歌', icon: '♬' },
     { key: 'summit', name: '峰会歌单', icon: '♫' },
+    { key: 'song-library', name: '歌曲素材库', icon: '♫' },
     { key: 'song-metrics', name: '歌曲数据', icon: '▥' },
     { key: 'image-reviews', name: '图片审核', icon: '▣' },
     { key: 'history', name: '发布记录', icon: '▤' },
@@ -63,7 +65,7 @@ const groups = [
 const links = groups.flatMap(group => group.links)
 const active = computed(() => links.find(link => link.key === page.value) ?? links[0]!)
 const syncPage = () => { hash.value = location.hash.slice(1) }
-const isEditorial = computed(() => !['song-metrics', 'image-reviews'].includes(active.value.key)
+const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews'].includes(active.value.key)
   && groups[1]!.links.some(link => link.key === active.value.key))
 const canAdjustMetrics = computed(() => !!(employee.value?.canEdit && employee.value.canPublish && client.value.songMetrics))
 const canReviewImages = computed(() => !!(employee.value?.canEdit && employee.value.canPublish && client.value.imageReviews))
@@ -109,6 +111,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
           <p v-if="group.label" class="group-label">{{ group.label }}</p>
           <template v-for="link in group.links" :key="link.key">
             <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'song-metrics' || canAdjustMetrics)
+              && (link.key !== 'song-library' || client.songLibrary)
               && (link.key !== 'image-reviews' || canReviewImages) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
               :aria-current="active.key === link.key ? 'page' : undefined" :class="{ selected: active.key === link.key }">
               <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.name }}
@@ -128,6 +131,8 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <EditorialView v-if="isEditorial" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
+      <SongLibraryView v-else-if="active.key === 'song-library' && client.songLibrary"
+        :employee="employee" :client="client" @expired="sessionExpired" />
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
       <ImageReviewView v-else-if="active.key === 'image-reviews' && canReviewImages" :client="client" @expired="sessionExpired" />
       <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="hash"
@@ -144,7 +149,8 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         <div v-if="active.key === 'workspace'" class="workbench">
           <section class="panel"><h2>内容运营</h2><div class="work-list">
             <template v-for="link in groups[1]!.links" :key="link.key">
-              <a v-if="(link.key !== 'song-metrics' || canAdjustMetrics) && (link.key !== 'image-reviews' || canReviewImages)"
+              <a v-if="(link.key !== 'song-metrics' || canAdjustMetrics) && (link.key !== 'image-reviews' || canReviewImages)
+                && (link.key !== 'song-library' || client.songLibrary)"
                 :href="'#' + link.key">{{ link.name }} <span>→</span></a>
             </template>
           </div></section>
