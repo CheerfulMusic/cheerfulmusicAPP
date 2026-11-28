@@ -32,7 +32,7 @@ def invoke(port,enabled,index):
 def batch(pool,port,count,enabled):
     start=time.monotonic();latencies=list(pool.map(lambda index:invoke(port,enabled,index),range(count)));elapsed=time.monotonic()-start;latencies.sort()
     return {'p50Ms':statistics.median(latencies),'p95Ms':latencies[int(.95*(len(latencies)-1))],'p99Ms':latencies[int(.99*(len(latencies)-1))],'requestsPerSecond':count/elapsed,'elapsedSeconds':elapsed}
-disabled=18082 if args.enabled_port==18081 else 18081;report={'enabledPort':args.enabled_port,'concurrency':args.concurrency,'requestsPerBlock':args.requests,'rounds':[]}
+disabled=18082 if args.enabled_port==18081 else 18081;report={'startedAt':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),'enabledPort':args.enabled_port,'concurrency':args.concurrency,'requestsPerBlock':args.requests,'rounds':[]}
 with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
     batch(pool,disabled,1000,False);batch(pool,args.enabled_port,1000,True)
     for iteration in range(3):

@@ -6,7 +6,7 @@ root=pathlib.Path(__file__).resolve().parents[1];runtime=pathlib.Path(args.runti
 if runtime.drive.upper()!='D:':raise SystemExit('Isolated D drive runtime required')
 settings=json.loads((runtime/'settings.json').read_text())
 compose=['docker','compose','--env-file',str(runtime/'.env'),'-f',str(root/'observability/isolation/compose.yml')]
-report={'checks':[],'startedAt':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
+report={'result':'FAIL','checks':[],'startedAt':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
 jar=http.cookiejar.CookieJar();jar.set_cookie(http.cookiejar.Cookie(0,'QF_SESSION',settings['session'],None,False,'127.0.0.1',False,False,'/',True,False,None,True,None,None,{}))
 client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 def check(name,passed):
@@ -73,7 +73,8 @@ try:
     service('start','prepper')
     api('/api/app/analytics/traces/'+late,expected=404)
     check('revoked trace remains immediately hidden',True)
-    observed=wait_for(lambda:raw_count([late])>0,25);report['lateExportObserved']=observed
+    observed=wait_for(lambda:raw_count([late])>0,60);report['lateExportObserved']=observed
+    check('late buffered export is observed in raw storage',observed)
     check('late buffered traces are physically purged',wait_for(lambda:raw_count([late])==0,90))
     report['coverage']='UNKNOWN';report['result']='PASS'
 finally:

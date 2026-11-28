@@ -66,6 +66,9 @@ mkdir -p "$root" "$shared"
 [ "$(findmnt -n -o FSTYPE -T "$root")" = ext4 ]
 identity=$(findmnt -n -o UUID -T "$root")
 [ -n "$identity" ]
+marker=$root/.qf-observation-uuid
+if [ -e "$marker" ]; then [ "$(cat "$marker")" = "$identity" ]; else printf '%s\n' "$identity" > "$marker"; fi
+filesystem=$(stat -f -c '%i' "$root")
 if mountpoint -q "$shared"; then
   [ "$(stat -c '%d:%i' "$root")" = "$(stat -c '%d:%i' "$shared")" ]
 else
@@ -74,7 +77,7 @@ fi
 for role in db search prom collect; do
   [ ! -L "$root/$role" ]
   mkdir -p "$root/$role"
-  printf '%s|%s|%s\n' "$role" "$identity" "/run/desktop/mnt/host/wsl/qf-observation-$scope/$role"
+  printf '%s|%s|%s|%s\n' "$role" "$identity" "/run/desktop/mnt/host/wsl/qf-observation-$scope/$role" "$filesystem"
 done
 [ ! -L "$root/search/store" ]
 mkdir -p "$root/search/store"
@@ -82,15 +85,16 @@ chown 1000:1000 "$root/search/store"
 '@
 $script=Join-Path $directory 'linux-storage-mount.sh'
 [IO.File]::WriteAllText($script,$initializer.Replace([string][char]13,'')+[char]10,[Text.UTF8Encoding]::new($false))
-$linuxScript='/mnt/d/'+$script.Substring(3).Replace('\','/')
 $probe=@'
 set -eu
 [ "$(findmnt -n -o FSTYPE -T /storage)" = ext4 ]
-identity=$(findmnt -n -o UUID -T /storage)
+identity=$(cat /storage/.qf-observation-uuid)
 [ -n "$identity" ]
+filesystem=$(stat -f -c '%i' /storage)
 for role in db search prom collect; do
   [ -d "/storage/$role" ] && [ ! -L "/storage/$role" ]
-  printf '%s|%s|%s\n' "$role" "$identity" "/run/desktop/mnt/host/wsl/qf-observation-$OBSERVATION_SCOPE/$role"
+  [ "$(stat -c '%d' "/storage/$role")" = "$(stat -c '%d' /storage)" ]
+  printf '%s|%s|%s|%s\n' "$role" "$identity" "/run/desktop/mnt/host/wsl/qf-observation-$OBSERVATION_SCOPE/$role" "$filesystem"
 done
 '@
 # An existing native mount remains valid across app/container restarts. Do not create
@@ -106,8 +110,8 @@ $keys=@{db='QF_OBS_DB_VOLUME';search='QF_OBS_SEARCH_VOLUME';prom='QF_OBS_PROM_VO
 $environment=@{};$records=@()
 foreach($line in $result){
   $parts=$line.Split('|')
-  if($parts.Count -ne 3 -or !$keys.ContainsKey($parts[0]) -or $parts[1] -notmatch '^[a-f0-9-]{36}$' -or $parts[2] -notmatch '^/run/desktop/mnt/host/wsl/qf-observation-[a-f0-9]{12}/(db|search|prom|collect)$'){throw 'Unexpected observation disk identity.'}
-  $role,$identifier,$device=$parts
+  if($parts.Count -ne 4 -or !$keys.ContainsKey($parts[0]) -or $parts[1] -notmatch '^[a-f0-9-]{36}$' -or $parts[2] -notmatch '^/run/desktop/mnt/host/wsl/qf-observation-[a-f0-9]{12}/(db|search|prom|collect)$' -or $parts[3] -notmatch '^[a-f0-9]{1,16}$'){throw 'Unexpected observation disk identity.'}
+  $role,$identifier,$device,$filesystem=$parts
   $name='qf-observation-native-'+$scope+'-'+$role
   $existing=& docker volume inspect $name 2>> $log
   if($LASTEXITCODE -ne 0){
@@ -118,7 +122,7 @@ foreach($line in $result){
   $volume=@($existing | ConvertFrom-Json)[0]
   if($volume.Driver -ne 'local' -or $volume.Options.type -ne 'none' -or $volume.Options.device -ne $device -or $volume.Options.o -ne 'bind' -or $volume.Labels.'com.qingfeng.observation.filesystem' -ne $identifier){throw 'Observation volume identity mismatch.'}
   $environment[$keys[$role]]=$name
-  $records+=@{role=$role;filesystemUuid=$identifier;device=$device;volume=$name;distribution=$distro;backingFile=(Join-Path $install 'ext4.vhdx')}
+  $records+=@{role=$role;filesystemUuid=$identifier;filesystemId=$filesystem;device=$device;volume=$name;distribution=$distro;backingFile=(Join-Path $install 'ext4.vhdx')}
 }
 if($records.Count -ne 4){throw 'Four independent observation directories are required.'}
 [IO.File]::WriteAllText((Join-Path $directory 'storage-devices.json'),($records | ConvertTo-Json))
