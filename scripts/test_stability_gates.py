@@ -310,10 +310,21 @@ class GateTests(unittest.TestCase):
             (ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources/db/migration").glob("V*__*.sql")}
         self.assertEqual("49", gate.verify_migration_set(migrations)["lyricsPreparationVersion"])
         self.assertEqual("50", gate.verify_migration_set(migrations)["discoverShelvesVersion"])
+        old_quote_chain = {name: digest for name, digest in migrations.items()
+                           if name not in ("V60__song_finalization.sql", "V61__image_moderation.sql", "V62__creation_quotes.sql")}
+        with self.assertRaises(gate.GateError):
+            gate.verify_migration_set({**migrations, "V61__unreviewed.sql": migrations["V62__creation_quotes.sql"]})
+        with self.assertRaises(gate.GateError):
+            gate.verify_migration_set({k: v for k, v in migrations.items() if k != "V61__image_moderation.sql"})
+        old_quote_chain["V60__creation_quotes.sql"] = migrations["V62__creation_quotes.sql"]
+        with self.assertRaises(gate.GateError):
+            gate.verify_migration_set(old_quote_chain)
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
-            ("V60__creation_quotes.sql", "60", "creationQuoteVersion"),
+            ("V62__creation_quotes.sql", "62", "creationQuoteVersion"),
+            ("V61__image_moderation.sql", "61", "imageModerationVersion"),
+            ("V60__song_finalization.sql", "60", "songFinalizationVersion"),
             ("V59__ai_capacity_queue.sql", "59", "aiCapacityVersion"),
             ("V58__wechat_self_card.sql", "58", "wechatSelfCardVersion"),
             ("V57__extended_lyric_languages.sql", "57", "extendedLyricLanguagesVersion"),

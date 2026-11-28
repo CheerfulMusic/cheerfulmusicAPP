@@ -10,6 +10,17 @@ import com.qingfeng.music.infrastructure.persistence.generation.JdbcQuickCreatio
 import com.qingfeng.music.infrastructure.persistence.generation.MyBatisExecutionRepository;
 import com.qingfeng.music.infrastructure.provider.KieRequestLimiter;
 import com.qingfeng.music.server.ai.AiTextQuota;
+import com.qingfeng.music.infrastructure.persistence.credits.EnvironmentCreditsPricing;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcCreditsLedger;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcDailyQuota;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcLyricFreeAllowance;
+import com.qingfeng.music.infrastructure.persistence.work.MyBatisWorkRepository;
+import com.qingfeng.music.infrastructure.persistence.work.WorkMapper;
+import com.qingfeng.music.server.web.app.CreationQuotes;
+import com.qingfeng.music.work.application.WorkService;
+import java.time.Clock;
+import java.time.ZoneOffset;
+import tools.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.URI;
@@ -43,6 +54,7 @@ class SummitSchedulingMySqlTest {
     private JdbcTemplate db;
     private TransactionTemplate tx;
     private ExecutionMapper mapper;
+    private WorkMapper workMapper;
 
     @BeforeAll void openDedicatedDatabase() throws Exception {
         String port=System.getProperty("qf.summit.mysql-port","");
@@ -65,10 +77,55 @@ class SummitSchedulingMySqlTest {
         var factory=java.util.Objects.requireNonNull(factoryBean.getObject());
         factory.getConfiguration().setMapUnderscoreToCamelCase(true);
         factory.getConfiguration().addMapper(ExecutionMapper.class);
-        mapper=new SqlSessionTemplate(factory).getMapper(ExecutionMapper.class);
+        factory.getConfiguration().addMapper(WorkMapper.class);
+        var session=new SqlSessionTemplate(factory);
+        mapper=session.getMapper(ExecutionMapper.class);
+        workMapper=session.getMapper(WorkMapper.class);
     }
 
     @AfterAll void close(){if(pool!=null)pool.close();}
+
+    @Test void concurrentQuotesKeepUniqueReceiptsPerCreatorUnderInnoDb() throws Exception {
+        var clock=Clock.systemUTC();
+        var manager=java.util.Objects.requireNonNull(tx.getTransactionManager());
+        var quotes=new CreationQuotes(db,manager,new WorkService(new MyBatisWorkRepository(workMapper)),
+                new JdbcCreditsLedger(db,tx),new EnvironmentCreditsPricing(new StandardEnvironment()),
+                new JdbcLyricFreeAllowance(db,clock,ZoneOffset.UTC),new JdbcDailyQuota(db,clock,ZoneOffset.UTC),
+                new ObjectMapper());
+        int writers=12;
+        var owners=new ArrayList<String>();
+        for (int i=0;i<writers;i++) owners.add(id());
+        db.batchUpdate("INSERT INTO creator(id,created_at) VALUES(?,CURRENT_TIMESTAMP)",
+                owners.stream().map(owner->new Object[]{owner}).toList());
+        var pool=Executors.newFixedThreadPool(writers);
+        var ready=new CountDownLatch(writers);
+        var start=new CountDownLatch(1);
+        String sharedKey=id();
+        try {
+            var sharedReceipts=new ArrayList<java.util.concurrent.Future<String>>();
+            for (String owner:owners) {
+                sharedReceipts.add(pool.submit(()->{
+                    ready.countDown();
+                    assertTrue(start.await(10,TimeUnit.SECONDS));
+                    for (int n=0;n<8;n++) {
+                        String key=id();
+                        var offer=quotes.offerForConversation(CreationQuotes.Action.AVATAR,owner,null,key,"avatar",null);
+                        assertEquals(offer.id(),quotes.offerForConversation(CreationQuotes.Action.AVATAR,owner,null,key,"avatar",null).id());
+                    }
+                    return quotes.offerForConversation(CreationQuotes.Action.AVATAR,owners.get(0),null,sharedKey,"avatar",null).id();
+                }));
+            }
+            assertTrue(ready.await(10,TimeUnit.SECONDS));
+            start.countDown();
+            var unique=new HashSet<String>();
+            for (var receipt:sharedReceipts) unique.add(receipt.get(30,TimeUnit.SECONDS));
+            assertEquals(1,unique.size());
+            assertEquals(writers*8+1,db.queryForObject("SELECT COUNT(*) FROM creation_quote WHERE action_name='AVATAR'",Integer.class));
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+        }
+    }
 
     @Test void duplicateQuickRequestsReturnOneDurableReceiptForEachOfOneThousandCreators() throws Exception {
         var quick=new JdbcQuickCreationRepository(db,tx);

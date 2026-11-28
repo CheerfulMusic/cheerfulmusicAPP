@@ -193,16 +193,28 @@ class CreditHistoricalCutoverTest {
         var actual47 = history(resources, 47); assertEquals(47, actual47.size());
         assertEquals("HISTORY_CHAIN_LENGTH_MISMATCH", assertThrows(IllegalStateException.class, () -> verifyHistory(actual47, resources)).getMessage());
     }
-    @Test void creationQuoteMigrationRequiresTheCanonicalFileAndQueuePredecessor() throws Exception {
+    @Test void creationQuoteMigrationRequiresCanonicalFinalizationAndQuotes() throws Exception {
         var resources=classpathMigrations();
         var actual=history(resources,44);
         verifyHistory(actual,resources);
         var noQueue=new ArrayList<>(resources);
         noQueue.removeIf(r -> version(r)==59);
         assertEquals("HISTORY_RESOURCE_CHAIN_INCOMPLETE",assertThrows(IllegalStateException.class,()->verifyHistory(actual,noQueue)).getMessage());
+        var noFinalization=new ArrayList<>(resources);
+        noFinalization.removeIf(r -> version(r)==60);
+        assertEquals("HISTORY_RESOURCE_CHAIN_INCOMPLETE",assertThrows(IllegalStateException.class,()->verifyHistory(actual,noFinalization)).getMessage());
+        var noModeration=new ArrayList<>(resources);
+        noModeration.removeIf(r -> version(r)==61);
+        assertEquals("HISTORY_RESOURCE_CHAIN_INCOMPLETE",assertThrows(IllegalStateException.class,()->verifyHistory(actual,noModeration)).getMessage());
+        var oldQuote=new ArrayList<>(noFinalization);
+        var quote=resources.stream().filter(r -> version(r)==62).findFirst().orElseThrow();
+        try (var sql=quote.getInputStream()) {
+            oldQuote.add(resource("V60__creation_quotes.sql",sql.readAllBytes()));
+        }
+        assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",assertThrows(IllegalStateException.class,()->verifyHistory(actual,oldQuote)).getMessage());
         var altered=new ArrayList<>(resources);
-        altered.removeIf(r -> version(r)==60);
-        altered.add(resource("V60__creation_quotes.sql","SELECT 1;".getBytes(StandardCharsets.UTF_8)));
+        altered.removeIf(r -> version(r)==62);
+        altered.add(resource("V62__creation_quotes.sql","SELECT 1;".getBytes(StandardCharsets.UTF_8)));
         assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",assertThrows(IllegalStateException.class,()->verifyHistory(actual,altered)).getMessage());
     }
 

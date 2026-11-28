@@ -33,6 +33,9 @@ class LocalMainUpdateTest(unittest.TestCase):
         base = {"migrations": {"V56.sql": "installed"}}
         for migrations in ({}, {"V56.sql": "changed"}, {**base["migrations"], "V58.sql": "new"},
                            {**base["migrations"], "V60__creation_quotes.sql": "7c0894acd052f0292f07b9fea2e023aedc3b5df1c2e8fff496514effd3bba7ac"},
+                           {**base["migrations"], "V60__song_finalization.sql": "424009ddd4dc1f4e69e5780bf14dc600d8f638350e351cb63dda7bc6adcc0bcd"},
+                           {**base["migrations"], "V61__image_moderation.sql": "c16c9700519deb39006646765cf1ce2d8b30d970e280240b883f981512cf6ece"},
+                           {**base["migrations"], "V62__creation_quotes.sql": "7c0894acd052f0292f07b9fea2e023aedc3b5df1c2e8fff496514effd3bba7ac"},
                            {**base["migrations"], hot.QUEUE_MIGRATION: "changed"}):
             with self.subTest(migrations=migrations), self.assertRaises(ValueError):
                 hot.compatible_migrations(base, {"migrations": migrations,

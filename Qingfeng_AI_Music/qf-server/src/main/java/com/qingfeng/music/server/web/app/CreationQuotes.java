@@ -16,6 +16,7 @@ import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -47,7 +48,12 @@ public class CreationQuotes {
 
     public CreationQuotes(JdbcTemplate db,org.springframework.transaction.PlatformTransactionManager manager,
             WorkApi works,CreditsLedger credits,CreditsPricing pricing,LyricFreeAllowance lyrics,DailyQuota daily,ObjectMapper json) {
-        this.db=db;this.tx=new TransactionTemplate(manager);this.works=works;this.credits=credits;
+        this.db=db;
+        this.tx=new TransactionTemplate(manager);
+        // The existing creator row serializes this owner's quotes. Other owners must be able
+        // to insert into gaps scanned by the request-key lookup and expired-quote cleanup.
+        this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.works=works;this.credits=credits;
         this.pricing=pricing;this.lyrics=lyrics;this.daily=daily;this.json=json;
     }
 

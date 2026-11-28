@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
     "qingfeng.lyrics.photo.enabled=true", "qingfeng.providers.ark.api-key=offline-test",
     "qingfeng.credits.enabled=true", "qingfeng.credits.lyrics-cost=5",
-    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V60__creation_quotes.sql",
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V62__creation_quotes.sql",
     "spring.datasource.url=jdbc:h2:mem:photo_lyrics;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "qingfeng.generation.enabled=true", "qingfeng.invite-gate.enabled=false"
 })
