@@ -29,7 +29,10 @@ if(!$registration.Count){
   $registration=@(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | ForEach-Object {Get-ItemProperty $_.PSPath} | Where-Object {$_.DistributionName -eq $distro})
 }
 if($registration.Count -ne 1 -or [IO.Path]::GetFullPath(($registration[0].BasePath -replace '^\\\\\?\\','')).TrimEnd('\') -ne $install){throw 'Observation WSL virtual disk is not in the expected D drive directory.'}
-if((Get-Item -LiteralPath $install -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Linked WSL virtual disks are not permitted.'}
+foreach($path in @($install,(Join-Path $install 'ext4.vhdx'))){
+  if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Linked WSL virtual disks are not permitted.'}
+}
+if($registration[0].Version -ne 2){throw 'Native observation storage requires WSL 2.'}
 $scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($directory.ToLowerInvariant()))).Substring(0,12).ToLowerInvariant()
 $initializer=@'
 set -eu
@@ -52,14 +55,32 @@ for role in db search prom collect; do
   mkdir -p "$root/$role"
   printf '%s|%s|%s\n' "$role" "$identity" "/run/desktop/mnt/host/wsl/qf-observation-$scope/$role"
 done
+[ ! -L "$root/search/store" ]
 mkdir -p "$root/search/store"
 chown 1000:1000 "$root/search/store"
 '@
 $script=Join-Path $directory 'linux-storage-mount.sh'
 [IO.File]::WriteAllText($script,$initializer.Replace([string][char]13,'')+[char]10,[Text.UTF8Encoding]::new($false))
 $linuxScript='/mnt/d/'+$script.Substring(3).Replace('\','/')
-$result=& wsl.exe -d $distro -u root -- sh $linuxScript $scope 2>> $log
-if($LASTEXITCODE -ne 0){throw "Native observation storage preparation failed; see $log"}
+$probe=@'
+set -eu
+[ "$(findmnt -n -o FSTYPE -T /storage)" = ext4 ]
+identity=$(findmnt -n -o UUID -T /storage)
+[ -n "$identity" ]
+for role in db search prom collect; do
+  [ -d "/storage/$role" ] && [ ! -L "/storage/$role" ]
+  printf '%s|%s|%s\n' "$role" "$identity" "/run/desktop/mnt/host/wsl/qf-observation-$OBSERVATION_SCOPE/$role"
+done
+'@
+# An existing native mount remains valid across app/container restarts. Do not create
+# another WSL control session while its active filesystem is already available.
+$result=& docker run --rm --pull never --mount "type=bind,source=/run/desktop/mnt/host/wsl/qf-observation-$scope,target=/storage,readonly" --env "OBSERVATION_SCOPE=$scope" --entrypoint sh eclipse-temurin:17.0.18_8-jre -c $probe 2>> $log
+if($LASTEXITCODE -ne 0){
+  $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($initializer.Replace([string][char]13,'')+[char]10))
+  $invoke="printf %s '$payload' | base64 -d | sh -s -- '$scope'"
+  $result=& wsl.exe -d $distro -u root --cd / -- sh -c $invoke 2>> $log
+  if($LASTEXITCODE -ne 0){throw "Native observation storage preparation failed; see $log"}
+}
 $keys=@{db='QF_OBS_DB_VOLUME';search='QF_OBS_SEARCH_VOLUME';prom='QF_OBS_PROM_VOLUME';collect='QF_OBS_COLLECTOR_VOLUME'}
 $environment=@{};$records=@()
 foreach($line in $result){
