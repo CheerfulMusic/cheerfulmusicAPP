@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 
 /** Bounded, process-local diagnostics; never writes into the business database. */
 @Component
-public class TraceStore {
+public class TraceStore implements AsyncTraceLinks {
     private final boolean enabled;
     private final int capacity;
     private final Deque<TraceRecord> records = new ArrayDeque<>();
@@ -26,6 +26,21 @@ public class TraceStore {
     private ScheduledExecutorService reaper;
     private static final Duration RETENTION = Duration.ofHours(24);
     private long nextGeneration;
+    private final LinkedHashMap<String, Link> taskLinks = new LinkedHashMap<>();
+    @Override public synchronized void registerTask(String id, String userId, String parentTraceId, long generation) {
+        expire(false);
+        Grant current = grants.get(userId);
+        if (!enabled || id == null || current == null || current.generation() != generation || !current.expiresAt().isAfter(clock.instant())) return;
+        if (!taskLinks.containsKey(id) && taskLinks.size() >= 2000) taskLinks.remove(taskLinks.keySet().iterator().next());
+        taskLinks.put(id, new Link(userId, parentTraceId, generation, current.expiresAt()));
+    }
+    @Override public synchronized Link taskLink(String id, String userId) {
+        expire(false);
+        Link link = taskLinks.get(id);
+        Grant current = grants.get(userId);
+        if (link == null || !link.userId().equals(userId) || current == null || current.generation() != link.generation() || !current.expiresAt().isAfter(clock.instant())) return null;
+        return link;
+    }
     private final AtomicLong dropped = new AtomicLong();
     private final long[] bounds = {10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, Long.MAX_VALUE};
     private final long[] histogram = new long[bounds.length];
@@ -83,6 +98,7 @@ public class TraceStore {
         Instant now = clock.instant();
         if (!force && now.isBefore(nextSweep)) return;
         grants.values().removeIf(grant -> !grant.expiresAt().isAfter(now));
+        taskLinks.values().removeIf(link -> !link.expiresAt().isAfter(now));
         records.removeIf(record -> !record.startedAt().plus(RETENTION).isAfter(now));
         nextSweep = now.plusSeconds(60);
     }
@@ -92,6 +108,7 @@ public class TraceStore {
         expire(true);
         if (!enabled || userId == null || userId.isBlank() || (!grants.containsKey(userId) && grants.size() >= 2000)) return null;
         String token = UUID.randomUUID().toString() + UUID.randomUUID();
+        taskLinks.values().removeIf(link -> link.userId().equals(userId));
         grants.put(userId, new Grant(token, ++nextGeneration, clock.instant().plus(RETENTION)));
         return token;
     }
@@ -111,6 +128,7 @@ public class TraceStore {
     }
     public synchronized void deleteUser(String userId) {
         grants.remove(userId);
+        taskLinks.values().removeIf(link -> link.userId().equals(userId));
         records.removeIf(record -> record.userId().equals(userId));
     }
 }

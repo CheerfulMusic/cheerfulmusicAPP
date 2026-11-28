@@ -65,7 +65,7 @@ public class TraceQueryController {
         try { start = boundary(from, false); end = boundary(to, true); }
         catch (java.time.DateTimeException e) { return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", "INVALID_DATE")); }
         if (start != null && end != null && !start.isBefore(end)) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", "INVALID_DATE"));
-        var matches = store.snapshot().stream().filter(t -> (userId.isBlank() || Objects.equals(t.userId(), userId))
+        var matches = store.snapshot().stream().filter(t -> !"ASYNC".equals(t.method())).filter(t -> (userId.isBlank() || Objects.equals(t.userId(), userId))
                 && (route.isBlank() || t.route().toLowerCase(Locale.ROOT).contains(route.toLowerCase(Locale.ROOT)))
                 && (status == null || t.status() == status) && t.durationMs() >= minDurationMs
                 && (start == null || !t.startedAt().isBefore(start)) && (end == null || t.startedAt().isBefore(end)))
@@ -85,9 +85,11 @@ public class TraceQueryController {
         var actor = principal();
         if (!allowed(actor)) return denied();
         if (!traceId.matches("[A-Za-z0-9-]{1,128}")) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", "INVALID_ID"));
-        var trace = store.snapshot().stream().filter(t -> t.traceId().equals(traceId)).findFirst();
+        var snapshot = store.snapshot();
+        var trace = snapshot.stream().filter(t -> t.traceId().equals(traceId)).findFirst();
+        var children = snapshot.stream().filter(t -> traceId.equals(t.parentTraceId())).sorted(Comparator.comparing(com.qingfeng.music.server.tracing.TraceRecord::startedAt)).toList();
         AUDIT.info("trace detail viewed by creator {}", actor);
-        return trace.<ResponseEntity<Map<String,Object>>>map(t -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"trace",t)))
+        return trace.<ResponseEntity<Map<String,Object>>>map(t -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"trace",t,"children",children)))
                 .orElseGet(() -> ResponseEntity.status(404).cacheControl(CacheControl.noStore()).body(Map.of("allowed", true, "error", "NOT_FOUND")));
     }
     @GetMapping("/trace-consent")

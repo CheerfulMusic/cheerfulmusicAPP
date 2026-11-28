@@ -18,6 +18,22 @@ public final class QuickCreationService {
     private final LyricsCompositionService composer;
     private final GenerationApi generation;
     private final boolean enabled;
+    public interface Observation {
+        void register(QuickCreationRepository.Entry entry);
+        AutoCloseable begin(QuickCreationRepository.Entry entry);
+    }
+    private Observation observation;
+    public QuickCreationService withObservation(Observation value) { observation = value; return this; }
+    private void register(QuickCreationRepository.Entry entry) {
+        try { if (observation != null) observation.register(entry); } catch (RuntimeException ignored) { }
+    }
+    private boolean observedAdvance(QuickCreationRepository.Entry entry,String token,boolean release) {
+        AutoCloseable scope = null;
+        try { if (observation != null) scope = observation.begin(entry); } catch (RuntimeException ignored) { }
+        try { return advance(entry, token, release); }
+        finally { if (scope != null) try { scope.close(); } catch (Exception ignored) { } }
+    }
+
     private java.util.function.Function<QuickCreationRepository.Entry,com.qingfeng.music.credits.CreationSpending> stageApproval = entry -> null;
     public QuickCreationService withStageApproval(java.util.function.Function<QuickCreationRepository.Entry,com.qingfeng.music.credits.CreationSpending> approval) {
         stageApproval=java.util.Objects.requireNonNull(approval);
@@ -42,6 +58,7 @@ public final class QuickCreationService {
         if(current.story().isBlank()&&current.message().isBlank())throw new DomainException("INVALID_QUICK_CREATION","请先写下一点创作灵感。");
         var entry=new QuickCreationRepository.Entry(UUID.randomUUID().toString(),owner,work,version,key,language,
             "QUEUED",UUID.randomUUID().toString(),UUID.randomUUID().toString(),null,null,null,null,Instant.now());
+        register(entry);
         return view(owner,repository.create(entry));
     }
     public View get(String owner,String work,String id){works.get(owner,work);return view(owner,required(work,id));}
@@ -77,12 +94,12 @@ public final class QuickCreationService {
     }
     public boolean runOnce(){
         String token=UUID.randomUUID().toString();var found=repository.claim(token);if(found.isEmpty())return false;
-        return advance(found.get(),token,true);
+        return observedAdvance(found.get(),token,true);
     }
     public boolean runClaimed(String work,String id,String token){
         var entry=repository.find(work,id);
         if(entry.isEmpty()||!token.equals(entry.get().leaseToken())||!repository.renew(id,token))return false;
-        return advance(entry.get(),token,false);
+        return observedAdvance(entry.get(),token,false);
     }
     private boolean advance(QuickCreationRepository.Entry entry,String token,boolean release){
         String revision=entry.revisionId();

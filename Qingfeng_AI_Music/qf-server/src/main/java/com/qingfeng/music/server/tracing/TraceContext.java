@@ -7,6 +7,10 @@ import java.util.UUID;
 final class TraceContext {
     static final ThreadLocal<TraceContext> CURRENT = new ThreadLocal<>();
     final long started = System.nanoTime();
+    final String userId, traceId;
+    final long generation;
+    TraceContext() { this("", "", -1); }
+    TraceContext(String userId, String traceId, long generation) { this.userId = userId; this.traceId = traceId; this.generation = generation; }
     final List<TraceSpan> spans = new ArrayList<>();
     boolean saturated() { return spans.size() > 100; }
     void sql(String operation, long start, boolean success) { record(operation, "SQL", start, success); }

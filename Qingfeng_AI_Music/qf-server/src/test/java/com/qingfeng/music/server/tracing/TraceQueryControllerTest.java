@@ -74,4 +74,12 @@ class TraceQueryControllerTest {
         assertEquals(0, api.list(1, 20, "", "", null, 0, null, null).getBody().get("total"));
         assertEquals(404, api.detail("trace-2").getStatusCode().value());
     }
+    @Test void asyncChildrenAppearOnlyInTheirParentDetail() {
+        login("user"); String token=(String) api.grant().getBody().get("token"); long generation=store.authorize("user",token);
+        store.add(new TraceRecord("root", "user", "POST", "/api/items", 200, Instant.now(), 30, List.of()), generation);
+        store.add(new TraceRecord("child", "user", "ASYNC", "quick-creation/advance", 0, Instant.now(), 50, List.of(), "root"), generation);
+        login("viewer"); env.setProperty("qingfeng.tracing.viewer-enabled", "true"); env.setProperty("qingfeng.tracing.viewer-creator-ids", "viewer");
+        assertEquals(1, api.list(1,20,"","",null,0,null,null).getBody().get("total"));
+        assertEquals(1, ((List<?>)api.detail("root").getBody().get("children")).size());
+    }
 }
