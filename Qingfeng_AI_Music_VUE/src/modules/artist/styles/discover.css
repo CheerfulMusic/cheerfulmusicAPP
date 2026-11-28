@@ -53,12 +53,6 @@
 .discover-hero .discover-event-slide { align-items: flex-end; border-radius: 0; padding: clamp(16px, 3vw, 37px); color:#fff9ef; }
 .discover-hero .discover-event-slide.is-single { border-radius: 6px; }
 .discover-hero .discover-event-slide::after { content: none; }
-.discover-summit-link { display: flex; align-items: center; gap: 12px; padding: 8px; min-height: 70px; max-width: 560px; border-radius: 8px; color: var(--discover-ink); background: #f1f3f7; text-decoration: none; }
-.discover-summit-link:hover { background: #e9edf4; }
-.discover-summit-link img { border-radius: 5px; object-fit: cover; flex: none; }
-.discover-summit-link strong, .discover-summit-link small { display: block; }
-.discover-summit-link small { margin-top: 3px; color: var(--discover-muted); font-size: 12px; }
-.discover-summit-action { margin-inline-start: auto; padding-inline: 8px; font-size: 22px; }
 .discover-hero-content { width: 90%; padding: 0 37px; }
 .discover-hero-link { position: absolute; inset: 0; z-index: 0; }
 .discover-hero-link:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
@@ -204,6 +198,7 @@
   .discover-shelves { display: contents; }
   .discover-shelves .discover-shelf + .discover-shelf { margin-top: 0; }
   .discover-shelves #discover-latest { order: -1; }
+  #discover-summit .shelf-compact { grid-template-rows: repeat(4, 54px); }
   .discover-mobile-ranking { display: inline-flex; align-items: center; gap: 4px; }
   .discover-sidebar { position: static; padding: 24px 0 0; border: 0; border-top: 1px solid var(--discover-line); }
 }

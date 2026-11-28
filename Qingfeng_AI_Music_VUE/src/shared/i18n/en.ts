@@ -28,6 +28,8 @@ export const english: Record<string, string> = {
   '播放峰会歌单': 'Play summit playlist',
   '暂停峰会歌单': 'Pause summit playlist',
   '峰会精选歌单': 'Summit playlist',
+  '纽约峰会 · 用户创作': 'New York Summit · Community Creations',
+  '还没有公开发布的峰会作品。': 'No summit creations have been published yet.',
   '峰会歌单即将公布。': 'The summit playlist is coming soon.',
   '部分峰会歌曲暂时无法加载。': 'Some summit tracks are temporarily unavailable.',
   '暂时无法加载峰会歌单。': 'The summit playlist is temporarily unavailable.',

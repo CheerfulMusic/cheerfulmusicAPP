@@ -62,7 +62,8 @@ public class ArtistProfileService {
     public record CatalogSong(String id, long version, String title, String artistId, String stageName,
                               boolean hasCover, String coverVersion, Instant publishedAt) {}
     public record DiscoverShelves(boolean listeningDataAvailable, List<DiscoverSong> today,
-                                 List<DiscoverSong> vocal, Map<String, List<DiscoverSong>> genres) {}
+                                 List<DiscoverSong> vocal, Map<String, List<DiscoverSong>> genres,
+                                 List<DiscoverSong> summit) {}
     private record ProfileRow(String creatorId, String publicId, String stageName, String tagline,
                               String avatarKey, String coverKey, String featuredReleaseId, boolean published) {}
 
@@ -469,19 +470,22 @@ public class ArtistProfileService {
 
     @Transactional(readOnly = true)
     public DiscoverShelves discoverShelves() {
+        // Both labels are persisted by the summit's localized creation link.
+        var summit = discoverSongs(discoverDisplayPlays(), " AND w.occasion IN (?,?)"
+                + DISCOVER_ORDER_NEWEST + " LIMIT 32", "纽约 AI 峰会", "New York AI Summit");
         var genres = new LinkedHashMap<String, List<DiscoverSong>>();
         for (String genre : List.of("electronic", "global-pop", "folk", "rock", "jazz-soul")) {
             genres.put(genre, discoverSongs(discoverDisplayPlays(), " AND " + DISCOVER_GENRE + "=?"
                     + DISCOVER_ORDER_NEWEST + " LIMIT 12", genre));
         }
-        if (!discoverShelfStorageReady()) return new DiscoverShelves(false, List.of(), List.of(), genres);
+        if (!discoverShelfStorageReady()) return new DiscoverShelves(false, List.of(), List.of(), genres, summit);
 
         var today = discoverChart();
         var vocal = discoverSongs(discoverDisplayPlays(), """
                  AND EXISTS (SELECT 1 FROM discover_vocal_approval a
                              WHERE a.release_id=r.id AND a.release_version=r.version)
                 """ + DISCOVER_ORDER_NEWEST + " LIMIT 12");
-        return new DiscoverShelves(true, today, vocal, genres);
+        return new DiscoverShelves(true, today, vocal, genres, summit);
     }
 
     private List<DiscoverSong> discoverChart() {

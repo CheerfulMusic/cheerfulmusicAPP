@@ -83,6 +83,7 @@ export interface DiscoverShelves {
   today: DiscoverSong[]
   vocal: DiscoverSong[]
   genres: Record<string, DiscoverSong[]>
+  summit?: DiscoverSong[]
 }
 
 const mine = 'app/artist-profile'

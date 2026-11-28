@@ -59,7 +59,7 @@ const genres = [
   { id: 'instrumental', label: '纯音乐' }, { id: 'global-pop', label: '欧美流行' },
   { id: 'jazz-soul', label: '爵士与灵魂乐' }, { id: 'other', label: '其他风格' },
 ]
-const latestShelfSize = 32
+const compactShelfSize = 32
 const heroRotationMs = 10_000
 const streetlightSongId = '0f831f4b-1f3f-4d14-b6cf-b33534863622'
 const replacedHeroSongId = 'acfaa9d5-ce74-477f-9db8-d3700311a26c'
@@ -133,6 +133,7 @@ function withTracks(items: DiscoverSong[]): PublishedShelfTrack[] {
 }
 const rows = computed(() => withTracks(songs.value))
 const latestRows = computed(() => withTracks(latestSongs.value))
+const summitRows = computed(() => withTracks(shelves.value?.summit?.slice(0, compactShelfSize) ?? []))
 const latestRecommendations = computed(() => {
   if (editorialLoading.value || featuredFailed.value || featuredSongs.value.length) return []
 
@@ -399,14 +400,14 @@ async function loadEditorial() {
   await Promise.all([
     listDiscoverSongs('latest', 0, '', '').then(async first => {
       if (!active()) return
-      latestSongs.value = first.songs.slice(0, latestShelfSize)
+      latestSongs.value = first.songs.slice(0, compactShelfSize)
       if (!browseOpen.value) artists.value = first.artists
-      if (!first.hasMore || first.songs.length >= latestShelfSize || !first.songs.length) return
+      if (!first.hasMore || first.songs.length >= compactShelfSize || !first.songs.length) return
 
       const next = await listDiscoverSongs('latest', first.songs.length, '', '')
       if (!active()) return
       latestSongs.value = [...new Map([...first.songs, ...next.songs].map(item => [item.song.id, item])).values()]
-        .slice(0, latestShelfSize)
+        .slice(0, compactShelfSize)
     }).catch(() => { failedSources.add('latest'); if (active()) latestFailed.value = true }),
     listDiscoverSongs('featured', 0, '', '').then(page => {
       if (active()) featuredSongs.value = page.songs
@@ -787,12 +788,10 @@ onBeforeUnmount(() => {
               :failed="featuredFailed" :empty="t('还没有精选歌曲。')" @retry="loadEditorial" @play="play($event, featuredRows)" />
           </section>
           <section v-if="showSummit" id="discover-summit" class="discover-shelf" aria-labelledby="discover-summit-title">
-            <header class="discover-section-heading"><h2 id="discover-summit-title">{{ t('峰会精选歌单') }}</h2></header>
-            <RouterLink :to="newYorkSummit.path" class="discover-summit-link">
-              <img :src="newYorkSummit.artwork" alt="" width="54" height="54" loading="lazy">
-              <span><strong lang="en">{{ newYorkSummit.title }}</strong><small>{{ newYorkSummit.copy[locale].name }}</small></span>
-              <span class="discover-summit-action" aria-hidden="true">›</span>
-            </RouterLink>
+            <header class="discover-section-heading"><h2 id="discover-summit-title">{{ t('纽约峰会 · 用户创作') }}</h2></header>
+            <DiscoverShelf :label="t('纽约峰会 · 用户创作')" :rows="summitRows" variant="compact"
+              :loading="editorialLoading && !shelves" :failed="shelvesFailed"
+              :empty="t('还没有公开发布的峰会作品。')" @retry="loadShelves" @play="play($event, summitRows)" />
           </section>
           <section id="discover-latest" class="discover-shelf">
             <header class="discover-section-heading">

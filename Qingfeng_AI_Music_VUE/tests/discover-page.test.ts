@@ -101,8 +101,24 @@ it('browses published tracks without exposing the invited editorial catalog', as
   expect(summitPlaylist.get('strong').text()).toBe('纽约 AI 峰会')
   expect(summitPlaylist.get('.discover-playlist-title > span').text()).toBe('Sounds of New York')
   expect(wrapper.get('#discover-latest').element.previousElementSibling?.id).toBe('discover-summit')
-  expect(wrapper.get('#discover-summit a').attributes('href')).toBe('/newyork')
+  expect(wrapper.get('#discover-summit').text()).toContain('还没有公开发布的峰会作品。')
   expect(mocks.invite).toHaveBeenCalledOnce()
+})
+
+it('shows up to 32 public summit songs in the compact shelf with a dedicated playback queue', async () => {
+  setLocale('zh-CN')
+  mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
+  const summit = Array.from({ length: 33 }, (_, index) => song(`summit-${index + 1}`))
+  mocks.shelves.mockResolvedValue({ ...shelfData([song('regular')]), summit })
+
+  const wrapper = await open(true)
+  const shelf = wrapper.get('#discover-summit')
+  expect(shelf.get('h2').text()).toBe('纽约峰会 · 用户创作')
+  expect(shelf.findAll('.shelf-compact > li')).toHaveLength(32)
+  expect(shelf.text()).not.toContain('歌曲regular')
+  await shelf.get('.shelf-track-play').trigger('click')
+  expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id))
+    .toEqual(summit.slice(0, 32).map(entry => entry.song.id))
 })
 
 it('opens Discover on the summit slide and leaves the existing songs in their original order and queue', async () => {

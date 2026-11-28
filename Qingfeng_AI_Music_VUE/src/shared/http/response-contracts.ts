@@ -65,6 +65,7 @@ const discoverComment=(v:unknown)=>obj(v)&&text(v.id)&&str(v.author)&&text(v.tex
 const discoverComments=(v:unknown)=>obj(v)&&list(v.items,discoverComment)&&(v.nextCursor===null||text(v.nextCursor))
 const discoverShelves=(v:unknown)=>obj(v)&&typeof v.listeningDataAvailable==='boolean'
  &&list(v.today,discoverSong)&&list(v.vocal,discoverSong)&&obj(v.genres)
+ &&(v.summit===undefined||list(v.summit,discoverSong))
  &&Object.values(v.genres).every(rows=>list(rows,discoverSong))
   &&(v.genre===undefined||str(v.genre))&&(v.plays===undefined||nonnegativeCount(v.plays))
 const discoverArtist=(v:unknown)=>obj(v)&&text(v.artistId)&&text(v.stageName)&&nullableText(v.avatarKey)

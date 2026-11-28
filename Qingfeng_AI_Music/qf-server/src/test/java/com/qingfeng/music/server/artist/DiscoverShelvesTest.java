@@ -17,6 +17,27 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 class DiscoverShelvesTest {
     @Test
+    void listsTheNewest32PublicSummitCreationsInEitherLanguage() {
+        var db = discoverShelfDatabase();
+        var profiles = new ArtistProfileService(db, null, null, null, null, null, null);
+        var publishedAt = Instant.parse("2026-12-09T14:00:00Z");
+        for (int i = 1; i <= 35; i++) {
+            String id = "summit-" + i;
+            addSong(db, id, "folk");
+            db.update("UPDATE music_work SET occasion=? WHERE id=?",
+                    i % 2 == 0 ? "纽约 AI 峰会" : "New York AI Summit", id);
+            setDiscoverPublishedAt(db, id, publishedAt.plusSeconds(i));
+        }
+        setDiscoverPublishedAt(db, "summit-35", null);
+        db.update("INSERT INTO media_asset_annotation(asset_id,deleted_at) VALUES ('summit-34',CURRENT_TIMESTAMP)");
+        addSong(db, "general", "folk");
+        setDiscoverPublishedAt(db, "general", publishedAt.plusSeconds(36));
+
+        var actual = profiles.discoverShelves().summit().stream().map(row -> row.song().id()).toList();
+        assertEquals(IntStream.rangeClosed(2, 33).mapToObj(i -> "summit-" + (35 - i)).toList(), actual);
+    }
+
+    @Test
     void tracksPlaysByReleaseDayAndShowsOnlyApprovedPublicVersions() {
         var db = discoverShelfDatabase();
         addSong(db, "jazz", "爵士 / Soul");
