@@ -58,3 +58,18 @@ it('clears a grant that the server no longer recognizes', async () => {
   expect(wrapper.text()).toContain('授权已失效')
   wrapper.unmount()
 })
+
+it('reports pending deletion and waits for server confirmation before claiming completion', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.mocked(requestJson).mockImplementation(async (_p, method) => method === 'DELETE' ? { revoked: true, deleted: false, cleanupStatus: 'PENDING' } : { authorized: false, cleanupStatus: 'COMPLETE' })
+    const wrapper = mount(DiagnosticConsentControl)
+    await wrapper.find('button').trigger('click')
+    await wrapper.findAll('button').find(b => b.text().includes('关闭并清除'))!.trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('服务端记录正在清理')
+    expect(wrapper.text()).not.toContain('诊断记录已清除')
+    await vi.advanceTimersByTimeAsync(60000); await flushPromises()
+    expect(wrapper.text()).toContain('清理已确认完成')
+    wrapper.unmount()
+  } finally { vi.useRealTimers() }
+})

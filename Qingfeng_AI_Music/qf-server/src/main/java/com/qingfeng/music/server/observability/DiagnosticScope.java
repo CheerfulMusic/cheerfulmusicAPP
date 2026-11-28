@@ -20,5 +20,6 @@ public final class DiagnosticScope implements AutoCloseable {
         return new DiagnosticScope(span.makeCurrent(),span);
     }
     public static String subject(){return Baggage.current().getEntryValue(SUBJECT);}
+    public void failed(){if(span!=null)span.setStatus(StatusCode.ERROR);}
     @Override public void close(){scope.close();if(span!=null)span.end();}
 }

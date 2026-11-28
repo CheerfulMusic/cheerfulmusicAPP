@@ -88,11 +88,12 @@ public class TraceQueryController {
         AUDIT.info("trace list viewed by creator {}", actor);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"enabled",store.enabled(),"dropped",store.dropped(),"total",matches.size(),"page",page,"size",size,"traces",items,"metrics",store.metrics()));
     }
+    public ResponseEntity<Map<String,Object>> detail(String traceId){return detail(traceId,"");}
     @GetMapping("/traces/{traceId}")
-    public ResponseEntity<Map<String,Object>> detail(@PathVariable String traceId) {
+    public ResponseEntity<Map<String,Object>> detail(@PathVariable String traceId,@RequestParam(defaultValue="") String spanCursor) {
         var actor = principal();
         if (!allowed(actor)) return denied();
-        if(standard!=null){try{var result=standard.detail(traceId);AUDIT.info("standard trace detail viewed by creator {}",actor);return ResponseEntity.status(result.containsKey("error")?404:200).cacheControl(CacheControl.noStore()).body(result);}catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_ID"));}catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","DIAGNOSTICS_UNAVAILABLE"));}}
+        if(standard!=null){try{var result=standard.detail(traceId,spanCursor);AUDIT.info("standard trace detail viewed by creator {}",actor);return ResponseEntity.status(result.containsKey("error")?404:200).cacheControl(CacheControl.noStore()).body(result);}catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_ID"));}catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","DIAGNOSTICS_UNAVAILABLE"));}}
         if (!traceId.matches("[A-Za-z0-9-]{1,128}")) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", "INVALID_ID"));
         var snapshot = store.snapshot();
         var trace = snapshot.stream().filter(t -> t.traceId().equals(traceId)).findFirst();
@@ -126,10 +127,11 @@ public class TraceQueryController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("deleted",true));
     }
     @GetMapping("/trace-metrics")
-    public ResponseEntity<Map<String,Object>> metrics(@RequestParam(defaultValue="900") int windowSeconds){
+    public ResponseEntity<Map<String,Object>> metrics(@RequestParam(defaultValue="900") int windowSeconds,
+            @RequestParam(defaultValue="") String version,@RequestParam(defaultValue="") String instanceId){
         if(!allowed(principal()))return denied();
         if(standardMetrics==null)return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","METRICS_UNAVAILABLE"));
-        try{return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"metrics",standardMetrics.snapshot(windowSeconds)));}
+        try{return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"metrics",standardMetrics.snapshot(windowSeconds,version,instanceId)));}
         catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_WINDOW"));}
         catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","METRICS_UNAVAILABLE"));}
     }

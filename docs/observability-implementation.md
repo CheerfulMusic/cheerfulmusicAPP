@@ -6,13 +6,86 @@
 
 隔离 Compose 明确只供本机测试：OpenSearch 安全插件禁用，端口仅绑定回环地址，容器使用独立项目名与 D 盘数据目录。生产必须启用独立凭据、TLS 和访问控制；这些测试配置不能用于生产。
 
-阶段验收记录将在执行结果产生后更新：
+## 已实现的行为
 
-1. 双实例隔离环境与可重启追踪存储。
-2. 标准 HTTP/JDBC/外部调用采集及独立诊断授权。
-3. 关键业务阶段、SQL 标识、微秒时长及父子关系。
-4. 同一业务事务内的任务上下文与跨实例执行。
-5. 独立存储游标查询、撤回不可见与异步删除。
-6. 并发、断连、重启、撤回竞态及开关性能对照。
+数据看板的「用户追踪」沿用独立查看白名单，按用户、接口、状态、时间和最低耗时筛选。请求展开后依次显示 Controller、明确列出的业务方法、Mapper、获取数据库连接、JDBC SQL 及外部 HTTP 调用。耗时提供微秒数值和三位小数毫秒显示；SQL 显示经过检查的参数化模板、稳定 SHA-256 指纹及 Mapper 标识。SQL 耗时是数据库客户端调用耗时，包含网络和结果读取，不冒充数据库服务器内部的 CPU 耗时，也不会自动在主库运行 EXPLAIN。
 
-线上发布单独授权；本地生产业务数据源和日常实例不用于测试。
+请求明细只采集单独同意诊断的用户，授权有效期 24 小时。服务端将会话和诊断授权合并查询，不能通过伪造用户 ID 获得授权。拒绝分析或诊断的用户不产生可关联账号的请求明细；全部业务 API 的匿名请求量、错误率和耗时分布仍独立聚合，包含 401、403、429 和异步 HTTP 完成。公开第三方回调没有登录身份时只计入服务指标。
+
+关键业务方法采用 `observability/agent.properties` 的显式列表，不全量反射每个方法。启用 `jdbc-datasource` 单独采集连接获取；MySQL Connector/J 9.7.0 的 `openTelemetry=DISABLED` 避免与 JDBC agent 重复产生 SQL 步骤。Java agent 在入批处理队列前排除无诊断授权的记录，出口再次执行字段白名单，去掉 URL、请求正文、SQL 参数、异常消息、事件、链接和进程命令行。只向第三方传播标准 tracecontext，私有用户授权不通过 baggage 出站。
+
+一键创作任务插入与诊断上下文写入处于同一业务事务。任务执行时重新校验持久授权，并恢复提交请求的父级 trace，支持另一实例执行和双实例重启。显示排队时间、执行次数、任务状态及实例；观测失败不会拒绝已批准的业务创作。其他独立队列没有自动获得同一任务的持久关联，需按相同入口接入，不能将其描述为已完成的跨进程覆盖。
+
+明细存于独立 OpenSearch；主业务库只放授权、任务关联和独立迁移版本。列表采用 PIT / search_after，长请求的步骤每页 200 条，没有 2,000 条截断。快照不包含后续入库的步骤，页面提供刷新入口。撤回会立即使后续查询不可见；远程查询返回前再次核对授权，覆盖撤回竞态。
+
+撤回接口返回 `revoked=true, deleted=false, cleanupStatus=PENDING`，不声称瞬间物理删除。后台每分钟重复删除并处理迟到数据，25 小时后必须再完成一次清理才报告当前记录清理完成，撤回标记保留 30 天。遇到故障继续显示待确认。清理完成表示当次扫描确认，不能保证未来缓冲区永远不会再投递；迟到记录仍不可查询并继续清除。明细查询限定最近 24 小时，物理过期清理失败时不会展示过期记录。
+
+Prometheus 指标保留 30 天，按配置的服务和环境隔离，可再选版本、实例和 15 分钟／1 小时／24 小时／7 天／30 天窗口。窗口请求量通过计数器抓取估算，分位数通过直方图估算，不是逐条审计账本。页面同时显示通道可用性、窗口中断、队列积压、失败投递、拒收及存储访问失败；这些计数不能直接当作最终丢失数。`dropped=null, coverage=UNKNOWN`，不将未知完整性显示为零丢失。超时、部分分片失败、存储不可用都返回 503。
+
+## 隔离运行与复现
+
+在 D 盘独立工作树中操作；所有 Maven target、前端 dist、缓存、日志和运行数据留在 D 盘。日常 8080／5173、主库隧道 13306 不参与验证。
+
+```powershell
+# 生成私有测试配置，再准备固定版本镜像。
+pwsh -NoProfile -File scripts/start-observability-isolation.ps1 -PrepareOnly
+docker compose --env-file D:/it_ai/qf-observability-isolation/.env -f observability/isolation/compose.yml pull
+pwsh -NoProfile -File scripts/start-observability-isolation.ps1 -Build
+python scripts/verify-observability-isolation.py --restart
+python scripts/fault-test-observability-isolation.py
+```
+
+首次运行可先执行启动器生成随机私有测试配置；镜像未缓存时按提示 pull 后重试。Java agent 缺失时仅从固定 Maven Central 地址下载，并核对源码中固定的 SHA-256。私有测试密码、会话及令牌仅保存到忽略提交的运行目录。MySQL 端口 13361，只允许固定隔离库；两个应用使用 18081／18082，Search 19210，Prometheus 19091，Collector 14317／14318／18889，均绑定回环地址。测试合成任务不会调用收费模型或支付提供商。
+
+```powershell
+# 同一代码和资源预算，B 关闭 agent/新观测，A 完整开启。
+pwsh -NoProfile -File scripts/start-observability-isolation.ps1 -Baseline b
+python scripts/benchmark-observability-isolation.py --requests 1000 --concurrency 8
+# 完成后恢复双实例，或者只停止本次测试进程；-Services 同时停本次 Compose，保留数据。
+pwsh -NoProfile -File scripts/stop-observability-isolation.ps1 -Services
+```
+
+压测使用一组隔离账号，保持连接、预热后按交替顺序执行三个区块对照，不关闭真实限流。开启侧逐次检查关联响应头，防止测到实际上没有采集的实例。报告必须同时评估 P95／P99 增长和吞吐下降，原定各不超过 5%；脚本不能把未通过改写成通过。桌面共享资源的短时结果仅是回归线索，正式门槛还需独立业务和观测资源、代表性流量及更长稳定窗口。
+
+## 元数据迁移与生产准备
+
+源 SQL 位于 `Qingfeng_AI_Music/qf-infrastructure/src/main/resources/db/observability/V1__diagnostic_control_metadata.sql`。它不放入核心 `db/migration`，不因诊断功能跨过既有金融 V45 的迁移保护。应用启动在非隔离环境只检查表，不自动创建或迁移。
+
+独立入口 `ObservationSchemaTool` 默认只读，要求明确数据库名、服务器 UUID 和服务器本机端口 3306。显式 `--apply` 后仅运行固定 `db/observability` 的 V1，使用 `diagnostic_schema_history`，保留核心 `flyway_schema_history`。下面只是将来获准上线后的操作模板，本次没有对主库执行：
+
+```text
+java -Dloader.main=com.qingfeng.music.server.observability.ObservationSchemaTool \
+  -cp application.jar org.springframework.boot.loader.launch.PropertiesLauncher \
+  --config /private/production.properties --database qingfeng_music \
+  --server-uuid <已核对的服务器UUID> --port=3306
+# 建表、配置及数据备份、身份核对和单独迁移授权完成后，才追加 --apply。
+```
+
+`observability/production/` 提供 TLS、认证、采集队列、抓取和告警参考配置，不是可直接发布的本机 Compose。应部署独立 Linux 观测资源，Search 开启安全插件，准备签发给对应域名的证书和各自凭据。Collector 的入口要求客户端证书；到 Data Prepper 使用 TLS + Basic；Data Prepper 到 Search 使用 TLS 和写入账号。Prometheus API 使用 TLS + Basic，内部自监控端点通过私网 TLS 代理抓取。私有 CA 导入独立 Java truststore，不关闭证书校验。
+
+应用账号仅授予 `otel-v1-apm-span*` 的搜索、PIT、删除查询和刷新权限；Data Prepper 的索引模板／别名／ISM 初始化由独立维护身份操作，再限制写入账号。业务用户浏览器只能访问固定后端 API，不能提交 OpenSearch DSL、索引名或 PromQL。生产地址、证书、账号、白名单与内存容量要在预发布环境验收，不能将已验证本机语法描述成已验证生产授权。
+
+Prometheus 启动需显式指定 `--storage.tsdb.retention.time=30d` 和 `--web.config.file`。应用需启用 `mysql,observability` 配置，加载私有配置以及 Java agent、扩展 JAR 和固定 agent 配置；开关仍默认 false。启用前先完成性能门槛与健康核验。回退时恢复上一版启动参数和应用 JAR，关闭新观测，保留独立观测数据及元数据表，不逆向删除业务数据。
+
+## 故障边界与验收记录
+
+Collector 文件队列可跨重启保留，但不是端到端零丢失承诺。Data Prepper 2.13.0 的 trace source 没有端到端确认，进程内缓冲仍可能在崩溃时丢失；SDK 队列满、重试耗尽、磁盘及存储故障也会造成缺失，必须告警并保留 UNKNOWN。后台任务耗时不与 HTTP 请求数量混算，父子步骤并行时不能直接相加。
+
+本机 Docker 最初只有 2 GB，压测期间发生文件系统内存分配失败，原测试索引被标记损坏。原索引已关闭保留，未删除；新测试索引重新验收。已降低隔离栈堆和线程数。这个真实失败不能当成生产容量通过，也不能声称此前数据零损失。
+
+| 阶段 | 已获得的证据 |
+| --- | --- |
+| 1 双实例与持久存储 | 独立 MySQL／Collector／Data Prepper／Search／Prometheus；应用和 Search 重启验证 |
+| 2 请求与隐私 | 实际 HTTP／JDBC／外部 HTTP；匿名 401 聚合；SQL 参数、URL、异常事件、命令行未进入存储 |
+| 3 业务与 SQL 层级 | 指定业务方法、连接获取、211 次 SQL 的多页读取、稳定指纹、微秒耗时 |
+| 4 后台任务 | A 提交后双实例重启，B 执行，仍归属原请求；排队与执行次数验证 |
+| 5 查询与撤回 | PIT 列表和步骤分页、账号绑定、撤回后跨实例不可见及实际物理删除 |
+| 6 故障与性能 | 45 项端到端检查；13 项断连／队列重启／Search 重启／迟到投递撤回检查通过；性能门槛单独列报 |
+
+完整前端测试 148 文件／1,301 项通过，生产构建通过。后端全量与最终性能记录以本次完成时的报告为准，不以脚本存在代替执行通过。全量验证还修正了一条已有执行器测试：单阶段 0 线程用于停用阶段，非法边界应为负数或所有阶段均为 0，未修改执行器业务行为。
+
+运行报告保存在 `D:/it_ai/qf-observability-isolation/` 的 `verification.json`、`fault-verification.json`、`benchmark.json` 和构建验证日志中，不提交令牌及原始诊断数据。
+
+版本配置依据：[Java agent 支持范围](https://opentelemetry.io/docs/zero-code/java/agent/supported-libraries/)、[SDK 1.57.0 自定义接口](https://github.com/open-telemetry/opentelemetry-java/blob/v1.57.0/sdk-extensions/autoconfigure-spi/src/main/java/io/opentelemetry/sdk/autoconfigure/spi/AutoConfigurationCustomizer.java)、[Data Prepper 2.13.0 trace source](https://github.com/opensearch-project/data-prepper/blob/2.13.0/data-prepper-plugins/otel-trace-source/README.md)、[MySQL 驱动追踪开关](https://dev.mysql.com/doc/connector-j/en/connector-j-opentelemetry.html)。
+
+本次只完成开发、隔离验证及本地 main 合入。未发布线上，未迁移主库，未切换或重启线上服务；日常运行版本须另查运行清单。

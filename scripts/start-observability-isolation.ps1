@@ -1,8 +1,9 @@
 #requires -Version 7
 [CmdletBinding()]
-param([switch]$Build,[string]$Runtime='D:/it_ai/qf-observability-isolation')
+param([switch]$Build,[switch]$PrepareOnly,[string]$Runtime='D:/it_ai/qf-observability-isolation',[ValidateSet('none','a','b')][string]$Baseline='none')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
+if([IO.Path]::GetFullPath($root) -notmatch '(?i)^D:[\\/]'){throw 'Run the isolation stack from a D drive worktree so builds and caches stay on D.'}
 $runtimePath=[IO.Path]::GetFullPath($Runtime)
 if($runtimePath -notmatch '(?i)^D:[\\/]') {throw 'Isolation runtime and build data must stay on D drive.'}
 New-Item -ItemType Directory -Force -Path $runtimePath | Out-Null
@@ -15,15 +16,17 @@ $settings=Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json
 $compose=Join-Path $root 'observability/isolation/compose.yml'
 $environmentFile=Join-Path $runtimePath '.env'
 [IO.File]::WriteAllText($environmentFile,"QF_OBSERVABILITY_DATA=$($runtimePath.Replace('\','/'))`nQF_ISOLATION_PASSWORD=$($settings.password)`nQF_ISOLATION_ROOT_PASSWORD=$($settings.rootPassword)`n")
+if($PrepareOnly){'Private isolation configuration prepared; no services started.';return}
 & docker compose --env-file $environmentFile -f $compose up --detach --pull never
 if($LASTEXITCODE -ne 0){throw 'Isolation services did not start.'}
 $stateFile=Join-Path $runtimePath 'processes.json'
 $previous=if(Test-Path -LiteralPath $stateFile){@(Get-Content $stateFile -Raw | ConvertFrom-Json)}else{@()}
 foreach($owned in $previous){$process=Get-Process -Id $owned.id -ErrorAction SilentlyContinue;if($process -and $process.StartTime.ToUniversalTime().Ticks -eq $owned.started){Stop-Process -Id $process.Id;[void]$process.WaitForExit(10000)}}
-if($Build){Push-Location (Join-Path $root 'Qingfeng_AI_Music');try{& mvn -pl qf-server,qf-observability-agent -am -DskipTests package;if($LASTEXITCODE -ne 0){throw 'Build failed'}}finally{Pop-Location}}
+if($Build){Push-Location (Join-Path $root 'Qingfeng_AI_Music');try{& mvn -pl 'qf-server,qf-observability-agent' -am '-DskipTests' clean package;if($LASTEXITCODE -ne 0){throw 'Build failed'}}finally{Pop-Location}}
 $jar=Join-Path $root 'Qingfeng_AI_Music/qf-server/target/qf-server-0.1.0-SNAPSHOT.jar'
 $extension=Join-Path $root 'Qingfeng_AI_Music/qf-observability-agent/target/qf-observability-agent-0.1.0-SNAPSHOT.jar'
 $agent=Join-Path $root '.cache/observability/opentelemetry-javaagent-2.23.0.jar'
+if(!(Test-Path -LiteralPath $agent)){& (Join-Path $PSScriptRoot 'prepare-observability-agent.ps1') -Destination $agent | Out-Null}
 foreach($file in @($jar,$extension,$agent)){if(!(Test-Path -LiteralPath $file)){throw "Missing artifact $file"}}
 $expected='b23e5ab7f5fb4f58826c6d2c31ea637825c7190652a9d47d86692e37e615a0d5'
 if((Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected){throw 'Agent checksum mismatch.'}
@@ -35,6 +38,7 @@ $runFolder=Join-Path $runtimePath ('runs/'+[DateTime]::UtcNow.ToString('yyyyMMdd
 New-Item -ItemType Directory -Path $runFolder -Force | Out-Null
 Copy-Item -LiteralPath $jar -Destination (Join-Path $runFolder 'application.jar')
 Copy-Item -LiteralPath $extension -Destination (Join-Path $runFolder 'extension.jar')
+Copy-Item -LiteralPath (Join-Path $root 'observability/agent.properties') -Destination (Join-Path $runFolder 'agent.properties')
 $jar=Join-Path $runFolder 'application.jar'
 $extension=Join-Path $runFolder 'extension.jar'
 $processes=@()
@@ -43,7 +47,9 @@ foreach($instance in @('a','b')){
   $port=if($instance -eq 'a'){18081}else{18082}
   $properties=Join-Path $runtimePath "app-$instance.properties"
   [IO.File]::WriteAllText($properties,"spring.datasource.url=jdbc:mysql://127.0.0.1:13361/qf_observability_isolation?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC`nspring.datasource.username=qf_isolation`nspring.datasource.password=$($settings.password)`nqingfeng.tracing.viewer-creator-ids=$($settings.viewer)`n")
-  $javaArguments=@("-javaagent:$agent","-Dotel.javaagent.extensions=$extension",'-Dotel.service.name=qingfeng-isolation',"-Dotel.resource.attributes=service.instance.id=$instance,service.version=$sourceVersion,deployment.environment.name=isolation",'-Dotel.exporter.otlp.endpoint=http://127.0.0.1:14317','-Dotel.exporter.otlp.protocol=grpc','-Dotel.propagators=tracecontext','-Dotel.traces.sampler=always_on','-Dotel.logs.exporter=none','-Dotel.metric.export.interval=5000','-Dotel.bsp.schedule.delay=500','-Dotel.attribute.value.length.limit=256','-jar',$jar,'--spring.profiles.active=mysql,observability-isolation',"--spring.config.additional-location=$(([uri]$properties).AbsoluteUri)","--server.port=$port")
+  $javaArguments=@("-javaagent:$agent","-Dotel.javaagent.extensions=$extension","-Dotel.javaagent.configuration-file=$(Join-Path $runFolder 'agent.properties')",'-Dotel.service.name=qingfeng-isolation',"-Dotel.resource.attributes=service.instance.id=$instance,service.version=$sourceVersion,deployment.environment.name=isolation",'-Dotel.exporter.otlp.endpoint=http://127.0.0.1:14317','-Dotel.exporter.otlp.protocol=grpc','-jar',$jar,'--spring.profiles.active=mysql,observability-isolation',"--spring.config.additional-location=$(([uri]$properties).AbsoluteUri)","--server.port=$port")
+  if($instance -eq $Baseline){$javaArguments=@('-jar',$jar,'--spring.profiles.active=mysql,observability-isolation',"--spring.config.additional-location=$(([uri]$properties).AbsoluteUri)","--server.port=$port",'--qingfeng.observability.enabled=false')}
+  $javaArguments=@('-Xms96m','-Xmx384m','-XX:ActiveProcessorCount=4')+$javaArguments
   $saved=@{}
   try{
     foreach($item in Get-ChildItem Env: | Where-Object {$_.Name -match '^(SPRING[_.]|MYSQL_|QINGFENG[_.]|OTEL_)|^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS)$'}){$saved[$item.Name]=$item.Value;[Environment]::SetEnvironmentVariable($item.Name,$null,'Process')}

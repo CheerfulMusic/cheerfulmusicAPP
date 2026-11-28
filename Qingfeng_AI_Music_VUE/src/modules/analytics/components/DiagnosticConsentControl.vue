@@ -44,7 +44,7 @@ async function verify() {
   if (!current && !cleanupPending.value) return
   try {
     const result = await requestJson<{ authorized: boolean; cleanupStatus?: string }>('app/analytics/trace-consent')
-    if (result.cleanupStatus === 'COMPLETE' && cleanupPending.value) { cleanupPending.value = false; notice.value = tr('诊断记录清理已确认完成。', 'Deletion of diagnostic records is confirmed.') }
+    if (result.cleanupStatus === 'COMPLETE' && cleanupPending.value) { cleanupPending.value = false; notice.value = tr('诊断记录清理已确认完成，延迟数据将继续自动清理。', 'Current diagnostic records are confirmed deleted; delayed data will continue to be removed.') }
     if (current && diagnosticToken() === current && !result.authorized) { clearDiagnosticToken(); error.value = tr('授权已失效，请重新开启。', 'Authorization expired. Please enable it again.') }
   } catch {
     if (diagnosticToken() === current) { clearDiagnosticToken(); error.value = tr('无法确认诊断授权，已停止发送。', 'Authorization could not be verified; sending has stopped.') }

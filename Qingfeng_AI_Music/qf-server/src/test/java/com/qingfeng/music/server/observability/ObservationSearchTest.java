@@ -10,6 +10,35 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ObservationSearchTest {
+    @Test void partialShardResultsCannotBeReportedAsAnEmptySuccessfulQuery()throws Exception{
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/",exchange->{byte[] bytes="{\"_shards\":{\"failed\":1},\"hits\":{\"hits\":[]}}".getBytes(StandardCharsets.UTF_8);exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();});server.start();
+        try{var search=new ObservationSearch("http://127.0.0.1:"+server.getAddress().getPort(),"","",true);assertThrows(IllegalStateException.class,()->search.call("/_search",Map.of()));}
+        finally{server.stop(0);}
+    }
+    @Test void largeTraceContinuesPastTheFirstTwoHundredSpans()throws Exception{
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();var pages=new AtomicInteger();var bodies=new ArrayList<String>();
+        String trace="11111111111111111111111111111111",rootId="1111111111111111",subject="a1111111-1111-1111-1111-111111111111",start=java.time.Instant.now().toString();
+        server.createContext("/",exchange->{
+            String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);bodies.add(body);Map<String,Object> response;
+            if(exchange.getRequestURI().getPath().endsWith("point_in_time"))response=Map.of("pit_id","spans-pit");
+            else if(body.contains("SPAN_KIND_SERVER"))response=Map.of("hits",Map.of("hits",List.of(Map.of("_source",Map.of("traceId",trace,"spanId",rootId,"startTime",start,ObservationSearch.SUBJECT,subject)))));
+            else{
+                int page=pages.incrementAndGet();var hits=new ArrayList<Object>();
+                for(int n=page==1?0:200;n<(page==1?200:201);n++){String id=String.format("%016x",n+100);hits.add(Map.of("sort",List.of(start,id),"_source",Map.of("traceId",trace,"spanId",id,"parentSpanId",rootId,"startTime",start,"durationInNanos",123456,"span.attributes.db@system","mysql",ObservationSearch.SUBJECT,subject)));}
+                response=Map.of("hits",Map.of("total",Map.of("value",201),"hits",hits));
+            }
+            byte[] bytes=json.writeValueAsBytes(response);exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();
+        });server.start();
+        try{
+            var search=new ObservationSearch("http://127.0.0.1:"+server.getAddress().getPort(),"","",true);
+            var first=search.detail(trace,List.of(subject));String cursor=(String)first.get("nextSpanCursor");assertFalse(cursor.isBlank());
+            assertEquals(200,((List<?>)((Map<?,?>)first.get("trace")).get("spans")).size());
+            var last=search.detail(trace,List.of(subject),cursor);assertEquals("",last.get("nextSpanCursor"));assertEquals(1,((List<?>)((Map<?,?>)last.get("trace")).get("spans")).size());
+            assertTrue(bodies.stream().anyMatch(q->q.contains("search_after")&&q.contains("spans-pit")&&q.contains(subject)));
+            assertThrows(IllegalArgumentException.class,()->search.detail("22222222222222222222222222222222",List.of(subject),cursor));
+        }finally{server.stop(0);}
+    }
     @Test void usesFixedIndexAndSnapshotCursorAndRejectsIncompletePurge()throws Exception{
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();var queries=new ArrayList<String>();var pages=new AtomicInteger();
         server.createContext("/",exchange->{

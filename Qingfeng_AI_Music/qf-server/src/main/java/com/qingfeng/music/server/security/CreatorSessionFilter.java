@@ -16,6 +16,7 @@ public class CreatorSessionFilter extends OncePerRequestFilter {
     private static final Set<String> ATTACHMENT_VALUES = Set.of("true", "on", "yes", "1");
 
     private final IdentityApi identity;
+    @org.springframework.beans.factory.annotation.Value("${qingfeng.observability.enabled:false}") private boolean diagnostics;
     public CreatorSessionFilter(IdentityApi identity) { this.identity=identity; }
     public static String token(HttpServletRequest request) {
         if (request.getCookies()==null) return null;
@@ -34,7 +35,15 @@ public class CreatorSessionFilter extends OncePerRequestFilter {
     }
 
     protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain) throws ServletException,IOException {
-        if (request.getRequestURI().startsWith("/api/app/") || isGiftDownload(request)) identity.resolve(token(request)).ifPresent(id ->
+        String diagnosticToken=request.getHeader("X-QF-Diagnostic-Consent");
+        boolean attach=diagnostics && diagnosticToken!=null && diagnosticToken.matches("[a-f0-9-]{72}") && request.getRequestURI().startsWith("/api/");
+        if(attach){
+            try{identity.resolveForDiagnostics(token(request),diagnosticToken).ifPresent(value->{
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new CreatorPrincipal(value.creatorId()),null,List.of(new SimpleGrantedAuthority("ROLE_CREATOR"))));
+                if(value.subjectId()!=null)request.setAttribute("qf.diagnostic.subject",value.subjectId());
+            });}catch(RuntimeException diagnosticFailure){identity.resolve(token(request)).ifPresent(id->SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new CreatorPrincipal(id),null,List.of(new SimpleGrantedAuthority("ROLE_CREATOR")))));}
+        }
+        else if (request.getRequestURI().startsWith("/api/app/") || isGiftDownload(request)) identity.resolve(token(request)).ifPresent(id ->
             SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new CreatorPrincipal(id),null,List.of(new SimpleGrantedAuthority("ROLE_CREATOR")))));
         chain.doFilter(request,response);
     }

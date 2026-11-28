@@ -14,19 +14,30 @@ import io.opentelemetry.api.baggage.Baggage;
 
 /** Synthetic probes exist only in a profile that verifies the isolated database name on startup. */
 @RestController @Profile("observability-isolation")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="qingfeng.observability.enabled",havingValue="true")
 @RequestMapping("/api/app/observability-isolation")
 public class ObservabilityIsolationController {
     private final JdbcTemplate jdbc;private final DiagnosticAuthorizations grants;private final TransactionTemplate tx;private final StandardQuickObservation tasks;
+    private final int port;private final java.net.http.HttpClient client=java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(1)).build();
     public ObservabilityIsolationController(JdbcTemplate jdbc,DiagnosticAuthorizations grants,PlatformTransactionManager manager,StandardQuickObservation tasks,Environment env){
         if(!env.getRequiredProperty("spring.datasource.url").contains("/qf_observability_isolation?"))throw new IllegalStateException("Probe profile requires its dedicated isolation database");
         this.jdbc=jdbc;this.grants=grants;this.tx=new TransactionTemplate(manager);this.tasks=tasks;
+        this.port=env.getRequiredProperty("server.port",Integer.class);if(port!=18081&&port!=18082)throw new IllegalStateException("Isolation probe port required");
         jdbc.execute("CREATE TABLE IF NOT EXISTS diagnostic_probe_task(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36) NOT NULL,status VARCHAR(16) NOT NULL)");
     }
-    @GetMapping("/sql") public Map<String,Object> sql(@RequestParam(defaultValue="probe") String marker,@RequestParam(defaultValue="false") boolean fail){
+    @GetMapping("/sql") public Map<String,Object> sql(@RequestParam(defaultValue="probe") String marker,@RequestParam(defaultValue="false") boolean fail,@RequestParam(defaultValue="1") int count){
+        if(count<1||count>256)throw new IllegalArgumentException("Probe query limit exceeded");
         try(var stage=DiagnosticScope.stage("probe.service");var label=Baggage.current().toBuilder().put("qf.sql.id","probe.selectOne").build().makeCurrent()){
-            jdbc.queryForObject("SELECT ?",String.class,marker.length()>256?marker.substring(0,256):marker);
+            for(int i=0;i<count;i++)jdbc.queryForObject("SELECT ?",String.class,marker.length()>256?marker.substring(0,256):marker);
             if(fail)throw new IllegalStateException(marker);
             return Map.of("value",jdbc.queryForObject("SELECT 1",Integer.class));
+        }
+    }
+    @GetMapping("/external") public Map<String,Object> external(@RequestParam(defaultValue="probe")String marker)throws Exception{
+        try(var stage=DiagnosticScope.stage("probe.provider")){
+            var uri=java.net.URI.create("http://127.0.0.1:"+port+"/actuator/health?private="+java.net.URLEncoder.encode(marker,java.nio.charset.StandardCharsets.UTF_8));
+            var response=client.send(java.net.http.HttpRequest.newBuilder(uri).timeout(java.time.Duration.ofSeconds(2)).header("Authorization","Bearer "+marker.replaceAll("[^A-Za-z0-9_-]","")).GET().build(),java.net.http.HttpResponse.BodyHandlers.discarding());
+            return Map.of("status",response.statusCode());
         }
     }
     @PostMapping("/tasks") public Map<String,Object> create(@AuthenticationPrincipal CreatorPrincipal owner){

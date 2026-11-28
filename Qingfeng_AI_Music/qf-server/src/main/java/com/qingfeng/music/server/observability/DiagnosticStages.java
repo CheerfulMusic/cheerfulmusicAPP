@@ -20,7 +20,7 @@ public final class DiagnosticStages implements WebMvcConfigurer {
             return true;
         }
         private void close(HttpServletRequest req){Object value=req.getAttribute(SCOPE);req.removeAttribute(SCOPE);if(value instanceof DiagnosticScope scope)scope.close();}
-        @Override public void afterCompletion(HttpServletRequest req,HttpServletResponse res,Object handler,Exception e){close(req);}
+        @Override public void afterCompletion(HttpServletRequest req,HttpServletResponse res,Object handler,Exception e){if((e!=null||res.getStatus()>=500)&&req.getAttribute(SCOPE) instanceof DiagnosticScope scope)scope.failed();close(req);}
         @Override public void afterConcurrentHandlingStarted(HttpServletRequest req,HttpServletResponse res,Object handler){close(req);}
     });}
     @Intercepts({@Signature(type=Executor.class,method="update",args={MappedStatement.class,Object.class}),
@@ -31,7 +31,7 @@ public final class DiagnosticStages implements WebMvcConfigurer {
             String id=((MappedStatement)invocation.getArgs()[0]).getId();
             try(var baggage=Baggage.current().toBuilder().put("qf.sql.id",id).build().makeCurrent();var stage=DiagnosticScope.stage(id)){
                 io.opentelemetry.api.trace.Span.current().setAttribute("qf.sql.id",id);
-                return invocation.proceed();
+                try{return invocation.proceed();}catch(Throwable failure){stage.failed();throw failure;}
             }
         }
     }

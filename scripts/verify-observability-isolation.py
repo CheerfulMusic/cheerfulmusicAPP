@@ -12,7 +12,7 @@ report={'checks':[],'startedAt':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()
 def check(name,condition):
     if not condition:raise AssertionError(name)
     report['checks'].append(name);print('PASS',name,flush=True)
-def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False):
+def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False,quiet=False):
     assert port in (18081,18082)
     headers={'Content-Type':'application/json'}
     if token:headers['X-QF-Diagnostic-Consent']=token
@@ -20,7 +20,10 @@ def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False
     request=urllib.request.Request(f'http://127.0.0.1:{port}'+path,headers=headers,method=method,data=b'{}' if method!='GET' else None)
     try:response=(urllib.request.urlopen(request,timeout=10) if anonymous else client.open(request,timeout=10))
     except urllib.error.HTTPError as error:response=error
-    status=response.status;body=response.read().decode();check('HTTP '+method+' '+path.split('?')[0]+' '+str(expected),status==expected)
+    status=response.status;body=response.read().decode()
+    if quiet:
+        if status!=expected:raise AssertionError('Unexpected fixture API status '+str(status))
+    else:check('HTTP '+method+' '+path.split('?')[0]+' '+str(expected),status==expected)
     return json.loads(body) if body else {},dict(response.headers)
 def search(query):
     request=urllib.request.Request('http://127.0.0.1:19210/otel-v1-apm-span*/_search',data=json.dumps(query).encode(),headers={'Content-Type':'application/json'})
@@ -28,51 +31,97 @@ def search(query):
 def wait_trace(trace):
     until=time.monotonic()+60
     while time.monotonic()<until:
-        data,_=api(18081,'/api/app/analytics/traces/'+trace,expected=200 if search({'query':{'term':{'traceId':trace}},'size':0})['hits']['total']['value'] else 404)
+        data,_=api(18081,'/api/app/analytics/traces/'+trace,expected=200 if search({'query':{'bool':{'filter':[{'term':{'traceId':trace}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}},'size':0})['hits']['total']['value'] else 404,quiet=True)
         if data.get('trace'):return data
         time.sleep(.5)
     raise AssertionError('Trace not stored within 60 seconds')
 
+def settle_trace(trace):
+    # A PIT is a snapshot. Wait for ingestion to settle before checking every page of this fixture.
+    previous=-1;stable=0;until=time.monotonic()+30
+    while time.monotonic()<until:
+        count=search({'size':0,'query':{'term':{'traceId':trace}}})['hits']['total']['value']
+        stable=stable+1 if count==previous and count>0 else 0;previous=count
+        if stable>=3:return
+        time.sleep(1)
+    raise AssertionError('Fixture trace ingestion did not settle')
+
 try:
     csrf=api(18081,'/api/public/csrf')[0]['token']
-    api(18081,'/api/app/works',anonymous=True,expected=403)
+    api(18081,'/api/app/works',anonymous=True,expected=401)
     api(18081,'/api/app/analytics/trace-consent','POST',expected=403)
     grant=api(18081,'/api/app/analytics/trace-consent','POST',csrf=csrf)[0]['token']
     marker='PRIVATE_DIAGNOSTIC_FIXTURE_'+uuid.uuid4().hex
-    _,headers=api(18081,'/api/app/observability-isolation/sql?marker='+marker,token=grant)
+    traces=[]
+    def correlation(headers):
+        value=next((v for k,v in headers.items() if k.lower()=='x-qf-trace-id'),None)
+        if value:traces.append(value)
+        return value
+    _,headers=api(18081,'/api/app/observability-isolation/sql?count=210&marker='+marker,token=grant)
     sql_trace=headers.get('X-QF-Trace-Id') or headers.get('X-Qf-Trace-Id') or next((v for k,v in headers.items() if k.lower()=='x-qf-trace-id'),None)
     check('correlation header',bool(sql_trace))
+    traces.append(sql_trace)
+    external,headers=api(18081,'/api/app/observability-isolation/external?marker='+marker,token=grant);external_trace=correlation(headers)
+    check('local external-call fixture succeeded',external['status']==200)
+    _,headers=api(18081,'/api/app/works',token=grant);works_trace=correlation(headers)
+    _,headers=api(18081,'/api/app/observability-isolation/tasks','POST',token=grant,expected=403);rejected_trace=correlation(headers)
+    check('authorized CSRF rejection is correlated',bool(rejected_trace))
+    _,headers=api(18081,'/api/app/observability-isolation/sql?fail=true&marker='+marker,token=grant,expected=500);failed_trace=correlation(headers)
     task_data,headers=api(18081,'/api/app/observability-isolation/tasks','POST',token=grant,csrf=csrf)
     task_trace=next(v for k,v in headers.items() if k.lower()=='x-qf-trace-id')
-    wait_trace(sql_trace);wait_trace(task_trace)
+    traces.append(task_trace)
+    wait_trace(sql_trace);settle_trace(sql_trace)
+    first_detail=wait_trace(sql_trace);all_spans=list(first_detail['trace']['spans']);cursor=first_detail.get('nextSpanCursor');pages=1
+    while cursor:
+        more=api(18081,'/api/app/analytics/traces/'+sql_trace+'?spanCursor='+urllib.parse.quote(cursor,safe=''))[0];all_spans.extend(more['trace']['spans']);cursor=more.get('nextSpanCursor');pages+=1
+    check('long SQL trace paginated without duplicate or truncated steps',pages>1 and len(all_spans)==len({s['id'] for s in all_spans}) and sum(s['kind']=='SQL' for s in all_spans)>=211)
+    check('connection acquisition spans captured separately',any(s['kind']=='CONNECTION' for s in all_spans))
+    check('stable SQL fingerprints present',any(len(s.get('sqlFingerprint',''))==64 for s in all_spans))
+    check('targeted business method boundary captured',any('WorkService.list' in s['name'] for s in wait_trace(works_trace)['trace']['spans']))
+    check('external HTTP child captured',any(s['kind']=='SPAN_KIND_CLIENT' for s in wait_trace(external_trace)['trace']['spans']))
+    check('security rejection status stored',wait_trace(rejected_trace)['trace']['status']==403)
+    check('failed request status stored',wait_trace(failed_trace)['trace']['status']==500)
+    wait_trace(task_trace)
     if args.restart:
-        with (runtime/'verification-restart.log').open('w') as log:
+        with (runtime/('verification-restart-'+time.strftime('%Y%m%d-%H%M%S')+'.log')).open('w') as log:
             subprocess.run(['pwsh','-NoProfile','-File',str(ROOT/'scripts/start-observability-isolation.ps1'),'-Runtime',str(runtime)],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True)
         check('both app instances restarted with persisted metadata',api(18082,'/api/app/analytics/trace-consent',token=grant)[0]['authorized'])
     api(18082,'/api/app/observability-isolation/tasks/'+task_data['id']+'/run','POST',csrf=csrf)
     until=time.monotonic()+60;detail=None
     while time.monotonic()<until:
-        detail=api(18081,'/api/app/analytics/traces/'+task_trace)[0]
+        detail=api(18081,'/api/app/analytics/traces/'+task_trace,quiet=True)[0]
         if any(span['name']=='probe.worker' for span in detail['trace']['spans']):break
         time.sleep(.5)
     check('cross-instance worker attached to submitting trace',any(span['name']=='probe.worker' and span.get('instanceId')=='b' for span in detail['trace']['spans']))
     check('real parent-child span hierarchy',any(span['parentId'] and span['kind']=='SQL' for span in detail['trace']['spans']))
-    raw=search({'query':{'terms':{'traceId':[sql_trace,task_trace]}},'size':1000})
+    check('durable attempt and queue metadata',any(span.get('attempt')==1 and span.get('queueUs',-1)>=0 for span in detail['trace']['spans']))
+    raw=search({'query':{'terms':{'traceId':traces}},'size':2000})
     encoded=json.dumps(raw)
     check('no bound value or raw URL leaked',marker not in encoded)
     check('no events or process command line leaked','process@command_line' not in encoded and all(not item['_source'].get('events') for item in raw['hits']['hits']))
+    check('duplicate driver-native SQL instrumentation disabled',all(item['_source'].get('instrumentationScope.name')!='MySQL Connector/J' for item in raw['hits']['hits']))
+    until=time.monotonic()+20
+    while time.monotonic()<until:
+        text=urllib.request.urlopen('http://127.0.0.1:18889/metrics',timeout=5).read().decode()
+        if any(line.startswith('qingfeng_api_completed_total') and 'status="401"' in line for line in text.splitlines()):break
+        time.sleep(1)
+    check('anonymous security rejections included in aggregate metrics',any(line.startswith('qingfeng_api_completed_total') and 'status="401"' in line for line in text.splitlines()))
+    check('metrics resources do not expose process command lines','process_command_line=' not in text)
+    metrics=api(18081,'/api/app/analytics/trace-metrics?windowSeconds=900&instanceId=a')[0]['metrics']
+    check('metrics are service/environment/instance scoped',metrics['service']=='qingfeng-isolation' and metrics['environment']=='isolation' and metrics['instanceId']=='a')
     first=api(18081,'/api/app/analytics/traces?size=1')[0]
     if first.get('cursor'):
         second=api(18081,'/api/app/analytics/traces?size=1&cursor='+urllib.parse.quote(first['cursor'],safe=''))[0]
         check('cursor pagination has distinct requests',first['traces'][0]['requestSpanId']!=second['traces'][0]['requestSpanId'])
-    api(18082,'/api/app/analytics/trace-consent','DELETE',csrf=csrf)
+    deletion=api(18082,'/api/app/analytics/trace-consent','DELETE',csrf=csrf)[0]
+    check('revocation does not claim immediate physical deletion',deletion['revoked'] and not deletion['deleted'] and deletion['cleanupStatus']=='PENDING')
     api(18081,'/api/app/analytics/traces/'+task_trace,expected=404)
     check('revoked grant invalid on other instance',not api(18081,'/api/app/analytics/trace-consent',token=grant)[0]['authorized'])
     _,late_headers=api(18081,'/api/app/observability-isolation/sql',token=grant)
     check('revoked request not linked',not any(k.lower()=='x-qf-trace-id' for k in late_headers))
     until=time.monotonic()+75
     while time.monotonic()<until:
-        remaining=search({'query':{'terms':{'traceId':[sql_trace,task_trace]}},'size':0})['hits']['total']['value']
+        remaining=search({'query':{'terms':{'traceId':traces}},'size':0})['hits']['total']['value']
         if remaining==0:break
         time.sleep(1)
     check('physical cleanup of revoked fixture records',remaining==0)

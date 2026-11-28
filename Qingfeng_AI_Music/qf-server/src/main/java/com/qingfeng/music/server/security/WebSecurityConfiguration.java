@@ -55,13 +55,17 @@ public class WebSecurityConfiguration {
     @Bean @org.springframework.core.annotation.Order(2) SecurityFilterChain apiSecurity(HttpSecurity http, ObjectProvider<CreatorSessionFilter> sessionFilter, ObjectProvider<GoogleOAuthFlow> googleFlow, ObjectProvider<InviteGateFilter> inviteGate,org.springframework.core.env.Environment env,ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis,ObjectProvider<com.qingfeng.music.server.web.RecommendationOssRedirect> recommendationOss) throws Exception {
         var google=googleFlow.getIfAvailable();if(google!=null)google.configure(http);
         var filter=sessionFilter.getIfAvailable();
-        if (filter!=null) http.addFilterBefore(filter, AnonymousAuthenticationFilter.class);
+        if (filter!=null) {
+            if(diagnosticRequests!=null){
+                http.addFilterAfter(filter,org.springframework.security.web.context.SecurityContextHolderFilter.class);
+                http.addFilterAfter(diagnosticRequests,CreatorSessionFilter.class);
+            }else http.addFilterBefore(filter, AnonymousAuthenticationFilter.class);
+        }
         var invite=inviteGate.getIfAvailable();
         if (invite!=null) http.addFilterBefore(invite, org.springframework.security.web.csrf.CsrfFilter.class);
         var samples = recommendationOss.getIfAvailable();
         if (samples != null) http.addFilterAfter(new com.qingfeng.music.server.web.RecommendationOssFilter(samples), org.springframework.security.web.access.intercept.AuthorizationFilter.class);
-        if (filter!=null) http.addFilterAfter(new ApiRateLimitFilter(java.time.Clock.systemUTC(),env.getProperty("qingfeng.redis.enabled",Boolean.class,false)&&env.getProperty("qingfeng.redis.api-rate-limit-enabled",Boolean.class,true)?new RedisApiRateGate(redis.getObject()):null,env.getProperty("qingfeng.payment.webhook.rate-limit-per-minute",Integer.class,600),LoginTrafficPolicy.from(env)),CreatorSessionFilter.class);
-        if(filter!=null && diagnosticRequests!=null)http.addFilterAfter(diagnosticRequests,ApiRateLimitFilter.class);
+        if (filter!=null) http.addFilterAfter(new ApiRateLimitFilter(java.time.Clock.systemUTC(),env.getProperty("qingfeng.redis.enabled",Boolean.class,false)&&env.getProperty("qingfeng.redis.api-rate-limit-enabled",Boolean.class,true)?new RedisApiRateGate(redis.getObject()):null,env.getProperty("qingfeng.payment.webhook.rate-limit-per-minute",Integer.class,600),LoginTrafficPolicy.from(env)),diagnosticRequests==null?CreatorSessionFilter.class:com.qingfeng.music.server.observability.DiagnosticRequestFilter.class);
         var coverNotice = org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.withDefaults()
             .matcher(HttpMethod.POST, com.qingfeng.music.server.ai.CoverCapacityCallbacks.PATH);
         return http.headers(headers -> headers.frameOptions(frame -> frame.disable())

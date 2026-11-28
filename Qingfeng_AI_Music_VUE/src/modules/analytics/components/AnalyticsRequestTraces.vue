@@ -10,10 +10,12 @@ const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
 const userId = ref(''), route = ref(''), status = ref(''), minDuration = ref(''), from = ref(''), to = ref('')
 const positions = ref<string[]>([''])
 const metricWindow = ref(900), metricsError = ref('')
+const metricVersion = ref(''), metricInstance = ref('')
 const page = ref(1), result = ref<TraceList | null>(null), loading = ref(false), error = ref('')
 const children = ref<TraceRecord[]>([])
+const spanCursor = ref(''), spanLoading = ref(false)
 const selected = ref<TraceRecord | null>(null), detailLoading = ref(false), detailError = ref('')
-let listTurn = 0, detailTurn = 0
+let listTurn = 0, detailTurn = 0, metricsTurn = 0
 function buildParams(): URLSearchParams {
   const p = new URLSearchParams({ page: String(page.value), size: '20' })
   const cursor = positions.value[page.value - 1]
@@ -25,7 +27,7 @@ function buildParams(): URLSearchParams {
 }
 async function load(reset = false) {
   if (reset) { page.value = 1; positions.value = [''] }
-  const turn = ++listTurn; ++detailTurn
+  const turn = ++listTurn; ++detailTurn; ++metricsTurn
   loading.value = true; error.value = ''; selected.value = null; children.value = []; result.value = null; detailLoading.value = false; detailError.value = ''
   try {
     const data = await fetchTraces(buildParams())
@@ -39,15 +41,31 @@ async function load(reset = false) {
 }
 watch(() => props.selection, () => { userId.value = props.userId; void load(true) })
 async function show(id: string) {
-  const turn = ++detailTurn; selected.value = null; children.value = []; detailError.value = ''; detailLoading.value = true
+  const turn = ++detailTurn; spanCursor.value = ''; selected.value = null; children.value = []; detailError.value = ''; detailLoading.value = true
   try {
     const data = await fetchTrace(id)
     if (turn !== detailTurn) return
     if (!data.allowed || !data.trace) throw new Error('missing')
     selected.value = data.trace
+    spanCursor.value = data.nextSpanCursor ?? ''
     children.value = Array.isArray(data.children) ? data.children : []
   } catch { if (turn === detailTurn) detailError.value = tr('追踪详情不可用，可能已过期或未采集。', 'Trace details are unavailable, expired or not collected.') }
   finally { if (turn === detailTurn) detailLoading.value = false }
+}
+async function moreSpans() {
+  if (!selected.value || !spanCursor.value || spanLoading.value) return
+  const turn = detailTurn, id = selected.value.traceId
+  spanLoading.value = true
+  try {
+    const data = await fetchTrace(id, spanCursor.value)
+    if (turn !== detailTurn || !selected.value) return
+    if (!data.allowed || !data.trace) throw new Error('Unavailable')
+    const spans = new Map((selected.value.spans ?? []).map(span => [span.id, span]))
+    for (const span of data.trace.spans ?? []) spans.set(span.id, span)
+    selected.value.spans = [...spans.values()]
+    spanCursor.value = data.nextSpanCursor ?? ''
+  } catch { if (turn === detailTurn) detailError.value = tr('更多步骤加载失败，请重试。', 'More steps could not be loaded. Please retry.') }
+  finally { spanLoading.value = false }
 }
 function spanNodes(trace: TraceRecord | null): SpanNode[] {
   const spans: TraceSpan[] = Array.isArray(trace?.spans) ? trace.spans : []
@@ -68,9 +86,10 @@ function spanNodes(trace: TraceRecord | null): SpanNode[] {
 const nodes = computed(() => spanNodes(selected.value))
 const standard = computed(() => result.value?.backend === 'opensearch')
 async function loadMetrics() {
-  metricsError.value = ''
-  try { const data = await fetchTraceMetrics(metricWindow.value); if (result.value) result.value.metrics = data.metrics }
-  catch { metricsError.value = tr('稳定性指标暂不可用。', 'Stability metrics are unavailable.') }
+  const turn = ++metricsTurn
+  metricsError.value = ''; if (result.value) result.value.metrics = null
+  try { const data = await fetchTraceMetrics(metricWindow.value, metricVersion.value.trim(), metricInstance.value.trim()); if (turn === metricsTurn && result.value) result.value.metrics = data.metrics }
+  catch { if (turn === metricsTurn) metricsError.value = tr('稳定性指标暂不可用。', 'Stability metrics are unavailable.') }
 }
 const canNext = computed(() => !!result.value && (standard.value ? !!result.value.cursor : page.value * result.value.size < result.value.total))
 function move(step: number) { if (standard.value && step > 0 && result.value?.cursor) positions.value[page.value] = result.value.cursor; page.value = Math.max(1, page.value + step); void load() }
@@ -95,13 +114,20 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
     <template v-else-if="result">
       <p v-if="!result.enabled" role="status">{{ tr('请求追踪当前未启用。', 'Request tracing is disabled.') }}</p>
       <template v-else>
+        <form v-if="standard" class="filters" @submit.prevent="loadMetrics">
+          <label>{{ tr('统计窗口', 'Window') }}<select v-model="metricWindow"><option :value="900">15 min</option><option :value="3600">1 h</option><option :value="86400">24 h</option><option :value="604800">7 d</option><option :value="2592000">30 d</option></select></label>
+          <label>{{ tr('版本（全部可留空）', 'Version (blank for all)') }}<input v-model="metricVersion" maxlength="160"></label>
+          <label>{{ tr('实例（全部可留空）', 'Instance (blank for all)') }}<input v-model="metricInstance" maxlength="160"></label>
+          <button type="submit">{{ tr('更新稳定性指标', 'Update stability metrics') }}</button>
+        </form>
         <div v-if="result.metrics" class="metrics">
           <strong>{{ standard ? tr('服务稳定性', 'Service stability') : tr('服务稳定性（本进程）', 'Service stability (this process)') }}</strong>
-          <label v-if="standard">{{ tr('统计窗口', 'Window') }}<select v-model="metricWindow" @change="loadMetrics"><option :value="900">15 min</option><option :value="3600">1 h</option><option :value="86400">24 h</option><option :value="604800">7 d</option><option :value="2592000">30 d</option></select></label>
           <p v-if="!standard">{{ tr('仅覆盖本进程启用追踪后的同步 API 请求；不含静态资源、追踪接口及异步最终状态。数据在内存中，重启后清零。耗时分位数为分桶上界估计。', 'Covers synchronous API requests in this process since tracing was enabled, excluding static assets, tracing endpoints and asynchronous outcomes. In-memory data resets on restart. Latency percentiles are bucket upper-bound estimates.') }}</p>
+          <p v-if="standard">{{ result.metrics.service }} / {{ result.metrics.environment }} · {{ tr('采集通道', 'Collection pipeline') }}: {{ result.metrics.pipelineUp === 1 ? tr('可用', 'Available') : tr('状态未确认或不可用', 'Unverified or unavailable') }} · {{ tr('窗口指标依据抓取数据估算；通道可用不代表明细完整。', 'Window metrics are estimated from scraped data; pipeline availability does not prove trace completeness.') }}</p>
+          <p v-if="standard">{{ tr('窗口内发现采集通道中断', 'Pipeline outage observed in window') }}: {{ result.metrics.pipelineOutage == null ? '—' : result.metrics.pipelineOutage > 0 ? tr('是', 'Yes') : tr('未发现', 'Not observed') }} · {{ tr('积压批次', 'Queued batches') }}: {{ result.metrics.queuedBatches ?? '—' }} · {{ tr('发送失败／拒收记录', 'Failed sends / refused records') }}: {{ result.metrics.exportFailures ?? '—' }} / {{ result.metrics.refusedSpans ?? '—' }} · {{ tr('存储访问失败', 'Storage access failures') }}: {{ result.metrics.backendFailures ?? '—' }}. {{ tr('重试和拒收数不能直接当作最终丢失数。', 'Retries and refused records do not equal final data loss.') }}</p>
           <div class="metric-values">
             <span>{{ tr('开始', 'Since') }}: {{ when(result.metrics.startedAt) }}</span>
-            <span>{{ tr('请求', 'Requests') }}: {{ result.metrics.requests ?? '—' }}</span>
+            <span>{{ standard ? tr('请求（窗口估算）', 'Requests (window estimate)') : tr('请求', 'Requests') }}: {{ result.metrics.requests ?? '—' }}</span>
             <span>{{ tr('错误（5xx / 异常）', 'Errors (5xx / exceptions)') }}: {{ result.metrics.errors ?? '—' }}</span>
             <span>{{ tr('错误率', 'Error rate') }}: {{ result.metrics.requests && result.metrics.errors != null ? (result.metrics.errors * 100 / result.metrics.requests).toFixed(2) + '%' : '—' }}</span>
             <span>P50: {{ result.metrics.requests ? percentile(result.metrics.p50Ms) : '—' }}</span><span>P95: {{ result.metrics.requests ? percentile(result.metrics.p95Ms) : '—' }}</span><span>P99: {{ result.metrics.requests ? percentile(result.metrics.p99Ms) : '—' }}</span>
@@ -120,7 +146,7 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
       </template>
     </template>
     <p v-if="detailLoading" role="status">{{ tr('正在加载详情…', 'Loading details…') }}</p><p v-if="detailError" role="alert">{{ detailError }}</p>
-    <div v-if="selected" class="detail"><strong>{{ selected.method }} {{ selected.route }} · {{ selected.durationMs }} ms</strong><p>{{ tr('追踪编号', 'Trace ID') }}: {{ selected.traceId }}</p><p v-if="!nodes.length">{{ tr('没有可用的步骤明细，不代表没有 SQL 调用。', 'No step details are available; this does not mean there were no SQL calls.') }}</p><ul v-else><TraceSpanNode v-for="node in nodes" :key="node.span.id" :node="node" /></ul>
+    <div v-if="selected" class="detail"><strong>{{ selected.method }} {{ selected.route }} · {{ selected.durationMs }} ms</strong><p>{{ tr('追踪编号', 'Trace ID') }}: {{ selected.traceId }}</p><p v-if="standard">{{ tr('步骤按查询快照分页，后台任务或尚在入库的步骤可刷新后查看；完整性尚未确认。', 'Steps are paginated from a query snapshot. Refresh for new background or delayed steps; completeness is unverified.') }} <button type="button" @click="show(selected.traceId)">{{ tr('刷新步骤', 'Refresh steps') }}</button></p><p v-if="!nodes.length">{{ tr('没有可用的步骤明细，不代表没有 SQL 调用。', 'No step details are available; this does not mean there were no SQL calls.') }}</p><ul v-else><TraceSpanNode v-for="node in nodes" :key="node.span.id" :node="node" /></ul><button v-if="spanCursor" type="button" :disabled="spanLoading" @click="moreSpans">{{ tr('加载更多步骤', 'Load more steps') }}</button>
       <p v-if="children.length">{{ tr('关联异步任务（同进程尽力采集，可能缺失；不计入请求总数）', 'Associated asynchronous jobs (best effort in this process; may be missing; excluded from request totals)') }}</p>
       <details v-for="child in children" :key="child.traceId"><summary>{{ child.route }} · {{ when(child.startedAt) }} · {{ child.durationMs }} ms</summary><p v-if="!spanNodes(child).length">{{ tr('没有可用的步骤明细。', 'No step details are available.') }}</p><ul v-else><TraceSpanNode v-for="node in spanNodes(child)" :key="node.span.id" :node="node" /></ul></details>
     </div>

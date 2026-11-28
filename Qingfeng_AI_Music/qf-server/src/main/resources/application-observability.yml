@@ -1,0 +1,13 @@
+# Add this profile only for an explicitly prepared standard observation installation.
+spring:
+  datasource:
+    hikari:
+      data-source-properties:
+        openTelemetry: DISABLED
+qingfeng:
+  observability:
+    enabled: ${QF_OBSERVABILITY_ENABLED:false}
+    service: ${OTEL_SERVICE_NAME:qingfeng-api}
+    environment: ${QF_ENVIRONMENT:production}
+  tracing:
+    enabled: false

@@ -2,7 +2,7 @@ import { getJson } from '../../../shared/http/api-client'
 
 export interface TraceSpan {
   id: string; parentId: string | null; name: string; kind: string
-  startOffsetMs: number; durationMs: number; status: string; sql?: string; instanceId?: string
+  startOffsetMs: number; durationMs: number; status: string; sql?: string; instanceId?: string; sqlFingerprint?: string; queueUs?: number; attempt?: number; taskResult?: string
 }
 export interface TraceRecord {
   traceId: string; userId: string | null; method: string; route: string; status: number
@@ -10,12 +10,13 @@ export interface TraceRecord {
 }
 export interface TraceMetrics {
   requests: number | null; errors: number | null; p50Ms: number | null; p95Ms: number | null; p99Ms: number | null
-  startedAt: string; overflowRequests: number | null; scope?: string; windowSeconds?: number
+  startedAt: string; overflowRequests: number | null; scope?: string; windowSeconds?: number; pipelineUp?: number | null; service?: string; environment?: string; version?: string; instanceId?: string
+  pipelineOutage?: number | null; exportFailures?: number | null; refusedSpans?: number | null; queuedBatches?: number | null; backendFailures?: number | null
 }
 export interface TraceList {
   allowed: boolean; enabled: boolean; dropped: number | null; backend?: string; cursor?: string; coverage?: string; total: number; page: number; size: number; traces: TraceRecord[]; metrics?: TraceMetrics | null
 }
 export const fetchTraces = (params: URLSearchParams) => getJson<TraceList>(`app/analytics/traces?${params}`)
-export const fetchTrace = (id: string) => getJson<{ allowed: boolean; trace: TraceRecord | null; children?: TraceRecord[] }>(`app/analytics/traces/${encodeURIComponent(id)}`)
+export const fetchTrace = (id: string, spanCursor = '') => getJson<{ allowed: boolean; trace: TraceRecord | null; children?: TraceRecord[]; nextSpanCursor?: string; totalSpans?: number }>(`app/analytics/traces/${encodeURIComponent(id)}${spanCursor ? '?spanCursor=' + encodeURIComponent(spanCursor) : ''}`)
 
-export const fetchTraceMetrics = (windowSeconds: number) => getJson<{ allowed: boolean; metrics: TraceMetrics }>(`app/analytics/trace-metrics?windowSeconds=${windowSeconds}`)
+export const fetchTraceMetrics = (windowSeconds: number, version = '', instanceId = '') => getJson<{ allowed: boolean; metrics: TraceMetrics }>(`app/analytics/trace-metrics?${new URLSearchParams({ windowSeconds: String(windowSeconds), version, instanceId })}`)

@@ -1,8 +1,11 @@
 traces:
+  workers: 2
   source:
     otel_trace_source:
       port: 21890
       ssl: false
+      thread_count: 4
+      max_connection_count: 32
   processor:
     - otel_traces:
         trace_flush_interval: 2

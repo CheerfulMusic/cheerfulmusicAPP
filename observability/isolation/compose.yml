@@ -2,6 +2,7 @@ name: qf-observability-isolation
 services:
   business-db:
     image: mysql:8.4.13
+    command: ['--innodb-buffer-pool-size=64M', '--performance-schema=OFF', '--max-connections=50', '--table-open-cache=256']
     environment:
       MYSQL_DATABASE: qf_observability_isolation
       MYSQL_USER: qf_isolation
@@ -14,14 +15,16 @@ services:
       interval: 5s
       timeout: 3s
       retries: 60
-    mem_limit: 1g
+    mem_limit: 512m
   search:
     image: opensearchproject/opensearch:3.5.0
     environment:
       discovery.type: single-node
       DISABLE_INSTALL_DEMO_CONFIG: 'true'
       DISABLE_SECURITY_PLUGIN: 'true'
-      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      OPENSEARCH_JAVA_OPTS: -Xms256m -Xmx256m -XX:ActiveProcessorCount=2
+      node.store.allow_mmap: 'false'
+      node.processors: '2'
     ports: ['127.0.0.1:19210:9200']
     volumes: ['${QF_OBSERVABILITY_DATA:?set an absolute D drive directory}/search:/usr/share/opensearch/data']
     healthcheck:
@@ -29,15 +32,15 @@ services:
       interval: 5s
       timeout: 3s
       retries: 60
-    mem_limit: 2g
+    mem_limit: 768m
   prepper:
     image: opensearchproject/data-prepper:2.13.0
     volumes:
       - ./pipelines.yml:/usr/share/data-prepper/pipelines/pipelines.yaml:ro
       - ./data-prepper.yml:/usr/share/data-prepper/config/data-prepper-config.yaml:ro
-    environment: {JAVA_OPTS: '-Xms256m -Xmx512m'}
+    environment: {JAVA_OPTS: '-Xms64m -Xmx192m -XX:ActiveProcessorCount=2'}
     depends_on: {search: {condition: service_healthy}}
-    mem_limit: 1g
+    mem_limit: 512m
   collector:
     image: otel/opentelemetry-collector-contrib:0.145.0
     command: ['--config=/etc/otel/config.yml']

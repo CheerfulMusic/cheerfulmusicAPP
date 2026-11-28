@@ -30,6 +30,11 @@ public class IdentityService implements IdentityApi {
         if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) return Optional.empty();
         return repository.findCreator(hash(token), Instant.now());
     }
+    @Override public Optional<DiagnosticIdentity> resolveForDiagnostics(String token,String diagnosticToken){
+        if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))return Optional.empty();
+        if(diagnosticToken==null||!diagnosticToken.matches("[a-f0-9-]{72}"))return resolve(token).map(id->new DiagnosticIdentity(id,null));
+        return repository.findCreatorAndDiagnostic(hash(token),hash(diagnosticToken),Instant.now());
+    }
     @Transactional
     public void logout(String token){
         if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))return;

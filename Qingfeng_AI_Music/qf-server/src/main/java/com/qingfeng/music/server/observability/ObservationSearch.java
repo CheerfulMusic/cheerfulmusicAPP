@@ -14,6 +14,7 @@ public final class ObservationSearch {
     private final String authorization;
     private final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final ObjectMapper json=new ObjectMapper();
+    private final io.opentelemetry.api.metrics.LongCounter failures=io.opentelemetry.api.GlobalOpenTelemetry.getMeter("qingfeng.observation").counterBuilder("qingfeng.observation.backend.failures").build();
     public ObservationSearch(String endpoint,String username,String password,boolean isolation){
         this.endpoint=URI.create(endpoint);
         if(this.endpoint.getHost()==null || this.endpoint.getUserInfo()!=null || this.endpoint.getQuery()!=null || this.endpoint.getFragment()!=null || (!"https".equals(this.endpoint.getScheme()) && !(isolation && "http".equals(this.endpoint.getScheme()) && Set.of("127.0.0.1","localhost").contains(this.endpoint.getHost()))))throw new IllegalArgumentException("Secure independent observation endpoint required");
@@ -29,10 +30,12 @@ public final class ObservationSearch {
                 byte[] bytes=input.readNBytes(4*1024*1024+1);if(bytes.length>4*1024*1024)throw new IllegalStateException("Observation response exceeds limit");
                 if(response.statusCode()==404)return json.readTree("{\"hits\":{\"total\":{\"value\":0},\"hits\":[]}}");
                 if(response.statusCode()/100!=2)throw new IllegalStateException("Observation backend unavailable");
-                return json.readTree(bytes);
+                var result=json.readTree(bytes);
+                if(result.path("timed_out").asBoolean()||result.path("_shards").path("failed").asInt()>0)throw new IllegalStateException("Observation search incomplete");
+                return result;
             }
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException("Observation interrupted");}
-        catch(Exception e){throw new IllegalStateException("Observation backend unavailable",e);}
+        catch(Exception e){failures.add(1);throw new IllegalStateException("Observation backend unavailable",e);}
     }
     public Map<String,Object> list(List<String> subjects,String route,Integer status,long minMs,String from,String to,int size,String cursor){
         if(size<1||size>100||minMs<0||minMs>86400000||route.length()>200||cursor.length()>16384||(status!=null&&(status<100||status>599)))throw new IllegalArgumentException("Invalid trace filter");
@@ -63,22 +66,39 @@ public final class ObservationSearch {
         out.put("route",source.path("span.attributes.http@route").asText(source.path("name").asText()));out.put("status",source.path("span.attributes.http@response@status_code").asInt(source.path("span.attributes.http@status_code").asInt()));
         out.put("startedAt",source.path("startTime").asText());out.put("durationMs",source.path("durationInNanos").asDouble()/1e6);out.put("durationUs",source.path("durationInNanos").asLong()/1000);return out;
     }
-    public Map<String,Object> detail(String trace,List<String> subjects){
-        if(!trace.matches("[a-f0-9]{32}"))throw new IllegalArgumentException("Invalid trace ID");
-        var result=call("/otel-v1-apm-span*/_search",Map.of("size",2001,"query",Map.of("bool",Map.of("filter",List.of(Map.of("term",Map.of("traceId",trace)),Map.of("terms",Map.of(SUBJECT,subjects)),Map.of("range",Map.of("startTime",Map.of("gte",Instant.now().minusSeconds(86400).toString())))))),"sort",List.of(Map.of("startTime","asc"))));
-        var documents=new ArrayList<JsonNode>();for(var hit:result.path("hits").path("hits"))documents.add(hit.path("_source"));
-        if(documents.isEmpty())return Map.of("allowed",true,"error","NOT_FOUND");
-        if(documents.size()>2000)throw new IllegalStateException("Trace exceeds safe response limit");
-        var root=documents.stream().filter(v->"SPAN_KIND_SERVER".equals(v.path("kind").asText())).findFirst().orElse(documents.get(0));var record=summary(root);
-        var start=Instant.parse(root.path("startTime").asText());var spans=new ArrayList<Map<String,Object>>();
-        for(var doc:documents){if(doc==root)continue;long offset=Duration.between(start,Instant.parse(doc.path("startTime").asText())).toNanos();
+    public Map<String,Object> detail(String trace,List<String> subjects){return detail(trace,subjects,"");}
+    public Optional<String> subjectOfTrace(String trace){
+        if(!trace.matches("[a-f0-9]{32}"))throw new IllegalArgumentException("Invalid trace query");
+        var result=call("/otel-v1-apm-span*/_search",Map.of("size",1,"query",Map.of("bool",Map.of("filter",List.of(
+            Map.of("term",Map.of("traceId",trace)),Map.of("term",Map.of("kind","SPAN_KIND_SERVER")),
+            Map.of("range",Map.of("startTime",Map.of("gte",Instant.now().minusSeconds(86400).toString()))))))));
+        var hits=result.path("hits").path("hits");if(hits.isEmpty())return Optional.empty();
+        String subject=hits.get(0).path("_source").path(SUBJECT).asText();return subject.matches("[a-f0-9-]{36}")?Optional.of(subject):Optional.empty();
+    }
+    public Map<String,Object> detail(String trace,List<String> subjects,String cursor){
+        if(!trace.matches("[a-f0-9]{32}")||cursor.length()>16384)throw new IllegalArgumentException("Invalid trace query");
+        var filters=List.of(Map.of("term",Map.of("traceId",trace)),Map.of("terms",Map.of(SUBJECT,subjects)),Map.of("range",Map.of("startTime",Map.of("gte",Instant.now().minusSeconds(86400).toString()))));
+        var rootFilters=new ArrayList<Object>(filters);rootFilters.add(Map.of("term",Map.of("kind","SPAN_KIND_SERVER")));
+        var rootResult=call("/otel-v1-apm-span*/_search",Map.of("size",1,"query",Map.of("bool",Map.of("filter",rootFilters)),"sort",List.of(Map.of("startTime","asc"))));
+        if(rootResult.path("hits").path("hits").isEmpty())return Map.of("allowed",true,"error","NOT_FOUND");
+        var root=rootResult.path("hits").path("hits").get(0).path("_source");var record=summary(root);
+        String pit="";JsonNode position=null;long seen=0;
+        if(!cursor.isBlank())try{position=json.readTree(Base64.getUrlDecoder().decode(cursor));pit=position.path("pit").asText();if(!trace.equals(position.path("trace").asText())||pit.isBlank()||position.path("after").size()!=2)throw new IllegalArgumentException();seen=position.path("seen").asLong();}catch(Exception e){throw new IllegalArgumentException("Invalid span cursor");}
+        if(pit.isBlank())pit=call("/otel-v1-apm-span*/_search/point_in_time?keep_alive=2m",Map.of()).path("pit_id").asText();
+        var query=new LinkedHashMap<String,Object>();query.put("size",200);query.put("track_total_hits",true);query.put("query",Map.of("bool",Map.of("filter",filters,"must_not",List.of(Map.of("term",Map.of("spanId",root.path("spanId").asText()))))));query.put("sort",List.of(Map.of("startTime","asc"),Map.of("spanId","asc")));
+        if(!pit.isBlank())query.put("pit",Map.of("id",pit,"keep_alive","2m"));if(position!=null)query.put("search_after",json.convertValue(position.path("after"),List.class));
+        var result=call(pit.isBlank()?"/otel-v1-apm-span*/_search":"/_search",query);
+        var start=Instant.parse(root.path("startTime").asText());var spans=new ArrayList<Map<String,Object>>();JsonNode last=null;
+        for(var hit:result.path("hits").path("hits")){var doc=hit.path("_source");last=hit.path("sort");long offset=Duration.between(start,Instant.parse(doc.path("startTime").asText())).toNanos();
             String id=doc.path("spanId").asText(),parent=doc.path("parentSpanId").asText();String kind=doc.path("span.attributes.qf@sql@id").isMissingNode()?doc.path("kind").asText():"SQL";
-            if(doc.path("instrumentationScope.name").asText().contains("hikaricp"))kind="CONNECTION";
+            if("CONNECTION".equals(doc.path("span.attributes.qf@kind").asText()))kind="CONNECTION";
             else if(!doc.path("span.attributes.db@system").isMissingNode()||!doc.path("span.attributes.db@system@name").isMissingNode())kind="SQL";
             if(!doc.path("span.attributes.qf@task@id").isMissingNode())kind="ASYNC";
-            var span=new LinkedHashMap<String,Object>();span.put("id",id);span.put("parentId",parent);span.put("name",doc.path("name").asText());span.put("kind",kind);span.put("startOffsetMs",offset/1e6);span.put("durationMs",doc.path("durationInNanos").asDouble()/1e6);span.put("status",doc.path("status.code").asInt()==2?"ERROR":"OK");span.put("instanceId",doc.path("resource.attributes.service@instance@id").asText());span.put("sql",doc.path("span.attributes.db@query@text").asText(doc.path("span.attributes.db@statement").asText("")));spans.add(span);
+            var span=new LinkedHashMap<String,Object>();span.put("id",id);span.put("parentId",parent);span.put("name",doc.path("name").asText());span.put("kind",kind);span.put("startOffsetMs",offset/1e6);span.put("durationMs",doc.path("durationInNanos").asDouble()/1e6);span.put("status",doc.path("status.code").asInt()==2?"ERROR":"OK");span.put("instanceId",doc.path("resource.attributes.service@instance@id").asText());span.put("sql",doc.path("span.attributes.db@query@text").asText(doc.path("span.attributes.db@statement").asText("")));span.put("sqlFingerprint",doc.path("span.attributes.qf@sql@fingerprint").asText(""));if(!doc.path("span.attributes.qf@task@attempt").isMissingNode()){span.put("attempt",doc.path("span.attributes.qf@task@attempt").asLong());span.put("queueUs",doc.path("span.attributes.qf@task@queue_us").asLong());span.put("taskResult",doc.path("span.attributes.qf@task@result").asText("UNKNOWN"));}spans.add(span);
         }
-        record.put("spans",spans);return Map.of("allowed",true,"trace",record,"children",List.of());
+        record.put("spans",spans);long total=result.path("hits").path("total").path("value").asLong();String next="";
+        if(last!=null && seen+spans.size()<total)try{next=Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(Map.of("pit",pit,"trace",trace,"after",last,"seen",seen+spans.size())));}catch(Exception e){throw new IllegalStateException(e);}
+        return Map.of("allowed",true,"trace",record,"children",List.of(),"nextSpanCursor",next,"totalSpans",total);
     }
     public void deleteSubject(String subject){var result=call("/otel-v1-apm-span*/_delete_by_query?conflicts=proceed&refresh=true",Map.of("query",Map.of("term",Map.of(SUBJECT,subject))));if(result.path("timed_out").asBoolean()||result.path("version_conflicts").asInt()>0||result.path("failures").size()>0)throw new IllegalStateException("Diagnostic purge incomplete");}
     public void expire(){var result=call("/otel-v1-apm-span*/_delete_by_query?conflicts=proceed",Map.of("query",Map.of("range",Map.of("startTime",Map.of("lt","now-24h")))));if(result.path("timed_out").asBoolean()||result.path("failures").size()>0)throw new IllegalStateException("Retention incomplete");}

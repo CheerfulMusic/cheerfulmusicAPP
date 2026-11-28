@@ -9,6 +9,8 @@ const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
   <li>
     <details :open="node.children.length === 0">
       <summary><strong>{{ node.span.name }}</strong> <span>{{ node.span.kind }} · {{ node.span.durationMs.toLocaleString(locale, { maximumFractionDigits: 3 }) }} ms · +{{ node.span.startOffsetMs.toLocaleString(locale, { maximumFractionDigits: 3 }) }} ms · {{ node.span.status }}</span></summary>
+      <p v-if="node.span.sqlFingerprint">{{ tr('查询指纹', 'Query fingerprint') }}: {{ node.span.sqlFingerprint }}</p>
+      <p v-if="node.span.attempt != null">{{ tr('执行次数', 'Attempt') }}: {{ node.span.attempt }} · {{ tr('排队等待', 'Queue wait') }}: {{ ((node.span.queueUs ?? 0) / 1000).toLocaleString(locale, { maximumFractionDigits: 3 }) }} ms · {{ node.span.taskResult }}</p>
       <pre v-if="node.span.sql">{{ node.span.sql }}</pre>
       <p v-if="node.span.instanceId">{{ tr('实例', 'Instance') }}: {{ node.span.instanceId }}</p>
       <p v-if="!node.children.length">{{ tr('数据库耗时为客户端调用耗时；子步骤可能并行。', 'Database timing is client-side; child steps may overlap.') }}</p>
