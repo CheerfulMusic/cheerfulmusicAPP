@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 60, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 62, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -560,7 +560,19 @@ public final class CreditHistoricalCutover {
                 }
                 if (version == 60) {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-                    require("V60__creation_quotes.sql".equals(name) && (int) crc.getValue() == 2115794521
+                    require("V60__song_finalization.sql".equals(name) && (int) crc.getValue() == 318142657
+                            && "424009ddd4dc1f4e69e5780bf14dc600d8f638350e351cb63dda7bc6adcc0bcd".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 61) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V61__image_moderation.sql".equals(name) && (int) crc.getValue() == 581648522
+                            && "c16c9700519deb39006646765cf1ce2d8b30d970e280240b883f981512cf6ece".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 62) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V62__creation_quotes.sql".equals(name) && (int) crc.getValue() == 2115794521
                             && "7c0894acd052f0292f07b9fea2e023aedc3b5df1c2e8fff496514effd3bba7ac".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }

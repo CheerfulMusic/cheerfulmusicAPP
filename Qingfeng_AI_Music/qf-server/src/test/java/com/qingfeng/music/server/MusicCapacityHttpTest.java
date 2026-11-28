@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
     "server.address=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:capacity_http;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "qingfeng.usage.music.daily-global=-1",
-    "spring.sql.init.schema-locations=classpath:db/migration/V60__creation_quotes.sql,classpath:db/test/audio_version_annotations.sql,classpath:db/optional/music_admission_permits.sql",
+    "spring.sql.init.schema-locations=classpath:db/migration/V62__creation_quotes.sql,classpath:db/test/audio_version_annotations.sql,classpath:db/optional/music_admission_permits.sql",
     "qingfeng.credits.enabled=true", "qingfeng.generation.enabled=true"
 })
 @ActiveProfiles({"test","capacity-5000"})

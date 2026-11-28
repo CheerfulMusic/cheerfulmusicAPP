@@ -9,7 +9,7 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
     "spring.datasource.url=jdbc:mysql://127.0.0.1:${QF_QUICK_MYSQL_TEST_PORT}/qf_creation_quote_test?serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false&createDatabaseIfNotExist=true",
     "spring.datasource.username=root","spring.datasource.password=","spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
-    "spring.flyway.target=60","spring.sql.init.mode=always",
+    "spring.flyway.target=62","spring.sql.init.mode=always",
     "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/test/music_capacity_activate_empty_ledger.sql",
     "qingfeng.credits.writer-fence.enabled=true","qingfeng.credits.writer-fence.expected-database=qf_creation_quote_test",
     "qingfeng.credits.writer-fence.expected-port=${QF_QUICK_MYSQL_TEST_PORT}","qingfeng.credits.enabled=true","qingfeng.credits.music-cost=5",
