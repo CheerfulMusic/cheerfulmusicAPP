@@ -4,7 +4,9 @@ import { RequestError } from './client'
 import { orderLink, paymentIssueLabels } from './model'
 import type { OperationsClient, Payment, PaymentIssue } from './model'
 
-const props = defineProps<{ client: OperationsClient; orderId?: string; initialIssue?: PaymentIssue | ''; canReview: boolean }>()
+const props = defineProps<{
+  client: OperationsClient; orderId?: string; initialIssue?: PaymentIssue | ''; canReview: boolean; distributionAcceptance?: boolean
+}>()
 const emit = defineEmits<{ expired: [] }>()
 const rows = ref<Payment[]>([])
 const detail = ref<Payment>()
@@ -60,6 +62,7 @@ onMounted(() => void load(0, props.orderId))
 
 <template>
   <header class="page-head"><h1>支付订单</h1></header>
+  <p v-if="purpose === 'distribution' && distributionAcceptance" class="notice">本地发行验收 · 以下为测试支付记录</p>
   <section class="panel">
     <div class="tools" aria-label="订单类型">
       <button type="button" class="button" :class="{ primary: purpose === 'credits' }" :aria-pressed="purpose === 'credits'"

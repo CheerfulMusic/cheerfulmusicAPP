@@ -29,9 +29,9 @@ export function serverClient(): OperationsClient {
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   return {
     async session() {
-      const session = await call<{ employee: Employee; csrfToken: string }>('/session')
+      const session = await call<{ employee: Employee; csrfToken: string; distributionAcceptance?: boolean }>('/session')
       csrf = session.csrfToken
-      return session.employee
+      return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
     },
     logout: () => call<void>('/auth/logout', 'POST'),
     songMetrics: (source, q, owner, page) => call<SongMetricPage>('/song-metrics?' + new URLSearchParams({ source, q, owner, page: String(page) })),

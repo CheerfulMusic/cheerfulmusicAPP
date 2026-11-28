@@ -1,6 +1,7 @@
 CREATE TABLE creator (id VARCHAR(36) PRIMARY KEY);
 CREATE TABLE creator_google_identity (creator_id VARCHAR(36) PRIMARY KEY);
 CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36) PRIMARY KEY);
+CREATE TABLE ops_staff (id VARCHAR(36) PRIMARY KEY, display_name VARCHAR(100) NOT NULL);
 
 CREATE TABLE payment_webhook_inbox (
     provider VARCHAR(24) NOT NULL,

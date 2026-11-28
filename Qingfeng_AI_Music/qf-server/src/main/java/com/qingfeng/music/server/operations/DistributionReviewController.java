@@ -8,6 +8,7 @@ import com.qingfeng.music.distribution.DistributionRepository.QueueFilter;
 import com.qingfeng.music.distribution.DistributionRepository.QueueItem;
 import com.qingfeng.music.distribution.DistributionService;
 import java.util.List;
+import java.util.Optional;
 import com.qingfeng.music.distribution.DistributionOrder.*;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.web.AudioResponse;
@@ -31,17 +32,22 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @Validated
 @Profile({"mysql", "test"})
-@ConditionalOnExpression("${qingfeng.operations.enabled:false} and (${qingfeng.distribution.enabled:false} or ${qingfeng.distribution.preview-enabled:false})")
+@ConditionalOnExpression("${qingfeng.operations.enabled:false} and (${qingfeng.distribution.enabled:false}"
+        + " or ${qingfeng.distribution.preview-enabled:false} or ${qingfeng.distribution.local-acceptance.enabled:false})")
 @RequestMapping({"/api/admin/distribution", "/api/admin/distribution-preview"})
 public class DistributionReviewController {
     private final OpsStaff staff;
     private final DistributionService distributions;
+    private final Optional<DistributionOperationsBackend> acceptance;
 
     private final Environment environment;
 
-    DistributionReviewController(OpsStaff staff, DistributionService distributions, Environment environment) {
+    DistributionReviewController(OpsStaff staff, Optional<DistributionService> distributions,
+                                 Optional<DistributionOperationsBackend> acceptance, Environment environment) {
         this.staff = staff;
-        this.distributions = distributions;
+        this.acceptance = acceptance;
+        this.distributions = acceptance.map(DistributionOperationsBackend::distribution).or(() -> distributions)
+                .orElseThrow(() -> new IllegalStateException("Distribution operations have no configured data source"));
         this.environment = environment;
     }
 
@@ -129,14 +135,14 @@ public class DistributionReviewController {
 
     @PutMapping("/orders/{id}/review")
     Object review(Authentication authentication, @PathVariable String id, @Valid @RequestBody Decision decision) {
-        var staffId = requireReviewer(authentication).id();
+        var staffId = reviewActor(authentication);
         return detail(distributions.previewReview(staffId, id, decision.revision(), decision.review(), decision.note()));
     }
 
     @PutMapping("/orders/{id}/platforms/{platform}")
     Object delivery(Authentication authentication, @PathVariable String id, @PathVariable String platform,
                     @Valid @RequestBody Delivery delivery) {
-        var staffId = requireReviewer(authentication).id();
+        var staffId = reviewActor(authentication);
         return detail(distributions.previewPlatform(staffId, id, delivery.revision(), platform, delivery.progress(), delivery.note(), delivery.url(), delivery.recipient(), delivery.receipt(), delivery.sentAt()));
     }
 
@@ -204,5 +210,11 @@ public class DistributionReviewController {
         var employee = staff.require(authentication);
         if (!employee.canReviewDistribution()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return employee;
+    }
+
+    private String reviewActor(Authentication authentication) {
+        var employee = requireReviewer(authentication);
+        acceptance.ifPresent(local -> local.rememberOperator(employee.id(), employee.name()));
+        return employee.id();
     }
 }
