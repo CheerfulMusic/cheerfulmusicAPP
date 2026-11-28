@@ -91,7 +91,7 @@ FEATURE_MIGRATION_SHA256 = {
     "V58__wechat_self_card.sql": "4a31e5debd6cd01e17d7827343916f63fea414d985c2416e75b1126af0268e7d",
     "V59__ai_capacity_queue.sql": "9b26469a2be6556b1065a4f89204870caf9655bf6c1cbcfa6ccb8b2806dc99a1",
     "V60__song_finalization.sql": "424009ddd4dc1f4e69e5780bf14dc600d8f638350e351cb63dda7bc6adcc0bcd",
-    "V61__image_moderation.sql": "819afc24b0fbd814cc629e17d9754010c1b723a0d90cfb2643fbeab4831f69b1",
+    "V61__image_moderation.sql": "e0563aed166ae97a66b25e0b794354952e3ae94ad1d22452b51c0aaccb9f670a",
 }
 
 class GateError(ValueError):
