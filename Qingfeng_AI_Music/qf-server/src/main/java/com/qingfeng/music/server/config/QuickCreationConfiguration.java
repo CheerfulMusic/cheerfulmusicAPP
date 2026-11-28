@@ -16,7 +16,7 @@ import java.util.concurrent.*;
 
 @Configuration(proxyBeanMethods=false) @Profile({"mysql","test"})
 public class QuickCreationConfiguration {
-    @Bean QuickCreationRepository quickCreationRepository(JdbcTemplate jdbc,PlatformTransactionManager manager){return new JdbcQuickCreationRepository(jdbc,new TransactionTemplate(manager));}
+    @Bean QuickCreationRepository quickCreationRepository(JdbcTemplate jdbc,PlatformTransactionManager manager,org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.observability.DiagnosticAuthorizations> diagnostics){return new JdbcQuickCreationRepository(jdbc,new TransactionTemplate(manager),id->diagnostics.ifAvailable(d->d.saveTask(id)));}
     @Bean QuickCreationService quickCreationService(QuickCreationRepository repository,WorkApi works,LyricsApi lyrics,LyricsCompositionService composer,GenerationApi generation,Environment env,com.qingfeng.music.lyrics.application.LyricsWriter writer,com.qingfeng.music.generation.application.port.MusicProvider provider,com.qingfeng.music.server.web.app.CreationQuotes quotes, com.qingfeng.music.server.tracing.QuickTraceObservation observation){
         return new QuickCreationService(repository,works,lyrics,composer,generation,writer.isConfigured()&&provider.isConfigured()&&env.getProperty("qingfeng.lyrics.enabled",Boolean.class,false)&&env.getProperty("qingfeng.quick.enabled",Boolean.class,true)&&env.getProperty("qingfeng.generation.enabled",Boolean.class,false)&&acceptEnabled(env)).withStageApproval(quotes::quickStage).withObservation(observation);
     }

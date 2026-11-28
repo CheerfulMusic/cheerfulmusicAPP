@@ -19,10 +19,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class TraceFilter extends OncePerRequestFilter {
     private final TraceStore store;
     private final ObjectProvider<IdentityApi> identity;
+    @org.springframework.beans.factory.annotation.Value("${qingfeng.observability.enabled:false}") private boolean standard;
     public TraceFilter(TraceStore store, ObjectProvider<IdentityApi> identity) { this.store = store; this.identity = identity; }
     @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
         String path = request.getRequestURI();
-        if (!store.enabled() || path == null || !path.startsWith("/api/") || path.startsWith("/api/app/analytics/trace")) { chain.doFilter(request, response); return; }
+        if (standard || !store.enabled() || path == null || !path.startsWith("/api/") || path.startsWith("/api/app/analytics/trace")) { chain.doFilter(request, response); return; }
         long start = System.nanoTime();
         boolean failed = false;
         try { trace(request, response, chain); }

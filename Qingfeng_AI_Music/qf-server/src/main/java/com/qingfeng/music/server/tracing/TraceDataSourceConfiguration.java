@@ -16,7 +16,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 @Configuration(proxyBeanMethods = false)
-@ConditionalOnProperty(name = "qingfeng.tracing.enabled", havingValue = "true")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("${qingfeng.tracing.enabled:false} && !${qingfeng.observability.enabled:false}")
 class TraceDataSourceConfiguration {
     private static final byte[] FINGERPRINT_KEY = new byte[32];
     static { new SecureRandom().nextBytes(FINGERPRINT_KEY); }

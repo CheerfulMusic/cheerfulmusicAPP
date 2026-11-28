@@ -9,7 +9,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public final class JdbcQuickCreationRepository implements QuickCreationRepository {
     private final JdbcTemplate jdbc;private final TransactionTemplate transactions;
     private static final String SELECT="SELECT q.*,w.owner_id FROM quick_creation q JOIN music_work w ON w.id=q.work_id AND w.deleted_at IS NULL ";
-    public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions){this.jdbc=jdbc;this.transactions=transactions;}
+    private final java.util.function.Consumer<String> diagnosticTask;
+    public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions){this(jdbc,transactions,id->{});}
+    public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions,java.util.function.Consumer<String> diagnosticTask){this.jdbc=jdbc;this.transactions=transactions;this.diagnosticTask=diagnosticTask;}
     public Entry create(Entry entry){return transactions.execute(tx->{
         // 与额度准入及访客迁移保持相同顺序：创建者锁在作品锁之前。
         if(jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,entry.owner()).isEmpty())throw new DomainException("CREATOR_SESSION_CHANGED","登录身份已改变，请刷新后继续。");
@@ -40,6 +42,9 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
         jdbc.update("INSERT INTO quick_creation(id,work_id,work_version,request_key,language,status,lyrics_key,music_key,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,'QUEUED',?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
             entry.id(),entry.workId(),entry.workVersion(),entry.requestKey(),entry.language(),entry.lyricsKey(),entry.musicKey());
         bindQuote(entry.id());
+        // Same transaction as task creation: no worker can claim the task before its context commits.
+        // Diagnostics remain optional; a failed observation must not reject a paid creation.
+        try { diagnosticTask.accept(entry.id()); } catch (RuntimeException ignored) { }
         return find(entry.workId(),entry.id()).orElseThrow();
     });}
     private void bindQuote(String flow) {

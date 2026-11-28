@@ -2,25 +2,29 @@
 import { computed, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { ApiError } from '../../../shared/http/api-client'
-import { fetchTrace, fetchTraces, type TraceList, type TraceRecord, type TraceSpan } from '../api/traces'
+import { fetchTrace, fetchTraces, fetchTraceMetrics, type TraceList, type TraceRecord, type TraceSpan } from '../api/traces'
 import TraceSpanNode, { type SpanNode } from './TraceSpanNode.vue'
 
 const props = defineProps<{ userId: string; selection: number }>()
 const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
 const userId = ref(''), route = ref(''), status = ref(''), minDuration = ref(''), from = ref(''), to = ref('')
+const positions = ref<string[]>([''])
+const metricWindow = ref(900), metricsError = ref('')
 const page = ref(1), result = ref<TraceList | null>(null), loading = ref(false), error = ref('')
 const children = ref<TraceRecord[]>([])
 const selected = ref<TraceRecord | null>(null), detailLoading = ref(false), detailError = ref('')
 let listTurn = 0, detailTurn = 0
 function buildParams(): URLSearchParams {
   const p = new URLSearchParams({ page: String(page.value), size: '20' })
+  const cursor = positions.value[page.value - 1]
+  if (cursor) p.set('cursor', cursor)
   for (const [key, value] of Object.entries({ userId: userId.value.trim(), route: route.value.trim(), status: status.value.trim(), minDurationMs: minDuration.value })) if (value) p.set(key, value)
   if (from.value) p.set('from', new Date(from.value).toISOString())
   if (to.value) p.set('to', new Date(to.value).toISOString())
   return p
 }
 async function load(reset = false) {
-  if (reset) page.value = 1
+  if (reset) { page.value = 1; positions.value = [''] }
   const turn = ++listTurn; ++detailTurn
   loading.value = true; error.value = ''; selected.value = null; children.value = []; result.value = null; detailLoading.value = false; detailError.value = ''
   try {
@@ -28,6 +32,7 @@ async function load(reset = false) {
     if (turn !== listTurn) return
     if (data.allowed !== true || !Array.isArray(data.traces) || typeof data.enabled !== 'boolean') throw new Error('invalid')
     result.value = data
+    if (data.backend === 'opensearch') void loadMetrics()
   } catch (e) {
     if (turn === listTurn) error.value = e instanceof ApiError && e.status === 403 ? tr('无权查看请求追踪。', 'You do not have access to request traces.') : tr('请求追踪加载失败，请重试。', 'Could not load traces. Please retry.')
   } finally { if (turn === listTurn) loading.value = false }
@@ -61,14 +66,21 @@ function spanNodes(trace: TraceRecord | null): SpanNode[] {
   return roots
 }
 const nodes = computed(() => spanNodes(selected.value))
-const canNext = computed(() => !!result.value && page.value * result.value.size < result.value.total)
-function move(step: number) { page.value = Math.max(1, page.value + step); void load() }
-function percentile(value: number | null | undefined) { return value == null ? '—' : value < 0 ? '>60,000 ms' : `≤${value.toLocaleString(locale.value)} ms` }
+const standard = computed(() => result.value?.backend === 'opensearch')
+async function loadMetrics() {
+  metricsError.value = ''
+  try { const data = await fetchTraceMetrics(metricWindow.value); if (result.value) result.value.metrics = data.metrics }
+  catch { metricsError.value = tr('稳定性指标暂不可用。', 'Stability metrics are unavailable.') }
+}
+const canNext = computed(() => !!result.value && (standard.value ? !!result.value.cursor : page.value * result.value.size < result.value.total))
+function move(step: number) { if (standard.value && step > 0 && result.value?.cursor) positions.value[page.value] = result.value.cursor; page.value = Math.max(1, page.value + step); void load() }
+function percentile(value: number | null | undefined) { return value == null ? '—' : value < 0 ? '>60,000 ms' : `${standard.value ? '≈' : '≤'}${value.toLocaleString(locale.value, { maximumFractionDigits: 3 })} ms` }
 function when(value: string) { const d = new Date(value); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString(locale.value, { hour12: false }) }
 </script>
 <template>
   <div class="traces">
-    <p>{{ tr('明细仅覆盖当前进程中获得授权的同步 HTTP 处理及 JDBC 调用，并非所有浏览器请求；部分一键创作任务在同进程关联，其他异步任务和 SSE 最终状态尚未完整关联；外部调用仅覆盖部分歌词和音乐服务。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能缺失，并行步骤耗时不能直接相加。', 'Details cover authorized synchronous HTTP processing and JDBC calls in this process only, not all browser requests. Some quick-creation jobs are linked in the same process; other asynchronous jobs and final SSE outcomes are not fully linked; external call coverage is limited to some lyrics and music services. SQL shows operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing; parallel durations cannot be added directly.') }}</p>
+    <p v-if="standard">{{ tr('授权用户的请求明细保留24小时，可跨实例关联后台任务。稳定性指标独立统计全部业务 API，保留30天；采集缺失会单独标记。', 'Authorized request details are retained for 24 hours, including linked jobs across instances. Separate stability metrics cover all business APIs for 30 days; collection gaps are marked.') }}</p>
+    <p v-else>{{ tr('明细仅覆盖当前进程中获得授权的同步 HTTP 处理及 JDBC 调用，并非所有浏览器请求；部分一键创作任务在同进程关联，其他异步任务和 SSE 最终状态尚未完整关联；外部调用仅覆盖部分歌词和音乐服务。SQL 显示操作、匿名指纹及可定位的项目调用位置，不显示 SQL 原文和参数；指纹会在进程重启后变化。明细可能缺失，并行步骤耗时不能直接相加。', 'Details cover authorized synchronous HTTP processing and JDBC calls in this process only, not all browser requests. Some quick-creation jobs are linked in the same process; other asynchronous jobs and final SSE outcomes are not fully linked; external call coverage is limited to some lyrics and music services. SQL shows operation, anonymous fingerprint and application call site when available, without query text or parameters; fingerprints change after restart. Details may be missing; parallel durations cannot be added directly.') }}</p>
     <form class="filters" @submit.prevent="load(true)">
       <label>{{ tr('用户 ID', 'User ID') }}<input v-model="userId" autocomplete="off"></label>
       <label>{{ tr('接口', 'Route') }}<input v-model="route" autocomplete="off"></label>
@@ -84,22 +96,25 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
       <p v-if="!result.enabled" role="status">{{ tr('请求追踪当前未启用。', 'Request tracing is disabled.') }}</p>
       <template v-else>
         <div v-if="result.metrics" class="metrics">
-          <strong>{{ tr('服务稳定性（本进程）', 'Service stability (this process)') }}</strong>
-          <p>{{ tr('仅覆盖本进程启用追踪后的同步 API 请求；不含静态资源、追踪接口及异步最终状态。数据在内存中，重启后清零。耗时分位数为分桶上界估计。', 'Covers synchronous API requests in this process since tracing was enabled, excluding static assets, tracing endpoints and asynchronous outcomes. In-memory data resets on restart. Latency percentiles are bucket upper-bound estimates.') }}</p>
+          <strong>{{ standard ? tr('服务稳定性', 'Service stability') : tr('服务稳定性（本进程）', 'Service stability (this process)') }}</strong>
+          <label v-if="standard">{{ tr('统计窗口', 'Window') }}<select v-model="metricWindow" @change="loadMetrics"><option :value="900">15 min</option><option :value="3600">1 h</option><option :value="86400">24 h</option><option :value="604800">7 d</option><option :value="2592000">30 d</option></select></label>
+          <p v-if="!standard">{{ tr('仅覆盖本进程启用追踪后的同步 API 请求；不含静态资源、追踪接口及异步最终状态。数据在内存中，重启后清零。耗时分位数为分桶上界估计。', 'Covers synchronous API requests in this process since tracing was enabled, excluding static assets, tracing endpoints and asynchronous outcomes. In-memory data resets on restart. Latency percentiles are bucket upper-bound estimates.') }}</p>
           <div class="metric-values">
             <span>{{ tr('开始', 'Since') }}: {{ when(result.metrics.startedAt) }}</span>
-            <span>{{ tr('请求', 'Requests') }}: {{ result.metrics.requests }}</span>
-            <span>{{ tr('错误（5xx / 异常）', 'Errors (5xx / exceptions)') }}: {{ result.metrics.errors }}</span>
-            <span>{{ tr('错误率', 'Error rate') }}: {{ result.metrics.requests ? (result.metrics.errors * 100 / result.metrics.requests).toFixed(2) + '%' : '—' }}</span>
+            <span>{{ tr('请求', 'Requests') }}: {{ result.metrics.requests ?? '—' }}</span>
+            <span>{{ tr('错误（5xx / 异常）', 'Errors (5xx / exceptions)') }}: {{ result.metrics.errors ?? '—' }}</span>
+            <span>{{ tr('错误率', 'Error rate') }}: {{ result.metrics.requests && result.metrics.errors != null ? (result.metrics.errors * 100 / result.metrics.requests).toFixed(2) + '%' : '—' }}</span>
             <span>P50: {{ result.metrics.requests ? percentile(result.metrics.p50Ms) : '—' }}</span><span>P95: {{ result.metrics.requests ? percentile(result.metrics.p95Ms) : '—' }}</span><span>P99: {{ result.metrics.requests ? percentile(result.metrics.p99Ms) : '—' }}</span>
-            <span>{{ tr('聚合溢出', 'Aggregate overflow') }}: {{ result.metrics.overflowRequests }}</span>
+            <span v-if="!standard">{{ tr('聚合溢出', 'Aggregate overflow') }}: {{ result.metrics.overflowRequests }}</span>
           </div>
         </div>
         <p v-else>{{ tr('稳定性聚合数据不可用。', 'Stability metrics are unavailable.') }}</p>
-        <p>{{ tr('采集丢弃数', 'Dropped records') }}: {{ result.dropped }} · {{ tr('数据可能不完整。', 'Data may be incomplete.') }}</p>
+        <p v-if="metricsError" role="status">{{ metricsError }}</p>
+        <p v-if="result.dropped == null">{{ tr('采集完整性尚未确认，不能将无明细视为无请求。', 'Collection completeness is unverified; missing details do not mean no requests.') }}</p>
+        <p v-else>{{ tr('采集丢弃数', 'Dropped records') }}: {{ result.dropped }} · {{ tr('数据可能不完整。', 'Data may be incomplete.') }}</p>
         <p v-if="!result.traces.length">{{ tr('没有符合条件的追踪记录；这不代表没有请求。', 'No matching trace records; this does not mean there were no requests.') }}</p>
         <div v-else class="table-scroll"><table><thead><tr><th>{{ tr('时间', 'Time') }}</th><th>{{ tr('用户 ID', 'User ID') }}</th><th>{{ tr('请求', 'Request') }}</th><th>{{ tr('状态', 'Status') }}</th><th>{{ tr('耗时', 'Duration') }}</th><th>{{ tr('详情', 'Details') }}</th></tr></thead><tbody>
-          <tr v-for="trace in result.traces" :key="trace.traceId"><td>{{ when(trace.startedAt) }}</td><td>{{ trace.userId || '—' }}</td><td>{{ trace.method }} {{ trace.route }}</td><td>{{ trace.status }}</td><td>{{ trace.durationMs }} ms</td><td><button type="button" @click="show(trace.traceId)">{{ tr('展开', 'Open') }}</button></td></tr>
+          <tr v-for="trace in result.traces" :key="trace.traceId + (trace.requestSpanId || '')"><td>{{ when(trace.startedAt) }}</td><td>{{ trace.userId || '—' }}</td><td>{{ trace.method }} {{ trace.route }}</td><td>{{ trace.status }}</td><td>{{ trace.durationMs }} ms</td><td><button type="button" @click="show(trace.traceId)">{{ tr('展开', 'Open') }}</button></td></tr>
         </tbody></table></div>
         <div class="pages"><button type="button" :disabled="page <= 1" @click="move(-1)">{{ tr('上一页', 'Previous') }}</button><span>{{ page }} · {{ tr('共', 'Total') }} {{ result.total }}</span><button type="button" :disabled="!canNext" @click="move(1)">{{ tr('下一页', 'Next') }}</button></div>
       </template>

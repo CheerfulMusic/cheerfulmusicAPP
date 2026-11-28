@@ -2,6 +2,18 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "ObservabilityIsolationController",
+      "source": "com/qingfeng/music/server/observability/ObservabilityIsolationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/observability-isolation\")",
+        "@GetMapping(\"/sql\")",
+        "@PostMapping(\"/tasks\")",
+        "@PostMapping(\"/tasks/{id}/run\")"
+      ],
+      "mode": "protocol",
+      "flows": ["isolated observability verification only; disabled outside the guarded isolation profile"]
+    },
+    {
       "controller": "TraceQueryController",
       "source": "com/qingfeng/music/server/web/app/TraceQueryController.java",
       "mappingDeclarations": [
@@ -10,7 +22,8 @@
         "@GetMapping(\"/traces/{traceId}\")",
         "@GetMapping(\"/trace-consent\")",
         "@PostMapping(\"/trace-consent\")",
-        "@DeleteMapping(\"/trace-consent\")"
+        "@DeleteMapping(\"/trace-consent\")",
+        "@GetMapping(\"/trace-metrics\")"
       ],
       "mode": "native+protocol",
       "flows": [

@@ -25,6 +25,8 @@ public class TraceQueryController {
     private static final Logger AUDIT = LoggerFactory.getLogger(TraceQueryController.class);
     private final TraceStore store;
     private final Environment env;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.server.observability.ObservationBackend standard;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.server.observability.ObservationMetrics standardMetrics;
 
     public TraceQueryController(TraceStore store, Environment env) { this.store = store; this.env = env; }
 
@@ -51,14 +53,20 @@ public class TraceQueryController {
             return (end ? day.plusDays(1) : day).atStartOfDay(ZoneOffset.UTC).toInstant();
         }
     }
+    public ResponseEntity<Map<String,Object>> list(int page,int size,String userId,String route,Integer status,long minDurationMs,String from,String to){return list(page,size,userId,route,status,minDurationMs,from,to,"");}
     @GetMapping("/traces")
     public ResponseEntity<Map<String,Object>> list(@RequestParam(defaultValue="1") int page,
             @RequestParam(defaultValue="20") int size, @RequestParam(defaultValue="") String userId,
             @RequestParam(defaultValue="") String route, @RequestParam(required=false) Integer status,
             @RequestParam(defaultValue="0") long minDurationMs, @RequestParam(required=false) String from,
-            @RequestParam(required=false) String to) {
+            @RequestParam(required=false) String to, @RequestParam(defaultValue="") String cursor) {
         var actor = principal();
         if (!allowed(actor)) return denied();
+        if(standard!=null){
+            try{AUDIT.info("standard trace list viewed by creator {}",actor);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(standard.list(userId,route,status,minDurationMs,from,to,size,cursor));}
+            catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_FILTER"));}
+            catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","DIAGNOSTICS_UNAVAILABLE"));}
+        }
         if (page < 1 || size < 1 || size > 100 || userId.length() > 128 || route.length() > 256 || minDurationMs < 0 || (status != null && (status < 100 || status > 599)))
             return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", "INVALID_FILTER"));
         Instant start, end;
@@ -84,6 +92,7 @@ public class TraceQueryController {
     public ResponseEntity<Map<String,Object>> detail(@PathVariable String traceId) {
         var actor = principal();
         if (!allowed(actor)) return denied();
+        if(standard!=null){try{var result=standard.detail(traceId);AUDIT.info("standard trace detail viewed by creator {}",actor);return ResponseEntity.status(result.containsKey("error")?404:200).cacheControl(CacheControl.noStore()).body(result);}catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_ID"));}catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","DIAGNOSTICS_UNAVAILABLE"));}}
         if (!traceId.matches("[A-Za-z0-9-]{1,128}")) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", "INVALID_ID"));
         var snapshot = store.snapshot();
         var trace = snapshot.stream().filter(t -> t.traceId().equals(traceId)).findFirst();
@@ -96,12 +105,14 @@ public class TraceQueryController {
     public ResponseEntity<Map<String,Object>> consent(@RequestHeader(value="X-QF-Diagnostic-Consent", required=false) String token) {
         var id = principal();
         if (id == null) return ResponseEntity.status(401).cacheControl(CacheControl.noStore()).body(Map.of("authorized",false));
+        if(standard!=null)return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("authorized",standard.grants().authorize(id,token).isPresent(),"cleanupStatus",standard.grants().cleanupStatus(id)));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("authorized", token != null && store.authorized(id, token)));
     }
     @PostMapping("/trace-consent")
     public ResponseEntity<Map<String,Object>> grant() {
         var id = principal();
         if (id == null) return ResponseEntity.status(401).cacheControl(CacheControl.noStore()).body(Map.of("enabled",false));
+        if(standard!=null){var grant=standard.grants().grant(id);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("enabled",true,"token",grant.token()));}
         var token = store.grantUser(id);
         if (token == null) return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("enabled",false));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("enabled",true,"token",token));
@@ -110,7 +121,16 @@ public class TraceQueryController {
     public ResponseEntity<Map<String,Object>> withdraw() {
         var id = principal();
         if (id == null) return ResponseEntity.status(401).cacheControl(CacheControl.noStore()).body(Map.of("deleted",false));
+        if(standard!=null){standard.grants().revoke(id);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("revoked",true,"deleted",false,"cleanupStatus","PENDING"));}
         store.deleteUser(id);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("deleted",true));
+    }
+    @GetMapping("/trace-metrics")
+    public ResponseEntity<Map<String,Object>> metrics(@RequestParam(defaultValue="900") int windowSeconds){
+        if(!allowed(principal()))return denied();
+        if(standardMetrics==null)return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","METRICS_UNAVAILABLE"));
+        try{return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"metrics",standardMetrics.snapshot(windowSeconds)));}
+        catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_WINDOW"));}
+        catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","METRICS_UNAVAILABLE"));}
     }
 }

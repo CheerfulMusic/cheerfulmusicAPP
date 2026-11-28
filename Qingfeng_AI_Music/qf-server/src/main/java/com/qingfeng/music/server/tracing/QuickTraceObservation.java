@@ -13,13 +13,16 @@ import org.springframework.stereotype.Component;
 public final class QuickTraceObservation implements QuickCreationService.Observation {
     private final TraceStore store;
     private final AsyncTraceLinks links;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.server.observability.StandardQuickObservation standard;
     public QuickTraceObservation(TraceStore store) { this.store = store; this.links = store; }
     @Override public void register(QuickCreationRepository.Entry entry) {
+        if(standard!=null)return; // Context is persisted atomically by the JDBC repository.
         TraceContext parent = TraceContext.CURRENT.get();
         if (parent != null && parent.userId.equals(entry.owner()))
             links.registerTask(entry.id(), parent.userId, parent.traceId, parent.generation);
     }
     @Override public AutoCloseable begin(QuickCreationRepository.Entry entry) {
+        if(standard!=null)return standard.begin(entry);
         var link = links.taskLink(entry.id(), entry.owner());
         if (link == null || TraceContext.CURRENT.get() != null) return () -> {};
         var context = new TraceContext(link.userId(), UUID.randomUUID().toString(), link.generation());
