@@ -77,27 +77,27 @@ public class OperationsController {
 
     @GetMapping("/carousel/banner-images/{id}")
     ResponseEntity<byte[]> carouselImage(Authentication authentication, @PathVariable UUID id) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return EditorialPublicController.imageResponse(editorial.banner(id, false)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)));
     }
 
     @GetMapping("/placements") List<EditorialService.Placement> placements(Authentication authentication) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return editorial.placements();
     }
 
     @GetMapping("/catalog/tracks") Object catalog(Authentication authentication,
             @RequestParam(defaultValue = "") @Size(max = 100) String q,
             @RequestParam(defaultValue = "") @Size(max = 80) String placement) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return catalog.search(q, placement).stream().map(EditorialUploads::forAdmin).toList();
     }
 
     @PostMapping("/catalog/resolve")
     Object resolve(Authentication authentication,
             @RequestBody @Size(max = 64) List<com.qingfeng.music.operations.EditorialCatalog.TrackRef> refs) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return refs.stream().filter(ref -> ref != null && ref.source() != null && ref.id() != null && ref.id().length() <= 64)
                 .flatMap(ref -> catalog.find(ref).stream()).map(EditorialUploads::forAdmin).toList();
     }
@@ -113,7 +113,7 @@ public class OperationsController {
 
     @GetMapping("/catalog/uploads/{id}/audio")
     ResponseEntity<?> previewUpload(Authentication authentication, @PathVariable UUID id) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return uploads.flatMap(service -> service.playback(id))
                 .map(com.qingfeng.music.server.web.AudioResponse::redirect)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
@@ -121,7 +121,7 @@ public class OperationsController {
 
     @GetMapping("/catalog/uploads/{id}/cover")
     ResponseEntity<?> previewUploadedCover(Authentication authentication, @PathVariable UUID id) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return uploads.flatMap(service -> service.cover(id)).map(AudioResponse::redirect)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
@@ -131,19 +131,19 @@ public class OperationsController {
     @GetMapping("/catalog/library")
     EditorialUploads.LibraryPage library(Authentication authentication, @RequestParam(defaultValue = "") @Size(max = 100) String q,
             @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return uploadLibrary().library(q, page);
     }
 
     @GetMapping("/catalog/library/{id}")
     LibrarySong librarySong(Authentication authentication, @PathVariable UUID id) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return librarySong(uploadLibrary().require(id));
     }
 
     @GetMapping("/catalog/library/{id}/storage")
     EditorialUploads.StorageStatus libraryStorage(Authentication authentication, @PathVariable UUID id) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return uploadLibrary().storage(id);
     }
 
@@ -167,7 +167,7 @@ public class OperationsController {
 
     @GetMapping("/placements/{key}/releases") Object history(Authentication authentication, @PathVariable String key,
             @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
-        staff.require(authentication);
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
         return editorial.history(key, page);
     }
 
@@ -235,8 +235,9 @@ public class OperationsController {
     @GetMapping("/distribution/payments/{id}")
     DistributionPaymentFinance.Detail paymentDetail(Authentication auth, @PathVariable String id) {
         var employee = staff.require(auth);
-        return requireDistributionFinance(auth).finance().detail(id, employee.id(), employee.canReviewDistribution(),
-                localRefundAdmin(auth, employee), acceptance.getIfAvailable() != null);
+        var finance = requireDistributionFinance(auth).finance();
+        return finance.detail(id, employee.id(), employee.canReviewDistribution(), refundAccess(finance, auth, employee).mayReview(),
+                acceptance.getIfAvailable() != null);
     }
 
     @PostMapping("/distribution/payments/{id}/refunds")
@@ -252,8 +253,8 @@ public class OperationsController {
     DistributionPaymentFinance.Detail reviewRefund(Authentication auth, @PathVariable String id, @PathVariable String refund,
                                                     @Valid @RequestBody RefundReview review) {
         var employee = staff.require(auth);
-        requireDistributionFinance(auth).finance().review(id, refund, review.approve(), review.note(), employee.id(),
-                localRefundAdmin(auth, employee));
+        var finance = requireDistributionFinance(auth).finance();
+        finance.review(id, refund, review.approve(), review.note(), refundAccess(finance, auth, employee));
         return paymentDetail(auth, id);
     }
 
@@ -262,16 +263,23 @@ public class OperationsController {
                                                      @Valid @RequestBody RefundReceipt receipt) {
         var employee = staff.require(auth);
         var finance = requireDistributionFinance(auth).finance();
-        boolean localAdmin = localRefundAdmin(auth, employee);
+        var access = refundAccess(finance, auth, employee);
         String reference = receipt.receiptId();
         if (Boolean.TRUE.equals(receipt.simulate())) {
-            if (!localAdmin) throw forbidden();
-            var request = finance.receiptRequest(id, refund, employee.id(), true);
+            if (!access.localAdmin()) throw forbidden();
+            var request = finance.receiptRequest(id, refund, access);
             reference = request.receiptId() == null ? acceptance.getObject().prepareRefundFixture(id, request.amountMinor()) : request.receiptId();
         }
         if (reference == null || reference.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请填写支付渠道的退款编号。");
-        finance.confirm(id, refund, reference, employee.id(), localAdmin);
+        finance.confirm(id, refund, reference, access);
         return paymentDetail(auth, id);
+    }
+
+    private DistributionPaymentFinance.ReviewAccess refundAccess(DistributionPaymentFinance finance, Authentication auth,
+                                                                 OpsStaff.Profile employee) {
+        boolean local = localRefundAdmin(auth, employee);
+        boolean mayReview = employee.rbacManaged() ? employee.canReviewRefunds() : finance.canReview(employee.id(), local);
+        return new DistributionPaymentFinance.ReviewAccess(employee.id(), mayReview, local && mayReview);
     }
 
     private boolean localRefundAdmin(Authentication auth, OpsStaff.Profile employee) {

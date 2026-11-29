@@ -41,7 +41,8 @@ import tools.jackson.databind.ObjectMapper;
 @Validated
 @Profile({"mysql", "test"})
 @ConditionalOnExpression("${qingfeng.operations.enabled:false} and (${qingfeng.distribution.enabled:false}"
-        + " or ${qingfeng.distribution.preview-enabled:false} or ${qingfeng.distribution.local-acceptance.enabled:false})")
+        + " or ${qingfeng.distribution.review-enabled:false} or ${qingfeng.distribution.preview-enabled:false}"
+        + " or ${qingfeng.distribution.local-acceptance.enabled:false})")
 @RequestMapping({"/api/admin/distribution", "/api/admin/distribution-preview"})
 public class DistributionReviewController {
     private final OpsStaff staff;
@@ -83,7 +84,7 @@ public class DistributionReviewController {
 
     private OpsStaff.Profile requireChannelManager(Authentication authentication) {
         var employee = staff.require(authentication);
-        if (!distributions.channels().canManage(employee.id())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (!(employee.rbacManaged() ? employee.canManageChannels() : distributions.channels().canManage(employee.id()))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return employee;
     }
 

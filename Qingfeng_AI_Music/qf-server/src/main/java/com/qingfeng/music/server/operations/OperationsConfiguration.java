@@ -33,12 +33,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OperationsConfiguration {
     @Bean @Order(0)
     SecurityFilterChain operationsSecurity(HttpSecurity http, ObjectProvider<ClientRegistrationRepository> registrations,
-                                           ObjectProvider<LocalOperationsLogin> localLogins)
+                                           ObjectProvider<LocalOperationsLogin> localLogins,
+                                           ObjectProvider<StaffPasswords> staffPasswords)
             throws Exception {
-        var local = localLogins.getIfAvailable();
+        var passwords = staffPasswords.getIfAvailable();
+        var local = passwords == null ? localLogins.getIfAvailable() : null;
         http.securityMatcher("/api/admin/**")
                 .authorizeHttpRequests(auth -> {
-                    auth.requestMatchers(HttpMethod.GET, "/api/admin/auth/start/operations", "/api/admin/auth/callback/operations").permitAll();
+                    auth.requestMatchers(HttpMethod.GET, OperationsLoginEntry.PATH, "/api/admin/auth/start/operations",
+                            "/api/admin/auth/callback/operations").permitAll();
+                    if (passwords != null) auth.requestMatchers(StaffPasswords.PATH).permitAll();
                     if (local != null) auth.requestMatchers(LocalOperationsLogin.PATH).permitAll();
                     auth.anyRequest().authenticated();
                 })
@@ -56,6 +60,14 @@ class OperationsConfiguration {
                     .defaultSuccessUrl("/", true)
                     .failureHandler((request, response, error) -> response.sendRedirect("/?signIn=failed")));
         }
+        if (passwords != null) {
+            http.addFilterBefore(passwords.guard(), UsernamePasswordAuthenticationFilter.class)
+                    .authenticationProvider(passwords.provider())
+                    .formLogin(form -> form.loginPage(StaffPasswords.PATH)
+                            .loginProcessingUrl(StaffPasswords.PATH)
+                            .defaultSuccessUrl("/", true)
+                            .failureUrl(StaffPasswords.PATH + "?error=true"));
+        }
         if (local != null) {
             http.addFilterBefore(local.guard(), UsernamePasswordAuthenticationFilter.class)
                     .authenticationProvider(local.provider())
@@ -69,7 +81,19 @@ class OperationsConfiguration {
 
     @Bean PaymentOperationsView paymentOperationsView(JdbcTemplate jdbc) { return new PaymentOperationsView(jdbc); }
 
-    @Bean OpsStaff opsStaff(JdbcTemplate jdbc) { return new OpsStaff(jdbc); }
+
+    @Bean
+    @ConditionalOnProperty(name = "qingfeng.operations.employee-login.enabled", havingValue = "true")
+    StaffPasswords staffPasswords(JdbcTemplate jdbc) { return new StaffPasswords(jdbc); }
+
+    @Bean OpsRbac opsRbac(JdbcTemplate jdbc, TransactionTemplate transactions, tools.jackson.databind.ObjectMapper json,
+                         Environment env, ObjectProvider<StaffPasswords> passwords) {
+        return new OpsRbac(jdbc, transactions, json, env.getProperty("qingfeng.operations.rbac.bootstrap-staff-id", "").strip(),
+                passwords.getIfAvailable());
+    }
+    @Bean OpsStaff opsStaff(JdbcTemplate jdbc, OpsRbac rbac, ObjectProvider<StaffPasswords> passwords) {
+        return new OpsStaff(jdbc, rbac, passwords.getIfAvailable());
+    }
     @Bean OperationsCatalog operationsCatalog(ArtistProfileService artists, Optional<EditorialUploads> uploads) {
         return new OperationsCatalog(artists, uploads);
     }

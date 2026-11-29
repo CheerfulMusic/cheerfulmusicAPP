@@ -1,3 +1,4 @@
+import type { AccessEmployee, AccessRole, AccessSnapshot, AuditPage } from './model'
 import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, Track, Version } from './model'
 
 export class RequestError extends Error {
@@ -39,6 +40,19 @@ export function serverClient(): OperationsClient {
       return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
     },
     logout: () => call<void>('/auth/logout', 'POST'),
+    access: {
+      list: () => call<AccessSnapshot>('/access'),
+      saveEmployee: (value, login, newPassword) => {
+        const employee = { name: value.name, roles: value.roles, direct: value.direct }
+        if (value.id) return call<AccessEmployee>('/access/employees/' + encodeURIComponent(value.id), 'PUT',
+          { ...employee, active: value.active, revision: value.revision, newPassword })
+        const url = 'username' in login ? '/access/employees/password' : '/access/employees'
+        return call<AccessEmployee>(url, 'POST', { ...employee, ...login })
+      },
+      saveRole: value => call<AccessRole>(value.id ? '/access/roles/' + encodeURIComponent(value.id) : '/access/roles',
+        value.id ? 'PUT' : 'POST', { name: value.name, revision: value.revision, permissions: value.permissions }),
+      audit: page => call<AuditPage>('/access/audit?page=' + page),
+    },
     imageReviews: () => call<PendingImageReview[]>('/image-reviews'),
     imageReviewPreview: id => '/api/admin' + review(id) + '/preview',
     decideImageReview: (id, approve, note) => call<void>(review(id), 'PUT', { approve, note }),

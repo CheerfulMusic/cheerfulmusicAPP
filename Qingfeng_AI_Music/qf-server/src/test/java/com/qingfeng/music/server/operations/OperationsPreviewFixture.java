@@ -58,7 +58,8 @@ public class OperationsPreviewFixture {
                 new ClassPathResource("db/operations/V3__uploaded_tracks.sql"),
                 new ClassPathResource("db/operations/V4__summit_playlist.sql"),
                 new ClassPathResource("db/operations/V5__song_metric_adjustments.sql"),
-                new ClassPathResource("db/operations/V6__uploaded_track_library.sql")).execute(source);
+                new ClassPathResource("db/operations/V6__uploaded_track_library.sql"),
+                new ClassPathResource("db/operations/V7__employee_rbac.sql")).execute(source);
         var identity = new PreviewIdentity();
         try {
             new JdbcTemplate(source).update("""
@@ -88,12 +89,13 @@ public class OperationsPreviewFixture {
     static final class PreviewIdentity implements AutoCloseable {
         static final String CLIENT = "operations-preview";
         static final String SUBJECT = "preview-employee";
+        static final String RESTRICTED = "preview-restricted-employee";
         private final String secret = UUID.randomUUID().toString();
         private final RSAKey key = new RSAKeyGenerator(2048).keyID("operations-preview").generate();
         private final ObjectMapper json = new ObjectMapper();
         private final Map<String, Grant> grants = new ConcurrentHashMap<>();
         private final HttpServer server;
-        private record Grant(String redirect, String nonce, Instant expiresAt) {}
+        private record Grant(String redirect, String nonce, Instant expiresAt, String subject) {}
 
         PreviewIdentity() throws IOException, JOSEException {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -123,7 +125,9 @@ public class OperationsPreviewFixture {
                 var now = Instant.now();
                 grants.values().removeIf(grant -> !grant.expiresAt().isAfter(now));
                 String code = UUID.randomUUID().toString();
-                grants.put(code, new Grant(redirect.toString(), nonce, now.plusSeconds(60)));
+                String subject = "restricted".equals(request.getRequestHeaders().getFirst("X-QF-Preview-Identity"))
+                        ? RESTRICTED : SUBJECT;
+                grants.put(code, new Grant(redirect.toString(), nonce, now.plusSeconds(60), subject));
                 request.getResponseHeaders().set("Location", redirect + "?code=" + code + "&state="
                         + URLEncoder.encode(state, StandardCharsets.UTF_8));
                 request.sendResponseHeaders(302, -1);
@@ -146,7 +150,7 @@ public class OperationsPreviewFixture {
                     return;
                 }
                 try {
-                    var claims = new JWTClaimsSet.Builder().issuer(issuer()).subject(SUBJECT).audience(CLIENT)
+                    var claims = new JWTClaimsSet.Builder().issuer(issuer()).subject(grant.subject()).audience(CLIENT)
                             .issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(300)))
                             .claim("nonce", grant.nonce()).build();
                     var id = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(), claims);

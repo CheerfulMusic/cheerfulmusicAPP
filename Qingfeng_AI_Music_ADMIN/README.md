@@ -13,13 +13,13 @@
 `qingfeng.operations.enabled=true`、`qingfeng.operations.local-admin.enabled=true`，并通过
 `qingfeng.operations.local-admin.password-hash` 提供 BCrypt 哈希。
 在 `ops_staff` 登记 `identityKey("urn:qingfeng:operations:local-idea", "admin")` 对应的员工和权限。
-普通开发模式点击「使用本机账号登录」。公司单点登录仍可用于正式员工入口。
+普通开发模式点击「使用员工账号登录」。公司单点登录仍可用于正式员工入口。
 
 ## 隔离联调
 
 后端测试启动类 `com.qingfeng.preview.OperationsPreviewLauncher` 只监听本机 18082，参数为创作者前端的 `public/media` 绝对路径。可在 D 盘工作树使用 IntelliJ 的 **Operations Integration - Backend** 启动。它为推荐、发行和员工账号初始化同一个 H2 内存数据库。IDEA 联调配置使用美元模拟支付，选 Apple Music 单个平台的订单金额为 US$0.01。重启会重置数据。
 
-1. 运营后台运行 `npm run dev -- --mode integration`，打开 [员工后台](http://127.0.0.1:15176/)。点击「使用公司账号登录」通过本地身份服务登录为演示运营员工。
+1. 运营后台运行 `npm run dev -- --mode integration`，打开 [员工后台](http://127.0.0.1:15176/)。点击「使用员工账号登录」通过本地身份服务登录为演示运营员工。
 2. 在创作者前端 `Qingfeng_AI_Music_VUE/.env.development.local` 添加 `VITE_DISTRIBUTION_LOCAL_BACKEND=true`，照常启动开发前端。
 
    打开 [全球发行](http://127.0.0.1:5173/distribution)，在「我的作品」选择录音版本和平台，确认订单后用模拟支付、填写资料并提交审核。模拟下单时会从原账号的授权播放接口读取该版本和封面，副本及订单保存在本地隔离库。也可使用「联调歌曲」走同样的流程。员工可在连接同一联调后端的运营后台处理这笔申请。
@@ -94,7 +94,7 @@
 
 ## 专项发布与数据库升级
 
-发行和运营 SQL 位于 `db/distribution` 和 `db/operations`，各自使用 V1–V6。发布校验将两组 SQL 的 SHA-256 记录在制品契约的 `moduleMigrations` 中。主库的 Flyway 只扫描 `db/migration`，其中 V62 是峰会签到迁移。三组脚本分别核对，日常发布遇到任一组变化时转专项流程。
+发行 SQL 位于 `db/distribution`（V1–V6），运营 SQL 位于 `db/operations`（V1–V8）。发布校验将两组 SQL 的 SHA-256 记录在制品契约的 `moduleMigrations` 中。主库的 Flyway 只扫描 `db/migration`，其中 V62 是峰会签到迁移。三组脚本分别核对，日常发布遇到任一组变化时转专项流程。
 
 - 先保存深圳主库备份并演练恢复，核对实际表、列、索引、种子行和 Flyway 历史。全新模块按各目录从 V1 起顺序执行。已有数据只补齐确认缺失的步骤；已经存在的 V5 运营计数表保留。发现单个脚本只执行了一部分时，按实际结构处理后再继续。
 - 对于已有发行 V1–V4、已有运营 V1/V2/V5 的基线，应用发行 V5（审核详情）、V6（对账与逐渠道退款），再应用运营 V3（上传曲库）、V4（峰会歌单种子行）及 V6（曲库封面与媒体版本）。保留已有订单、员工权限、发布版本和计数。
@@ -104,7 +104,10 @@
 ## Java 接入
 
 - 运营模块默认关闭。获准启用时核对主库基线，再单独执行 `db/operations/V1__editorial.sql` 准备运营表，再配置 `qingfeng.operations.enabled=true`。
-- 在员工身份平台登记独立 OIDC 客户端，Spring 注册名为 `operations`，回调地址为 `https://admin.cheerfulmusic.com/api/admin/auth/callback/operations`。公司身份平台负责多因素认证。员工首次开通时，在 `ops_staff` 登记其稳定标识。identity_key 是 UTF-8 编码的 issuer、换行符和 subject 拼接后的 SHA-256 小写十六进制。
+- 仅开放员工发行审核时，设置 `qingfeng.distribution.review-enabled=true`，并保持 `qingfeng.distribution.enabled` 和 `qingfeng.distribution.accepting-new-payments` 关闭。审核读取正式发行表。
+- 员工使用后台账号密码时，先执行运营 V7（RBAC）和 V8（密码凭据），然后在后台 Java 私有配置启用 `qingfeng.operations.employee-login.enabled=true`。正式后台通过 HTTPS 提供服务，并设置 `server.servlet.session.cookie.secure=true`。
+- 首位权限管理员需要开通专属账号。事先确定其员工 UUID、显示名、规范化的小写账号和 BCrypt 密码哈希，在同一个数据库事务登记 `ops_staff` 与 `ops_staff_password`。`identity_key` 是 UTF-8 的 `urn:qingfeng:operations:password`、换行符和员工 UUID 拼接后的 SHA-256 小写十六进制。私有配置的 `qingfeng.operations.rbac.bootstrap-staff-id` 指向该 UUID。该账号首次进入时获得内置管理员角色并写入授权记录。后续由管理员在「系统 → 员工管理」开户、重置密码、分配角色及停用。初始密码至少 6 个字符。角色设置和授权记录在「系统」下分别打开。重置密码或停用会使旧会话失效。
+- 若公司已接入 OIDC，可配置 Spring 注册名 `operations`，回调地址为 `https://admin.cheerfulmusic.com/api/admin/auth/callback/operations`。在 `ops_staff` 登记对应身份，`identity_key` 是 UTF-8 的 issuer、换行符和 subject 拼接后的 SHA-256 小写十六进制。
 - 反向代理将后台域名下的 `/api/admin/**` 及试听所需的公开媒体路由转给 Java。用户域名只公开用户端和公共配置接口。员工应用使用后台同源 API。
 - 运营发布在一个事务中记录不可变版本和操作者。未发布过的栏目继续使用现有展示规则。已发布的空栏目保留其版本，公开接口按空配置返回。
 - 发行审核接口在隔离联调中读取创作者实际提交的版本，记录审核与逐平台状态变化。正式模式复用 Stripe 和 PayPal 收款，币种依所选支付方式确定。员工生产账号和渠道投递由正式运营流程处理。

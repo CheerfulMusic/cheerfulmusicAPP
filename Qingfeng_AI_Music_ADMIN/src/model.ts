@@ -30,7 +30,7 @@ export type FrontPublication =
   | { status: 'loaded'; version: number; count: number; enabled: boolean }
   | { status: 'fallback' | 'invite-required' | 'unavailable' }
 
-export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean }
+export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean }
 export type SongMetricSource = 'RELEASE' | 'SHARE' | 'SAMPLE' | 'UPLOAD'
 export type SongCounts = { plays: number; likes: number }
 export type SongMetric = { source: SongMetricSource; id: string; title: string; ownerId: string | null; artist: string
@@ -142,6 +142,7 @@ export type PendingImageReview = {
   kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
 }
 export interface OperationsClient {
+  access?: AccessClient
   session(): Promise<Employee>
   logout(): Promise<void>
   imageReviews?(): Promise<PendingImageReview[]>
@@ -247,4 +248,16 @@ export function move<T>(items: readonly T[], from: number, to: number): T[] {
   const [item] = result.splice(from, 1)
   result.splice(to, 0, item!)
   return result
+}
+
+export type AccessEmployee = { id: string; name: string; active: boolean; revision: number | null; roles: string[]; direct: string[]; username?: string | null }
+export type AccessRole = { id: string; name: string; revision: number; permissions: string[] }
+export type AccessSnapshot = { employees: AccessEmployee[]; roles: AccessRole[]; permissions: string[]; passwordAccountsEnabled?: boolean }
+export type StaffLogin = { username: string; password: string } | { issuer: string; subject: string }
+export type AuditPage = { items: { id: number; actorName: string; action: string; before: string | null; after: string; at: string }[]; hasMore: boolean }
+export interface AccessClient {
+  list(): Promise<AccessSnapshot>
+  saveEmployee(value: AccessEmployee, login: StaffLogin, newPassword?: string): Promise<AccessEmployee>
+  saveRole(value: AccessRole): Promise<AccessRole>
+  audit(page: number): Promise<AuditPage>
 }
