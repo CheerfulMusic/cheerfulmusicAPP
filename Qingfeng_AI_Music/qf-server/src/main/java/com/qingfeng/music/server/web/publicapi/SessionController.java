@@ -15,13 +15,16 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/public")
 public class SessionController {
     private final IdentityApi identity;
+    private com.qingfeng.music.server.security.SharedLoginState shared;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useSharedState(com.qingfeng.music.server.security.SharedLoginState shared){this.shared=shared;}
     public SessionController(IdentityApi identity) { this.identity=identity; }
     @GetMapping("/csrf") public Map<String,String> csrf(CsrfToken token) { return Map.of("token",token.getToken()); }
     @PostMapping("/session") public ResponseEntity<Map<String,String>> session(HttpServletRequest request) {
         var existing=identity.resolve(CreatorSessionFilter.token(request));
         if (existing.isPresent()) {
             var body=new java.util.LinkedHashMap<String,String>();body.put("creatorId",existing.get());
-            var source=com.qingfeng.music.server.security.GuestDraftAssociation.source(request,existing.get());
+            var source=com.qingfeng.music.server.security.GuestDraftAssociation.source(request,existing.get(),shared);
             if(source!=null)body.put("associatedGuestCreatorId",source);
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
         }

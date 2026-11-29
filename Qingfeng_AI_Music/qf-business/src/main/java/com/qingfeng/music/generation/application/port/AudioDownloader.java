@@ -2,6 +2,8 @@ package com.qingfeng.music.generation.application.port;
 import java.io.*;
 public interface AudioDownloader {
     InputStream open(String url) throws IOException;
+    /** Alternate transfer strategy after a prior archive attempt failed. */
+    default InputStream openForRetry(String url) throws IOException { return open(url); }
     /** Re-establish a previously authenticated result on an archive-only worker. */
     default void restoreApproval(String task,String candidate,String url) throws IOException {}
 

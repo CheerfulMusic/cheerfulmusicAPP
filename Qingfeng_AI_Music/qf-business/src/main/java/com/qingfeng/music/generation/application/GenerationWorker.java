@@ -218,13 +218,14 @@ public final class GenerationWorker implements AutoCloseable {
     private void save(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
         String candidate="primary";
+        boolean retry = execution.archiveAttempts() > 0;
         ArchiveReadAhead.Pending prefetched = null;
         try {
             String asset=null;
             var tracks=candidates==null?java.util.List.<AudioCandidates.Candidate>of():candidates.get(task.id());
             if(tracks.isEmpty()){
                 asset=archive.existingCandidate(task.id(),candidate).orElse(null);
-                if(asset==null)try(var input=download(task.id(),candidate,execution.audioUrl())){
+                if(asset==null)try(var input=download(task.id(),candidate,execution.audioUrl(),retry)){
                     asset=archive.store(task.id(),task.workId(),input);
                 }
             }else for(int index=0; index<tracks.size(); index++){
@@ -235,9 +236,9 @@ public final class GenerationWorker implements AutoCloseable {
                     if (index==0 && candidate.equals("primary") && tracks.size()>1 && archiveReadAhead!=null
                             && execution.archiveAttempts()==0) {
                         var next=tracks.get(1);
-                        prefetched=archiveReadAhead.tryStart(() -> download(task.id(),next.key(),next.audio().audioUrl()));
+                        prefetched=archiveReadAhead.tryStart(() -> download(task.id(),next.key(),next.audio().audioUrl(),false));
                     }
-                    ArchiveReadAhead.Source source=() -> download(task.id(),track.key(),track.audio().audioUrl());
+                    ArchiveReadAhead.Source source=() -> download(task.id(),track.key(),track.audio().audioUrl(),retry);
                     try(var input=index==1 && prefetched!=null ? prefetched.open(source) : source.open()){
                         saved=archive.storeCandidate(task.id(),task.workId(),candidate,track.audio(),input);
                     }
@@ -285,10 +286,10 @@ public final class GenerationWorker implements AutoCloseable {
         }
         return null;
     }
-    private InputStream download(String task,String candidate,String url)throws IOException{
+    private InputStream download(String task,String candidate,String url,boolean retry)throws IOException{
         long started=System.nanoTime();
         InputStream input;
-        try{downloader.restoreApproval(task,candidate,url);input=downloader.open(url);}
+        try{downloader.restoreApproval(task,candidate,url);input=retry ? downloader.openForRetry(url) : downloader.open(url);}
         catch(IOException|RuntimeException failure){logDownload(task,candidate,System.nanoTime()-started);throw failure;}
         return new FilterInputStream(input){
             private long nanos=System.nanoTime()-started;

@@ -32,6 +32,14 @@ public final class GoogleOAuthFlow {
     private static final String CREATOR="qingfeng_creator",TOKEN="qingfeng_token_hash",CREATED="qingfeng_started";
     private final IdentityApi identity;
     private final ClientRegistrationRepository clients;
+    private AuthorizationRequestRepository<OAuth2AuthorizationRequest> delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
+    private SharedLoginState shared;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useSharedState(SharedLoginState store) {
+        var registration=clients.findByRegistrationId("google");
+        delegate=new RedisOAuthAuthorizationRequests(store,registration.getProviderDetails().getIssuerUri(),registration.getClientId(),CREATED);
+        shared=store;
+    }
     private final DefaultOAuth2AuthorizationRequestResolver resolver;
     private final AuthorizationRequestRepository<OAuth2AuthorizationRequest> requests;
 
@@ -57,7 +65,7 @@ public final class GoogleOAuthFlow {
     public String start(HttpServletRequest request,HttpServletResponse response){
         String token=CreatorSessionFilter.token(request);
         String creator=identity.resolve(token).orElseThrow(()->new DomainException("GOOGLE_SESSION_REQUIRED","请刷新页面后重新开始Google登录"));
-        request.getSession(true).setMaxInactiveInterval(600);
+        if(shared==null)request.getSession(true).setMaxInactiveInterval(600);
         var authorization=resolver.resolve(request,"google");
         authorization=OAuth2AuthorizationRequest.from(authorization).attributes(attributes->{
             attributes.put(CREATOR,creator);attributes.put(TOKEN,fingerprint(token));attributes.put(CREATED,Instant.now().getEpochSecond());
@@ -88,7 +96,7 @@ public final class GoogleOAuthFlow {
             String token=CreatorSessionFilter.token(request);
             if(!Objects.equals(saved.getAttribute(TOKEN),fingerprint(token)))throw new IllegalStateException("Creator session changed");
             var session=identity.signInWithGoogle(token,saved.getAttribute(CREATOR),user.getSubject(),user.getEmail(),user.getFullName());
-            GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId());
+            GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);
             var cookie=ResponseCookie.from("QF_SESSION",session.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build();
             response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome="success";
         }catch(DomainException error){if("GOOGLE_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";}
@@ -112,7 +120,7 @@ public final class GoogleOAuthFlow {
     }
 
     private final class BoundRequests implements AuthorizationRequestRepository<OAuth2AuthorizationRequest>{
-        private final HttpSessionOAuth2AuthorizationRequestRepository delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
+
         public OAuth2AuthorizationRequest loadAuthorizationRequest(HttpServletRequest request){return delegate.loadAuthorizationRequest(request);}
         public void saveAuthorizationRequest(OAuth2AuthorizationRequest authorization,HttpServletRequest request,HttpServletResponse response){delegate.saveAuthorizationRequest(authorization,request,response);}
         public OAuth2AuthorizationRequest removeAuthorizationRequest(HttpServletRequest request,HttpServletResponse response){

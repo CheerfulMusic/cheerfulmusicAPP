@@ -1,6 +1,6 @@
 # Reviewed opt-in budgets for the 2026-12-09 New York summit.
 # Append these entries to PRIVATE deployment configuration after provider approval and acceptance.
-# This file is NOT automatically loaded. Keep one active authentication backend.
+# This file is not automatically loaded. Use the same login state settings on every API replica.
 # Capacity target: 1,000 first-time users / 5 minutes, with short 20-user/s bursts.
 # These are ceilings, not proof that Logto or the messaging providers have this capacity.
 qingfeng.auth.rate-limit.http-read-ip-per-minute=12000
@@ -14,6 +14,9 @@ qingfeng.auth.rate-limit.send-global-per-hour=3000
 # This budget permits at most 3,000 SMS attempts/hour on the one active backend.
 qingfeng.auth.sms-bridge.hourly-limit=3000
 qingfeng.auth.sms-bridge.ip-hourly-limit=3000
+# Enable on each API after a private Redis and an identical base64-encoded 32-byte key are provisioned.
+qingfeng.auth.shared-state-enabled=${SUMMIT_SHARED_LOGIN:false}
+qingfeng.auth.state-encryption-key=${SUMMIT_LOGIN_STATE_KEY:}
 # Existing per-recipient limits stay 1 send/minute and 5/hour; flow attempts stay at 5.
 # Do not enable US or any other new SMS destination without an approved route + real delivery test.
 # Do not change issuer, signing keys, account identities, database, invite access, or auth enable flags here.

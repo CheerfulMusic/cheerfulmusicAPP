@@ -15,9 +15,16 @@ public final class OssMediaFileStore implements MediaFileStore {
     private final OSS client;
     private final String bucket,prefix;
     private final LocalMediaFileStore staging;
+    private final OssAudioMultipart multipart;
+    private final int partBytes;
     public OssMediaFileStore(OSS client,String bucket,String prefix,LocalMediaFileStore staging){
+        this(client,bucket,prefix,staging,0);
+    }
+    public OssMediaFileStore(OSS client,String bucket,String prefix,LocalMediaFileStore staging,int partBytes){
         if(!bucket.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")||!prefix.matches("[a-zA-Z0-9/_-]{1,100}/")||prefix.contains(".."))throw new IllegalArgumentException("OSS存储配置无效");
         this.client=client;this.bucket=bucket;this.prefix=prefix;this.staging=staging;
+        this.partBytes=partBytes;
+        this.multipart=partBytes==0?null:new OssAudioMultipart(client,bucket,partBytes);
     }
     public Saved save(InputStream input)throws IOException{return save(input,(stage,elapsed)->{});}
     public Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
@@ -38,17 +45,24 @@ public final class OssMediaFileStore implements MediaFileStore {
     private void upload(Saved saved,java.util.function.BiConsumer<Stage,Long> observe)throws UploadFailure{
         long started=System.nanoTime();
         try(var content=staging.open(saved.key())){
-            var metadata=new ObjectMetadata();metadata.setContentLength(saved.size());metadata.setContentType(saved.contentType());
+            var metadata=new ObjectMetadata();metadata.setContentType(saved.contentType());
             metadata.setObjectAcl(CannedAccessControlList.Private);
+            metadata.addUserMetadata("qf-sha256",saved.sha256());
+            if (multipart!=null && saved.size()>partBytes) {
+                multipart.upload(key(saved.key()),saved,content,metadata);
+                return;
+            }
+            metadata.setContentLength(saved.size());
             var request=new PutObjectRequest(bucket,key(saved.key()),content,metadata);
             client.putObject(request);
         }catch(IOException|RuntimeException failure){throw new UploadFailure(failure);}
         finally{observe.accept(Stage.OSS_UPLOAD,System.nanoTime()-started);}
     }
-    private boolean temporary(Throwable failure){
+    static boolean temporary(Throwable failure){
         if(failure instanceof ClientException clientFailure){
             String code=clientFailure.getErrorCode();
-            return code!=null&&TRANSIENT_CLIENT_ERRORS.contains(code);
+            return (code!=null && TRANSIENT_CLIENT_ERRORS.contains(code)) || clientFailure.getCause() instanceof java.net.SocketException
+                || clientFailure.getCause() instanceof java.net.SocketTimeoutException;
         }
         if(failure instanceof OSSException serviceFailure){
             String code=serviceFailure.getErrorCode();

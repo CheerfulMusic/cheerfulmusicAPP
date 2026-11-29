@@ -42,7 +42,13 @@ public class ExecutionConfiguration {
             }).register(registry);
         };
     }
-    @Bean AudioDownloader audioDownloader(@Value("${qingfeng.generation.audio-hosts:}")String hosts,ProviderAudioUrls audioUrls,JdbcAudioCandidates candidates){return new AllowlistedAudioDownloader(Arrays.stream(hosts.split(",")).map(String::trim).map(String::toLowerCase).filter(s->!s.isEmpty()).collect(Collectors.toSet()),audioUrls).withRecordedSources(candidates::matchesRecordedUrl);}
+    @Bean AudioDownloader audioDownloader(@Value("${qingfeng.generation.audio-hosts:}") String hosts,
+            @Value("${qingfeng.generation.audio-range-bytes:0}") int rangeBytes,
+            ProviderAudioUrls audioUrls, JdbcAudioCandidates candidates) {
+        var approved = Arrays.stream(hosts.split(",")).map(String::trim).map(s -> s.toLowerCase(Locale.ROOT))
+                .filter(s -> !s.isEmpty()).collect(Collectors.toSet());
+        return new AllowlistedAudioDownloader(approved, audioUrls, rangeBytes).withRecordedSources(candidates::matchesRecordedUrl);
+    }
     @Bean JdbcAudioCandidates audioCandidates(org.springframework.jdbc.core.JdbcTemplate jdbc){return new JdbcAudioCandidates(jdbc);}
     @Bean GenerationWorker generationWorker(ExecutionRepository repository, MusicProvider provider,
             AudioDownloader downloader, GeneratedAudioArchive archive, SectionEditRepository edits,

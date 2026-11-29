@@ -4,7 +4,12 @@ server:
   port: ${WORKER_PORT:8081}
 qingfeng:
   quick:
+    local-execution-enabled: false
     scheduler-enabled: true
+  ai:
+    capacity:
+      enabled: true
+      worker-lanes: ${SUMMIT_AI_WORKER_LANES:lyrics,cover,agent}
   generation:
     scheduler-enabled: true
   cover:

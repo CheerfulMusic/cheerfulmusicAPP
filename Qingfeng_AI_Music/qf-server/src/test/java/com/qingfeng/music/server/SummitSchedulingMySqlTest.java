@@ -245,6 +245,17 @@ class SummitSchedulingMySqlTest {
         assertTrue(covers.claim(1,400,true,Instant.now()).isEmpty());
         assertEquals("COVER_QUEUED/DAILY_LIMIT",db.queryForObject(
             "SELECT CONCAT(state,'/',last_error) FROM task_event_outbox WHERE event_key=? AND topic='music.cover'",String.class,waiting));
+        String first=insertTask(work(),"kie-suno"),second=insertTask(work(),"kie-suno");
+        covers.enqueue(first);
+        covers.enqueue(second);
+        assertTrue(covers.claim(100,1,true,Instant.now()).isEmpty());
+        assertEquals(2,db.queryForObject("""
+                SELECT COUNT(*) FROM task_event_outbox WHERE event_key IN (?,?) AND topic='music.cover'
+                  AND state='COVER_QUEUED' AND last_error='IMAGE_MINUTE_LIMIT'
+                  AND next_attempt_at>CURRENT_TIMESTAMP AND next_attempt_at<=TIMESTAMPADD(SECOND,61,CURRENT_TIMESTAMP)
+                """,Integer.class,first,second));
+        covers.accepted(claimed,"https://example.org/completed-cover");
+        assertEquals(claimed.task(),covers.claim(1,1,true,Instant.now()).orElseThrow().task());
     }
 
     @Test void archiveWorkerChecksExactStoredAddressAndTask(){

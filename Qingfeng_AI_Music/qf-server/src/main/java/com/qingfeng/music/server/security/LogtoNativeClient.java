@@ -36,10 +36,24 @@ public final class LogtoNativeClient {
         public String code(){return code;}
     }
     public static final class Interaction {
-        private final CookieManager cookies;
+        private final NativeFlowCookies cookies;
         private final String state, nonce, verifier;
-        private Interaction(CookieManager cookies, String state, String nonce, String verifier) {
+        private Interaction(NativeFlowCookies cookies, String state, String nonce, String verifier) {
             this.cookies=cookies; this.state=state; this.nonce=nonce; this.verifier=verifier;
+        }
+
+        public record Snapshot(String issuer,String state,String nonce,String verifier,List<NativeFlowCookies.Stored> cookies) {
+            @Override public String toString(){return "Native identity interaction";}
+        }
+        public Snapshot snapshot(){
+            return new Snapshot(cookies.origin().toString(),state,nonce,verifier,cookies.snapshot());
+        }
+        public static Interaction restore(Snapshot snapshot,String expectedIssuer){
+            URI root=URI.create(expectedIssuer).resolve("/");
+            if (!root.toString().equals(snapshot.issuer())) throw new IllegalArgumentException("Identity issuer changed");
+            var jar=new NativeFlowCookies(root);
+            jar.restore(snapshot.cookies());
+            return new Interaction(jar,snapshot.state(),snapshot.nonce(),snapshot.verifier());
         }
     }
 
@@ -133,8 +147,8 @@ public final class LogtoNativeClient {
             user.path("phone_number_verified").asBoolean()?nullable(user,"phone_number"):null,nullable(user,"name"));
     }
 
-    private CookieManager newCookies() {
-        return new CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER);
+    private NativeFlowCookies newCookies() {
+        return new NativeFlowCookies(origin);
     }
     private URI follow(Interaction flow,URI start,boolean expectCallback) {
         URI current=start;

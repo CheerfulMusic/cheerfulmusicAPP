@@ -104,16 +104,20 @@ public final class JdbcAutomaticCoverJobs {
             if (submission && db.queryForObject("""
                     SELECT COUNT(*) FROM task_event_outbox WHERE topic IN (?,?) AND published_at>=FROM_UNIXTIME(?)
                     """, Long.class, TOPIC, "music.cover.repair", now.truncatedTo(ChronoUnit.DAYS).getEpochSecond()) >= dailyLimit) {
-                if (deferAtDailyLimit) postpone(job,"DAILY_LIMIT",now.truncatedTo(ChronoUnit.DAYS).plus(1,ChronoUnit.DAYS));
+                if (deferAtDailyLimit) deferSubmissions("DAILY_LIMIT",now.truncatedTo(ChronoUnit.DAYS).plus(1,ChronoUnit.DAYS));
                 else skip(job,"DAILY_LIMIT");
                 return Optional.empty();
             }
-            if (submission && imagesPerMinute>0 && db.queryForObject("""
-                    SELECT COUNT(*) FROM task_event_outbox WHERE topic IN (?,?)
-                      AND published_at>=TIMESTAMPADD(SECOND,-60,CURRENT_TIMESTAMP)
-                    """,Long.class,TOPIC,"music.cover.repair")>=imagesPerMinute) {
-                postpone(job,"IMAGE_MINUTE_LIMIT",now.plusSeconds(2));
-                return Optional.empty();
+            if (submission && imagesPerMinute>0) {
+                var next=db.query("""
+                        SELECT TIMESTAMPADD(SECOND,61,MIN(published_at)) FROM task_event_outbox
+                        WHERE topic IN (?,?) AND published_at>=TIMESTAMPADD(SECOND,-60,CURRENT_TIMESTAMP)
+                        HAVING COUNT(*)>=?
+                        """,(row,index)->row.getTimestamp(1).toInstant(),TOPIC,"music.cover.repair",imagesPerMinute);
+                if(!next.isEmpty()) {
+                    deferSubmissions("IMAGE_MINUTE_LIMIT",next.get(0));
+                    return Optional.empty();
+                }
             }
             int claimed = db.update("""
                     UPDATE task_event_outbox SET state=?,lease_token=?,
@@ -130,9 +134,14 @@ public final class JdbcAutomaticCoverJobs {
         });
     }
 
-    private void postpone(Job job,String reason,Instant until) {
-        db.update("UPDATE task_event_outbox SET last_error=?,next_attempt_at=? WHERE id=? AND state=?",
-            reason,java.sql.Timestamp.from(until),job.id(),job.state());
+    private void deferSubmissions(String reason,Instant until) {
+        // Claims already share the COVER budget lock. Leave archiving and active leases runnable.
+        db.update("""
+                UPDATE task_event_outbox SET last_error=?,next_attempt_at=?
+                WHERE topic=? AND state IN ('COVER_QUEUED','COVER_REPAIR') AND next_attempt_at<=CURRENT_TIMESTAMP
+                  AND (lease_until IS NULL OR lease_until<=CURRENT_TIMESTAMP)
+                ORDER BY next_attempt_at,id LIMIT 128
+                """,reason,java.sql.Timestamp.from(until),TOPIC);
     }
 
     private void skip(Job job, String reason) {
