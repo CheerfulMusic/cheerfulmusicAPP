@@ -14,7 +14,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -24,7 +24,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Configuration(proxyBeanMethods = false)
 @Profile({"mysql", "test"})
-@ConditionalOnProperty(name = "qingfeng.distribution.enabled", havingValue = "true")
+@ConditionalOnExpression("${qingfeng.distribution.enabled:false} or "
+        + "(${qingfeng.operations.enabled:false} and ${qingfeng.distribution.review-enabled:false})")
 class DistributionConfiguration {
 
     @Bean
