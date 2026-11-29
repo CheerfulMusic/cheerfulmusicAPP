@@ -184,14 +184,25 @@ public final class JdbcAiWorkQueue {
 
     /** Polling and archive work give up the local thread and retain the global execution permit. */
     public void waitFor(Job job, Stage stage, Duration delay) {
+        park(job,stage,delay,false);
+    }
+
+    public void requeue(Job job, Stage stage, Duration delay) {
+        park(job,stage,delay,true);
+    }
+
+    private void park(Job job, Stage stage, Duration delay, boolean releaseSlot) {
         tx.executeWithoutResult(status -> {
             Instant due = now().plus(delay);
             int changed = db.update("""
-                UPDATE ai_capacity_job SET state='WAITING',stage=?,next_attempt_at=?,updated_at=CURRENT_TIMESTAMP,
+                UPDATE ai_capacity_job SET state=?,stage=?,next_attempt_at=?,updated_at=CURRENT_TIMESTAMP,
                     lease_token=NULL,lease_until=NULL
                 WHERE id=? AND state='RUNNING' AND lease_token=? AND lease_until>CURRENT_TIMESTAMP(6)
-                """, stage.name(), at(due), job.id(), job.token());
-            if (changed == 1) signalLyrics(job, job.token(), due);
+                """, releaseSlot ? "QUEUED" : "WAITING", stage.name(), at(due), job.id(), job.token());
+            if (changed == 1) {
+                if (releaseSlot) releaseExecution(job);
+                signalLyrics(job, job.token(), due);
+            }
         });
     }
 
@@ -274,7 +285,7 @@ public final class JdbcAiWorkQueue {
             if (job.state() == State.QUEUED) {
                 onExpire.accept(job);
                 resolution = new Recovery(State.FAILED, null, "AI_QUEUE_EXPIRED");
-            } else if (job.stage() == Stage.START) {
+            } else if (job.stage() == Stage.START || lane == Lane.LYRICS) {
                 resolution = onInterrupted.apply(job);
             } else {
                 resolution = Recovery.resume(job.stage());

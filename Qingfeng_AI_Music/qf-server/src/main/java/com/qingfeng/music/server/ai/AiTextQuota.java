@@ -30,6 +30,36 @@ public final class AiTextQuota implements AiModelUsage.Gate {
     }
 
     @Override public LongConsumer reserve(String provider, URI endpoint, long estimatedTokens) {
+        var limits = limits(provider,endpoint);
+        Instant now = databaseTime();
+        Timestamp day = limits.day(now);
+        Timestamp minute = Timestamp.from(now.truncatedTo(ChronoUnit.MINUTES));
+        tx.executeWithoutResult(status -> {
+            holdDay(limits,day,estimatedTokens,1);
+            takeMinute(limits,minute,estimatedTokens);
+        });
+        return actual -> {
+            try {
+                long delta = Math.subtractExact(actual, estimatedTokens);
+                tx.executeWithoutResult(status -> {
+                    adjust(limits.scope(), "DAY", day, delta);
+                    adjust(limits.scope(), "MINUTE", minute, delta);
+                });
+            } catch (RuntimeException error) {
+                LOG.log(System.Logger.Level.WARNING, "AI quota settlement unavailable: {0}", error.getClass().getSimpleName());
+            }
+        };
+    }
+
+    record Limits(String scope,long rpm,long tpm,long dailyTokens,long rpd,java.time.ZoneId zone,int reviewPercent) {
+        Timestamp day(Instant now) { return Timestamp.from(now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant()); }
+    }
+
+    Instant databaseTime() {
+        return Objects.requireNonNull(db.queryForObject("SELECT CURRENT_TIMESTAMP(6)", Timestamp.class)).toInstant();
+    }
+
+    Limits limits(String provider, URI endpoint) {
         String host = Objects.requireNonNull(endpoint.getHost()).toLowerCase(Locale.ROOT).replace('.', '-');
         provider = environment.getProperty("qingfeng.ai.capacity.text.endpoint-groups." + host, provider);
         String prefix = "qingfeng.ai.capacity.text." + provider + ".";
@@ -41,42 +71,62 @@ public final class AiTextQuota implements AiModelUsage.Gate {
         long requestsPerDay = environment.getProperty(prefix+"daily-requests",Long.class,Long.MAX_VALUE);
         var dayZone = java.time.ZoneId.of(environment.getProperty(prefix+"day-zone",
             "gemini".equals(provider) ? "America/Los_Angeles" : "UTC"));
-        if (requestsPerDay < 1 || estimatedTokens < 1 || requestsPerMinute < 1 || tokensPerMinute < estimatedTokens || tokensPerDay < estimatedTokens)
-            throw limited();
-
-        Instant now = Objects.requireNonNull(db.queryForObject("SELECT CURRENT_TIMESTAMP(6)", Timestamp.class)).toInstant();
-        Timestamp day = Timestamp.from(now.atZone(dayZone).toLocalDate().atStartOfDay(dayZone).toInstant());
-        Timestamp minute = Timestamp.from(now.truncatedTo(ChronoUnit.MINUTES));
-        tx.executeWithoutResult(status -> {
-            reserveWindow(scope, "DAY", day, estimatedTokens, tokensPerDay, requestsPerDay);
-            reserveWindow(scope, "MINUTE", minute, estimatedTokens, tokensPerMinute, requestsPerMinute);
-        });
-        return actual -> {
-            try {
-                long delta = Math.subtractExact(actual, estimatedTokens);
-                tx.executeWithoutResult(status -> {
-                    adjust(scope, "DAY", day, delta);
-                    adjust(scope, "MINUTE", minute, delta);
-                });
-            } catch (RuntimeException error) {
-                // Keep the pessimistic reservation when usage cannot be safely settled.
-                LOG.log(System.Logger.Level.WARNING, "AI quota settlement unavailable: {0}", error.getClass().getSimpleName());
-            }
-        };
+        int reviewPercent=environment.getProperty(prefix+"review-minute-percent",Integer.class,40);
+        if (reviewPercent<1 || reviewPercent>99) throw new IllegalArgumentException("Invalid lyric review minute share");
+        return new Limits(scope,requestsPerMinute,tokensPerMinute,tokensPerDay,requestsPerDay,dayZone,reviewPercent);
     }
 
-    private void reserveWindow(String scope, String kind, Timestamp window, long estimate, long tokens, long requests) {
+    void holdDay(Limits limits,Timestamp day,long tokens,int requests) {
+        reserveWindow(limits.scope(),"DAY",day,tokens,requests,limits.dailyTokens(),limits.rpd());
+    }
+
+    private static long draftShare(long limit,int reviewPercent) {
+        int percent=100-reviewPercent;
+        return (limit/100)*percent + (limit%100)*percent/100;
+    }
+
+    boolean draftAvailable(Limits limits,Timestamp minute,long estimate) {
+        long rpm=draftShare(limits.rpm(),limits.reviewPercent());
+        long tpm=draftShare(limits.tpm(),limits.reviewPercent());
+        if (rpm<1 || tpm<estimate) return false;
+        return db.queryForObject("""
+            SELECT COUNT(*) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DRAFT'
+            AND period_start=? AND (requests>=? OR tokens>?)
+            """,Integer.class,limits.scope(),minute,rpm,tpm-estimate)==0;
+    }
+
+    void takeLyricMinute(Limits limits,Timestamp minute,long tokens,int step) {
+        takeMinute(limits,minute,tokens);
+        if (step==0) reserveWindow(limits.scope(),"DRAFT",minute,tokens,1,
+            draftShare(limits.tpm(),limits.reviewPercent()),draftShare(limits.rpm(),limits.reviewPercent()));
+    }
+
+    void takeMinute(Limits limits,Timestamp minute,long tokens) {
+        if (tokens < 1) throw limited();
+        reserveWindow(limits.scope(),"MINUTE",minute,tokens,1,limits.tpm(),limits.rpm());
+    }
+
+    void releaseHold(String scope,Timestamp day,long tokens,int requests) {
+        if (tokens==0 && requests==0) return;
+        if (db.update("""
+            UPDATE ai_capacity_model_usage SET requests=requests-?,tokens=tokens-?
+            WHERE account_scope=? AND period_kind='DAY' AND period_start=? AND requests>=? AND tokens>=?
+            """,requests,tokens,scope,day,requests,tokens)!=1) throw new IllegalStateException("Missing daily lyric reservation");
+    }
+
+    private void reserveWindow(String scope, String kind, Timestamp window, long estimate, int count, long tokens, long requests) {
+        if (estimate<0 || count<0 || tokens<estimate || requests<count) throw limited();
         db.update("""
             INSERT INTO ai_capacity_model_usage(account_scope,period_kind,period_start,requests,tokens)
             VALUES(?,?,?,0,0) ON DUPLICATE KEY UPDATE account_scope=account_scope
             """, scope, kind, window);
         if (db.update("""
-            UPDATE ai_capacity_model_usage SET requests=requests+1,tokens=tokens+?
-            WHERE account_scope=? AND period_kind=? AND period_start=? AND requests<? AND tokens<=?
-            """, estimate, scope, kind, window, requests, tokens - estimate) != 1) throw limited();
+            UPDATE ai_capacity_model_usage SET requests=requests+?,tokens=tokens+?
+            WHERE account_scope=? AND period_kind=? AND period_start=? AND requests<=? AND tokens<=?
+            """, count, estimate, scope, kind, window, requests-count, tokens-estimate) != 1) throw limited();
     }
 
-    private void adjust(String scope, String kind, Timestamp window, long delta) {
+    void adjust(String scope, String kind, Timestamp window, long delta) {
         db.update("""
             UPDATE ai_capacity_model_usage SET tokens=GREATEST(0,tokens+?)
             WHERE account_scope=? AND period_kind=? AND period_start=?

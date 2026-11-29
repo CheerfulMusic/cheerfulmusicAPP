@@ -53,7 +53,17 @@ public final class ArkCoverImageProvider implements CoverImageProvider {
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
         var response = com.qingfeng.music.common.observability.ProviderObservation.send(client, request, HttpResponse.BodyHandlers.ofString(), com.qingfeng.music.common.observability.ProviderObservation.Operation.IMAGE_HTTP);
         int status = response.statusCode();
-        if (status >= 400 && status < 500 && status != 408 && status != 409) throw new Rejected(status);
+        if (status >= 400 && status < 500 && status != 408 && status != 409) {
+            String code = "";
+            try {
+                String value = json.readTree(response.body()).path("error").path("code").asText("");
+                if (value.matches("[A-Za-z0-9_.-]{1,100}")) code = value;
+            } catch (RuntimeException malformed) {
+                // A malformed error body cannot authorize an automatic retry.
+            }
+            throw new Rejected(status, code, RetryAfter.parse(response.headers().firstValue("Retry-After").orElse(""),
+                java.time.Instant.now()));
+        }
         if (status != 200) throw new IOException("Ark cover submission outcome unknown");
         try {
             var data = json.readTree(response.body()).path("data");

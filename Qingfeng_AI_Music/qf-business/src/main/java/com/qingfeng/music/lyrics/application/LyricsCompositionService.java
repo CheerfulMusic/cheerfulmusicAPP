@@ -34,6 +34,10 @@ public final class LyricsCompositionService {
     public enum Mode { STANDARD, CUSTOM, PHOTO }
     public record Command(long version, String language, String instructions, String baseRevisionId,
                           LyricsStructure structure, Mode mode, String rewriteSource) {}
+    public interface QueuedExecution {
+        LyricsWriter writer();
+        void guarded(Runnable mutation);
+    }
     @FunctionalInterface
     public interface QueuedComposition {
         LyricsApi.Revision compose(String owner, String work, String key, Command command, List<byte[]> photos);
@@ -136,15 +140,24 @@ public final class LyricsCompositionService {
         return run(owner, work, key, command, photos, false, true);
     }
 
+    public LyricsApi.Revision executeStaged(String owner,String work,String key,Command command,QueuedExecution execution) {
+        return run(owner,work,key,command,List.of(),false,true,execution);
+    }
+
     private LyricsApi.Revision run(String owner, String work, String key, Command command, List<byte[]> photos,
                                    boolean queueOnly, boolean fromQueue) {
+        return run(owner,work,key,command,photos,queueOnly,fromQueue,null);
+    }
+
+    private LyricsApi.Revision run(String owner, String work, String key, Command command, List<byte[]> photos,
+                                   boolean queueOnly, boolean fromQueue, QueuedExecution execution) {
         long expectedVersion = command.version();
         String language = command.language();
         String instructions = command.instructions();
         String baseRevisionId = command.baseRevisionId();
         String rewriteSource = command.rewriteSource();
         LyricsStructure structure = command.structure();
-        LyricsWriter selectedWriter = command.mode() == Mode.CUSTOM ? customWriter : writer;
+        LyricsWriter selectedWriter = execution != null ? execution.writer() : command.mode() == Mode.CUSTOM ? customWriter : writer;
         if ((command.mode() == Mode.PHOTO) != !photos.isEmpty())
             throw new DomainException("INVALID_LYRICS_REQUEST", "请选择 1–5 张照片。");
         var snapshot=works.get(owner,work);
@@ -186,7 +199,9 @@ public final class LyricsCompositionService {
             if (!requests.claimQueued(owner, work, key, hash)) throw pending();
             return null;
         }
-        if (fromQueue ? !requests.startQueued(work, key) : !requests.claim(owner, work, key, hash)) throw pending();
+        guarded(execution, () -> {
+            if (fromQueue ? !requests.startQueued(work, key) : !requests.claim(owner, work, key, hash)) throw pending();
+        });
         long started = System.nanoTime();
         try(var ignored=LyricsRequestBudget.enter(Duration.ofSeconds(110))){
             var direction=settings==null?null:settings.resolve(owner,snapshot);
@@ -210,15 +225,22 @@ public final class LyricsCompositionService {
             }
             var revision=new LyricsApi.Revision(UUID.randomUUID().toString(),work,expectedVersion,draft.title().trim(),completed,
                 draft.source()==null?selectedWriter.source():draft.source(),false,Instant.now(),language,structure.templateId(),structure.chorusFirst(),structure.customSections());
-            requests.completeWithRevision(work,key,revision.id(),()->{
+            guarded(execution, () -> requests.completeWithRevision(work,key,revision.id(),()->{
                 revisions.insert(revision);
                 var plan=photoPlan==null?draft.plan():photoPlan;
                 if(plans!=null&&plan!=null)plans.save(work,revision.id(),com.qingfeng.music.settings.CreativePlan.sourceHash(snapshot),plan);
-            });return lyrics.get(owner,work,revision.id());
+            }));return lyrics.get(owner,work,revision.id());
+        }catch(LyricsDispatchSignal signal){
+            throw signal;
         }catch(RuntimeException error){
+            // An unexpected persistence failure may follow a committed provider response.
+            // Let lease recovery read the journal before finalizing the debit.
+            if (execution!=null && !(error instanceof DomainException)) throw error;
             String code=error instanceof DomainException domain?domain.code():"LYRICS_INTERNAL_ERROR";
-            if(outcomeUnknown(code))requests.unknown(work,key,code);
-            else requests.failed(work,key,code);
+            guarded(execution, () -> {
+                if(outcomeUnknown(code)) requests.unknown(work,key,code);
+                else requests.failed(work,key,code);
+            });
             LOG.log(System.Logger.Level.WARNING,
                 "Lyrics request failed: work={0}, request={1}, code={2}, mode={3}, language={4}, template={5}, elapsedMs={6}",
                 work,key,code,command.mode(),language.startsWith("custom:") ? "CUSTOM" : language,structure.templateId(),
@@ -229,6 +251,11 @@ public final class LyricsCompositionService {
 
     private static DomainException pending() {
         return new DomainException("LYRICS_REQUEST_PENDING", "这次歌词请求已处理或仍在确认中，请先刷新歌词版本，避免重复提交");
+    }
+
+    private static void guarded(QueuedExecution execution,Runnable mutation) {
+        if (execution==null) mutation.run();
+        else execution.guarded(mutation);
     }
 
     private LyricsWriter.Draft validateDraft(String owner, WorkApi.Work work, String language, String instructions,

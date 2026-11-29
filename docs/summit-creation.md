@@ -1,6 +1,6 @@
 # 峰会创作的账号、进程与验收
 
-持久队列沿用 V59。当前发布链依次为 V60 定稿（校验和 318142657）、V61 图片审核（581648522）、V62 峰会签到（-781792966）和 V63 创作报价（1006055991）。V63 会沿用旧表字段的排序规则。曾以 V62 登记报价的实验库保留作历史复现。验收新版本须在独立恢复库运行原始迁移，并补齐目标环境已单独发布的音频备注表 db/optional/audio_version_annotations.sql。2026 年 11 月 29 日复验时，缺少该表会使新建一键创作在读取关联任务时返回 500。主库变更走单独发布授权。参见[迁移核对与回滚说明](releases/2026-11-29-observability.md)。
+本次候选新增 V64 模型调用记录（校验和 453297063）。持久队列沿用 V59。当前发布链依次为 V60 定稿（校验和 318142657）、V61 图片审核（581648522）、V62 峰会签到（-781792966）和 V63 创作报价（1006055991）。V63 会沿用旧表字段的排序规则。曾以 V62 登记报价的实验库保留作历史复现。验收新版本须在独立恢复库运行原始迁移，并补齐目标环境已单独发布的音频备注表 db/optional/audio_version_annotations.sql。2026 年 11 月 29 日复验时，缺少该表会使新建一键创作在读取关联任务时返回 500。主库变更走单独发布授权。参见[迁移核对与回滚说明](releases/2026-11-29-observability.md)。
 
 ## 配置四个账号
 
@@ -64,3 +64,17 @@ MySQL 归档领取使用已有 `idx_task_scan` 按到期时间跳过被锁住的
 - `orders.csv` 每次创作确认一行，字段为 `request_id,creator_id,submitted_at,accepted_at,order_id`。请求键稳定，时间从原始提交算起。未拿到回执也保留，最后两列留空。
 - `plays.csv` 字段为 `order_id,creator_id,played_at,http_status,content_type,bytes_received`。同一订单多条音轨、重播或网络重试只计第一次成功播放。两个文件都只需匿名标识和测量值。
 - 运行 `python scripts/check-summit-playback.py --orders orders.csv --plays plays.csv --start <预先选定的带时区时间> --observed-through <观测结束时间>`。每个窗口要求至少 1000 位不同创作者取得回执、至少 1000 位不同创作者的订单首次可播。对该窗口发起的订单计算 P95 ≤ 300 秒、P99 ≤ 480 秒，并列出尚未播放的数量。退出码 0 表示三个窗口的播放指标均达标，1 表示未达标，2 表示输入无效。登录、真实供应商回执及账本核对另留证据。
+
+## 活动写词和封面 Worker
+
+基础配置之后加载 `Qingfeng_AI_Music/deploy/summit-model-workers.properties.example`，可以独立于 KIE 四账号配置使用。V64 新增五张表，积分继续用原账本结算。部署前在独立恢复库验证迁移与工作进程，生产切换另行审批。
+
+两台服务器都可运行 API 和独立 Worker 进程。API 进程只接单和查询。写词 Worker 启用 `LYRICS` lane，初稿和复核分别由 `SUMMIT_LYRICS_DRAFT_THREADS`、`SUMMIT_LYRICS_REVIEW_THREADS` 配置。全体 Worker 共用主库和同一组账户额度，总执行数受 `SUMMIT_LYRICS_RUNNING` 限制。封面每进程可配置 1–256 个位置，集群在途数由 `SUMMIT_COVER_MAX_IN_FLIGHT` 控制。按单机故障后剩余的 HTTP 连接、CPU、内存、数据库占用和实测速率选择线程数。
+
+每个完整新写词订单先预留两次请求及每日 token。初稿有独立分钟上限，给复核留出 RPM 和 TPM。Gemini 需要注入项目已启用的模型、RPM、TPM 和 RPD。按订单分流的百分比作用于长期分布。只有明确未获接收、且尚无成功或在途调用的订单可以换账号。初稿落库后固定原模型，复核进程复用已保存的回执。断线或租约交接时无法确认提交结果的订单进入人工对账。照片和修改已有歌词继续走各自的原有路径。
+
+封面的生成、修图及重试分别记入图片预算。可识别的供应商临时 429 会释放线程并遵守 Retry-After，已取得链接的封面继续归档。`SUMMIT_COVER_APPROVED_ATTEMPTS` 需覆盖活动全日批次、修图、重试及其他业务占用。按五分钟 1000 单安排，每分钟平均需完成 200 单，应分别记录已复核歌词和已归档封面，并核对同一批订单的完成时延与积压。
+
+监控每 15 秒读取主库。`qingfeng.summit.provider.calls.last.minute` 按供应商、阶段、尝试状态统计。`qingfeng.summit.lyrics.finished.last.minute` 的 SUCCEEDED、`qingfeng.summit.covers.finished.last.minute` 的 COVER_DONE 对应已落库的成品。多个实例共享数据库时按标签取最大值。实际用量与差错从 `summit_lyric_call.actual_tokens`、`ai_capacity_model_usage` 和 `summit_cover_attempt` 核对。首次可播使用上文客户端口径。
+
+回退前暂停入口接收新的活动订单，保留 V64 Worker 处理已领取的工作。单独关闭 `SUMMIT_LYRICS_ACCEPT_NEW` 会让新订单走常规路径。待两阶段任务、封面重试及归档队列排空，导出 UNKNOWN 的工作 ID、尝试 ID 与供应商回执，再回退进程。成功或已确认失败的订单会清除模型回复正文，UNKNOWN 保留对账凭据。

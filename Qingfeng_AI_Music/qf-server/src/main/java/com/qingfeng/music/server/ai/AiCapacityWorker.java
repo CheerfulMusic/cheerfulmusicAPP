@@ -37,6 +37,7 @@ public final class AiCapacityWorker implements AutoCloseable, TaskEventHandler {
         public static Completion failed(String error) { return new Completion(State.FAILED, error, null, null); }
         public static Completion unknown(String error) { return new Completion(State.UNKNOWN, error, null, null); }
         public static Completion waitFor(Stage step, Duration delay) { return new Completion(State.WAITING, null, step, delay); }
+        public static Completion requeue(Stage step, Duration delay) { return new Completion(State.QUEUED,null,step,delay); }
     }
 
     private record Pool(Handler handler, Stage stage, ExecutorService executor, Semaphore permits) {}
@@ -118,7 +119,8 @@ public final class AiCapacityWorker implements AutoCloseable, TaskEventHandler {
         inFlight.add(job);
         try {
             var result = handler.run(job);
-            if (result.state() == State.WAITING) queue.waitFor(job, result.next(), result.delay());
+            if (result.state() == State.QUEUED) queue.requeue(job,result.next(),result.delay());
+            else if (result.state() == State.WAITING) queue.waitFor(job, result.next(), result.delay());
             else {
                 queue.finish(job, result.state(), result.error());
                 meters.counter("qingfeng.ai.capacity.completed", "lane", job.lane().name(), "outcome", result.state().name()).increment();

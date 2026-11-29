@@ -31,8 +31,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ConditionalOnProperty(name = "qingfeng.cover.automatic.enabled", havingValue = "true")
 public class AutomaticCoverConfiguration {
     @Bean
-    JdbcAutomaticCoverJobs automaticCoverJobs(JdbcTemplate jdbc, PlatformTransactionManager manager) {
-        return new JdbcAutomaticCoverJobs(jdbc, new TransactionTemplate(manager));
+    JdbcAutomaticCoverJobs automaticCoverJobs(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment env) {
+        var jobs = new JdbcAutomaticCoverJobs(jdbc, new TransactionTemplate(manager));
+        if (env.getProperty("qingfeng.cover.automatic.provider-recovery",Boolean.class,false)) {
+            jobs.withProviderRecovery(env.getProperty("qingfeng.cover.automatic.max-provider-attempts",Integer.class,4),
+                env.getProperty("qingfeng.cover.automatic.max-in-flight",Integer.class,128));
+        }
+        return jobs;
     }
 
     @Bean
@@ -94,7 +99,7 @@ public class AutomaticCoverConfiguration {
         private boolean deferAtDailyLimit,closed;
 
         Runner withScheduling(int threads,int minuteLimit,boolean defer) {
-            if(threads<1 || threads>64 || minuteLimit<0)throw new IllegalArgumentException("自动封面并发或每分钟预算无效");
+            if(threads<1 || threads>256 || minuteLimit<0)throw new IllegalArgumentException("自动封面并发或每分钟预算无效");
             parallelism=threads;
             imagesPerMinute=minuteLimit;
             deferAtDailyLimit=defer;
@@ -147,7 +152,7 @@ public class AutomaticCoverConfiguration {
             try {
                 url = provider.generate(prompts.create(job.id(), job.title(), job.lyrics(), job.story(), job.style()));
             } catch (CoverImageProvider.Rejected rejection) {
-                jobs.rejected(job, "PROVIDER_HTTP_" + rejection.status());
+                if (!jobs.retryRejected(job,rejection)) jobs.rejected(job, "PROVIDER_HTTP_" + rejection.status());
                 return;
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -237,7 +242,8 @@ public class AutomaticCoverConfiguration {
                         +"保留原有艺术字风格、颜色与清晰的阅读顺序，删除主标题中多余的文字、符号和分隔斜线。"
                         +"可以自然换行，保持人物、场景、色调与构图协调，标题完整、醒目并保留安全边距。");
             } catch (CoverImageProvider.Rejected rejected) {
-                jobs.repairRejected(job);return;
+                if (!jobs.retryRejected(job,rejected)) jobs.repairRejected(job);
+                return;
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();jobs.unknown(job);return;
             } catch (IOException | RuntimeException failure) {

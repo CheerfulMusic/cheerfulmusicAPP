@@ -244,7 +244,7 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
     }
     private static Map<String, Object> string(int max) { return Map.of("type", "string", "maxLength", max); }
     private static Map<String, Object> object(Map<String, Object> properties) {
-        return Map.of("type", "object", "properties", properties, "required", List.copyOf(properties.keySet()), "additionalProperties", false);
+        return Map.of("type", "object", "properties", properties, "required", properties.keySet().stream().sorted().toList(), "additionalProperties", false);
     }
     private static DomainException incomplete() {
         return new DomainException("LYRICS_RESPONSE_INVALID", "歌词生成结果不完整，请稍后重新发起；已有内容仍会保留。");

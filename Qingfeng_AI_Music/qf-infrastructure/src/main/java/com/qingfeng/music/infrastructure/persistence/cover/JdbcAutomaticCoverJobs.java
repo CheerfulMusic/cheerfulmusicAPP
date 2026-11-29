@@ -16,6 +16,19 @@ public final class JdbcAutomaticCoverJobs {
     private static final int MAX_ARCHIVE_ATTEMPTS = 4;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
+    private int attemptLimit = 1;
+    private int inFlightLimit;
+
+    public JdbcAutomaticCoverJobs withProviderRecovery(int attempts, int inFlight) {
+        if (attempts < 1 || attempts > 12 || inFlight < 1 || inFlight > 1000)
+            throw new IllegalArgumentException("Invalid automatic cover attempt or concurrency limit");
+        db.queryForList("SELECT attempt_key FROM summit_cover_attempt WHERE 1=0");
+        if (db.queryForList("SELECT id FROM summit_cover_gate WHERE id=1",Integer.class).size()!=1)
+            throw new IllegalStateException("Automatic cover recovery requires V64");
+        this.attemptLimit = attempts;
+        this.inFlightLimit = inFlight;
+        return this;
+    }
 
     public record Job(String id, String task, String work, String owner, String title, String lyrics, String story, String style,
                       String state, String url, int attempts, String token) {}
@@ -56,10 +69,21 @@ public final class JdbcAutomaticCoverJobs {
         return claim(dailyLimit,0,false,now);
     }
 
-    public Optional<Job> claim(int dailyLimit,int imagesPerMinute,boolean deferAtDailyLimit,Instant now) {
+    public Optional<Job> claim(int dailyLimit,int imagesPerMinute,boolean deferAtDailyLimit,Instant requestedTime) {
         return tx.execute(status -> {
             // Serialize the daily provider-call budget across local workers and instances.
             db.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='COVER' FOR UPDATE", String.class);
+            Instant now = inFlightLimit > 0 ? databaseTime() : requestedTime;
+            if (inFlightLimit > 0) {
+                var expired=db.queryForList("""
+                    SELECT lease_token FROM task_event_outbox WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING')
+                      AND lease_token IS NOT NULL AND lease_until<=CURRENT_TIMESTAMP(6) FOR UPDATE
+                    """,String.class,TOPIC);
+                if (!expired.isEmpty()) db.batchUpdate("""
+                    UPDATE summit_cover_attempt SET state='UNKNOWN',resolved_at=CURRENT_TIMESTAMP(6)
+                    WHERE attempt_key=? AND state='SENDING'
+                    """,expired,64,(statement,token)->statement.setString(1,token));
+            }
             // Resume legacy waiting jobs as soon as the music task is active.
             db.update("""
                     UPDATE task_event_outbox SET state='COVER_QUEUED'
@@ -79,7 +103,7 @@ public final class JdbcAutomaticCoverJobs {
             db.update("""
                     UPDATE task_event_outbox SET state='COVER_UNKNOWN',last_error='SUBMISSION_UNKNOWN',
                         lease_token=NULL,lease_until=NULL
-                    WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING') AND lease_until<=CURRENT_TIMESTAMP
+                    WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING') AND lease_until<=CURRENT_TIMESTAMP(6)
                     """, TOPIC);
             var jobs = db.query("""
                     SELECT e.id,t.id,t.work_id,w.owner_id,t.title,t.lyrics,w.story,t.style,e.state,e.payload,e.attempts
@@ -101,6 +125,20 @@ public final class JdbcAutomaticCoverJobs {
             }
             boolean repair = "COVER_REPAIR".equals(job.state());
             boolean submission = "COVER_QUEUED".equals(job.state()) || repair;
+            if (submission && inFlightLimit > 0) {
+                Instant cooldown = db.queryForObject("SELECT next_submit_at FROM summit_cover_gate WHERE id=1",java.sql.Timestamp.class).toInstant();
+                if (cooldown.isAfter(now)) {
+                    deferSubmissions("PROVIDER_COOLDOWN",cooldown);
+                    return Optional.empty();
+                }
+                if (db.queryForObject("""
+                    SELECT COUNT(*) FROM task_event_outbox WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING')
+                    AND lease_until>CURRENT_TIMESTAMP(6)
+                    """,Integer.class,TOPIC)>=inFlightLimit) {
+                    deferSubmissions("COVER_CONCURRENCY",now.plusSeconds(1));
+                    return Optional.empty();
+                }
+            }
             if (submission && db.queryForObject("""
                     SELECT COUNT(*) FROM task_event_outbox WHERE topic IN (?,?) AND published_at>=FROM_UNIXTIME(?)
                     """, Long.class, TOPIC, "music.cover.repair", now.truncatedTo(ChronoUnit.DAYS).getEpochSecond()) >= dailyLimit) {
@@ -126,10 +164,21 @@ public final class JdbcAutomaticCoverJobs {
                     WHERE id=? AND state=? AND (lease_until IS NULL OR lease_until<=CURRENT_TIMESTAMP)
                     """, repair ? "COVER_FIXING" : submission ? "COVER_SUBMIT" : job.state(),
                     job.token(), job.id(), job.state());
-            if (claimed == 1 && repair) db.update("""
+            if (claimed == 1 && submission && inFlightLimit > 0) {
+                db.update("""
+                    INSERT INTO summit_cover_attempt(attempt_key,job_id,stage,state,sent_at)
+                    VALUES(?,?,?,'SENDING',CURRENT_TIMESTAMP(6))
+                    """,job.token(),job.id(),repair ? "REPAIR" : "GENERATE");
+            }
+            // The first generation is counted by the parent row. Additional sends must
+            // also be visible to older workers sharing this account's day and minute budget.
+            boolean repeatedGenerate = claimed == 1 && submission && !repair && inFlightLimit > 0 &&
+                db.queryForObject("SELECT COUNT(*) FROM summit_cover_attempt WHERE job_id=? AND stage='GENERATE'",
+                    Integer.class,job.id()) > 1;
+            if (claimed == 1 && (repair || repeatedGenerate)) db.update("""
                     INSERT INTO task_event_outbox(id,topic,event_key,payload,state,published_at,next_attempt_at,created_at)
                     VALUES(?,'music.cover.repair',?,'','SENT',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-                    """, UUID.randomUUID().toString(), job.task());
+                """, UUID.randomUUID().toString(), inFlightLimit > 0 ? job.token() : job.task());
             return claimed == 1 ? Optional.of(job) : Optional.empty();
         });
     }
@@ -142,6 +191,49 @@ public final class JdbcAutomaticCoverJobs {
                   AND (lease_until IS NULL OR lease_until<=CURRENT_TIMESTAMP)
                 ORDER BY next_attempt_at,id LIMIT 128
                 """,reason,java.sql.Timestamp.from(until),TOPIC);
+    }
+
+    private Instant databaseTime() {
+        return db.queryForObject("SELECT CURRENT_TIMESTAMP(6)",java.sql.Timestamp.class).toInstant();
+    }
+
+    public boolean retryRejected(Job job, com.qingfeng.music.cover.application.CoverImageProvider.Rejected error) {
+        if (inFlightLimit == 0 || !(error.temporaryLimit() || error.accountLimit())) return false;
+        boolean repair = "COVER_REPAIR".equals(job.state());
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            db.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='COVER' FOR UPDATE", String.class);
+            Instant now = databaseTime();
+            String expected = repair ? "COVER_FIXING" : "COVER_SUBMIT";
+            if (db.queryForList("SELECT id FROM task_event_outbox WHERE id=? AND state=? AND lease_token=? AND lease_until>CURRENT_TIMESTAMP(6) FOR UPDATE",
+                    String.class,job.id(),expected,job.token()).isEmpty()) return true;
+            int attempts = db.queryForObject("SELECT COUNT(*) FROM summit_cover_attempt WHERE job_id=? AND stage=?",
+                Integer.class,job.id(),repair ? "REPAIR" : "GENERATE");
+            long delay = Math.min(300L, 2L << Math.min(attempts,7));
+            Instant due = now.plusSeconds(java.util.concurrent.ThreadLocalRandom.current().nextLong(1,delay+1));
+            if (error.accountLimit()) due = now.truncatedTo(ChronoUnit.DAYS).plus(1,ChronoUnit.DAYS);
+            if (error.retryAfter()!=null) {
+                if (error.retryAfter().compareTo(java.time.Duration.ofDays(30))>0) {
+                    // No early retry when the advertised reset is beyond the operational window.
+                    attempts=attemptLimit;
+                    due=now.plus(30,ChronoUnit.DAYS);
+                } else {
+                    Instant advertised=now.plus(error.retryAfter());
+                    if (advertised.isAfter(due)) due=advertised;
+                }
+            }
+            db.update("UPDATE summit_cover_gate SET next_submit_at=GREATEST(next_submit_at,?) WHERE id=1",
+                java.sql.Timestamp.from(due));
+            db.update("""
+                UPDATE summit_cover_attempt SET state='REJECTED',provider_code=?,resolved_at=CURRENT_TIMESTAMP(6)
+                WHERE attempt_key=? AND state='SENDING'
+                """,error.providerCode(),job.token());
+            db.update("""
+                UPDATE task_event_outbox SET state=?,next_attempt_at=?,lease_token=NULL,lease_until=NULL,last_error=?
+                WHERE id=? AND lease_token=?
+                """,attempts>=attemptLimit ? "COVER_FAILED" : job.state(),java.sql.Timestamp.from(due),
+                attempts>=attemptLimit ? "PROVIDER_RETRIES_EXHAUSTED" : "PROVIDER_RATE_LIMIT",job.id(),job.token());
+            return true;
+        }));
     }
 
     private void skip(Job job, String reason) {
@@ -211,11 +303,22 @@ public final class JdbcAutomaticCoverJobs {
     }
 
     private void update(Job job, String expected, String state, String error, String payload, int attempts, int delay) {
-        db.update("""
+        tx.executeWithoutResult(transaction -> {
+            boolean sending = "COVER_SUBMIT".equals(expected) || "COVER_FIXING".equals(expected);
+            String fence = inFlightLimit > 0 && sending ? " AND lease_until>CURRENT_TIMESTAMP(6)" : "";
+            int changed = db.update("""
                 UPDATE task_event_outbox SET state=?,last_error=?,payload=?,attempts=?,
                     next_attempt_at=TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP),
                     lease_token=NULL,lease_until=NULL WHERE id=? AND state=? AND lease_token=?
-                """, state, error, payload, attempts, delay, job.id(), expected, job.token());
+                """ + fence, state, error, payload, attempts, delay, job.id(), expected, job.token());
+            if (changed == 1 && inFlightLimit > 0 && sending) {
+                String outcome = "COVER_UNKNOWN".equals(state) ? "UNKNOWN" : "COVER_FAILED".equals(state) ? "REJECTED" : "SAVED";
+                db.update("""
+                    UPDATE summit_cover_attempt SET state=?,provider_code=?,resolved_at=CURRENT_TIMESTAMP(6)
+                    WHERE attempt_key=? AND state='SENDING'
+                    """,outcome,error,job.token());
+            }
+        });
     }
 
     public void finish(Job job, String cover) {

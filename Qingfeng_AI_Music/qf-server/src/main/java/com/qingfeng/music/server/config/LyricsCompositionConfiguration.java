@@ -57,6 +57,33 @@ public class LyricsCompositionConfiguration {
         return env.getProperty("qingfeng.lyrics.gemini-fallback-enabled",Boolean.class,false);
     }
 
+    @Bean @Profile({"mysql","test"})
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="qingfeng.ai.capacity.text.staged-enabled",havingValue="true")
+    com.qingfeng.music.server.ai.SummitLyrics summitLyrics(JdbcTemplate db,
+            org.springframework.transaction.PlatformTransactionManager manager, Environment env,
+            com.qingfeng.music.server.ai.AiTextQuota quota) {
+        if (!"openai".equalsIgnoreCase(env.getProperty("qingfeng.lyrics.provider","openai")))
+            throw new IllegalArgumentException("Staged lyrics requires the OpenAI primary route");
+        var primary=stagedRoute(env,"openai",openAiWriter(env),OpenAiLyricsWriter.DEFAULT_MODEL,
+            "https://api.openai.com/v1/responses");
+        var backup=geminiEnabled(env) ? stagedRoute(env,"gemini",gemini(env),"gemini-3.8-flash",
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions") : null;
+        return new com.qingfeng.music.server.ai.SummitLyrics(db,manager,quota,primary,backup,
+            env.getProperty("qingfeng.ai.capacity.text.gemini-share-percent",Integer.class,0),
+            env.getProperty("qingfeng.ai.capacity.text.max-stage-attempts",Integer.class,3),
+            env.getProperty("qingfeng.ai.capacity.text.accept-new",Boolean.class,true));
+    }
+
+    private static com.qingfeng.music.server.ai.SummitLyrics.Route stagedRoute(Environment env,String name,
+            LyricsWriter writer,String standardModel,String endpoint) {
+        if (!writer.isConfigured()) throw new IllegalArgumentException("Missing credentials for staged lyric route " + name);
+        String prefix="qingfeng.ai.capacity.text."+name+".";
+        return new com.qingfeng.music.server.ai.SummitLyrics.Route(name,
+            env.getProperty("qingfeng.providers."+name+".model",standardModel),URI.create(endpoint),writer,
+            env.getProperty(prefix+"song-reserve",Long.class,48000L),
+            env.getProperty(prefix+"review-reserve",Long.class,20000L));
+    }
+
     private static LyricsWriter gemini(Environment env) {
         if (!env.getProperty("qingfeng.ai.capacity.enabled",Boolean.class,false))
             throw new IllegalArgumentException("Gemini fallback requires durable lyrics admission and quota accounting");

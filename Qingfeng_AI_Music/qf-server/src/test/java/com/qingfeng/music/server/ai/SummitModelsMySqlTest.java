@@ -1,0 +1,326 @@
+package com.qingfeng.music.server.ai;
+
+import com.qingfeng.music.cover.application.CoverImageProvider;
+import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue;
+import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Job;
+import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Lane;
+import com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs;
+import com.qingfeng.music.infrastructure.provider.GeminiLyricsWriter;
+import com.qingfeng.music.infrastructure.provider.OpenAiLyricsWriter;
+import com.qingfeng.music.infrastructure.provider.RetryAfter;
+import com.qingfeng.music.lyrics.application.LyricsDispatchSignal;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
+import static org.junit.jupiter.api.Assertions.*;
+
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@EnabledIfSystemProperty(named="qf.summit.mysql-uuid",matches="[0-9a-fA-F-]{36}")
+class SummitModelsMySqlTest {
+    private static final URI GPT = URI.create("https://api.openai.com/v1/responses");
+    private static final URI GEMINI = URI.create("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+    private HikariDataSource pool;
+    private JdbcTemplate db;
+    private DataSourceTransactionManager manager;
+    private JdbcAiWorkQueue queue;
+
+    @BeforeAll void openVerifiedEmptySchema() {
+        String port=System.getProperty("qf.summit.mysql-port","");
+        String schema=System.getProperty("qf.summit.model-schema","");
+        assertTrue(port.matches("57[0-9]{3}") && schema.matches("qf_summit_[0-9]+"));
+        var config=new HikariConfig();
+        config.setJdbcUrl("jdbc:mysql://127.0.0.1:"+port+"/"+schema+
+            "?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true");
+        config.setUsername("root");
+        config.setMaximumPoolSize(16);
+        pool=new HikariDataSource(config);
+        db=new JdbcTemplate(pool);
+        assertEquals(System.getProperty("qf.summit.mysql-uuid"),db.queryForObject("SELECT @@server_uuid",String.class));
+        assertEquals(Integer.parseInt(port),db.queryForObject("SELECT @@port",Integer.class));
+        assertEquals("127.0.0.1",db.queryForObject("SELECT @@bind_address",String.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()",Integer.class));
+        Flyway.configure().dataSource(pool).locations("classpath:db/migration").load().migrate();
+        manager=new DataSourceTransactionManager(pool);
+        queue=new JdbcAiWorkQueue(db,new TransactionTemplate(manager),Duration.ofSeconds(180));
+    }
+
+    @AfterAll void close() { if(pool!=null) pool.close(); }
+    private static String id() { return UUID.randomUUID().toString(); }
+    private String work() {
+        String work=id();
+        db.update("INSERT INTO creator(id,created_at) VALUES(?,CURRENT_TIMESTAMP)",work);
+        db.update("""
+            INSERT INTO music_work(id,owner_id,recipient,occasion,story,message,style,title,version,created_at,updated_at)
+            VALUES(?,?,'self','OTHER','story','','pop','title',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            """,work,work);
+        return work;
+    }
+    private Job leased() {
+        String work=work(),key=id();
+        db.update("""
+            INSERT INTO lyrics_composition_request(work_id,request_key,status,created_at)
+            VALUES(?,?,'PENDING',CURRENT_TIMESTAMP)
+            """,work,key);
+        String job=JdbcAiWorkQueue.identity(Lane.LYRICS,work,key);
+        db.update("""
+            INSERT INTO ai_capacity_job(id,lane,scope_id,request_key,owner_id,fingerprint,state,stage,
+              created_at,updated_at,next_attempt_at,queue_until,lease_token,lease_until)
+            VALUES(?,'LYRICS',?,?,?,?,'RUNNING','START',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,
+              TIMESTAMPADD(MINUTE,10,CURRENT_TIMESTAMP),?,TIMESTAMPADD(MINUTE,3,CURRENT_TIMESTAMP))
+            """,job,work,key,work,job,id());
+        return queue.find(Lane.LYRICS,work,work,key).orElseThrow();
+    }
+    private Job replaceLease(Job old) {
+        assertEquals(1,db.update("UPDATE ai_capacity_job SET lease_token=? WHERE id=? AND lease_token=?",id(),old.id(),old.token()));
+        return queue.find(Lane.LYRICS,old.owner(),old.scope(),old.requestKey()).orElseThrow();
+    }
+    private SummitLyrics node(String account,int primaryBudget,int backupBudget) {
+        var env=new StandardEnvironment();
+        var props=new HashMap<String,Object>();
+        for (String name : new String[]{"openai","gemini"}) {
+            String prefix="qingfeng.ai.capacity.text."+name+".";
+            props.put(prefix+"account",account+name);
+            props.put(prefix+"daily-tokens","openai".equals(name)?primaryBudget:backupBudget);
+            props.put(prefix+"daily-requests",2000);
+            props.put(prefix+"rpm",100);
+            props.put(prefix+"tpm",20000);
+        }
+        env.getPropertySources().addFirst(new MapPropertySource("isolated budgets",props));
+        // The journal is a storage boundary. No provider credential, transport or completion is needed.
+        var a=new SummitLyrics.Route("openai","model",GPT,new OpenAiLyricsWriter("","model"),100,40);
+        var b=new SummitLyrics.Route("gemini","model",GEMINI,new GeminiLyricsWriter("","model"),100,40);
+        return new SummitLyrics(db,manager,new AiTextQuota(db,new TransactionTemplate(manager),env),a,b,0,3,true);
+    }
+    private long sum(String query,Object... args) { return db.queryForObject(query,Long.class,args); }
+    private String provider(Job job) { return db.queryForObject("SELECT provider FROM summit_lyric_run WHERE job_id=?",String.class,job.id()); }
+
+    @Test void independentClaimersCannotOverbookBothDailyBudgets() throws Exception {
+        String accounts=id();
+        var a=node(accounts,400,300);
+        var b=node(accounts,400,300);
+        var work=new ArrayList<Callable<Boolean>>();
+        for(int i=0;i<20;i++) {
+            Job job=leased();
+            var instance=i%2==0?a:b;
+            work.add(()->{
+                try { instance.open(job); return true; }
+                catch(LyricsDispatchSignal limited) { assertEquals(LyricsDispatchSignal.Reason.RETRY,limited.reason()); return false; }
+            });
+        }
+        var pool=Executors.newFixedThreadPool(10);
+        try {
+            int count=0;
+            for(var result:pool.invokeAll(work)) if(result.get())count++;
+            assertEquals(7,count);
+        } finally { pool.shutdownNow(); }
+        assertEquals(700,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope IN (?,?) AND period_kind='DAY'",accounts+"openai",accounts+"gemini"));
+        assertEquals(14,sum("SELECT SUM(requests) FROM ai_capacity_model_usage WHERE account_scope IN (?,?) AND period_kind='DAY'",accounts+"openai",accounts+"gemini"));
+    }
+
+    @Test void oneThousandOrdersAndTheirCrossInstanceReplaysHoldExactlyTwoThousandCalls() throws Exception {
+        String account=id();
+        var first=node(account,50000,50000);
+        var second=node(account,50000,50000);
+        var entries=new ArrayList<Job>();
+        for (int i=0;i<1000;i++) entries.add(leased());
+        var operations=new ArrayList<Callable<Void>>();
+        for (Job entry:entries) {
+            operations.add(()->{ first.open(entry); return null; });
+            operations.add(()->{ second.open(entry); return null; });
+        }
+        var workers=Executors.newFixedThreadPool(12);
+        long start=System.nanoTime();
+        try {
+            for (var result:workers.invokeAll(operations)) result.get();
+        } finally { workers.shutdownNow(); }
+        assertEquals(1000,sum("SELECT COUNT(*) FROM summit_lyric_run WHERE account_scope IN (?,?)",account+"openai",account+"gemini"));
+        for (String provider:java.util.List.of("openai","gemini")) {
+            assertEquals(500,sum("SELECT COUNT(*) FROM summit_lyric_run WHERE account_scope=?",account+provider));
+            assertEquals(1000,sum("SELECT requests FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",account+provider));
+        }
+        assertEquals(0,sum("""
+            SELECT COUNT(*) FROM summit_lyric_call c INNER JOIN summit_lyric_run r ON c.job_id=r.job_id
+            WHERE r.account_scope IN (?,?)
+            """,account+"openai",account+"gemini"));
+        System.out.printf("lyricsAdmissionBenchmark orders=1000 opens=2000 sharedHolds=1000 outboundCalls=0 elapsedMs=%d%n",
+            java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));
+    }
+
+    @Test void savedDraftReplaysAfterLeaseTransferAndOldWorkerCannotWrite() {
+        String accounts=id(), draftHash="a".repeat(64), reviewHash="b".repeat(64);
+        var a=node(accounts,500,500);
+        var b=node(accounts,500,500);
+        var first=leased();
+        var stage=a.open(first);
+        var draft=stage.reserveCall(0,draftHash,40);
+        // The repository is deliberately exercised with opaque bytes, independent of provider response syntax.
+        String bytes=db.queryForObject("SELECT request_key FROM lyrics_composition_request WHERE work_id=?",String.class,first.scope());
+        stage.saveReceipt(0,draft,bytes,first.requestKey());
+        assertTrue(a.drafted(first));
+        var second=replaceLease(first);
+        assertEquals(LyricsDispatchSignal.Reason.STALE,assertThrows(LyricsDispatchSignal.class,
+            ()->stage.saveReceipt(0,draft,bytes,"late")).reason());
+        var resumed=b.open(second);
+        assertEquals(bytes,resumed.reserveCall(0,draftHash,40).cache().body());
+        assertEquals(LyricsDispatchSignal.Reason.UNKNOWN,assertThrows(LyricsDispatchSignal.class,
+            ()->resumed.reserveCall(0,reviewHash,40)).reason());
+        var review=resumed.reserveCall(1,reviewHash,30);
+        assertTrue(b.unresolved(second));
+        assertEquals(LyricsDispatchSignal.Reason.UNKNOWN,assertThrows(LyricsDispatchSignal.class,
+            ()->resumed.reserveCall(1,reviewHash,30)).reason());
+        db.update("UPDATE lyrics_composition_request SET status='UNKNOWN' WHERE work_id=?",second.scope());
+        b.guarded(second,()->b.closeHold(second));
+        b.guarded(second,()->b.closeHold(second));
+        assertEquals(2,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=?",second.id()));
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND response_body IS NOT NULL",second.id()));
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE attempt_key=? AND state='UNKNOWN'",review.key()));
+        assertEquals(70,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",accounts+"openai"));
+    }
+
+    @Test void confirmedUnsentCanChangeAccountsWhileSavedReviewStaysPinned() {
+        String accounts=id(),hash="c".repeat(64);
+        var node=node(accounts,500,500);
+        var job=leased();
+        var first=node.open(job);
+        var rejected=first.reserveCall(0,hash,40);
+        first.rejected(rejected,"",0,Duration.ofSeconds(90));
+        var second=node.open(job);
+        assertEquals("gemini",provider(job));
+        assertEquals(0,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",accounts+"openai"));
+        var sent=second.reserveCall(0,hash,45);
+        second.saveReceipt(0,sent,job.id(),job.requestKey());
+        var review=second.reserveCall(1,hash,35);
+        second.rejected(review,"",429,Duration.ofSeconds(45));
+        var again=node.open(job);
+        assertEquals("gemini",provider(job));
+        assertEquals(job.id(),again.reserveCall(0,hash,45).cache().body());
+        assertEquals(LyricsDispatchSignal.Reason.RETRY,assertThrows(LyricsDispatchSignal.class,
+            ()->again.reserveCall(1,hash,35)).reason());
+        db.update("UPDATE summit_text_gate SET next_send_at=CURRENT_TIMESTAMP WHERE account_scope=?",accounts+"gemini");
+        var last=again.reserveCall(1,hash,35);
+        again.saveReceipt(1,last,job.id(),job.requestKey());
+        db.update("UPDATE lyrics_composition_request SET status='SUCCEEDED' WHERE work_id=?",job.scope());
+        node.guarded(job,()->node.closeHold(job));
+        assertEquals(0,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND response_body IS NOT NULL",job.id()));
+        assertEquals(4,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=?",job.id()));
+        var meters=new SimpleMeterRegistry();
+        try {
+            new SummitModelMetrics(db,meters,true,true).sample();
+            assertTrue(meters.get("qingfeng.summit.lyrics.finished.last.minute").tags("provider","gemini","outcome","SUCCEEDED").gauge().value()>=1);
+        } finally { meters.close(); }
+    }
+    @Test void savedReceiptReplaysAcrossMidnightWhileANewCallNeedsTodaysBudget() {
+        String account=id(), scope=account+"openai", hash="d".repeat(64);
+        var node=node(account,100,300);
+        var job=leased();
+        var first=node.open(job);
+        var draft=first.reserveCall(0,hash,40);
+        first.saveReceipt(0,draft,job.id(),job.requestKey());
+        db.update("UPDATE summit_lyric_run SET day_start=TIMESTAMPADD(DAY,-1,day_start) WHERE job_id=?",job.id());
+        db.update("UPDATE ai_capacity_model_usage SET period_start=TIMESTAMPADD(DAY,-1,period_start) WHERE account_scope=? AND period_kind='DAY'",scope);
+        db.update("""
+            INSERT INTO ai_capacity_model_usage(account_scope,period_kind,period_start,requests,tokens)
+            SELECT account_scope,'DAY',TIMESTAMPADD(DAY,1,day_start),2,100 FROM summit_lyric_run WHERE job_id=?
+            """,job.id());
+        var resumed=node.open(job);
+        assertEquals(job.id(),resumed.reserveCall(0,hash,40).cache().body());
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->resumed.reserveCall(1,hash,30));
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=?",job.id()));
+        db.update("UPDATE ai_capacity_model_usage SET requests=0,tokens=0 WHERE account_scope=? AND period_kind='DAY' AND period_start=UTC_DATE()",scope);
+        assertNotNull(resumed.reserveCall(1,hash,30).key());
+        assertEquals(40,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY' AND period_start<UTC_DATE()",scope));
+        assertEquals(60,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY' AND period_start=UTC_DATE()",scope));
+    }
+
+    @Test void draftsCannotConsumeTheReservedReviewWindowAcrossInstances() {
+        String account=id(), prefix="qingfeng.ai.capacity.text.openai.";
+        var env=new StandardEnvironment();
+        env.getPropertySources().addFirst(new MapPropertySource("minute limits",java.util.Map.of(
+            prefix+"account",account,prefix+"tpm",100,prefix+"rpm",10,prefix+"review-minute-percent",40)));
+        var tx=new TransactionTemplate(manager);
+        var left=new AiTextQuota(db,tx,env);
+        var right=new AiTextQuota(db,tx,env);
+        var limits=left.limits("openai",GPT);
+        var minute=java.sql.Timestamp.from(left.databaseTime().truncatedTo(java.time.temporal.ChronoUnit.MINUTES));
+        tx.executeWithoutResult(status->left.takeLyricMinute(limits,minute,60,0));
+        assertFalse(right.draftAvailable(limits,minute,1));
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+            ()->tx.executeWithoutResult(status->right.takeLyricMinute(limits,minute,1,0)));
+        tx.executeWithoutResult(status->right.takeLyricMinute(limits,minute,40,1));
+        assertEquals(100,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='MINUTE'",account));
+        assertEquals(60,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DRAFT'",account));
+    }
+
+    @Test void retryAfterDeadlineAndCanonicalRequestSurviveProcessOrdering() {
+        var utc=Instant.parse("2026-11-29T12:00:00Z");
+        assertEquals(Duration.ofSeconds(12),RetryAfter.parse("12",utc));
+        assertEquals(Duration.ofSeconds(31),RetryAfter.parse("Sun, 29 Nov 2026 12:00:31 GMT",utc));
+        assertNull(RetryAfter.parse("invalid",utc));
+        var mapper=new ObjectMapper();
+        var x=mapper.createObjectNode().put("content","{\"b\":2,\"a\":1}").put("model","m");
+        var y=mapper.createObjectNode().put("model","m").put("content","{\"a\":1,\"b\":2}");
+        assertEquals(SummitLyrics.hashRequest(x),SummitLyrics.hashRequest(y));
+    }
+    private String coverTask() {
+        String work=work(),task=id();
+        db.update("""
+            INSERT INTO lyric_revision(id,work_id,work_version,title,lyrics,source,confirmed,created_at)
+            VALUES(?,?,1,'title','text','MANUAL',TRUE,CURRENT_TIMESTAMP)
+            """,work,work);
+        db.update("""
+            INSERT INTO generation_task(id,work_id,revision_id,work_version,request_key,title,lyrics,style,provider,status,
+                created_at,updated_at,next_attempt_at) VALUES(?,?,?,1,?,'title','text','pop','kie-suno','QUEUED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            """,task,work,work,id());
+        return task;
+    }
+    @Test void coverRetrySharesCooldownChargesEachPhysicalAttemptAndKeepsUnknown() {
+        var a=new JdbcAutomaticCoverJobs(db,new TransactionTemplate(manager)).withProviderRecovery(2,1);
+        var b=new JdbcAutomaticCoverJobs(db,new TransactionTemplate(manager)).withProviderRecovery(2,1);
+        a.enqueue(coverTask());
+        var first=a.claim(30,20,true,Instant.now()).orElseThrow();
+        var temporary=new CoverImageProvider.Rejected(429,"ModelAccountIpmRateLimitExceeded",Duration.ofSeconds(60));
+        assertTrue(a.retryRejected(first,temporary));
+        a.enqueue(coverTask());
+        assertTrue(b.claim(30,20,true,Instant.now()).isEmpty());
+        assertTrue(b.retryRejected(first,temporary));
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_cover_attempt WHERE job_id=?",first.id()));
+        db.update("UPDATE summit_cover_gate SET next_submit_at=CURRENT_TIMESTAMP WHERE id=1");
+        db.update("UPDATE task_event_outbox SET next_attempt_at=CURRENT_TIMESTAMP WHERE id=?",first.id());
+        var second=b.claim(30,20,true,Instant.now()).orElseThrow();
+        assertEquals(first.task(),second.task());
+        assertEquals(1,sum("SELECT COUNT(*) FROM task_event_outbox WHERE topic='music.cover.repair' AND event_key=?",second.token()));
+        assertTrue(b.retryRejected(second,temporary));
+        assertEquals("COVER_FAILED",db.queryForObject("SELECT state FROM task_event_outbox WHERE id=?",String.class,first.id()));
+        db.update("UPDATE summit_cover_gate SET next_submit_at=CURRENT_TIMESTAMP WHERE id=1");
+        db.update("UPDATE task_event_outbox SET next_attempt_at=CURRENT_TIMESTAMP WHERE topic='music.cover' AND state='COVER_QUEUED'");
+        var uncertain=a.claim(30,20,true,Instant.now()).orElseThrow();
+        a.unknown(uncertain);
+        assertEquals("COVER_UNKNOWN",db.queryForObject("SELECT state FROM task_event_outbox WHERE id=?",String.class,uncertain.id()));
+        assertTrue(b.claim(30,20,true,Instant.now()).isEmpty());
+
+        a.enqueue(coverTask());
+        var interrupted=a.claim(30,20,true,Instant.now()).orElseThrow();
+        db.update("UPDATE task_event_outbox SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE id=?",interrupted.id());
+        assertTrue(a.retryRejected(interrupted,temporary));
+        assertTrue(b.claim(30,20,true,Instant.now()).isEmpty());
+        assertEquals("UNKNOWN",db.queryForObject("SELECT state FROM summit_cover_attempt WHERE attempt_key=?",String.class,interrupted.token()));
+        assertEquals("COVER_UNKNOWN",db.queryForObject("SELECT state FROM task_event_outbox WHERE id=?",String.class,interrupted.id()));
+    }
+}
