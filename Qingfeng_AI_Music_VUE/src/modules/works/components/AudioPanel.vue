@@ -11,7 +11,7 @@ import { songBaseTitle, songVersionTitle } from '../model/song-title'
 import { awaitingFinalization } from '../model/song-finalization'
 import type { ArtistRelease } from '../../artist/api/artist'
 import { discoverSongHref } from '../../artist/api/discover-song'
-import { distributionFormal, distributionServerPreview, platformLabel, progressLabel } from '../../distribution/api'
+import { distributionFormal, distributionPublicEntry, distributionServerPreview, platformLabel, progressLabel } from '../../distribution/api'
 import { readVersionPlatformStatuses, type VersionPlatformStatus } from '../../distribution/version-progress'
 const props = defineProps<{
   work: Work; title: string; tasks: GenerationTask[]; cover?: string
@@ -41,7 +41,7 @@ const versionNumbers = computed(() => {
 })
 watchEffect(() => emit('selected-version', versionNumbers.value.get(selected.value)))
 watchEffect(() => emit('version-numbers', versionNumbers.value))
-const distributionEnabled = distributionFormal || distributionServerPreview
+const distributionEnabled = distributionPublicEntry && (distributionFormal || distributionServerPreview)
 const canDistribute = (item: AudioAsset) => item.origin === 'GENERATED' && item.byteSize > 0 && !awaitingFinalization(item)
 const readDistribution = computed(() => distributionEnabled && assets.value.some(canDistribute))
 const distributionStatuses = ref(new Map<string, VersionPlatformStatus[]>())

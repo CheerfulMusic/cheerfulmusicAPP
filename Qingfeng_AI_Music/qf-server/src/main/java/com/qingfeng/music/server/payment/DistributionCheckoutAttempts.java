@@ -95,16 +95,16 @@ public final class DistributionCheckoutAttempts {
         return Map.copyOf(result);
     }
 
-    public List<Option> options(List<String> platformIds) {
-        var lookup = releases.catalog().platforms();
+    public List<Option> options(String owner, List<String> platformIds) {
+        var lookup = payments.catalog().platforms();
         var platforms = lookup.stream().filter(offer -> platformIds.contains(offer.id()))
                 .map(offer -> new DistributionOrder.Platform(offer.id(), offer.priceMinor(),
                         DistributionOrder.Progress.WAITING_REVIEW, null, null, offer.usdPriceMinor())).toList();
-        return platforms.isEmpty() || platforms.size() != platformIds.size() ? List.of() : optionsFor(platforms);
+        return platforms.isEmpty() || platforms.size() != platformIds.size() ? List.of() : optionsFor(owner, platforms);
     }
 
-    private List<Option> optionsFor(List<DistributionOrder.Platform> platforms) {
-        return Arrays.stream(Method.values()).filter(this::available).map(method -> quote(platforms, method))
+    private List<Option> optionsFor(String owner, List<DistributionOrder.Platform> platforms) {
+        return Arrays.stream(Method.values()).filter(method -> available(owner, method)).map(method -> quote(platforms, method))
                 .filter(Objects::nonNull).toList();
     }
 
@@ -121,10 +121,11 @@ public final class DistributionCheckoutAttempts {
         return total == 0 ? null : new Option(method.name(), method.currency, total, amounts);
     }
 
-    boolean accepting() { return Arrays.stream(Method.values()).anyMatch(this::available); }
+    boolean accepting(String owner) { return Arrays.stream(Method.values()).anyMatch(method -> available(owner, method)); }
 
-    private boolean available(Method method) {
-        return enabledMethods.contains(method) && payments.acceptingNewOrders()
+    private boolean available(String owner, Method method) {
+        return enabledMethods.contains(method)
+                && (payments.pilotActive() ? method == Method.WECHAT_PAY && payments.pilotAccepting(owner) : payments.acceptingNewOrders())
                 && (method == Method.PAYPAL ? paypal.distributionPurchasingReady() : payments.stripePurchasingReady());
     }
 
@@ -138,6 +139,9 @@ public final class DistributionCheckoutAttempts {
 
     public Checkout checkout(String owner, String id, String methodName, long expectedAmount) {
         var method = method(methodName);
+        payments.requirePilotOwner(owner);
+        if (payments.pilotActive() && (method != Method.WECHAT_PAY || !payments.pilotOrder(owner, id)))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请使用本次验收单的微信付款方式。");
         payments.requireVerifiedIdentity(owner);
         var current = releases.get(owner, id);
         if (current.payment() != DistributionOrder.Payment.PENDING) return view(owner, id, null, false);
@@ -148,7 +152,7 @@ public final class DistributionCheckoutAttempts {
             if (method != Method.WECHAT_PAY || current.totalMinor() != expectedAmount)
                 throw conflict("请先核对原微信支付记录。");
             var old = payments.checkout(owner, id);
-            return new Checkout(old.order(), null, optionsFor(old.order().platforms()), old.checkoutUrl(), false);
+            return new Checkout(old.order(), null, optionsFor(owner, old.order().platforms()), old.checkoutUrl(), false);
         }
         if ("CAPTURING".equals(attempt.status())) {
             checkLinked(attempt);
@@ -174,11 +178,12 @@ public final class DistributionCheckoutAttempts {
             if (current.remote() == null && !replayable(current.created())) {
                 throw conflict("支付创建结果待核对，请联系支持。");
             }
-            if (current.remote() == null && !available(method))
+            if (current.remote() == null && !available(owner, method))
                 throw unavailable("新支付暂未开放，已有支付仍可刷新核对。");
             return current;
         }
-        if (!available(method)) throw unavailable("此支付方式暂未开放。");
+        if (payments.pilotActive() && current != null) throw conflict("本次仅验收一笔微信付款，请核对原付款记录。");
+        if (!available(owner, method)) throw unavailable("此支付方式暂未开放。");
         var order = releases.get(owner, id);
         var quote = quote(order.platforms(), method);
         if (quote == null || quote.amountMinor() != expectedAmount)
@@ -509,7 +514,7 @@ public final class DistributionCheckoutAttempts {
         var attempt = active(owner, id);
         boolean canResume = attempt != null && attempt.id().equals(expectedAttempt) && "OPEN".equals(attempt.status())
                 && order.payment() == DistributionOrder.Payment.PENDING;
-        var options = optionsFor(order.platforms());
+        var options = optionsFor(owner, order.platforms());
         if (attempt == null && payments.hasLinkedCheckout(owner, id)) {
             options = List.of(quote(order.platforms(), Method.WECHAT_PAY));
         }

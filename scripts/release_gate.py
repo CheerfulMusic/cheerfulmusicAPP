@@ -628,7 +628,7 @@ def load_isolated_backend_cohort(cache_root, manifest_path):
         raise GateError("Isolated backend database identity or connectivity check failed") from None
     return backend, secrets
 
-def build(workspace, baseline, java_home, cache_root, isolated_mysql_cohort=None, *, enable_distribution=False):
+def build(workspace, baseline, java_home, cache_root, isolated_mysql_cohort=None, *, enable_distribution=False, distribution_pilot=False):
     """Export clean Git source and run offline commands without private files or inherited secrets."""
     workspace = Path(workspace).resolve()
     source = check_source(workspace, baseline)  # Must be first: no build/stop/install before this.
@@ -688,7 +688,8 @@ def build(workspace, baseline, java_home, cache_root, isolated_mysql_cohort=None
         raise GateError("Maven required")
     execute("dependencies", [npm, "ci", "--offline", "--ignore-scripts", "--cache", str(cache_root / "npm")], frontend)
     execute("frontendTest", [npm, "test", "--", "--maxWorkers=4", "--testTimeout=15000"], frontend)
-    frontend_env = {**env, "VITE_DISTRIBUTION_ENABLED": "true" if enable_distribution else "false"}
+    frontend_env = {**env, "VITE_DISTRIBUTION_ENABLED": "true" if enable_distribution or distribution_pilot else "false",
+                    "VITE_DISTRIBUTION_PILOT": "true" if distribution_pilot else "false"}
     execute("frontendBuild", [npm, "run", "build"], frontend, child_env=frontend_env)
     metadata = export / "Qingfeng_AI_Music/deploy/release-metadata"
     metadata.mkdir(parents=True, exist_ok=True)
@@ -724,9 +725,13 @@ def main():
     p.add_argument("--isolated-mysql-cohort")
     p.add_argument("--enable-distribution", action="store_true",
                    help="Include the global distribution entry in a specialist build")
+    p.add_argument("--distribution-pilot", action="store_true",
+                   help="Include the direct distribution route with public links hidden")
     a = p.parse_args()
-    if a.enable_distribution and a.operation != "build":
-        p.error("--enable-distribution applies only to build")
+    if (a.enable_distribution or a.distribution_pilot) and a.operation != "build":
+        p.error("Distribution options apply only to build")
+    if a.enable_distribution and a.distribution_pilot:
+        p.error("Choose either public distribution or the direct pilot route")
     try:
         if a.operation in {"source", "build"} and not a.baseline:
             raise GateError("Baseline file required")
@@ -736,7 +741,7 @@ def main():
         else:
             if not a.cache_root: raise GateError("Repository-local dependency cache required")
             result = build(a.workspace, a.baseline, a.java_home, a.cache_root, a.isolated_mysql_cohort,
-                           enable_distribution=a.enable_distribution)
+                           enable_distribution=a.enable_distribution, distribution_pilot=a.distribution_pilot)
         print(json.dumps({"status": "PASS", "scope": a.operation, "result": result}, ensure_ascii=True))
         return 0
     except (GateError, OSError, TypeError, KeyError, zipfile.BadZipFile) as e:

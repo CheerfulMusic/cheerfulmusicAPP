@@ -39,7 +39,7 @@ import static org.mockito.Mockito.doReturn;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:formal_distribution_contract_multichannel;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "qingfeng.operations.enabled=true", "qingfeng.distribution.enabled=true",
-        "qingfeng.distribution.accepting-new-payments=true", "qingfeng.distribution.prices=spotify=5000,apple=7500",
+        "qingfeng.distribution.accepting-new-payments=true", "qingfeng.distribution.prices=spotify=5000,apple=7500,qq=3000",
         "qingfeng.distribution.multichannel.enabled=true", "qingfeng.distribution.multichannel.methods=WECHAT_PAY,CARD,APPLE_PAY,PAYPAL",
         "qingfeng.distribution.multichannel.usd-prices=spotify=700,apple=1000",
         "qingfeng.stripe.enabled=true", "qingfeng.stripe.environment=sandbox",
@@ -60,6 +60,7 @@ class DistributionCheckoutHttpTest {
     @Autowired WorkApi works;
     @Autowired MediaApi media;
     @Autowired JdbcTemplate db;
+    @Autowired DistributionPayments payments;
     @Autowired DistributionPaymentHttpTest.StripeFixture stripe;
     @MockitoSpyBean StripePaymentService stripeService;
     @MockitoSpyBean PayPalPaymentService paypalService;
@@ -69,6 +70,52 @@ class DistributionCheckoutHttpTest {
         doReturn(true).when(stripeService).schemaReady();
         doReturn(new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX, "FIXTUREMERCHANT",
                 "fixture-webhook", paypal::send)).when(paypalService).gateway();
+    }
+
+    @Test void pilotKeepsPublicPurchasesClosedAndAllowsOneWeChatOrderForOneAccount() throws Exception {
+        var owner = creator();
+        var other = creator();
+        var normalOrder = create(owner);
+        String pilotKey = UUID.randomUUID().toString();
+        String expiresAt = Instant.now().plusSeconds(120).toString();
+        assertThrows(IllegalStateException.class, () -> payments.configurePilot(owner.id(), pilotKey, expiresAt, true));
+        org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", false);
+        payments.configurePilot(owner.id(), pilotKey, expiresAt, false);
+        try {
+            assertEquals(403, get(other.client(), "/api/app/distribution/catalog").statusCode());
+            assertEquals(403, post(other, ORDERS, pilotOrder(other)).statusCode());
+            var catalog = ok(get(owner.client(), "/api/app/distribution/catalog")).path("platforms");
+            assertEquals(1, catalog.size());
+            assertEquals("qq", catalog.get(0).path("id").asString());
+            assertEquals(500, catalog.get(0).path("priceMinor").asInt());
+            var quote = ok(get(owner.client(), "/api/app/distribution/payment-options?platforms=qq")).path("options");
+            assertEquals(1, quote.size());
+            assertEquals("WECHAT_PAY", quote.get(0).path("method").asString());
+            assertEquals(500, quote.get(0).path("amountMinor").asInt());
+            assertEquals(403, post(owner, normalOrder + "/checkout", choice("WECHAT_PAY", 12500)).statusCode());
+
+            var order = ok(post(owner, ORDERS, pilotOrder(owner)));
+            String id = order.path("id").asString(), path = ORDERS + "/" + id;
+            assertEquals(500, order.path("totalMinor").asInt());
+            assertEquals(id, ok(post(owner, ORDERS, pilotOrder(owner))).path("id").asString());
+            assertEquals(403, post(owner, path + "/checkout", choice("CARD", 500)).statusCode());
+            assertEquals(409, post(owner, path + "/checkout", choice("WECHAT_PAY", 1)).statusCode());
+            var checkout = ok(post(owner, path + "/checkout", choice("WECHAT_PAY", 500)));
+            String attempt = checkout.path("attempt").path("id").asString();
+            assertEquals("500", stripe.attempts.get(attempt).get("line_items[0][price_data][unit_amount]"));
+            assertEquals("wechat_pay", stripe.attempts.get(attempt).get("payment_method_types[0]"));
+            stripe.attemptState(attempt, "complete", "paid", false);
+            notifyStripe(attempt);
+            assertEquals("PAID", ok(get(owner.client(), path + "/payment")).path("order").path("payment").asString());
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(payments, "pilot", null);
+            org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", true);
+        }
+    }
+
+    private static Map<String, Object> pilotOrder(Creator creator) {
+        return Map.of("workId", creator.work(), "assetId", creator.asset(), "platforms", List.of("qq"),
+                "requestKey", UUID.randomUUID().toString(), "termsVersion", DistributionService.SERVICE_AGREEMENT);
     }
 
     @Test void quotesAndSettlesEachStripeMethodAndRecordsTheWalletActuallyUsed() throws Exception {

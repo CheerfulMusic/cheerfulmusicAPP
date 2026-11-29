@@ -109,10 +109,15 @@ public final class DistributionService {
 
     public DistributionOrder create(String owner, String requestKey, String workId, String assetId,
                                     List<String> platformIds, String acceptedTerms, Long revision) {
+        return create(owner, requestKey, workId, assetId, platformIds, acceptedTerms, revision, null);
+    }
+
+    public DistributionOrder create(String owner, String requestKey, String workId, String assetId,
+                                    List<String> platformIds, String acceptedTerms, Long revision, Catalog quote) {
         var selected = selectedPlatforms(platformIds);
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), workId, assetId, selected);
-        var platforms = orderPlatforms(selected, acceptedTerms, revision);
+        var platforms = orderPlatforms(selected, acceptedTerms, revision, quote == null ? catalog() : quote);
 
         var work = works.get(owner, workId);
         var asset = media.get(owner, workId, assetId);
@@ -133,7 +138,7 @@ public final class DistributionService {
         var selected = selectedPlatforms(platformIds);
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), recording.workId(), recording.assetId(), selected);
-        var platforms = orderPlatforms(selected, acceptedTerms, revision);
+        var platforms = orderPlatforms(selected, acceptedTerms, revision, catalog());
 
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
         byte[] audioBytes = bounded(audio, MAX_AUDIO);
@@ -152,8 +157,7 @@ public final class DistributionService {
         return selected;
     }
 
-    private List<Platform> orderPlatforms(Set<String> selected, String acceptedTerms, Long revision) {
-        var catalog = catalog();
+    private List<Platform> orderPlatforms(Set<String> selected, String acceptedTerms, Long revision, Catalog catalog) {
         if (catalog.revision() != (revision == null ? 0L : revision)) throw DistributionChannels.stale();
         var platforms = catalog.platforms().stream().filter(offer -> selected.contains(offer.id()))
                 .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null, offer.usdPriceMinor())).toList();

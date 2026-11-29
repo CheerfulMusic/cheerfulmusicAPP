@@ -8,9 +8,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -40,6 +42,50 @@ public final class DistributionPayments {
     @Value("${qingfeng.distribution.accepting-new-payments:false}") private boolean accepting;
     @Value("${qingfeng.stripe.enabled:false}") private boolean stripeEnabled;
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts;
+    private Pilot pilot;
+
+    private record Pilot(String owner, String requestKey, Instant expiresAt) {}
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configurePilot(@Value("${qingfeng.distribution.pilot.owner-id:}") String owner,
+                        @Value("${qingfeng.distribution.pilot.request-key:}") String key,
+                        @Value("${qingfeng.distribution.pilot.expires-at:}") String expiry,
+                        @Value("${qingfeng.distribution.accepting-new-payments:false}") boolean publicPayments) {
+        if (owner.isBlank() && key.isBlank() && expiry.isBlank()) return;
+        try {
+            if (publicPayments || !UUID.fromString(owner).toString().equals(owner) || !UUID.fromString(key).toString().equals(key))
+                throw new IllegalArgumentException();
+            pilot = new Pilot(owner, key, Instant.parse(expiry));
+        } catch (IllegalArgumentException | DateTimeParseException ex) {
+            throw new IllegalStateException("Configure a single distribution pilot owner, order key and expiration with public purchases closed.");
+        }
+    }
+
+    public void requirePilotOwner(String owner) {
+        if (pilot != null && !pilot.owner().equals(owner))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "全球发行仅向验收账号开放。");
+    }
+
+    boolean pilotActive() { return pilot != null; }
+
+    boolean pilotAccepting(String owner) {
+        return pilot != null && pilot.owner().equals(owner) && Instant.now().isBefore(pilot.expiresAt());
+    }
+
+    boolean pilotOrder(String owner, String orderId) {
+        return pilot != null && pilot.owner().equals(owner) && !db.queryForList(
+                "SELECT id FROM distribution_order WHERE id=? AND creator_id=? AND request_key=?",
+                orderId, owner, pilot.requestKey()).isEmpty();
+    }
+
+    public DistributionService.Catalog catalog() {
+        var catalog = distribution.catalog();
+        if (pilot == null) return catalog;
+        var offers = catalog.platforms().stream().filter(offer -> "qq".equals(offer.id()))
+                .map(offer -> new DistributionService.Offer(offer.id(), 500, null)).toList();
+        return new DistributionService.Catalog(catalog.currency(), offers, catalog.paymentTermsVersion(),
+                catalog.authorizationVersion(), catalog.paymentTermsUrl(), catalog.authorizationUrl(), catalog.revision());
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     void checkoutAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
@@ -83,14 +129,16 @@ public final class DistributionPayments {
     }
 
     public DistributionOrder create(String owner, String key, String work, String asset, List<String> platforms, String terms, Long catalogRevision) {
+        requirePilotOwner(owner);
         var checkoutAttempts = attempts == null ? null : attempts.getIfAvailable();
         if (checkoutAttempts == null) requireAccepting();
-        else if (!checkoutAttempts.accepting())
+        else if (!checkoutAttempts.accepting(owner))
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "全球发行收款暂未开放。");
         return tx.execute(transaction -> {
             lockCreator(owner);
             requireVerifiedIdentity(owner);
-            var order = distribution.create(owner, key, work, asset, platforms, terms, catalogRevision);
+            var order = pilot == null ? distribution.create(owner, key, work, asset, platforms, terms, catalogRevision)
+                    : distribution.create(owner, pilot.requestKey(), work, asset, platforms, terms, catalogRevision, catalog());
             if (db.queryForList("SELECT order_id FROM distribution_payment WHERE order_id=?", order.id()).isEmpty()) {
                 db.update("""
                         INSERT INTO distribution_payment
