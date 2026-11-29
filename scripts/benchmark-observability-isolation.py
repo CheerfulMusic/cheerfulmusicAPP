@@ -62,7 +62,9 @@ def block(pool,port,full,seconds):
     while time.monotonic()-began<seconds:
         begin=sequence;sequence+=256
         latencies.extend(pool.map(lambda index:invoke(port,full,index),range(begin,begin+256)))
-        if len(latencies)>60000:raise RuntimeError('Per-block load ceiling exceeded')
+        # Warmup can be twice as long as a measured block. Bound its total load by
+        # duration too; the formal ten-second block retains the 60,000-request cap.
+        if len(latencies)>6000*seconds:raise RuntimeError('Per-block load ceiling exceeded')
     elapsed=time.monotonic()-began;latencies.sort()
     if full:expected+=len(latencies)
     return {'requests':len(latencies),'p50Ms':statistics.median(latencies),'p95Ms':latencies[math.ceil(.95*len(latencies))-1],
