@@ -50,7 +50,14 @@
 .discover-intro-copy a { color: var(--discover-accent); text-decoration: underline; }
 .discover-hero-main.is-single { grid-column: 1 / -1; border-radius: 6px; }
 .discover-hero-main::after { position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, #052326a6, transparent 78%); content: ''; }
+.discover-hero .discover-event-slide { align-items: flex-end; border-radius: 0; padding: clamp(16px, 3vw, 37px); color:#fff9ef; }
+.discover-hero .discover-event-slide.is-single { border-radius: 6px; }
+.discover-hero .discover-event-slide::after { content: none; }
 .discover-hero-content { width: 90%; padding: 0 37px; }
+.discover-hero-link { position: absolute; inset: 0; z-index: 0; }
+.discover-hero-link:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.discover-hero-link + .discover-hero-content { position: relative; z-index: 1; pointer-events: none; }
+.discover-hero-link + .discover-hero-content :is(a, button) { pointer-events: auto; }
 .discover-hero h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0 0 12px; color: white; font: 400 clamp(38px, 4.4vw, 63px)/1.08 'Qingfeng Song Script', 'Microsoft YaHei', sans-serif; overflow-wrap: anywhere; }
 .discover-hero h2.is-long-title { font-size: clamp(26px, 3.1vw, 44px); }
 .discover-hero h2.is-very-long-title { font-size: clamp(22px, 2.3vw, 34px); }
@@ -101,10 +108,11 @@
 @supports not selector(::-webkit-scrollbar) {
   .discover-playlist-tiles { scrollbar-width: thin; scrollbar-color: #aab2a9 #eef0ed; }
 }
-.discover-playlist-tiles button { position: relative; isolation: isolate; display: flex; align-items: flex-end; overflow: hidden; width: 100%; height: 117px; padding: 12px 14px; border: 0; border-radius: 6px; background: #27334a; color: white; text-align: start; }
-.discover-playlist-tiles button::after { position: absolute; z-index: -1; inset: 0; background: linear-gradient(0deg, #111924d9, transparent 80%); content: ''; }
-.discover-playlist-tiles button:focus-visible { outline-offset: -3px; }
+.discover-playlist-tiles :is(button, a) { position: relative; isolation: isolate; display: flex; align-items: flex-end; overflow: hidden; width: 100%; height: 117px; padding: 12px 14px; border: 0; border-radius: 6px; background: #27334a; color: white; text-align: start; text-decoration:none; }
+.discover-playlist-tiles :is(button, a)::after { position: absolute; z-index: -1; inset: 0; background: linear-gradient(0deg, #111924d9, transparent 80%); content: ''; }
+.discover-playlist-tiles :is(button, a):focus-visible { outline-offset: -3px; }
 .discover-playlist-tiles img { position: absolute; z-index: -2; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.discover-event-playlist img { object-position: 64% 55%; }
 .discover-playlist-tiles .discover-playlist-christmas { background: #241320; }
 .discover-playlist-tiles .discover-playlist-christmas img {
   inset-inline-start: auto;
@@ -190,6 +198,7 @@
   .discover-shelves { display: contents; }
   .discover-shelves .discover-shelf + .discover-shelf { margin-top: 0; }
   .discover-shelves #discover-latest { order: -1; }
+  #discover-summit .shelf-compact { grid-template-rows: repeat(4, 54px); }
   .discover-mobile-ranking { display: inline-flex; align-items: center; gap: 4px; }
   .discover-sidebar { position: static; padding: 24px 0 0; border: 0; border-top: 1px solid var(--discover-line); }
 }
@@ -198,6 +207,7 @@
   .discover-hero-main { grid-column: 1; border-radius: 6px; }
   .discover-hero-preview { display: none; }
   .discover-hero-content { padding-inline: 42px; }
+  .discover-hero .discover-event-slide:not(.is-single) { padding-inline: 42px; }
   .discover-hero-main.has-portrait h2 { max-width: 62%; }
   .discover-hero-previous { left: 4px; }
   .discover-hero-next { right: 4px; }

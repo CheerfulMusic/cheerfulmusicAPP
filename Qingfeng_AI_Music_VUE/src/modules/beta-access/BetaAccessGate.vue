@@ -7,6 +7,7 @@ import { discoverPaths, discoverSeo, landingLinks } from '../../shared/i18n/site
 import { platform } from '../../platform'
 import LanguageSwitcher from '../../shared/i18n/LanguageSwitcher.vue'
 import HomePublicInfo from '../home/components/HomePublicInfo.vue'
+import { newYorkSummit } from '../music-events/event'
 import { enterInvite, InviteError, readInviteStatus, type InviteStatus } from './api'
 
 const props = defineProps<{ publicAccess?: boolean; publicPreview?: boolean; homeBrand?: string; discoverEntry?: boolean }>()
@@ -103,7 +104,11 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(expiryTimer); window.remov
   <slot v-if="showPreview" name="public-preview" :open-invite="openInvite" />
   <dialog ref="dialog" class="beta-access-dialog" aria-labelledby="beta-access-title" aria-describedby="beta-access-description" @cancel.prevent="cancelInvite" @close="!accessible && show()">
     <section class="beta-access-card" :aria-busy="busy">
-      <div class="beta-access-top" :data-nosnippet="entryCopy ? '' : undefined"><span class="beta-access-label">{{ t('内测体验') }}</span><LanguageSwitcher/></div>
+      <div class="beta-access-top" :data-nosnippet="entryCopy ? '' : undefined">
+        <span class="beta-access-label">{{ t('内测体验') }}</span>
+        <RouterLink v-if="homeBrand && platform.kind === 'web'" :to="newYorkSummit.path" class="beta-access-event" :aria-label="newYorkSummit.copy[locale].name">{{ t('纽约峰会') }} ↗</RouterLink>
+        <LanguageSwitcher/>
+      </div>
       <img class="beta-access-logo" src="/brand/logo-symbol.svg" alt="" width="56" height="56">
       <template v-if="homeBrand && locale === 'zh-CN'">
         <h1 id="beta-access-title" class="beta-access-brand">{{ homeBrand }}</h1>
@@ -154,6 +159,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(expiryTimer); window.remov
 .beta-access-card { padding:26px 34px 28px; }
 .beta-access-top { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-bottom:30px; }
 .beta-access-label { font-size:12px; color:#ae432f; background:#ffede5; padding:5px 12px; border-radius:20px; }
+.beta-access-event { margin-inline-start:auto; color:#963e30; font-size:12px; font-weight:700; white-space:nowrap; }
 .beta-access-logo { display:block; margin-bottom:10px; }
 .beta-access-brand { font-size:16px; font-weight:750; margin:0 0 26px; }
 .beta-access-card h1:not(.beta-access-brand),.beta-access-headline { font-size:27px; line-height:1.4; font-weight:700; letter-spacing:-.6px; margin:0 0 14px; }

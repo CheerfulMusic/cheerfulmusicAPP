@@ -37,6 +37,14 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private final StripeCheckoutGateway gateway;
     private final ObjectMapper json;
     private final PaymentInbox inbox;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DistributionPayments distributionPayments;
+    private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
+        this.releaseAttempts = attempts;
+    }
     private java.time.Clock reconciliationClock=java.time.Clock.systemUTC();
     @Value("${qingfeng.stripe.initial-reconcile-delay-seconds:0}") private int initialReconcileDelaySeconds;
     @Value("${qingfeng.stripe.enabled:false}") private boolean enabled;
@@ -107,6 +115,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     boolean schemaReady() {
+        if (gateway.acceptsLocalCallbacks())
+            return Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection ->
+                    connection.getMetaData().getURL().startsWith("jdbc:h2:mem:distribution_acceptance_")));
         if (!(ledger instanceof JdbcFencedCreditsLedger) || !enabled || !gateway.configured()) return false;
         try {
             if(!financialSchemaReady())return false;
@@ -366,6 +377,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
      */
     @Override public void reconcileOrders(){
         if(!schemaReady())return;
+        if (distributionPayments != null) distributionPayments.reconcilePending();
+        if (releaseAttempts != null) releaseAttempts.ifAvailable(attempts -> attempts.reconcilePending(false));
         var candidates=db.queryForList("SELECT * FROM payment_order WHERE provider=? AND status IN ('CREATING','CREATION_UNKNOWN','PENDING') AND created_at<=TIMESTAMPADD(MINUTE,-5,CURRENT_TIMESTAMP) AND (reconcile_after IS NULL OR reconcile_after<=CURRENT_TIMESTAMP) ORDER BY reconcile_after,created_at,id LIMIT 10",provider());
         for(var row:candidates){
             String orderId=(String)row.get("id");
@@ -503,6 +516,13 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         String orderId=text(session.path("metadata").path("order_id"));
         if (orderId.isBlank()||!orderId.equals(text(session.path("client_reference_id")))||!sessionId.equals(text(session.path("id"))))
             throw new IllegalStateException("Stripe Checkout identity mismatch");
+        if (orderId.startsWith(DistributionCheckoutAttempts.STRIPE_PREFIX)) {
+            var attempts = releaseAttempts == null ? null : releaseAttempts.getIfAvailable();
+            if (attempts == null) throw new IllegalStateException("Distribution checkout settlement unavailable");
+            return attempts.stripeEvent(kind, session, orderId);
+        }
+        if (distributionPayments != null && orderId.startsWith(DistributionPayments.REFERENCE_PREFIX))
+            return distributionPayments.reconcileSession(kind, session, orderId);
         var rows=db.queryForList("SELECT * FROM payment_order WHERE id=? AND provider=?",orderId,gateway.provider());
         if (rows.size()!=1) throw new IllegalStateException("Stripe order unresolved");
         var row=rows.get(0);
@@ -545,6 +565,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             String charge=idOf(refund.path("charge"));
             if (charge.isBlank()) throw new IllegalStateException("Stripe refund payment identity missing");
             intent=idOf(gateway.retrieveCharge(charge).path("payment_intent"));
+        }
+        if (distributionPayments != null) {
+            var distributionRefund = distributionPayments.reconcileRefund(refund, intent);
+            if (distributionRefund != null) return distributionRefund;
         }
         var row=paymentByIntent(intent);
         long amount=exactInteger(refund.path("amount"));
@@ -819,7 +843,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         throw new IllegalStateException("Stripe settlement requires the fenced entitlement ledger");
     }
 
-    private static boolean trustedCheckoutUrl(String value) {
+    static boolean trustedCheckoutUrl(String value) {
         try {
             var uri=java.net.URI.create(value);
             return "https".equalsIgnoreCase(uri.getScheme())&&"checkout.stripe.com".equalsIgnoreCase(uri.getHost())

@@ -16,4 +16,6 @@ public class MediaRow {
     public long noteVersion;
     public Integer versionNumber;
     public Instant deletedAt;
+    public boolean finalizationRequired;
+    public String finalizedTitle;
 }

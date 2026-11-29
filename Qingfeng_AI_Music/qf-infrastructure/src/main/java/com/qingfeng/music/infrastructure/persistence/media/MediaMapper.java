@@ -12,6 +12,15 @@ public interface MediaMapper {
     @Insert("INSERT INTO media_asset_annotation(asset_id) VALUES(#{asset}) ON DUPLICATE KEY UPDATE asset_id=asset_id") void ensureAnnotation(String asset);
     @Update("UPDATE media_asset_annotation SET note=#{note},note_version=note_version+1 WHERE asset_id=#{asset} AND note_version=#{version} AND deleted_at IS NULL") int saveNote(@Param("work")String work,@Param("asset")String asset,@Param("note")String note,@Param("version")long version);
     @Update("UPDATE media_asset_annotation SET deleted_at=CURRENT_TIMESTAMP WHERE asset_id=#{asset} AND deleted_at IS NULL") int deleteVersion(@Param("work")String work,@Param("asset")String asset);
+    @Update("""
+        UPDATE media_asset SET finalized_title=#{title}
+        WHERE id=#{asset} AND work_id=#{work} AND finalization_required=TRUE AND finalized_title IS NULL
+          AND EXISTS (SELECT 1 FROM music_work w WHERE w.id=#{work} AND w.version=#{workVersion} AND w.deleted_at IS NULL)
+          AND EXISTS (SELECT 1 FROM generation_task g JOIN lyric_revision l ON l.id=g.revision_id
+            WHERE g.id=media_asset.generation_task_id AND g.work_id=#{work} AND g.status='SUCCEEDED'
+              AND l.work_id=#{work} AND l.confirmed=TRUE)
+        """)
+    int finalizeVersion(@Param("work")String work,@Param("asset")String asset,@Param("workVersion")long workVersion,@Param("title")String title);
 
     @Select("SELECT g.revision_id FROM media_asset m JOIN generation_task g ON g.id=m.generation_task_id WHERE m.work_id=#{work} AND m.id=#{asset}")String revision(@Param("work")String work,@Param("asset")String asset);
     @Insert("INSERT INTO media_asset(id,work_id,storage_key,origin,content_type,byte_size,sha256,created_at) VALUES(#{id},#{workId},#{storageKey},#{origin},#{contentType},#{byteSize},#{sha256},#{createdAt})") void insert(MediaRow row);

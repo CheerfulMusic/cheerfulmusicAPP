@@ -71,11 +71,12 @@ export function useCurrentLyrics() {
     if (data.value?.status === 'PREPARING' || data.value?.status === 'FETCHING' || data.value?.status === 'UNKNOWN' || !data.value && failures)
       timer = setTimeout(() => { void load(turn) }, Math.min(15000, 3000 * 2 ** failures))
   }
-  watch(() => [player.current?.id, player.current?.audio, player.current?.lyricLines] as const, () => {
+  watch(() => [player.current?.id, player.current?.audio, player.current?.lyricLines, player.current?.lyrics] as const, () => {
     const turn = ++generation
     clear(); data.value = undefined; loading.value = false; attempted = false; failures = 0; deadline = Date.now() + 180000
     const lines = player.current?.lyricLines
-    if (lines?.length) { data.value = { status: 'READY', text: '', lines: [...lines], canSync: false }; return }
+    const text = player.current?.lyrics
+    if (lines?.length || text) { data.value = { status: 'READY', text: text ?? '', lines: [...(lines ?? [])], canSync: false }; return }
     void load(turn)
   }, { immediate: true })
   watch(() => player.playing, () => { if (!loading.value) follow(generation) })

@@ -18,6 +18,14 @@ cd Qingfeng_AI_Music
 
 MySQL 模式启动执行 Flyway V1—V23，包含身份、作品、歌词、媒体、分享、任务、积分、支付、OIDC 等表；不会自动创建数据库。日常本地运行统一连接线上生产主库（见上级 AGENTS.md），不再使用独立开发库或无数据库演示模式。音频默认写入后端工作目录的 `data/audio`，可配置绝对路径；生产私有 OSS 对象以 `oss:` 前缀登记。上级 `scripts/start-main.ps1` 是唯一启停入口，`start-local.ps1` 仅为转发壳。
 
+### 全球发行本机验收
+
+在本机的 `config/local.properties` 设置 `qingfeng.distribution.local-acceptance.enabled=true`，在 IDEA 直接运行平时的 **MusicApplication**。沿用本机 MySQL 配置与现有账号、作品，后端监听 `127.0.0.1:8080`，同级前端继续使用 `127.0.0.1:5173`。
+
+用已有账号打开「全球发行」，选自己的录音版本和平台。勾选确认后点「模拟支付并验证回调」，填写资料并提交审核，在「我的发行」核对同一笔订单。只选 Apple Music 且用美元支付方式时，本机验收价为 US$0.01。
+
+订单、文件副本、支付回调和审核申请只保存在同一 Java 进程内，停止后清空。发行验收会走现有的回调核对和记账代码，支付服务商由本机模拟。关闭本机开关后重新运行 **MusicApplication** 即可结束验收。
+
 ## 业务入口
 
 - GET /actuator/health：进程健康。

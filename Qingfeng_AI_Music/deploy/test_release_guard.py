@@ -13,7 +13,8 @@ spec.loader.exec_module(guard)
 
 
 class GuardTest(unittest.TestCase):
-    def fixture(self, missing=False, missing_audio=False, cdn=False, mismatched_cdn=False, remote_only=False):
+    def fixture(self, missing=False, missing_audio=False, cdn=False, mismatched_cdn=False,
+                remote_only=False, playback=None, image_review=False):
         base = Path(__file__).resolve().parents[2] / '.cache/guard-test-tmp'
         base.mkdir(parents=True, exist_ok=True)
         directory = tempfile.TemporaryDirectory(dir=base)
@@ -48,6 +49,24 @@ class GuardTest(unittest.TestCase):
                 z.writestr(prefix + 'static/recommendation-assets.json', json.dumps({'version': 1, 'assets': [catalog]}))
                 z.writestr(prefix + 'com/qingfeng/music/server/hotsong/RecommendationSamples.class', key)
                 entry += ' `' + path + '`'
+            if playback is not None:
+                summit = 'recommendations/nyc-summit-song-0123456789ab-original.mp3'
+                sample = 'sample-love-v2.mp3'
+                def constant(value):
+                    data = value.encode('ascii')
+                    return b'\x01' + len(data).to_bytes(2, 'big') + data
+                routes = prefix + 'com/qingfeng/music/server/'
+                z.writestr(routes + 'hotsong/RecommendationSamples.class', constant(summit) +
+                           constant('qingfeng/recommendation-samples/20261128/original/0123456789ab/' + summit.split('/')[-1]))
+                z.writestr(routes + 'web/RecommendationOssRedirect.class',
+                           constant(sample) + constant('qingfeng/recommendation-samples/v1/'))
+                entry += f' \x60/media/{sample}\x60 \x60/media/{playback}\x60'
+            if image_review:
+                moderator = prefix + 'com/qingfeng/music/server/moderation/'
+                for name in ('ImageModerationWorkflow', 'AliyunImageModeration'):
+                    z.writestr(moderator + name + '.class', b'demo')
+                z.writestr(prefix + 'com/qingfeng/music/server/web/app/ArtistProfileController.class',
+                           b'moderation/ImageModerationWorkflow')
             z.writestr(prefix + 'static/assets/index-abc.js', entry)
             z.writestr(prefix + 'static/preview-media-manifest.json', json.dumps(manifest))
             if not missing_audio and not remote_only:
@@ -119,6 +138,20 @@ class GuardTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, 'server route'):
                         guard.cdn_preview_audio(artifact, manifest)
+
+    def test_registered_full_recordings_do_not_weaken_preview_validation(self):
+        root, policy = self.fixture(playback='recommendations/nyc-summit-song-0123456789ab-original.mp3')
+        guard.verify(root, policy)
+        root, policy = self.fixture(playback='recommendations/nyc-summit-other-0123456789ab-original.mp3')
+        with self.assertRaisesRegex(ValueError, 'Preview audio references'):
+            guard.verify(root, policy)
+
+    def test_image_review_is_checked_when_required_by_the_release(self):
+        root, policy = self.fixture(image_review=True)
+        guard.verify(root, policy, require_image_review=True)
+        root, policy = self.fixture()
+        with self.assertRaisesRegex(ValueError, 'Profile image moderation'):
+            guard.verify(root, policy, require_image_review=True)
 
     def test_old_order_component_rejected_even_if_hash_approved(self):
         root, policy = self.fixture(missing=True)

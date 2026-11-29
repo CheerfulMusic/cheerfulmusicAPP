@@ -1,0 +1,427 @@
+package com.qingfeng.music.server.payment;
+
+import com.qingfeng.music.distribution.DistributionOrder;
+import com.qingfeng.music.distribution.DistributionOrder.Payment;
+import com.qingfeng.music.distribution.DistributionService;
+import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.JsonNode;
+
+@Service
+@Profile({"mysql", "test"})
+@ConditionalOnProperty(name = "qingfeng.distribution.enabled", havingValue = "true")
+public final class DistributionPayments {
+    static final String REFERENCE_PREFIX = "dist_";
+    private static final Set<String> CHECKOUT_TERMINAL = Set.of("FAILED", "EXPIRED", "PAID");
+    private static final String SCOPE = "provider=? AND merchant=? AND environment=?";
+    private static final String SELECT = "SELECT * FROM distribution_payment WHERE ";
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final DistributionService distribution;
+    private final StripeCheckoutGateway stripe;
+    private final ObjectProvider<StripePaymentService> settlement;
+    private final DistributionPaymentFinance finance;
+
+    @Value("${qingfeng.distribution.accepting-new-payments:false}") private boolean accepting;
+    @Value("${qingfeng.stripe.enabled:false}") private boolean stripeEnabled;
+    private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void checkoutAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
+        this.attempts = attempts;
+    }
+
+    public DistributionPayments(JdbcTemplate db, TransactionTemplate tx, DistributionService distribution,
+                                StripeCheckoutGateway stripe, ObjectProvider<StripePaymentService> settlement) {
+        this.db = db;
+        this.tx = tx;
+        this.distribution = distribution;
+        this.stripe = stripe;
+        this.settlement = settlement;
+        this.finance = new DistributionPaymentFinance(db, tx, distribution, this);
+    }
+
+    public DistributionPaymentFinance finance() { return finance; }
+
+    public record Checkout(DistributionOrder order, String checkoutUrl) {}
+
+    public enum PaymentIssue {
+        CHECKOUT_UNKNOWN("p.status='PENDING' AND p.failure_code='CHECKOUT_RESULT_UNKNOWN'"),
+        REFUND_FAILED("p.refund_status='FAILED'"),
+        REFUND_OVERDUE("""
+                p.refund_status='PENDING' AND EXISTS (
+                    SELECT 1 FROM distribution_refund r WHERE r.order_id=p.order_id AND r.status='PENDING'
+                      AND r.updated_at<=TIMESTAMPADD(HOUR,-24,CURRENT_TIMESTAMP))
+                """);
+
+        private final String predicate;
+        PaymentIssue(String predicate) { this.predicate = predicate; }
+    }
+
+    record Order(String id, String owner, String provider, String merchant, String environment, String currency,
+                 long amount, String status, String session, String intent, Instant createdAt) {}
+    record RefundCheck(long amount, Runnable apply) {}
+
+    Order financeOrder(String id) {
+        return db.query(SELECT + "order_id=?", DistributionPayments::readOrder, id).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "发行支付订单不存在。"));
+    }
+
+    public DistributionOrder create(String owner, String key, String work, String asset, List<String> platforms, String terms, Long catalogRevision) {
+        var checkoutAttempts = attempts == null ? null : attempts.getIfAvailable();
+        if (checkoutAttempts == null) requireAccepting();
+        else if (!checkoutAttempts.accepting())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "全球发行收款暂未开放。");
+        return tx.execute(transaction -> {
+            lockCreator(owner);
+            requireVerifiedIdentity(owner);
+            var order = distribution.create(owner, key, work, asset, platforms, terms, catalogRevision);
+            if (db.queryForList("SELECT order_id FROM distribution_payment WHERE order_id=?", order.id()).isEmpty()) {
+                db.update("""
+                        INSERT INTO distribution_payment
+                        (order_id,creator_id,provider,merchant,environment,currency,amount_minor,status,created_at)
+                        VALUES (?,?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP(6))
+                        """, order.id(), owner, stripe.provider(), stripe.merchantId(), stripe.environment(),
+                        order.currency(), order.totalMinor());
+            }
+            return order;
+        });
+    }
+
+    public Checkout checkout(String owner, String id) {
+        var row = owned(owner, id);
+        if (CHECKOUT_TERMINAL.contains(row.status())) return new Checkout(distribution.get(owner, id), null);
+        if (hasMultichannelAttempt(id))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请保留原订单，核对当前支付。");
+        // An already linked session can be reopened while new purchases are paused.
+        if (row.session() == null) requireAccepting();
+        if (!stripePurchasingReady() || !currentScope(row)) throw new ResponseStatusException(HttpStatus.CONFLICT, "订单支付渠道待核对。");
+        requireVerifiedIdentity(owner);
+        try {
+            JsonNode session;
+            if (row.session() != null) {
+                session = stripe.retrieveSession(row.session());
+            } else {
+                if (Duration.between(row.createdAt(), Instant.now()).compareTo(Duration.ofHours(20)) >= 0) {
+                    db.update("""
+                            UPDATE distribution_payment SET failure_code='CHECKOUT_RESULT_UNKNOWN'
+                            WHERE order_id=? AND session_id IS NULL AND status='PENDING'
+                            """, row.id());
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "支付创建结果待核对，请联系支持。");
+                }
+                session = stripe.createDistributionSession(row.id(), row.amount(), row.currency());
+            }
+            var resolution = resolveSession(row, session, "");
+            resolution.apply().run();
+            var current = distribution.get(owner, id);
+            String url = text(session.path("url"));
+            return new Checkout(current, current.payment() == Payment.PENDING && "open".equals(text(session.path("status")))
+                    && StripePaymentService.trustedCheckoutUrl(url) ? url : null);
+        } catch (StripeCheckoutGateway.StripeRemoteException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "暂时无法核对支付，请在原订单稍后重试。");
+        }
+    }
+
+    public DistributionOrder refresh(String owner, String id) {
+        var row = owned(owner, id);
+        if (stripeEnabled && currentScope(row) && "PENDING".equals(row.status()) && row.session() != null) {
+            try { refreshLinked(row); }
+            catch (StripeCheckoutGateway.StripeRemoteException ignored) { /* Keep the last verified state. */ }
+        }
+        return distribution.get(owner, id);
+    }
+
+    void reconcilePending() {
+        var rows = db.query(SELECT + SCOPE + """
+                 AND status='PENDING' AND session_id IS NOT NULL
+                 AND (checked_at IS NULL OR checked_at<=TIMESTAMPADD(MINUTE,-5,CURRENT_TIMESTAMP))
+                 ORDER BY checked_at, created_at LIMIT 3
+                """, DistributionPayments::readOrder, stripe.provider(), stripe.merchantId(), stripe.environment());
+        for (var row : rows) {
+            try { refreshLinked(row); }
+            catch (RuntimeException ignored) { /* Durable callbacks have their own retry and review queue. */ }
+        }
+    }
+
+    private void refreshLinked(Order row) {
+        db.update("UPDATE distribution_payment SET checked_at=CURRENT_TIMESTAMP(6) WHERE order_id=?", row.id());
+        var session = stripe.retrieveSession(row.session());
+        if (!row.session().equals(text(session.path("id")))) throw mismatch();
+        resolveSession(row, session, "").apply().run();
+    }
+
+    StripePaymentService.Resolution reconcileSession(String kind, JsonNode session, String reference) {
+        var rows = db.query(SELECT + "order_id=? AND " + SCOPE, DistributionPayments::readOrder,
+                reference.substring(REFERENCE_PREFIX.length()), stripe.provider(), stripe.merchantId(), stripe.environment());
+        if (rows.size() != 1) throw mismatch();
+        return resolveSession(rows.get(0), session, kind);
+    }
+
+    private StripePaymentService.Resolution resolveSession(Order row, JsonNode session, String kind) {
+        String reference = REFERENCE_PREFIX + row.id();
+        String sessionId = text(session.path("id"));
+        var intentNode = session.path("payment_intent");
+        String intent = identifier(intentNode);
+        if (!reference.equals(text(session.path("metadata").path("order_id")))
+                || !reference.equals(text(session.path("client_reference_id")))
+                || !sessionId.matches("cs_[A-Za-z0-9_]{1,124}")
+                || !stripeMode(session) || !"payment".equals(text(session.path("mode")))
+                || !row.currency().equalsIgnoreCase(text(session.path("currency")))
+                || !session.path("amount_total").isIntegralNumber() || session.path("amount_total").asLong() != row.amount())
+            throw mismatch();
+        String checkoutState = text(session.path("status"));
+        String paymentState = text(session.path("payment_status"));
+        if ("complete".equals(checkoutState) && "paid".equals(paymentState)) {
+            if (!intent.matches("pi_[A-Za-z0-9_]{1,124}")) throw mismatch();
+            return sessionResult(row, sessionId, intent, Payment.PAID, null, false);
+        }
+        if ("expired".equals(checkoutState))
+            return sessionResult(row, sessionId, null, Payment.EXPIRED, "CHECKOUT_EXPIRED", false);
+        if ("unpaid".equals(paymentState) && Set.of("open", "complete").contains(checkoutState)) {
+            String code = text(intentNode.path("last_payment_error").path("code"));
+            if ("checkout.session.async_payment_failed".equals(kind) && "complete".equals(checkoutState))
+                return sessionResult(row, sessionId, null, Payment.FAILED,
+                        failureCode(code, "STRIPE_ASYNC_PAYMENT_FAILED"), false);
+            return sessionResult(row, sessionId, null, Payment.PENDING, null, true);
+        }
+        throw mismatch();
+    }
+
+    private StripePaymentService.Resolution sessionResult(Order row, String sessionId, String intent, Payment status,
+                                                          String failure, boolean pending) {
+        Runnable write = () -> tx.executeWithoutResult(transaction -> {
+            var current = lockOrder(row);
+            if (current.session() != null && !current.session().equals(sessionId)
+                    || current.intent() != null && intent != null && !current.intent().equals(intent)) throw mismatch();
+            // Provider-confirmed payment wins over any previously observed failure or expiration.
+            if ("PAID".equals(current.status()) || CHECKOUT_TERMINAL.contains(current.status()) && status != Payment.PAID) return;
+            db.update("""
+                    UPDATE distribution_payment SET session_id=?,intent_id=?,status=?,failure_code=?,checked_at=CURRENT_TIMESTAMP(6)
+                    WHERE order_id=?
+                    """, sessionId, intent, status.name(), failure, current.id());
+            if (status != Payment.PENDING) distribution.recordVerifiedPayment(current.owner(), current.id(), status);
+        });
+        return new StripePaymentService.Resolution(true, "distribution-session:" + sessionId + ":" + status,
+                write, row.owner(), pending);
+    }
+
+    StripePaymentService.Resolution reconcileRefund(JsonNode refund, String intent) {
+        var rows = db.query(SELECT + "intent_id=? AND " + SCOPE, DistributionPayments::readOrder,
+                intent, stripe.provider(), stripe.merchantId(), stripe.environment());
+        if (rows.isEmpty()) return null; // A refund preceding its paid callback is retried by the shared inbox.
+        var row = rows.get(0);
+        String id = text(refund.path("id"));
+        long amount = refund.path("amount").asLong(-1);
+        if (!"PAID".equals(row.status()) || !id.matches("re_[A-Za-z0-9_]{1,124}")
+                || !refund.path("amount").isIntegralNumber() || amount <= 0 || amount > row.amount()
+                || !row.currency().equalsIgnoreCase(text(refund.path("currency")))) throw mismatch();
+        String status = switch (text(refund.path("status"))) {
+            case "pending", "requires_action" -> "PENDING";
+            case "succeeded" -> "SUCCEEDED";
+            case "failed", "canceled" -> "FAILED";
+            default -> throw mismatch();
+        };
+        boolean reversesSuccess = "FAILED".equals(status) && "SUCCEEDED".equals(refundStatus(row, id));
+        if (reversesSuccess) {
+            String charge = identifier(refund.path("charge"));
+            String withdrawal = identifier(refund.path("balance_transaction"));
+            String reversal = identifier(refund.path("failure_balance_transaction"));
+            if (charge.isBlank() || withdrawal.isBlank() || reversal.isBlank())
+                return StripePaymentService.Resolution.pending("distribution-refund-awaiting-return:" + id, () -> {}, row.owner());
+            StripeRefundReturnProof.verify(stripe.isLive(), id, intent, amount, row.currency(), row.amount(), refund,
+                    stripe.retrieveCharge(charge), stripe.retrieveBalanceTransaction(withdrawal),
+                    stripe.retrieveBalanceTransaction(reversal));
+        }
+        return new StripePaymentService.Resolution(true, "distribution-refund:" + id + ":" + status,
+                () -> applyRefund(row, id, amount, status, reversesSuccess), row.owner(), "PENDING".equals(status));
+    }
+
+    private String refundStatus(Order row, String id) {
+        return db.queryForList("SELECT status FROM distribution_refund WHERE refund_id=? AND " + SCOPE, String.class,
+                id, row.provider(), row.merchant(), row.environment()).stream().findFirst().orElse("");
+    }
+
+    RefundCheck verifiedRefund(Order order, String id) {
+        if (!"PAID".equals(order.status()) || order.intent() == null)
+            throw DistributionPaymentFinance.conflict("订单没有已核验的付款。");
+        try {
+            if (currentScope(order)) {
+                if (!stripeEnabled || !id.matches("re_[A-Za-z0-9_]{1,124}"))
+                    throw DistributionPaymentFinance.conflict("请填写当前商户的 Stripe 退款编号。");
+                JsonNode proof = stripe.retrieveRefund(id);
+                String intent = reference(proof.path("payment_intent"));
+                if (intent.isBlank()) {
+                    String charge = reference(proof.path("charge"));
+                    if (!charge.isBlank()) intent = reference(stripe.retrieveCharge(charge).path("payment_intent"));
+                }
+                if (!id.equals(text(proof.path("id"))) || !order.intent().equals(intent))
+                    throw DistributionPaymentFinance.conflict("回执与原支付交易不一致。");
+                var result = reconcileRefund(proof, intent);
+                if (result != null) return new RefundCheck(proof.path("amount").asLong(), result.apply());
+            } else if (order.provider().startsWith("PAYPAL_") && id.matches("[A-Za-z0-9]{1,32}")
+                    && attempts != null && attempts.getIfAvailable() != null) {
+                var proof = attempts.getObject().verifiedPayPalRefund(order.owner(), order.id(), id);
+                String status = switch (proof.state()) {
+                    case "COMPLETED" -> "SUCCEEDED";
+                    case "PENDING" -> "PENDING";
+                    case "FAILED", "CANCELLED" -> "FAILED";
+                    default -> throw mismatch();
+                };
+                if (proof.amount() <= 0 || proof.amount() > order.amount()) throw mismatch();
+                return new RefundCheck(proof.amount(), () -> applyRefund(order, id, proof.amount(), status, false));
+            }
+        } catch (ResponseStatusException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw DistributionPaymentFinance.conflict("无法核验退款回执，请核对编号与原支付渠道。");
+        }
+        throw DistributionPaymentFinance.conflict("当前支付商户不可核对该退款回执。");
+    }
+
+    private static String reference(JsonNode value) { return text(value.isObject() ? value.path("id") : value); }
+
+    private void applyRefund(Order row, String id, long amount, String status, boolean verifiedReversal) {
+        tx.executeWithoutResult(transaction -> {
+            var current = lockOrder(row);
+            String old = refundStatus(current, id);
+            if (old.isEmpty()) {
+                db.update("""
+                        INSERT INTO distribution_refund (provider,merchant,environment,refund_id,order_id,amount_minor,status,updated_at)
+                        VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP(6))
+                        """, row.provider(), row.merchant(), row.environment(), id, row.id(), amount, status);
+            } else {
+                var persisted = db.queryForMap("SELECT order_id,amount_minor FROM distribution_refund WHERE refund_id=? AND " + SCOPE,
+                        id, row.provider(), row.merchant(), row.environment());
+                if (!row.id().equals(persisted.get("order_id")) || ((Number) persisted.get("amount_minor")).longValue() != amount)
+                    throw mismatch();
+                if (old.equals(status) || "FAILED".equals(old) || "PENDING".equals(status)
+                        || "SUCCEEDED".equals(old) && !verifiedReversal) return;
+                db.update("UPDATE distribution_refund SET status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE refund_id=? AND " + SCOPE,
+                        status, id, row.provider(), row.merchant(), row.environment());
+            }
+            finance.refresh(current);
+        });
+    }
+
+    public java.util.Map<PaymentIssue, Long> todoCounts() {
+        var issues = PaymentIssue.values();
+        String columns = java.util.Arrays.stream(issues)
+                .map(issue -> "COUNT(CASE WHEN " + issue.predicate + " THEN 1 END)")
+                .collect(java.util.stream.Collectors.joining(", "));
+        return db.queryForObject("SELECT " + columns + " FROM distribution_payment p", (row, n) -> {
+            var counts = new java.util.EnumMap<PaymentIssue, Long>(PaymentIssue.class);
+            for (int column = 0; column < issues.length; column++) counts.put(issues[column], row.getLong(column + 1));
+            return counts;
+        });
+    }
+
+    public List<PaymentOperationsView.Order> search(String q, String status, String refund, PaymentIssue issue, int page) {
+        String problem = issue == null ? "" : " AND (" + issue.predicate + ") ";
+        boolean multi = attempts != null && attempts.getIfAvailable() != null;
+        String select = multi
+                ? "SELECT p.*, COALESCE(a.actual_method,a.method) AS checkout_method FROM distribution_payment p"
+                    + " LEFT JOIN distribution_payment_attempt a ON a.id=p.active_attempt_id"
+                : "SELECT p.* FROM distribution_payment p";
+        return db.query(select + """
+                 WHERE (?='' OR p.order_id=? OR p.creator_id=?) AND (?='' OR p.status=?) AND (?='' OR p.refund_status=?)
+                """ + problem + """
+                ORDER BY p.created_at DESC,p.order_id DESC LIMIT 20 OFFSET ?
+                """, (rs, n) -> new PaymentOperationsView.Order(rs.getString("order_id"), rs.getString("creator_id"),
+                channel(multi ? rs.getString("checkout_method") : null), rs.getString("status"), BigDecimal.valueOf(rs.getLong("amount_minor"), 2),
+                rs.getString("currency"), rs.getString("failure_code"), rs.getTimestamp("created_at").toInstant(),
+                rs.getString("refund_status"), BigDecimal.valueOf(rs.getLong("refunded_minor"), 2), rs.getString("intent_id")),
+                q, q, q, status, status, refund, refund, page * 20);
+    }
+
+    private static String channel(String method) {
+        if (method == null) return "STRIPE_WECHAT_PAY";
+        return "PAYPAL".equals(method) ? method : "STRIPE_" + method;
+    }
+
+    private boolean hasMultichannelAttempt(String id) {
+        try {
+            return !db.queryForList("SELECT active_attempt_id FROM distribution_payment WHERE order_id=? AND active_attempt_id IS NOT NULL", id).isEmpty();
+        } catch (org.springframework.jdbc.BadSqlGrammarException beforeMigration) {
+            String state = beforeMigration.getSQLException().getSQLState();
+            if ("42S22".equals(state) || "42122".equals(state)) return false;
+            throw beforeMigration;
+        }
+    }
+
+    boolean hasLinkedCheckout(String owner, String id) {
+        var row = owned(owner, id);
+        return "PENDING".equals(row.status()) && row.session() != null;
+    }
+
+    private Order owned(String owner, String id) {
+        return db.query(SELECT + "order_id=? AND creator_id=?", DistributionPayments::readOrder,
+                id, owner).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private boolean currentScope(Order row) {
+        return row.provider().equals(stripe.provider()) && row.merchant().equals(stripe.merchantId())
+                && row.environment().equals(stripe.environment());
+    }
+
+    Order lockOrder(Order row) {
+        lockCreator(row.owner());
+        return db.query(SELECT + "order_id=? AND creator_id=? AND " + SCOPE + " FOR UPDATE", DistributionPayments::readOrder,
+                row.id(), row.owner(), row.provider(), row.merchant(), row.environment()).stream().findFirst()
+                .orElseThrow(DistributionPayments::mismatch);
+    }
+
+    void lockCreator(String owner) {
+        if (db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE", owner).isEmpty())
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+    }
+
+    void requireVerifiedIdentity(String owner) {
+        var identities = db.queryForObject("""
+                SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?)
+                     + (SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)
+                """, Integer.class, owner, owner);
+        if (identities == null || identities == 0) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请先登录账号。");
+    }
+
+    boolean acceptingNewOrders() { return accepting; }
+    boolean stripePurchasingReady() { return stripeEnabled && settlement.getObject().schemaReady(); }
+
+    private void requireAccepting() {
+        if (!acceptingNewOrders() || !stripePurchasingReady())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "全球发行收款暂未开放。");
+    }
+
+    private boolean stripeMode(JsonNode fact) {
+        return fact.path("livemode").isBoolean() && fact.path("livemode").asBoolean() == stripe.isLive();
+    }
+
+    private static Order readOrder(ResultSet rs, int row) throws SQLException {
+        return new Order(rs.getString("order_id"), rs.getString("creator_id"), rs.getString("provider"),
+                rs.getString("merchant"), rs.getString("environment"), rs.getString("currency"),
+                rs.getLong("amount_minor"), rs.getString("status"), rs.getString("session_id"),
+                rs.getString("intent_id"), rs.getTimestamp("created_at").toInstant());
+    }
+
+    private static String identifier(JsonNode value) { return value.isString() ? text(value) : text(value.path("id")); }
+    private static String text(JsonNode value) { return value.asString(""); }
+    private static String failureCode(String code, String fallback) {
+        return code.matches("[A-Za-z0-9_]{1,80}") ? code : fallback;
+    }
+    private static IllegalStateException mismatch() { return new IllegalStateException("Verified distribution payment mismatch"); }
+}

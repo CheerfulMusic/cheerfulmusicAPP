@@ -34,6 +34,7 @@ public final class StripeCheckoutGateway {
         .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final ObjectMapper json;
     private final HttpClient http;
+    private final LocalTransport localTransport;
     private volatile boolean accountVerified;
     private volatile String verifiedCountry = "";
     private volatile boolean verifiedChargesEnabled;
@@ -49,7 +50,30 @@ public final class StripeCheckoutGateway {
 
     @org.springframework.beans.factory.annotation.Autowired
     public StripeCheckoutGateway(ObjectMapper json) { this(json, HTTP); }
-    StripeCheckoutGateway(ObjectMapper json, HttpClient http) { this.json = json; this.http = java.util.Objects.requireNonNull(http); }
+    StripeCheckoutGateway(ObjectMapper json, HttpClient http) {
+        this.json = json;
+        this.http = java.util.Objects.requireNonNull(http);
+        this.localTransport = null;
+    }
+    StripeCheckoutGateway(ObjectMapper json, LocalTransport localTransport, String accountId, String webhookSecret) {
+        this.json = json;
+        this.http = null;
+        this.localTransport = java.util.Objects.requireNonNull(localTransport);
+        this.environment = "sandbox";
+        this.accountId = accountId;
+        this.webhookSecret = webhookSecret;
+        this.apiKey = "sk_test_local_release_fixture";
+        this.successUrl = "";
+        this.cancelUrl = "";
+        this.businessCountry = "GB";
+    }
+
+    @FunctionalInterface
+    interface LocalTransport {
+        JsonNode send(String method, String path, Map<String, String> fields);
+    }
+
+    boolean acceptsLocalCallbacks() { return localTransport != null && configured() && !isLive(); }
 
     public boolean configured() {
         boolean sandbox = "sandbox".equalsIgnoreCase(environment)
@@ -103,6 +127,22 @@ public final class StripeCheckoutGateway {
         fields.put("cancel_url",returnUrl(false));
         verifyNewPurchase(checkoutMethod,currency);
         return post("/checkout/sessions", fields, "checkout-session:" + orderId);
+    }
+
+    JsonNode createDistributionSession(String orderId, long amountMinor, String currency) {
+        return createDistributionAttempt(orderId, DistributionPayments.REFERENCE_PREFIX + orderId,
+                amountMinor, currency, "wechat_pay");
+    }
+
+    JsonNode createDistributionAttempt(String orderId, String reference, long amountMinor, String currency, String method) {
+        verifyNewPurchase(method, currency);
+        var fields = sessionFields(reference, "Music release distribution", BigDecimal.valueOf(amountMinor, 2), currency, method);
+        String origin = URI.create(returnUrl(true).replace("{CHECKOUT_SESSION_ID}", "session-placeholder"))
+                .resolve("/").toString();
+        String orderPage = origin + "distribution/orders/" + orderId + "/apply";
+        fields.put("success_url", orderPage + "?checkout=return");
+        fields.put("cancel_url", orderPage + "?checkout=cancel");
+        return post("/checkout/sessions", fields, "checkout-session:" + reference);
     }
 
     /** Reject a definitely unsupported purchase before the caller reserves a local order. */
@@ -185,6 +225,11 @@ public final class StripeCheckoutGateway {
         // balance_transactions is already an array of objects, not an expandable list.
         return get("/disputes/" + safeId(disputeId), "expand%5B%5D=charge");
     }
+    JsonNode retrievePaymentIntent(String id) {
+        verifyAccount();
+        return get("/payment_intents/" + safeId(id), "expand%5B%5D=latest_charge");
+    }
+
     public JsonNode retrieveCharge(String chargeId) {
         verifyAccount();
         return get("/charges/" + safeId(chargeId), null);
@@ -233,16 +278,19 @@ public final class StripeCheckoutGateway {
 
     private JsonNode get(String path, String query) {
         requireConfigured();
+        if (localTransport != null) return localTransport.send("GET", path, Map.of());
         return send("GET", path + (query == null ? "" : "?" + query), null, null);
     }
 
     private JsonNode post(String path, Map<String, String> fields, String idempotencyKey) {
+        if (localTransport != null) return localTransport.send("POST", path, fields);
         String form = fields.entrySet().stream().map(e -> encode(e.getKey()) + "=" + encode(e.getValue()))
             .collect(java.util.stream.Collectors.joining("&"));
         return send("POST", path, form, idempotencyKey);
     }
 
     private JsonNode send(String method, String path, String form, String idempotencyKey) {
+        if (localTransport != null) return localTransport.send(method, path, Map.of());
         try {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("https://api.stripe.com/v1" + path))
                 .timeout(Duration.ofSeconds(25)).header("Authorization", "Bearer " + apiKey)

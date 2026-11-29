@@ -51,7 +51,7 @@ class CreationQuoteIntegrationTest {
             if (!tables.next()) {
                 assertEquals("H2",connection.getMetaData().getDatabaseProductName(),"MySQL must install the migration through Flyway");
                 new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-                        new org.springframework.core.io.ClassPathResource("db/migration/V62__creation_quotes.sql")).execute(db.getDataSource());
+                        new org.springframework.core.io.ClassPathResource("db/migration/V63__creation_quotes.sql")).execute(db.getDataSource());
             }
         }
         csrf=field(send("/api/public/csrf",null,null),"token");

@@ -6,6 +6,8 @@ import { homePaths } from '../../shared/i18n/home-seo'
 import { discoverPaths } from '../../shared/i18n/site-seo'
 import { siteGuidePaths } from '../../shared/i18n/site-guides'
 import SeoLanding from '../layouts/SeoLanding.vue'
+import { distributionAvailable } from '../../modules/distribution/api'
+import { newYorkSummit } from '../../modules/music-events/event'
 
 export const router = createRouter({
   history: platform.kind === 'web' ? createWebHistory() : createWebHashHistory(),
@@ -23,11 +25,23 @@ export const router = createRouter({
       { path: '/listen/:token?', name: 'native-listen', component: () => import('../../platform/native/NativeListeningPage.vue') },
     ]),
     { path: platform.kind === 'web' ? '/' : '/home', name: 'home', alias: platform.kind === 'web' ? homePaths['zh-CN'] : undefined, component: () => import('../../modules/home/pages/PremiumHomePage.vue') },
+    ...(platform.kind === 'web' ? [{
+      path: newYorkSummit.path,
+      name: 'music-event',
+      component: () => import('../../modules/music-events/EventPage.vue'),
+      props: { event: newYorkSummit },
+    }] : []),
     { path: '/create', name: 'studio', component: () => import('../../modules/studio/pages/DraftStudioPage.vue') },
     { path: '/create/photo', name: 'photo-studio', component: () => import('../../modules/studio/pages/PhotoStudioPage.vue') },
     { path: '/agent', name: 'agent', component: () => import('../../modules/agent/pages/AgentStudioPage.vue') },
     { path: '/works', name: 'works', component: () => import('../../modules/works/pages/WorkLibraryPage.vue') },
     { path: '/works/:id', name: 'work-detail', component: () => import('../../modules/works/pages/WorkDetailPage.vue') },
+    ...(distributionAvailable ? [
+      { path: '/distribution', name: 'distribution', component: () => import('../../modules/distribution/DistributionPage.vue') },
+      { path: '/distribution/mine', name: 'distribution-list', component: () => import('../../modules/distribution/DistributionPage.vue') },
+      { path: '/distribution/orders/:id', name: 'distribution-detail', component: () => import('../../modules/distribution/DistributionPage.vue') },
+      { path: '/distribution/orders/:id/apply', name: 'distribution-apply', component: () => import('../../modules/distribution/DistributionPage.vue') },
+    ] : []),
     { path: '/gift/:token', name: 'gift', component: () => import('../../modules/gift/pages/PublicGiftPage.vue') },
     { path: '/account', name: 'identity', component: () => import('../../modules/identity/pages/IdentityPage.vue') },
     { path: '/profile', name: 'artist-profile', component: () => import('../../modules/artist/pages/MyArtistProfilePage.vue') },

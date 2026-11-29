@@ -12,15 +12,19 @@ export const houseSelections = [
 ] as const
 
 const houseTracks = ref<PreviewTrack[]>([])
-let inflight: Promise<void> | undefined
+let inflight: Promise<boolean> | undefined
 
-export function loadHouseRecommendations(): Promise<void> {
+export function loadHouseRecommendations(): Promise<boolean> {
   if (inflight) return inflight
   inflight = (async () => {
+    let ready = true
     const artists = new Set(houseSelections.map(selection => selection.artistId))
     const profiles = new Map(await Promise.all([...artists].map(async artistId => {
       try { return [artistId, await getPublicArtist(artistId)] as const }
-      catch { return [artistId, undefined] as const }
+      catch (cause) {
+        if (!(cause instanceof Error && 'status' in cause && cause.status === 404)) ready = false
+        return [artistId, undefined] as const
+      }
     })))
     houseTracks.value = houseSelections.flatMap(selection => {
       const profile = profiles.get(selection.artistId)
@@ -34,6 +38,7 @@ export function loadHouseRecommendations(): Promise<void> {
         publication: { artistId: selection.artistId, stageName: profile.stageName, song },
       }]
     })
+    return ready
   })().finally(() => { inflight = undefined })
   return inflight
 }

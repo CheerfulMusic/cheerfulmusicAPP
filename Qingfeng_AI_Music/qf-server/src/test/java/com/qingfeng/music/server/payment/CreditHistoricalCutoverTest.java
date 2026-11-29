@@ -142,7 +142,7 @@ class CreditHistoricalCutoverTest {
         assertEquals("HISTORY_SCRIPT_OR_CHECKSUM_MISMATCH", assertThrows(IllegalStateException.class, () -> verifyHistory(reordered, resources)).getMessage());
     }
     @Test void approvedExtensionsMayCoexistWithoutChangingHistoricalSourceVersions() throws Exception {
-        var resources = classpathMigrations(); assertEquals(62, resources.size());
+        var resources = classpathMigrations(); assertEquals(63, resources.size());
         var optional = resources.stream().filter(item -> V47.equals(item.getFilename())).findFirst().orElseThrow();
         try (var stream = optional.getInputStream()) { assertEquals(-48314744, checksum(stream.readAllBytes())); }
         for (int limit : List.of(44, 45)) {
@@ -151,7 +151,7 @@ class CreditHistoricalCutoverTest {
         }
     }
     @Test void lateFeatureResourcesRejectChangesWithTheSameFlywayChecksum() throws Exception {
-        for (int version : List.of(55, 56, 57, 58, 59, 60)) {
+        for (int version : List.of(55, 56, 57, 58, 59, 60, 61, 62, 63)) {
             var resources = classpathMigrations();
             var actual = history(resources, 45);
             var reference = resources.stream().filter(r -> version(r) == version).findFirst().orElseThrow();
@@ -214,7 +214,7 @@ class CreditHistoricalCutoverTest {
         assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",assertThrows(IllegalStateException.class,()->verifyHistory(actual,oldQuote)).getMessage());
         var altered=new ArrayList<>(resources);
         altered.removeIf(r -> version(r)==62);
-        altered.add(resource("V62__creation_quotes.sql","SELECT 1;".getBytes(StandardCharsets.UTF_8)));
+        altered.add(resource("V63__creation_quotes.sql","SELECT 1;".getBytes(StandardCharsets.UTF_8)));
         assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",assertThrows(IllegalStateException.class,()->verifyHistory(actual,altered)).getMessage());
     }
 

@@ -2,34 +2,175 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
-      "controller": "ObservabilityIsolationController",
-      "source": "com/qingfeng/music/server/observability/ObservabilityIsolationController.java",
+      "controller": "SummitController",
+      "source": "com/qingfeng/music/server/summit/SummitController.java",
       "mappingDeclarations": [
-        "@RequestMapping(\"/api/app/observability-isolation\")",
-        "@GetMapping(\"/sql\")",
-        "@GetMapping(\"/external\")",
-        "@PostMapping(\"/tasks\")",
-        "@PostMapping(\"/tasks/{id}/run\")"
+        "@PostMapping(\"/api/public/summit/scan\")",
+        "@GetMapping(\"/api/public/summit/status\")",
+        "@PostMapping(\"/api/app/summit/check-in\")",
+        "@PostMapping(\"/api/app/summit/work\")"
       ],
       "mode": "protocol",
-      "flows": ["isolated observability verification only; disabled outside the guarded isolation profile"]
+      "flows": [
+        "Validate the venue QR, claim event access as a signed-in creator and start an attributed summit work from the event page"
+      ]
     },
     {
-      "controller": "TraceQueryController",
-      "source": "com/qingfeng/music/server/web/app/TraceQueryController.java",
+      "controller": "ImageModerationReviewController",
+      "source": "com/qingfeng/music/server/operations/ImageModerationReviewController.java",
       "mappingDeclarations": [
-        "@RequestMapping(\"/api/app/analytics\")",
-        "@GetMapping(\"/traces\")",
-        "@GetMapping(\"/traces/{traceId}\")",
-        "@GetMapping(\"/trace-consent\")",
-        "@PostMapping(\"/trace-consent\")",
-        "@DeleteMapping(\"/trace-consent\")",
-        "@GetMapping(\"/trace-metrics\")"
+        "@RequestMapping(\"/api/admin/image-reviews\")",
+        "@GetMapping",
+        "@GetMapping(\"/{id}/preview\")",
+        "@PutMapping(\"/{id}\")"
       ],
-      "mode": "native+protocol",
+      "mode": "native",
       "flows": [
-        "restricted request tracing dashboard",
-        "explicit diagnostic consent and withdrawal"
+        "Authorized operations staff preview and resolve queued image moderation decisions"
+      ]
+    },
+    {
+      "controller": "ImageModerationController",
+      "source": "com/qingfeng/music/server/web/app/ImageModerationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/image-reviews\")",
+        "@GetMapping"
+      ],
+      "mode": "native",
+      "flows": [
+        "Read the signed-in creator's image moderation state for profile and release settings"
+      ]
+    },
+    {
+      "controller": "SongMetricsController",
+      "source": "com/qingfeng/music/server/operations/SongMetricsController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/song-metrics\")",
+        "@GetMapping",
+        "@PutMapping(\"/{source}/{id}\")",
+        "@GetMapping(\"/{source}/{id}/history\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Employee-only review and adjustment of public song counters through the operations dashboard"
+      ]
+    },
+    {
+      "controller": "DistributionLocalAcceptanceController",
+      "source": "com/qingfeng/preview/DistributionLocalAcceptanceController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/distribution-acceptance\")",
+        "@GetMapping(\"/status\")",
+        "@PostMapping(\"/orders\")",
+        "@PostMapping(\"/orders/{id}/checkout\")",
+        "@GetMapping(\"/orders/{id}\")",
+        "@GetMapping(\"/orders/{id}/payment\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Local-only distribution acceptance UI backed by isolated fixture services"
+      ]
+    },
+    {
+      "controller": "DistributionReviewController",
+      "source": "com/qingfeng/music/server/operations/DistributionReviewController.java",
+      "mappingDeclarations": [
+        "@RequestMapping({\"/api/admin/distribution\", \"/api/admin/distribution-preview\"})",
+        "@GetMapping(\"/channels\")",
+        "@PutMapping(\"/channels\")",
+        "@GetMapping(\"/todos\")",
+        "@GetMapping(\"/failed-deliveries\")",
+        "@GetMapping(\"/orders\")",
+        "@GetMapping(\"/queue\")",
+        "@GetMapping(\"/orders/{id}\")",
+        "@PutMapping(\"/orders/{id}/review\")",
+        "@PutMapping(\"/orders/{id}/platforms/{platform}\")",
+        "@PutMapping(\"/orders/{id}/platforms/{platform}/receipt\")",
+        "@GetMapping(\"/orders/{id}/platforms/{platform}/mail-draft\")",
+        "@GetMapping(\"/orders/{id}/platforms/{platform}/package\")",
+        "@GetMapping(\"/orders/{id}/files/{kind}\")",
+        "@GetMapping(\"/orders/{id}/comparison/files/{kind}\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Employee-only review of submitted distribution applications and versioned snapshot files"
+      ]
+    },
+    {
+      "controller": "EditorialPublicController",
+      "source": "com/qingfeng/music/server/operations/EditorialPublicController.java",
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/public/editorial/uploads/{id}/audio\")",
+        "@GetMapping(\"/api/public/editorial/uploads/{id}/cover\")",
+        "@GetMapping(\"/api/public/editorial/banner-images/{id}\")",
+        "@GetMapping(\"/api/public/editorial\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Public presentation, CDN playback and covers for visible published editorial tracks"
+      ]
+    },
+    {
+      "controller": "OperationsController",
+      "source": "com/qingfeng/music/server/operations/OperationsController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin\")",
+        "@GetMapping(\"/session\")",
+        "@PostMapping(value=\"/carousel/banner-images\", consumes=\"multipart/form-data\")",
+        "@GetMapping(\"/carousel/banner-images/{id}\")",
+        "@GetMapping(\"/placements\")",
+        "@GetMapping(\"/catalog/tracks\")",
+        "@PostMapping(\"/catalog/resolve\")",
+        "@PostMapping(value = \"/catalog/uploads\", consumes = \"multipart/form-data\")",
+        "@GetMapping(\"/catalog/uploads/{id}/audio\")",
+        "@GetMapping(\"/catalog/uploads/{id}/cover\")",
+        "@GetMapping(\"/catalog/library\")",
+        "@GetMapping(\"/catalog/library/{id}\")",
+        "@GetMapping(\"/catalog/library/{id}/storage\")",
+        "@PostMapping(value = \"/catalog/library/{id}/metadata\", consumes = \"multipart/form-data\")",
+        "@GetMapping(\"/placements/{key}/releases\")",
+        "@PutMapping(\"/placements/{key}/draft\")",
+        "@PostMapping(\"/placements/{key}/import\")",
+        "@GetMapping(\"/placements/{key}/publication-check\")",
+        "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
+        "@GetMapping(\"/payments\")",
+        "@GetMapping(\"/distribution/payments\")",
+        "@GetMapping(\"/distribution/payment-todos\")",
+        "@GetMapping(\"/distribution/payments/{id}\")",
+        "@PostMapping(\"/distribution/payments/{id}/refunds\")",
+        "@PutMapping(\"/distribution/payments/{id}/refunds/{refund}/review\")",
+        "@PutMapping(\"/distribution/payments/{id}/refunds/{refund}/receipt\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Employee-only editorial and payment views with staff permissions, including private media preview, library updates and publication review"
+      ]
+    },
+    {
+      "controller": "DistributionController",
+      "source": "com/qingfeng/music/server/web/app/DistributionController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/distribution\")",
+        "@GetMapping(\"/payment-options\")",
+        "@GetMapping(\"/catalog\")",
+        "@GetMapping(\"/songs\")",
+        "@PostMapping(\"/orders\")",
+        "@GetMapping(\"/orders\")",
+        "@GetMapping(\"/orders/{id}\")",
+        "@PostMapping(\"/orders/{id}/checkout\")",
+        "@GetMapping(\"/orders/{id}/payment\")",
+        "@PostMapping(\"/orders/{id}/checkout/capture\")",
+        "@PostMapping(\"/orders/{id}/checkout/close\")",
+        "@PostMapping(\"/orders/{id}/simulate-payment\")",
+        "@PostMapping(\"/orders/{id}/cancel-payment\")",
+        "@PutMapping(\"/orders/{id}/draft\")",
+        "@PostMapping(\"/orders/{id}/submit\")",
+        "@PostMapping(path = \"/orders/{id}/files/{kind}\", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)",
+        "@GetMapping(\"/orders/{id}/files/{kind}\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Creator-only distribution orders, hosted checkout, isolated preview payment, private attachments and submission"
       ]
     },
     {
@@ -455,6 +596,7 @@
         "@PostMapping(\"/{asset}/download\")",
         "@GetMapping",
         "@PutMapping(\"/{asset}/note\")",
+        "@PostMapping(\"/{asset}/finalize\")",
         "@DeleteMapping(\"/{asset}\")",
         "@GetMapping(\"/selection\")",
         "@PutMapping(\"/selection\")",
@@ -873,10 +1015,10 @@
       "source": "com/qingfeng/music/server/web/WebPageController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/\")",
-        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\"})",
+        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
-        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\"})",
+        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
         "@GetMapping(\"/zh/\")",
         "@GetMapping({\"/zh\", \"/zh/index.html\", \"/zh-CN\", \"/zh-CN/\", \"/zh-CN/index.html\"})",
         "@GetMapping({\"/en\", \"/en/\", \"/en/index.html\"})",
@@ -977,6 +1119,40 @@
       "flows": [
         "open_feature:gift",
         "open_feature:discover"
+      ]
+    },
+    {
+      "controller": "ObservabilityIsolationController",
+      "source": "com/qingfeng/music/server/observability/ObservabilityIsolationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/observability-isolation\")",
+        "@GetMapping(\"/sql\")",
+        "@GetMapping(\"/external\")",
+        "@GetMapping(\"/async\")",
+        "@PostMapping(\"/tasks\")",
+        "@PostMapping(\"/tasks/{id}/run\")"
+      ],
+      "mode": "protocol",
+      "flows": [
+        "isolated observability verification only; disabled outside the guarded isolation profile"
+      ]
+    },
+    {
+      "controller": "TraceQueryController",
+      "source": "com/qingfeng/music/server/web/app/TraceQueryController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/analytics\")",
+        "@GetMapping(\"/traces\")",
+        "@GetMapping(\"/traces/{traceId}\")",
+        "@GetMapping(\"/trace-consent\")",
+        "@PostMapping(\"/trace-consent\")",
+        "@DeleteMapping(\"/trace-consent\")",
+        "@GetMapping(\"/trace-metrics\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "restricted request tracing dashboard",
+        "explicit diagnostic consent and withdrawal"
       ]
     }
   ]

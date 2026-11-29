@@ -91,9 +91,31 @@ FEATURE_MIGRATION_SHA256 = {
     "V58__wechat_self_card.sql": "4a31e5debd6cd01e17d7827343916f63fea414d985c2416e75b1126af0268e7d",
     "V59__ai_capacity_queue.sql": "9b26469a2be6556b1065a4f89204870caf9655bf6c1cbcfa6ccb8b2806dc99a1",
     "V60__song_finalization.sql": "424009ddd4dc1f4e69e5780bf14dc600d8f638350e351cb63dda7bc6adcc0bcd",
-    "V61__image_moderation.sql": "c16c9700519deb39006646765cf1ce2d8b30d970e280240b883f981512cf6ece",
-    "V62__creation_quotes.sql": "7c0894acd052f0292f07b9fea2e023aedc3b5df1c2e8fff496514effd3bba7ac",
+    "V61__image_moderation.sql": "e0563aed166ae97a66b25e0b794354952e3ae94ad1d22452b51c0aaccb9f670a",
+    "V62__summit_check_in.sql": "5c5fec8b939cf02a8f73a058331d4f2ddb4ed21dc84770f287aad5a035ed5a65",
+    "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
 }
+
+# These resources are applied separately from the canonical Flyway history.
+DIAGNOSTIC_MODULE_MIGRATION = "db/observability/V1__diagnostic_control_metadata.sql"
+MODULE_MIGRATION_SHA256 = {
+    "db/distribution/V1__orders_and_payments.sql": "98980e694278ec106f809c71b762870f6726d6aea9d59c8e8ae7725d308c3091",
+    "db/distribution/V2__operations_workbench.sql": "6dd5d672df3867d1d6b91a7ef45766f13a41a0d66265a2981c0b128e2c2ec38b",
+    "db/distribution/V3__channel_management.sql": "03c34a621974b7524e572c2953c79fb723efa73bb40fd75f8f610118a3c7a8fa",
+    "db/distribution/V4__checkout_attempts.sql": "70c183a5e4eea2238903331ed81c79a5b76a3c396d809a0036efbd57e300a79c",
+    "db/distribution/V5__review_and_delivery_details.sql": "34a5dbf24ae0f53b95df0940a9554716dde53251671dd17bdf878cb12f1ef5fa",
+    "db/distribution/V6__channel_refunds_and_payment_checks.sql": "ec46663117ff19f67cccea3798e9b8d18b2ce3573597f62f0a1f1adc09551d02",
+    "db/distribution/backfill_workbench.mysql.sql": "7d3531e67cd8842062e081084516686bf52d72a67c1aa9b0d8a819bf158b64f9",
+    "db/operations/V1__editorial.sql": "492a7ec994a4c83921b55a32eab447aeec7a1218e78c8a07c544a267b9eea6e1",
+    "db/operations/V2__carousel_banner_images.sql": "967bd425f94d5a0413a5a9bbac343a935b266eadfe1ba0f007525382e5307f25",
+    "db/operations/V3__uploaded_tracks.sql": "406970a531abb83b6e0dd49833154a93645fa4735545d1ced6a044ffa0ead45b",
+    "db/operations/V4__summit_playlist.sql": "d4ab12ccdf65b7d8ad55520b19d26eab6c4d33c04595693e642c94222bc45a59",
+    "db/operations/V5__song_metric_adjustments.sql": "e4814976ccec8dd006a7cfca2341ce46ca28613324d136479440d22e4c767be7",
+    "db/operations/V6__uploaded_track_library.sql": "a9b956176a18823ef2a17c03887fecd2287d860334829cdde25de8f5b739319b",
+    DIAGNOSTIC_MODULE_MIGRATION: "664b4a951baacbc3fd97e23736cbbe671c4f3d6095de2fb6bf28049e139c08d0",
+}
+MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/", "db/observability/")
+LEGACY_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {DIAGNOSTIC_MODULE_MIGRATION}
 
 class GateError(ValueError):
     pass
@@ -187,7 +209,8 @@ def verify_migration_set(normalized):
         ("V59__ai_capacity_queue.sql", "aiCapacityVersion"),
         ("V60__song_finalization.sql", "songFinalizationVersion"),
         ("V61__image_moderation.sql", "imageModerationVersion"),
-        ("V62__creation_quotes.sql", "creationQuoteVersion"),
+        ("V62__summit_check_in.sql", "summitCheckInVersion"),
+        ("V63__creation_quotes.sql", "creationQuoteVersion"),
     ):
         if name not in normalized:
             break
@@ -212,7 +235,7 @@ def verify_migration_set(normalized):
         expected = rollback_expected
         extension = {}
     else:
-        raise GateError("Canonical migration chain must contain core V1..V45 followed by consecutive approved extensions through V62")
+        raise GateError("Canonical migration chain must contain core V1..V45 followed by consecutive approved extensions")
     for name, digest in expected.items():
         if normalized[name] != digest:
             raise GateError("Canonical migration source changed: " + name)
@@ -248,8 +271,17 @@ def inspect_artifact(jar):
                   for n in sorted(names) if n.startswith("BOOT-INF/classes/static/") and not n.endswith("/")}
         sql = {}
         normalized_sql = {}
-        def collect(container):
+        module_sql = {}
+        def collect(container, *, infrastructure=False):
             for n in container.namelist():
+                if n.removeprefix("BOOT-INF/classes/").startswith(MODULE_MIGRATION_DIRS) and n.endswith(".sql"):
+                    if not infrastructure or n not in MODULE_MIGRATION_SHA256 or n in module_sql:
+                        raise GateError("Unexpected module migration resource: " + n)
+                    data = container.read(n)
+                    if normalized_migration_sha(data) != MODULE_MIGRATION_SHA256[n]:
+                        raise GateError("Module migration source changed: " + n)
+                    module_sql[n] = sha(data)
+                    continue
                 is_sql_migration = re.fullmatch(r"V[1-9][0-9]*__[A-Za-z0-9_.-]+\.sql", n.rsplit("/", 1)[-1])
                 production_location = n.startswith("db/migration/V") or "/db/migration/V" in n
                 if is_sql_migration and not production_location:
@@ -269,7 +301,11 @@ def inspect_artifact(jar):
             raise GateError("Multiple infrastructure libraries")
         for name in libraries:
             with checked_zip(z.read(name)) as nested:
-                collect(nested)
+                collect(nested, infrastructure=True)
+        # Keep previously approved rollback artifacts valid; including the pinned
+        # diagnostic SQL resource never authorizes applying that separate stream.
+        if module_sql and set(module_sql) not in (LEGACY_MODULE_MIGRATIONS, set(MODULE_MIGRATION_SHA256)):
+            raise GateError("Incomplete module migration set")
         versions = sorted(int(n.split("__")[0][1:]) for n in sql)
         if not versions or versions != list(range(1, versions[-1] + 1)):
             raise GateError("Missing or noncontiguous migration chain")
@@ -295,7 +331,8 @@ def inspect_artifact(jar):
             raise GateError("Missing or invalid preview content") from None
     return {"jarSha256": sha(raw), "sourceCommit": source,
             "frontendSha256": sha(json_bytes(static)), "migrations": sql,
-            "migrationContract": migration_contract}
+            "migrationContract": migration_contract,
+            **({"moduleMigrations": module_sql} if module_sql else {})}
 
 
 
@@ -330,6 +367,14 @@ def check_build_output(export, source, actual):
     expected_sql = {p.name: sha(p.read_bytes()) for p in sorted(sql_root.glob("V*__*.sql"))}
     if not expected_sql or actual["migrations"] != expected_sql:
         raise GateError("Packaged migrations differ from frozen source")
+    resources = sql_root.parent.parent
+    expected_modules = {
+        p.relative_to(resources).as_posix(): sha(p.read_bytes())
+        for directory in MODULE_MIGRATION_DIRS
+        for p in (resources / directory).rglob("*.sql")
+    }
+    if actual.get("moduleMigrations", {}) != expected_modules:
+        raise GateError("Packaged module migrations differ from frozen source")
     expected_static = {}
     for directory in (export / "Qingfeng_AI_Music/qf-server/src/main/resources/static",
                       export / "Qingfeng_AI_Music_VUE/dist"):
@@ -362,6 +407,8 @@ def verify_contract(jar, contract_path, trusted_sha, expected_source):
     for key in ("jarSha256", "sourceCommit", "frontendSha256", "migrations", "migrationContract"):
         if contract.get(key) != actual[key]:
             raise GateError("Artifact does not match contract: " + key)
+    if contract.get("moduleMigrations", {}) != actual.get("moduleMigrations", {}):
+        raise GateError("Artifact does not match contract: moduleMigrations")
     checks = contract.get("localChecks", {})
     if set(checks) != {"frontendTest", "frontendBuild", "backendVerify"}:
         raise GateError("Required local checks missing")
@@ -568,7 +615,7 @@ def load_isolated_backend_cohort(cache_root, manifest_path):
         raise GateError("Isolated backend database identity or connectivity check failed") from None
     return backend, secrets
 
-def build(workspace, baseline, java_home, cache_root, isolated_mysql_cohort=None):
+def build(workspace, baseline, java_home, cache_root, isolated_mysql_cohort=None, *, enable_distribution=False):
     """Export clean Git source and run offline commands without private files or inherited secrets."""
     workspace = Path(workspace).resolve()
     source = check_source(workspace, baseline)  # Must be first: no build/stop/install before this.
@@ -628,13 +675,15 @@ def build(workspace, baseline, java_home, cache_root, isolated_mysql_cohort=None
         raise GateError("Maven required")
     execute("dependencies", [npm, "ci", "--offline", "--ignore-scripts", "--cache", str(cache_root / "npm")], frontend)
     execute("frontendTest", [npm, "test", "--", "--maxWorkers=4", "--testTimeout=15000"], frontend)
-    execute("frontendBuild", [npm, "run", "build"], frontend)
+    frontend_env = {**env, "VITE_DISTRIBUTION_ENABLED": "true" if enable_distribution else "false"}
+    execute("frontendBuild", [npm, "run", "build"], frontend, child_env=frontend_env)
     metadata = export / "Qingfeng_AI_Music/deploy/release-metadata"
     metadata.mkdir(parents=True, exist_ok=True)
     (metadata / "release-commit.txt").write_text(source["sourceCommit"] + "\n", encoding="utf-8")
     epoch = git(workspace, "show", "-s", "--format=%ct", source["sourceCommit"])
     backend_env = {**env, **backend_settings}
-    execute("backendVerify", [mvn, "-o", "-B", "-ntp", "--settings", str(empty),
+    execute("backendVerify", [mvn, "-o", "-B", "-ntp",
+              "--settings", str(empty), "--global-settings", str(empty),
               "-Dmaven.repo.local=" + str(cache_root / "maven"), "-Duser.home=" + str(home),
               "-Dproject.build.outputTimestamp=" + epoch, "clean", "verify"], export / "Qingfeng_AI_Music",
             child_env=backend_env, redactions=backend_secrets)
@@ -660,7 +709,11 @@ def main():
     p.add_argument("--contract-sha"); p.add_argument("--source")
     p.add_argument("--manifest"); p.add_argument("--java-home"); p.add_argument("--cache-root")
     p.add_argument("--isolated-mysql-cohort")
+    p.add_argument("--enable-distribution", action="store_true",
+                   help="Include the global distribution entry in a specialist build")
     a = p.parse_args()
+    if a.enable_distribution and a.operation != "build":
+        p.error("--enable-distribution applies only to build")
     try:
         if a.operation in {"source", "build"} and not a.baseline:
             raise GateError("Baseline file required")
@@ -669,7 +722,8 @@ def main():
         elif a.operation == "startup": result = check_startup(a.workspace, a.manifest, a.jar)
         else:
             if not a.cache_root: raise GateError("Repository-local dependency cache required")
-            result = build(a.workspace, a.baseline, a.java_home, a.cache_root, a.isolated_mysql_cohort)
+            result = build(a.workspace, a.baseline, a.java_home, a.cache_root, a.isolated_mysql_cohort,
+                           enable_distribution=a.enable_distribution)
         print(json.dumps({"status": "PASS", "scope": a.operation, "result": result}, ensure_ascii=True))
         return 0
     except (GateError, OSError, TypeError, KeyError, zipfile.BadZipFile) as e:

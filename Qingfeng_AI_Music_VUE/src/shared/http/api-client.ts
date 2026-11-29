@@ -9,8 +9,8 @@ export const associatedGuestCreatorId = () => associatedGuest
 export const currentCreatorId = () => creatorId
 export function lastKnownCreatorId() { try { return sessionStorage.getItem('qingfeng.lastCreator') || '' } catch { return '' } }
 export function resetCreatorSession() { sessionPromise = undefined; creatorId = ''; associatedGuest = ''; try {sessionStorage.removeItem('qingfeng.lastCreator')} catch {/* 恢复身份不依赖存储。 */} }
-function endpoint(path: string) {
-  const base = import.meta.env.VITE_API_BASE_URL || (import.meta.env.MODE === 'native' ? 'https://cheerfulmusic.com/api' : '/api')
+type RequestScope = { apiBase: string; csrf?: string }
+function endpoint(path: string, base = import.meta.env.VITE_API_BASE_URL || (import.meta.env.MODE === 'native' ? 'https://cheerfulmusic.com/api' : '/api')) {
   if (platform.kind !== 'web' && !base.startsWith('https://')) throw new Error('App需要配置HTTPS API地址')
   return `${base.replace(/\/$/, '')}/${path.replace(/^\//, '')}`
 }
@@ -19,15 +19,17 @@ function submissionPath(path: string, method: string) {
   const workAction = /^app\/works\/[^/]+\/(?:generations|section-edits|quick-creations(?:\/[^/]+\/retry)?|lyrics\/(?:generate(?:-photo)?|rewrite-line|rewrite-selection|rhyme-line))$/
   return method === 'POST' && (workAction.test(path) || path === 'app/inspiration/rewrite' || path === 'app/music-videos') ? path + '/submit' : path
 }
-export async function requestJson<T>(path: string, method = 'GET', body?: unknown, timeoutMs = 10000, preferAsync = false): Promise<T> {
+export async function requestJson<T>(path: string, method = 'GET', body?: unknown, timeoutMs = 10000, options?: RequestScope | boolean): Promise<T> {
+  const scope = typeof options === 'object' ? options : undefined
+  const token = scope ? scope.csrf : csrf
   const payload = body === undefined ? undefined : JSON.stringify(body)
-  const send = (signal: AbortSignal, receipt?: string) => fetch(endpoint(submissionPath(path,method)), {
+  const send = (signal: AbortSignal, receipt?: string) => fetch(endpoint(scope ? path : submissionPath(path,method), scope?.apiBase), {
     method, credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal,
-    headers: { Accept: 'application/json', ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(preferAsync ? { Prefer: 'respond-async' } : {}),
-      ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }), ...(method !== 'GET' && csrf ? { 'X-XSRF-TOKEN': csrf } : {}),
+    headers: { Accept: 'application/json', ...(!scope && diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(options === true ? { Prefer: 'respond-async' } : {}),
+      ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }), ...(method !== 'GET' && token ? { 'X-XSRF-TOKEN': token } : {}),
       ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, body: payload,
   })
-  try { return await confirmedResponse<T>(path,method,timeoutMs,send) }
+  try { return await confirmedResponse<T>(path,method,timeoutMs,send,!scope) }
   catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw new ApiError('请求超时，请检查网络后重试；不要连续重复提交。', 408)
     if (error instanceof TypeError) throw new ApiError('无法连接服务，请检查本地服务和网络连接。', 0)
@@ -41,12 +43,12 @@ const creationItems = {
 } as const
 
 async function confirmedResponse<T>(path: string, method: string, timeoutMs: number,
-    send: (signal: AbortSignal, receipt?: string) => Promise<Response>): Promise<T> {
+    send: (signal: AbortSignal, receipt?: string) => Promise<Response>, allowConfirmation = true): Promise<T> {
   async function read(receipt?: string) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const response = await send(controller.signal,receipt)
-      if (!receipt && method === 'POST' && response.status === 428) {
+      if (allowConfirmation && !receipt && method === 'POST' && response.status === 428) {
         const data = await response.clone().json().catch(() => null)
         if (data?.code === 'CREATION_QUOTE_REQUIRED') return { kind: 'offer' as const, quote: data.quote }
       }
@@ -100,14 +102,15 @@ async function decodeResponse<T>(response:Response,path:string,method:string):Pr
   return data as T
 }
 function invalidResponse(){return new ApiError('服务响应不完整，操作结果尚未确认，请先刷新核对，不要重复提交。',0,'INVALID_RESPONSE')}
-export async function uploadForm<T>(path: string, body: FormData, preferAsync = false): Promise<T> {
-  await ensureCreator()
+export async function uploadForm<T>(path: string, body: FormData, options?: RequestScope | boolean): Promise<T> {
+  const scope = typeof options === 'object' ? options : undefined
+  if (!scope) await ensureCreator()
   try{
-    return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => fetch(endpoint(submissionPath(path,'POST')), {
+    return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => fetch(endpoint(scope ? path : submissionPath(path,'POST'), scope?.apiBase), {
       method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body,
-      headers: { 'X-XSRF-TOKEN': csrf, ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(preferAsync ? { Prefer: 'respond-async' } : {}),
+      headers: { 'X-XSRF-TOKEN': scope ? scope.csrf ?? '' : csrf, ...(!scope && diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(options === true ? { Prefer: 'respond-async' } : {}),
         ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, signal,
-    }))
+    }),!scope)
   }catch(error){
     if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))throw new ApiError('请求超时，请检查网络后重试；不要连续重复提交。',408)
     if(error instanceof TypeError)throw new ApiError('无法连接服务，请检查本地服务和网络连接。',0)

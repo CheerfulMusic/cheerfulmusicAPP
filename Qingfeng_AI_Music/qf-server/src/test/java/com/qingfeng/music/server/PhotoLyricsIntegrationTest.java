@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
     "qingfeng.lyrics.photo.enabled=true", "qingfeng.providers.ark.api-key=offline-test",
     "qingfeng.credits.enabled=true", "qingfeng.credits.lyrics-cost=5",
-    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V62__creation_quotes.sql",
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V63__creation_quotes.sql",
     "spring.datasource.url=jdbc:h2:mem:photo_lyrics;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "qingfeng.generation.enabled=true", "qingfeng.invite-gate.enabled=false"
 })
@@ -159,6 +159,7 @@ class PhotoLyricsIntegrationTest {
 
         var created=upload(session,root,key,png);
         String revision=field(created,"id");
+        assertEquals("海边",field(created,"title"));
         assertFalse(JSON.readTree(created.body()).path("confirmed").asBoolean());
         assertEquals("DOUBAO",field(created,"source"));
         assertEquals("ABCD",field(created,"templateId"));
@@ -175,7 +176,9 @@ class PhotoLyricsIntegrationTest {
         var generate=Map.of("revisionId",revision,"requestKey",UUID.randomUUID().toString());
         assertEquals(409,call(session,"POST",root+"/generations",generate).statusCode());
         assertEquals(200,call(session,"POST",root+"/lyrics/"+revision+"/confirm",Map.of()).statusCode());
-        String task=field(call(session,"POST",root+"/generations",generate),"id");
+        var generation=call(session,"POST",root+"/generations",generate);
+        String task=field(generation,"id");
+        assertEquals("海边",field(generation,"title"));
         var snapshot=call(session,"GET",root+"/generations/"+task+"/music-settings",null);
         assertTrue(field(snapshot,"style").contains(ARRANGEMENT));
     }

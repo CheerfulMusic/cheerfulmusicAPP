@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>员工登录 · Cheerful Music</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+      color: #24211f;
+      background: #f5f4f2;
+      --accent: #bd3e29;
+      --line: #e4ded8;
+      --muted: #645e5a;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .login {
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: center;
+      min-height: 100vh;
+      min-height: 100svh;
+      padding: 36px clamp(24px, 5.5vw, 96px);
+    }
+    .ribbon {
+      position: absolute;
+      inset: 50% auto auto 0;
+      z-index: -1;
+      width: 55%;
+      height: auto;
+      transform: translateY(-50%);
+      pointer-events: none;
+    }
+    .card {
+      grid-column: 2;
+      justify-self: center;
+      width: min(100%, 444px);
+      padding: clamp(24px, 3.6vw, 48px);
+      border: 1px solid #eeebe8;
+      border-radius: 14px;
+      background: #fff;
+      box-shadow: 0 12px 40px rgb(50 30 22 / 4%);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 20px; letter-spacing: -.035em; }
+    .wave { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 31px; }
+    .wave i { width: 4px; height: 10px; border-radius: 4px; background: var(--accent); }
+    .wave i:nth-child(2), .wave i:nth-child(4) { height: 18px; }
+    .wave i:nth-child(3) { height: 29px; }
+    h1 { margin: 26px 0 7px; font-size: clamp(27px, 3vw, 34px); line-height: 1.2; letter-spacing: -.035em; }
+    .intro { margin: 0 0 25px; color: var(--muted); font-size: 14px; }
+    form { display: grid; gap: 16px; }
+    label { display: grid; gap: 7px; font-size: 14px; font-weight: 650; }
+    .field {
+      width: 100%;
+      min-height: 46px;
+      padding: 10px 13px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: #fff;
+      color: inherit;
+      font: 400 16px/1.4 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    .field::placeholder { color: #746f6b; }
+    .field:focus { border-color: var(--accent); outline: 3px solid #f8dfd8; }
+    .error { margin: 0; padding: 10px 12px; border-radius: 7px; color: #96291f; background: #fbeae6; font-size: 14px; }
+    button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      min-height: 48px;
+      margin-top: 4px;
+      padding: 9px 14px;
+      border: 0;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: #a93422; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .help { margin: 22px 0 0; color: var(--muted); text-align: center; font-size: 13px; }
+    @media (max-width: 760px) {
+      .login { grid-template-columns: minmax(0, 1fr); padding: 24px 18px; }
+      .card { grid-column: 1; }
+      .ribbon { width: 100%; opacity: .5; }
+    }
+  </style>
+</head>
+<body>
+  <main class="login">
+    <canvas class="ribbon" width="1200" height="490" aria-hidden="true"></canvas>
+    <section class="card" aria-labelledby="login-heading">
+      <div class="brand"><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Cheerful Music</div>
+      <h1 id="login-heading">员工登录</h1>
+      <p class="intro">使用本机管理员账号进入运营后台</p>
+      <form method="post" action="{{loginPath}}">
+        <input type="hidden" name="{{csrfName}}" value="{{csrfValue}}">
+        {{error}}
+        <label>账号<input class="field" name="username" autocomplete="username" placeholder="请输入账号" required></label>
+        <label>密码<input class="field" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required></label>
+        <button type="submit">登录<span aria-hidden="true">→</span></button>
+      </form>
+      <p class="help">遇到登录问题？请联系管理员。</p>
+    </section>
+  </main>
+  <script>
+    const wave = document.querySelector('.ribbon').getContext('2d')
+    if (wave) {
+      const color = wave.createLinearGradient(0, 0, 1200, 0)
+      color.addColorStop(0, 'rgba(225, 92, 67, .76)')
+      color.addColorStop(.44, 'rgba(225, 92, 67, .53)')
+      color.addColorStop(1, 'rgba(225, 92, 67, 0)')
+      wave.strokeStyle = color
+      wave.lineWidth = 1.7
+      for (let line = 0; line < 9; line++) {
+        wave.globalAlpha = 1 - line * .065
+        wave.beginPath()
+        wave.moveTo(-15, 232 + line * 15)
+        wave.bezierCurveTo(125, 67 + line * 20, 260, -7 + line * 24, 395, 229 + line * 8)
+        wave.bezierCurveTo(525, 462 + line * 4, 624, 413 + line * 7, 773, 304 + line * 8)
+        wave.bezierCurveTo(896, 213 + line * 9, 1022, 176 + line * 13, 1210, 298 + line * 10)
+        wave.stroke()
+      }
+    }
+  </script>
+</body>
+</html>

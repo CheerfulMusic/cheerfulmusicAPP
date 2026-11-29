@@ -25,11 +25,14 @@ public class DiscoverSongService {
     private static final int PAGE_SIZE = 20;
     private final ArtistProfileService profiles;
     private final JdbcTemplate db;
+    private final com.qingfeng.music.server.operations.SongMetricAdjustments metrics;
     private volatile boolean communityReady;
 
-    public DiscoverSongService(ArtistProfileService profiles, JdbcTemplate db) {
+    public DiscoverSongService(ArtistProfileService profiles, JdbcTemplate db,
+                               com.qingfeng.music.server.operations.SongMetricAdjustments metrics) {
         this.profiles = profiles;
         this.db = db;
+        this.metrics = metrics;
     }
 
     public record Likes(long count, boolean liked) {}
@@ -185,10 +188,11 @@ public class DiscoverSongService {
     }
 
     private Likes likes(String song, long version, String viewer) {
+        var adjustment = metrics.get(com.qingfeng.music.server.operations.SongMetricAdjustments.Source.RELEASE, song);
         return db.queryForObject("""
                 SELECT COUNT(*),COUNT(CASE WHEN creator_id=? THEN 1 END)
                 FROM discover_song_like WHERE release_id=? AND release_version=?
-                """, (rs, row) -> new Likes(rs.getLong(1), rs.getLong(2) != 0), viewer, song, version);
+                """, (rs, row) -> new Likes(Math.max(0, rs.getLong(1) + adjustment.likesOffset()), rs.getLong(2) != 0), viewer, song, version);
     }
 
     private long commentCount(String song, long version) {

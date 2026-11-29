@@ -127,7 +127,8 @@ class WebErrorPageIntegrationTest {
 
     @Test void privateAppEntryUrlsKeepTheirSpaAndExcludeItFromSearch() throws Exception {
         for (String path : List.of("/account", "/works", "/works/example", "/profile",
-                "/recharge", "/analytics", "/create", "/create/photo", "/agent", "/index.html")) {
+                "/recharge", "/analytics", "/create", "/create/photo", "/agent", "/index.html",
+                "/distribution", "/distribution/mine", "/distribution/orders/example", "/distribution/orders/example/apply")) {
             var response = get(path, "text/html");
             assertEquals(200, response.statusCode(), path);
             assertEquals("noindex", response.headers().firstValue("X-Robots-Tag").orElse(""), path);

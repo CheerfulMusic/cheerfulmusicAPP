@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 使用真实数据库与真实积分账本，不使用 mock 替代验收。
  */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"spring.datasource.url=jdbc:h2:mem:rewrite_credits;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V62__creation_quotes.sql",
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V63__creation_quotes.sql",
     "qingfeng.credits.enabled=true","qingfeng.credits.rewrite-cost=1","qingfeng.credits.rewrite-free-per-day=2",
     "qingfeng.inspiration.rewrite.enabled=true"})
 @ActiveProfiles("test") @Import(RewriteCreditsIntegrationTest.Offline.class)

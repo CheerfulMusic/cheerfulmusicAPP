@@ -23,18 +23,12 @@ CREATE TABLE image_moderation (
       FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'creator' AND COLUMN_NAME = 'id'
 ) */;
-
 /*!80000 PREPARE qf_image_review_creator_ddl FROM @qf_image_review_creator_column */;
-
 /*!80000 EXECUTE qf_image_review_creator_ddl */;
-
 /*!80000 DEALLOCATE PREPARE qf_image_review_creator_ddl */;
-
 /*!80000 SET @qf_image_review_creator_column = NULL */;
 
 ALTER TABLE image_moderation
     ADD CONSTRAINT fk_image_moderation_creator FOREIGN KEY (creator_id) REFERENCES creator(id);
-
 CREATE INDEX image_moderation_target ON image_moderation (creator_id, target_id, kind, queue_position);
-
 CREATE INDEX image_moderation_pending ON image_moderation (status, queue_position);

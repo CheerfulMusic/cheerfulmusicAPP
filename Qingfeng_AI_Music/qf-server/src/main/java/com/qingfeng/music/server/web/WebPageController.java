@@ -36,7 +36,7 @@ public class WebPageController {
         return catalogLanding("home.html", true, true);
     }
 
-    @GetMapping({"/artist/{id}","/artist/{id}/albums/{album}"})
+    @GetMapping({"/artist/{id}","/artist/{id}/albums/{album}","/newyork"})
     public String publicAppPage() {
         return "forward:/index.html";
     }
@@ -72,7 +72,8 @@ public class WebPageController {
                 .header("X-Robots-Tag", "noindex").body(body);
     }
 
-    @GetMapping({"/create","/create/photo","/works","/works/{id}","/account","/profile","/recharge","/analytics","/agent"})
+    @GetMapping({"/create","/create/photo","/works","/works/{id}","/account","/profile","/recharge","/analytics","/agent",
+            "/distribution","/distribution/mine","/distribution/orders/{order}","/distribution/orders/{order}/apply"})
     public String privateAppPage(HttpServletResponse response) {
         response.setHeader("X-Robots-Tag", "noindex");
         return "forward:/index.html";

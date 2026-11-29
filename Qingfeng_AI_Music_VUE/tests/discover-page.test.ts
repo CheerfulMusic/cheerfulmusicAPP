@@ -9,13 +9,14 @@ import { setLocale } from '../src/shared/i18n'
 import type { PlayableTrack } from '../src/shared/player/store'
 
 const mocks = vi.hoisted(() => ({
-  invite: vi.fn(), list: vi.fn(), shelves: vi.fn(), profile: vi.fn(), record: vi.fn(), queue: vi.fn(), toggle: vi.fn(),
+  invite: vi.fn(), list: vi.fn(), shelves: vi.fn(), profile: vi.fn(), record: vi.fn(), queue: vi.fn(), toggle: vi.fn(), editorial: vi.fn(),
   player: { current: null as PlayableTrack | null, playing: false, starting: false, duration: 0, time: 0, discoverPlay: undefined as PlayableTrack['publication'] },
 }))
 vi.mock('../src/modules/artist/api/artist', async original => ({
   ...await original<typeof import('../src/modules/artist/api/artist')>(),
   listDiscoverSongs: mocks.list, getDiscoverShelves: mocks.shelves, getPublicArtist: mocks.profile, recordDiscoverPlay: mocks.record,
 }))
+vi.mock('../src/shared/http/editorial', () => ({ loadEditorialPage: mocks.editorial }))
 vi.mock('../src/modules/beta-access/api', () => ({ readInviteStatus: mocks.invite }))
 vi.mock('../src/shared/player/store', async () => {
   const { reactive } = await import('vue')
@@ -47,7 +48,7 @@ async function open(publicEntry = false, url = '/discover') {
     routes: [{ path: '/discover', name: 'discover', component: DiscoverPage }],
   })
   await router.push(url)
-  const wrapper = mount(DiscoverPage, { props: { publicEntry }, global: { plugins: [router], stubs: { RouterLink: { template: '<a><slot /></a>' } } } })
+  const wrapper = mount(DiscoverPage, { props: { publicEntry }, global: { plugins: [router], stubs: { RouterLink: { props: ['to'], template: '<a :href="typeof to === \'string\' ? to : null"><slot /></a>' } } } })
   wrappers.push(wrapper)
   await flushPromises()
   return wrapper
@@ -56,6 +57,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   Object.assign(mocks.player, { current: null, playing: false, starting: false, duration: 0, discoverPlay: undefined })
   mocks.record.mockResolvedValue(undefined)
+  mocks.editorial.mockResolvedValue({})
   mocks.shelves.mockResolvedValue(shelfData([song('popular')]))
   mocks.profile.mockResolvedValue({
     stageName: 'SergioBeats',
@@ -87,13 +89,49 @@ afterEach(() => {
 })
 
 it('browses published tracks without exposing the invited editorial catalog', async () => {
+  setLocale('zh-CN')
   mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
   const wrapper = await open(true)
   expect(wrapper.text()).toContain('歌曲featured')
   expect(wrapper.text()).not.toContain('CHRISTMAS FEELS LIKE HOME')
   expect(wrapper.text()).not.toContain('走了那么远')
-  expect(wrapper.find('#discover-playlists').exists()).toBe(false)
+  expect(wrapper.findAll('#discover-playlists li')).toHaveLength(1)
+  const summitPlaylist = wrapper.get('#discover-playlists .discover-event-playlist')
+  expect(summitPlaylist.attributes('href')).toBe('/newyork#event-playlist')
+  expect(summitPlaylist.get('strong').text()).toBe('纽约 AI 峰会')
+  expect(summitPlaylist.get('.discover-playlist-title > span').text()).toBe('Sounds of New York')
+  expect(wrapper.get('#discover-latest').element.previousElementSibling?.id).toBe('discover-summit')
+  expect(wrapper.get('#discover-summit').text()).toContain('还没有公开发布的峰会作品。')
   expect(mocks.invite).toHaveBeenCalledOnce()
+})
+
+it('shows up to 32 public summit songs in the compact shelf with a dedicated playback queue', async () => {
+  setLocale('zh-CN')
+  mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
+  const summit = Array.from({ length: 33 }, (_, index) => song(`summit-${index + 1}`))
+  mocks.shelves.mockResolvedValue({ ...shelfData([song('regular')]), summit })
+
+  const wrapper = await open(true)
+  const shelf = wrapper.get('#discover-summit')
+  expect(shelf.get('h2').text()).toBe('纽约峰会 · 现场作品')
+  expect(shelf.findAll('.shelf-compact > li')).toHaveLength(32)
+  expect(shelf.text()).not.toContain('歌曲regular')
+  await shelf.get('.shelf-track-play').trigger('click')
+  expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id))
+    .toEqual(summit.slice(0, 32).map(entry => entry.song.id))
+})
+
+it('opens Discover on the summit slide and leaves the existing songs in their original order and queue', async () => {
+  mocks.invite.mockResolvedValue({ enabled: false, admitted: true })
+  const wrapper = await open(true)
+  expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+  expect(wrapper.get('.discover-hero-dots button').attributes('aria-pressed')).toBe('true')
+  await wrapper.get('[aria-label="下一张推荐"]').trigger('click')
+  expect(wrapper.get('.discover-hero h2').text()).toBe('走了那么远')
+  await wrapper.get('.discover-hero-listen').trigger('click')
+  expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id)).not.toContain('/newyork')
+  await wrapper.get('[aria-label="上一张推荐"]').trigger('click')
+  expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
 })
 
 it('restores a shared browse URL and updates it as filters change', async () => {
@@ -110,6 +148,49 @@ it('restores a shared browse URL and updates it as filters change', async () => 
 })
 
 describe('Discover editorial layout with real content', () => {
+  it('updates the public banner at both schedule boundaries without reloading the page', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
+    const before = '2026-11-26T12:00:00Z'
+    const start = '2026-11-26T12:00:01Z'
+    const end = '2026-11-26T12:00:03Z'
+    const track = { title: '已排期公开单曲', artist: '青风音乐', audio: '/media/track.mp3', cover: '/media/track.jpg',
+      artistId: 'artist', ref: { source: 'PUBLIC_RELEASE', id: 'release-id', version: 1,
+        banner: { desktopImage: 'desktop-id', mobileImage: 'mobile-id', jump: 'SONG', startsAt: start, endsAt: end } } }
+    const pageAt = (evaluatedAt: string, nextChangeAt: string | null, tracks: unknown[]) => ({
+      'discover.carousel': { enabled: true, version: 1, tracks, evaluatedAt, nextChangeAt },
+    })
+    mocks.editorial.mockResolvedValueOnce(pageAt(before, start, []))
+      .mockResolvedValueOnce(pageAt(start, end, [track])).mockResolvedValue(pageAt(end, null, []))
+    const wrapper = await open(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.editorial.mock.calls).toEqual([['discover', true]])
+    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    await wrapper.get('.discover-hero-next').trigger('click')
+    expect(wrapper.get('.discover-hero-main img').attributes('src')).toContain('/editorial/banner-images/desktop-id')
+    expect(wrapper.get('.discover-hero-main source').attributes('srcset')).toContain('/editorial/banner-images/mobile-id')
+    expect(wrapper.get('.discover-hero-link').attributes('href')).toMatch(/\/discover\/songs\/release-id\/1$/)
+    expect(wrapper.find('.discover-hero-listen').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
+  })
+
+  it('preserves a published empty featured shelf and disables a published empty carousel', async () => {
+    mocks.editorial.mockResolvedValue({
+      'discover.featured': { enabled: true, version: 1, tracks: [] },
+      'discover.carousel': { enabled: false, version: 1, tracks: [] },
+    })
+    const wrapper = await open()
+    expect(mocks.editorial).toHaveBeenCalledWith('discover')
+    expect(wrapper.find('section.discover-hero').exists()).toBe(false)
+    expect(wrapper.get('#discover-featured').text()).not.toContain('歌曲featured')
+    expect(wrapper.get('#discover-today').text()).toContain('歌曲popular')
+  })
+
   it('keeps covers tied to the song across shelves and uses dedicated artwork for Global Pop previews', async () => {
     const crossroads = song('0a67006e-997d-49b1-a162-a1a02f424c91')
     crossroads.song.title = '路口相逢'
@@ -211,7 +292,7 @@ describe('Discover editorial layout with real content', () => {
     ])
     expect(wrapper.get('#discover-vocal .shelf-wide').text()).toContain('歌曲真人')
     expect(wrapper.get('#discover-featured header').text()).toContain('编辑精选')
-    expect(wrapper.get('#discover-today header').text()).toContain('按当日播放量排序')
+    expect(wrapper.get('#discover-today header').text()).toContain('新发布优先，同日按发布当天播放量排序')
     const tiles = wrapper.findAll('.discover-playlist-tiles button')
     expect(tiles.map(tile => tile.get('strong').text())).toEqual(['华语流行', '电子', '欧美流行', 'Hip-Hop&R&B', '圣诞'])
     expect(tiles.map(tile => tile.get('.discover-playlist-title > span').text())).toEqual([

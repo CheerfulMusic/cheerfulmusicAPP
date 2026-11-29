@@ -65,6 +65,7 @@ const discoverComment=(v:unknown)=>obj(v)&&text(v.id)&&str(v.author)&&text(v.tex
 const discoverComments=(v:unknown)=>obj(v)&&list(v.items,discoverComment)&&(v.nextCursor===null||text(v.nextCursor))
 const discoverShelves=(v:unknown)=>obj(v)&&typeof v.listeningDataAvailable==='boolean'
  &&list(v.today,discoverSong)&&list(v.vocal,discoverSong)&&obj(v.genres)
+ &&(v.summit===undefined||list(v.summit,discoverSong))
  &&Object.values(v.genres).every(rows=>list(rows,discoverSong))
   &&(v.genre===undefined||str(v.genre))&&(v.plays===undefined||nonnegativeCount(v.plays))
 const discoverArtist=(v:unknown)=>obj(v)&&text(v.artistId)&&text(v.stageName)&&nullableText(v.avatarKey)
@@ -98,12 +99,20 @@ const quickCreation=(v:unknown)=>obj(v)&&text(v.id)&&text(v.workId)&&['QUEUED','
 export const emptyResponseAllowed=(path:string,method:string)=>method==='DELETE'&&/^app\/artist-albums\/[\w-]+(?:\?version=\d+)?$/.test(path)||method==='DELETE'&&/^app\/works\/[^/]+\/shares(?:\/[^/]+)?$/.test(path)||method==='POST'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/retry-archive$/.test(path)||/^public\/discover\/songs\/[^/]+\/\d+\/play$/.test(path))||method==='GET'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/music-settings$/.test(path)||/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path))
 /** 校验应用实际依赖的字段。HTTP 200只代表传输成功，不代表业务结果完整。 */
 export function validResponse(path:string,method:string,value:unknown,httpStatus?:number):boolean{
+ if(path==='public/summit/status'||path==='app/summit/check-in')
+  return obj(value)&&typeof value.open==='boolean'&&typeof value.qualified==='boolean'
+    &&typeof value.awaitingLogin==='boolean'&&typeof value.signedIn==='boolean'
+ if(path==='public/summit/scan')return obj(value)&&value.accepted===true
+ if(path==='app/summit/work')return work(value)
  const [endpoint,query]=path.split('?')
  path=endpoint!
  if(value==null)return method==='GET'&&/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path)||emptyResponseAllowed(path,method)
  if(/^app\/works\/[^/]+\/quick-creations(?:\/[^/]+(?:\/retry)?)?$/.test(path))return quickCreation(value)
  if(path==='app/analytics/trace-consent')return obj(value)&&(method==='POST'?value.enabled===true&&text(value.token):method==='DELETE'?(value.deleted===true||value.revoked===true&&value.cleanupStatus==='PENDING'):method==='GET'&&typeof value.authorized==='boolean')
  if(path==='public/csrf')return obj(value)&&text(value.token)
+ if(path==='app/image-reviews')return method==='GET'&&list(value,row=>obj(row)
+   &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER'].includes(String(row.kind))
+   &&['APPROVED','PENDING','REJECTED'].includes(String(row.status)))
  if(/^public\/discover\/songs\/[^/]+\/\d+$/.test(path))return method==='GET'&&obj(value)&&discoverSong(value.release)
    &&(value.durationSeconds===null||num(value.durationSeconds))&&str(value.lyrics)&&str(value.description)
    &&typeof value.signedIn==='boolean'&&typeof value.canEditDescription==='boolean'&&discoverLikes(value.likes)
@@ -155,6 +164,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
     &&(value.song===null||artistRelease(value.song))
     &&(!unified||typeof value.publicationPending==='boolean')
     &&(value.reopensSongs===undefined||typeof value.reopensSongs==='boolean')
+    &&(value.summitWork===undefined||typeof value.summitWork==='boolean')
  }
  if(/^app\/artist-profile\/releases\/[^/]+\/discover$/.test(path))
   return method==='DELETE'?myArtist(value):method==='PUT'&&artistRelease(value)&&obj(value)&&value.onDiscover===true

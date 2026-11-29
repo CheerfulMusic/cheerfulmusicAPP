@@ -100,7 +100,9 @@ public final class GoogleOAuthFlow {
         SecurityContextHolder.clearContext();
         GuestDraftAssociation.rotate(request);
         response.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");response.setHeader("Referrer-Policy","no-referrer");
-        response.setStatus(HttpServletResponse.SC_FOUND);response.setHeader(HttpHeaders.LOCATION,"/account?google="+outcome);
+        response.setStatus(HttpServletResponse.SC_FOUND);response.setHeader(HttpHeaders.LOCATION,
+            "success".equals(outcome) && com.qingfeng.music.server.summit.SummitController.hasPendingScan(request)
+                ? "/newyork" : "/account?google="+outcome);
     }
 
     private static String fingerprint(String value){

@@ -87,3 +87,12 @@ qingfeng.agent.retrieval.scheduler-enabled=false
 # qingfeng.wechat.official.self-card.account-name=
 # qingfeng.wechat.official.self-card.callback-token=
 # qingfeng.wechat.official.self-card.encoding-aes-key=
+
+# 图片审核由处理写请求的主站应用启用。真实值只保存在服务器私有配置。
+# V61 审核表完成且凭据通过正式审核接口验证后，将 enabled 设为 true。
+# qingfeng.image-review.enabled=true
+# qingfeng.image-review.aliyun.endpoint=green-cip.cn-shanghai.aliyuncs.com
+# qingfeng.image-review.aliyun.avatar-service=profilePhotoCheck
+# qingfeng.image-review.aliyun.cover-service=baselineCheck
+# qingfeng.image-review.aliyun.access-key-id=
+# qingfeng.image-review.aliyun.access-key-secret=

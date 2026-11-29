@@ -80,6 +80,7 @@ class LegacyCore40ApplicationMySqlTest {
     @TestConfiguration(proxyBeanMethods=false) static class OfflineProviders {
         @Bean @Primary StripeCheckoutGateway closedStripe(){
             var gateway=mock(StripeCheckoutGateway.class,invocation->{if(invocation.getMethod().getDeclaringClass()==Object.class)return org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation);throw new AssertionError("Unexpected Stripe provider invocation: "+invocation.getMethod().getName());});
+            doReturn(false).when(gateway).acceptsLocalCallbacks();
             doReturn(true).when(gateway).configured();doReturn("STRIPE_SANDBOX").when(gateway).provider();doReturn("sandbox").when(gateway).environment();doReturn("acct_core40_offline123").when(gateway).merchantId();return gateway;
         }
         @Bean PayPalCheckoutGateway syntheticPayPal(){

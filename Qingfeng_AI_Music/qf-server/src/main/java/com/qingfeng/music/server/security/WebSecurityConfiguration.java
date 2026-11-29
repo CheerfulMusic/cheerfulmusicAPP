@@ -44,7 +44,8 @@ public class WebSecurityConfiguration {
     private static final String[] SPA_PAGES = {
             "/", "/index.html", "/create", "/create/photo", "/works", "/works/*",
             "/account", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/**", "/en/discover/songs/**",
-            "/recharge", "/analytics", "/agent"
+            "/recharge", "/analytics", "/agent", "/distribution", "/distribution/mine",
+            "/distribution/orders/*", "/distribution/orders/*/apply", "/newyork"
     };
 
     @Bean UserDetailsService unavailableIdentity() {
@@ -81,8 +82,8 @@ public class WebSecurityConfiguration {
             .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()).csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
             .authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/invite/enter").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status", "/api/public/summit/status").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/invite/enter", "/api/public/summit/scan").permitAll()
                 .requestMatchers(HttpMethod.GET, SPA_PAGES).permitAll()
                 .requestMatchers(HttpMethod.HEAD, SPA_PAGES).permitAll()
                 .requestMatchers(HttpMethod.GET, SEO_PAGES).permitAll()
@@ -99,7 +100,10 @@ public class WebSecurityConfiguration {
                 .requestMatchers(HttpMethod.GET, WechatSelfCardController.AVAILABILITY, WechatSelfCardController.CALLBACK).permitAll()
                 .requestMatchers(HttpMethod.POST, WechatSelfCardController.CALLBACK).permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/hot-songs","/api/public/hot-songs/*/lyrics","/api/public/hot-songs/*/creation-reference").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/discover").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/discover","/api/public/editorial","/api/public/editorial/banner-images/*").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/editorial/banner-images/*").permitAll()
+                .requestMatchers(HttpMethod.GET,"/api/public/editorial/uploads/*/audio","/api/public/editorial/uploads/*/cover").permitAll()
+                .requestMatchers(HttpMethod.HEAD,"/api/public/editorial/uploads/*/audio","/api/public/editorial/uploads/*/cover").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/discover").permitAll()
                 .requestMatchers(HttpMethod.GET,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/audio","/api/public/discover/songs/*/*/lyrics","/api/public/discover/songs/*/*/cover","/api/public/discover/songs/*/*/thumbnail.png").permitAll()
                 .requestMatchers(HttpMethod.HEAD,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/audio","/api/public/discover/songs/*/*/lyrics","/api/public/discover/songs/*/*/cover","/api/public/discover/songs/*/*/thumbnail.png").permitAll()

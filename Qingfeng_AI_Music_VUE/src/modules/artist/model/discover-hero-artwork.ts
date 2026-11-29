@@ -1,3 +1,5 @@
+import walkedFar from '../../../assets/discover/carousel-walked-far.webp'
+import christmasSky from '../../../assets/discover/carousel-christmas-sky.webp'
 import coast from '../../../assets/discover/responsive/coast-1536.webp'
 import compactCoast from '../../../assets/discover/responsive/coast-960.webp'
 import seaStacks from '../../../assets/discover/responsive/carousel-sea-stacks-1536.webp'
@@ -39,3 +41,12 @@ export const discoverSongArtwork = [
   { desktop: countryside, compact: compactCountryside, position: '15% center' },
   { desktop: mistyGarden, compact: compactMistyGarden, position: 'center 60%' },
 ] as const satisfies readonly HeroArtwork[]
+
+
+export const inheritedHeroArtwork: Record<string, HeroArtwork> = {
+  'walked-far': { desktop: walkedFar, compact: walkedFar, position: '68% center' },
+  mascot: jixiangwuHeroArtwork,
+  prayer: prayerHeroArtwork,
+  christmas: { desktop: christmasSky, compact: christmasSky, position: '67% center' },
+  ...Object.fromEntries(discoverSongArtwork.map((artwork, index) => ['slot-' + index, artwork])),
+}

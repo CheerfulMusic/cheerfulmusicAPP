@@ -1166,7 +1166,8 @@ class IntegratedPaymentApplicationMySqlTest {
             String pattern="%"+capture+"%";
             assertEquals(1,number("SELECT COUNT(*) FROM payment_webhook_inbox WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND event_type='PAYMENT.CAPTURE.STATUS_RISK' AND payload LIKE ?",PAYPAL_MERCHANT,pattern));
             db.update("UPDATE payment_webhook_inbox SET next_attempt_at=TIMESTAMP('2000-01-01 00:00:00') WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND event_type='PAYMENT.CAPTURE.STATUS_RISK' AND payload LIKE ? AND status='PENDING'",PAYPAL_MERCHANT,pattern);
-            assertTrue(paypal.processNextEvent());assertEquals(80,ledger.balance(customer.creatorId()));assertEquals(20,number("SELECT adjusted FROM p0_credit_batch WHERE reference=?","payment:"+order));
+            processPayPalCaptureRiskEvents(pattern, 1);
+            assertEquals(80,ledger.balance(customer.creatorId()));assertEquals(20,number("SELECT adjusted FROM p0_credit_batch WHERE reference=?","payment:"+order));
             assertEquals(198,number("SELECT SUM(amount_minor) FROM p0_credit_refund WHERE order_id=?",order));assertEquals(0,number("SELECT held FROM p0_credit_batch WHERE reference=?","payment:"+order));
             risks.resolveCase(risk.id(),risk.lastEventId(),"RELEASE","offline-reviewer","Synthetic native report and first applied partial refund independently checked");
             var reviewed=db.queryForMap("SELECT * FROM payment_risk_case WHERE id=?",risk.id());
@@ -1179,7 +1180,8 @@ class IntegratedPaymentApplicationMySqlTest {
             db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE id=?",order);paypal.reconcileOrders();
             assertEquals(2,number("SELECT COUNT(*) FROM payment_webhook_inbox WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND event_type='PAYMENT.CAPTURE.STATUS_RISK' AND payload LIKE ?",PAYPAL_MERCHANT,pattern));
             db.update("UPDATE payment_webhook_inbox SET next_attempt_at=TIMESTAMP('2000-01-01 00:00:00') WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND event_type='PAYMENT.CAPTURE.STATUS_RISK' AND payload LIKE ? AND status='PENDING'",PAYPAL_MERCHANT,pattern);
-            assertTrue(paypal.processNextEvent());assertEquals(70,ledger.balance(customer.creatorId()));assertEquals(30,number("SELECT adjusted FROM p0_credit_batch WHERE reference=?","payment:"+order));
+            processPayPalCaptureRiskEvents(pattern, 2);
+            assertEquals(70,ledger.balance(customer.creatorId()));assertEquals(30,number("SELECT adjusted FROM p0_credit_batch WHERE reference=?","payment:"+order));
             assertEquals(2,number("SELECT COUNT(*) FROM p0_credit_refund WHERE order_id=?",order));assertEquals(297,number("SELECT SUM(amount_minor) FROM p0_credit_refund WHERE order_id=?",order));
             assertEquals(2,number("SELECT COUNT(*) FROM credit_ledger WHERE owner_id=? AND entry_type='PAYMENT_ADJUST'",customer.creatorId()));assertEquals(-30,number("SELECT SUM(amount) FROM credit_ledger WHERE owner_id=? AND entry_type='PAYMENT_ADJUST'",customer.creatorId()));
             assertEquals(2,number("SELECT COUNT(*) FROM payment_webhook_inbox WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND event_type='PAYMENT.CAPTURE.STATUS_RISK' AND payload LIKE ? AND status='DONE'",PAYPAL_MERCHANT,pattern));
@@ -1209,6 +1211,20 @@ class IntegratedPaymentApplicationMySqlTest {
             for(var due:otherDue)db.update("UPDATE payment_order SET reconcile_after=? WHERE id=?",due.get("reconcile_after"),due.get("id"));
             restorePayPalInboxDue(otherInbox);
         }
+    }
+
+    private static void processPayPalCaptureRiskEvents(String capturePattern, int expectedCompleted) {
+        String completedEvents = """
+                SELECT COUNT(*) FROM payment_webhook_inbox
+                WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox'
+                  AND event_type='PAYMENT.CAPTURE.STATUS_RISK' AND payload LIKE ? AND status='DONE'
+                """;
+        for (int i = 0; i < 150; i++) {
+            if (number(completedEvents, PAYPAL_MERCHANT, capturePattern) == expectedCompleted) return;
+            if (!paypal.processNextEvent()) break;
+        }
+        assertEquals(expectedCompleted, number(completedEvents, PAYPAL_MERCHANT, capturePattern),
+                "The test capture's PayPal risk events must finish within the bounded queue drain");
     }
 
     private static void assertPaidAgentDeniedWithoutFinancialOrAdmissionMutation(IdentityApi.Session user,String conversation,String key,String text){

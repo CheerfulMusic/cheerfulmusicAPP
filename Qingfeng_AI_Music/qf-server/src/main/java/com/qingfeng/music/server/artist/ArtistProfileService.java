@@ -16,6 +16,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +42,12 @@ public class ArtistProfileService {
                                 String featuredReleaseId, List<PublicSong> songs) {}
     public record PublicSong(String id, long version, String title, boolean hasCover, String coverVersion, boolean onDiscover) {}
     public record ReleaseSelection(boolean profileReady, boolean published, String publicId, String stageName, Release song,
-                                   boolean publicationPending, boolean reopensSongs) {}
+                                   boolean publicationPending, boolean reopensSongs, boolean summitWork) {
+        public ReleaseSelection(boolean profileReady, boolean published, String publicId, String stageName, Release song,
+                                boolean publicationPending, boolean reopensSongs) {
+            this(profileReady, published, publicId, stageName, song, publicationPending, reopensSongs, false);
+        }
+    }
     record PublicationJob(String id, String owner, String work, String asset, String title) {}
     private static final String PUBLICATION_TOPIC = "music.publish";
     // The worker or the owner's result page can finish this event once audio is archived.
@@ -61,7 +67,8 @@ public class ArtistProfileService {
     public record CatalogSong(String id, long version, String title, String artistId, String stageName,
                               boolean hasCover, String coverVersion, Instant publishedAt) {}
     public record DiscoverShelves(boolean listeningDataAvailable, List<DiscoverSong> today,
-                                 List<DiscoverSong> vocal, Map<String, List<DiscoverSong>> genres) {}
+                                 List<DiscoverSong> vocal, Map<String, List<DiscoverSong>> genres,
+                                 List<DiscoverSong> summit) {}
     private record ProfileRow(String creatorId, String publicId, String stageName, String tagline,
                               String avatarKey, String coverKey, String featuredReleaseId, boolean published) {}
 
@@ -122,6 +129,7 @@ public class ArtistProfileService {
             """;
     private static final ZoneId DISCOVER_DAY_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String DISCOVER_ORDER_NEWEST = " ORDER BY r.discover_published_at DESC,r.id DESC";
+    private static final int DISCOVER_CHART_SIZE = 12;
     private static final String CATALOG_SONGS = """
             SELECT r.id,r.version,r.title,p.public_id,p.stage_name,r.cover_id,r.discover_published_at
             """ + DISCOVER_RELEASES;
@@ -135,19 +143,32 @@ public class ArtistProfileService {
                     rs.getTimestamp("discover_published_at").toInstant(), rs.getString("genre"), rs.getLong("plays"));
 
     private final JdbcTemplate db;
+    private final com.qingfeng.music.server.operations.SongMetricAdjustments songMetrics;
     private final IdentityApi identity;
     private final LogtoIdentityService logto;
     private final MediaApi media;
     private final SharedMediaAccess audio;
     private final SharedCoverAccess covers;
     private final com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository playbackLyrics;
+    private final com.qingfeng.music.server.summit.SummitStorage summitStorage;
     private volatile Boolean discoverShelfStorageReady;
     private volatile boolean audioAnnotationsReady;
 
     public ArtistProfileService(JdbcTemplate db, IdentityApi identity, LogtoIdentityService logto,
                                 MediaApi media, SharedMediaAccess audio, SharedCoverAccess covers,
                                 com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository playbackLyrics) {
+        this(db, identity, logto, media, audio, covers, playbackLyrics,
+                new com.qingfeng.music.server.operations.SongMetricAdjustments(db, false));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ArtistProfileService(JdbcTemplate db, IdentityApi identity, LogtoIdentityService logto,
+                                MediaApi media, SharedMediaAccess audio, SharedCoverAccess covers,
+                                com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository playbackLyrics,
+                                com.qingfeng.music.server.operations.SongMetricAdjustments songMetrics) {
         this.db = db;
+        this.summitStorage = new com.qingfeng.music.server.summit.SummitStorage(db);
+        this.songMetrics = songMetrics;
         this.identity = identity;
         this.logto = logto;
         this.media = media;
@@ -169,12 +190,20 @@ public class ArtistProfileService {
     @Transactional
     public MyProfile save(String creator, String name, String tagline, MultipartFile avatarFile, boolean removeAvatar,
                           MultipartFile coverFile, boolean removeCover, String featuredReleaseId) {
+        return savePrepared(creator, name, tagline, prepareAvatar(avatarFile), removeAvatar,
+                prepareCover(coverFile), removeCover, featuredReleaseId);
+    }
+
+    public byte[] prepareAvatar(MultipartFile file) { return file == null ? null : ArtistImage.jpeg(file, AVATAR); }
+    public byte[] prepareCover(MultipartFile file) { return file == null ? null : ArtistImage.jpeg(file, COVER); }
+
+    @Transactional
+    public MyProfile savePrepared(String creator, String name, String tagline, byte[] avatar, boolean removeAvatar,
+                                  byte[] cover, boolean removeCover, String featuredReleaseId) {
         String stageName = text(name, 30, "INVALID_ARTIST_NAME", "艺名最多 30 个字符。", false);
         String signature = text(tagline, 120, "INVALID_ARTIST_TAGLINE", "个性签名最多 120 个字符。", true);
-        if (avatarFile != null && removeAvatar) throw AVATAR.invalid("请重新选择头像后保存。");
-        if (coverFile != null && removeCover) throw COVER.invalid("请重新选择封面后保存。");
-        byte[] avatar = avatarFile == null ? null : ArtistImage.jpeg(avatarFile, AVATAR);
-        byte[] cover = coverFile == null ? null : ArtistImage.jpeg(coverFile, COVER);
+        if (avatar != null && removeAvatar) throw AVATAR.invalid("请重新选择头像后保存。");
+        if (cover != null && removeCover) throw COVER.invalid("请重新选择封面后保存。");
         lockCreator(creator);
         var existing = findOwner(creator, true);
         String featured = requestedFeature(creator, featuredReleaseId, existing.map(ProfileRow::featuredReleaseId).orElse(null));
@@ -188,9 +217,13 @@ public class ArtistProfileService {
             db.update("UPDATE artist_profile SET stage_name=?,tagline=?,featured_release_id=? WHERE creator_id=?",
                     stageName, signature, featured, creator);
         }
-        if (avatarFile != null || removeAvatar) updateImage(creator, AVATAR, avatar);
-        if (coverFile != null || removeCover) updateImage(creator, COVER, cover);
+        if (avatar != null || removeAvatar) updateImage(creator, AVATAR, avatar);
+        if (cover != null || removeCover) updateImage(creator, COVER, cover);
         return ownerView(findOwner(creator, false).orElseThrow());
+    }
+
+    public void applyReviewedImage(String creator, boolean avatar, byte[] jpeg) {
+        updateImage(creator, avatar ? AVATAR : COVER, jpeg);
     }
 
     @Transactional
@@ -224,7 +257,7 @@ public class ArtistProfileService {
                         Long.class, creator) > 0;
         return new ReleaseSelection(profile.filter(row -> !row.stageName().isBlank()).isPresent(), published,
                 profile.map(ProfileRow::publicId).orElse(null), profile.map(ProfileRow::stageName).orElse(""),
-                ownerRelease(creator, work).orElse(null), pending, reopensSongs);
+                ownerRelease(creator, work).orElse(null), pending, reopensSongs, summitStorage.contains(work, creator));
     }
 
     /** Called only for a newly accepted generation and in that same database transaction. */
@@ -247,7 +280,7 @@ public class ArtistProfileService {
                                               String stageName) {
         lockCreator(creator);
         prepareStageName(creator, stageName);
-        publishEverywhere(creator, work, asset, cover, title);
+        publishEverywhere(creator, work, asset, cover, title, true);
         cancelPendingPublications(creator, work);
         return selection(creator, work);
     }
@@ -282,8 +315,9 @@ public class ArtistProfileService {
         lockCreator(job.owner());
         if (db.queryForList("SELECT id FROM task_event_outbox WHERE id=? AND state=? FOR UPDATE",
                 job.id(), WAITING_FOR_AUDIO).isEmpty()) return;
-        if (hasAccount(job.owner()) && ownerRelease(job.owner(), job.work()).isEmpty()) {
-            publishEverywhere(job.owner(), job.work(), job.asset(), covers.current(job.work()), job.title());
+        if (hasAccount(job.owner()) && ownerRelease(job.owner(), job.work()).isEmpty()
+                && !media.get(job.owner(), job.work(), job.asset()).finalizationRequired()) {
+            publishEverywhere(job.owner(), job.work(), job.asset(), covers.current(job.work()), job.title(), false);
         }
         db.update("UPDATE task_event_outbox SET state='SENT',published_at=CURRENT_TIMESTAMP WHERE id=?", job.id());
     }
@@ -296,12 +330,12 @@ public class ArtistProfileService {
                 """, permanent ? "DEAD" : WAITING_FOR_AUDIO, job.id(), WAITING_FOR_AUDIO);
     }
 
-    private void publishEverywhere(String creator, String work, String asset, String cover, String title) {
+    private void publishEverywhere(String creator, String work, String asset, String cover, String title, boolean manual) {
         var profile = requireOwnerProfile(creator);
         var release = publishSong(creator, work, asset, cover, title);
         if (!profile.published())
             db.update("UPDATE artist_profile SET published=TRUE WHERE creator_id=?", creator);
-        publishToDiscover(creator, work, release.version());
+        publishToDiscover(creator, work, release.version(), manual);
     }
 
     private void prepareStageName(String creator, String name) {
@@ -340,7 +374,10 @@ public class ArtistProfileService {
             throw new DomainException("MEDIA_NOT_FOUND", "歌曲版本已删除，请选择其他版本。");
         if (source.size() <= 0) throw new DomainException("INVALID_ARTIST_AUDIO", "这首歌暂时无法试听。");
         if (coverId != null) covers.ref(work, coverId);
-        String publicTitle = text(title, 100, "INVALID_ARTIST_SONG_TITLE", "歌名最多 100 个字符。", false);
+        var recording = media.get(creator, work, assetId);
+        recording.requireFinalized();
+        String publicTitle = text(recording.finalizedTitle() == null ? title : recording.finalizedTitle(),
+                100, "INVALID_ARTIST_SONG_TITLE", "歌名最多 100 个字符。", false);
         if (publicTitle.isBlank()) {
             throw new DomainException("INVALID_ARTIST_SONG_TITLE", "请先填写歌名。");
         }
@@ -378,6 +415,11 @@ public class ArtistProfileService {
 
     @Transactional
     public Release publishToDiscover(String creator, String work, long version) {
+        lockCreator(creator);
+        return publishToDiscover(creator, work, version, true);
+    }
+
+    private Release publishToDiscover(String creator, String work, long version, boolean manual) {
         var profile = requireOwnerProfile(creator);
         if (!profile.published()) {
             throw new DomainException("ARTIST_HOME_REQUIRED", "请先公开歌手主页，再发布到广场。");
@@ -386,17 +428,24 @@ public class ArtistProfileService {
         if (song.version() != version) {
             throw new DomainException("ARTIST_RELEASE_CHANGED", "主页上的歌曲版本已更新，请重新确认后发布。");
         }
-        if (song.onDiscover()) return song;
+        if (song.onDiscover()) {
+            if (manual) summitStorage.updatePublication(work, song.assetId());
+            return song;
+        }
+        media.get(creator, work, song.assetId()).requireFinalized();
         db.update("UPDATE artist_song_release SET discover_published_at=? WHERE id=?",
                 Timestamp.from(Instant.now()), song.id());
+        summitStorage.updatePublication(work, manual ? song.assetId() : null);
         return ownerRelease(creator, work).orElseThrow(ArtistProfileService::missing);
     }
 
     @Transactional
     public MyProfile withdrawFromDiscover(String creator, String work) {
+        lockCreator(creator);
         requireOwnerProfile(creator);
         var song = ownerRelease(creator, work).orElseThrow(ArtistProfileService::missing);
         db.update("UPDATE artist_song_release SET discover_published_at=NULL,discover_featured=FALSE WHERE id=?", song.id());
+        summitStorage.updatePublication(work, null);
         return ownerView(findOwner(creator, false).orElseThrow());
     }
 
@@ -434,14 +483,14 @@ public class ArtistProfileService {
                 : DISCOVER_ORDER_NEWEST;
         // Keep legacy 'pop' searches inclusive of international pop.
         String genreFilter = "pop".equals(genre) ? " IN (?, 'global-pop')" : "=?";
-        var songs = discoverSongs("COALESCE(m.plays,0)", (featured ? " AND r.discover_featured=TRUE" : "") + """
+        var songs = discoverSongs(discoverDisplayPlays(), (featured ? " AND r.discover_featured=TRUE" : "") + """
                  AND (LOWER(r.title) LIKE ? ESCAPE '!' OR LOWER(p.stage_name) LIKE ? ESCAPE '!')
                  AND (?='' OR
                 """ + DISCOVER_GENRE + genreFilter + ")" + order + " LIMIT ? OFFSET ?",
                 keyword, keyword, genre, genre, pageSize + 1, offset);
         var artists = offset == 0 ? db.query("""
-                SELECT p.public_id,p.stage_name,p.avatar_key,COUNT(*) AS songs,COALESCE(SUM(m.plays),0) AS plays
-                """ + DISCOVER_JOINS + listingVisibility() + """
+                SELECT p.public_id,p.stage_name,p.avatar_key,COUNT(*) AS songs,COALESCE(SUM(
+                """ + discoverDisplayPlays() + "),0) AS plays " + DISCOVER_JOINS + songMetrics.discoverReleaseJoin() + listingVisibility() + """
                 GROUP BY p.public_id,p.stage_name,p.avatar_key
                 ORDER BY plays DESC,songs DESC,p.public_id LIMIT 12
                 """, (rs, row) -> new DiscoverArtist(rs.getString("public_id"), rs.getString("stage_name"),
@@ -451,22 +500,36 @@ public class ArtistProfileService {
 
     @Transactional(readOnly = true)
     public DiscoverShelves discoverShelves() {
+        var summit = summitStorage.ready() ? discoverSongs(discoverDisplayPlays(), """
+                 AND EXISTS (SELECT 1 FROM summit_work s JOIN summit_participant g ON g.creator_id=w.owner_id
+                             WHERE s.work_id=w.id AND s.published_asset_id=r.asset_id)
+                """ + DISCOVER_ORDER_NEWEST + " LIMIT 32") : List.<DiscoverSong>of();
         var genres = new LinkedHashMap<String, List<DiscoverSong>>();
         for (String genre : List.of("electronic", "global-pop", "folk", "rock", "jazz-soul")) {
-            genres.put(genre, discoverSongs("COALESCE(m.plays,0)", " AND " + DISCOVER_GENRE + "=?"
+            genres.put(genre, discoverSongs(discoverDisplayPlays(), " AND " + DISCOVER_GENRE + "=?"
                     + DISCOVER_ORDER_NEWEST + " LIMIT 12", genre));
         }
-        if (!discoverShelfStorageReady()) return new DiscoverShelves(false, List.of(), List.of(), genres);
+        if (!discoverShelfStorageReady()) return new DiscoverShelves(false, List.of(), List.of(), genres, summit);
 
-        var today = queryDiscoverSongs("d.plays", """
-                JOIN discover_daily_play d ON d.release_id=r.id AND d.release_version=r.version AND d.play_day=?
-                """, " ORDER BY d.plays DESC,r.discover_published_at DESC,r.id DESC LIMIT 12",
-                LocalDate.now(DISCOVER_DAY_ZONE));
-        var vocal = discoverSongs("COALESCE(m.plays,0)", """
+        var today = discoverChart();
+        var vocal = discoverSongs(discoverDisplayPlays(), """
                  AND EXISTS (SELECT 1 FROM discover_vocal_approval a
                              WHERE a.release_id=r.id AND a.release_version=r.version)
                 """ + DISCOVER_ORDER_NEWEST + " LIMIT 12");
-        return new DiscoverShelves(true, today, vocal, genres);
+        return new DiscoverShelves(true, today, vocal, genres, summit);
+    }
+
+    private List<DiscoverSong> discoverChart() {
+        // A release takes a seat even before its first play. Its publication-day score stays stable after midnight.
+        var recent = queryDiscoverSongs("COALESCE(d.plays,0)", """
+                LEFT JOIN discover_daily_play d ON d.release_id=r.id AND d.release_version=r.version
+                  AND d.play_day=CAST(TIMESTAMPADD(SECOND,FLOOR(UNIX_TIMESTAMP(r.discover_published_at)),
+                                                  TIMESTAMP '1970-01-01 08:00:00') AS DATE)
+                """, DISCOVER_ORDER_NEWEST + " LIMIT ?", DISCOVER_CHART_SIZE);
+        return recent.stream().sorted(Comparator
+                .comparing((DiscoverSong song) -> song.publishedAt().atZone(DISCOVER_DAY_ZONE).toLocalDate())
+                .thenComparingLong(DiscoverSong::plays)
+                .reversed()).toList();
     }
 
     private List<DiscoverSong> discoverSongs(String playExpression, String tail, Object... args) {
@@ -476,8 +539,13 @@ public class ArtistProfileService {
     private List<DiscoverSong> queryDiscoverSongs(String playExpression, String join, String tail, Object... args) {
         return db.query("""
                 SELECT p.public_id,p.stage_name,r.id,r.version,r.title,r.cover_id,r.discover_published_at,
-                """ + playExpression + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + join + listingVisibility() + tail,
+                """ + playExpression + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + songMetrics.discoverReleaseJoin()
+                + join + listingVisibility() + tail,
                 DISCOVER_SONG_ROW, args);
+    }
+
+    private String discoverDisplayPlays() {
+        return songMetrics.enabled() ? "GREATEST(0,COALESCE(m.plays,0)+COALESCE(sm.plays_offset,0))" : "COALESCE(m.plays,0)";
     }
 
     // The app also runs against installations whose Flyway target predates these shelves.
@@ -550,8 +618,7 @@ public class ArtistProfileService {
         return db.query("""
                 SELECT p.public_id,p.stage_name,r.id,r.version,r.title,r.cover_id,r.discover_published_at,
                        r.creator_id,r.asset_id,a.duration_s,g.lyrics,
-                       COALESCE(m.plays,0) AS plays,
-                """ + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + """
+                """ + discoverDisplayPlays() + " AS plays," + DISCOVER_GENRE + " AS genre " + DISCOVER_JOINS + songMetrics.discoverReleaseJoin() + """
                 LEFT JOIN generation_task g ON g.id=a.generation_task_id AND g.work_id=r.work_id
                 """ + DISCOVER_VISIBLE + """
                 AND r.id=? AND r.version=?
@@ -560,6 +627,15 @@ public class ArtistProfileService {
                         rs.getString("asset_id"), rs.getString("lyrics"),
                         rs.getObject("duration_s", Double.class)), song, version)
                 .stream().findFirst().orElseThrow(ArtistProfileService::missing);
+    }
+
+    public Optional<DiscoverSong> findEditorialRelease(String song, long version) {
+        try {
+            return Optional.of(discoverRecording(song, version).release());
+        } catch (DomainException error) {
+            if (!"ARTIST_NOT_FOUND".equals(error.code())) throw error;
+            return Optional.empty();
+        }
     }
 
     String discoverLyrics(DiscoverRecording recording) {

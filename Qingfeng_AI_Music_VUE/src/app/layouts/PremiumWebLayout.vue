@@ -15,13 +15,16 @@ import { accountState, ensureAccountState, refreshAccountState } from '../../sha
 import { logtoState, refreshLogtoState } from '../../shared/identity/logto-state'
 import { creditBalance, refreshCreditBalance } from '../../shared/identity/credit-balance'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
+import { distributionAvailable } from '../../modules/distribution/api'
+import { newYorkSummit } from '../../modules/music-events/event'
 
 const route = useRoute(), player = usePlayer()
 const screen = window.matchMedia('(max-width: 1200px)')
 const mobile = ref(screen.matches), menuOpen = ref(false)
 const menuButton = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
 const isDiscoverSong = computed(() => route.name === 'discover-song')
-const publicListening = computed(() => route.name === 'gift' || route.name === 'artist-home' || route.name === 'discover' || isDiscoverSong.value)
+const isMusicEvent = computed(() => route.name === 'music-event')
+const publicListening = computed(() => route.name === 'gift' || route.name === 'artist-home' || route.name === 'discover' || isDiscoverSong.value || isMusicEvent.value)
 const isHome = computed(() => route.name === 'home')
 const homePath = computed(() => homePaths[locale.value])
 const isAgent = computed(() => route.name === 'agent')
@@ -34,11 +37,14 @@ const navigation = computed(() => [
   { to: '/agent', label: '智能助手', icon: 'agent', agent: true },
   { to: '/#inspiration', label: '推荐', icon: 'music', agent: false },
   { to: discoverHref.value, label: '广场', icon: 'music', agent: false },
+  ...(isHome.value ? [{ to: newYorkSummit.path, label: newYorkSummit.copy[locale.value].name, icon: 'music', agent: false }] : []),
+  ...(distributionAvailable ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
   { to: '/#how', label: '如何制作', icon: 'guide', agent: false },
 ])
 const isActive = (to: string) => {
   if (to.startsWith('/#')) return route.name === 'home' && route.hash === to.slice(1)
   if (to === '/') return isHome.value && !route.hash
+  if (to === '/distribution') return route.path === to || route.path.startsWith(to + '/')
   return (to === '/create' && isPhotoStudio.value) || (route.path === to && !route.hash)
 }
 const navigationTarget = (to: string) =>
@@ -85,9 +91,9 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong}">
+  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'signed-in-home':isHome && authenticated, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent}">
     <a class="skip-link" href="#main-content">{{ t('跳到主要内容') }}</a>
-    <header v-if="!isDiscover" class="consumer-header">
+    <header v-if="!isDiscover && !isMusicEvent" class="consumer-header">
       <div class="consumer-header-inner">
         <RouterLink class="consumer-brand" :to="homePath" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo :compact="mobile || publicListening"/></RouterLink>
         <nav v-if="!publicListening" class="consumer-navigation" :aria-label="t('主导航')">
@@ -96,7 +102,7 @@ onBeforeUnmount(() => {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16h5"/></svg>
               <span>{{ t(item.label) }}</span><span class="agent-nav-new">New</span>
             </RouterLink>
-            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
+            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'summit-nav-link':item.to === newYorkSummit.path}" :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
           </template>
         </nav>
         <div class="consumer-header-actions">
@@ -126,15 +132,60 @@ onBeforeUnmount(() => {
       </section>
     </template>
     <div class="music-shell-body">
-      <main id="main-content" :class="{workspace:!isHome && !isDiscover, 'photo-workspace':isPhotoStudio}" tabindex="-1"><slot/></main>
+      <main id="main-content" :class="{workspace:!isHome && !isDiscover && !isMusicEvent, 'photo-workspace':isPhotoStudio}" tabindex="-1"><slot/></main>
       <SiteFooter v-if="!isAgent && !isDiscoverSong"/>
     </div>
-    <GlobalPlayer v-if="!isAgent" :show-subtitle="isDiscoverSong"/>
+    <GlobalPlayer v-if="!isAgent" :show-subtitle="isDiscoverSong || isMusicEvent"/>
   </div>
 </template>
 
 <style scoped>
 .consumer-discover-link { color: var(--accent-text); font-size: .85rem; white-space: nowrap; }
+.home-light-shell .consumer-navigation .summit-nav-link { position:relative; color:var(--accent-text); font-weight:700; }
+.summit-nav-link::after { content:''; position:absolute; bottom:1px; left:50%; width:26px; height:2px; border-radius:4px; background:#ed9c8e; transform:translateX(-50%); }
+.summit-nav-link:hover::after { background:var(--accent); }
+.music-event-shell, .music-event-shell .music-shell-body { background:#fff; }
+.music-event-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #eadede; border-radius:0; background:#fff9f8; color:#202027; padding:10px max(16px,calc((100vw - 1260px)/2)); }
+.music-event-shell :deep(.q-player-toggle) { background:#c91f27; color:#fff; }
+.music-event-shell :deep(.q-player input) { accent-color:#c91f27; }
+.music-event-shell :deep(.q-player > .q-player-lyric:empty) { display:none; }
+@media (max-width:650px) {
+  .music-event-shell :deep(.q-player) { gap:5px 8px; padding:8px 12px max(8px,env(safe-area-inset-bottom)); }
+  .music-event-shell :deep(.q-player .q-player-volume) { display:none; }
+  .music-event-shell :deep(.q-player .q-player-info) { flex:1; max-width:none; }
+}
+@media(min-width:1201px) {
+  .home-light-shell .consumer-header-inner {
+    display:var(--home-header-layout, flex);
+    width:calc(100% - 32px);
+    gap:0 12px;
+    grid-template-columns:auto minmax(0,1fr) auto;
+    grid-template-rows:calc(var(--home-header-height) - 50px) 50px;
+  }
+  html[lang="zh-CN"] .signed-in-home .consumer-header-inner { max-width:1400px; }
+  .home-light-shell .consumer-brand { grid-column:1; }
+  .home-light-shell .consumer-header-actions { grid-column:3; justify-self:end; gap:10px; }
+  .home-light-shell .consumer-navigation {
+    grid-column:1 / -1;
+    grid-row:2;
+    justify-content:center;
+    gap:clamp(9px,calc(2vw - 15px),16px);
+  }
+  html[lang="en"] .home-light-shell .consumer-header-inner { max-width:1800px; }
+}
+@media(min-width:1201px) and (max-width:1839px) {
+  html[lang="en"] .home-light-shell { --home-header-layout:grid; --home-header-height:116px; }
+}
+@media(min-width:1201px) and (max-width:1439px) {
+  html[lang="zh-CN"] .signed-in-home { --home-header-layout:grid; --home-header-height:116px; }
+}
+@media(max-width:480px) {
+  .home-light-shell .consumer-header-inner,
+  .home-light-shell .consumer-header-actions { gap:5px; }
+  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login) { width:38px; padding:0; }
+  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login-icon) { display:block; width:17px; height:17px; }
+  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login-label) { display:none; }
+}
 .consumer-shell .workspace.photo-workspace { max-width:none; padding:0; }
 .discover-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #e8e8ed; border-radius:0; padding:12px max(24px, calc((100vw - 1600px) / 2)); gap:16px; background:#fffffff7; color:#252529; box-shadow:0 -4px 20px #00000005; }
 .discover-shell :deep(.q-player-info) { flex:initial; width:210px; max-width:210px; }

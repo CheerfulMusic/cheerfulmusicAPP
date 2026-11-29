@@ -6,7 +6,7 @@ import type {AudioAsset,Revision} from '../src/modules/works/api/detail'
 const api=vi.hoisted(()=>({
  work:vi.fn(),tasks:vi.fn(),system:vi.fn(),quick:vi.fn(),audio:vi.fn(),selection:vi.fn(),usage:vi.fn(),revision:vi.fn(),
  push:vi.fn(),replace:vi.fn(),paid:vi.fn(),retryArchive:vi.fn(),preflight:vi.fn(),prepareLyrics:vi.fn(),audioReference:vi.fn(),
- publication:vi.fn(),publish:vi.fn(),covers:vi.fn(),restoreRemake:vi.fn(),lyricsReady:false,lyricsNeedSave:false,authenticated:false,
+ publication:vi.fn(),publish:vi.fn(),covers:vi.fn(),restoreRemake:vi.fn(),finalize:vi.fn(),saveRevision:vi.fn(),lyricsReady:false,lyricsNeedSave:false,authenticated:false,
  route:{params:{id:'work-a'},query:{}} as {params:{id:string};query:Record<string,string|undefined>},
 }))
 vi.mock('vue-router',()=>({useRoute:()=>reactive(api.route),useRouter:()=>({push:api.push,replace:api.replace}),onBeforeRouteLeave:vi.fn(),onBeforeRouteUpdate:vi.fn()}))
@@ -15,7 +15,7 @@ vi.mock('../src/shared/http/system',()=>({getSystemInfo:api.system}))
 vi.mock('../src/modules/artist/api/artist',async original=>({...await original<typeof import('../src/modules/artist/api/artist')>(),getSongPublication:api.publication,publishSongEverywhere:api.publish}))
 vi.mock('../src/shared/identity/account-state',()=>({accountState:{get value(){return {authenticated:api.authenticated}}}}))
 vi.mock('../src/shared/http/api-client',async original=>({...await original<typeof import('../src/shared/http/api-client')>(),currentCreatorId:()=> 'fixture-owner'}))
-vi.mock('../src/modules/works/api/detail',async original=>({...await original<typeof import('../src/modules/works/api/detail')>(),listTasks:api.tasks,listAudio:api.audio,getUsage:api.usage,getRevision:api.revision,submitTask:api.paid,retryTaskArchive:api.retryArchive,preflightGeneration:api.preflight,audioReferenceAvailable:api.audioReference}))
+vi.mock('../src/modules/works/api/detail',async original=>({...await original<typeof import('../src/modules/works/api/detail')>(),listTasks:api.tasks,listAudio:api.audio,getUsage:api.usage,getRevision:api.revision,submitTask:api.paid,retryTaskArchive:api.retryArchive,preflightGeneration:api.preflight,audioReferenceAvailable:api.audioReference,finalizeAudioVersion:api.finalize,saveRevision:api.saveRevision}))
 vi.mock('../src/modules/works/model/remake-settings',()=>({restoreRemakeSettings:api.restoreRemake}))
 vi.mock('../src/modules/works/api/section-edits',()=>({getAudioSelection:api.selection,selectAudio:api.paid}))
 vi.mock('../src/modules/works/api/covers',()=>({loadCovers:api.covers,coverUrl:(_work:string,id?:string)=>id?`/covers/${id}`:undefined}))
@@ -25,12 +25,13 @@ vi.mock('../src/modules/studio/components/QuickCreationProgress.vue',async()=>{
  return {default:defineComponent({emits:['busy','resolved','checked'],setup(_,ctx){const message=ref('正在核对创作进度');onMounted(async()=>{try{const result=await api.quick();message.value=result?'正在制作音乐':'';ctx.emit('busy',!!result);ctx.emit('resolved',result);ctx.emit('checked',true)}catch{message.value='进度暂时无法读取';ctx.emit('checked',false)}});return()=>h('section',{class:'quick-progress'},message.value) }})}
 })
 vi.mock('../src/modules/works/components/SongResult.vue',()=>({default:{
- props:['title','asset','cover','publicationLabel','publicationAction','publicationBusy','canReplacePublication'],
- emits:['publish','regenerate','replacePublication'],
+ props:['title','asset','cover','publicationLabel','publicationAction','publicationBusy','canReplacePublication','finalizeReady','hasContinuation'],
+ emits:['publish','regenerate','replacePublication','finalize','unsaved'],
  template:`<section id="song-result">
   <img v-if="cover" :src="cover" alt="歌曲封面"><h2>{{title}}</h2><button>试听歌曲</button>
   <p>{{ publicationLabel }}</p><button class="publish-result" :disabled="publicationBusy" @click="$emit('publish')">{{ publicationAction }}</button>
   <button v-if="canReplacePublication" class="replace-publication" @click="$emit('replacePublication')">发布当前版本</button>
+  <button v-if="asset.finalizationRequired && !asset.finalizedTitle" class="finalize-result" :disabled="!finalizeReady" @click="$emit('finalize')">确认定稿</button>
   <button class="regenerate-result" @click="$emit('regenerate')">调整音乐</button>
  </section>`,
 }}))
@@ -47,7 +48,12 @@ vi.mock('../src/modules/works/components/SharePanel.vue',()=>({default:{template
 vi.mock('../src/modules/works/components/MusicSettingsSnapshot.vue',()=>({default:{template:'<div/>'}}))
 vi.mock('../src/modules/works/components/MusicGenerationDialog.vue',()=>({default:{template:'<div/>'}}))
 vi.mock('../src/modules/works/components/MusicSettingsPanel.vue',()=>({default:{
- emits:['apply'],template:'<button class="apply-remake" @click="$emit(\'apply\',{expectedVersion:1,preferences:{}})">生成新版本</button>',
+ props:['continuation'],emits:['apply','close','draftChange'],
+ template:`<div>
+  <button class="apply-remake" @click="$emit('apply',{expectedVersion:1,preferences:{},lyrics:continuation?.lyrics})">生成新版本</button>
+  <textarea v-if="continuation" class="test-continuation" :value="continuation.lyrics" @input="$emit('draftChange',{lyrics:$event.target.value})"></textarea>
+  <button class="close-remake" @click="$emit('close')">关闭</button>
+ </div>`,
 }}))
 const audio:AudioAsset={id:'audio-a',workId:'work-a',origin:'GENERATED',contentType:'audio/mpeg',byteSize:1000,createdAt:'2026-11-10T00:00:00Z'}
 const confirmed = {id:'lyrics-a',workVersion:1,title:'晚风把今天吹成一首歌',lyrics:'我的歌词',confirmed:true} as Revision
@@ -95,6 +101,17 @@ it.each([{mode:'custom'},{revision:'photo-lyrics',language:'zh-CN'}])('loads the
  expect(api.retryArchive).toHaveBeenCalledExactlyOnceWith('work-a','task-a')
  expect(api.paid).not.toHaveBeenCalled()
 })
+it.each([
+ ['照片创作', '潮声里的晚安'],
+ ['我改的歌名', '我改的歌名'],
+])('displays the correct song title for a photo work saved as %s', async (workTitle, expected) => {
+ const work = await api.work('work-a')
+ api.work.mockResolvedValue({ ...work, title: workTitle })
+ api.tasks.mockResolvedValue([{ id: 'photo-task', status: 'SUCCEEDED', assetId: audio.id, title: '潮声里的晚安' }])
+ mount(); await flush()
+ expect(document.querySelector('#song-result h2')?.textContent).toBe(expected)
+})
+
 it('refreshes a cover that finishes before an active music task, even when the initial cover read preceded submission',async()=>{
  vi.useFakeTimers()
  api.tasks.mockResolvedValue([{id:'task-a',status:'RUNNING'}])
@@ -193,6 +210,45 @@ it('keeps the published version when submitting a new version privately',async()
  expect(document.querySelector('#song-result')?.textContent).toContain('已公开 · 广场和歌手主页')
 })
 
+it('confirms the exact version, then resumes a separate draft from that recording',async()=>{
+ const recording={...audio,generationTaskId:'photo-task',versionNumber:2,finalizationRequired:true}
+ api.audio.mockResolvedValue([recording])
+ api.selection.mockResolvedValue({asset:recording,version:1})
+ api.tasks.mockResolvedValue([{id:'photo-task',status:'SUCCEEDED',assetId:recording.id,revisionId:confirmed.id,title:confirmed.title}])
+ api.revision.mockResolvedValue(confirmed)
+ api.finalize.mockResolvedValue({...recording,finalizedTitle:confirmed.title})
+ api.restoreRemake.mockImplementation(async work=>work)
+ api.saveRevision.mockResolvedValue({...confirmed,id:'new-lyrics',lyrics:'新版歌词'})
+ mount();await flush()
+ document.querySelector<HTMLButtonElement>('.finalize-result')!.click()
+ await flush()
+ const dialog=document.querySelector<HTMLDialogElement>('dialog[aria-labelledby="finalize-song-heading"]')!
+ expect(dialog.open).toBe(true)
+ expect(dialog.textContent).toContain(`${confirmed.title} · 版本 2`)
+ expect(api.finalize).not.toHaveBeenCalled()
+ dialog.querySelector('form')!.dispatchEvent(new Event('submit',{cancelable:true}))
+ await flush()
+ expect(api.finalize).toHaveBeenCalledExactlyOnceWith('work-a','audio-a',2,1,confirmed.title)
+ expect(document.querySelector('.finalize-result')).toBeNull()
+ expect(api.publish).not.toHaveBeenCalled()
+
+ document.querySelector<HTMLButtonElement>('.regenerate-result')!.click()
+ await flush()
+ const draft=document.querySelector<HTMLTextAreaElement>('.test-continuation')!
+ expect(draft.value).toBe(confirmed.lyrics)
+ draft.value='新版歌词'
+ draft.dispatchEvent(new Event('input'))
+ document.querySelector<HTMLButtonElement>('.close-remake')!.click()
+ await flush()
+ document.querySelector<HTMLButtonElement>('.regenerate-result')!.click()
+ await flush()
+ expect(document.querySelector<HTMLTextAreaElement>('.test-continuation')?.value).toBe('新版歌词')
+ document.querySelector<HTMLButtonElement>('.apply-remake')!.click()
+ await flush()
+ expect(api.saveRevision).toHaveBeenCalledExactlyOnceWith('work-a',1,confirmed.title,'新版歌词',confirmed.id)
+ expect(api.paid).toHaveBeenCalledExactlyOnceWith('work-a','new-lyrics',expect.any(String),{scope:'private'},false)
+})
+
 it.each(['试听页','我的音乐'])('requires confirmation to publish the selected version from %s',async entry=>{
  api.authenticated=true
  if(entry==='我的音乐')api.route.query={show:'publication'}
@@ -210,4 +266,36 @@ it.each(['试听页','我的音乐'])('requires confirmation to publish the sele
  dialog.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
  await flush()
  expect(api.publish).toHaveBeenCalledExactlyOnceWith({workId:'work-a',assetId:audio.id,title:confirmed.title,coverId:null,stageName:undefined})
+})
+
+it.each([false,true])('publishes a version card without switching selection, reconfirming a changed release: %s',async changed=>{
+ const first={...audio,versionNumber:1}
+ const second={...audio,id:'audio-b',versionNumber:2}
+ const third={...audio,id:'audio-c',versionNumber:3}
+ const release=(asset:AudioAsset,version:number)=>({
+  ...privateState,published:true,song:{id:'public-record',version,assetId:asset.id,title:confirmed.title,coverId:null,onDiscover:true},
+ })
+ api.authenticated=true
+ api.audio.mockResolvedValue([third,second,first])
+ api.selection.mockResolvedValue({asset:first,version:1})
+ api.publication.mockResolvedValue(release(first,20))
+ api.publish.mockResolvedValue(release(second,changed?22:21))
+ mount();await flush()
+ const card=document.getElementById('audio-version-audio-b')!
+ const replace=[...card.querySelectorAll('button')].find(button=>button.textContent==='替换广场版本')!
+ replace.click();await flush()
+ const dialog=document.querySelector<HTMLDialogElement>('.song-publication-dialog')!
+ const submit=()=>dialog.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+ expect(dialog.textContent).toContain('将广场展示从「版本 1」替换为「版本 2」。')
+ expect(api.publish).not.toHaveBeenCalled()
+ if(changed){
+  api.publication.mockResolvedValue(release(third,21))
+  submit();await flush()
+  expect(api.publish).not.toHaveBeenCalled()
+  expect(dialog.textContent).toContain('将广场展示从「版本 3」替换为「版本 2」。')
+ }
+ submit();await flush()
+ expect(api.publish).toHaveBeenCalledExactlyOnceWith({workId:'work-a',assetId:second.id,title:confirmed.title,coverId:null,stageName:undefined})
+ expect(document.querySelector<HTMLInputElement>('input[value="audio-a"]')?.checked).toBe(true)
+ expect(api.paid).not.toHaveBeenCalled()
 })

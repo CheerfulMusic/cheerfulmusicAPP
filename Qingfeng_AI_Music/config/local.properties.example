@@ -75,6 +75,14 @@ qingfeng.media.creator-capacity-bytes=1073741824
 # qingfeng.oss.access-key-id=
 # qingfeng.oss.access-key-secret=
 
+# 用户头像和封面审核。数据库需已包含 V61，阿里云 RAM 账号需有图片审核和获取临时上传凭证的权限。
+# qingfeng.image-review.enabled=true
+# qingfeng.image-review.aliyun.access-key-id=
+# qingfeng.image-review.aliyun.access-key-secret=
+# qingfeng.image-review.aliyun.endpoint=green-cip.cn-shanghai.aliyuncs.com
+# qingfeng.image-review.aliyun.avatar-service=profilePhotoCheck
+# qingfeng.image-review.aliyun.cover-service=baselineCheck
+
 # 创作额度统一在 config/usage-limits.properties 配置：-1不限，0禁止新增，正整数限额。
 # 已准入请求失败不自动退额；同一请求重放、进度查询和归档重试不重复占额。
 

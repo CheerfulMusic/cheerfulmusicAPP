@@ -29,6 +29,76 @@ beforeEach(()=>{
  }))
 })
 afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';vi.unstubAllGlobals();resetCreatorSession();vi.restoreAllMocks()})
+it('filters lyric drafts and songs that can continue creation into separate tabs',async()=>{
+ const statuses=[
+  ['LYRICS_DRAFT','待完善歌词的作品'],
+  ['READY_TO_GENERATE','歌词已准备好的作品'],
+  ['GENERATION_FAILED','可以重试的作品'],
+  ['GENERATING','生成中的作品'],
+  ['CHECKING','核对中的作品'],
+  ['COMPLETED','已完成的作品'],
+ ]
+ list=statuses.map(([status,title])=>({...row,status,work:{...work,id:status,title}}))
+ mount();await flush()
+ const titles=()=>[...document.querySelectorAll('.library-song h2')].map(element=>element.textContent)
+ expect(titles()).toEqual(statuses.map(([,title])=>title))
+
+ button('草稿').click();await nextTick()
+ expect(titles()).toEqual(['待完善歌词的作品'])
+ expect(document.querySelector('.work-status')?.textContent).toBe('草稿')
+ expect(document.querySelector('.library-work-actions a')?.textContent).toBe('完善歌词')
+
+ const ready=button('待生成')
+ ready.click();await nextTick()
+ expect(ready.getAttribute('aria-pressed')).toBe('true')
+ expect(titles()).toEqual(['歌词已准备好的作品','可以重试的作品'])
+ expect([...document.querySelectorAll('.library-work-actions a')].map(link=>link.textContent)).toEqual(['继续制作','继续制作'])
+ expect(document.querySelector('.work-status')?.textContent).toBe('待生成')
+
+ button('全部作品').click();await nextTick()
+ expect(titles()).toHaveLength(statuses.length)
+ expect(document.querySelector('.work-status.generating')?.textContent).toBe('生成中')
+})
+
+it('groups playable unfinalized recordings with drafts and keeps them out of the ready and completed tabs',async()=>{
+ const ready={...row,status:'READY_TO_GENERATE',work:{...work,title:'等着生成'}}
+ const generated=(id:string,title:string,awaitingFinalization:boolean)=>({
+  ...row,work:{...work,id,title},status:'COMPLETED',audioId:id+'-audio',
+  audioOrigin:'GENERATED',awaitingFinalization,
+ })
+ const unfinalized=generated('unfinalized','等着定稿',true)
+ list=[ready,unfinalized,generated('finalized','定稿完成',false)]
+ mount();await flush()
+ button('草稿').click();await nextTick()
+ const card=document.querySelector('.library-song')!
+ expect(card.querySelector('h2')?.textContent).toBe('等着定稿')
+ expect(card.querySelector('.work-status')?.textContent).toBe('待定稿')
+ expect(card.querySelector('a')?.textContent).toBe('试听与定稿')
+ expect(card.querySelector<HTMLButtonElement>('button.library-publish')?.disabled).toBe(true)
+ expect(card.querySelector('.library-play')).toBeTruthy()
+ expect(vi.mocked(fetch).mock.calls.some(([path])=>String(path).includes('/audio/selection'))).toBe(false)
+
+ button('待生成').click();await nextTick()
+ expect(document.querySelector('.library-song h2')?.textContent).toBe('等着生成')
+ expect(document.querySelector('.library-song a')?.textContent).toBe('继续制作')
+ button('已完成').click();await nextTick()
+ expect(document.querySelector('.library-song h2')?.textContent).toBe('定稿完成')
+})
+
+it('uses the selected recording for draft classification when the older library API lacks the field',async()=>{
+ list=[{...row,status:'COMPLETED',audioId:'selected-audio',audioOrigin:'GENERATED'}]
+ const original=vi.mocked(fetch).getMockImplementation()!
+ vi.mocked(fetch).mockImplementation((input,options)=>String(input).endsWith('/audio/selection')
+  ? Promise.resolve(reply({assetId:'selected-audio',version:1,asset:{
+   id:'selected-audio',workId:work.id,origin:'GENERATED',contentType:'audio/mpeg',byteSize:128,
+   createdAt:work.createdAt,finalizationRequired:true,finalizedTitle:null,
+  }})) : original(input,options))
+ mount();await flush()
+ button('草稿').click();await nextTick()
+ expect(document.querySelector('.library-song h2')?.textContent).toBe(work.title)
+ expect(document.querySelector('.work-status')?.textContent).toBe('待定稿')
+})
+
 it('accepts the current confirmation response and sends the completion acknowledgment',async()=>{
  await expect(deleteWork(work.id,true)).resolves.toEqual({deleted:true});expect(deleted).toBe(1)
  expect(vi.mocked(fetch).mock.calls.at(-1)?.[0]).toContain('acknowledgeCompleted=true')

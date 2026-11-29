@@ -170,7 +170,9 @@ public final class LogtoOAuthFlow {
     private void finish(HttpServletRequest request,HttpServletResponse response,String outcome)throws IOException{
         SecurityContextHolder.clearContext();GuestDraftAssociation.rotate(request);
         response.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");response.setHeader("Referrer-Policy","no-referrer");
-        response.setStatus(HttpServletResponse.SC_FOUND);response.setHeader(HttpHeaders.LOCATION,"/account?logto="+outcome);
+        response.setStatus(HttpServletResponse.SC_FOUND);response.setHeader(HttpHeaders.LOCATION,
+            "success".equals(outcome) && com.qingfeng.music.server.summit.SummitController.hasPendingScan(request)
+                ? "/newyork" : "/account?logto="+outcome);
     }
     private static String fingerprint(String value){
         if(value==null)return "";

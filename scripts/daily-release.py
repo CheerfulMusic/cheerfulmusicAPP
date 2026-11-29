@@ -130,7 +130,9 @@ sha256sum app.jar | cut -d' ' -f1
         print("Already current")
         return
     output("git", "merge-base", "--is-ancestor", live, candidate, cwd=source)
-    if output("git","diff","--name-only",live,candidate,"--",":(glob)**/db/migration/**",cwd=source):
+    if output("git", "diff", "--name-only", live, candidate, "--",
+              ":(glob)**/db/migration/**", ":(glob)**/db/distribution/**",
+              ":(glob)**/db/operations/**", cwd=source):
         raise ValueError("Migration changes require a migration release")
     scratch = Path(args.scratch).resolve()
     scratch.mkdir(parents=True, exist_ok=True)

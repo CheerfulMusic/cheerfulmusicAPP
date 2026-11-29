@@ -46,7 +46,17 @@ public class MyBatisMediaRepository implements MediaRepository {
  }
  public Optional<String> generatedRevision(String work,String asset){return Optional.ofNullable(mapper.revision(work,asset));}
  public void insert(Asset a,String key){var r=new MediaRow();r.id=a.id();r.workId=a.workId();r.storageKey=key;r.origin=a.origin();r.contentType=a.contentType();r.byteSize=a.byteSize();r.sha256=a.sha256();r.createdAt=a.createdAt();mapper.insert(r);mapper.ensureSelection(a.workId(),null,0);mapper.automaticSelection(a.workId(),a.id());}
- private Asset asset(MediaRow r){return new Asset(r.id,r.workId,r.origin,r.contentType,r.byteSize,r.sha256,r.createdAt,r.sectionEdit,r.generationTaskId,r.candidateKey,r.note==null?"":r.note,r.noteVersion,r.versionNumber);}
+ private Asset asset(MediaRow r){return new Asset(r.id,r.workId,r.origin,r.contentType,r.byteSize,r.sha256,r.createdAt,r.sectionEdit,r.generationTaskId,r.candidateKey,r.note==null?"":r.note,r.noteVersion,r.versionNumber,"GENERATED".equals(r.origin)&&r.finalizationRequired,r.finalizedTitle);}
+ public boolean finalizeVersion(String work,String asset,int version,long workVersion,String title){
+  return mutation.execute(tx->{
+   var row=mapper.lockAsset(work,asset);
+   if(row==null||row.deletedAt!=null||!row.finalizationRequired)return false;
+   var current=mapper.find(work,asset);
+   if(!Objects.equals(current.versionNumber,version))return false;
+   if(row.finalizedTitle!=null)return row.finalizedTitle.equals(title);
+   return mapper.finalizeVersion(work,asset,workVersion,title)==1;
+  });
+ }
  public com.qingfeng.music.media.api.MediaApi.Selection selection(String work){var r=mapper.selection(work);return r==null?new com.qingfeng.music.media.api.MediaApi.Selection(null,0,null):new com.qingfeng.music.media.api.MediaApi.Selection((String)r.get("asset_id"),((Number)r.get("version")).longValue(),null);}
  public boolean select(String work,String asset,long version){
   return mutation.execute(tx->{var row=mapper.lockAsset(work,asset);if(row==null||row.deletedAt!=null)return false;mapper.ensureSelection(work,null,0);return mapper.select(work,asset,version)==1;});

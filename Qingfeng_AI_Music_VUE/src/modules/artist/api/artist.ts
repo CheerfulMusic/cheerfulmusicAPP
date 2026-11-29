@@ -53,6 +53,7 @@ interface ReleaseSelection {
   song: ArtistRelease | null
   publicationPending?: boolean
   reopensSongs?: boolean
+  summitWork?: boolean
 }
 
 export interface DiscoverSong {
@@ -83,6 +84,7 @@ export interface DiscoverShelves {
   today: DiscoverSong[]
   vocal: DiscoverSong[]
   genres: Record<string, DiscoverSong[]>
+  summit?: DiscoverSong[]
 }
 
 const mine = 'app/artist-profile'

@@ -3,6 +3,7 @@ import FilingLink from "../../shared/ui/FilingLink.vue"
 import { defineAsyncComponent, ref } from 'vue'
 import { locale, t } from '../../shared/i18n'
 import { homePaths, homeSeo } from '../../shared/i18n/home-seo'
+import { distributionAvailable } from '../../modules/distribution/api'
 
 const PremiumStudioDialog = defineAsyncComponent(() => import('../../modules/works/components/PremiumStudioDialog.vue'))
 const premiumOpen = ref(false)
@@ -11,7 +12,7 @@ const premiumOpen = ref(false)
 const products = [
   { label: 'AI 音乐创作', to: '/create' },
   { label: '我的作品', to: '/works' },
-  { label: '全球发行（待开放）', to: '' },
+  distributionAvailable ? { label: '全球发行', to: '/distribution' } : { label: '全球发行（待开放）', to: '' },
   { label: '高端定制服务', to: '', premium: true },
 ]
 const support = [

@@ -68,6 +68,10 @@ public final class RecommendationOssRedirect {
         return path != null && path.startsWith("/media/") && objectKey(path.substring("/media/".length())).isPresent();
     }
 
+    public static boolean isSummitMediaPath(String path) {
+        return path != null && path.startsWith("/media/recommendations/nyc-summit-") && isSamplePath(path);
+    }
+
     static Optional<String> objectKey(String name) {
         if (name == null) return Optional.empty();
         var curated = com.qingfeng.music.server.hotsong.RecommendationSamples.objectKey(name);
@@ -81,6 +85,7 @@ public final class RecommendationOssRedirect {
         String name = path.substring("/media/".length());
         String key = objectKey(name).orElseThrow();
         if (cdn != null && cdn.enabled()) return cdn.recommendation(name);
+        if (isSummitMediaPath(path)) return Optional.empty();
         if (!enabled || client == null || bucket == null || bucket.isBlank() || reauth) return Optional.empty();
         try {
             if (!exists(key)) return Optional.empty();

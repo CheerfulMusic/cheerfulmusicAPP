@@ -2,6 +2,8 @@ package com.qingfeng.music.server.web.publicapi;
 
 import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.operations.SongMetricAdjustments;
+import com.qingfeng.music.server.operations.SongMetricAdjustments.Source;
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import com.qingfeng.music.server.security.CreatorSessionFilter;
 import com.qingfeng.music.server.web.publicapi.PublicSongAccess.Grant;
@@ -30,13 +32,16 @@ public class SongCommunityController {
     private final PublicSongAccess access;
     private final ArtistProfileService artists;
     private final IdentityApi identity;
+    private final SongMetricAdjustments metrics;
     private static final int PAGE_SIZE = 20;
 
-    public SongCommunityController(JdbcTemplate db, PublicSongAccess access, ArtistProfileService artists, IdentityApi identity) {
+    public SongCommunityController(JdbcTemplate db, PublicSongAccess access, ArtistProfileService artists, IdentityApi identity,
+                                   SongMetricAdjustments metrics) {
         this.db = db;
         this.access = access;
         this.artists = artists;
         this.identity = identity;
+        this.metrics = metrics;
     }
 
     public record Comment(String id, String author, String text, Instant createdAt, long likes, boolean liked, boolean removable) {}
@@ -66,6 +71,7 @@ public class SongCommunityController {
                         r.getLong(5),r.getBoolean(6),viewer.equals(r.getString(7)) || viewer.equals(g.owner())),
                 viewer,g.id(),PAGE_SIZE+1,page*PAGE_SIZE);
         String story = storyBody(g.id());
+        var adjustment = metrics.get(Source.SHARE, id);
         Community result = db.queryForObject("""
                 SELECT (SELECT COUNT(*) FROM listening_reaction WHERE share_id=? AND kind='like'),
                        (SELECT COUNT(*) FROM listening_reaction WHERE share_id=? AND kind='favorite'),
@@ -75,7 +81,8 @@ public class SongCommunityController {
                        EXISTS (SELECT 1 FROM listening_reaction WHERE share_id=? AND kind='favorite' AND creator_id=?),
                        EXISTS (SELECT 1 FROM listening_artist_follow WHERE artist_id=? AND creator_id=?),
                        (SELECT COALESCE(SUM(playback_starts),0) FROM share_link WHERE public_song_id=? AND work_id=? AND asset_id=?)
-                """, (r,n) -> new Community(story,r.getLong(8),r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),
+                """, (r,n) -> new Community(story,Math.max(0,r.getLong(8)+adjustment.playsOffset()),
+                        Math.max(0,r.getLong(1)+adjustment.likesOffset()),r.getLong(2),r.getLong(3),r.getLong(4),
                         r.getBoolean(5),r.getBoolean(6),r.getBoolean(7),comments.stream().limit(PAGE_SIZE).toList(),
                         comments.size()>PAGE_SIZE),g.id(),g.id(),g.artist(),g.id(),g.id(),viewer,g.id(),viewer,g.artist(),viewer,
                         id,g.work(),g.asset());

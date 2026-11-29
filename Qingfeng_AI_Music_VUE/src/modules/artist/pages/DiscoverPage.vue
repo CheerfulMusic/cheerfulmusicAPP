@@ -15,7 +15,7 @@ import ArtistAvatar from '../components/ArtistAvatar.vue'
 import DiscoverSongCard from '../components/DiscoverSongCard.vue'
 import DiscoverShelf from '../components/DiscoverShelf.vue'
 import { withDiscoverEditorialCover } from '../model/discover-editorial-artwork'
-import { discoverSongArtwork, jixiangwuHeroArtwork, prayerHeroArtwork, type HeroArtwork } from '../model/discover-hero-artwork'
+import { discoverSongArtwork, inheritedHeroArtwork, type HeroArtwork } from '../model/discover-hero-artwork'
 import { discoverJazzRows, discoverRockRows, prayerBeneathTheStarsRow } from '../model/discover-genre-tracks'
 import {
   christmasSongId, discoverGenres, globalPopWideCoverPositions, publicDiscoverTrack, useDiscoverCoverFallback, withDiscoverPreviewCover,
@@ -24,6 +24,11 @@ import {
 import { vocalPerformanceRows } from '../model/vocal-performances'
 import PlaylistDetails from '../../home/components/PlaylistDetails.vue'
 import { usePreviewPlaylists, type PreviewPlaylist } from '../../home/model/playlists'
+import { editorialPreviewTrack } from '../../home/model/editorial-tracks'
+import { loadHouseRecommendations } from '../../home/model/published-recommendations'
+import { captureRef, editorialCapture, editorialPublicationReporter } from '../../../shared/http/editorial-capture'
+import { apiUrl } from '../../../shared/http/api-client'
+import { loadEditorialPage, type EditorialPage, type EditorialTrack } from '../../../shared/http/editorial'
 import { usePreviewTracks, type PreviewTrack } from '../../home/model/tracks'
 import { accountState } from '../../../shared/identity/account-state'
 import { logtoState } from '../../../shared/identity/logto-state'
@@ -31,11 +36,12 @@ import {
   getDiscoverShelves, getPublicArtist, listDiscoverSongs, publicAvatarUrl, publicTrack,
   type DiscoverArtist, type DiscoverShelves, type DiscoverSong,
 } from '../api/artist'
-import walkedFar from '../../../assets/discover/carousel-walked-far.webp'
-import christmasSky from '../../../assets/discover/carousel-christmas-sky.webp'
 import christmasCover from '../../../assets/discover/playlists/christmas.webp'
+import EventBanner from '../../music-events/EventBanner.vue'
+import { newYorkSummit } from '../../music-events/event'
 
 const props = defineProps<{ publicEntry?: boolean }>()
+const showSummit = computed(() => !!props.publicEntry)
 // Editorial audio without a discover publication remains in the previously invited experience.
 const editorialAccess = ref(!props.publicEntry)
 const checkingEditorialAccess = ref(!!props.publicEntry)
@@ -51,7 +57,7 @@ const genres = [
   { id: 'instrumental', label: '纯音乐' }, { id: 'global-pop', label: '欧美流行' },
   { id: 'jazz-soul', label: '爵士与灵魂乐' }, { id: 'other', label: '其他风格' },
 ]
-const latestShelfSize = 32
+const compactShelfSize = 32
 const heroRotationMs = 10_000
 const streetlightSongId = '0f831f4b-1f3f-4d14-b6cf-b33534863622'
 const replacedHeroSongId = 'acfaa9d5-ce74-477f-9db8-d3700311a26c'
@@ -95,7 +101,7 @@ const mascotRelease = ref<DiscoverSong>()
 const velvetHours = ref<PublishedShelfTrack>()
 const editorialLoading = ref(true)
 const waitingForEntry = computed(() => checkingEditorialAccess.value && editorialLoading.value)
-const selectedHeroTrackId = ref('')
+const selectedHeroId = ref('')
 const unavailableHeroImages = ref(new Set<string>())
 const heroPaused = ref(false)
 const heroHovered = ref(false)
@@ -125,6 +131,7 @@ function withTracks(items: DiscoverSong[]): PublishedShelfTrack[] {
 }
 const rows = computed(() => withTracks(songs.value))
 const latestRows = computed(() => withTracks(latestSongs.value))
+const summitRows = computed(() => withTracks(shelves.value?.summit?.slice(0, compactShelfSize) ?? []))
 const latestRecommendations = computed(() => {
   if (editorialLoading.value || featuredFailed.value || featuredSongs.value.length) return []
 
@@ -135,9 +142,44 @@ const latestRecommendations = computed(() => {
     return true
   })
 })
-const featuredRows = computed(() => withTracks(
-  (latestRecommendations.value.length ? latestRecommendations.value : featuredSongs.value).slice(0, 7),
-))
+const placed = ref<EditorialPage>({})
+const carouselTime = ref(0)
+let lastEditorialResponse: EditorialPage | undefined
+let carouselSchedule: ReturnType<typeof setTimeout> | undefined
+
+async function refreshEditorial(publicAudience = false) {
+  clearTimeout(carouselSchedule)
+  const result = await (publicAudience ? loadEditorialPage('discover', true) : loadEditorialPage('discover'))
+  if (disposed) return
+  const changed = result !== lastEditorialResponse
+  lastEditorialResponse = result
+  placed.value = result
+  const slot = result['discover.carousel']
+  const evaluated = Date.parse(slot?.evaluatedAt ?? '')
+  const next = Date.parse(slot?.nextChangeAt ?? '')
+  if (changed && Number.isFinite(evaluated)) carouselTime.value = evaluated
+  if (!Number.isFinite(evaluated) || !Number.isFinite(next)) return
+  const remaining = Math.max(0, next - Math.max(evaluated, carouselTime.value))
+  const delay = changed ? Math.min(2_147_480_000, Math.max(50, remaining + 100)) : 15_000
+  carouselSchedule = setTimeout(() => {
+    if (delay >= remaining) carouselTime.value = next
+    void refreshEditorial(publicAudience)
+  }, delay)
+}
+function editorialRow(item: EditorialTrack): DiscoverShelfTrack {
+  if (item.ref.source === 'SAMPLE') {
+    const curated = [...vocalPerformanceRows, ...discoverJazzRows, ...discoverRockRows].find(row => row.track.id === item.ref.id)
+    if (curated) return item.counts ? { ...curated, track: { ...curated.track, editorialCounts: item.counts } } : curated
+  }
+  const track = withDiscoverPreviewCover(editorialPreviewTrack(item, previewTracks.value))
+  return { track, stageName: item.artist, artistId: item.artistId ?? undefined,
+    song: track.publication?.song, publishedAt: track.publication ? 'published' : undefined }
+}
+const featuredRows = computed(() => {
+  const slot = placed.value['discover.featured']
+  if (slot) return slot.tracks.map(editorialRow)
+  return withTracks((latestRecommendations.value.length ? latestRecommendations.value : featuredSongs.value).slice(0, 7))
+})
 const dailySongs = computed(() => shelves.value?.today ?? [])
 const cumulativeHotSongs = computed(() => dailySongs.value.length || editorialLoading.value
   ? [] : popularSongs.value.filter(item => (item.plays ?? 0) > 0).slice(0, 10))
@@ -147,7 +189,20 @@ const vocalRows = computed(() => [...(editorialAccess.value ? vocalPerformanceRo
 const upcomingVocal = { title: '唯一的航线', cover: discoverSongArtwork[0].compact }
 const ranking = computed(() => rankingRows.value.slice(0, 5))
 const genreShelves = computed(() => discoverGenres.map(section => {
+  const slot = placed.value['discover.genre.' + section.id]
   const useEditorialCover = section.id === 'electronic' || section.id === 'rock' || section.id === 'jazz-soul'
+  if (slot) {
+    const tracks = slot.tracks.map(item => {
+      const row = editorialRow(item)
+      return { ...row, track: useEditorialCover && !row.song && previewTracks.value.some(track => track.id === row.track.id)
+        ? withDiscoverEditorialCover(row.track) : row.track,
+        wideCoverPosition: section.id === 'global-pop' ? globalPopWideCoverPositions[row.track.id] : undefined }
+    })
+    if (slot.tracks.some(item => item.ref.group)) return { ...section,
+      square: tracks.filter((_, index) => slot.tracks[index]!.ref.group !== 'wide'),
+      wide: tracks.filter((_, index) => slot.tracks[index]!.ref.group === 'wide') }
+    return { ...section, square: tracks.slice(0, 7), wide: tracks.slice(7, 11) }
+  }
   const publicRows = withTracks(shelves.value?.genres[section.id] ?? [])
   const publishedIds = new Set(publicRows.map(row => row.song.id))
   const examples = (editorialAccess.value ? previewTracks.value : [])
@@ -175,42 +230,77 @@ const genreShelves = computed(() => discoverGenres.map(section => {
   return { ...section, square, wide }
 }))
 const walkedFarRow = vocalPerformanceRows.find(row => row.track.id === 'vocal-zou-le-na-me-yuan')!
-const heroSlides = computed(() => {
+type HeroSlide = { row: DiscoverShelfTrack; artwork: HeroArtwork; artworkKey?: string; target?: string }
+const bannerImageUrl = (id: string) => apiUrl('public/editorial/banner-images/' + encodeURIComponent(id))
+
+function managedHero(item: EditorialTrack): HeroSlide {
+  const banner = item.ref.banner
+  const original = inheritedHeroArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' }
+  const desktop = banner?.desktopImage ? bannerImageUrl(banner.desktopImage) : undefined
+  const compact = banner?.mobileImage ? bannerImageUrl(banner.mobileImage) : desktop
+  const artwork = desktop || compact ? {
+    desktop: desktop ?? original.desktop, compact: compact ?? original.compact,
+    position: 'center', fallback: original.fallback ?? original.desktop,
+  } : original
+  const target = banner?.jump === 'SONG' && item.ref.source === 'PUBLIC_RELEASE'
+    ? discoverSongHref(item.ref) : banner?.jump === 'URL' ? banner.url ?? undefined : undefined
+  return { row: editorialRow(item), artworkKey: item.ref.artwork ?? undefined, artwork, target }
+}
+
+function originalHeroSlides(invited: boolean): HeroSlide[] {
   const streetlight = popularSongs.value.find(item => item.song.id === streetlightSongId) ?? supplementalHeroSong.value
   const mascot = popularSongs.value.find(item => item.song.id === mascotSongId) ?? mascotRelease.value
   const candidates = popularSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
   if (streetlight) candidates.splice(1, 0, streetlight)
-  const rankedSlots = discoverSongArtwork.length - Number(Boolean(mascot)) - Number(editorialAccess.value)
-  const releases = editorialAccess.value || candidates.length ? candidates : latestSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
+  const rankedSlots = discoverSongArtwork.length - Number(Boolean(mascot)) - Number(invited)
+  const releases = invited || candidates.length ? candidates : latestSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
   const ordered: DiscoverShelfTrack[] = withTracks(releases.slice(0, rankedSlots))
   if (mascot) {
     const track = publicTrack(mascot.artistId, mascot.song)
     ordered.splice(2, 0, { ...mascot, track: { ...track, cover: discoverCoverUrl(mascot.song), audio: discoverAudioUrl(mascot.song), publication: mascot } })
   }
-  if (editorialAccess.value) ordered.splice(3, 0, prayerBeneathTheStarsRow)
+  if (invited) ordered.splice(3, 0, prayerBeneathTheStarsRow)
 
-  const slides: { row: DiscoverShelfTrack; artwork: HeroArtwork }[] = [
-    ...(editorialAccess.value ? [{ row: walkedFarRow, artwork: { desktop: walkedFar, compact: walkedFar, position: '68% center' } }] : []),
+  const slides: HeroSlide[] = [
+    ...(invited ? [{ row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedHeroArtwork['walked-far']! }] : []),
     ...ordered.map((row, index) => {
-      const artwork = row.track.id === mascotSongId ? jixiangwuHeroArtwork
-        : row === prayerBeneathTheStarsRow ? prayerHeroArtwork
-          : discoverSongArtwork[index]!
-      return { row, artwork }
+      const artworkKey = row.track.id === mascotSongId ? 'mascot' : row === prayerBeneathTheStarsRow ? 'prayer' : 'slot-' + index
+      return { row, artworkKey, artwork: inheritedHeroArtwork[artworkKey]! }
     }),
   ]
   const release = latestSongs.value.find(item => item.song.id === christmasSongId)
     ?? popularSongs.value.find(item => item.song.id === christmasSongId)
-    ?? christmasTracks.value.find(track => track.id === christmasSongId)?.publication
+    ?? (invited ? christmasTracks.value.find(track => track.id === christmasSongId)?.publication : undefined)
   if (release) {
     const track = publicDiscoverTrack(release)
-    slides.push({ row: { ...release, track }, artwork: { desktop: christmasSky, compact: christmasSky, position: '67% center' } })
+    slides.push({ row: { ...release, track }, artworkKey: 'christmas', artwork: inheritedHeroArtwork.christmas! })
   }
+  return slides
+}
+
+const songSlides = computed<HeroSlide[]>(() => {
+  const slot = placed.value['discover.carousel']
+  if (slot && !slot.enabled) return []
+  if (slot) return slot.tracks.filter(item => !item.ref.banner?.endsAt
+    || Date.parse(item.ref.banner.endsAt) > carouselTime.value).map(managedHero)
+  return originalHeroSlides(editorialAccess.value)
+})
+const heroSlides = computed(() => {
+  const slides: { id: string; title: string; artwork: HeroArtwork; row?: DiscoverShelfTrack; target?: string }[] =
+    songSlides.value.map(({ row, artwork, target }) => ({ id: row.track.id, title: row.track.title, row, artwork, target }))
+  if (showSummit.value) slides.unshift({
+    id: newYorkSummit.path,
+    title: newYorkSummit.title,
+    artwork: { desktop: newYorkSummit.artwork, compact: newYorkSummit.artwork, position: newYorkSummit.artworkPosition },
+  })
   return slides
 })
 const heroSlideCount = computed(() => heroSlides.value.length)
-const heroIndex = computed(() => Math.max(0, heroSlides.value.findIndex(slide => slide.row.track.id === selectedHeroTrackId.value)))
-const hero = computed(() => heroSlides.value[heroIndex.value]?.row)
-const heroRows = computed(() => heroSlides.value.map(slide => slide.row))
+const heroIndex = computed(() => Math.max(0, heroSlides.value.findIndex(slide => slide.id === selectedHeroId.value)))
+const activeHero = computed(() => heroSlides.value[heroIndex.value])
+const isSummitSlide = computed(() => activeHero.value?.id === newYorkSummit.path)
+const hero = computed(() => activeHero.value?.row)
+const heroRows = computed(() => songSlides.value.map(slide => slide.row))
 function displayedHeroArtwork(artwork: HeroArtwork): HeroArtwork {
   const { desktop, fallback } = artwork
   if (!fallback || !unavailableHeroImages.value.has(desktop)) return artwork
@@ -219,7 +309,8 @@ function displayedHeroArtwork(artwork: HeroArtwork): HeroArtwork {
 function useHeroImageFallback(artwork: HeroArtwork) {
   if (artwork.fallback) unavailableHeroImages.value.add(artwork.desktop)
 }
-const heroBackground = computed(() => hero.value && displayedHeroArtwork(heroSlides.value[heroIndex.value]!.artwork))
+const heroBackground = computed(() => activeHero.value && displayedHeroArtwork(activeHero.value.artwork))
+const heroTarget = computed(() => activeHero.value?.target)
 function heroIndexAt(step: number) {
   return (heroIndex.value + step + heroSlideCount.value) % heroSlideCount.value
 }
@@ -232,7 +323,7 @@ const visibleArtists = computed(() => {
   }])).values())
   return showAllArtists.value ? found : found.slice(0, 3)
 })
-const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? [
+const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? ([
   ...previewPlaylists.value.map(playlist => ({
     ...playlist, tracks: playlist.tracks.map(withDiscoverPreviewCover),
   })),
@@ -240,12 +331,19 @@ const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? [
     id: 'christmas', title: t('圣诞'), subtitle: 'CHRISTMAS', cover: christmasCover,
     tracks: christmasTracks.value,
   },
-] : [])
+] satisfies PreviewPlaylist[]).flatMap(playlist => {
+  const slot = placed.value['discover.playlist.' + playlist.id]
+  if (!slot) return [playlist]
+  return slot.enabled && slot.tracks.length
+    ? [{ ...playlist, tracks: slot.tracks.map(track => editorialPreviewTrack(track, playlist.tracks)) }] : []
+}) : [])
 const visiblePlaylists = computed(() => {
   const keyword = query.value.toLocaleLowerCase()
   return playlists.value.filter(playlist => [playlist.title, playlist.subtitle]
     .some(label => label.toLocaleLowerCase().includes(keyword)))
 })
+const showSummitPlaylist = computed(() => showSummit.value && [newYorkSummit.playlistTitle, newYorkSummit.copy[locale.value].name]
+  .some(label => label.toLocaleLowerCase().includes(query.value.toLocaleLowerCase())))
 const playlistDetails = computed(() => playlists.value.find(playlist => playlist.id === selectedPlaylist.value))
 
 async function loadChristmasPlaylist() {
@@ -262,8 +360,10 @@ async function loadChristmasPlaylist() {
         durationSeconds: 0, description: '', quote: '',
       }]
     })
-  } catch {
-    // Keep the playlist available if its public release cannot be loaded.
+    return true
+  } catch (cause) {
+    // An unpublished artist has no Christmas releases to display.
+    return cause instanceof Error && 'status' in cause && cause.status === 404
   }
 }
 
@@ -285,23 +385,24 @@ async function loadEditorial() {
   editorialLoading.value = true
   latestFailed.value = false
   featuredFailed.value = false
+  const failedSources = new Set<string>()
   const active = () => !disposed && attempt === editorialRequest
 
   await Promise.all([
     listDiscoverSongs('latest', 0, '', '').then(async first => {
       if (!active()) return
-      latestSongs.value = first.songs.slice(0, latestShelfSize)
+      latestSongs.value = first.songs.slice(0, compactShelfSize)
       if (!browseOpen.value) artists.value = first.artists
-      if (!first.hasMore || first.songs.length >= latestShelfSize || !first.songs.length) return
+      if (!first.hasMore || first.songs.length >= compactShelfSize || !first.songs.length) return
 
       const next = await listDiscoverSongs('latest', first.songs.length, '', '')
       if (!active()) return
       latestSongs.value = [...new Map([...first.songs, ...next.songs].map(item => [item.song.id, item])).values()]
-        .slice(0, latestShelfSize)
-    }).catch(() => { if (active()) latestFailed.value = true }),
+        .slice(0, compactShelfSize)
+    }).catch(() => { failedSources.add('latest'); if (active()) latestFailed.value = true }),
     listDiscoverSongs('featured', 0, '', '').then(page => {
       if (active()) featuredSongs.value = page.songs
-    }).catch(() => { if (active()) featuredFailed.value = true }),
+    }).catch(() => { failedSources.add('featured'); if (active()) featuredFailed.value = true }),
     listDiscoverSongs('popular', 0, '', '').then(async page => {
       if (!active()) return
       firstPopularPending.value = false
@@ -311,22 +412,23 @@ async function loadEditorial() {
         const result = await listDiscoverSongs('latest', 0, '', 'Streetlight')
         if (active()) supplementalHeroSong.value = result.songs.find(item => item.song.id === streetlightSongId)
       }
-    }).catch(() => { if (active()) firstPopularPending.value = false }),
+    }).catch(() => { if (active()) firstPopularPending.value = false; failedSources.add('carousel') }),
     listDiscoverSongs('latest', 0, '', '吉祥物').then(page => {
       if (active()) mascotRelease.value = page.songs.find(item => item.song.id === mascotSongId)
-    }).catch(() => { /* The ranked feed can still supply the release. */ }),
+    }).catch(() => { failedSources.add('carousel') }),
     listDiscoverSongs('latest', 0, '', 'Velvet Hours').then(page => {
       if (!active()) return
       const release = page.songs.find(item => item.song.id === velvetHoursSongId)
       velvetHours.value = release ? { ...release, track: publicDiscoverTrack(release) } : undefined
-    }).catch(() => { /* The genre rows are still available if this lookup fails. */ }),
+    }).catch(() => { failedSources.add('jazz-soul') }),
     loadShelves(),
   ])
   if (active()) editorialLoading.value = false
+  return failedSources
 }
 
 function changeHero(direction: number) {
-  selectedHeroTrackId.value = heroSlides.value[heroIndexAt(direction)]!.row.track.id
+  selectedHeroId.value = heroSlides.value[heroIndexAt(direction)]!.id
 }
 function restartHeroRotation() {
   clearInterval(heroTimer)
@@ -483,26 +585,56 @@ watch(() => player.discoverPlay, publication => {
   if (shelves.value?.listeningDataAvailable) void loadShelves()
 }, { flush: 'sync' })
 
-async function loadInvitedEditorial() {
+async function loadInvitedEditorial(editorial: ReturnType<typeof loadEditorial>) {
   if (props.publicEntry) {
     try {
       const status = await readInviteStatus()
-      if (disposed || !status.admitted) return
+      if (disposed) return
+      if (!status.admitted) { void refreshEditorial(true); return }
       editorialAccess.value = true
     } catch {
+      if (!disposed) void refreshEditorial(true)
       return
     } finally {
       checkingEditorialAccess.value = false
     }
   }
-  await loadChristmasPlaylist()
+  const christmas = loadChristmasPlaylist()
+  const overrides = refreshEditorial()
+  const capture = editorialCapture('discover')
+  if (capture) void Promise.all([editorial, christmas, overrides,
+    capture.key.endsWith('.electronic') ? loadHouseRecommendations() : Promise.resolve(true)])
+    .then(([failed, christmasReady, , houseReady]) => {
+      if (disposed || placed.value[capture.key]) return capture.send(undefined)
+      if (capture.key === 'discover.carousel') {
+        if (failed.has('carousel') || failed.has('latest') || !christmasReady) return capture.send(undefined)
+        const refs = (invited: boolean) => originalHeroSlides(invited)
+          .map(slide => captureRef(slide.row.track, undefined, slide.artworkKey))
+        return capture.send(refs(true), refs(false))
+      }
+      if (capture.key === 'discover.featured') return capture.send(failed.has('latest') || failed.has('featured')
+        ? undefined : featuredRows.value.map(row => captureRef(row.track)))
+      const genre = genreShelves.value.find(section => capture.key === 'discover.genre.' + section.id)
+      if (genre) return capture.send(shelvesFailed.value || !houseReady || failed.has(genre.id) ? undefined
+        : [...genre.square.map(row => captureRef(row.track, 'square')), ...genre.wide.map(row => captureRef(row.track, 'wide'))])
+      const playlist = playlists.value.find(item => capture.key === 'discover.playlist.' + item.id)
+      capture.send(!houseReady || (capture.key === 'discover.playlist.christmas' && !christmasReady)
+        ? undefined : playlist?.tracks.map(track => captureRef(track)))
+    }).catch(() => capture.send(undefined))
 }
 
-onMounted(() => { initializeHeroRotation(); readBrowseUrl(); void loadInvitedEditorial(); void loadEditorial() })
+onMounted(() => {
+  const report = editorialPublicationReporter('discover')
+  if (report) { void report(); return }
+  initializeHeroRotation()
+  readBrowseUrl()
+  void loadInvitedEditorial(loadEditorial())
+})
 onActivated(() => { inactive = false; readBrowseUrl(); restartHeroRotation() })
 onDeactivated(() => { inactive = true; heroHovered.value = false; heroFocused.value = false; restartHeroRotation() })
 onBeforeUnmount(() => {
   disposed = true; ++request; ++editorialRequest; ++shelvesRequest
+  clearTimeout(carouselSchedule)
   clearInterval(heroTimer)
   motionQuery?.removeEventListener('change', motionChanged)
   document.removeEventListener('visibilitychange', visibilityChanged)
@@ -535,7 +667,7 @@ onBeforeUnmount(() => {
 
     <div class="discover-width discover-body">
       <h1 class="discover-page-heading">{{ discoverSeo[locale].heading }}</h1>
-      <section v-if="!browseOpen && !waitingForEntry && hero && heroBackground" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
+      <section v-if="!browseOpen && (!waitingForEntry || isSummitSlide) && activeHero" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
         @mouseenter="heroHovered = true" @mouseleave="heroHovered = false" @focusin="heroFocused = true" @focusout="heroFocusOut">
         <div v-if="heroSlideCount > 1" class="discover-hero-preview discover-hero-preview-before">
           <picture>
@@ -544,13 +676,16 @@ onBeforeUnmount(() => {
               @error="useHeroImageFallback(heroBefore)">
           </picture>
         </div>
-        <div class="discover-hero-main" :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId }">
+        <EventBanner v-if="isSummitSlide" class="discover-hero-main discover-event-slide" :class="{ 'is-single': heroSlideCount === 1 }" :event="newYorkSummit" />
+        <div v-else-if="hero && heroBackground" class="discover-hero-main" :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId }">
           <picture>
             <source media="(max-width: 760px)" :srcset="heroBackground.compact">
             <img class="discover-hero-background" :src="heroBackground.desktop"
               :style="{ objectPosition: heroBackground.position }" alt="" width="1536" height="512" fetchpriority="high"
               @error="useHeroImageFallback(heroBackground)">
           </picture>
+          <a v-if="heroTarget" class="discover-hero-link" :href="heroTarget"
+            :aria-label="t('查看推荐：{title}', { title: hero.track.title })"></a>
           <div class="discover-hero-content">
             <h2 :class="{ 'is-long-title': heroTitleLength > 10, 'is-very-long-title': heroTitleLength > 32 }" :title="hero.track.title"><RouterLink v-if="hero.song && hero.publishedAt" class="discover-song-title-link" :to="discoverSongHref(hero.song)">{{ hero.track.title }}</RouterLink><template v-else>{{ hero.track.title }}</template></h2>
             <RouterLink v-if="hero.artistId && hero.stageName" class="discover-hero-artist" :to="{ name: 'artist-home', params: { id: hero.artistId } }">{{ hero.stageName }}</RouterLink>
@@ -569,9 +704,9 @@ onBeforeUnmount(() => {
           <button class="discover-hero-next" type="button" :aria-label="t('下一张推荐')" @click="changeHero(1)">›</button>
           <div class="discover-hero-controls">
             <div class="discover-hero-dots" role="group" :aria-label="t('切换推荐')">
-              <button v-for="(row, index) in heroRows" :key="row.track.id" type="button"
-                :aria-label="t('查看推荐：{title}', { title: row.track.title })" :aria-pressed="heroIndex === index"
-                @click="selectedHeroTrackId = row.track.id"></button>
+              <button v-for="(slide, index) in heroSlides" :key="slide.id" type="button"
+                :aria-label="t('查看推荐：{title}', { title: slide.title })" :aria-pressed="heroIndex === index"
+                @click="selectedHeroId = slide.id"></button>
             </div>
             <button class="discover-hero-rotation" type="button" :aria-label="t(heroPaused ? '继续轮播' : '暂停轮播')" :aria-pressed="heroPaused" @click="heroPaused = !heroPaused"><PlaybackIcon :playing="!heroPaused" /></button>
           </div>
@@ -588,11 +723,15 @@ onBeforeUnmount(() => {
 
     <div v-if="!waitingForEntry || browseOpen" class="discover-width discover-content">
       <section class="discover-main" :class="{ 'is-browsing': browseOpen }" :aria-label="t('音乐广场')">
-        <section v-if="editorialAccess" id="discover-playlists" class="discover-playlists" aria-labelledby="discover-playlists-title">
+        <section v-if="editorialAccess || showSummitPlaylist" id="discover-playlists" class="discover-playlists" aria-labelledby="discover-playlists-title">
           <header class="discover-section-heading">
             <h2 id="discover-playlists-title">{{ t('推荐歌单') }}</h2>
           </header>
-          <ul v-if="visiblePlaylists.length" class="discover-playlist-tiles">
+          <ul v-if="visiblePlaylists.length || showSummitPlaylist" class="discover-playlist-tiles">
+            <li v-if="showSummitPlaylist"><RouterLink :to="newYorkSummit.path + '#event-playlist'" class="discover-event-playlist">
+              <img :src="newYorkSummit.artwork" alt="" loading="lazy">
+              <span class="discover-playlist-title"><strong>{{ newYorkSummit.copy[locale].name }}</strong><span lang="en">{{ newYorkSummit.title }}</span></span>
+            </RouterLink></li>
             <li v-for="playlist in visiblePlaylists" :key="playlist.id"><button type="button"
               :class="{ 'discover-playlist-christmas': playlist.id === 'christmas' }"
               @click="selectedPlaylist = playlist.id">
@@ -640,10 +779,16 @@ onBeforeUnmount(() => {
         <div v-else class="discover-shelves">
           <section id="discover-featured" class="discover-shelf">
             <header class="discover-section-heading">
-              <div class="discover-shelf-heading"><h2>{{ t('青风音乐') }}</h2><p>{{ t(latestRecommendations.length ? '新声推荐' : '编辑精选') }}</p></div>
+              <div class="discover-shelf-heading"><h2>{{ t('青风音乐') }}</h2><p>{{ t(!placed['discover.featured'] && latestRecommendations.length ? '新声推荐' : '编辑精选') }}</p></div>
             </header>
             <DiscoverShelf :label="t('青风音乐')" :rows="featuredRows" variant="square" :loading="editorialLoading"
               :failed="featuredFailed" :empty="t('还没有精选歌曲。')" @retry="loadEditorial" @play="play($event, featuredRows)" />
+          </section>
+          <section v-if="showSummit" id="discover-summit" class="discover-shelf" aria-labelledby="discover-summit-title">
+            <header class="discover-section-heading"><h2 id="discover-summit-title">{{ t('纽约峰会 · 现场作品') }}</h2></header>
+            <DiscoverShelf :label="t('纽约峰会 · 现场作品')" :rows="summitRows" variant="compact"
+              :loading="editorialLoading && !shelves" :failed="shelvesFailed"
+              :empty="t('还没有公开发布的峰会作品。')" @retry="loadShelves" @play="play($event, summitRows)" />
           </section>
           <section id="discover-latest" class="discover-shelf">
             <header class="discover-section-heading">
@@ -666,12 +811,12 @@ onBeforeUnmount(() => {
           </section>
           <section id="discover-today" class="discover-shelf">
             <header class="discover-section-heading">
-              <div class="discover-shelf-heading"><h2>{{ t('今日热歌') }}</h2><p>{{ t(cumulativeHotSongs.length ? '暂按累计播放量排序' : '按当日播放量排序') }}</p></div>
+              <div class="discover-shelf-heading"><h2>{{ t('今日热歌') }}</h2><p>{{ t(cumulativeHotSongs.length ? '暂按累计播放量排序' : '新发布优先，同日按发布当天播放量排序') }}</p></div>
               <button v-if="rankingRows.length" type="button" :aria-expanded="expanded === 'today'"
                 @click="expanded = expanded === 'today' ? undefined : 'today'">{{ t(expanded === 'today' ? '收起' : '查看全部') }} ›</button>
             </header>
             <DiscoverShelf :label="t('今日热歌')" :rows="rankingRows" variant="square" :loading="editorialLoading" :failed="shelvesFailed"
-              :empty="t(shelves?.listeningDataAvailable ? '今天还没有播放记录。' : '今日播放排行暂不可用。')"
+              :empty="t(shelves?.listeningDataAvailable ? '广场还没有公开发布的歌曲。' : '今日播放排行暂不可用。')"
               :expanded="expanded === 'today'" show-plays @retry="loadShelves" @play="play($event, rankingRows)" />
           </section>
           <section v-for="section in genreShelves" :id="'discover-' + section.id" :key="section.id" class="discover-shelf">
@@ -744,7 +889,7 @@ onBeforeUnmount(() => {
             {{ t('今日播放排行暂不可用。') }}
             <button type="button" class="text-button" @click="loadShelves">{{ t('重试') }}</button>
           </div>
-          <p v-else class="discover-side-empty">{{ t(shelves?.listeningDataAvailable ? '今天还没有播放记录。' : '今日播放排行暂不可用。') }}</p>
+          <p v-else class="discover-side-empty">{{ t(shelves?.listeningDataAvailable ? '广场还没有公开发布的歌曲。' : '今日播放排行暂不可用。') }}</p>
         </section>
       </aside>
     </div>

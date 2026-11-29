@@ -47,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
     "server.address=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:ai_capacity_http;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     // The test profile runs the H2 financial bridge at V44; extensions here are isolated fixtures.
-    "spring.sql.init.schema-locations=classpath:db/migration/V62__creation_quotes.sql,classpath:db/test/audio_version_annotations.sql,"
+    "spring.sql.init.schema-locations=classpath:db/migration/V63__creation_quotes.sql,classpath:db/test/audio_version_annotations.sql,"
         + "classpath:db/migration/V46__agent_chat_allowance.sql,classpath:db/migration/V53__agent_admission_version.sql,"
         + "classpath:db/migration/V54__song_share_statistics.sql,classpath:db/migration/V59__ai_capacity_queue.sql",
     "qingfeng.ai.capacity.enabled=true",

@@ -10,27 +10,59 @@ import { ApiError, ensureCreator, requestJson, apiUrl } from '../../../shared/ht
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import {coverUrl} from '../api/covers'
 import { audioUrl } from '../api/detail'
+import { getAudioSelection } from '../api/section-edits'
+import { awaitingFinalization } from '../model/song-finalization'
 import { librarySongTitle } from '../model/song-title'
 import { usePlayer } from '../../../shared/player/store'
 interface SharedDownload { id:string; title:string; workId:string; assetId:string }
 const purchased=ref<SharedDownload[]>([]), purchasedError=ref(''), purchasedLoading=ref(false)
 async function loadPurchased(){const epoch=identityEpoch;purchasedLoading.value=true;purchasedError.value='';try{await ensureCreator();const rows=await requestJson<SharedDownload[]>('app/shared-downloads');if(epoch===identityEpoch)purchased.value=rows}catch(e){if(epoch===identityEpoch){purchased.value=[];if(e instanceof ApiError&&e.code==='DOWNLOAD_LOGIN_REQUIRED')showLoginDialog();else purchasedError.value=e instanceof Error?e.message:'读取已购音频失败'}}finally{if(epoch===identityEpoch)purchasedLoading.value=false}}
-const works=ref<LibraryItem[]>([]),error=ref(''),loading=ref(false),page=ref(0),filter=ref('all'),player=usePlayer()
+const tabs = { all: '全部作品', completed: '已完成', draft: '草稿', ready: '待生成' } as const
+const works=ref<LibraryItem[]>([]),error=ref(''),loading=ref(false),page=ref(0),filter=ref<keyof typeof tabs>('all'),player=usePlayer()
 const discoverReleases = ref(new Map<string, ArtistRelease>())
 const deleteTarget=ref<LibraryItem|null>(null),deleteDialog=ref<HTMLDialogElement>(),deleting=ref(false),deleteError=ref(''),completedWarning=ref(false),notice=ref('')
 const videoTarget=ref<LibraryItem|null>(null),videoDialog=ref<HTMLDialogElement>()
 async function openVideo(item:LibraryItem){player.stopSegment(true);videoTarget.value=item;await nextTick();videoDialog.value?.showModal()}
 function closeVideo(){videoDialog.value?.close();videoTarget.value=null}
 const removed=new Set<string>();let identityEpoch=0
-const labels:Record<string,string>={LYRICS_DRAFT:'待完善歌词',READY_TO_GENERATE:'待生成歌曲',GENERATING:'生成中',CHECKING:'结果待核对',COMPLETED:'已完成',GENERATION_FAILED:'生成失败'}
-const shown=computed(()=>works.value.filter(w=>filter.value==='all'||(filter.value==='completed'?w.status==='COMPLETED':['GENERATING','CHECKING'].includes(w.status))))
+const labels: Record<LibraryItem['status'], string> = {
+  LYRICS_DRAFT: '草稿', READY_TO_GENERATE: '待生成', GENERATING: '生成中',
+  CHECKING: '结果待核对', COMPLETED: '已完成', GENERATION_FAILED: '生成失败',
+}
+const shown = computed(() => {
+  const selected = filter.value
+  if (selected === 'all') return works.value
+  return works.value.filter(item => {
+    if (selected === 'draft') return item.status === 'LYRICS_DRAFT' || item.awaitingFinalization
+    if (selected === 'ready') return !item.audioId && (item.status === 'READY_TO_GENERATE' || item.status === 'GENERATION_FAILED')
+    return item.status === 'COMPLETED' && !item.awaitingFinalization
+  })
+})
+function workAction(item: LibraryItem) {
+  if (item.awaitingFinalization) return '试听与定稿'
+  if (item.audioId) return '试听与分享'
+  if (item.status === 'LYRICS_DRAFT') return '完善歌词'
+  if (item.status === 'GENERATING' || item.status === 'CHECKING') return '查看生成进度'
+  return '继续制作'
+}
 let alive=true,sequence=0
+async function withFinalizationStatus(items: LibraryItem[]) {
+  // Older local backends expose finalization on the selected recording but lack the library field.
+  return Promise.all(items.map(async item => {
+    if (!item.audioId || item.audioOrigin !== 'GENERATED' || item.awaitingFinalization !== undefined) return item
+    const selection = await getAudioSelection(item.work.id).catch(() => undefined)
+    if (selection?.asset?.id !== item.audioId) return item
+    return { ...item, awaitingFinalization: awaitingFinalization(selection.asset) }
+  }))
+}
 async function load(target = page.value, quiet = false) {
   const turn = ++sequence
   if (!quiet) loading.value = true
   error.value = ''
   try {
-    const found = await listWorks(target)
+    const items = await listWorks(target)
+    if (!alive || turn !== sequence) return
+    const found = await withFinalizationStatus(items)
     if (!alive || turn !== sequence) return
     works.value = found.filter(item => !removed.has(item.work.id))
     page.value = target
@@ -71,7 +103,7 @@ async function confirmDelete(){
   else if(e instanceof ApiError&&e.status===404&&e.code==='WORK_NOT_FOUND'){
    // 不把任意 404 当成删除成功；按当前身份重读列表后再处理过期卡片。
    try{
-    const latest=await listWorks(page.value);if(!alive||epoch!==identityEpoch)return
+    const latest=await withFinalizationStatus(await listWorks(page.value));if(!alive||epoch!==identityEpoch)return
     sequence++;loading.value=false;works.value=latest.filter(row=>!removed.has(row.work.id))
     if(latest.some(row=>row.work.id===item.work.id)){deleteError.value=e.message;return}
     removed.add(item.work.id)
@@ -97,7 +129,7 @@ const identityChanged=()=>{identityEpoch++;closeVideo();purchased.value=[];purch
 onMounted(()=>{window.addEventListener('qingfeng:identity-changed',identityChanged);void load();document.addEventListener('visibilitychange',visible)})
 onBeforeUnmount(()=>{window.removeEventListener('qingfeng:identity-changed',identityChanged);alive=false;sequence++;window.clearInterval(timer);document.removeEventListener('visibilitychange',visible)})
 </script>
-<template><div class="creation-heading"><div><h1>{{ t('把每一份心意，留在歌里。') }}</h1><p class="backend-state">{{ t('故事、歌词和完成的歌曲，都在这里。') }}</p></div><RouterLink class="button" to="/create">{{ t('继续创作一首歌') }}</RouterLink></div><div class="library-toolbar"><div class="library-filters" role="group" :aria-label="t('筛选作品')"><button v-for="tab in [{id:'all',label:'全部作品'},{id:'completed',label:'已完成'},{id:'progress',label:'生成中'}]" :key="tab.id" :aria-pressed="filter===tab.id" :class="{active:filter===tab.id}" @click="filter=tab.id">{{ t(tab.label) }}</button></div><button class="text-button" :disabled="loading" @click="load()">{{ t('刷新作品') }}</button></div><p v-if="notice" class="notice" role="status">{{ t(notice) }}</p><p v-if="loading" class="notice" role="status">{{ t('正在读取作品…') }}</p><p v-if="error" class="notice error" role="alert">{{ t(error) }}</p><div v-if="shown.length" class="works-grid"><article v-for="item in shown" :key="item.work.id" class="module-card work-item library-song"><div class="library-art"><img :src="libraryCover(item)" :alt="t('歌曲封面')"><button v-if="item.audioId" class="library-play" :aria-label="player.current?.id===item.audioId&&player.playing?t('暂停'):t('试听歌曲')" @click="play(item)"><PlaybackIcon :playing="player.current?.id===item.audioId&&player.playing"/></button><span class="work-status" :class="item.status.toLowerCase()">{{ t(labels[item.status]||'待完善歌词') }}</span></div><div class="library-song-copy"><h2>{{ librarySongTitle(item) }}</h2><p class="meta">{{ t('送给 {recipient}',{recipient:item.work.recipient}) }} · {{ t(item.work.occasion) }}</p><p v-if="item.status==='GENERATION_FAILED'" class="summary">{{ t('这次创作未完成，打开作品查看详情。故事和歌词都已保留。') }}</p><p v-else-if="item.status==='CHECKING'" class="summary">{{ t('创作结果仍在核对，请打开作品查看，避免重复提交。') }}</p><p v-else-if="!item.audioId" class="summary">{{ item.work.message||item.work.story||t('这个故事，等你慢慢写。') }}</p><p class="meta">{{ t('更新于') }} {{ formatDate(item.work.updatedAt) }}</p><div class="library-work-actions"><RouterLink class="button secondary" :to="`/works/${item.work.id}`">{{ item.audioId?t('试听与分享'):['GENERATING','CHECKING'].includes(item.status)?t('查看生成进度'):t('继续制作') }}</RouterLink><RouterLink v-if="item.audioId" class="button secondary library-publish" :to="{ path: `/works/${item.work.id}`, query: { show: 'publication' } }">{{ t('发布') }}</RouterLink><button v-else class="button secondary library-publish" type="button" disabled :aria-describedby="`publish-hint-${item.work.id}`">{{ t('发布') }}</button></div><p v-if="!item.audioId" :id="`publish-hint-${item.work.id}`" class="publish-hint">{{ t('歌曲生成完成后即可发布到广场。') }}</p><button v-if="item.videoId" class="button secondary library-mv" type="button" @click="openVideo(item)">{{ item.videoState==='READY'?'播放 MV':'查看 MV 进度' }}</button><button class="library-delete" type="button" :disabled="deleting" @click="askDelete(item)">{{ t('删除作品') }}</button></div></article></div><div v-else-if="!loading&&!error" class="module-card"><h2>{{ works.length?t('这个分类还没有作品'):t('第一首歌，从你的故事开始。') }}</h2><p>{{ t('点击生成后，作品会出现在这里。') }}</p><RouterLink v-if="!works.length" class="button" to="/create">{{ t('制作一首歌') }}</RouterLink></div><div class="actions"><button v-if="page>0" class="button secondary" :disabled="loading" @click="load(page-1)">{{ t('上一页') }}</button><button v-if="works.length===20" class="button secondary" :disabled="loading" @click="load(page+1)">{{ t('下一页') }}</button></div><details class="module-card" @toggle="($event.target as HTMLDetailsElement).open && loadPurchased()"><summary>{{ t('已解锁的分享音频') }}</summary><p v-if="purchasedLoading">{{ t('正在读取…') }}</p><p v-else-if="purchasedError" role="alert">{{ t(purchasedError) }}</p><p v-else-if="!purchased.length">{{ t('暂无已解锁的分享音频') }}</p><ul v-else><li v-for="item in purchased" :key="item.id">{{ item.title }} <a class="button secondary" :href="apiUrl(`app/shared-downloads/${encodeURIComponent(item.id)}`)">{{ t('免费下载') }}</a></li></ul></details><Teleport to="body"><dialog ref="videoDialog" class="work-delete-dialog mv-dialog" aria-label="播放 MV" @cancel.prevent="closeVideo" @click="($event.target===videoDialog)&&closeVideo()"><template v-if="videoTarget?.videoId"><button class="button secondary" type="button" @click="closeVideo">关闭</button><h2>{{ librarySongTitle(videoTarget) }}</h2><AgentVideoProgress :key="videoTarget.videoId" :project-id="videoTarget.videoId" @state-change="state=>{ if(videoTarget)videoTarget.videoState=state }" /></template></dialog><dialog ref="deleteDialog" class="work-delete-dialog" aria-labelledby="work-delete-title" @cancel.prevent="closeDelete" @click="($event.target===deleteDialog)&&closeDelete()"><div v-if="deleteTarget"><p class="delete-eyebrow">{{ t('删除作品') }}</p><h2 id="work-delete-title">{{ t(completedWarning?'删除已完成的歌曲？':'删除这份作品？') }}</h2><p class="delete-song-title">{{ librarySongTitle(deleteTarget) }}</p><p class="delete-warning" :class="{completed:completedWarning}">{{ t(completedWarning?'这首歌已经制作完成。删除后将无法从“我的音乐”找回，原分享链接也将失效。请先下载需要保留的歌曲。':'删除后将从“我的音乐”移除。已提交的制作任务可能继续完成，不会因删除而自动退款。') }}</p><p v-if="deleteError" class="notice error" role="alert">{{ t(deleteError) }}</p><div class="delete-actions"><button class="button secondary" :disabled="deleting" autofocus @click="closeDelete">{{ t('暂不删除') }}</button><button class="button delete-confirm" :disabled="deleting" @click="confirmDelete">{{ t(deleting?'正在删除…':'确认删除') }}</button></div></div></dialog></Teleport></template>
+<template><div class="creation-heading"><div><h1>{{ t('把每一份心意，留在歌里。') }}</h1><p class="backend-state">{{ t('故事、歌词和完成的歌曲，都在这里。') }}</p></div><RouterLink class="button" to="/create">{{ t('继续创作一首歌') }}</RouterLink></div><div class="library-toolbar"><div class="library-filters" role="group" :aria-label="t('筛选作品')"><button v-for="(label, id) in tabs" :key="id" type="button" :aria-pressed="filter===id" :class="{active:filter===id}" @click="filter=id">{{ t(label) }}</button></div><button class="text-button" :disabled="loading" @click="load()">{{ t('刷新作品') }}</button></div><p v-if="notice" class="notice" role="status">{{ t(notice) }}</p><p v-if="loading" class="notice" role="status">{{ t('正在读取作品…') }}</p><p v-if="error" class="notice error" role="alert">{{ t(error) }}</p><div v-if="shown.length" class="works-grid"><article v-for="item in shown" :key="item.work.id" class="module-card work-item library-song"><div class="library-art"><img :src="libraryCover(item)" :alt="t('歌曲封面')"><button v-if="item.audioId" class="library-play" :aria-label="player.current?.id===item.audioId&&player.playing?t('暂停'):t('试听歌曲')" @click="play(item)"><PlaybackIcon :playing="player.current?.id===item.audioId&&player.playing"/></button><span class="work-status" :class="item.status.toLowerCase()">{{ t(item.awaitingFinalization ? '待定稿' : labels[item.status] || '草稿') }}</span></div><div class="library-song-copy"><h2>{{ librarySongTitle(item) }}</h2><p class="meta">{{ t('送给 {recipient}',{recipient:item.work.recipient}) }} · {{ t(item.work.occasion) }}</p><p v-if="item.status==='GENERATION_FAILED'" class="summary">{{ t('这次创作未完成，打开作品查看详情。故事和歌词都已保留。') }}</p><p v-else-if="item.status==='CHECKING'" class="summary">{{ t('创作结果仍在核对，请打开作品查看，避免重复提交。') }}</p><p v-else-if="!item.audioId" class="summary">{{ item.work.message||item.work.story||t('这个故事，等你慢慢写。') }}</p><p class="meta">{{ t('更新于') }} {{ formatDate(item.work.updatedAt) }}</p><div class="library-work-actions"><RouterLink class="button secondary" :to="`/works/${item.work.id}`">{{ t(workAction(item)) }}</RouterLink><RouterLink v-if="item.audioId && !item.awaitingFinalization" class="button secondary library-publish" :to="{ path: `/works/${item.work.id}`, query: { show: 'publication' } }">{{ t('发布') }}</RouterLink><button v-else class="button secondary library-publish" type="button" disabled :aria-describedby="`publish-hint-${item.work.id}`">{{ t('发布') }}</button></div><p v-if="!item.audioId || item.awaitingFinalization" :id="`publish-hint-${item.work.id}`" class="publish-hint">{{ t(item.awaitingFinalization ? '请先确认这个歌曲版本定稿。' : '歌曲生成完成后即可发布到广场。') }}</p><button v-if="item.videoId" class="button secondary library-mv" type="button" @click="openVideo(item)">{{ item.videoState==='READY'?'播放 MV':'查看 MV 进度' }}</button><button class="library-delete" type="button" :disabled="deleting" @click="askDelete(item)">{{ t('删除作品') }}</button></div></article></div><div v-else-if="!loading&&!error" class="module-card"><h2>{{ works.length?t('这个分类还没有作品'):t('第一首歌，从你的故事开始。') }}</h2><p>{{ t('点击生成后，作品会出现在这里。') }}</p><RouterLink v-if="!works.length" class="button" to="/create">{{ t('制作一首歌') }}</RouterLink></div><div class="actions"><button v-if="page>0" class="button secondary" :disabled="loading" @click="load(page-1)">{{ t('上一页') }}</button><button v-if="works.length===20" class="button secondary" :disabled="loading" @click="load(page+1)">{{ t('下一页') }}</button></div><details class="module-card" @toggle="($event.target as HTMLDetailsElement).open && loadPurchased()"><summary>{{ t('已解锁的分享音频') }}</summary><p v-if="purchasedLoading">{{ t('正在读取…') }}</p><p v-else-if="purchasedError" role="alert">{{ t(purchasedError) }}</p><p v-else-if="!purchased.length">{{ t('暂无已解锁的分享音频') }}</p><ul v-else><li v-for="item in purchased" :key="item.id">{{ item.title }} <a class="button secondary" :href="apiUrl(`app/shared-downloads/${encodeURIComponent(item.id)}`)">{{ t('免费下载') }}</a></li></ul></details><Teleport to="body"><dialog ref="videoDialog" class="work-delete-dialog mv-dialog" aria-label="播放 MV" @cancel.prevent="closeVideo" @click="($event.target===videoDialog)&&closeVideo()"><template v-if="videoTarget?.videoId"><button class="button secondary" type="button" @click="closeVideo">关闭</button><h2>{{ librarySongTitle(videoTarget) }}</h2><AgentVideoProgress :key="videoTarget.videoId" :project-id="videoTarget.videoId" @state-change="state=>{ if(videoTarget)videoTarget.videoState=state }" /></template></dialog><dialog ref="deleteDialog" class="work-delete-dialog" aria-labelledby="work-delete-title" @cancel.prevent="closeDelete" @click="($event.target===deleteDialog)&&closeDelete()"><div v-if="deleteTarget"><p class="delete-eyebrow">{{ t('删除作品') }}</p><h2 id="work-delete-title">{{ t(completedWarning?'删除已完成的歌曲？':'删除这份作品？') }}</h2><p class="delete-song-title">{{ librarySongTitle(deleteTarget) }}</p><p class="delete-warning" :class="{completed:completedWarning}">{{ t(completedWarning?'这首歌已经制作完成。删除后将无法从“我的音乐”找回，原分享链接也将失效。请先下载需要保留的歌曲。':'删除后将从“我的音乐”移除。已提交的制作任务可能继续完成，不会因删除而自动退款。') }}</p><p v-if="deleteError" class="notice error" role="alert">{{ t(deleteError) }}</p><div class="delete-actions"><button class="button secondary" :disabled="deleting" autofocus @click="closeDelete">{{ t('暂不删除') }}</button><button class="button delete-confirm" :disabled="deleting" @click="confirmDelete">{{ t(deleting?'正在删除…':'确认删除') }}</button></div></div></dialog></Teleport></template>
 
 
 

@@ -128,10 +128,25 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
         return find(work,asset).asset();
     }
     public void deleteVersion(String owner,String work,String asset){works.get(owner,work);find(work,asset);repository.deleteVersion(work,asset);}
+    @Override public Asset finalizeVersion(String owner,String work,String id,int version,long workVersion,String title){
+        works.get(owner,work);
+        if (title==null || title.isBlank() || title.length()>100 || title.codePoints().anyMatch(Character::isISOControl))
+            throw new DomainException("INVALID_SONG_FINALIZATION","请确认歌名，最多 100 个字符。");
+        var asset=find(work,id).asset();
+        if (!"GENERATED".equals(asset.origin()) || !asset.finalizationRequired())
+            throw new DomainException("INVALID_SONG_FINALIZATION","这个歌曲版本无需确认定稿。");
+        if (!repository.finalizeVersion(work,id,version,workVersion,title.strip()))
+            throw new DomainException("SONG_FINALIZATION_CONFLICT","歌名或版本已变化，或音频仍在保存。请刷新后重新确认。");
+        return find(work,id).asset();
+    }
     public Selection selection(String owner,String work){works.get(owner,work);var value=repository.selection(work);return new Selection(value.assetId(),value.version(),value.assetId()==null?null:find(work,value.assetId()).asset());}
     public Selection select(String owner,String work,String asset,long version){works.get(owner,work);find(work,asset);if(!repository.select(work,asset,version))throw new DomainException("AUDIO_SELECTION_CONFLICT","当前歌曲版本已改变，请刷新后再选择。");return selection(owner,work);}
     public void keepOriginal(String owner,String work,String asset){works.get(owner,work);find(work,asset);repository.keepOriginal(work,asset);}
     public Content open(String owner,String work,String id){works.get(owner,work);return content(work,id);}
+    @Override public Content openForSnapshot(String owner, String work, String id) {
+        works.get(owner, work);
+        return stream(find(work, id));
+    }
     public MediaRef locate(String creator,String work,String id){works.get(creator,work);return ref(work,id);}
     public MediaRef ref(String work,String id){
         var stored=find(work,id);
@@ -142,6 +157,9 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
     }
     public Content content(String work,String id){
         var stored=find(work,id);if(!files.exists(stored.storageKey()))throw new DomainException("MEDIA_NOT_FOUND","音频文件不存在，请联系维护人员恢复备份");
+        return stream(stored);
+    }
+    private Content stream(MediaRepository.Stored stored) {
         var asset=stored.asset();return new Content(asset.byteSize(),asset.contentType(),asset.id()+(asset.contentType().equals("audio/wav")?".wav":".mp3"),new MediaApi.Source(){
             public InputStream open()throws IOException{return files.open(stored.storageKey());}
             public InputStream open(long offset)throws IOException{return files.open(stored.storageKey(),offset);}

@@ -33,6 +33,13 @@ server:
     enabled: true
     mime-types: text/html,text/css,application/javascript,application/json,image/svg+xml
 qingfeng:
+  summit:
+    new-york:
+      # Venue QR URL: https://cheerfulmusic.com/newyork#join=<qr-key>
+      # Use an unguessable URL-safe key and local times (America/New_York, ISO date and time).
+      qr-key: ${SUMMIT_NEW_YORK_QR_KEY:}
+      opens-at: ${SUMMIT_NEW_YORK_OPENS_AT:}
+      closes-at: ${SUMMIT_NEW_YORK_CLOSES_AT:}
   wechat:
     official:
       self-card:

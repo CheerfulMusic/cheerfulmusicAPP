@@ -78,7 +78,34 @@ def cdn_preview_audio(archive, manifest):
     return audio
 
 
-def verify(release, policy):
+def registered_playback_audio(archive, paths):
+    """Check full recordings against the public runtime OSS mappings."""
+    classes = 'BOOT-INF/classes/com/qingfeng/music/server/'
+    accepted = set()
+    summit = re.compile(r'/media/(?P<route>recommendations/nyc-summit-[a-z0-9-]+-(?P<digest>[a-f0-9]{12})-original[.]mp3)')
+    legacy = re.compile(r'/media/(?P<file>sample-[a-z0-9-]+-v[12][.]mp3)')
+
+    def java_string(body, value):
+        data = value.encode('ascii')
+        return b'\x01' + len(data).to_bytes(2, 'big') + data in body
+
+    for path in paths:
+        match = summit.fullmatch(path)
+        if match:
+            route, digest = match.group('route', 'digest')
+            routes = archive.read(classes + 'hotsong/RecommendationSamples.class')
+            filename = route.rsplit('/', 1)[-1]
+            key = rb'qingfeng/recommendation-samples/[0-9]{8}/original/' + re.escape((digest + '/' + filename).encode())
+            if java_string(routes, route) and any(java_string(routes, item.decode('ascii')) for item in re.findall(key, routes)):
+                accepted.add(path)
+        elif match := legacy.fullmatch(path):
+            routes = archive.read(classes + 'web/RecommendationOssRedirect.class')
+            if java_string(routes, match.group('file')) and java_string(routes, 'qingfeng/recommendation-samples/v1/'):
+                accepted.add(path)
+    return accepted
+
+
+def verify(release, policy, *, require_image_review=False):
     release = Path(release).resolve()
     policy = json.loads(Path(policy).read_text(encoding='utf-8'))
     jar = release / 'app.jar'
@@ -95,7 +122,7 @@ def verify(release, policy):
         raise ValueError('Source manifest does not match approved artifact')
     # Every entry point uses the same artifact contract; no legacy bypass.
     gate = gate_module()
-    gate.verify_contract(jar, release / 'release-contract.json',
+    contract = gate.verify_contract(jar, release / 'release-contract.json',
                          approval.get('contractSha256', ''), source)
     if not re.fullmatch('[0-9a-f]{64}', approval.get('schemaEvidenceSha256', '')):
         raise ValueError('Schema compatibility evidence missing; refusing to start')
@@ -105,6 +132,14 @@ def verify(release, policy):
         if z.read('BOOT-INF/classes/release-commit.txt').decode().strip() != source:
             raise ValueError('Embedded build source does not match release manifest')
         names = z.namelist()
+        if require_image_review:
+            moderator = 'BOOT-INF/classes/com/qingfeng/music/server/moderation/'
+            required = {moderator + name + '.class' for name in ('ImageModerationWorkflow', 'AliyunImageModeration')}
+            if not required.issubset(names) or contract['migrationContract'].get('imageModerationVersion') != '61':
+                raise ValueError('Profile image moderation or its V61 schema is missing')
+            profile = 'BOOT-INF/classes/com/qingfeng/music/server/web/app/ArtistProfileController.class'
+            if profile not in names or b'moderation/ImageModerationWorkflow' not in z.read(profile):
+                raise ValueError('Profile saves are not connected to image moderation')
         index = z.read('BOOT-INF/classes/static/index.html').decode()
         entry = re.search(r'<script[^>]+src="([^"]+\.js)"', index).group(1)
         entry_js = z.read('BOOT-INF/classes/static/' + entry.lstrip('/')).decode()
@@ -149,7 +184,9 @@ def verify(release, policy):
             if name.startswith('BOOT-INF/classes/static/assets/') and name.endswith('.js'):
                 referenced_audio.update(re.findall(r'''["'`](/media/[^"'`\\\s]+\.mp3)["'`]''', z.read(name).decode()))
         cdn_audio = cdn_preview_audio(z, manifest)
-        if not referenced_audio or declared_audio & cdn_audio or referenced_audio != declared_audio | cdn_audio:
+        previews = declared_audio | cdn_audio
+        playback = registered_playback_audio(z, referenced_audio - previews)
+        if not previews or declared_audio & cdn_audio or referenced_audio != previews | playback:
             raise ValueError('Preview audio references do not match verified assets')
     return digest
 
@@ -158,5 +195,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--release', default='/opt/qingfeng-music/current')
     parser.add_argument('--policy', default='/etc/qingfeng-music/release-policy.json')
+    parser.add_argument('--require-image-review', action='store_true')
     args = parser.parse_args()
-    print('RELEASE_GUARD_OK ' + verify(args.release, args.policy))
+    print('RELEASE_GUARD_OK ' + verify(args.release, args.policy, require_image_review=args.require_image_review))

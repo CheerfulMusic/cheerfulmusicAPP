@@ -24,7 +24,7 @@ class GateTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(self.temp.cleanup); self.root = Path(self.temp.name)
 
-    def jar(self, corrupt_nested=False, versions=None, bad_audio=False, implicit_import=False):
+    def jar(self, corrupt_nested=False, versions=None, bad_audio=False, implicit_import=False, module_sql=None):
         nested = io.BytesIO()
         with zipfile.ZipFile(nested,"w") as z:
             if versions is None:
@@ -32,6 +32,8 @@ class GateTests(unittest.TestCase):
                     z.writestr("db/migration/" + migration.name, migration.read_bytes())
             else:
                 for v in versions: z.writestr("db/migration/V%d__fixture.sql"%v,"SELECT %d;"%v)
+            for name, data in (module_sql or {}).items():
+                z.writestr(name, data)
         path=self.root/"app.jar"; prefix="BOOT-INF/classes/static/"
         audio=b"ID3synthetic-fixture"
         with zipfile.ZipFile(path,"w") as z:
@@ -287,6 +289,37 @@ class GateTests(unittest.TestCase):
         jar=self.jar(); p,pin,_=self.contract(jar)
         self.assertEqual("a"*40,gate.verify_contract(jar,p,pin,"a"*40)["sourceCommit"])
 
+    def test_module_migrations_require_complete_pinned_set_and_bound_contract(self):
+        resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
+        scripts = {name: (resources / name).read_bytes() for name in gate.MODULE_MIGRATION_SHA256}
+        jar = self.jar(module_sql=scripts)
+        contract, pin, value = self.contract(jar)
+        self.assertEqual({name: gate.sha(data) for name, data in scripts.items()}, value["moduleMigrations"])
+        gate.verify_contract(jar, contract, pin, "a" * 40)
+        value.pop("moduleMigrations")
+        contract.write_bytes(gate.json_bytes(value))
+        with self.assertRaisesRegex(gate.GateError, "moduleMigrations"):
+            gate.verify_contract(jar, contract, gate.sha(contract.read_bytes()), "a" * 40)
+        path = "db/distribution/V5__review_and_delivery_details.sql"
+        for wrong, message in (
+            ({**scripts, path: b"SELECT 1;"}, "Module migration source changed"),
+            ({name: data for name, data in scripts.items() if name != path}, "Incomplete module"),
+            ({**scripts, "db/operations/V7__extra.sql": b"SELECT 1;"}, "Unexpected module"),
+            ({**scripts, gate.DIAGNOSTIC_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, "db/observability/V2__extra.sql": b"SELECT 1;"}, "Unexpected module"),
+            ({"db/preview/V1__demo.sql": b"SELECT 1;"}, "alternate migration"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(gate.GateError, message):
+                gate.inspect_artifact(self.jar(module_sql=wrong))
+
+    def test_previous_module_set_remains_valid_for_approved_rollback(self):
+        resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
+        scripts = {name: (resources / name).read_bytes() for name in gate.LEGACY_MODULE_MIGRATIONS}
+        jar = self.jar(module_sql=scripts)
+        contract, pin, value = self.contract(jar)
+        self.assertNotIn(gate.DIAGNOSTIC_MODULE_MIGRATION, value["moduleMigrations"])
+        gate.verify_contract(jar, contract, pin, "a" * 40)
+
     def test_truncated_outer_jar_rejected(self):
         jar=self.jar(); jar.write_bytes(jar.read_bytes()[:80])
         with self.assertRaises(gate.GateError):gate.inspect_artifact(jar)
@@ -311,18 +344,19 @@ class GateTests(unittest.TestCase):
         self.assertEqual("49", gate.verify_migration_set(migrations)["lyricsPreparationVersion"])
         self.assertEqual("50", gate.verify_migration_set(migrations)["discoverShelvesVersion"])
         old_quote_chain = {name: digest for name, digest in migrations.items()
-                           if name not in ("V60__song_finalization.sql", "V61__image_moderation.sql", "V62__creation_quotes.sql")}
+                           if name not in ("V60__song_finalization.sql", "V61__image_moderation.sql", "V63__creation_quotes.sql")}
         with self.assertRaises(gate.GateError):
-            gate.verify_migration_set({**migrations, "V61__unreviewed.sql": migrations["V62__creation_quotes.sql"]})
+            gate.verify_migration_set({**migrations, "V61__unreviewed.sql": migrations["V63__creation_quotes.sql"]})
         with self.assertRaises(gate.GateError):
             gate.verify_migration_set({k: v for k, v in migrations.items() if k != "V61__image_moderation.sql"})
-        old_quote_chain["V60__creation_quotes.sql"] = migrations["V62__creation_quotes.sql"]
+        old_quote_chain["V60__creation_quotes.sql"] = migrations["V63__creation_quotes.sql"]
         with self.assertRaises(gate.GateError):
             gate.verify_migration_set(old_quote_chain)
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
-            ("V62__creation_quotes.sql", "62", "creationQuoteVersion"),
+            ("V63__creation_quotes.sql", "63", "creationQuoteVersion"),
+            ("V62__summit_check_in.sql", "62", "summitCheckInVersion"),
             ("V61__image_moderation.sql", "61", "imageModerationVersion"),
             ("V60__song_finalization.sql", "60", "songFinalizationVersion"),
             ("V59__ai_capacity_queue.sql", "59", "aiCapacityVersion"),
