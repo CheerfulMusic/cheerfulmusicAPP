@@ -1,0 +1,219 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import RechargePage from '../src/modules/identity/pages/RechargePage.vue'
+import { ensureCreator, resetCreatorSession } from '../src/shared/http/api-client'
+import { announceCreditsChanged } from '../src/shared/identity/credit-balance'
+import { setLocale } from '../src/shared/i18n'
+import { readPendingOrders } from '../src/modules/identity/model/payment-orders'
+import { saveRechargePreference } from '../src/modules/identity/model/recharge-experience'
+import { preparePaypalCheckout } from '../src/modules/identity/api/paypal-sdk'
+
+vi.mock('../src/shared/identity/account-state',async()=>({accountState:(await import('vue')).ref({authenticated:true}),refreshAccountState:vi.fn(async()=>{})}))
+vi.mock('../src/shared/identity/logto-state',async()=>({logtoState:(await import('vue')).ref({authenticated:false}),refreshLogtoState:vi.fn(async()=>{})}))
+vi.mock('../src/modules/identity/api/paypal-sdk',()=>({preparePaypalCheckout:vi.fn(async()=>null)}))
+vi.mock('../src/shared/identity/credit-balance',()=>({announceCreditsChanged:vi.fn()}))
+
+const id='55555555-5555-4555-8555-555555555555'
+const usd=[100,300,700].map((credits,i)=>({id:['starter','standard','plus'][i]+'-USD',title:credits+' Credits',amount:[9.9,25.9,49.9][i]!,currency:'USD',credits}))
+let app: App | undefined
+let state:string, verified:string|undefined, cancelResult:string, resumeResult:Record<string,unknown>, otherPending:boolean, offline:boolean, owner:string, balance:number
+let calls:string[], submitted:unknown[]
+let paypalEnabled:boolean, verifiedId:string
+const response=(value:unknown)=>new Response(JSON.stringify(value),{status:200})
+const drain=async()=>{for(let i=0;i<10;i++){await new Promise(resolve=>setTimeout(resolve,0));await nextTick()}}
+beforeEach(()=>{
+  resetCreatorSession();localStorage.clear();sessionStorage.clear();setLocale('zh-CN')
+  state='';verified=undefined;cancelResult='CANCELLED';resumeResult={orderId:id,status:'CHECKOUT',checkoutUrl:'https://untrusted.example/pay'};otherPending=false;offline=false;owner='recovery-owner';balance=100;calls=[];submitted=[]
+  paypalEnabled=false;verifiedId=id;vi.mocked(preparePaypalCheckout).mockResolvedValue(null)
+  vi.stubGlobal('fetch',vi.fn(async(input:string,init:RequestInit={})=>{
+    const path=input.replace('/api/',''),method=init.method??'GET';calls.push(method+' '+path)
+    if(path==='public/csrf')return response({token:'csrf'})
+    if(path==='public/session')return response({creatorId:owner})
+    if(path==='app/credits')return response({enabled:true,balance,musicCost:5})
+    if(path==='app/stripe/catalog')return response({enabled:true,packages:usd,paymentMethods:(['card','apple_pay','wechat_pay'] as const).map(kind=>({id:kind,enabled:kind!=='wechat_pay',reason:kind==='wechat_pay'?'METHOD_DISABLED':'',currencies:['USD'],currencyOptions:[{currency:'USD',enabled:true,reason:''}],packages:usd,requiresCompatibleDevice:kind==='apple_pay'}))})
+    if(path==='app/paypal/catalog')return response({enabled:paypalEnabled,packages:paypalEnabled?usd:[]})
+    if(path==='app/paypal/sdk-config')return response({enabled:true,clientId:'public-client-id',environment:'production'})
+    if(path.endsWith('/catalog'))return response({enabled:false,packages:[]})
+    const order={orderId:id,status:state,credits:300,amount:25.9,currency:'USD',paymentMethod:'apple_pay',createdAt:'2026-11-29T10:00:00Z'}
+    if(path==='app/stripe/orders'&&method==='POST'){submitted.push(JSON.parse(String(init.body)));return response({orderId:id,checkoutUrl:'https://untrusted.example/pay'})}
+    if(path==='app/stripe/orders')return response({orders:state?[order]:[]})
+    if(path==='app/paypal/orders')return response({orders:otherPending?[{...order,orderId:'66666666-6666-4666-8666-666666666666',status:'CREATION_UNKNOWN'}]:[]})
+    if(path==='app/payments/orders')return response({orders:[]})
+    if(path===`app/stripe/orders/${id}/cancel`){if(offline)throw new Error('offline');state=cancelResult;if(state==='PAID')balance=400;return response({...order,status:state})}
+    if(path===`app/stripe/orders/${id}/resume`){if(resumeResult.status==='PAID'){state='PAID';balance=400}return response(resumeResult)}
+    if(path===`app/stripe/orders/${id}`){if(offline)throw new Error('offline');if(verified)state=verified;return response({...order,orderId:verifiedId,status:state})}
+    throw new Error('Unexpected recharge request '+method+' '+path)
+  }))
+})
+afterEach(()=>{app?.unmount();app=undefined;vi.restoreAllMocks();vi.unstubAllGlobals();vi.clearAllMocks();resetCreatorSession();setLocale('zh-CN')})
+async function mount(){
+  const root=document.createElement('div');app=createApp(RechargePage)
+  app.component('RouterLink',defineComponent({props:['to'],setup(props,{slots}){return()=>h('a',{href:props.to},slots.default?.())}}))
+  app.mount(root);await drain();return root
+}
+async function choose(root:HTMLElement,method:string){root.querySelector<HTMLButtonElement>(`[data-method="${method}"]`)!.click();await nextTick()}
+
+it('shows desktop scan requirements before checkout and allows switching with the chosen tier preserved',async()=>{
+  vi.spyOn(navigator,'userAgent','get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36')
+  const root=await mount();root.querySelectorAll<HTMLButtonElement>('.plan')[0]!.click();await nextTick();await choose(root,'apple_pay')
+  const note=root.querySelector('[data-testid="apple-pay-compatibility"]')!
+  expect(note.textContent).toContain('相机');expect(note.textContent).toContain('iOS 18');expect(note.textContent).toContain('中国大陆')
+  expect(root.querySelector('button.pay-button')?.textContent).toContain('前往 Apple Pay 收银台')
+  root.querySelector<HTMLButtonElement>('[data-alternative="card"]')!.click();await drain()
+  expect(root.querySelector('[data-method="card"]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(root.querySelector('.summary-total')?.textContent).toContain('$9.90')
+  expect(submitted).toEqual([])
+})
+
+it('restores a chosen pack and method after leaving and reopening recharge',async()=>{
+  const first=await mount();await choose(first,'apple_pay');first.querySelectorAll<HTMLButtonElement>('.plan')[0]!.click();await drain()
+  app!.unmount();app=undefined
+  const second=await mount()
+  expect(second.querySelector('[data-method="apple_pay"]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(second.querySelector('.summary-total')?.textContent).toContain('$9.90')
+  expect(submitted).toEqual([])
+})
+
+it('does not restore a saved offer for a different owner or an unavailable method',async()=>{
+  saveRechargePreference(sessionStorage,'different-owner',{method:'apple_pay',currency:'USD',credits:100})
+  saveRechargePreference(sessionStorage,'recovery-owner',{method:'wechat_pay',currency:'USD',credits:100})
+  const root=await mount()
+  expect(root.querySelector('[data-method="card"]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(root.querySelector('.summary-total')?.textContent).toContain('$25.90')
+})
+
+it('shows the original order snapshot and closes it on the same page without creating a replacement order',async()=>{
+  state='PENDING';const root=await mount()
+  expect(root.querySelector('.pending-amount')?.textContent).toBe('USD $25.90')
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+  root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
+  expect(calls).toContain(`POST app/stripe/orders/${id}/cancel`)
+  expect(root.querySelector('[data-testid="recharge-pending-orders"]')).toBeNull()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(false)
+  expect(root.textContent).toContain('未付款订单已关闭')
+  expect(submitted).toEqual([])
+})
+
+it('treats a payment that wins the cancellation race as paid, and refreshes the actual balance',async()=>{
+  state='PENDING';cancelResult='PAID';const root=await mount()
+  root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
+  expect(root.querySelector('.balance strong')?.textContent).toBe('400')
+  expect(root.textContent).toContain('已确认付款')
+  expect(root.textContent).not.toContain('未付款订单已关闭')
+  expect(announceCreditsChanged).toHaveBeenCalled()
+  expect(submitted).toEqual([])
+})
+
+it('retains the cross-provider block after one Stripe order is successfully closed',async()=>{
+  state='PENDING';otherPending=true;const root=await mount()
+  root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+  expect(submitted).toEqual([])
+})
+
+it('keeps an uncertain cancellation blocked and allows a status recheck',async()=>{
+  state='PENDING';const root=await mount();offline=true
+  root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+  expect(root.textContent).toContain('订单仍需核对')
+  expect(root.querySelector<HTMLButtonElement>('.refresh-payment')!.disabled).toBe(false)
+  expect(submitted).toEqual([])
+})
+
+it('unblocks immediately after the server reconciles an old pending snapshot as cancelled',async()=>{
+  state='PENDING';verified='CANCELLED';const root=await mount()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(false)
+  expect(root.querySelector('[data-testid="recharge-pending-orders"]')).toBeNull()
+})
+
+it('keeps payment blocked when a status response belongs to a different order',async()=>{
+  state='PENDING';verified='CANCELLED';verifiedId='66666666-6666-4666-8666-666666666666'
+  const root=await mount()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+  expect(root.querySelector('.check-payment')).not.toBeNull()
+  expect(submitted).toEqual([])
+})
+
+it('gives a verified paid result priority over a stale resume destination',async()=>{
+  state='PENDING';resumeResult={orderId:id,status:'PAID',checkoutUrl:'https://untrusted.example/pay'}
+  const root=await mount();root.querySelector<HTMLButtonElement>('.resume-payment')!.click();await drain()
+  expect(root.textContent).toContain('已确认付款')
+  expect(root.querySelector('.balance strong')?.textContent).toBe('400')
+  expect(root.querySelector('[role="alert"]')).toBeNull()
+  expect(submitted).toEqual([])
+})
+
+it('does not send duplicate cancellation requests on repeated clicks',async()=>{
+  state='PENDING';const root=await mount();const button=root.querySelector<HTMLButtonElement>('.close-payment')!
+  button.click();button.click();await drain()
+  expect(calls.filter(call=>call===`POST app/stripe/orders/${id}/cancel`)).toHaveLength(1)
+  expect(submitted).toEqual([])
+})
+
+it('rejects an untrusted resume destination and never creates a second order',async()=>{
+  state='PENDING';const root=await mount()
+  root.querySelector<HTMLButtonElement>('.resume-payment')!.click();await drain()
+  expect(calls).toContain(`POST app/stripe/orders/${id}/resume`)
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+  expect(readPendingOrders(localStorage,'recovery-owner','stripe')).toEqual([])
+  expect(submitted).toEqual([])
+})
+
+it('offers status checks, rather than cancellation, when the server result is uncertain',async()=>{
+  state='CREATION_UNKNOWN';const root=await mount()
+  expect(root.querySelector('.check-payment')).not.toBeNull()
+  expect(root.querySelector('.close-payment')).toBeNull()
+  expect(root.querySelector('.resume-payment')).toBeNull()
+})
+
+it('stops an order action when the account changes after loading',async()=>{
+  state='PENDING';const root=await mount();owner='new-owner';resetCreatorSession();await ensureCreator()
+  const before=calls.length;root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
+  expect(calls.slice(before).some(call=>call.includes('/cancel'))).toBe(false)
+  expect(root.textContent).toContain('账号已变更')
+  expect(root.querySelector('.balance strong')?.textContent).toBe('—')
+  expect(submitted).toEqual([])
+})
+
+it('does not load PayPal while the recommended card method is selected',async()=>{
+  paypalEnabled=true;const root=await mount()
+  expect(root.querySelector('[data-method="card"]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(false)
+  expect(calls).not.toContain('GET app/paypal/sdk-config')
+  expect(preparePaypalCheckout).not.toHaveBeenCalled()
+  expect(submitted).toEqual([])
+})
+
+it('keeps card payment usable while the selected PayPal SDK is still loading',async()=>{
+  paypalEnabled=true
+  let resolveSdk!:(value:null)=>void
+  vi.mocked(preparePaypalCheckout).mockImplementation(()=>new Promise(resolve=>{resolveSdk=resolve}))
+  const root=await mount();await choose(root,'paypal');await drain()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+  expect(root.querySelector('button.pay-button')?.textContent).toContain('正在准备 PayPal')
+  await choose(root,'card');await drain()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(false)
+  await choose(root,'paypal');await drain()
+  expect(preparePaypalCheckout).toHaveBeenCalledTimes(1)
+  resolveSdk(null);await drain()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(false)
+  expect(submitted).toEqual([])
+})
+
+it('restores terminal order recovery even if local pending-order hints are corrupt',async()=>{
+  state='PENDING';localStorage.setItem('qingfeng.paymentOrders.stripe.recovery-owner','invalid')
+  const root=await mount();root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(false)
+  expect(root.textContent).toContain('未付款订单已关闭')
+  expect(submitted).toEqual([])
+})
+
+it('provides the same recovery and camera instructions in English',async()=>{
+  setLocale('en');state='PENDING'
+  vi.spyOn(navigator,'userAgent','get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36')
+  const root=await mount();await choose(root,'apple_pay')
+  expect(root.querySelector('[data-testid="apple-pay-compatibility"]')?.textContent).toContain('built-in Camera')
+  expect(root.querySelector('.close-payment')?.textContent).toContain('Close this unpaid order')
+  expect(submitted).toEqual([])
+})
