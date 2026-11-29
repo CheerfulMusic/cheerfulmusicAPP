@@ -27,8 +27,8 @@ public class AiCapacityConfiguration {
         return new AiCapacity(environment);
     }
 
-    @Bean JdbcAiWorkQueue aiWorkQueue(JdbcTemplate db, PlatformTransactionManager manager) {
-        return new JdbcAiWorkQueue(db, new TransactionTemplate(manager), Duration.ofSeconds(180));
+    @Bean JdbcAiWorkQueue aiWorkQueue(JdbcTemplate db, PlatformTransactionManager manager, java.util.Optional<com.qingfeng.music.events.WorkflowEvents> events) {
+        return new JdbcAiWorkQueue(db, new TransactionTemplate(manager), Duration.ofSeconds(180), events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
     }
 
     @Bean AiTextQuota aiTextQuota(JdbcTemplate db, PlatformTransactionManager manager, Environment environment) {

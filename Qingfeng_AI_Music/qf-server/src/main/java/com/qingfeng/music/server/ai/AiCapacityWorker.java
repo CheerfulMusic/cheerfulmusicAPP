@@ -7,6 +7,11 @@ import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Lane;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Stage;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.State;
 import io.micrometer.core.instrument.MeterRegistry;
+import com.qingfeng.music.events.DurableEvents;
+import com.qingfeng.music.events.TaskEventHandler;
+import com.qingfeng.music.events.WorkflowEvents;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.RejectedExecutionException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,7 +23,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
-public final class AiCapacityWorker implements AutoCloseable {
+public final class AiCapacityWorker implements AutoCloseable, TaskEventHandler {
     public interface Handler {
         Lane lane();
         default Set<Stage> stages() { return Set.of(Stage.START); }
@@ -62,7 +67,27 @@ public final class AiCapacityWorker implements AutoCloseable {
         }
     }
 
+    private final AtomicBoolean lyricWakePending = new AtomicBoolean();
+    private volatile boolean started;
+
+    @Override public String topic() { return WorkflowEvents.Stage.LYRICS.topic; }
+    @Override public boolean enabled() { return capacity.runs(Lane.LYRICS); }
+    @Override public void handle(DurableEvents.Event event) {
+        if (!started || scheduler.isShutdown() || !lyricWakePending.compareAndSet(false, true)) return;
+        try {
+            scheduler.execute(() -> {
+                try {
+                    for (Pool pool : pools) if (pool.handler().lane() == Lane.LYRICS) guard(() -> dispatch(pool));
+                } finally { lyricWakePending.set(false); }
+            });
+        } catch (RejectedExecutionException stopping) {
+            lyricWakePending.set(false);
+            if (!scheduler.isShutdown()) throw stopping;
+        }
+    }
+
     public void start() {
+        started = true;
         for (var pool : pools) scheduler.scheduleWithFixedDelay(() -> guard(() -> dispatch(pool)), 0, 150, TimeUnit.MILLISECONDS);
         if (!pools.isEmpty()) {
             scheduler.scheduleWithFixedDelay(() -> guard(this::heartbeat), 10, 10, TimeUnit.SECONDS);

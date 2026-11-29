@@ -66,11 +66,11 @@ public interface ExecutionMapper {
     @Update("UPDATE generation_attempt SET outcome='UNKNOWN',error_code='WORKER_INTERRUPTED',ended_at=#{now} WHERE task_id=#{id} AND ended_at IS NULL")
     void interrupted(@Param("id")String id,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='RUNNING',query_failures=#{failures},last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
-    void running(@Param("id")String id,@Param("token")String token,@Param("failures")int failures,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
+    int running(@Param("id")String id,@Param("token")String token,@Param("failures")int failures,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
     @Update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL")
-    void review(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
+    int review(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
     @Update("UPDATE generation_task SET status='SAVING',audio_url=#{url},last_error_code=NULL,updated_at=#{now},next_attempt_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
-    void saving(@Param("id")String id,@Param("token")String token,@Param("url")String url,@Param("now")Instant now);
+    int saving(@Param("id")String id,@Param("token")String token,@Param("url")String url,@Param("now")Instant now);
     @Update("UPDATE generation_task SET audio_url=#{url} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")
     void refreshUrl(@Param("id")String id,@Param("token")String token,@Param("url")String url);
     @Update("UPDATE generation_task SET status='SUCCEEDED',last_error_code=NULL,updated_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING' AND asset_id=#{asset}")

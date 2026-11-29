@@ -17,12 +17,13 @@ public class ExecutionConfiguration {
     @Bean ExecutionRepository executionRepository(ExecutionMapper mapper, org.springframework.jdbc.core.JdbcTemplate jdbc,
             org.springframework.transaction.PlatformTransactionManager manager, com.qingfeng.music.credits.CreditsLedger credits,
             com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance,
+            Optional<com.qingfeng.music.events.WorkflowEvents> events,
             com.qingfeng.music.infrastructure.persistence.usage.JdbcUsageBudget budget,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs,
             @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts){
         var repository = new MyBatisExecutionRepository(mapper).shareVocalAccountLimits(!extraAccounts.isBlank())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
-                .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits);
+                .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits).withWorkflowEvents(events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
         coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
         return repository;
     }

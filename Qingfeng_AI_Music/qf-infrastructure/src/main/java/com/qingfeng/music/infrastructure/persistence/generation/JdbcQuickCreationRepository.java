@@ -1,8 +1,12 @@
 package com.qingfeng.music.infrastructure.persistence.generation;
 
 import com.qingfeng.music.creation.QuickCreationRepository;
+import com.qingfeng.music.events.WorkflowEvents;
 import com.qingfeng.music.common.exception.DomainException;
 import java.util.*;
+import java.time.Instant;
+import java.sql.Timestamp;
+import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.State;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -11,7 +15,17 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
     private static final String SELECT="SELECT q.*,w.owner_id FROM quick_creation q JOIN music_work w ON w.id=q.work_id AND w.deleted_at IS NULL ";
     private final java.util.function.Consumer<String> diagnosticTask;
     public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions){this(jdbc,transactions,id->{});}
-    public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions,java.util.function.Consumer<String> diagnosticTask){this.jdbc=jdbc;this.transactions=transactions;this.diagnosticTask=diagnosticTask;}
+    private final WorkflowEvents events;
+    public JdbcQuickCreationRepository(JdbcTemplate jdbc, TransactionTemplate transactions, java.util.function.Consumer<String> diagnosticTask) {
+        this(jdbc, transactions, diagnosticTask, WorkflowEvents.NONE);
+    }
+    public JdbcQuickCreationRepository(JdbcTemplate jdbc, TransactionTemplate transactions,
+            java.util.function.Consumer<String> diagnosticTask, WorkflowEvents events) {
+        this.jdbc = jdbc;
+        this.transactions = transactions;
+        this.diagnosticTask = diagnosticTask;
+        this.events = events;
+    }
     public Entry create(Entry entry){return transactions.execute(tx->{
         // 与额度准入及访客迁移保持相同顺序：创建者锁在作品锁之前。
         if(jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,entry.owner()).isEmpty())throw new DomainException("CREATOR_SESSION_CHANGED","登录身份已改变，请刷新后继续。");
@@ -39,9 +53,10 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
             throw new DomainException("QUICK_CREATION_PENDING","这份作品正在制作，请先查看原任务进度。");
         if(jdbc.queryForObject("SELECT COUNT(*) FROM generation_task t JOIN music_work w ON w.id=t.work_id WHERE w.owner_id=? AND w.deleted_at IS NULL AND t.status IN ('QUEUED','SUBMITTING','RUNNING','SAVING','SUBMISSION_UNKNOWN')",Integer.class,entry.owner())>0)
             throw new DomainException("PERSONAL_GENERATION_BUSY","你已有音乐正在制作，请先查看原作品。");
-        jdbc.update("INSERT INTO quick_creation(id,work_id,work_version,request_key,language,status,lyrics_key,music_key,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,'QUEUED',?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+        jdbc.update("INSERT INTO quick_creation(id,work_id,work_version,request_key,language,status,lyrics_key,music_key,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,'QUEUED',?,?,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))",
             entry.id(),entry.workId(),entry.workVersion(),entry.requestKey(),entry.language(),entry.lyricsKey(),entry.musicKey());
         bindQuote(entry.id());
+        events.schedule(WorkflowEvents.Stage.QUICK, entry.id(), "created", null);
         // Same transaction as task creation: no worker can claim the task before its context commits.
         // Diagnostics remain optional; a failed observation must not reject a paid creation.
         try { diagnosticTask.accept(entry.id()); } catch (RuntimeException ignored) { }
@@ -57,26 +72,54 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
     public Optional<Entry> find(String work,String id){return query("WHERE q.work_id=? AND q.id=?",work,id).stream().findFirst();}
     public Optional<Entry> latest(String work){return query("WHERE q.work_id=? ORDER BY q.created_at DESC,q.id DESC LIMIT 1",work).stream().findFirst();}
     public Optional<Entry> claim(String token){
-        var due=query("WHERE q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND q.next_attempt_at<=CURRENT_TIMESTAMP AND (q.lease_until IS NULL OR q.lease_until<CURRENT_TIMESTAMP) ORDER BY q.next_attempt_at,q.created_at,q.id LIMIT 16");
-        for(var entry:due)if(jdbc.update("UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP) WHERE id=? AND status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND next_attempt_at<=CURRENT_TIMESTAMP AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP) AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",token,entry.id())==1)return find(entry.workId(),entry.id());
+        var due=query("WHERE q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND q.next_attempt_at<=CURRENT_TIMESTAMP(6) AND (q.lease_until IS NULL OR q.lease_until<CURRENT_TIMESTAMP(6)) ORDER BY q.next_attempt_at,q.created_at,q.id LIMIT 16");
+        for(var entry:due)if(jdbc.update("UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP(6)) WHERE id=? AND status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND next_attempt_at<=CURRENT_TIMESTAMP(6) AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP(6)) AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",token,entry.id())==1)return find(entry.workId(),entry.id());
         return Optional.empty();
     }
     public Optional<Entry> claim(String work,String id,String token){
         int changed=jdbc.update("""
-            UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP)
+            UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP(6))
             WHERE work_id=? AND id=? AND status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
-              AND next_attempt_at<=CURRENT_TIMESTAMP AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
+              AND next_attempt_at<=CURRENT_TIMESTAMP(6) AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP(6))
               AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)
             """,token,work,id);
         return changed==1?find(work,id):Optional.empty();
     }
     public boolean renew(String id,String token){
-        return jdbc.update("UPDATE quick_creation SET lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP) WHERE id=? AND lease_token=?",id,token)==1;
+        return jdbc.update("UPDATE quick_creation SET lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP(6)) WHERE id=? AND lease_token=?",id,token)==1;
     }
     public boolean checkpoint(String id,String token,String status,String revision,String task,String error,int delay){
-        return jdbc.update("UPDATE quick_creation SET status=?,revision_id=?,task_id=?,error_code=?,next_attempt_at=TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP),updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=? AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",status,revision,task,error,delay,id,token)==1;
+        return jdbc.update("UPDATE quick_creation SET status=?,revision_id=?,task_id=?,error_code=?,next_attempt_at=TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP(6)),updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND lease_token=? AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",status,revision,task,error,delay,id,token)==1;
     }
-    public void release(String id,String token){jdbc.update("UPDATE quick_creation SET lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?",id,token);}
+    public void release(String id, String token) {
+        String release = "UPDATE quick_creation SET lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?";
+        if (events == WorkflowEvents.NONE) {
+            jdbc.update(release, id, token);
+            return;
+        }
+        transactions.executeWithoutResult(tx -> {
+            if (jdbc.update(release, id, token) != 1) return;
+            // Only the final checkpoint of this lease is actionable. The DB owns its deadline.
+            record FollowUp(Instant due, Instant clock, String lyricsState) {}
+            var rows = jdbc.query("""
+                SELECT q.next_attempt_at,CURRENT_TIMESTAMP(6),j.state FROM quick_creation q
+                LEFT JOIN ai_capacity_job j ON q.status='WRITING' AND j.lane='LYRICS'
+                  AND j.scope_id=q.work_id AND j.request_key=q.lyrics_key
+                WHERE q.id=? AND q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
+                """, (r,n) -> new FollowUp(r.getTimestamp(1).toInstant(), r.getTimestamp(2).toInstant(), r.getString(3)), id);
+            if (rows.isEmpty()) return;
+            var row = rows.get(0);
+            var due = row.due();
+            if (row.lyricsState() != null) {
+                // Completion normally wakes us immediately. A timed scan also repairs a lost notification.
+                Instant recoveryScan = row.clock().plusSeconds(30);
+                if (State.valueOf(row.lyricsState()).terminal()) due = row.clock();
+                else if (due.isBefore(recoveryScan)) due = recoveryScan;
+                jdbc.update("UPDATE quick_creation SET next_attempt_at=? WHERE id=?", Timestamp.from(due), id);
+            }
+            events.schedule(WorkflowEvents.Stage.QUICK, id, token, due);
+        });
+    }
     public boolean retry(String work,String id,String lyricsKey){return transactions.execute(tx->{
         var entry=find(work,id);
         if (entry.isEmpty()) return false;
@@ -105,16 +148,19 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
                     SELECT 1 FROM lyrics_composition_request r
                     WHERE r.work_id=quick_creation.work_id AND r.request_key=quick_creation.lyrics_key AND r.status='SUCCEEDED'
                 ) THEN ? ELSE lyrics_key END,
-                error_code=NULL,next_attempt_at=CURRENT_TIMESTAMP,lease_token=NULL,lease_until=NULL,updated_at=CURRENT_TIMESTAMP
+                error_code=NULL,next_attempt_at=CURRENT_TIMESTAMP(6),lease_token=NULL,lease_until=NULL,updated_at=CURRENT_TIMESTAMP(6)
             WHERE work_id=? AND id=? AND task_id IS NULL
               AND (status='FAILED' OR (status='SUBMISSION_UNKNOWN' AND error_code='LYRICS_SUBMISSION_UNKNOWN'))
-              AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
+              AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP(6))
               AND NOT EXISTS (
                   SELECT 1 FROM lyrics_composition_request r WHERE r.work_id=quick_creation.work_id
                     AND r.request_key=quick_creation.lyrics_key AND r.status IN ('QUEUED','PENDING','UNKNOWN'))
               AND NOT EXISTS (SELECT 1 FROM generation_task g WHERE g.work_id=quick_creation.work_id AND g.request_key=quick_creation.music_key)
             """,lyricsKey,work,id)==1;
-        if (changed) bindQuote(id);
+        if (changed) {
+            bindQuote(id);
+            events.schedule(WorkflowEvents.Stage.QUICK, id, "retry-" + lyricsKey, null);
+        }
         return changed;
     });}
     private List<Entry> query(String suffix,Object...args){return jdbc.query(SELECT+suffix,(r,n)->new Entry(r.getString("id"),r.getString("owner_id"),r.getString("work_id"),r.getLong("work_version"),r.getString("request_key"),r.getString("language"),r.getString("status"),r.getString("lyrics_key"),r.getString("music_key"),r.getString("revision_id"),r.getString("task_id"),r.getString("error_code"),r.getString("lease_token"),r.getTimestamp("created_at").toInstant()),args);}

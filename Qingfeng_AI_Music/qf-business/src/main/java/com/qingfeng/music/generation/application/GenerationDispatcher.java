@@ -50,6 +50,15 @@ public final class GenerationDispatcher implements AutoCloseable {
         this.archives = archives;
     }
 
+    public boolean supports(ExecutionRepository.Phase phase) {
+        return switch (phase) {
+            case SUBMIT -> submissions > 0;
+            case QUERY -> queries > 0;
+            case ARCHIVE -> archives > 0;
+            case ANY -> false;
+        };
+    }
+
     private static void validateWorkers(int count) {
         if (count < 0 || count > 16) throw new IllegalArgumentException("每个音乐执行阶段的线程数须在0到16之间");
     }
@@ -95,10 +104,25 @@ public final class GenerationDispatcher implements AutoCloseable {
     }
 
     /** Broker notifications share the existing phase pool, with at most one extra queued/running scan. */
-    public synchronized boolean wakeup(ExecutionRepository.Phase phase) {
+    public boolean wakeup(ExecutionRepository.Phase phase) { return wakeup(phase, 1); }
+
+    /** Broker bursts can be coalesced into a bounded drain on the same phase pool. */
+    public boolean drainReady(ExecutionRepository.Phase phase) { return wakeup(phase, 16); }
+
+    private synchronized boolean wakeup(ExecutionRepository.Phase phase, int maxScans) {
         if(!started||closed||!phasePools.containsKey(phase))return false;
         var pending=wakeups.get(phase);if(!pending.compareAndSet(false,true))return false;
-        try{phasePools.get(phase).execute(()->{try{scanOnce(phase);}finally{pending.set(false);}});return true;}
+        try {
+            var pool = phasePools.get(phase);
+            pool.execute(() -> {
+                try {
+                    for (int i = 0; i < maxScans && !pool.isShutdown(); i++) {
+                        if (!scanOnce(phase)) break;
+                    }
+                } finally { pending.set(false); }
+            });
+            return true;
+        }
         catch(RejectedExecutionException stopping){pending.set(false);return false;}
     }
     private boolean scanOnce(ExecutionRepository.Phase phase){

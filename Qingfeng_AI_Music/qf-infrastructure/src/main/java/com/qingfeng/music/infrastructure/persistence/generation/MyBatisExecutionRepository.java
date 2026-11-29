@@ -2,6 +2,9 @@ package com.qingfeng.music.infrastructure.persistence.generation;
 
 import com.qingfeng.music.generation.application.ExecutionRepository;
 import java.time.Instant;
+import java.util.function.IntSupplier;
+import com.qingfeng.music.events.WorkflowEvents;
+import com.qingfeng.music.events.WorkflowEvents.Stage;
 import java.util.*;
 
 public final class MyBatisExecutionRepository implements ExecutionRepository {
@@ -81,29 +84,53 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         resetMusicPermits=reset;
         return this;
     }
+    private WorkflowEvents events = WorkflowEvents.NONE;
+
+    public MyBatisExecutionRepository withWorkflowEvents(WorkflowEvents events) {
+        this.events = Objects.requireNonNull(events);
+        return this;
+    }
+
+    private boolean transition(Stage stage, String task, String occurrence, Instant due, IntSupplier update) {
+        if (events == WorkflowEvents.NONE) return update.getAsInt() == 1;
+        return Boolean.TRUE.equals(transactions.execute(tx -> {
+            if (update.getAsInt() != 1) return false;
+            events.schedule(stage, task, occurrence, due);
+            return true;
+        }));
+    }
+
     public boolean deferUnaccepted(String task,String token,String code,Instant now,Instant next){
-        return mapper.deferUnaccepted(task,token,code,now,next)==1;
+        return transition(Stage.SUBMIT, task, token, next, () -> mapper.deferUnaccepted(task,token,code,now,next));
     }
     public void accepted(String task,String external,Instant now,Instant next) {
-        if(mapper.accepted(task,external,now,next)==1)return;
+        if (transition(Stage.QUERY, task, "accepted", next, () -> mapper.accepted(task,external,now,next))) return;
         // A paid provider can acknowledge after the user closed checking. Persist that receipt
         // and force other writers to recount capacity before the next new admission.
         if(transactions==null){mapper.acceptedAfterClose(task,external,now,next);return;}
         transactions.executeWithoutResult(tx->{
             resetMusicPermits.run();
-            mapper.acceptedAfterClose(task,external,now,next);
+            if (mapper.acceptedAfterClose(task,external,now,next) == 1) events.schedule(Stage.QUERY, task, "accepted", next);
         });
     }
     public void unknown(String task,String token,String code,Instant now) { if(mapper.unknown(task,token,code,now)==1)mapper.interrupted(task,now); }
-    public void running(String task,String token,int failures,String code,Instant now,Instant next) { mapper.running(task,token,failures,code,now,next); }
-    public void review(String task,String token,String code,Instant now,Instant next){mapper.review(task,token,code,now,next);}
-    public void saving(String task,String token,String url,Instant now) { mapper.saving(task,token,url,now); }
+    public void running(String task,String token,int failures,String code,Instant now,Instant next) {
+        transition(Stage.QUERY, task, token, next, () -> mapper.running(task,token,failures,code,now,next));
+    }
+    public void review(String task,String token,String code,Instant now,Instant next){
+        transition(Stage.QUERY, task, token, next, () -> mapper.review(task,token,code,now,next));
+    }
+    public void saving(String task,String token,String url,Instant now) {
+        transition(Stage.ARCHIVE, task, token, now, () -> mapper.saving(task,token,url,now));
+    }
     public void refreshAudioUrl(String task,String token,String url){mapper.refreshUrl(task,token,url);}
     public void archiveFailed(String task,String token,int attempts,boolean terminal,Instant now,Instant next) {
         if (transactions==null) { mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next); return; }
         transactions.executeWithoutResult(tx -> {
-            if (mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next)==1)
+            if (mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next)==1) {
                 mapper.finishArchiveAttempt(task,token,terminal?"FAILED":"RETRY","AUDIO_ARCHIVE_FAILED",now);
+                if (!terminal) events.schedule(Stage.ARCHIVE, task, token, next);
+            }
         });
     }
     public void succeeded(String task,String token,String asset,Instant now) {
@@ -147,8 +174,12 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     }
     /** 以 creator 行的排他锁作为任务失败事务的第一把锁，与 cancelMusic / 账本保持一致。 */
     private void lockCreator(String owner){ if(owner!=null && !owner.isBlank()) jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner); }
-    public boolean repairArchive(String work,String task,Instant now) { return mapper.repair(work,task,now)==1; }
-    public boolean retryArchive(String work,String task,Instant now) { return mapper.retry(work,task,now)==1; }
+    public boolean repairArchive(String work,String task,Instant now) {
+        return transition(Stage.ARCHIVE, task, "repair-" + now, now, () -> mapper.repair(work,task,now));
+    }
+    public boolean retryArchive(String work,String task,Instant now) {
+        return transition(Stage.ARCHIVE, task, "retry-" + now, now, () -> mapper.retry(work,task,now));
+    }
     public boolean closeChecking(String work,String task,Instant now){return mapper.closeChecking(work,task,now,now.minusSeconds(180))==1;}
     public String attempt(String task,String phase,Instant now) { String id=UUID.randomUUID().toString();mapper.attempt(id,task,phase,now);return id; }
     public void finishAttempt(String id,String outcome,String code,Instant now) { mapper.finish(id,outcome,code,now); }

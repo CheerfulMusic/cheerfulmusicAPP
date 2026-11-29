@@ -13,10 +13,18 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Configuration(proxyBeanMethods=false) @Profile({"mysql","test"}) @Import(PrimarySchedulingConfiguration.class)
 public class DurableTaskConfiguration {
-    @Bean JdbcDurableEvents durableEvents(JdbcTemplate db,PlatformTransactionManager manager){return new JdbcDurableEvents(db,new TransactionTemplate(manager));}
+    @Bean JdbcDurableEvents durableEvents(JdbcTemplate db, PlatformTransactionManager manager,
+            @Value("${qingfeng.events.workflow-queues-enabled:false}") boolean workflowQueues) {
+        return new JdbcDurableEvents(db, new TransactionTemplate(manager), workflowQueues);
+    }
+    @Bean WorkflowEvents workflowEvents(JdbcDurableEvents events) { return events.workflowEvents(); }
     @Bean @ConditionalOnProperty(name="qingfeng.events.dispatcher-enabled",havingValue="true",matchIfMissing=true)
     DurableTaskDispatcher durableTaskDispatcher(JdbcDurableEvents outbox,ObjectProvider<DurableTaskDispatcher.Transport> broker,ObjectProvider<TaskEventHandler> handlers,@Value("${qingfeng.events.batch-size:32}")int batchSize){
-        return new DurableTaskDispatcher(outbox,broker.getIfAvailable(()->DurableTaskDispatcher.local(handlers.orderedStream().toList())),batchSize);
+        var remote = broker.getIfAvailable();
+        if (remote != null) return new DurableTaskDispatcher(outbox, remote, batchSize);
+        var local = handlers.orderedStream().filter(TaskEventHandler::enabled).toList();
+        return new DurableTaskDispatcher(outbox, DurableTaskDispatcher.local(local), batchSize,
+                local.stream().map(TaskEventHandler::topic).toList());
     }
     @Bean io.micrometer.core.instrument.binder.MeterBinder durableTaskMetrics(JdbcDurableEvents outbox){
         return registry->{for(String state:java.util.List.of("READY","SENDING","SENT","DEAD"))

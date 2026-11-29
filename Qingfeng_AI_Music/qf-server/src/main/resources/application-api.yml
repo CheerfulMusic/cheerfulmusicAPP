@@ -31,6 +31,7 @@ qingfeng:
     retrieval:
       scheduler-enabled: false
   events:
+    workflow-queues-enabled: true
     dispatcher-enabled: true
     rabbit:
       enabled: true

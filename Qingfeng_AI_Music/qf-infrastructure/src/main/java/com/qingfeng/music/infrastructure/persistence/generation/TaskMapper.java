@@ -15,6 +15,13 @@ import java.util.List;
  @Select(PROJECTION+" WHERE g.work_id=#{work} AND g.request_key=#{requestKey}") TaskRow find(@Param("work")String work,@Param("requestKey")String requestKey);
  @Select(PROJECTION+" WHERE g.work_id=#{work} ORDER BY g.created_at DESC,g.id DESC LIMIT 50")
  List<TaskRow> list(@Param("work")String work);
+ @Select("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() AND LOWER(table_name)='media_asset_annotation'")
+ int hasAnnotationTable();
+ @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
+ @Select("SELECT g.* FROM generation_task g WHERE g.work_id=#{work} AND g.request_key=#{requestKey}")
+ TaskRow findWithoutPreview(@Param("work")String work,@Param("requestKey")String requestKey);
+ @Select("SELECT g.* FROM generation_task g WHERE g.work_id=#{work} ORDER BY g.created_at DESC,g.id DESC LIMIT 50")
+ List<TaskRow> listWithoutPreview(@Param("work")String work);
  @Update("UPDATE generation_task SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP,lease_token=NULL,lease_until=NULL WHERE work_id=#{work} AND id=#{task} AND status='QUEUED' AND provider_task_id IS NULL AND submit_attempts=0")
  int cancel(@Param("work")String work,@Param("task")String task);
 }
