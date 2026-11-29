@@ -194,7 +194,8 @@
   if (!wechat) return
   const cardShare = window.cheerfulWechatCard
   if (!cardShare) { sdkState = 'failed'; sdkFeedback(); return }
-  cardShare.prepare({ link: wechatUrl, imgUrl: meta('image'), friendTitle, timelineTitle,
+  const socialImage = document.querySelector('meta[property="og:image"]')
+  cardShare.prepare({ link: wechatUrl, imgUrl: socialImage.dataset.wechatImage || socialImage.content, friendTitle, timelineTitle,
     description: wechatDescription }, state => {
     sdkState = state
     sdkFeedback()

@@ -29,8 +29,12 @@ function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = tr
   fields.shareSiteName = englishShare ? 'Cheerful Music' : fields.siteName
   fields.shareTitle = englishShare ? fields.title + ' · ' + fields.creator : fields.timelineTitle
   fields.canonical = fields.shareUrl + (xCard ? (englishShare ? '&card=x' : '?card=x') : '')
-  fields.twitterCard = 'summary'
-  fields.twitterImage = fields.thumbnail
+  fields.richImage = fields.thumbnail + '?card=rich'
+  fields.richImageWidth = '1200'
+  fields.richImageHeight = '630'
+  fields.imageAlt = 'Song artwork'
+  fields.twitterCard = xCard ? 'player' : 'summary_large_image'
+  fields.twitterImage = xCard ? fields.thumbnail + '?card=x' : fields.richImage
   fields.xPlayerMeta = ''
   const page = new DOMParser().parseFromString(template.replace(/\{\{(\w+)}}/g, (_, key) => fields[key]), 'text/html')
   document.head.innerHTML = page.head.innerHTML
@@ -170,7 +174,7 @@ describe('public song listener page', () => {
     expect(document.getElementById('wechat-feedback')?.textContent).toBe('')
     expect(document.querySelector<HTMLMetaElement>('meta[property="og:url"]')?.content).toBe(fields.url)
     expect(document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.content).toBe(fields.timelineTitle)
-    expect(document.querySelector<HTMLMetaElement>('meta[property="og:image"]')?.content).toBe(fields.thumbnail)
+    expect(document.querySelector<HTMLMetaElement>('meta[property="og:image"]')?.content).toBe(fields.richImage)
     const sdk = document.querySelector<HTMLScriptElement>('script[src*="jweixin"]')!
     sdk.onerror?.call(sdk, new Event('error'))
     expect(inside.fetch).toHaveBeenCalledWith('/api/wechat/jssdk-error?reason=SDK_LOAD', expect.anything())
