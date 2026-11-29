@@ -21,7 +21,8 @@ final class OpsRbac {
         CONTENT_VIEW, CONTENT_EDIT, CONTENT_PUBLISH, PAYMENTS_VIEW, DISTRIBUTION_REVIEW, CHANNEL_MANAGE,
         REFUND_REVIEW, IMAGE_REVIEW, SONG_METRICS_ADJUST, STAFF_MANAGE
     }
-    record Employee(String id, String name, boolean active, Long revision, List<String> roles, List<Permission> direct) {}
+    record Employee(String id, String name, boolean active, Long revision, List<String> roles, List<Permission> direct,
+                    String username) {}
     record Role(String id, String name, long revision, List<Permission> permissions) {}
     record Audit(long id, String actor, String actorName, String targetType, String targetId, String action,
                  String before, String after, Instant at) {}
@@ -33,14 +34,18 @@ final class OpsRbac {
     private final TransactionTemplate transactions;
     private final ObjectMapper json;
     private final String bootstrapId;
+    private final StaffPasswords passwords;
     private volatile Boolean available;
 
-    OpsRbac(JdbcTemplate db, TransactionTemplate transactions, ObjectMapper json, String bootstrapId) {
+    OpsRbac(JdbcTemplate db, TransactionTemplate transactions, ObjectMapper json, String bootstrapId, StaffPasswords passwords) {
         this.db = db;
         this.transactions = transactions;
         this.json = json;
         this.bootstrapId = bootstrapId;
+        this.passwords = passwords;
     }
+
+    boolean passwordAccountsEnabled() { return passwords != null; }
 
     boolean available() {
         if (available == null) {
@@ -102,13 +107,29 @@ final class OpsRbac {
 
     Employee create(String actor, String name, String issuer, String subject, List<String> roles, List<Permission> direct) {
         validateIssuer(issuer);
+        return createAccount(actor, name, OpsStaff.identityKey(issuer, subject), null, null, roles, direct);
+    }
+
+    Employee createPasswordAccount(String actor, String name, String login, String password,
+                                   List<String> roles, List<Permission> direct) {
+        var service = requirePasswords();
+        String username = StaffPasswords.username(login);
+        if (!StaffPasswords.validUsername(username))
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "请输入 3 至 100 个字符的员工账号");
+        return createAccount(actor, name, null, username, service.hash(password), roles, direct);
+    }
+
+    private Employee createAccount(String actor, String name, String externalIdentity, String username, String hash,
+                                   List<String> roles, List<Permission> direct) {
         return mutate(actor, () -> {
             String id = UUID.randomUUID().toString();
+            String identity = username == null ? externalIdentity : StaffPasswords.identity(id);
             try {
-                db.update("INSERT INTO ops_staff (id,identity_key,display_name) VALUES (?,?,?)",
-                        id, OpsStaff.identityKey(issuer, subject), name);
+                db.update("INSERT INTO ops_staff (id,identity_key,display_name) VALUES (?,?,?)", id, identity, name);
+                if (username != null)
+                    db.update("INSERT INTO ops_staff_password (staff_id,username,password_hash) VALUES (?,?,?)", id, username, hash);
             } catch (DuplicateKeyException duplicate) {
-                throw conflict("这个公司账号已经登记");
+                throw conflict("这个员工账号已经登记");
             }
             setGrants(id, null, 0, roles, direct);
             audit(actor, "EMPLOYEE", id, "CREATE_EMPLOYEE", null);
@@ -117,13 +138,20 @@ final class OpsRbac {
     }
 
     Employee edit(String actor, String id, Long revision, String name, boolean active,
-                  List<String> roles, List<Permission> direct) {
+                  List<String> roles, List<Permission> direct, String newPassword) {
+        String hash = newPassword == null ? null : requirePasswords().hash(newPassword);
         return mutate(actor, () -> {
             var before = employee(requireRow(id));
             if (!java.util.Objects.equals(revision, before.revision())) throw conflict("员工授权已更新，请重新加载");
             db.update("UPDATE ops_staff SET display_name=?,active=? WHERE id=?", name, active, id);
+            if (hash != null && before.username() == null) throw conflict("该员工使用其他方式登录，无法在这里重置密码");
+            if (hash != null)
+                db.update("UPDATE ops_staff_password SET password_hash=?,session_version=session_version+1 WHERE staff_id=?", hash, id);
+            else if (before.username() != null && before.active() && !active)
+                db.update("UPDATE ops_staff_password SET session_version=session_version+1 WHERE staff_id=?", id);
             setGrants(id, before, revision == null ? 0 : revision + 1, roles, direct);
             audit(actor, "EMPLOYEE", id, active == before.active() ? "SAVE_EMPLOYEE" : active ? "ENABLE" : "DISABLE", before);
+            if (hash != null) audit(actor, "EMPLOYEE", id, "RESET_PASSWORD", before);
             return employee(requireRow(id));
         });
     }
@@ -196,10 +224,12 @@ final class OpsRbac {
 
     private Employee employee(StaffRow row) {
         var revision = revision(row.id());
-        if (revision == null) return new Employee(row.id(), row.name(), row.active(), null, List.of(), legacy(row));
+        String username = passwords == null ? null : db.queryForList("SELECT username FROM ops_staff_password WHERE staff_id=?",
+                String.class, row.id()).stream().findFirst().orElse(null);
+        if (revision == null) return new Employee(row.id(), row.name(), row.active(), null, List.of(), legacy(row), username);
         return new Employee(row.id(), row.name(), row.active(), revision, db.queryForList(
                 "SELECT role_id FROM ops_access_employee_role WHERE staff_id=? ORDER BY role_id", String.class, row.id()),
-                permissions("SELECT permission FROM ops_access_employee_permission WHERE staff_id=? ORDER BY permission", row.id()));
+                permissions("SELECT permission FROM ops_access_employee_permission WHERE staff_id=? ORDER BY permission", row.id()), username);
     }
 
     private Long revision(String employee) {
@@ -266,6 +296,12 @@ final class OpsRbac {
             // Reject malformed identity issuers without making a network request.
         }
         throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "请输入身份提供方的完整 Issuer 地址");
+    }
+
+
+    private StaffPasswords requirePasswords() {
+        if (passwords == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "当前环境尚未启用员工密码登录");
+        return passwords;
     }
 
     private static ResponseStatusException conflict(String message) { return new ResponseStatusException(HttpStatus.CONFLICT, message); }

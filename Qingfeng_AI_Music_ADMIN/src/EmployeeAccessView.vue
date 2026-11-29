@@ -12,7 +12,7 @@ const labels: Record<string, string> = {
 }
 const actions: Record<string,string> = {
   BOOTSTRAP: '初始化管理员', CREATE_EMPLOYEE: '新增员工', SAVE_EMPLOYEE: '更新员工授权',
-  ENABLE: '启用员工', DISABLE: '停用员工', CREATE_ROLE: '创建角色', SAVE_ROLE: '更新角色权限',
+  ENABLE: '启用员工', DISABLE: '停用员工', RESET_PASSWORD: '重置密码', CREATE_ROLE: '创建角色', SAVE_ROLE: '更新角色权限',
 }
 const blankEmployee = (): AccessEmployee => ({ id: '', name: '', active: true, revision: null, roles: [], direct: [] })
 const blankRole = (): AccessRole => ({ id: '', name: '', revision: 0, permissions: [] })
@@ -22,6 +22,8 @@ const employee = ref<AccessEmployee>()
 const role = ref<AccessRole>()
 const issuer = ref('')
 const subject = ref('')
+const username = ref('')
+const password = ref('')
 const page = ref(0)
 const history = ref<AuditPage>()
 const busy = ref(false)
@@ -58,7 +60,7 @@ async function changeTab(value: keyof typeof tabs) {
 }
 function openEmployee(value?: AccessEmployee) {
   employee.value = value ? { ...value, roles: [...value.roles], direct: [...value.direct] } : blankEmployee()
-  issuer.value = ''; subject.value = ''; error.value = ''; notice.value = ''
+  issuer.value = ''; subject.value = ''; username.value = ''; password.value = ''; error.value = ''; notice.value = ''
 }
 function openRole(value?: AccessRole) {
   role.value = value ? { ...value, permissions: [...value.permissions] } : blankRole()
@@ -68,7 +70,10 @@ function saveEmployee() {
   const value = employee.value
   if (!value?.name.trim()) return
   void run(async () => {
-    const saved = await props.api.saveEmployee(value, issuer.value, subject.value)
+    const login = data.value?.passwordAccountsEnabled
+      ? { username: username.value, password: value.id ? '' : password.value }
+      : { issuer: issuer.value, subject: subject.value }
+    const saved = await props.api.saveEmployee(value, login, value.id ? password.value || undefined : undefined)
     openEmployee(saved)
     emit('changed')
     data.value = await props.api.list()
@@ -105,18 +110,27 @@ onMounted(() => void run(async () => { data.value = await props.api.list() }))
       <div class="panel-head"><h2>员工</h2><button class="button primary" :disabled="busy" @click="openEmployee()">新增员工</button></div>
       <div class="table-wrap"><table><thead><tr><th>员工</th><th>状态</th><th>角色</th><th>操作</th></tr></thead>
         <tbody><tr v-for="item in data.employees" :key="item.id">
-          <td>{{ item.name }}</td><td>{{ item.active ? '已启用' : '已停用' }}</td><td>{{ roleNames(item.roles) }}</td>
+          <td>{{ item.name }}<small v-if="item.username" class="staff-username">{{ item.username }}</small></td><td>{{ item.active ? '已启用' : '已停用' }}</td><td>{{ roleNames(item.roles) }}</td>
           <td><button class="plain link" :disabled="busy" @click="openEmployee(item)">编辑</button></td>
         </tr></tbody></table></div>
     </section>
     <form v-if="employee" class="panel access-form" @submit.prevent="saveEmployee">
       <h2>{{ employee.id ? '编辑员工' : '新增员工' }}</h2>
       <label class="field">员工姓名<input v-model="employee.name" required maxlength="100" :disabled="busy"></label>
-      <template v-if="!employee.id">
+      <template v-if="!employee.id && data.passwordAccountsEnabled">
+        <label class="field">登录账号<input v-model.trim="username" required minlength="3" maxlength="100" autocomplete="off" :disabled="busy"></label>
+        <label class="field">初始密码<input v-model="password" type="password" autocomplete="new-password" required minlength="12" maxlength="72" :disabled="busy"></label>
+      </template>
+      <template v-else-if="!employee.id">
         <label class="field">公司身份提供方 Issuer<input v-model="issuer" required maxlength="500" :disabled="busy"></label>
         <label class="field">员工身份标识 Subject<input v-model="subject" required maxlength="255" :disabled="busy"></label>
       </template>
-      <label v-else><input v-model="employee.active" type="checkbox" :disabled="busy"> 启用员工</label>
+      <template v-else>
+        <label><input v-model="employee.active" type="checkbox" :disabled="busy"> 启用员工</label>
+        <label v-if="employee.username" class="field">新密码
+          <input v-model="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" placeholder="留空则保留当前密码" :disabled="busy">
+        </label>
+      </template>
       <fieldset :disabled="busy"><legend>角色</legend>
         <label v-for="item in data.roles" :key="item.id"><input v-model="employee.roles" type="checkbox" :value="item.id"> {{ item.name }}</label>
       </fieldset>
@@ -163,6 +177,7 @@ onMounted(() => void run(async () => { data.value = await props.api.list() }))
 <style scoped>
 .access-tabs { inline-size: fit-content; margin-bottom: 16px; }
 .access-grid { align-items: start; }
+.staff-username { display: block; color: var(--muted); }
 .access-form { padding: 16px; display: grid; gap: 14px; }
 .access-form fieldset { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 0; border: 1px solid var(--line); }
 .audit-pages { padding: 12px; justify-content: flex-end; }
