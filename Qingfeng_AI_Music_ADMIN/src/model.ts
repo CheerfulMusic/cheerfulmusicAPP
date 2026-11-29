@@ -2,7 +2,7 @@ export type CarouselBanner = {
   desktopImage?: string | null; mobileImage?: string | null; jump?: 'SONG' | 'URL' | null
   url?: string | null; startsAt?: string | null; endsAt?: string | null
 }
-export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null }
+export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null; displayTitle?: string | null; coverImage?: string | null }
 export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string; lyrics?: string | null; coverVersion?: string | null }
 export type LibraryPage = { tracks: Track[]; hasMore: boolean; editable: boolean }
 export type LibrarySong = {
@@ -226,6 +226,11 @@ export function layoutDiff(base: Layout, next: Layout) {
       const original = originals.get(placementRefKey(item))
       return !!original && ((item.artwork ?? null) !== (original.artwork ?? null)
         || bannerSignature(item.banner) !== bannerSignature(original.banner))
+    }),
+    displayChanged: next.items.filter(item => {
+      const original = originals.get(placementRefKey(item))
+      return !!original && ((item.displayTitle ?? null) !== (original.displayTitle ?? null)
+        || (item.coverImage ?? null) !== (original.coverImage ?? null))
     }),
     added: next.items.filter(item => !before.has(placementRefKey(item))),
     removed: base.items.filter(item => !after.has(placementRefKey(item))),

@@ -18,8 +18,12 @@ public interface EditorialCatalog {
         public boolean uses(UUID id) { return id.equals(desktopImage) || id.equals(mobileImage); }
     }
 
-    record TrackRef(Source source, String id, long version, String group, String artwork, Banner banner) {
+    record TrackRef(Source source, String id, long version, String group, String artwork, Banner banner,
+                    String displayTitle, UUID coverImage) {
         public TrackRef(Source source, String id, long version) { this(source, id, version, null, null, null); }
+        public TrackRef(Source source, String id, long version, String group, String artwork, Banner banner) {
+            this(source, id, version, group, artwork, banner, null, null);
+        }
     }
 
     record Counts(long plays, long likes) {}

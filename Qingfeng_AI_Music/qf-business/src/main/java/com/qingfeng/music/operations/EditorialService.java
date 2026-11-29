@@ -109,12 +109,14 @@ public final class EditorialService {
     public Optional<byte[]> banner(UUID id, boolean publishedOnly, boolean publicAudience) {
         if (publishedOnly) {
             var now = clock.instant();
-            boolean visible = store.list().stream().filter(row -> CAROUSEL.equals(row.key()) && row.publishedVersion() > 0)
+            boolean visible = store.list().stream().filter(row -> row.publishedVersion() > 0)
+                    .filter(row -> !publicAudience || isPublicPlacement(row.key()))
                     .flatMap(row -> store.release(row.key(), row.publishedVersion()).stream())
                     .filter(release -> release.layout().enabled())
-                    .flatMap(release -> bannerItems(release.layout(), publicAudience))
-                    .anyMatch(ref -> ref.banner() != null && ref.banner().uses(id) && visibleAt(ref, now)
-                            && catalog.find(ref).isPresent());
+                    .flatMap(release -> CAROUSEL.equals(release.key())
+                            ? bannerItems(release.layout(), publicAudience) : release.layout().items().stream())
+                    .anyMatch(ref -> (id.equals(ref.coverImage()) || (ref.banner() != null && ref.banner().uses(id)))
+                            && visibleAt(ref, now) && catalog.find(ref).isPresent());
             if (!visible) return Optional.empty();
         }
         return store.banner(id);
@@ -214,7 +216,8 @@ public final class EditorialService {
     private AudienceReview audienceReview(Layout layout, Instant now) {
         if (layout == null) return new AudienceReview(List.of(), true, false);
         var entries = layout.items().stream().map(ref -> {
-            var track = catalog.find(ref).orElseThrow(() -> invalid("曲目 " + ref.id() + " 已不可用"));
+            var track = catalog.find(ref).map(item -> displayTrack(ref, item))
+                    .orElseThrow(() -> invalid("曲目 " + ref.id() + " 已不可用"));
             if (layout.enabled() && (track.audio() == null || track.audio().isBlank()))
                 throw invalid("《" + track.title() + "》缺少音频地址");
             if (layout.enabled() && (track.cover() == null || track.cover().isBlank()) && ref.artwork() == null
@@ -268,13 +271,19 @@ public final class EditorialService {
 
     private Slot resolve(Layout layout, long version, Instant now) {
         var tracks = layout.enabled() ? layout.items().stream().flatMap(ref -> catalog.find(ref).stream()
-                .map(track -> new EditorialCatalog.Track(ref, track.title(), track.artist(), track.audio(), track.cover(),
-                        track.artistId(), track.coverVersion(), track.genre(), track.lyrics()))).toList() : List.<EditorialCatalog.Track>of();
+                .map(track -> displayTrack(ref, track))).toList() : List.<EditorialCatalog.Track>of();
         if (now == null) return new Slot(layout.enabled(), version, tracks, null, null);
         var next = tracks.stream().map(track -> track.ref().banner()).filter(Objects::nonNull)
                 .flatMap(banner -> Stream.of(banner.startsAt(), banner.endsAt()))
                 .filter(at -> at != null && at.isAfter(now)).min(Comparator.naturalOrder()).orElse(null);
         return new Slot(layout.enabled(), version, tracks.stream().filter(track -> visibleAt(track.ref(), now)).toList(), now, next);
+    }
+
+    private static EditorialCatalog.Track displayTrack(TrackRef ref, EditorialCatalog.Track track) {
+        String title = ref.displayTitle() == null ? track.title() : ref.displayTitle();
+        String cover = ref.coverImage() == null ? track.cover() : "/api/public/editorial/banner-images/" + ref.coverImage();
+        return new EditorialCatalog.Track(ref, title, track.artist(), track.audio(), cover,
+                track.artistId(), track.coverVersion(), track.genre(), track.lyrics(), track.counts());
     }
 
     private static boolean visibleAt(TrackRef ref, Instant now) {
@@ -310,6 +319,11 @@ public final class EditorialService {
                     || !ref.artwork().matches("walked-far|mascot|prayer|christmas|slot-[0-4]")))
                 throw invalid("轮播横幅引用无效");
             if (ref.banner() != null) validateBanner(key, ref);
+            String title = ref.displayTitle();
+            if (title != null && (title.isBlank() || title.length() > 200 || title.chars().anyMatch(Character::isISOControl)))
+                throw invalid("展示名称须为 1 至 200 个字符");
+            if (ref.coverImage() != null && !store.hasBanner(ref.coverImage()))
+                throw invalid("封面图片不存在，请重新上传");
             String group = "wide".equals(ref.group()) ? "wide" : "default";
             if (!ids.add(ref.source() + ":" + ref.id() + ":" + group)) throw invalid("同一展示分组不能重复添加歌曲");
             var track = catalog.find(ref).orElseThrow(() -> invalid("曲目 " + ref.id() + " 已不可推荐，请移出后重试"));

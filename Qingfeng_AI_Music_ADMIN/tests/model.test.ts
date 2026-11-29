@@ -18,8 +18,10 @@ test('distinguishes replacements from moves and keeps repeated songs in distinct
   const a = ref('a'), b = ref('b'), c = ref('c'), d = ref('d')
   const before = { enabled: true, items: [a, b, c] }
   assert.deepEqual(layoutDiff(before, { enabled: true, items: [a, d, c] }),
-    { enabledChanged: false, bannerChanged: [], added: [d], removed: [b], reordered: [] })
+    { enabledChanged: false, bannerChanged: [], displayChanged: [], added: [d], removed: [b], reordered: [] })
   assert.deepEqual(layoutDiff(before, { enabled: true, items: [c, b, a] }).reordered, [c, a])
+  const edited = { ...a, displayTitle: '推荐名称', coverImage: 'replacement-image' }
+  assert.deepEqual(layoutDiff(before, { enabled: true, items: [edited, b, c] }).displayChanged, [edited])
   const wide = { ...a, group: 'wide' as const }
   assert.deepEqual(layoutDiff({ enabled: true, items: [a, wide, b] }, { enabled: true, items: [a, b, wide] }).reordered, [])
   assert.equal(layoutDiff(before, { ...before, enabled: false }).enabledChanged, true)
