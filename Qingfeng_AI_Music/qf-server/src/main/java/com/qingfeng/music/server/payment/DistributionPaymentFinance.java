@@ -55,7 +55,7 @@ public final class DistributionPaymentFinance {
         return localAdmin || !db.queryForList("SELECT staff_id FROM distribution_refund_staff WHERE staff_id=?", employeeId).isEmpty();
     }
 
-    public Detail detail(String orderId, String employeeId, boolean mayRequest, boolean localAdmin, boolean localAcceptance) {
+    public Detail detail(String orderId, String employeeId, boolean mayRequest, boolean mayReview, boolean localAcceptance) {
         var payment = payments.financeOrder(orderId);
         var order = distribution.get(payment.owner(), orderId);
         var requests = requests(orderId);
@@ -71,7 +71,7 @@ public final class DistributionPaymentFinance {
                 balance.refunded(), balance.unallocated(), db.queryForObject(
                         "SELECT refund_status FROM distribution_payment WHERE order_id=?", String.class, orderId),
                 attempts(payment), checks(payment), receipts(orderId), channels,
-                requests, employeeId, canReview(employeeId, localAdmin), localAcceptance);
+                requests, employeeId, mayReview, localAcceptance);
     }
 
     public void request(String orderId, String platform, String reason, String employee) {
@@ -94,13 +94,16 @@ public final class DistributionPaymentFinance {
         });
     }
 
-    public void review(String orderId, String refundId, boolean approve, String note, String employee, boolean localAdmin) {
-        if (!canReview(employee, localAdmin)) throw forbidden();
+    public record ReviewAccess(String employee, boolean mayReview, boolean localAdmin) {}
+
+    public void review(String orderId, String refundId, boolean approve, String note, ReviewAccess access) {
+        String employee = access.employee();
+        if (!access.mayReview()) throw forbidden();
         tx.executeWithoutResult(transaction -> {
             var parent = payments.lockOrder(payments.financeOrder(orderId));
             var request = requireRequest(orderId, refundId);
             if (!"REQUESTED".equals(request.status())) throw conflict("退款申请已处理，请刷新。");
-            if (!localAdmin && employee.equals(request.requestedBy())) throw forbidden();
+            if (!access.localAdmin() && employee.equals(request.requestedBy())) throw forbidden();
             if (approve && balance(orderId, requests(orderId)).unallocated() != 0) throw conflict("请先分配已核验的退款回执。");
             if (!request.currency().equals(parent.currency())) throw conflict("申请币种与实付不一致。");
             db.update("""
@@ -110,17 +113,17 @@ public final class DistributionPaymentFinance {
         });
     }
 
-    public Request receiptRequest(String orderId, String refundId, String employee, boolean localAdmin) {
-        if (!canReview(employee, localAdmin)) throw forbidden();
+    public Request receiptRequest(String orderId, String refundId, ReviewAccess access) {
+        if (!access.mayReview()) throw forbidden();
         var request = requireRequest(orderId, refundId);
-        if (!localAdmin && employee.equals(request.requestedBy())) throw forbidden();
+        if (!access.localAdmin() && access.employee().equals(request.requestedBy())) throw forbidden();
         if (!Set.of("APPROVED", "AWAITING_RECEIPT", "CONFIRMED").contains(request.status()))
             throw conflict("请先完成财务复核。");
         return request;
     }
 
-    public void confirm(String orderId, String refundId, String receiptId, String employee, boolean localAdmin) {
-        var request = receiptRequest(orderId, refundId, employee, localAdmin);
+    public void confirm(String orderId, String refundId, String receiptId, ReviewAccess access) {
+        var request = receiptRequest(orderId, refundId, access);
         if (request.receiptId() != null && !request.receiptId().equals(receiptId)) throw conflict("此申请已关联另一张回执。");
         if ("CONFIRMED".equals(request.status())) return;
         var parent = payments.financeOrder(orderId);
@@ -130,13 +133,13 @@ public final class DistributionPaymentFinance {
         try {
             tx.executeWithoutResult(transaction -> {
                 var current = payments.lockOrder(parent);
-                var locked = receiptRequest(orderId, refundId, employee, localAdmin);
+                var locked = receiptRequest(orderId, refundId, access);
                 if (locked.receiptId() != null && !locked.receiptId().equals(receiptId)) throw conflict("此申请已关联另一张回执。");
                 if (!"CONFIRMED".equals(locked.status())) {
                     db.update("""
                             UPDATE distribution_channel_refund SET status='AWAITING_RECEIPT',receipt_id=?,receipt_by=?,
                               receipt_at=COALESCE(receipt_at,CURRENT_TIMESTAMP(6)) WHERE order_id=? AND id=?
-                            """, receiptId, employee, orderId, refundId);
+                            """, receiptId, access.employee(), orderId, refundId);
                 }
                 proof.apply().run();
                 refresh(current);

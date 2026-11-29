@@ -61,3 +61,11 @@ server→business、infrastructure；infrastructure→business；business→comm
 ### 反向代理信任边界
 
 部署模板假定 Nginx 是公网第一层可信入口：覆盖 X-Forwarded-For 为连接来源地址，并清除客户端 Forwarded，覆盖转发 Host、Port、Proto。若增加 CDN/负载均衡，须单独配置可信代理 real_ip 来源，不能直接恢复为透传客户端转发链。配置变更需后续明确上线后才生效。
+
+
+### 运营后台员工授权
+
+应用 db/operations/V7__employee_rbac.sql 后，首次启用需配置
+qingfeng.operations.rbac.bootstrap-staff-id 为已登记、已启用的公司账号对应的 ops_staff.id。
+该员工首次读取后台会话时会获得内置管理员角色并留下初始化记录，后续不再从该配置授予角色。
+旧员工在首次通过新界面保存前沿用原授权，保存后由所选角色和个人授权决定访问权限。

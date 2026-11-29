@@ -13,10 +13,20 @@ import org.springframework.web.server.ResponseStatusException;
 
 final class OpsStaff {
     record Profile(String id, String name, boolean canEdit, boolean canPublish, boolean canViewPayments,
-                   boolean canReviewDistribution) {}
+                   boolean canReviewDistribution, boolean rbacManaged, boolean canManageStaff,
+                   boolean canManageChannels, boolean canReviewRefunds, boolean canViewContent,
+                   boolean canReviewImages, boolean canAdjustSongMetrics) {
+        Profile(String id, String name, boolean canEdit, boolean canPublish, boolean canViewPayments, boolean canReviewDistribution) {
+            this(id, name, canEdit, canPublish, canViewPayments, canReviewDistribution, false, false, false, false, true,
+                    canEdit && canPublish, canEdit && canPublish);
+        }
+    }
     private final JdbcTemplate jdbc;
+    private final OpsRbac rbac;
 
-    OpsStaff(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    OpsStaff(JdbcTemplate jdbc) { this(jdbc, null); }
+
+    OpsStaff(JdbcTemplate jdbc, OpsRbac rbac) { this.jdbc = jdbc; this.rbac = rbac; }
 
     Profile require(Authentication authentication) {
         if (authentication != null && authentication.isAuthenticated()
@@ -31,12 +41,24 @@ final class OpsStaff {
     }
 
     private Profile lookup(String identity) {
-        return jdbc.query("""
+        var legacy = jdbc.query("""
                 SELECT id, display_name, can_edit, can_publish, can_view_payments, can_review_distribution
                 FROM ops_staff WHERE identity_key=? AND active=TRUE
                 """, (row, n) -> new Profile(row.getString(1), row.getString(2), row.getBoolean(3),
                 row.getBoolean(4), row.getBoolean(5), row.getBoolean(6)), identity)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN));
+        if (rbac == null) return legacy;
+        rbac.bootstrap(legacy.id());
+        var permissions = rbac.effective(legacy.id());
+        if (permissions == null) return legacy;
+        return new Profile(legacy.id(), legacy.name(),
+                permissions.contains(OpsRbac.Permission.CONTENT_EDIT), permissions.contains(OpsRbac.Permission.CONTENT_PUBLISH),
+                permissions.contains(OpsRbac.Permission.PAYMENTS_VIEW), permissions.contains(OpsRbac.Permission.DISTRIBUTION_REVIEW),
+                true, permissions.contains(OpsRbac.Permission.STAFF_MANAGE), permissions.contains(OpsRbac.Permission.CHANNEL_MANAGE),
+                permissions.contains(OpsRbac.Permission.REFUND_REVIEW),
+                permissions.contains(OpsRbac.Permission.CONTENT_VIEW) || permissions.contains(OpsRbac.Permission.CONTENT_EDIT)
+                        || permissions.contains(OpsRbac.Permission.CONTENT_PUBLISH),
+                permissions.contains(OpsRbac.Permission.IMAGE_REVIEW), permissions.contains(OpsRbac.Permission.SONG_METRICS_ADJUST));
     }
 
     static String identityKey(String issuer, String subject) {

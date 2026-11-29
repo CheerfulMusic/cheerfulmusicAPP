@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, shallowRef, ref } from 'vue'
 import { RequestError, serverClient } from './client'
 import { distributionTodoLabels, paymentIssueLabels, type DistributionTodoStage, type Employee, type OperationsClient, type PaymentIssue } from './model'
 import EditorialView from './EditorialView.vue'
+import EmployeeAccessView from './EmployeeAccessView.vue'
 import SongLibraryView from './SongLibraryView.vue'
 import PaymentView from './PaymentView.vue'
 import DistributionView from './DistributionView.vue'
@@ -67,8 +68,10 @@ const active = computed(() => links.find(link => link.key === page.value) ?? lin
 const syncPage = () => { hash.value = location.hash.slice(1) }
 const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews'].includes(active.value.key)
   && groups[1]!.links.some(link => link.key === active.value.key))
-const canAdjustMetrics = computed(() => !!(employee.value?.canEdit && employee.value.canPublish && client.value.songMetrics))
-const canReviewImages = computed(() => !!(employee.value?.canEdit && employee.value.canPublish && client.value.imageReviews))
+const canAdjustMetrics = computed(() => !!(client.value.songMetrics && (employee.value?.canAdjustSongMetrics
+  ?? (employee.value?.canEdit && employee.value.canPublish))))
+const canReviewImages = computed(() => !!(client.value.imageReviews && (employee.value?.canReviewImages
+  ?? (employee.value?.canEdit && employee.value.canPublish))))
 
 async function load() {
   loading.value = true
@@ -112,6 +115,8 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
           <template v-for="link in group.links" :key="link.key">
             <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'song-metrics' || canAdjustMetrics)
               && (link.key !== 'song-library' || client.songLibrary)
+              && (link.key !== 'channels' || !employee.rbacManaged || employee.canManageChannels)
+              && (group.label !== '内容运营' || ['song-metrics', 'image-reviews'].includes(link.key) || employee.canViewContent !== false)
               && (link.key !== 'image-reviews' || canReviewImages) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
               :aria-current="active.key === link.key ? 'page' : undefined" :class="{ selected: active.key === link.key }">
               <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.name }}
@@ -130,8 +135,8 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
           class="demo">本地发行验收</span>
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <EditorialView v-if="isEditorial" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
-      <SongLibraryView v-else-if="active.key === 'song-library' && client.songLibrary"
+      <EditorialView v-if="isEditorial && employee.canViewContent !== false" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
+      <SongLibraryView v-else-if="active.key === 'song-library' && client.songLibrary && employee.canViewContent !== false"
         :employee="employee" :client="client" @expired="sessionExpired" />
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
       <ImageReviewView v-else-if="active.key === 'image-reviews' && canReviewImages" :client="client" @expired="sessionExpired" />
@@ -142,23 +147,26 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         :client="client" :order-id="focusedOrder" :initial-stage="stage" :initial-platform="focusedChannel" :can-view-payments="employee.canViewPayments" @expired="sessionExpired" />
       <FailedDeliveryView v-else-if="active.key === 'delivery-failures' && employee.canReviewDistribution"
         :client="client" @expired="sessionExpired" />
-      <ChannelView v-else-if="active.key === 'channels'" :client="client" @expired="sessionExpired" />
+      <ChannelView v-else-if="active.key === 'channels' && (!employee.rbacManaged || employee.canManageChannels)" :client="client" @expired="sessionExpired" />
       <template v-else>
-        <header class="page-head"><h1>{{ active.name }}</h1></header>
+        <header v-if="active.key !== 'staff' || !employee.canManageStaff || !client.access" class="page-head"><h1>{{ active.name }}</h1></header>
         <WorkbenchTodos v-if="active.key === 'workspace'" :client="client" :employee="employee" @expired="sessionExpired" />
         <div v-if="active.key === 'workspace'" class="workbench">
           <section class="panel"><h2>内容运营</h2><div class="work-list">
             <template v-for="link in groups[1]!.links" :key="link.key">
               <a v-if="(link.key !== 'song-metrics' || canAdjustMetrics) && (link.key !== 'image-reviews' || canReviewImages)
-                && (link.key !== 'song-library' || client.songLibrary)"
+                && (link.key !== 'song-library' || client.songLibrary)
+                && (['song-metrics', 'image-reviews'].includes(link.key) || employee.canViewContent !== false)"
                 :href="'#' + link.key">{{ link.name }} <span>→</span></a>
             </template>
           </div></section>
           <section class="panel"><h2>发行与财务</h2><div class="work-list">
-            <a v-if="employee.canReviewDistribution" href="#distribution">全球发行申请 <span>→</span></a><a href="#channels">发行渠道 <span>→</span></a>
+            <a v-if="employee.canReviewDistribution" href="#distribution">全球发行申请 <span>→</span></a><a v-if="!employee.rbacManaged || employee.canManageChannels" href="#channels">发行渠道 <span>→</span></a>
             <a v-if="employee.canViewPayments" href="#payments">支付订单 <span>→</span></a>
           </div></section>
         </div>
+        <EmployeeAccessView v-else-if="active.key === 'staff' && employee.canManageStaff && client.access"
+          :api="client.access" @expired="sessionExpired" @changed="load" />
         <section v-else-if="active.key === 'staff'" class="panel summary">
           <h2>{{ employee.name }}</h2><dl><dt>内容编辑</dt><dd>{{ employee.canEdit ? '已授权' : '未授权' }}</dd>
           <dt>内容发布</dt><dd>{{ employee.canPublish ? '已授权' : '未授权' }}</dd>

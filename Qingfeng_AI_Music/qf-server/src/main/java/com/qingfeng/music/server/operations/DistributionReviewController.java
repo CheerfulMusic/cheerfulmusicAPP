@@ -83,7 +83,7 @@ public class DistributionReviewController {
 
     private OpsStaff.Profile requireChannelManager(Authentication authentication) {
         var employee = staff.require(authentication);
-        if (!distributions.channels().canManage(employee.id())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (!(employee.rbacManaged() ? employee.canManageChannels() : distributions.channels().canManage(employee.id()))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return employee;
     }
 
