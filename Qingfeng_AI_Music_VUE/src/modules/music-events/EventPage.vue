@@ -34,7 +34,8 @@ const preview = import.meta.env.DEV && import.meta.env.VITE_NEW_YORK_PREVIEW ===
 const showSampleArtists = preview && !props.event.artists.length
 const showSamples = preview &&
   !props.event.recordings.length
-const visibleTracks = computed(() => expanded.value ? playlist.value : playlist.value.slice(0, 6))
+const playlistPreviewSize = 5
+const visibleTracks = computed(() => expanded.value ? playlist.value : playlist.value.slice(0, playlistPreviewSize))
 const visibleGuests = computed(() => expandGuests.value ? guests.value : guests.value.slice(0, 4))
 const currentPlaylistTrack = computed(() => playlist.value.find(({ track }) => track.audio === player.current?.audio))
 const playlistPlaying = computed(() => !!currentPlaylistTrack.value && (player.playing || player.starting))
@@ -103,7 +104,7 @@ function playPlaylist() {
 function duration(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return ''
   const whole = Math.floor(seconds)
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+  return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`
 }
 
 const shareDialog = ref<HTMLDialogElement>()
@@ -170,22 +171,23 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
       </div>
       <section id="event-playlist" class="event-playlist" aria-labelledby="event-playlist-title">
         <header class="event-section-heading">
-          <div><h2 id="event-playlist-title" lang="en">{{ event.title }}</h2><p class="event-section-note">{{ t('纽约 AI 峰会专属歌单') }}</p></div>
+          <div><h2 id="event-playlist-title" lang="en">{{ event.playlistHeading }}</h2><p class="event-section-note">{{ t('纽约 AI 峰会专属歌单') }}</p></div>
           <button v-if="playlist.length" type="button" class="event-play-all" @click="playPlaylist">
             <PlaybackIcon :playing="playlistPlaying" />{{ t(playlistPlaying ? '暂停' : '播放全部') }}
           </button>
         </header>
-        <div class="event-playlist-layout">
+        <div class="event-playlist-layout" :style="{ '--event-playlist-preview-size': playlistPreviewSize }">
           <div class="event-album">
-            <img :src="event.artwork" :style="{ objectPosition: event.artworkPosition }" alt="" width="1500" height="1000" loading="lazy">
-            <span class="event-album-copy">
-              <strong>{{ event.copy[locale].name }}</strong>
-              <span lang="en">{{ event.title }}</span>
+            <img :src="event.playlistCover.artwork" alt="" width="1000" height="800" loading="lazy">
+            <span class="event-album-copy" lang="en">
+              <span>{{ event.playlistCover.title[0] }}</span>
+              <strong>{{ event.playlistCover.title[1] }}</strong>
+              <span>{{ event.playlistCover.title[2] }}</span>
             </span>
             <button v-if="playlist.length" class="event-cover-play" type="button" :aria-label="t(playlistPlaying ? '暂停峰会歌单' : '播放峰会歌单')" @click="playPlaylist"><PlaybackIcon :playing="playlistPlaying" /></button>
           </div>
           <div class="event-playlist-songs">
-            <ol v-if="playlist.length" class="event-tracks">
+            <ol v-if="playlist.length" id="event-playlist-tracks" class="event-tracks">
               <li v-for="(item, index) in visibleTracks" :key="item.track.id">
                 <button type="button" class="event-track" :aria-label="t(playing(item) ? '暂停 {title}' : '试听 {title}', { title: item.track.title })" @click="play(item, playlist)">
                   <span class="event-track-number" aria-hidden="true">{{ index + 1 }}</span>
@@ -199,8 +201,9 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
               </li>
             </ol>
             <p v-else class="event-placeholder" role="status">{{ t(loading ? '正在加载歌曲…' : unavailable ? '暂时无法加载峰会歌单。' : '峰会歌单即将公布。') }}</p>
-            <button v-if="playlist.length > 6" type="button" class="event-more" :aria-expanded="expanded" @click="expanded = !expanded">
-              {{ t(expanded ? '收起' : '查看全部 {count} 首', { count: playlist.length }) }}
+            <button v-if="playlist.length > playlistPreviewSize" type="button" class="event-more event-playlist-more"
+              aria-controls="event-playlist-tracks" :aria-expanded="expanded" @click="expanded = !expanded">
+              {{ t(expanded ? '收起' : '查看更多') }} <span aria-hidden="true">{{ expanded ? '⌃' : '›' }}</span>
             </button>
           </div>
         </div>
@@ -280,21 +283,38 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
 .event-album {
   position:relative;
   isolation:isolate;
-  display:flex;
-  align-items:flex-end;
-  aspect-ratio:9 / 4;
-  padding:12px 50px 13px 14px;
+  width:100%;
+  max-width:360px;
+  margin-inline:auto;
+  aspect-ratio:5 / 4;
   overflow:hidden;
-  border-radius:6px;
+  border-radius:9px;
   color:#fff;
   background:#27334a;
 }
-.event-album::after, .event-album img { position:absolute; inset:0; width:100%; height:100%; }
-.event-album img { z-index:-2; object-fit:cover; }
-.event-album::after { z-index:-1; background:linear-gradient(0deg,#111924d9,transparent 80%); content:''; }
-.event-album-copy { display:grid; gap:4px; line-height:1.2; }
-.event-album-copy strong { font-size:clamp(16px,4.6vw,18px); font-weight:750; }
-.event-album-copy > span { font-size:12px; }
+.event-album img { position:absolute; z-index:-1; inset:0; width:100%; height:100%; object-fit:cover; }
+.event-album-copy {
+  position:absolute;
+  inset:15% 6% auto;
+  display:grid;
+  justify-items:center;
+  text-align:center;
+  font-size:clamp(15px,1.35vw,20px);
+  font-weight:500;
+  letter-spacing:.035em;
+  line-height:1.2;
+  text-shadow:0 1px 5px #141524b3;
+}
+.event-album-copy strong {
+  font-family:Georgia, 'Times New Roman', serif;
+  font-size:1.94em;
+  font-weight:700;
+  letter-spacing:0;
+  line-height:1.05;
+}
+.event-album-copy > span:last-child { font-size:.9em; }
+.event-playlist .event-section-note { color:var(--event-ink); font-size:clamp(13px,1.3vw,18px); font-weight:700; }
+.event-playlist-more { display:flex; align-items:center; gap:5px; margin-inline-start:auto; padding-inline:6px; }
 .event-cover-play:focus-visible { outline:2px solid white; outline-offset:2px; }
 .event-cover-play, .event-guest-play { position:absolute; right:8px; bottom:8px; display:grid; place-items:center; width:34px; height:34px; padding:0; border:1px solid #fff; border-radius:50%; color:white; background:#111724b8; }
 .event-cover-play svg, .event-guest-play svg { width:14px; height:14px; }
@@ -306,7 +326,7 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
 .event-track-name strong { overflow-wrap:anywhere; font-size:13px; font-weight:750; line-height:1.23; }
 .event-track-number, .event-track-name small, .event-track-time { color:var(--event-muted); font-size:11px; line-height:1.2; }
 .event-track-time { justify-self:end; font-variant-numeric:tabular-nums; }
-.event-track-play { display:grid; place-items:center; grid-column:5; color:var(--event-red); }
+.event-track-play { display:grid; place-items:center; grid-column:5; color:var(--event-ink); }
 .event-track-play svg { width:14px; height:14px; }
 .event-more, .event-retry { min-height:36px; padding:4px 0; border:0; color:var(--event-red); background:none; font-size:12px; font-weight:700; text-align:left; }
 .event-more:hover, .event-retry:hover { text-decoration:underline; }
@@ -342,11 +362,30 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
   .event-highlights svg { width:22px; height:22px; }
   .event-highlights strong { font-size:13px; }
   .event-highlights span { font-size:12px; }
-  .event-playlist-layout { grid-template-columns:264px minmax(0,1fr); gap:18px; }
-  .event-track { grid-template-columns:18px 44px minmax(0,1fr) 50px 36px; gap:11px; min-height:55px; }
-  .event-track img { width:44px; height:44px; }
   .event-track-name strong { font-size:14px; }
   .event-guests { grid-template-columns:repeat(4,minmax(0,1fr)); gap:15px; }
+}
+@media (min-width:760px) {
+  .event-playlist-layout {
+    --event-playlist-row-height:clamp(38px,4.1vw,56px);
+    --event-playlist-cover-width:calc(var(--event-playlist-row-height) * var(--event-playlist-preview-size) * 1.25);
+    grid-template-columns:var(--event-playlist-cover-width) minmax(0,1fr);
+    gap:22px;
+  }
+  .event-track {
+    --event-track-cover-size:clamp(31px,3.2vw,44px);
+    grid-template-columns:18px var(--event-track-cover-size) minmax(0,1fr) 50px 36px;
+    gap:11px;
+    box-sizing:border-box;
+    height:var(--event-playlist-row-height);
+    min-height:0;
+    padding-block:2px;
+  }
+  .event-track img { width:var(--event-track-cover-size); height:var(--event-track-cover-size); }
+  .event-track .event-track-name { gap:2px; }
+  .event-track .event-track-name strong { font-size:clamp(14px,1.2vw,16px); }
+  .event-track-number, .event-track .event-track-name small, .event-track-time { font-size:clamp(11px,1vw,13px); }
+  .event-track .event-track-name > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 }
 @media (min-width:820px) {
   .event-top-nav { display:flex; align-items:stretch; gap:clamp(12px,2vw,26px); margin-right:auto; }
