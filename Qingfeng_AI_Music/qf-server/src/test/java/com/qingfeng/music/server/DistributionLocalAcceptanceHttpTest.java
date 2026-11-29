@@ -2,6 +2,7 @@ package com.qingfeng.music.server;
 
 import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
+import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.media.application.MediaFileStore;
 import com.qingfeng.music.work.api.WorkApi;
@@ -57,6 +58,7 @@ class DistributionLocalAcceptanceHttpTest {
     private final ObjectMapper json = new ObjectMapper();
     @Autowired JdbcTemplate main;
     @Autowired WorkApi works;
+    @Autowired LyricsApi lyrics;
     @Autowired MediaApi media;
     @Autowired DistributionLocalAcceptance acceptance;
     @MockitoSpyBean MediaFileStore mediaFiles;
@@ -97,11 +99,20 @@ class DistributionLocalAcceptanceHttpTest {
         assertEquals(401, send(new Browser(client(), "", ""), "GET", ROOT + "/status", null).statusCode());
         assertEquals(404, send(owner, "GET", "/api/app/distribution/catalog", null).statusCode());
 
-        var work = works.create(owner.id(), new WorkApi.Draft("", "", "", "", "", "录音验收"));
+        var work = works.create(owner.id(), new WorkApi.Draft("", "", "创作简介", "", "", ""));
         var asset = media.importAudio(owner.id(), work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
-        main.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
+        var lyricRevision = lyrics.save(owner.id(), work.id(), work.version(), "录音验收", "测试歌词");
+        String task = UUID.randomUUID().toString();
+        main.update("""
+                INSERT INTO generation_task(id,work_id,revision_id,work_version,request_key,title,lyrics,style,provider,status,
+                                            created_at,updated_at,next_attempt_at)
+                VALUES(?,?,?,?,?,?,?,'','test','SUCCEEDED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """, task, work.id(), lyricRevision.id(), work.version(), task, lyricRevision.title(), lyricRevision.lyrics());
+        main.update("UPDATE media_asset SET origin='GENERATED',generation_task_id=? WHERE id=?", task, asset.id());
         org.mockito.Mockito.clearInvocations(mediaFiles);
-        assertTrue(send(owner, "GET", ROOT + "/songs", null).body().contains(asset.id()));
+        var recording = ok(send(owner, "GET", ROOT + "/songs", null)).path("recordings").get(0);
+        assertEquals(asset.id(), recording.path("assetId").asString());
+        assertEquals(lyricRevision.title(), recording.path("title").asString());
         assertFalse(send(other, "GET", ROOT + "/songs", null).body().contains(asset.id()));
         var options = ok(send(owner, "GET", ROOT + "/payment-options?platforms=spotify,qq", null)).path("options");
         assertEquals(4, options.size());
@@ -111,6 +122,7 @@ class DistributionLocalAcceptanceHttpTest {
             var spec = Map.of("workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify", "qq"),
                     "requestKey", UUID.randomUUID().toString(), "termsVersion", DistributionService.TERMS, "catalogRevision", 0);
             var created = ok(send(owner, "POST", ROOT + "/orders", spec));
+            assertEquals(lyricRevision.title(), created.path("recording").path("title").asString());
             String id = created.path("id").asString();
             String path = ROOT + "/orders/" + id;
             assertEquals(id, ok(send(owner, "POST", ROOT + "/orders", spec)).path("id").asString());

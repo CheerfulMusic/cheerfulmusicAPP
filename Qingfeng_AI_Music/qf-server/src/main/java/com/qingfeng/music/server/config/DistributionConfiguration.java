@@ -3,6 +3,7 @@ package com.qingfeng.music.server.config;
 import com.qingfeng.music.cover.api.CoverApi;
 import com.qingfeng.music.distribution.DistributionChannels;
 import com.qingfeng.music.distribution.DistributionService;
+import com.qingfeng.music.generation.api.GenerationApi;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionChannels;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionRepository;
 import com.qingfeng.music.media.api.MediaApi;
@@ -28,7 +29,7 @@ class DistributionConfiguration {
 
     @Bean
     DistributionService distributionService(JdbcTemplate jdbc, TransactionTemplate transactions,
-                                            WorkApi works, MediaApi media, CoverApi covers, Environment environment,
+                                            WorkApi works, GenerationApi generations, MediaApi media, CoverApi covers, Environment environment,
                                             @Value("${qingfeng.distribution.prices:}") String prices,
                                             @Value("${qingfeng.distribution.multichannel.usd-prices:}") String usdPrices,
                                             @Value("${qingfeng.distribution.payment-terms-version:" + DistributionService.SERVICE_AGREEMENT + "}") String terms,
@@ -50,7 +51,7 @@ class DistributionConfiguration {
         var catalog = new DistributionService.Catalog("CNY", offers, terms, authorization,
                 DistributionService.SERVICE_AGREEMENT.equals(terms) ? null : agreementUrl(termsUrl),
                 DistributionService.SERVICE_AUTHORIZATION.equals(authorization) ? null : agreementUrl(authorizationUrl), 0);
-        return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers,
+        return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, generations, media, covers,
                 Clock.systemUTC(), catalog, channels(jdbc, transactions, environment, catalog), false);
     }
 

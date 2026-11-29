@@ -2,6 +2,7 @@ package com.qingfeng.music.server.config;
 
 import com.qingfeng.music.cover.api.CoverApi;
 import com.qingfeng.music.distribution.DistributionService;
+import com.qingfeng.music.generation.api.GenerationApi;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionRepository;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.work.api.WorkApi;
@@ -24,7 +25,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class DistributionPreviewConfiguration {
     @Bean
     DistributionService distributionService(DataSource dataSource, JdbcTemplate jdbc, TransactionTemplate transactions,
-                                            WorkApi works, MediaApi media, CoverApi covers, Environment environment) throws SQLException {
+                                            WorkApi works, GenerationApi generations, MediaApi media, CoverApi covers,
+                                            Environment environment) throws SQLException {
         try (var connection = dataSource.getConnection()) {
             if (!connection.getMetaData().getURL().startsWith("jdbc:h2:mem:"))
                 throw new IllegalStateException("Distribution simulation requires an isolated H2 memory database.");
@@ -37,7 +39,7 @@ public class DistributionPreviewConfiguration {
                 new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql")).execute(dataSource);
         var testPlatform = environment.getProperty("qingfeng.distribution.preview-usd-test-platform", "");
         var catalog = testPlatform.isBlank() ? DistributionService.previewCatalog() : DistributionService.usdPreviewCatalog(testPlatform);
-        return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, media, covers, Clock.systemUTC(),
+        return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, generations, media, covers, Clock.systemUTC(),
                 catalog, DistributionConfiguration.channels(jdbc, transactions, environment, catalog), true);
     }
 }
