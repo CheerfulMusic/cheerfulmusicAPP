@@ -578,8 +578,8 @@ public final class CreditHistoricalCutover {
                 }
                 if (version == 63) {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-                    require("V63__creation_quotes.sql".equals(name) && (int) crc.getValue() == 2115794521
-                            && "7c0894acd052f0292f07b9fea2e023aedc3b5df1c2e8fff496514effd3bba7ac".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                    require("V63__creation_quotes.sql".equals(name) && (int) crc.getValue() == -1360509727
+                            && "04634321aef83d3d096e070336d728459527b27001398eee997d3a9220160446".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

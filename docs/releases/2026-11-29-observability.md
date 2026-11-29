@@ -6,7 +6,7 @@
 
 ## 数据库版本
 
-线上 V61 `image_moderation` 的 Flyway 校验和为 `581648522`；V62 `summit_check_in` 为 `-781792966`。两者沿用线上原始文件，不修复或重写已应用记录。原本未上线的 V62 报价迁移顺延为 V63 `creation_quotes`，SQL 内容不变，校验和为 `2115794521`，归一化 SHA-256 为 `7c0894acd052f0292f07b9fea2e023aedc3b5df1c2e8fff496514effd3bba7ac`。
+线上 V61 `image_moderation` 的 Flyway 校验和为 `581648522`；V62 `summit_check_in` 为 `-781792966`。两者沿用线上原始文件，不修复或重写已应用记录。原本未上线的 V62 报价迁移顺延为 V63 `creation_quotes`，为新报价表及任务报价标识显式使用与线上旧标识相同的 utf8mb4_unicode_ci，防止与数据库较新的默认排序规则混用；校验和为 `-1360509727`，归一化 SHA-256 为 `04634321aef83d3d096e070336d728459527b27001398eee997d3a9220160446`。
 
 V63 新建 `creation_quote`、`creation_quote_use`，为 `quick_creation` 增加可空的 `quote_id`。不回填、不修改余额、账本、支付结果或现有订单。自动化验证仅使用 23316／57346 专用 MySQL；主库只在实际授权发布期间执行备份、迁移与健康核验，不写夹具或模拟付款。
 

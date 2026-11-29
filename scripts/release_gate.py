@@ -93,7 +93,7 @@ FEATURE_MIGRATION_SHA256 = {
     "V60__song_finalization.sql": "424009ddd4dc1f4e69e5780bf14dc600d8f638350e351cb63dda7bc6adcc0bcd",
     "V61__image_moderation.sql": "e0563aed166ae97a66b25e0b794354952e3ae94ad1d22452b51c0aaccb9f670a",
     "V62__summit_check_in.sql": "5c5fec8b939cf02a8f73a058331d4f2ddb4ed21dc84770f287aad5a035ed5a65",
-    "V63__creation_quotes.sql": "7c0894acd052f0292f07b9fea2e023aedc3b5df1c2e8fff496514effd3bba7ac",
+    "V63__creation_quotes.sql": "04634321aef83d3d096e070336d728459527b27001398eee997d3a9220160446",
 }
 
 # These resources are applied separately from the canonical Flyway history.

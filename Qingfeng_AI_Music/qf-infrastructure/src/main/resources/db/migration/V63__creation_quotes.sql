@@ -16,7 +16,7 @@ CREATE TABLE creation_quote (
     expires_at TIMESTAMP(6) NOT NULL,
     confirmed_at TIMESTAMP(6),
     UNIQUE (creator_id, request_key)
-);
+) /*!80000 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci */;
 
 CREATE INDEX idx_creation_quote_expiry ON creation_quote(creator_id, confirmed_at, expires_at);
 
@@ -27,6 +27,6 @@ CREATE TABLE creation_quote_use (
     amount BIGINT NOT NULL,
     PRIMARY KEY (quote_id, item),
     FOREIGN KEY (quote_id) REFERENCES creation_quote(id)
-);
+) /*!80000 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci */;
 
-ALTER TABLE quick_creation ADD COLUMN quote_id CHAR(36);
+ALTER TABLE quick_creation ADD COLUMN quote_id CHAR(36) /*!80000 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci */;
