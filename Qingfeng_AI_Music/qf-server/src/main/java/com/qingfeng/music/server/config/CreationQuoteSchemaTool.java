@@ -61,7 +61,7 @@ public final class CreationQuoteSchemaTool {
                 String file=rows.getString(2);int checksum=rows.getInt(3);
                 if (version==61 && (!"V61__image_moderation.sql".equals(file) || checksum!=581648522)
                         || version==62 && (!"V62__summit_check_in.sql".equals(file) || checksum!=-781792966)
-                        || version==63 && (!"V63__creation_quotes.sql".equals(file) || checksum!=-1360509727))
+                        || version==63 && (!"V63__creation_quotes.sql".equals(file) || checksum!=1006055991))
                     throw new IllegalStateException("EXISTING_FEATURE_HISTORY_MISMATCH");
             }
         }

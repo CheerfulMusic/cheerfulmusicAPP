@@ -16,7 +16,21 @@ CREATE TABLE creation_quote (
     expires_at TIMESTAMP(6) NOT NULL,
     confirmed_at TIMESTAMP(6),
     UNIQUE (creator_id, request_key)
-) /*!80000 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci */;
+);
+
+-- Match the existing task identifiers; the database default may have changed since V28.
+/*!80000 SET @qf_quote_charset = (
+    SELECT CHARACTER_SET_NAME FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'quick_creation' AND COLUMN_NAME = 'work_id'
+) */;
+/*!80000 SET @qf_quote_collation = (
+    SELECT COLLATION_NAME FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'quick_creation' AND COLUMN_NAME = 'work_id'
+) */;
+/*!80000 SET @qf_quote_ddl = CONCAT('ALTER TABLE creation_quote CONVERT TO CHARACTER SET ', @qf_quote_charset, ' COLLATE ', @qf_quote_collation) */;
+/*!80000 PREPARE qf_quote_statement FROM @qf_quote_ddl */;
+/*!80000 EXECUTE qf_quote_statement */;
+/*!80000 DEALLOCATE PREPARE qf_quote_statement */;
 
 CREATE INDEX idx_creation_quote_expiry ON creation_quote(creator_id, confirmed_at, expires_at);
 
@@ -25,8 +39,20 @@ CREATE TABLE creation_quote_use (
     item VARCHAR(16) NOT NULL,
     business_key VARCHAR(100) NOT NULL,
     amount BIGINT NOT NULL,
-    PRIMARY KEY (quote_id, item),
-    FOREIGN KEY (quote_id) REFERENCES creation_quote(id)
-) /*!80000 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci */;
+    PRIMARY KEY (quote_id, item)
+);
 
-ALTER TABLE quick_creation ADD COLUMN quote_id CHAR(36) /*!80000 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci */;
+/*!80000 SET @qf_quote_ddl = CONCAT('ALTER TABLE creation_quote_use CONVERT TO CHARACTER SET ', @qf_quote_charset, ' COLLATE ', @qf_quote_collation) */;
+/*!80000 PREPARE qf_quote_statement FROM @qf_quote_ddl */;
+/*!80000 EXECUTE qf_quote_statement */;
+/*!80000 DEALLOCATE PREPARE qf_quote_statement */;
+
+ALTER TABLE creation_quote_use ADD CONSTRAINT fk_creation_quote_use_quote FOREIGN KEY (quote_id) REFERENCES creation_quote(id);
+
+ALTER TABLE quick_creation ADD COLUMN quote_id CHAR(36);
+
+/*!80000 SET @qf_quote_ddl = CONCAT('ALTER TABLE quick_creation MODIFY COLUMN quote_id CHAR(36) CHARACTER SET ', @qf_quote_charset, ' COLLATE ', @qf_quote_collation, ' NULL') */;
+/*!80000 PREPARE qf_quote_statement FROM @qf_quote_ddl */;
+/*!80000 EXECUTE qf_quote_statement */;
+/*!80000 DEALLOCATE PREPARE qf_quote_statement */;
+/*!80000 SET @qf_quote_charset = NULL, @qf_quote_collation = NULL, @qf_quote_ddl = NULL */;
