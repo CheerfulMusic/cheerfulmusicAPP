@@ -125,7 +125,13 @@ public final class ObservationSearch {
         if(next.isEmpty())releasePit(pit);
         return Map.of("allowed",true,"trace",record,"children",List.of(),"nextSpanCursor",next,"totalSpans",total);
     }
-    public void deleteSubject(String subject){var result=call("/otel-v1-apm-span*/_delete_by_query?conflicts=proceed&refresh=true",Map.of("query",Map.of("term",Map.of(SUBJECT,subject))));if(result.path("timed_out").asBoolean()||result.path("version_conflicts").asInt()>0||result.path("failures").size()>0)throw new IllegalStateException("Diagnostic purge incomplete");}
+    public void deleteSubject(String subject){deleteSubjects(List.of(subject));}
+    public void deleteSubjects(List<String> subjects){
+        if(subjects.isEmpty())return;
+        if(subjects.size()>100)throw new IllegalArgumentException("Too many diagnostic subjects");
+        var result=call("/otel-v1-apm-span*/_delete_by_query?conflicts=proceed&refresh=true",Map.of("query",Map.of("terms",Map.of(SUBJECT,subjects))));
+        if(result.path("timed_out").asBoolean()||result.path("version_conflicts").asInt()>0||result.path("failures").size()>0)throw new IllegalStateException("Diagnostic purge incomplete");
+    }
     public void expire(){var filters=new ArrayList<Object>(scope);filters.add(Map.of("range",Map.of("startTime",Map.of("lt","now-24h"))));var result=call("/otel-v1-apm-span*/_delete_by_query?conflicts=proceed",Map.of("query",Map.of("bool",Map.of("filter",filters))));if(result.path("timed_out").asBoolean()||result.path("failures").size()>0)throw new IllegalStateException("Retention incomplete");}
     private static Instant instant(String value){try{return Instant.parse(value);}catch(DateTimeException invalid){throw new IllegalArgumentException("Invalid trace time",invalid);}}
     private void releasePit(String pit){

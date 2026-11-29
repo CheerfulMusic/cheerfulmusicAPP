@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ObservationSearchTest {
     @Test void requestsSharingATraceHaveSeparateRootsAndEnvironmentScopedSteps() throws Exception {
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();
-        var bodies=Collections.synchronizedList(new ArrayList<String>());var closed=new java.util.concurrent.CountDownLatch(2);
+        var bodies=new java.util.concurrent.CopyOnWriteArrayList<String>();var closed=new java.util.concurrent.CountDownLatch(2);
         String trace="11111111111111111111111111111111",first="aaaa111111111111",second="bbbb222222222222",subject="a1111111-1111-1111-1111-111111111111";
         String marker="span.attributes.qf@request@span_id",time=java.time.Instant.now().toString();
         server.createContext("/",exchange->{
@@ -59,7 +59,7 @@ class ObservationSearchTest {
         finally{server.stop(0);}
     }
     @Test void largeTraceContinuesPastTheFirstTwoHundredSpans()throws Exception{
-        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();var pages=new AtomicInteger();var bodies=new ArrayList<String>();
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();var pages=new AtomicInteger();var bodies=new java.util.concurrent.CopyOnWriteArrayList<String>();
         String trace="11111111111111111111111111111111",rootId="1111111111111111",subject="a1111111-1111-1111-1111-111111111111",start=java.time.Instant.now().toString();
         server.createContext("/",exchange->{
             String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);bodies.add(body);Map<String,Object> response;
@@ -82,7 +82,7 @@ class ObservationSearchTest {
         }finally{server.stop(0);}
     }
     @Test void usesFixedIndexAndSnapshotCursorAndRejectsIncompletePurge()throws Exception{
-        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();var queries=new ArrayList<String>();var pages=new AtomicInteger();
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();var queries=new java.util.concurrent.CopyOnWriteArrayList<String>();var pages=new AtomicInteger();
         server.createContext("/",exchange->{
             String path=exchange.getRequestURI().getPath();String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);queries.add(body);
             Map<String,Object> response;

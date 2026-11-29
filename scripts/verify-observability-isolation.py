@@ -23,7 +23,7 @@ def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False
     except urllib.error.HTTPError as error:response=error
     status=response.status;body=response.read().decode()
     if quiet:
-        if status!=expected:raise AssertionError('Unexpected fixture API status '+str(status))
+        if status not in (expected if isinstance(expected,tuple) else (expected,)):raise AssertionError('Unexpected fixture API status '+str(status))
     else:check('HTTP '+method+' '+path.split('?')[0]+' '+str(expected),status==expected)
     return json.loads(body) if body else {},dict(response.headers)
 def search(query):
@@ -33,7 +33,9 @@ def wait_trace(trace,condition=None,request_span=''):
     until=time.monotonic()+60
     while time.monotonic()<until:
         path='/api/app/analytics/traces/'+trace+('?requestSpanId='+request_span if request_span else '')
-        data,_=api(18081,path,expected=200 if search({'query':{'bool':{'filter':[{'term':{'traceId':trace}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}},'size':0})['hits']['total']['value'] else 404,quiet=True)
+        # The root may be indexed between two HTTP calls. Poll the actual API directly;
+        # both not-yet-visible and just-arrived are valid states during this bounded wait.
+        data,_=api(18081,path,expected=(200,404),quiet=True)
         if data.get('trace') and (condition is None or condition(data)):return data
         time.sleep(.5)
     raise AssertionError('Trace not stored within 60 seconds')
@@ -54,6 +56,11 @@ try:
     api(18081,'/api/app/analytics/trace-consent','POST',expected=403)
     grant=api(18081,'/api/app/analytics/trace-consent','POST',csrf=csrf)[0]['token']
     marker='PRIVATE_DIAGNOSTIC_FIXTURE_'+uuid.uuid4().hex
+    forged_trace=uuid.uuid4().hex
+    _,forged_headers=api(18081,'/api/app/observability-isolation/sql',quiet=True,extra_headers={
+        'traceparent':'00-'+forged_trace+'-1234567890123456-01',
+        'baggage':'qf.diagnostic.subject='+str(uuid.uuid4())+',qf.request.span_id=1234567890123456,qf.sql.id=forged.select'})
+    check('network baggage cannot grant diagnostic authorization',not any(k.lower()=='x-qf-trace-id' for k in forged_headers))
     api(18081,'/api/public/csrf',method=marker,expected=400,quiet=True)
     traces=[]
     def correlation(headers):
@@ -127,6 +134,8 @@ try:
     check('no events or process command line leaked','process@command_line' not in encoded and all(not item['_source'].get('events') for item in raw['hits']['hits']))
     check('duplicate driver-native SQL instrumentation disabled',all(item['_source'].get('instrumentationScope.name')!='MySQL Connector/J' for item in raw['hits']['hits']))
     check('client trace state is absent from exported spans',marker not in encoded)
+    check('diagnostic bearer token is absent from exported spans',grant not in encoded and 'http@request@header@x-qf-diagnostic-consent' not in encoded)
+    check('forged network baggage produced no stored detail',search({'size':0,'query':{'term':{'traceId':forged_trace}}})['hits']['total']['value']==0)
     until=time.monotonic()+20
     while time.monotonic()<until:
         text=urllib.request.urlopen('http://127.0.0.1:18889/metrics',timeout=5).read().decode()

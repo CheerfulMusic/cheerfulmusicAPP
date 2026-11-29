@@ -20,7 +20,9 @@ import java.util.regex.Pattern;
 public final class DiagnosticExtension implements AutoConfigurationCustomizerProvider {
     public static final String SUBJECT="qf.diagnostic.subject";
     public static final String REQUEST="qf.request.span_id";
+    static final AttributeKey<List<String>> CONSENT_HINT=AttributeKey.stringArrayKey("http.request.header.x-qf-diagnostic-consent");
     private static final AttributeKey<String> SUBJECT_KEY=AttributeKey.stringKey(SUBJECT),SQL_KEY=AttributeKey.stringKey("qf.sql.id");
+    private static final Pattern CONSENT_FORMAT=Pattern.compile("[a-f0-9-]{72}");
     private static final Pattern SUBJECT_ID=Pattern.compile("[a-f0-9-]{36}"),SQL_ID=Pattern.compile("[A-Za-z0-9_.$-]{1,240}"),OPERATION=Pattern.compile("[A-Za-z0-9_.:/{}-]{1,160}"),NUMERIC=Pattern.compile("\\b(?:[0-9]+|0[xX][a-fA-F0-9]+)\\b"),WHITESPACE=Pattern.compile("\\s+");
     private static final Set<String> RESOURCE_KEYS=Set.of("service.name","service.version","service.instance.id","deployment.environment.name","telemetry.sdk.name","telemetry.sdk.version","telemetry.sdk.language");
     private static final Map<String,String> FINGERPRINTS=new ConcurrentHashMap<>();
@@ -29,7 +31,8 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
         "http.route","http.request.method","http.response.status_code","http.method","http.status_code","db.system","db.system.name","db.operation","db.operation.name","error.type");
     @Override public void customize(AutoConfigurationCustomizer builder) {
         System.setProperty("qingfeng.otel.extension","2.23.0");
-        builder.addPropertiesCustomizer(config->Map.of("otel.propagators","tracecontext","otel.logs.exporter","none","otel.metrics.exemplar.filter","always_off","otel.instrumentation.jdbc.query-sanitization.enabled","true","otel.instrumentation.jdbc.experimental.capture-query-parameters","false","otel.instrumentation.jdbc-datasource.enabled","true"));
+        builder.addPropertiesCustomizer(config->Map.of("otel.propagators","tracecontext","otel.logs.exporter","none","otel.metrics.exemplar.filter","always_off","otel.instrumentation.jdbc.query-sanitization.enabled","true","otel.instrumentation.jdbc.experimental.capture-query-parameters","false","otel.instrumentation.jdbc-datasource.enabled","true",
+            "otel.instrumentation.http.server.capture-request-headers","x-qf-diagnostic-consent"));
         builder.addSamplerCustomizer((unused,config)->new DiagnosticSampler());
         builder.addResourceCustomizer((resource,config)->{
             var safe=Attributes.builder();resource.getAttributes().forEach((key,value)->{if(RESOURCE_KEYS.contains(key.getKey()))copyResource(safe,key,value);});return Resource.create(safe.build());
@@ -43,7 +46,11 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
             public CompletableResultCode shutdown(){return delegate.shutdown();}
         });
         builder.addMeterProviderCustomizer((provider,config)->configureMetrics(provider));
-        builder.addTracerProviderCustomizer((provider,config)->provider.addSpanProcessor(new SpanProcessor(){
+        builder.addTracerProviderCustomizer((provider,config)->provider.addSpanProcessor(boundaries()));
+        builder.addSpanExporterCustomizer((exporter,config)->new SafeExporter(exporter));
+    }
+    static SpanProcessor boundaries() {
+        return new SpanProcessor(){
             public boolean isStartRequired(){return true;}
             public boolean isEndRequired(){return false;}
             public void onStart(Context parent,ReadWriteSpan span){
@@ -51,8 +58,7 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
                 if(span.getInstrumentationScopeInfo().getName().startsWith("io.opentelemetry.jdbc")&&span.getName().endsWith(".getConnection"))span.setAttribute("qf.operation","database.acquire").setAttribute("qf.kind","CONNECTION");
             }
             public void onEnd(ReadableSpan span){}
-        }));
-        builder.addSpanExporterCustomizer((exporter,config)->new SafeExporter(exporter));
+        };
     }
     static SdkMeterProviderBuilder configureMetrics(SdkMeterProviderBuilder provider) {
         // Aggregate metrics must never contain per-request trace/span exemplars.
@@ -67,9 +73,14 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
     }
     static final class DiagnosticSampler implements Sampler {
         private static final SamplingResult DROP=result(SamplingDecision.DROP,Attributes.empty());
-        private static final SamplingResult SERVER=result(SamplingDecision.RECORD_AND_SAMPLE,Attributes.empty());
+        // Sampling attributes overwrite the initial attributes before SdkSpan creation.
+        // Keep only an empty hint; the bearer value never enters the recording or queue.
+        private static final SamplingResult SERVER=result(SamplingDecision.RECORD_AND_SAMPLE,Attributes.of(CONSENT_HINT,List.of()));
         @Override public SamplingResult shouldSample(Context parent,String trace,String name,SpanKind kind,Attributes initial,List<LinkData> links) {
-            if(kind==SpanKind.SERVER)return SERVER;
+            if(kind==SpanKind.SERVER) {
+                var hint=initial.get(CONSENT_HINT);
+                return hint!=null && hint.size()==1 && CONSENT_FORMAT.matcher(hint.get(0)).matches()?SERVER:DROP;
+            }
             var baggage=Baggage.fromContext(parent);String subject=baggage.getEntryValue(SUBJECT);
             if(subject!=null && SUBJECT_ID.matcher(subject).matches()) {
                 var attributes=Attributes.builder().put(SUBJECT_KEY,subject);String sql=baggage.getEntryValue("qf.sql.id");
@@ -77,8 +88,8 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
                 String request=baggage.getEntryValue(REQUEST);if(SpanId.isValid(request))attributes.put(REQUEST,request);
                 return result(SamplingDecision.RECORD_AND_SAMPLE,attributes.build());
             }
-            // Authentication happens inside the HTTP server span. Keep that root until its
-            // authorization is known, but do not allocate pre-authentication child recordings.
+            // Authentication happens inside the HTTP span. Its recording hint does not
+            // authorize children: only the process-local, verified subject does.
             return DROP;
         }
         @Override public String getDescription(){return "AllAuthorizedDiagnostics";}

@@ -17,7 +17,13 @@ class DiagnosticExtensionTest {
         var parent=io.opentelemetry.api.trace.Span.wrap(incoming).storeInContext(io.opentelemetry.context.Context.root());
         try(var provider=SdkTracerProvider.builder().setSampler(policy).build()) {
             var tracer=provider.get("test");
-            var server=tracer.spanBuilder("server").setParent(parent).setSpanKind(io.opentelemetry.api.trace.SpanKind.SERVER).startSpan();
+            var anonymous=tracer.spanBuilder("anonymous").setParent(parent).setSpanKind(io.opentelemetry.api.trace.SpanKind.SERVER).startSpan();
+            assertFalse(anonymous.isRecording());anonymous.end();
+            var malformed=tracer.spanBuilder("malformed").setAttribute(DiagnosticExtension.CONSENT_HINT,List.of("invalid"))
+                .setParent(parent).setSpanKind(io.opentelemetry.api.trace.SpanKind.SERVER).startSpan();
+            assertFalse(malformed.isRecording());malformed.end();
+            var server=tracer.spanBuilder("server").setAttribute(DiagnosticExtension.CONSENT_HINT,List.of("1".repeat(72)))
+                .setParent(parent).setSpanKind(io.opentelemetry.api.trace.SpanKind.SERVER).startSpan();
             assertTrue(server.isRecording());assertTrue(server.getSpanContext().isSampled());
             assertTrue(server.getSpanContext().getTraceState().isEmpty());
             var unauthorized=tracer.spanBuilder("authentication SQL").setParent(server.storeInContext(parent)).startSpan();
@@ -30,6 +36,21 @@ class DiagnosticExtensionTest {
                 assertEquals(server.getSpanContext().getTraceId(),child.getSpanContext().getTraceId());child.end();
             }
             server.end();
+        }
+    }
+    @Test void recordingHintValueIsDiscardedBeforeTheSpanStarts() {
+        var captured=new ArrayList<SpanData>();
+        SpanExporter sink=new SpanExporter(){
+            public CompletableResultCode export(Collection<SpanData> spans){captured.addAll(spans);return CompletableResultCode.ofSuccess();}
+            public CompletableResultCode flush(){return CompletableResultCode.ofSuccess();}
+            public CompletableResultCode shutdown(){return CompletableResultCode.ofSuccess();}
+        };
+        try(var provider=SdkTracerProvider.builder().setSampler(new DiagnosticExtension.DiagnosticSampler())
+            .addSpanProcessor(DiagnosticExtension.boundaries()).addSpanProcessor(SimpleSpanProcessor.create(sink)).build()) {
+            var root=provider.get("test").spanBuilder("server").setSpanKind(io.opentelemetry.api.trace.SpanKind.SERVER)
+                .setAttribute(DiagnosticExtension.CONSENT_HINT,List.of("1".repeat(72))).startSpan();
+            assertTrue(root.isRecording());assertEquals(List.of(),((io.opentelemetry.sdk.trace.ReadableSpan)root).getAttribute(DiagnosticExtension.CONSENT_HINT));
+            root.end();assertEquals(1,captured.size());assertEquals(List.of(),captured.get(0).getAttributes().get(DiagnosticExtension.CONSENT_HINT));
         }
     }
     @Test void aggregateMetricsNeverContainPerRequestExemplars() {
