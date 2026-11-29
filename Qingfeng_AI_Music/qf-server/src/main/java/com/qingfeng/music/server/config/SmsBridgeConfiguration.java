@@ -27,10 +27,11 @@ public class SmsBridgeConfiguration {
         return new AliyunSmsOtpSender(international,mainland,value(env,prefix+"international.sender-id"),env.getProperty(prefix+"international.channel-id",""),value(env,prefix+"cn.sign-name"),value(env,prefix+"cn.template-code"),destinations,
             new AliyunSmsOtpSender.UsRoute(value(env,prefix+"international.sender-id-us"),value(env,prefix+"international.channel-id-us")));
     }
-    @Bean SmsBridgeService smsBridgeService(Environment env,SmsOtpSender sender,SmsDestinationPolicy destinations){
+    @Bean SmsBridgeService smsBridgeService(Environment env,SmsOtpSender sender,SmsDestinationPolicy destinations,
+            org.springframework.beans.factory.ObjectProvider<RedisLoginAdmission> shared){
         String p="qingfeng.auth.sms-bridge.";
         return new SmsBridgeService(env.getProperty(p+"enabled",Boolean.class,false),value(env,p+"bearer-secret"),sender,
-            env.getProperty(p+"hourly-limit",Integer.class,200),env.getProperty(p+"ip-hourly-limit",Integer.class,50),Clock.systemUTC(),destinations);
+            env.getProperty(p+"hourly-limit",Integer.class,200),env.getProperty(p+"ip-hourly-limit",Integer.class,50),Clock.systemUTC(),destinations,shared.getIfAvailable());
     }
     private static String value(Environment env,String key){return env.getProperty(key,"");}
 }

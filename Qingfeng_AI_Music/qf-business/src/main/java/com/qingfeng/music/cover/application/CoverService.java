@@ -32,6 +32,13 @@ public class CoverService implements CoverApi,SharedCoverAccess {
   return store(work,"UPLOADED",null,()->files.saveReviewed(jpeg)).asset();
  }
  public java.util.Optional<Asset> generated(String work,String job){return repo.findGenerated(work,job).map(CoverRepository.Stored::asset);}
+ public Asset archiveGenerated(String owner,String work,String candidate,String outbox,String token,CoverFileStore.Source source)throws IOException {
+  works.get(owner,work);
+  var existing=repo.findGenerated(work,candidate);
+  if(existing.isPresent())return existing.get().asset();
+  var file=files.stageGenerated(work,candidate,source);
+  return repo.registerGenerated(owner,work,candidate,outbox,token,file,limit).asset();
+ }
  public Asset saveGenerated(String owner,String work,String job,String title,InputStream input){
   works.get(owner,work);return save(work,input,"AUTO",job,title).asset();
  }

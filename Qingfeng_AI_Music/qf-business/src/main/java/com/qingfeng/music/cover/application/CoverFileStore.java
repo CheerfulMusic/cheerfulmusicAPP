@@ -2,6 +2,10 @@ package com.qingfeng.music.cover.application;
 import java.io.*;
 public interface CoverFileStore {
  Stored save(InputStream input)throws IOException;
+ @FunctionalInterface interface Source { InputStream open() throws IOException; }
+ default Stored stageGenerated(String work,String candidate,Source source)throws IOException {
+  try(var input=source.open()){return save(input);}
+ }
  default Stored saveToOss(InputStream input)throws IOException{
   throw new IOException("OSS cover storage is unavailable");
  }

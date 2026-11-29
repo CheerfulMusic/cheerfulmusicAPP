@@ -67,9 +67,22 @@ public final class SummitLyrics {
         db.queryForList("SELECT next_send_at FROM summit_text_gate WHERE 1=0");
     }
 
+    AiModelUsage.Gate variantQuota() {
+        var reviewScopes=new java.util.HashSet<String>();
+        reviewScopes.add(quota.limits(primary.name(),primary.endpoint()).scope());
+        if(backup!=null)reviewScopes.add(quota.limits(backup.name(),backup.endpoint()).scope());
+        return (provider,endpoint,estimate) -> {
+            var limits=quota.limits(provider,endpoint);
+            return quota.reserve(limits,estimate,reviewScopes.contains(limits.scope()));
+        };
+    }
+
+    static boolean usesVariantWriter(LyricsCompositionService.Command command) {
+        return command.mode()==LyricsCompositionService.Mode.PHOTO || command.baseRevisionId()!=null || command.rewriteSource()!=null;
+    }
+
     public boolean handles(Job job,LyricsCompositionService.Command cmd) {
-        return cmd.mode()!=LyricsCompositionService.Mode.PHOTO && cmd.baseRevisionId()==null &&
-            cmd.rewriteSource()==null && (acceptNew || exists(job));
+        return !usesVariantWriter(cmd) && (acceptNew || exists(job));
     }
     public boolean exists(Job job) {
         return db.queryForObject("SELECT COUNT(*) FROM summit_lyric_run WHERE job_id=?",Integer.class,job.id())>0;

@@ -28,8 +28,9 @@ public class InviteGateConfiguration {
     }
 
     @Bean
-    InviteGateService inviteGateService(InviteGateSettings settings) {
-        return new InviteGateService(settings);
+    InviteGateService inviteGateService(InviteGateSettings settings,
+            org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.security.RedisLoginAdmission> shared) {
+        return new InviteGateService(settings, java.time.Clock.systemUTC(), shared.getIfAvailable());
     }
 
     @Bean

@@ -118,4 +118,42 @@ class SharedLoginStateRedisTest {
         for(int i=0;i<15;i++)(i%2==0 ? a : b).acquire(ip,recipient,false);
         assertThrows(NativeLoginRateLimiter.Limited.class,()->b.acquire(ip,recipient,false));
     }
+    @Test void inviteFailuresShareOneBudgetAcrossNodes() throws Exception {
+        String key=freshKey(), ip=binding();
+        var a=new RedisLoginAdmission(connect(),key);
+        var b=new RedisLoginAdmission(connect(),key);
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            // The actual counter resets at the Redis clock minute boundary.
+            long remaining=60000-System.currentTimeMillis()%60000;
+            if (remaining<2500) Thread.sleep(remaining+10);
+            assertTrue(a.allowInvite(ip,5,false));
+            var calls=new ArrayList<java.util.concurrent.Callable<Boolean>>();
+            for(int i=0;i<16;i++){
+                var node=i%2==0?a:b;
+                calls.add(()->node.allowInvite(ip,5,true));
+            }
+            int accepted=0;
+            for(var result:pool.invokeAll(calls)) if(result.get()) accepted++;
+            assertEquals(5,accepted);
+            assertFalse(b.allowInvite(ip,5,false));
+            assertTrue(b.allowInvite(binding(),5,false));
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test void smsReceiptSuppressesRedeliveryAcrossNodesAndRetainsUncertainResults() {
+        String key=freshKey(),phone=binding(),receipt=binding(),ip=binding();
+        var a=new RedisLoginAdmission(connect(),key);
+        var b=new RedisLoginAdmission(connect(),key);
+        var reservation=a.reserveSms(phone,receipt,ip,2000,60);
+        assertNotNull(reservation);
+        assertEquals(503,assertThrows(SmsBridgeService.Failure.class,()->b.reserveSms(phone,receipt,ip,2000,60)).status());
+        reservation.finish(true);
+        assertNull(b.reserveSms(phone,receipt,ip,2000,60));
+        assertEquals(429,assertThrows(SmsBridgeService.Failure.class,()->b.reserveSms(phone,binding(),ip,2000,60)).status());
+        String anotherPhone=binding(),anotherReceipt=binding();
+        b.reserveSms(anotherPhone,anotherReceipt,ip,2000,60).finish(false);
+        assertEquals(503,assertThrows(SmsBridgeService.Failure.class,()->a.reserveSms(anotherPhone,anotherReceipt,ip,2000,60)).status());
+    }
+
 }

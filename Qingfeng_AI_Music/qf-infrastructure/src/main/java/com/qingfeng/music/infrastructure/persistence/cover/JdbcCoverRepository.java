@@ -18,6 +18,25 @@ public final class JdbcCoverRepository implements CoverRepository {
  public Optional<Stored> findGenerated(String work,String job){return jdbc.query("SELECT * FROM cover_asset WHERE work_id=? AND edit_task_id=? AND origin='AUTO'",this::stored,work,job).stream().findFirst();}
  public boolean automaticPending(String work){return JdbcAutomaticCoverJobs.pending(jdbc,work);}
  public Stored insert(String work,CoverFileStore.Stored file,String origin,String edit){String id=UUID.randomUUID().toString();jdbc.update("INSERT INTO cover_asset(id,work_id,storage_key,byte_size,origin,edit_task_id,created_at) VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE edit_task_id=edit_task_id",id,work,file.key(),file.size(),origin,edit,Timestamp.from(Instant.now()));return edit==null?find(work,id).orElseThrow():jdbc.query("SELECT * FROM cover_asset WHERE edit_task_id=?",this::stored,edit).get(0);}
+ public Stored registerGenerated(String owner,String work,String candidate,String outbox,String token,CoverFileStore.Stored file,long limit) {
+  if(file.size()<=0 || file.size()>5L*1024*1024)throw new IllegalArgumentException("Invalid generated cover size");
+  return tx.execute(transaction -> {
+   jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner);
+   var owned=jdbc.queryForList("SELECT id FROM music_work WHERE id=? AND owner_id=? AND deleted_at IS NULL FOR UPDATE",String.class,work,owner);
+   var lease=jdbc.queryForList("""
+       SELECT id FROM task_event_outbox WHERE id=? AND topic='music.cover' AND lease_token=?
+       AND lease_until>CURRENT_TIMESTAMP(6) AND state IN ('COVER_SAVING','COVER_RESAVE','COVER_ART_SAVING') FOR UPDATE
+       """,String.class,outbox,token);
+   if(owned.isEmpty() || lease.isEmpty())
+    throw new com.qingfeng.music.common.exception.DomainException("COVER_ARCHIVE_LEASE_LOST","封面归档已移交。");
+   var previous=jdbc.query("SELECT * FROM cover_asset WHERE work_id=? AND edit_task_id=? AND origin='AUTO' FOR UPDATE",this::stored,work,candidate);
+   if(!previous.isEmpty())return previous.get(0);
+   if(file.size()>limit || jdbc.update("UPDATE creator SET media_bytes=media_bytes+? WHERE id=? AND media_bytes<=?",
+       file.size(),owner,limit-file.size())!=1)
+    throw new com.qingfeng.music.common.exception.DomainException("STORAGE_QUOTA_EXCEEDED","作品存储容量不足");
+   return insert(work,file,"AUTO",candidate);
+  });
+ }
  public Selection selection(String work){return jdbc.query("SELECT cover_id,version FROM work_cover WHERE work_id=?",(r,n)->new Selection(r.getString(1),r.getLong(2)),work).stream().findFirst().orElse(new Selection(null,0));}
  public boolean select(String work, String id, long version) {
   return Boolean.TRUE.equals(tx.execute(status -> {

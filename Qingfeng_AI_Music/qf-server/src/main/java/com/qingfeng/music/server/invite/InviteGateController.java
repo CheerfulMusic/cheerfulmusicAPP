@@ -52,6 +52,10 @@ public class InviteGateController {
                     .header("Retry-After", "60")
                     .body(Map.of("code", "INVITE_RATE_LIMITED", "message", "尝试次数较多，请一分钟后再试。"));
         }
+        catch (com.qingfeng.music.server.security.SharedLoginState.Unavailable unavailable) {
+            return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).header("Retry-After","2")
+                    .body(Map.of("code","INVITE_TEMPORARILY_UNAVAILABLE","message","邀请码校验暂时不可用，请稍后再试。"));
+        }
         if (cookie == null) {
             return ResponseEntity.status(403).cacheControl(CacheControl.noStore())
                     .body(Map.of("code", "INVITE_INVALID", "message", "邀请码不正确，请检查后重试。"));

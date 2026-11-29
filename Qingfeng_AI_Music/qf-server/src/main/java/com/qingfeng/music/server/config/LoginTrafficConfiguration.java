@@ -18,6 +18,11 @@ public class LoginTrafficConfiguration {
             throw new IllegalStateException("Shared login requires the Redis profile");
         return new SharedLoginState(redis,env.getRequiredProperty("qingfeng.auth.state-encryption-key"));
     }
+    @Bean @ConditionalOnProperty(name="qingfeng.auth.shared-state-enabled",havingValue="true")
+    @DependsOn("sharedNativeLogin")
+    RedisLoginAdmission redisLoginAdmission(Environment env, StringRedisTemplate redis) {
+        return new RedisLoginAdmission(redis,env.getRequiredProperty("qingfeng.auth.state-encryption-key"));
+    }
     @Bean NativeLoginRateLimiter nativeLoginRateLimiter(LoginTrafficPolicy policy,ObjectProvider<SharedLoginState> shared,
                                                        ObjectProvider<StringRedisTemplate> redis) {
         return shared.getIfAvailable()==null ? new NativeLoginRateLimiter(policy,Clock.systemUTC())

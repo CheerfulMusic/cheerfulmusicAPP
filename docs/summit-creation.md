@@ -69,12 +69,14 @@ MySQL 归档领取使用已有 `idx_task_scan` 按到期时间跳过被锁住的
 
 基础配置之后加载 `Qingfeng_AI_Music/deploy/summit-model-workers.properties.example`，可以独立于 KIE 四账号配置使用。V64 新增五张表，积分继续用原账本结算。部署前在独立恢复库验证迁移与工作进程，生产切换另行审批。
 
-两台服务器都可运行 API 和独立 Worker 进程。API 进程只接单和查询。写词 Worker 启用 `LYRICS` lane，初稿和复核分别由 `SUMMIT_LYRICS_DRAFT_THREADS`、`SUMMIT_LYRICS_REVIEW_THREADS` 配置。全体 Worker 共用主库和同一组账户额度，总执行数受 `SUMMIT_LYRICS_RUNNING` 限制。封面每进程可配置 1–256 个位置，集群在途数由 `SUMMIT_COVER_MAX_IN_FLIGHT` 控制。按单机故障后剩余的 HTTP 连接、CPU、内存、数据库占用和实测速率选择线程数。
+两台服务器都可运行 API 和独立 Worker 进程。API 进程只接单和查询。写词 Worker 启用 `LYRICS` lane，初稿和复核分别由 `SUMMIT_LYRICS_DRAFT_THREADS`、`SUMMIT_LYRICS_REVIEW_THREADS` 配置。全体 Worker 共用主库和同一组账户额度，总执行数受 `SUMMIT_LYRICS_RUNNING` 限制。封面模型提交和归档分别用 `SUMMIT_COVER_THREADS`、`SUMMIT_COVER_ARCHIVE_THREADS` 配置，每个进程的各阶段可设 0–256 个位置，至少启用一个阶段。没有方舟凭据的纯归档进程只领取已取得现代纯画面结果的任务。旧版艺术字结果需要保留一个配置了视觉核对凭据的归档进程。集群模型在途数由 `SUMMIT_COVER_MAX_IN_FLIGHT` 控制。按单机故障后剩余的 HTTP 连接、CPU、内存、数据库占用和实测速率选择线程数。
 
-每个完整新写词订单先预留两次请求及每日 token。初稿有独立分钟上限，给复核留出 RPM 和 TPM。Gemini 需要注入项目已启用的模型、RPM、TPM 和 RPD。按订单分流的百分比作用于长期分布。只有明确未获接收、且尚无成功或在途调用的订单可以换账号。初稿落库后固定原模型，复核进程复用已保存的回执。断线或租约交接时无法确认提交结果的订单进入人工对账。照片和修改已有歌词继续走各自的原有路径。
+每个完整新写词订单先预留两次请求及每日 token。初稿有独立分钟上限，给复核留出 RPM 和 TPM。Gemini 需要注入项目已启用的模型、RPM、TPM 和 RPD。按订单分流的百分比作用于长期分布。只有明确未获接收、且尚无成功或在途调用的订单可以换账号。初稿落库后固定原模型，复核进程复用已保存的回执。断线或租约交接时无法确认提交结果的订单进入人工对账。照片写词和修改已有歌词使用原有多模态或改写模型。启用 `qingfeng.ai.capacity.lyrics.separate-variants` 后，这两类订单使用独立的 `VARIANT` 线程池。每个写词进程通过 `SUMMIT_LYRICS_VARIANT_THREADS` 配置线程数，账号与初稿或复核共用时计入初稿分钟预算。新建、重放和个人在途限制共用原数据库记录。租约移交后，旧进程不能写版本或结算，已经发送且结果不明的请求留待核对。
 
 封面的生成、修图及重试分别记入图片预算。可识别的供应商临时 429 会释放线程并遵守 Retry-After，已取得链接的封面继续归档。`SUMMIT_COVER_APPROVED_ATTEMPTS` 需覆盖活动全日批次、修图、重试及其他业务占用。按五分钟 1000 单安排，每分钟平均需完成 200 单，应分别记录已复核歌词和已归档封面，并核对同一批订单的完成时延与积压。
 
+归档领取使用 MySQL 行租约和 `SKIP LOCKED`。下载与 OSS 上传使用自己的有界执行池。作品和归档候选共同决定私有对象名。进程在上传后退出时，接手者可凭相同的对象名继续登记，即使供应商图片地址已失效。对象登记和创建者存储字节在同一 MySQL 事务提交，重复处理同一回执只登记一次。用户已选封面时不会覆盖其选择。达到容量上限或数据库永久拒绝登记时，已落入存储的对象可按原候选定位并核对，核对前保留。
+
 监控每 15 秒读取主库。`qingfeng.summit.provider.calls.last.minute` 按供应商、阶段、尝试状态统计。`qingfeng.summit.lyrics.finished.last.minute` 的 SUCCEEDED、`qingfeng.summit.covers.finished.last.minute` 的 COVER_DONE 对应已落库的成品。多个实例共享数据库时按标签取最大值。实际用量与差错从 `summit_lyric_call.actual_tokens`、`ai_capacity_model_usage` 和 `summit_cover_attempt` 核对。首次可播使用上文客户端口径。
 
-回退前暂停入口接收新的活动订单，保留 V64 Worker 处理已领取的工作。单独关闭 `SUMMIT_LYRICS_ACCEPT_NEW` 会让新订单走常规路径。待两阶段任务、封面重试及归档队列排空，导出 UNKNOWN 的工作 ID、尝试 ID 与供应商回执，再回退进程。成功或已确认失败的订单会清除模型回复正文，UNKNOWN 保留对账凭据。
+回退前暂停入口接收新的活动订单，保留 V64 Worker 处理已领取的工作。单独关闭 `SUMMIT_LYRICS_ACCEPT_NEW` 会让新订单走常规路径。先升级所有读写队列的进程，再启用照片和改写分池。回退时先关闭 `separate-variants`，保留分阶段写词 Worker 直到活动的 `VARIANT` 行归零。待两阶段任务、封面重试及归档队列排空，导出 UNKNOWN 的工作 ID、尝试 ID 与供应商回执，再回退进程。成功或已确认失败的订单会清除模型回复正文，UNKNOWN 保留对账凭据。

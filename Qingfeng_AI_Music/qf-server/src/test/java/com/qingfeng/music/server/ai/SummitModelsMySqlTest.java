@@ -323,4 +323,106 @@ class SummitModelsMySqlTest {
         assertEquals("UNKNOWN",db.queryForObject("SELECT state FROM summit_cover_attempt WHERE attempt_key=?",String.class,interrupted.token()));
         assertEquals("COVER_UNKNOWN",db.queryForObject("SELECT state FROM task_event_outbox WHERE id=?",String.class,interrupted.id()));
     }
+    @Test void archivesSkipBusyRowsAndDoNotWaitForTheSubmissionBudget() throws Exception {
+        var jobs=new JdbcAutomaticCoverJobs(db,new TransactionTemplate(manager)).withProviderRecovery(2,1);
+        String first=coverTask(), second=coverTask();
+        for (String task:java.util.List.of(first,second)) {
+            jobs.enqueue(task);
+            db.update("UPDATE task_event_outbox SET state=?,next_attempt_at=TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP) WHERE event_key=?",
+                    JdbcAutomaticCoverJobs.ART_SAVING,task);
+        }
+        String firstId=db.queryForObject("SELECT id FROM task_event_outbox WHERE event_key=?",String.class,first);
+        db.update("UPDATE task_event_outbox SET next_attempt_at=TIMESTAMPADD(MINUTE,-2,CURRENT_TIMESTAMP) WHERE id=?",firstId);
+        var executor=Executors.newSingleThreadExecutor();
+        try (var locked=pool.getConnection()) {
+            locked.setAutoCommit(false);
+            try (var budget=locked.prepareStatement("SELECT kind FROM model_usage_lock WHERE kind='COVER' FOR UPDATE");
+                 var row=locked.prepareStatement("SELECT id FROM task_event_outbox WHERE id=? FOR UPDATE")) {
+                assertTrue(budget.executeQuery().next());
+                row.setString(1,firstId);
+                assertTrue(row.executeQuery().next());
+                var secondJob=executor.submit(() -> jobs.claimArchive()).get(3,java.util.concurrent.TimeUnit.SECONDS).orElseThrow();
+                assertEquals(second,secondJob.task());
+                assertTrue(executor.submit(() -> jobs.claimArchive()).get(3,java.util.concurrent.TimeUnit.SECONDS).isEmpty());
+                jobs.archiveFailed(secondJob,true);
+            } finally { locked.rollback(); }
+            var old=jobs.claimArchive().orElseThrow();
+            assertEquals(first,old.task());
+            db.update("UPDATE task_event_outbox SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE id=?",firstId);
+            var current=jobs.claimArchive().orElseThrow();
+            assertNotEquals(old.token(),current.token());
+            jobs.archiveFailed(old,true);
+            assertEquals(current.token(),db.queryForObject("SELECT lease_token FROM task_event_outbox WHERE id=?",String.class,firstId));
+            jobs.archiveFailed(current,true);
+            assertEquals(0,sum("SELECT COUNT(*) FROM task_event_outbox WHERE event_key IN (?,?) AND published_at IS NOT NULL",first,second));
+            assertEquals(0,sum("SELECT COUNT(*) FROM summit_cover_attempt a JOIN task_event_outbox e ON a.job_id=e.id WHERE e.event_key IN (?,?)",first,second));
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test void photoAndRevisionStageKeepsOwnerIdempotencyAndResolvesInterruptedWorkBeforeRetry() {
+        var limits=new JdbcAiWorkQueue.Limits(4,20,Duration.ofMinutes(2));
+        var variant=JdbcAiWorkQueue.Stage.VARIANT;
+        String owner=work(),key=id();
+        var job=queue.submit(Lane.LYRICS,owner,owner,key,"payload","fingerprint",limits,variant,accepted -> {});
+        var replay=queue.submit(Lane.LYRICS,owner,owner,key,"payload","fingerprint",limits,accepted -> fail("duplicated reservation"));
+        assertEquals(job.id(),replay.id());
+        assertEquals(variant,replay.stage());
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+                () -> queue.submit(Lane.LYRICS,owner,owner,id(),"different",limits,accepted -> {}));
+        assertTrue(queue.claim(Lane.LYRICS,JdbcAiWorkQueue.Stage.START,limits).isEmpty());
+        var claimed=queue.claim(Lane.LYRICS,variant,limits).orElseThrow();
+        db.update("UPDATE ai_capacity_job SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE id=?",claimed.id());
+        assertTrue(queue.recoverOne(Lane.LYRICS,expired -> fail("lease is not a queue timeout"),interrupted -> {
+            assertEquals(claimed.id(),interrupted.id());
+            return JdbcAiWorkQueue.Recovery.unknown();
+        }));
+        var settled=queue.find(Lane.LYRICS,owner,owner,key).orElseThrow();
+        assertFalse(queue.mutateIfLeased(claimed, () -> fail("stale lyric worker wrote after recovery")));
+        assertEquals(JdbcAiWorkQueue.State.UNKNOWN,settled.state());
+        assertEquals(JdbcAiWorkQueue.Stage.START,settled.stage());
+        assertTrue(queue.claim(Lane.LYRICS,variant,limits).isEmpty());
+    }
+
+    @Test void archivedBytesSurviveWorkerLossAndAreChargedOnce(@org.junit.jupiter.api.io.TempDir java.nio.file.Path disk) throws Exception {
+        var jobs=new JdbcAutomaticCoverJobs(db,new TransactionTemplate(manager));
+        var assets=new com.qingfeng.music.infrastructure.persistence.cover.JdbcCoverRepository(db,new TransactionTemplate(manager));
+        var images=new com.qingfeng.music.infrastructure.storage.CoverImageStore(disk,null,"","local/",false);
+        String task=coverTask();
+        jobs.enqueue(task);
+        db.update("UPDATE task_event_outbox SET state=? WHERE event_key=?",JdbcAutomaticCoverJobs.ART_SAVING,task);
+        var first=jobs.claimArchive(false).orElseThrow();
+        var original=disk.resolve("original.jpg");
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(48,48,java.awt.image.BufferedImage.TYPE_INT_RGB),"jpeg",original.toFile());
+        var staged=images.stageGenerated(first.work(),first.id(),()->java.nio.file.Files.newInputStream(original));
+        assertEquals(0,sum("SELECT media_bytes FROM creator WHERE id=?",first.owner()));
+        db.update("UPDATE task_event_outbox SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE id=?",first.id());
+        var next=jobs.claimArchive(false).orElseThrow();
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->assets.registerGenerated(first.owner(),first.work(),first.id(),first.id(),first.token(),staged,10000000));
+        var transferred=images.stageGenerated(next.work(),next.id(),()->java.nio.file.Files.newInputStream(disk.resolve("source-no-longer-available")));
+        assertEquals(staged,transferred);
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->assets.registerGenerated(next.owner(),next.work(),next.id(),next.id(),next.token(),transferred,1));
+        assertEquals(0,sum("SELECT COUNT(*) FROM cover_asset WHERE edit_task_id=?",next.id()));
+        assertEquals(0,sum("SELECT media_bytes FROM creator WHERE id=?",next.owner()));
+        var stored=assets.registerGenerated(next.owner(),next.work(),next.id(),next.id(),next.token(),transferred,10000000);
+        var replay=assets.registerGenerated(next.owner(),next.work(),next.id(),next.id(),next.token(),transferred,10000000);
+        assertEquals(stored.asset(),replay.asset());
+        jobs.finish(next,stored.asset().id());
+        assertEquals(staged.size(),sum("SELECT media_bytes FROM creator WHERE id=?",next.owner()));
+        assertEquals(1,sum("SELECT COUNT(*) FROM work_cover WHERE work_id=? AND version=1 AND cover_id=?",next.work(),stored.asset().id()));
+    }
+
+    @Test void variantsSharingTheLyricAccountLeaveReviewCapacityAndReconcileActualTokens() throws Exception {
+        long remaining=60000-db.queryForObject("SELECT UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000",Long.class)%60000;
+        if (remaining<1500) Thread.sleep(remaining+10);
+        String account="mix"+id().substring(0,8);
+        var service=node(account,60000,60000);
+        var gate=service.variantQuota();
+        var settle=gate.reserve("openai",GPT,7000);
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->gate.reserve("openai",GPT,6000));
+        settle.accept(5000);
+        gate.reserve("openai",GPT,6000);
+        assertEquals(11000,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DRAFT'",account+"openai"));
+        assertEquals(11000,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",account+"openai"));
+    }
+
 }

@@ -31,7 +31,11 @@ public final class InviteGateService {
 
     public InviteGateService(InviteGateSettings settings) { this(settings, Clock.systemUTC()); }
 
-    public InviteGateService(InviteGateSettings settings, Clock clock) {
+    private final com.qingfeng.music.server.security.RedisLoginAdmission shared;
+    public InviteGateService(InviteGateSettings settings, Clock clock) { this(settings,clock,null); }
+    public InviteGateService(InviteGateSettings settings, Clock clock,
+                             com.qingfeng.music.server.security.RedisLoginAdmission shared) {
+        this.shared=shared;
         this.settings = settings;
         this.clock = clock;
         this.tags = settings.enabled() ? settings.codes().stream().map(this::tag).toList() : List.of();
@@ -39,14 +43,26 @@ public final class InviteGateService {
 
     public InviteGateSettings settings() { return settings; }
 
-    public synchronized String admit(String remoteAddress, String code) {
+    public String admit(String remoteAddress, String code) {
+        if (shared==null) return admitLocal(remoteAddress,code);
+        if (!shared.allowInvite(remoteAddress,settings.attemptsPerMinute(),false)) throw new RateLimited();
+        String cookie=admit(code);
+        if (!shared.allowInvite(remoteAddress,settings.attemptsPerMinute(),cookie==null)) throw new RateLimited();
+        return cookie;
+    }
+
+    private synchronized String admitLocal(String remoteAddress, String code) {
         if (!hasAttempt(remoteAddress)) throw new RateLimited();
         String cookie = admit(code);
         if (cookie == null) failedAttempts.merge(remoteAddress, 1, Integer::sum);
         return cookie;
     }
 
-    public synchronized boolean allowAttempt(String remoteAddress) {
+    public boolean allowAttempt(String remoteAddress) {
+        return shared==null ? allowLocal(remoteAddress) : shared.allowInvite(remoteAddress,settings.attemptsPerMinute(),true);
+    }
+
+    private synchronized boolean allowLocal(String remoteAddress) {
         if (!hasAttempt(remoteAddress)) return false;
         failedAttempts.merge(remoteAddress, 1, Integer::sum);
         return true;

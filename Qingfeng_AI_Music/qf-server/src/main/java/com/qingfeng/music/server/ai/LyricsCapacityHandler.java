@@ -38,6 +38,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
     private final AiPhotoInputs storage;
     private final AiTextQuota quota;
     private final SummitLyrics staged;
+    private final AiModelUsage.Gate variantQuota;
     private final ObjectMapper json = new ObjectMapper();
 
     public LyricsCapacityHandler(JdbcAiWorkQueue queue, AiCapacity capacity, LyricsCompositionService composer,
@@ -50,12 +51,17 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
         this.storage = storage;
         this.quota = quota;
         this.staged = staged.orElse(null);
+        this.variantQuota = this.staged == null ? quota : this.staged.variantQuota();
     }
 
     @Override public Lane lane() { return Lane.LYRICS; }
 
     @Override public java.util.Set<Stage> stages() {
-        return staged==null ? java.util.Set.of(Stage.START) : java.util.Set.of(Stage.POLL,Stage.START);
+        var stages = java.util.EnumSet.of(Stage.START);
+        if (staged != null) stages.add(Stage.POLL);
+        // A staged worker keeps draining old variant jobs while producers revert to START.
+        if (staged != null || capacity.separateLyricVariants()) stages.add(Stage.VARIANT);
+        return stages;
     }
 
     public Submission submit(String owner, String work, String key, Command command, List<byte[]> photos) {
@@ -67,6 +73,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
         try {
             String payload = json.writeValueAsString(new Input(command, keys));
             var result = queue.submit(lane(), owner, work, key, payload, identity, capacity.limits(lane()),
+                capacity.separateLyricVariants() && SummitLyrics.usesVariantWriter(command) ? Stage.VARIANT : Stage.START,
                 job -> composer.reserveQueued(owner, work, key, command, photos));
             attached = payload.equals(result.payload());
             return new Submission(result, composer.requestState(owner, work, key));
@@ -115,18 +122,24 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
 
     @Override public AiCapacityWorker.Completion run(Job job) {
         Input input = json.readValue(job.payload(), Input.class);
+        if (job.stage()==Stage.START && capacity.separateLyricVariants() && SummitLyrics.usesVariantWriter(input.command()))
+            return AiCapacityWorker.Completion.requeue(Stage.VARIANT, Duration.ZERO);
         if (staged!=null && staged.handles(job,input.command())) return runStaged(job,input.command());
-        try (var usage = AiModelUsage.open(quota)) {
+        try (var usage = AiModelUsage.open(job.stage()==Stage.VARIANT ? variantQuota : quota)) {
             var prior = requests.find(job.scope(), job.requestKey()).orElseThrow();
             if ("QUEUED".equals(prior.status())) {
                 var photos = storage.read(input.photos());
-                composer.executeQueued(job.owner(), job.scope(), job.requestKey(), input.command(), photos);
+                if(job.stage()==Stage.VARIANT)
+                    composer.executeVariant(job.owner(),job.scope(),job.requestKey(),input.command(),photos,
+                            mutation -> guardVariant(job,mutation));
+                else composer.executeQueued(job.owner(), job.scope(), job.requestKey(), input.command(), photos);
             }
         } catch (DomainException failure) {
-            requests.failQueued(job.scope(), job.requestKey(), failure.code());
+            if(job.stage()==Stage.VARIANT) guardVariant(job,()->requests.failQueued(job.scope(),job.requestKey(),failure.code()));
+            else requests.failQueued(job.scope(), job.requestKey(), failure.code());
         }
         var saved = requests.find(job.scope(), job.requestKey()).orElseThrow();
-        if ("QUEUED".equals(saved.status())) return AiCapacityWorker.Completion.waitFor(Stage.START, Duration.ofSeconds(2));
+        if ("QUEUED".equals(saved.status())) return AiCapacityWorker.Completion.waitFor(job.stage(), Duration.ofSeconds(2));
         if ("PENDING".equals(saved.status())) return AiCapacityWorker.Completion.unknown("LYRICS_REQUEST_PENDING");
         storage.discard(input.photos());
         return switch (saved.status()) {
@@ -134,6 +147,11 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
             case "FAILED" -> AiCapacityWorker.Completion.failed(saved.errorCode());
             default -> AiCapacityWorker.Completion.unknown(saved.errorCode());
         };
+    }
+
+    private void guardVariant(Job job,Runnable mutation) {
+        if(!queue.mutateIfLeased(job,mutation))throw new com.qingfeng.music.lyrics.application.LyricsDispatchSignal(
+                com.qingfeng.music.lyrics.application.LyricsDispatchSignal.Reason.STALE,Duration.ZERO);
     }
 
     private AiCapacityWorker.Completion runStaged(Job job,Command command) {
@@ -196,7 +214,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
             }
             staged.closeHold(job);
         }
-        if ("QUEUED".equals(existing.status())) return Recovery.resume(Stage.START);
+        if ("QUEUED".equals(existing.status())) return Recovery.resume(job.stage());
         discardAfterCommit(job);
         return switch (existing.status()) {
             case "SUCCEEDED" -> Recovery.success();

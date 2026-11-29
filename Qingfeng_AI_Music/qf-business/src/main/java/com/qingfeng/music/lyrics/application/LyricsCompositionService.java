@@ -140,6 +140,15 @@ public final class LyricsCompositionService {
         return run(owner, work, key, command, photos, false, true);
     }
 
+    public LyricsApi.Revision executeVariant(String owner,String work,String key,Command command,List<byte[]> photos,
+                                             java.util.function.Consumer<Runnable> leaseGuard) {
+        QueuedExecution execution=new QueuedExecution() {
+            public LyricsWriter writer() { return command.mode()==Mode.CUSTOM ? customWriter : LyricsCompositionService.this.writer; }
+            public void guarded(Runnable mutation) { leaseGuard.accept(mutation); }
+        };
+        return run(owner,work,key,command,photos,false,true,execution);
+    }
+
     public LyricsApi.Revision executeStaged(String owner,String work,String key,Command command,QueuedExecution execution) {
         return run(owner,work,key,command,List.of(),false,true,execution);
     }

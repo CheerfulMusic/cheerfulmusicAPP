@@ -17,6 +17,8 @@ public final class SmsBridgeService {
     private final SmsOtpSender sender;
     private final SmsDestinationPolicy destinations;
     private final Clock clock;
+    private final RedisLoginAdmission shared;
+    @FunctionalInterface interface Reservation { void finish(boolean delivered); }
     private final int hourlyLimit;
     private final int ipHourlyLimit;
     private final ObjectMapper json=new ObjectMapper();
@@ -26,11 +28,16 @@ public final class SmsBridgeService {
     private static final class Receipt { final long until; int state; Receipt(long until){this.until=until;} }
     public static final class Failure extends RuntimeException {
         private final int status; private final String code;
-        private Failure(int status,String code){super("SMS delivery request rejected");this.status=status;this.code=code;}
+        Failure(int status,String code){super("SMS delivery request rejected");this.status=status;this.code=code;}
         public int status(){return status;}public String code(){return code;}
     }
 
     public SmsBridgeService(boolean enabled,String secret,SmsOtpSender sender,int hourlyLimit,int ipHourlyLimit,Clock clock,SmsDestinationPolicy destinations){
+        this(enabled,secret,sender,hourlyLimit,ipHourlyLimit,clock,destinations,null);
+    }
+    public SmsBridgeService(boolean enabled,String secret,SmsOtpSender sender,int hourlyLimit,int ipHourlyLimit,
+                            Clock clock,SmsDestinationPolicy destinations,RedisLoginAdmission shared) {
+        this.shared=shared;
         this.enabled=enabled;this.sender=sender;this.clock=clock;this.hourlyLimit=hourlyLimit;this.ipHourlyLimit=ipHourlyLimit;this.destinations=Objects.requireNonNull(destinations);
         if(enabled&&(sender==null||!secret.matches("[A-Za-z0-9_-]{43,128}")||hourlyLimit<1||hourlyLimit>10000||ipHourlyLimit<1||ipHourlyLimit>10000))throw new IllegalStateException("Incomplete SMS bridge configuration");
         this.authorization=hash("Bearer "+secret);
@@ -58,18 +65,18 @@ public final class SmsBridgeService {
         }catch(Failure error){throw error;}
         catch(Exception error){throw new Failure(400,"INVALID_SMS_DELIVERY");}
         String key=hex(hash(digits+":"+code));
-        Receipt receipt=reserve(digits,key,ipHash);
-        if(receipt==null)return; // A retry of an acknowledged delivery must not incur another charge.
-        try{
+        Reservation reservation=shared==null ? reserve(digits,key,ipHash)
+                : shared.reserveSms(digits,key,ipHash,hourlyLimit,ipHourlyLimit);
+        if (reservation==null) return;
+        try {
             sender.send(digits,code);
-            synchronized(this){receipt.state=1;}
-        }catch(RuntimeException error){
-            // Retain a failed/ambiguous receipt until expiry; automatic retry could send and charge twice.
-            synchronized(this){receipt.state=-1;}
+        } catch (RuntimeException error) {
+            reservation.finish(false);
             throw new Failure(502,"SMS_DELIVERY_UNAVAILABLE");
         }
+        reservation.finish(true);
     }
-    private synchronized Receipt reserve(String phone,String key,String ipHash){
+    private synchronized Reservation reserve(String phone,String key,String ipHash){
         long now=clock.millis();limits.entrySet().removeIf(e->e.getValue().until<=now);receipts.entrySet().removeIf(e->e.getValue().until<=now);
         var old=receipts.get(key);if(old!=null){if(old.state==1)return null;throw new Failure(503,"SMS_DELIVERY_UNAVAILABLE");}
         if(limits.size()>10000||receipts.size()>10000)throw new Failure(429,"SMS_DELIVERY_RATE_LIMITED");
@@ -77,7 +84,8 @@ public final class SmsBridgeService {
         take("minute:"+phoneHash,1,60000,now);take("hour:"+phoneHash,5,3600000,now);
         if(ipHash!=null)take("ip-hour:"+ipHash,ipHourlyLimit,3600000,now);
         take("global",hourlyLimit,3600000,now);
-        var receipt=new Receipt(now+600000);receipts.put(key,receipt);return receipt;
+        var receipt=new Receipt(now+600000);receipts.put(key,receipt);
+        return delivered -> { synchronized (this) { receipt.state=delivered?1:-1; } };
     }
     private void take(String key,int maximum,long window,long now){var b=limits.computeIfAbsent(key,k->new Bucket(now+window));if(b.count++>=maximum)throw new Failure(429,"SMS_DELIVERY_RATE_LIMITED");}
     private static String ipHash(tools.jackson.databind.JsonNode node){

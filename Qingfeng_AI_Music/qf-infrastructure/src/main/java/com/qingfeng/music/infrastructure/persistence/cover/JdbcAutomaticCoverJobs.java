@@ -4,6 +4,9 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -32,6 +35,17 @@ public final class JdbcAutomaticCoverJobs {
 
     public record Job(String id, String task, String work, String owner, String title, String lyrics, String story, String style,
                       String state, String url, int attempts, String token) {}
+
+    private static final List<String> ARCHIVE_STATES = List.of(ART_SAVING, "COVER_SAVING", "COVER_RESAVE");
+    private static final String JOB_SELECT = """
+            SELECT e.id,t.id,t.work_id,w.owner_id,t.title,t.lyrics,w.story,t.style,e.state,e.payload,e.attempts
+            FROM task_event_outbox e JOIN generation_task t ON t.id=e.event_key
+            JOIN music_work w ON w.id=t.work_id
+            """;
+    private static final RowMapper<Job> JOB = (row, index) -> new Job(row.getString(1), row.getString(2),
+            row.getString(3), row.getString(4), row.getString(5), row.getString(6), row.getString(7),
+            row.getString(8), row.getString(9), row.getString(10), row.getInt(11), UUID.randomUUID().toString());
+    private final AtomicInteger nextArchiveState = new AtomicInteger();
 
     public JdbcAutomaticCoverJobs(JdbcTemplate db, TransactionTemplate transactions) {
         this.db = db;
@@ -70,53 +84,112 @@ public final class JdbcAutomaticCoverJobs {
     }
 
     public Optional<Job> claim(int dailyLimit,int imagesPerMinute,boolean deferAtDailyLimit,Instant requestedTime) {
+        return claimBudgeted(dailyLimit, imagesPerMinute, deferAtDailyLimit, requestedTime, false);
+    }
+
+    public Optional<Job> claimSubmission(int dailyLimit, int imagesPerMinute, boolean defer, Instant now) {
+        return claimBudgeted(dailyLimit, imagesPerMinute, defer, now, true);
+    }
+
+    public void reconcileSubmissions() {
+        tx.executeWithoutResult(status -> {
+            lockBudget();
+            reconcile(databaseTime());
+        });
+    }
+
+    private void lockBudget() {
+        db.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='COVER' FOR UPDATE", String.class);
+    }
+
+    private void reconcile(Instant now) {
+        if (inFlightLimit > 0) {
+            var expired=db.queryForList("""
+                SELECT lease_token FROM task_event_outbox WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING')
+                  AND lease_token IS NOT NULL AND lease_until<=? FOR UPDATE
+                """,String.class,TOPIC,java.sql.Timestamp.from(now));
+            if (!expired.isEmpty()) db.batchUpdate("""
+                UPDATE summit_cover_attempt SET state='UNKNOWN',resolved_at=CURRENT_TIMESTAMP(6)
+                WHERE attempt_key=? AND state='SENDING'
+                """,expired,64,(statement,token)->statement.setString(1,token));
+        }
+        // Resume legacy waiting jobs as soon as the music task is active.
+        db.update("""
+                UPDATE task_event_outbox SET state='COVER_QUEUED'
+                WHERE topic=? AND (state='COVER_WAIT'
+                    OR (state='COVER_SKIPPED' AND last_error='MUSIC_NOT_COMPLETED')) AND event_key IN (
+                    SELECT id FROM generation_task
+                    WHERE status IN ('QUEUED','SUBMITTING','RUNNING','SUBMISSION_UNKNOWN','SAVING','SUCCEEDED')
+                )
+                """, TOPIC);
+        db.update("""
+                UPDATE task_event_outbox SET state='COVER_SKIPPED',last_error='MUSIC_NOT_COMPLETED'
+                WHERE topic=? AND state IN ('COVER_WAIT','COVER_QUEUED') AND event_key IN (
+                    SELECT t.id FROM generation_task t JOIN music_work w ON w.id=t.work_id
+                    WHERE t.status IN ('FAILED','CANCELLED') OR w.deleted_at IS NOT NULL
+                )
+                """, TOPIC);
+        db.update("""
+                UPDATE task_event_outbox SET state='COVER_UNKNOWN',last_error='SUBMISSION_UNKNOWN',
+                    lease_token=NULL,lease_until=NULL
+                WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING') AND lease_until<=?
+                """, TOPIC, java.sql.Timestamp.from(now));
+    }
+
+    /** Archives already have a supplier receipt. Only the specific outbox row needs a lease. */
+    public Optional<Job> claimArchive() {
+        return claimArchive(true);
+    }
+
+    public Optional<Job> claimArchive(boolean includeTitleVerification) {
+        int count = includeTitleVerification ? ARCHIVE_STATES.size() : 1;
+        int start = Math.floorMod(nextArchiveState.getAndIncrement(), count);
         return tx.execute(status -> {
-            // Serialize the daily provider-call budget across local workers and instances.
-            db.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='COVER' FOR UPDATE", String.class);
-            Instant now = inFlightLimit > 0 ? databaseTime() : requestedTime;
-            if (inFlightLimit > 0) {
-                var expired=db.queryForList("""
-                    SELECT lease_token FROM task_event_outbox WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING')
-                      AND lease_token IS NOT NULL AND lease_until<=CURRENT_TIMESTAMP(6) FOR UPDATE
-                    """,String.class,TOPIC);
-                if (!expired.isEmpty()) db.batchUpdate("""
-                    UPDATE summit_cover_attempt SET state='UNKNOWN',resolved_at=CURRENT_TIMESTAMP(6)
-                    WHERE attempt_key=? AND state='SENDING'
-                    """,expired,64,(statement,token)->statement.setString(1,token));
+            for (int offset=0; offset<count; offset++) {
+                String state = ARCHIVE_STATES.get((start + offset) % count);
+                var ids = db.queryForList("""
+                        SELECT id FROM task_event_outbox
+                        WHERE state=? AND topic=? AND next_attempt_at<=CURRENT_TIMESTAMP(6)
+                          AND (lease_until IS NULL OR lease_until<=CURRENT_TIMESTAMP(6))
+                        ORDER BY next_attempt_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                        """, String.class, state, TOPIC);
+                if (ids.isEmpty()) continue;
+                String id = ids.get(0);
+                var jobs = db.query(JOB_SELECT + " WHERE e.id=?", JOB, id);
+                if (jobs.isEmpty()) {
+                    db.update("UPDATE task_event_outbox SET state='COVER_SKIPPED',last_error='COVER_NO_LONGER_NEEDED',"
+                            + "payload='',lease_token=NULL,lease_until=NULL WHERE id=?", id);
+                    continue;
+                }
+                Job job = jobs.get(0);
+                if (!eligible(job)) {
+                    skip(job, "COVER_NO_LONGER_NEEDED");
+                    continue;
+                }
+                db.update("""
+                        UPDATE task_event_outbox SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP(6))
+                        WHERE id=?
+                        """, job.token(), job.id());
+                return Optional.of(job);
             }
-            // Resume legacy waiting jobs as soon as the music task is active.
-            db.update("""
-                    UPDATE task_event_outbox SET state='COVER_QUEUED'
-                    WHERE topic=? AND (state='COVER_WAIT'
-                        OR (state='COVER_SKIPPED' AND last_error='MUSIC_NOT_COMPLETED')) AND event_key IN (
-                        SELECT id FROM generation_task
-                        WHERE status IN ('QUEUED','SUBMITTING','RUNNING','SUBMISSION_UNKNOWN','SAVING','SUCCEEDED')
-                    )
-                    """, TOPIC);
-            db.update("""
-                    UPDATE task_event_outbox SET state='COVER_SKIPPED',last_error='MUSIC_NOT_COMPLETED'
-                    WHERE topic=? AND state IN ('COVER_WAIT','COVER_QUEUED') AND event_key IN (
-                        SELECT t.id FROM generation_task t JOIN music_work w ON w.id=t.work_id
-                        WHERE t.status IN ('FAILED','CANCELLED') OR w.deleted_at IS NOT NULL
-                    )
-                    """, TOPIC);
-            db.update("""
-                    UPDATE task_event_outbox SET state='COVER_UNKNOWN',last_error='SUBMISSION_UNKNOWN',
-                        lease_token=NULL,lease_until=NULL
-                    WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING') AND lease_until<=CURRENT_TIMESTAMP(6)
-                    """, TOPIC);
-            var jobs = db.query("""
-                    SELECT e.id,t.id,t.work_id,w.owner_id,t.title,t.lyrics,w.story,t.style,e.state,e.payload,e.attempts
-                    FROM task_event_outbox e JOIN generation_task t ON t.id=e.event_key
-                    JOIN music_work w ON w.id=t.work_id
-                    WHERE e.topic=? AND e.state IN ('COVER_QUEUED','COVER_SAVING','COVER_REPAIR','COVER_RESAVE','COVER_ART_SAVING')
+            return Optional.empty();
+        });
+    }
+
+    private Optional<Job> claimBudgeted(int dailyLimit, int imagesPerMinute, boolean deferAtDailyLimit,
+                                        Instant requestedTime, boolean submitOnly) {
+        return tx.execute(status -> {
+            lockBudget();
+            Instant now = inFlightLimit > 0 ? databaseTime() : requestedTime;
+            if (!submitOnly) reconcile(now);
+            String states = submitOnly ? "'COVER_QUEUED','COVER_REPAIR'" :
+                    "'COVER_QUEUED','COVER_SAVING','COVER_REPAIR','COVER_RESAVE','COVER_ART_SAVING'";
+            var jobs = db.query(JOB_SELECT + """
+                    WHERE e.topic=? AND e.state IN (%s)
                       AND e.next_attempt_at<=CURRENT_TIMESTAMP
                       AND (e.lease_until IS NULL OR e.lease_until<=CURRENT_TIMESTAMP)
                     ORDER BY e.next_attempt_at,e.id LIMIT 1
-                    """, (row, index) -> new Job(row.getString(1), row.getString(2), row.getString(3),
-                    row.getString(4), row.getString(5), row.getString(6), row.getString(7),
-                    row.getString(8), row.getString(9), row.getString(10), row.getInt(11), UUID.randomUUID().toString()),
-                    TOPIC);
+                    """.formatted(states), JOB, TOPIC);
             if (jobs.isEmpty()) return Optional.empty();
             var job = jobs.get(0);
             if (!eligible(job)) {
@@ -239,7 +312,7 @@ public final class JdbcAutomaticCoverJobs {
     private void skip(Job job, String reason) {
         db.update("""
                 UPDATE task_event_outbox SET state='COVER_SKIPPED',last_error=?,payload='',
-                    lease_token=NULL,lease_until=NULL WHERE id=? AND state=?
+                    lease_token=NULL,lease_until=NULL WHERE id=? AND state=? AND (lease_until IS NULL OR lease_until<=CURRENT_TIMESTAMP(6))
                 """, reason, job.id(), job.state());
     }
 

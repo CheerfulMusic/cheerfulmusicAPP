@@ -27,7 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** The job and both permits live on the primary. No provider calls run inside these transactions. */
 public final class JdbcAiWorkQueue {
     public enum Lane { LYRICS, COVER, AGENT }
-    public enum Stage { START, POLL, ARCHIVE }
+    public enum Stage { START, POLL, ARCHIVE, VARIANT }
     public enum State {
         QUEUED, RUNNING, WAITING, SUSPENDED, SUCCEEDED, FAILED, UNKNOWN;
         public boolean terminal() { return this == SUCCEEDED || this == FAILED || this == UNKNOWN; }
@@ -116,6 +116,13 @@ public final class JdbcAiWorkQueue {
 
     public Job submit(Lane lane, String owner, String scope, String requestKey, String payload, String fingerprintMaterial,
                       Limits limits, Consumer<Job> onAccept) {
+        return submit(lane, owner, scope, requestKey, payload, fingerprintMaterial, limits, Stage.START, onAccept);
+    }
+
+    public Job submit(Lane lane, String owner, String scope, String requestKey, String payload, String fingerprintMaterial,
+                      Limits limits, Stage initialStage, Consumer<Job> onAccept) {
+        if (initialStage != Stage.START && !(lane == Lane.LYRICS && initialStage == Stage.VARIANT))
+            throw new IllegalArgumentException("Invalid initial AI stage");
         Objects.requireNonNull(payload);
         if (payload.length() > 100_000) throw new DomainException("INVALID_AI_REQUEST", "创作请求内容过长。");
         String fingerprint = hash(fingerprintMaterial);
@@ -138,10 +145,10 @@ public final class JdbcAiWorkQueue {
             db.update("""
                 INSERT INTO ai_capacity_job(id,lane,scope_id,request_key,owner_id,active_owner,fingerprint,payload,
                     state,stage,created_at,updated_at,queue_until,next_attempt_at)
-                VALUES(?,?,?,?,?,?,?,?,'QUEUED','START',?,?,?,?)
-                """, id, lane.name(), scope, requestKey, owner, owner, fingerprint, payload,
+                VALUES(?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?,?)
+                """, id, lane.name(), scope, requestKey, owner, owner, fingerprint, payload, initialStage.name(),
                 at(now), at(now), at(queueUntil), at(now));
-            var job = new Job(id, lane, scope, requestKey, owner, fingerprint, payload, State.QUEUED, Stage.START, null, null, queueUntil);
+            var job = new Job(id, lane, scope, requestKey, owner, fingerprint, payload, State.QUEUED, initialStage, null, null, queueUntil);
             onAccept.accept(job);
             signalLyrics(job, "created", now);
             return job;
@@ -232,6 +239,19 @@ public final class JdbcAiWorkQueue {
         }));
     }
 
+    /** Use the same owner-then-job order as recovery and settlement. Never run I/O inside this callback. */
+    public boolean mutateIfLeased(Job job,Runnable mutation) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            lockOwner(job.owner());
+            if(db.queryForList("""
+                SELECT id FROM ai_capacity_job WHERE id=? AND state='RUNNING' AND lease_token=?
+                  AND lease_until>CURRENT_TIMESTAMP(6) FOR UPDATE
+                """, String.class,job.id(),job.token()).isEmpty()) return false;
+            mutation.run();
+            return true;
+        }));
+    }
+
     public boolean renew(Job job) {
         return renewAll(List.of(job)) == 1;
     }
@@ -253,7 +273,7 @@ public final class JdbcAiWorkQueue {
             throw new IllegalArgumentException("A terminal job state is required");
         tx.executeWithoutResult(status -> {
             int changed = db.update("""
-                UPDATE ai_capacity_job SET state=?,error_code=?,active_owner=NULL,payload=NULL,
+                UPDATE ai_capacity_job SET state=?,error_code=?,stage=CASE WHEN stage='VARIANT' THEN 'START' ELSE stage END,active_owner=NULL,payload=NULL,
                     updated_at=CURRENT_TIMESTAMP(6),lease_token=NULL,lease_until=NULL
                 WHERE id=? AND state IN ('RUNNING','SUSPENDED') AND lease_token=? AND lease_until>CURRENT_TIMESTAMP(6)
                 """, state.name(), errorCode, job.id(), job.token());
@@ -298,7 +318,7 @@ public final class JdbcAiWorkQueue {
                 signalLyrics(job, job.token(), now);
             } else {
                 db.update("""
-                    UPDATE ai_capacity_job SET state=?,error_code=?,active_owner=NULL,payload=NULL,
+                    UPDATE ai_capacity_job SET state=?,error_code=?,stage=CASE WHEN stage='VARIANT' THEN 'START' ELSE stage END,active_owner=NULL,payload=NULL,
                         updated_at=?,lease_token=NULL,lease_until=NULL WHERE id=?
                     """, resolution.state().name(), resolution.error(), at(now), job.id());
                 release(job);

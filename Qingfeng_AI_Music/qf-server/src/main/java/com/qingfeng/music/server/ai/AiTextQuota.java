@@ -30,13 +30,17 @@ public final class AiTextQuota implements AiModelUsage.Gate {
     }
 
     @Override public LongConsumer reserve(String provider, URI endpoint, long estimatedTokens) {
-        var limits = limits(provider,endpoint);
+        return reserve(limits(provider,endpoint), estimatedTokens, false);
+    }
+
+    LongConsumer reserve(Limits limits, long estimatedTokens, boolean sharesDraftBudget) {
         Instant now = databaseTime();
         Timestamp day = limits.day(now);
         Timestamp minute = Timestamp.from(now.truncatedTo(ChronoUnit.MINUTES));
         tx.executeWithoutResult(status -> {
             holdDay(limits,day,estimatedTokens,1);
-            takeMinute(limits,minute,estimatedTokens);
+            if(sharesDraftBudget) takeLyricMinute(limits,minute,estimatedTokens,0);
+            else takeMinute(limits,minute,estimatedTokens);
         });
         return actual -> {
             try {
@@ -44,6 +48,7 @@ public final class AiTextQuota implements AiModelUsage.Gate {
                 tx.executeWithoutResult(status -> {
                     adjust(limits.scope(), "DAY", day, delta);
                     adjust(limits.scope(), "MINUTE", minute, delta);
+                    if(sharesDraftBudget) adjust(limits.scope(), "DRAFT", minute, delta);
                 });
             } catch (RuntimeException error) {
                 LOG.log(System.Logger.Level.WARNING, "AI quota settlement unavailable: {0}", error.getClass().getSimpleName());
