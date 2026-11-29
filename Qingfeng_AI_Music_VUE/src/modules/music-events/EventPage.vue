@@ -36,7 +36,8 @@ const showSamples = preview &&
   !props.event.recordings.length
 const playlistPreviewSize = 5
 const visibleTracks = computed(() => expanded.value ? playlist.value : playlist.value.slice(0, playlistPreviewSize))
-const visibleGuests = computed(() => expandGuests.value ? guests.value : guests.value.slice(0, 4))
+const guestPreviewSize = 4
+const visibleGuests = computed(() => expandGuests.value ? guests.value : guests.value.slice(0, guestPreviewSize))
 const currentPlaylistTrack = computed(() => playlist.value.find(({ track }) => track.audio === player.current?.audio))
 const playlistPlaying = computed(() => !!currentPlaylistTrack.value && (player.playing || player.starting))
 
@@ -208,19 +209,25 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
           </div>
         </div>
       </section>
-      <section class="event-guest-section" aria-labelledby="event-guest-title">
+      <section id="event-live-creations" class="event-guest-section" aria-labelledby="event-guest-title">
         <header class="event-section-heading">
           <div class="event-guest-title"><h2 id="event-guest-title">{{ event.copy[locale].guestTitle }}</h2><span v-if="locale === 'zh-CN'" lang="en">Live Creations</span></div>
-          <button v-if="guests.length > 4" type="button" class="event-more" :aria-expanded="expandGuests" @click="expandGuests = !expandGuests">{{ t(expandGuests ? '收起' : '查看更多') }} <span aria-hidden="true">→</span></button>
+          <button v-if="guests.length > guestPreviewSize" type="button" class="event-more event-guest-more"
+            aria-controls="event-guest-tracks" :aria-expanded="expandGuests" @click="expandGuests = !expandGuests">
+            {{ t(expandGuests ? '收起' : '查看更多') }} <span aria-hidden="true">{{ expandGuests ? '⌃' : '›' }}</span>
+          </button>
         </header>
-        <ul v-if="guests.length" class="event-guests">
+        <ul v-if="guests.length" id="event-guest-tracks" class="event-guests">
           <li v-for="item in visibleGuests" :key="item.track.id">
             <button type="button" class="event-guest" :aria-label="t(playing(item) ? '暂停 {title}' : '试听 {title}', { title: item.track.title })" @click="play(item, guests)">
               <span class="event-guest-art">
                 <img :src="item.track.cover" alt="" width="260" height="146" loading="lazy" @error="useDiscoverCoverFallback">
-                <span class="event-guest-play"><PlaybackIcon :playing="playing(item)" /></span>
+                <span class="event-guest-play" aria-hidden="true"><PlaybackIcon :playing="playing(item)" /></span>
               </span>
-              <span class="event-track-name"><strong>{{ item.track.title }}</strong><small>{{ item.credit }}</small></span>
+              <span class="event-track-name">
+                <strong :title="item.track.title">{{ item.track.title }}</strong>
+                <small :title="item.credit">{{ item.credit }}</small>
+              </span>
             </button>
           </li>
         </ul>
@@ -330,13 +337,24 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
 .event-track-play svg { width:14px; height:14px; }
 .event-more, .event-retry { min-height:36px; padding:4px 0; border:0; color:var(--event-red); background:none; font-size:12px; font-weight:700; text-align:left; }
 .event-more:hover, .event-retry:hover { text-decoration:underline; }
+.event-guest-section { scroll-margin-top:12px; }
 .event-guest-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:5px 9px; }
-.event-guest-title span { color:var(--event-muted); font-size:12px; }
-.event-guests { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:13px 10px; }
-.event-guest { display:block; width:100%; padding:0; border:0; color:inherit; background:none; text-align:left; }
+.event-guest-title h2 { font-size:clamp(19px,2vw,26px); }
+.event-guest-title span { color:var(--event-muted); font-size:13px; }
+.event-guest-more { flex:none; display:flex; align-items:center; gap:5px; min-height:44px; color:var(--event-muted); }
+.event-guests { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 12px; }
+.event-guest { display:block; width:100%; padding:0; border:0; border-radius:8px; color:inherit; background:none; text-align:left; }
+.event-guest:focus-visible { outline:2px solid var(--event-red); outline-offset:4px; }
 .event-guest-art { position:relative; display:block; overflow:hidden; border-radius:8px; }
-.event-guest-art img { width:100%; height:auto; aspect-ratio:1.84; object-fit:cover; display:block; }
-.event-guest .event-track-name { padding:7px 1px 4px; }
+.event-guest-art img { display:block; width:100%; height:auto; aspect-ratio:1.84; object-fit:cover; }
+.event-guest .event-track-name { gap:3px; padding:8px 1px 0; }
+.event-guest .event-track-name > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.event-guest .event-track-name small { font-size:12px; }
+.event-guest-play { pointer-events:none; }
+@media (hover:hover) and (pointer:fine) {
+  .event-guest-play { opacity:0; }
+  .event-guest:is(:hover,:focus-visible) .event-guest-play { opacity:1; }
+}
 .event-notice, .event-placeholder { margin:0; color:var(--event-muted); font-size:12px; }
 .event-notice { margin-block:-8px; }
 .event-placeholder { padding:12px 0; border-top:1px solid var(--event-line); }
@@ -363,7 +381,7 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
   .event-highlights strong { font-size:13px; }
   .event-highlights span { font-size:12px; }
   .event-track-name strong { font-size:14px; }
-  .event-guests { grid-template-columns:repeat(4,minmax(0,1fr)); gap:15px; }
+  .event-guests { grid-template-columns:repeat(4,minmax(0,1fr)); gap:20px 16px; }
 }
 @media (min-width:760px) {
   .event-playlist-layout {
