@@ -15,7 +15,6 @@ import ImageReviewView from './ImageReviewView.vue'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
-const localDirect = import.meta.env.DEV && import.meta.env.MODE === 'development'
 const client = shallowRef<OperationsClient>(serverClient())
 const employee = ref<Employee>()
 const loading = ref(true)
@@ -99,11 +98,10 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
     <section class="login-card">
       <div class="brand"><span class="wave" aria-hidden="true"><i/><i/><i/><i/><i/></span>Cheerful Music</div>
       <h1>员工登录</h1>
-      <p>{{ localDirect ? '使用本机管理员账号进入运营后台。' : '使用公司账号进入运营后台。' }}</p>
+      <p>使用员工账号进入运营后台。</p>
       <p v-if="error || signInFailed" class="error" role="alert">{{ error || '登录未完成，请重试。' }}</p>
       <button v-if="loading || demo" class="button primary" :disabled="loading" @click="load">{{ loading ? '正在检查会话…' : '进入本地演示' }}</button>
-      <a v-else-if="localDirect" class="button primary" href="/api/admin/auth/local">使用本机账号登录 <span aria-hidden="true">→</span></a>
-      <a v-else class="button primary" href="/api/admin/auth/start/operations">使用公司账号登录 <span aria-hidden="true">→</span></a>
+      <a v-else class="button primary" href="/api/admin/auth/entry">使用员工账号登录 <span aria-hidden="true">→</span></a>
     </section>
   </main>
   <div v-else class="shell">

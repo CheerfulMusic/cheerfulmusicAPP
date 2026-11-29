@@ -99,12 +99,12 @@
     <section class="card" aria-labelledby="login-heading">
       <div class="brand"><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Cheerful Music</div>
       <h1 id="login-heading">员工登录</h1>
-      <p class="intro">使用本机管理员账号进入运营后台</p>
+      <p class="intro">{{intro}}</p>
       <form method="post" action="{{loginPath}}">
         <input type="hidden" name="{{csrfName}}" value="{{csrfValue}}">
         {{error}}
-        <label>账号<input class="field" name="username" autocomplete="username" placeholder="请输入账号" required></label>
-        <label>密码<input class="field" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required></label>
+        <label>账号<input class="field" name="username" maxlength="100" autocomplete="username" placeholder="请输入账号" required></label>
+        <label>密码<input class="field" name="password" type="password" maxlength="72" autocomplete="current-password" placeholder="请输入密码" required></label>
         <button type="submit">登录<span aria-hidden="true">→</span></button>
       </form>
       <p class="help">遇到登录问题？请联系管理员。</p>

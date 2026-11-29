@@ -250,13 +250,14 @@ export function move<T>(items: readonly T[], from: number, to: number): T[] {
   return result
 }
 
-export type AccessEmployee = { id: string; name: string; active: boolean; revision: number | null; roles: string[]; direct: string[] }
+export type AccessEmployee = { id: string; name: string; active: boolean; revision: number | null; roles: string[]; direct: string[]; username?: string | null }
 export type AccessRole = { id: string; name: string; revision: number; permissions: string[] }
-export type AccessSnapshot = { employees: AccessEmployee[]; roles: AccessRole[]; permissions: string[] }
+export type AccessSnapshot = { employees: AccessEmployee[]; roles: AccessRole[]; permissions: string[]; passwordAccountsEnabled?: boolean }
+export type StaffLogin = { username: string; password: string } | { issuer: string; subject: string }
 export type AuditPage = { items: { id: number; actorName: string; action: string; before: string | null; after: string; at: string }[]; hasMore: boolean }
 export interface AccessClient {
   list(): Promise<AccessSnapshot>
-  saveEmployee(value: AccessEmployee, issuer: string, subject: string): Promise<AccessEmployee>
+  saveEmployee(value: AccessEmployee, login: StaffLogin, newPassword?: string): Promise<AccessEmployee>
   saveRole(value: AccessRole): Promise<AccessRole>
   audit(page: number): Promise<AuditPage>
 }
