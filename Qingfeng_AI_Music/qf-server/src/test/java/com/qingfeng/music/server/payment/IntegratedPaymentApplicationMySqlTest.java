@@ -1088,12 +1088,21 @@ class IntegratedPaymentApplicationMySqlTest {
     }
 
 
+    private static List<Map<String,Object>> deferUnrelatedPayPalInbox(String capture){
+        var pending=db.queryForList("SELECT event_id,next_attempt_at FROM payment_webhook_inbox WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND status='PENDING' AND payload NOT LIKE ?",PAYPAL_MERCHANT,"%"+capture+"%");
+        // Other scenarios intentionally leave retryable events. A generic queue claim must not consume them here.
+        db.update("UPDATE payment_webhook_inbox SET next_attempt_at=TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP) WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND status='PENDING' AND payload NOT LIKE ?",PAYPAL_MERCHANT,"%"+capture+"%");
+        return pending;
+    }
+    private static void restorePayPalInboxDue(List<Map<String,Object>> pending){for(var row:pending)db.update("UPDATE payment_webhook_inbox SET next_attempt_at=? WHERE provider='PAYPAL_SANDBOX' AND merchant_scope=? AND env_scope='sandbox' AND event_id=?",row.get("next_attempt_at"),PAYPAL_MERCHANT,row.get("event_id"));}
+
     @Test @Order(43) void legacyModeNewPayPalHttpPaymentRetriesTransientProviderFailureAndCommitsOneRealMySqlCredit() throws Exception {
         assertInstanceOf(JdbcFencedCreditsLedger.class,ledger);assertFalse(mockingDetails(ledger).isMock());
         var customer=owner();var created=business(customer,"/api/app/paypal/orders","POST","{\"packageId\":\"starter-USD\"}");
         assertEquals(200,created.statusCode(),created.body());String order=JSON.readTree(created.body()).path("orderId").asString();
         String remote=db.queryForObject("SELECT provider_link_id FROM payment_order WHERE id=?",String.class,order),capture="C"+unique().substring(0,20);
         var gateway=application.getBean(PayPalCheckoutGateway.class);Object previous=org.springframework.test.util.ReflectionTestUtils.getField(paypal,"legacyOrdersReadOnly");
+        var otherInbox=deferUnrelatedPayPalInbox(capture);
         try {
             org.springframework.test.util.ReflectionTestUtils.setField(paypal,"legacyOrdersReadOnly",true);
             PAYPAL_ORDERS.put(remote,new PayPalCheckoutGateway.Snapshot(remote,order,"COMPLETED",PAYPAL_MERCHANT,capture,"COMPLETED",new BigDecimal("9.90"),"USD"));
@@ -1125,6 +1134,7 @@ class IntegratedPaymentApplicationMySqlTest {
         }finally{
             doAnswer(call->{var fact=PAYPAL_ORDERS.get(remote);if(fact==null)throw new AssertionError("Unregistered PayPal order fixture");return fact;}).when(gateway).retrieve(remote);
             org.springframework.test.util.ReflectionTestUtils.setField(paypal,"legacyOrdersReadOnly",previous);
+            restorePayPalInboxDue(otherInbox);
         }
     }
 
@@ -1134,6 +1144,7 @@ class IntegratedPaymentApplicationMySqlTest {
         String order=JSON.readTree(created.body()).path("orderId").asString();assertEquals(200,business(customer,"/api/app/paypal/orders/"+order+"/capture","POST","{}").statusCode());assertEquals(100,ledger.balance(customer.creatorId()));
         var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",order);String remote=(String)row.get("provider_link_id"),capture=(String)row.get("provider_capture_id");
         var gateway=application.getBean(PayPalCheckoutGateway.class);var risks=application.getBean(PaymentRiskService.class);var fenced=(JdbcFencedCreditsLedger)ledger;
+        var otherInbox=deferUnrelatedPayPalInbox(capture);
         // Only this synthetic order is due during the bounded scan; restore the other fixtures' due times afterwards.
         var otherDue=db.queryForList("SELECT id,reconcile_after FROM payment_order WHERE provider='PAYPAL_SANDBOX' AND id<>?",order);
         db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP) WHERE provider='PAYPAL_SANDBOX' AND id<>?",order);
@@ -1198,6 +1209,7 @@ class IntegratedPaymentApplicationMySqlTest {
             doAnswer(call->null).when(gateway).financialReport(any(),any());doAnswer(call->null).when(gateway).disputesForCapture(capture);
             doAnswer(call->known(PAYPAL_CAPTURES,capture)).when(gateway).retrieveCapture(capture);
             for(var due:otherDue)db.update("UPDATE payment_order SET reconcile_after=? WHERE id=?",due.get("reconcile_after"),due.get("id"));
+            restorePayPalInboxDue(otherInbox);
         }
     }
 

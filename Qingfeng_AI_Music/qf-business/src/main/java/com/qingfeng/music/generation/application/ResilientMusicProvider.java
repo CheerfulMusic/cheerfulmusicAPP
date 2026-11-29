@@ -14,6 +14,17 @@ public final class ResilientMusicProvider implements MusicProvider {
     private Instant blockedUntil=Instant.EPOCH,lastFailure=Instant.EPOCH;
     private int failures;
     public ResilientMusicProvider(MusicProvider delegate,Clock clock){this.delegate=delegate;this.clock=clock;}
+    private java.util.function.IntConsumer onCooldown = seconds -> {};
+    public ResilientMusicProvider onCooldown(java.util.function.IntConsumer listener) {
+        onCooldown=java.util.Objects.requireNonNull(listener);
+        return this;
+    }
+    private MusicAccounts accounts;
+    public ResilientMusicProvider withAccounts(MusicAccounts value) {
+        accounts=java.util.Objects.requireNonNull(value);
+        return this;
+    }
+    MusicAccounts accounts(){return accounts;}
     public String name(){return delegate.name();}
     public boolean isConfigured(){return delegate.isConfigured();}
     public MusicPromptLimits limits(){return delegate.limits();}
@@ -40,7 +51,9 @@ public final class ResilientMusicProvider implements MusicProvider {
     private synchronized void failed(String code){
         Instant now=clock.instant();if(lastFailure.plusSeconds(300).isBefore(now))failures=0;lastFailure=now;
         int wait=switch(code){case "PROVIDER_AUTH_FAILED","PROVIDER_BALANCE_LOW","PROVIDER_ENDPOINT_UNAVAILABLE"->600;case "PROVIDER_RATE_LIMITED"->60;case "PROVIDER_INPUT_REJECTED"->0;default->++failures>=3?60:0;};
-        if(wait>0){blockedUntil=now.plusSeconds(wait);LOG.warning("music_provider_cooldown provider="+name()+" code="+code+" seconds="+wait);}
+        if(wait>0){blockedUntil=now.plusSeconds(wait);
+            try{onCooldown.accept(wait);}catch(RuntimeException unavailable){LOG.warning("music_account_cooldown_storage_unavailable");}
+            LOG.warning("music_provider_cooldown provider="+name()+" code="+code+" seconds="+wait);}
     }
     public Result query(String id){return delegate.query(id);}
     public boolean supportsSectionEditing(){return delegate.supportsSectionEditing();}

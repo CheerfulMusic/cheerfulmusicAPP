@@ -68,6 +68,15 @@ public final class OssMediaFileStore implements MediaFileStore {
             };
         }catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
+    @Override public void restore(String value, Saved staged) throws IOException {
+        var metadata = new ObjectMetadata();
+        metadata.setContentLength(staged.size());
+        metadata.setContentType(staged.contentType());
+        metadata.setObjectAcl(CannedAccessControlList.Private);
+        try (var content = open(staged.key())) {
+            client.putObject(new PutObjectRequest(bucket, key(value), content, metadata));
+        } catch (RuntimeException failure) { throw new UploadFailure(failure); }
+    }
     @Override public boolean readable(String value)throws IOException{
         // Closing a whole-object response may drain the remaining audio. Bound the HTTP response itself.
         var request=new GetObjectRequest(bucket,key(value));request.setRange(0,0);

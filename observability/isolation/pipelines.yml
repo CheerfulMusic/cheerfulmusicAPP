@@ -1,0 +1,19 @@
+traces:
+  workers: 2
+  source:
+    otel_trace_source:
+      port: 21890
+      ssl: false
+      thread_count: 4
+      max_connection_count: 32
+  processor:
+    - otel_traces:
+        trace_flush_interval: 2
+  sink:
+    - opensearch:
+        hosts: ['http://search:9200']
+        index_type: trace-analytics-raw
+        flush_timeout: 1000
+        connect_timeout: 2000
+        socket_timeout: 5000
+        max_retries: 20

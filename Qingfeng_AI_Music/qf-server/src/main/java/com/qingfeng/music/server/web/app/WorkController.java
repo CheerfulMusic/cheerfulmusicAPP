@@ -1,7 +1,7 @@
 package com.qingfeng.music.server.web.app;
 
 import com.qingfeng.music.work.api.WorkApi;
-import com.qingfeng.music.server.hotsong.HotSongCreationReferences;
+import com.qingfeng.music.server.hotsong.HotSongReferenceAccess;
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -18,7 +18,12 @@ import org.springframework.web.bind.annotation.*;
 public class WorkController {
     private final WorkApi works;
     private final com.qingfeng.music.server.query.WorkLibraryQuery library;
-    public WorkController(WorkApi works,com.qingfeng.music.server.query.WorkLibraryQuery library) { this.works=works;this.library=library; }
+    private final HotSongReferenceAccess references;
+    public WorkController(WorkApi works, com.qingfeng.music.server.query.WorkLibraryQuery library, HotSongReferenceAccess references) {
+        this.works = works;
+        this.library = library;
+        this.references = references;
+    }
     public record DraftRequest(@NotNull @Size(max=80) String recipient,@NotNull @Size(max=32) String occasion,
         @NotNull @Size(max=4000) String story,@NotNull @Size(max=500) String message,@NotNull @Size(max=80) String style,@NotNull @Size(max=100) String title,
         @PositiveOrZero Long expectedVersion,@Pattern(regexp="[0-9a-fA-F-]{36}") String draftKey,@Pattern(regexp="AUTO|MALE|FEMALE")String vocalGender,
@@ -30,7 +35,7 @@ public class WorkController {
     }
     @PostMapping public WorkApi.Work create(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody @Valid DraftRequest request) {
         if(request.referenceTrackId()==null)return request.draftKey()==null?works.create(creator.id(),request.draft()):works.create(creator.id(),request.draft(),request.draftKey());
-        if(request.draftKey()==null||!HotSongCreationReferences.trackIds().contains(request.referenceTrackId()))
+        if(request.draftKey()==null||references.reference(request.referenceTrackId()).isEmpty())
             throw new com.qingfeng.music.common.exception.DomainException("INVALID_REFERENCE_TRACK","参考歌曲暂不可用，请重新选择。");
         return works.create(creator.id(),request.draft(),request.draftKey(),request.referenceTrackId());
     }

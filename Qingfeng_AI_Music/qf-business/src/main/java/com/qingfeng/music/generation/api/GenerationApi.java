@@ -16,6 +16,9 @@ public interface GenerationApi {
   return submit(owner,work,revision,requestKey,onCreated);
  }
  List<Task> list(String owner,String work);
+ default java.util.Optional<Task> findRequest(String owner,String work,String key){
+  return list(owner,work).stream().filter(task->task.requestKey().equals(key)).findFirst();
+ }
  void retryArchive(String owner,String work,String task);
  Task cancel(String owner,String work,String task);
  Task closeChecking(String owner,String work,String task,boolean acknowledge);

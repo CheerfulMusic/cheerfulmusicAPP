@@ -51,7 +51,7 @@ public final class ArkCoverImageProvider implements CoverImageProvider {
         var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(90))
                 .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
-        var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        var response = com.qingfeng.music.common.observability.ProviderObservation.send(client, request, HttpResponse.BodyHandlers.ofString(), com.qingfeng.music.common.observability.ProviderObservation.Operation.IMAGE_HTTP);
         int status = response.statusCode();
         if (status >= 400 && status < 500 && status != 408 && status != 409) throw new Rejected(status);
         if (status != 200) throw new IOException("Ark cover submission outcome unknown");

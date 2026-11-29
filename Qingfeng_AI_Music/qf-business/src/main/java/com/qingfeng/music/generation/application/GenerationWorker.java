@@ -11,10 +11,18 @@ import java.util.UUID;
 import java.util.concurrent.*;
 
 /** 持久化每一步后再调用外部服务。中断的提交转待核对，只有查询和归档可自动重试。 */
-public final class GenerationWorker {
+public final class GenerationWorker implements AutoCloseable {
     private static final java.util.logging.Logger LOG=java.util.logging.Logger.getLogger(GenerationWorker.class.getName());
     private final ExecutionRepository repository;
     private final MusicProvider provider;
+    private final MusicAccounts accounts;
+    private final java.util.concurrent.atomic.AtomicIntegerArray cursors =
+        new java.util.concurrent.atomic.AtomicIntegerArray(2 * ExecutionRepository.Phase.values().length);
+    private final ScheduledThreadPoolExecutor heartbeats = new ScheduledThreadPoolExecutor(4, runnable -> {
+        var thread = new Thread(runnable,"generation-lease-heartbeat");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final AudioDownloader downloader;
     private final GeneratedAudioArchive archive;
     private final Clock clock;
@@ -24,6 +32,15 @@ public final class GenerationWorker {
     private AudioReferenceClips references=AudioReferenceClips.NONE;
     public GenerationWorker withAudioReferences(AudioReferenceClips clips){references=java.util.Objects.requireNonNull(clips);return this;}
     private AudioCandidates candidates;
+    private ArchiveReadAhead archiveReadAhead;
+    public GenerationWorker withArchiveReadAhead(ArchiveReadAhead value) { archiveReadAhead=value; return this; }
+    private Duration pollInterval=Duration.ofSeconds(10);
+    public GenerationWorker withPollingInterval(Duration interval) {
+        if(interval.compareTo(Duration.ofSeconds(1))<0 || interval.compareTo(Duration.ofMinutes(5))>0)
+            throw new IllegalArgumentException("音乐查询间隔须在1至300秒之间");
+        pollInterval=interval;
+        return this;
+    }
     private Duration queryReviewAfter=Duration.ofMinutes(30);
     private int maxQueryFailures=6;
     private int maxInFlight=3;
@@ -40,6 +57,9 @@ public final class GenerationWorker {
                             Clock clock, Duration lease, int maxArchiveAttempts) {
         this.repository=repository; this.provider=provider; this.downloader=downloader;
         this.archive=archive; this.clock=clock; this.lease=lease; this.maxArchiveAttempts=maxArchiveAttempts;
+        this.accounts=MusicAccounts.of(provider);
+        heartbeats.setRemoveOnCancelPolicy(true);
+        heartbeats.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
     }
 
     private Instant now() { return clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS); }
@@ -47,37 +67,60 @@ public final class GenerationWorker {
         return runOnce(ExecutionRepository.Phase.ANY);
     }
     public boolean runOnce(ExecutionRepository.Phase phase) {
-        return runOnce(phase,provider.name());
+        return runPhase(phase,false);
     }
     public boolean runVocalAdjustment(ExecutionRepository.Phase phase){
-        return runOnce(phase,SectionEditingService.VOCAL_ADJUSTMENT_QUEUE);
+        return runPhase(phase,true);
     }
-    private boolean runOnce(ExecutionRepository.Phase phase,String queue) {
+
+    private boolean runPhase(ExecutionRepository.Phase phase, boolean vocal) {
         if (!provider.isConfigured()) return false;
+        var routes = accounts.queues();
+        var cooling = phase==ExecutionRepository.Phase.SUBMIT || phase==ExecutionRepository.Phase.ANY
+            ? accounts.coolingQueues() : java.util.Set.<String>of();
+        int lane = phase.ordinal() + (vocal ? ExecutionRepository.Phase.values().length : 0);
+        int start = Math.floorMod(cursors.getAndIncrement(lane), routes.size());
+        for (int offset=0; offset<routes.size(); offset++) {
+            int index = (start + offset) % routes.size();
+            String musicQueue = routes.get(index);
+            if (phase==ExecutionRepository.Phase.SUBMIT && cooling.contains(musicQueue)) continue;
+            String queue = vocal ? MusicAccounts.vocalQueue(musicQueue) : musicQueue;
+            int limit = maxInFlight / routes.size() + (index < maxInFlight % routes.size() ? 1 : 0);
+            if (cooling.contains(musicQueue)) limit=0;
+            if (runOnce(phase,queue,limit,accounts.provider(musicQueue))) return true;
+        }
+        return false;
+    }
+
+    private boolean runOnce(ExecutionRepository.Phase phase,String queue,int limit,MusicProvider bound) {
         String token=UUID.randomUUID().toString(); Instant now=now();
-        String taskId=null;ScheduledExecutorService heartbeat=null;
+        String taskId=null;ScheduledFuture<?> heartbeat=null;
         try {
-            var found=repository.claim(queue,token,now,now.plus(lease),phase,maxInFlight);
+            var found=repository.claim(queue,token,now,now.plus(lease),phase,limit);
             if (found.isEmpty()) return false;
             var execution=found.get(); taskId=execution.task().id();
             String claimedTask=taskId;
-            heartbeat=Executors.newSingleThreadScheduledExecutor(r->{var thread=new Thread(r,"generation-lease-heartbeat");thread.setDaemon(true);return thread;});
-            heartbeat.scheduleAtFixedRate(()->{try{repository.renew(queue,claimedTask,token,now(),now().plus(lease));}catch(RuntimeException ignored){/* 不延长失败租约，后续更新仍受令牌条件保护。 */}},20,20,TimeUnit.SECONDS);
+            heartbeat=heartbeats.scheduleAtFixedRate(()->{try{repository.renew(queue,claimedTask,token,now(),now().plus(lease));}catch(RuntimeException ignored){/* 不延长失败租约，后续更新仍受令牌条件保护。 */}},20,20,TimeUnit.SECONDS);
             switch(execution.task().status()) {
-                case QUEUED -> submit(execution);
+                case QUEUED -> submit(execution,bound);
                 case SUBMITTING -> repository.unknown(taskId,token,"WORKER_INTERRUPTED",now());
-                case RUNNING, SUBMISSION_UNKNOWN -> query(execution);
-                case SAVING -> save(execution);
+                case RUNNING, SUBMISSION_UNKNOWN -> query(execution,bound);
+                case SAVING -> save(execution,bound);
                 default -> { }
             }
             return true;
         } finally {
-            if(heartbeat!=null)heartbeat.shutdownNow();
+            if(heartbeat!=null)heartbeat.cancel(false);
             if (taskId!=null) repository.release(taskId,token);
         }
     }
 
-    private void submit(ExecutionRepository.Execution execution) {
+    @Override public void close() {
+        heartbeats.shutdownNow();
+        if (archiveReadAhead != null) archiveReadAhead.close();
+    }
+
+    private void submit(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
         String attempt=repository.attempt(task.id(),"PREPARE",now());
         boolean invoking=false;String externalId=null;
@@ -86,30 +129,30 @@ public final class GenerationWorker {
             var request=direction==null||direction.style()==null?new MusicProvider.Request(task.title(),task.lyrics(),task.style(),task.vocalGender()):new MusicProvider.Request(task.title(),task.lyrics(),direction.style(),task.vocalGender(),direction.negativeTags(),true);
             var edit=edits==null?java.util.Optional.<SectionEditRepository.Edit>empty():edits.edit(task.id());
             var adjustment=direction==null?null:direction.vocalAdjustment();
-            if(SectionEditingService.VOCAL_ADJUSTMENT_QUEUE.equals(task.provider())&&(edit.isEmpty()||adjustment==null)){
+            if(!java.util.Objects.equals(MusicAccounts.musicQueue(task.provider()),task.provider())&&(edit.isEmpty()||adjustment==null)){
                 throw new IllegalStateException("调整唱法任务缺少片段或唱法快照");
             }
-            provider.validate(request);
+            bound.validate(request);
             var clip=references.frozen(task.id()).orElse(null);
             var referenceUrl=clip==null?null:references.sign(clip);
             repository.finishAttempt(attempt,"COMPLETED",null,now());
             if (!repository.startSubmission(task.id(),token,now())) return;
             attempt=repository.attempt(task.id(),"SUBMIT",now());
             invoking=true;
-            var accepted=edit.isPresent()?provider.replace(request,edit.get().replacement(adjustment),task.id())
-                : clip==null?provider.submit(request,task.id()):provider.submitWithReference(request,task.id(),referenceUrl,clip.weight());
+            var accepted=edit.isPresent()?bound.replace(request,edit.get().replacement(adjustment),task.id())
+                : clip==null?bound.submit(request,task.id()):bound.submitWithReference(request,task.id(),referenceUrl,clip.weight());
             if (accepted==null || accepted.providerTaskId()==null || accepted.providerTaskId().isBlank()
                 || accepted.providerTaskId().length()>255) throw new IllegalStateException("缺少供应商任务标识");
             externalId=accepted.providerTaskId();
             // 已知成功的迟到响应也可恢复待核对任务；不能因此再次提交。
-            repository.accepted(task.id(),accepted.providerTaskId(),now(),now().plusSeconds(10));
+            repository.accepted(task.id(),accepted.providerTaskId(),now(),now().plus(pollInterval));
             repository.finishAttempt(attempt,"ACCEPTED",null,now());
         } catch (MusicProvider.Rejected rejected) {
-            repository.failed(task.id(),token,rejected.code(),now());
+            finishUnaccepted(task.id(),token,rejected.code());
             repository.finishAttempt(attempt,"REJECTED",rejected.code(),now());
             log(task.id(),"SUBMIT",rejected.code(),rejected);
         } catch (MusicProvider.NotSubmitted notSent) {
-            repository.failed(task.id(),token,notSent.code(),now());
+            finishUnaccepted(task.id(),token,notSent.code());
             repository.finishAttempt(attempt,"NOT_SENT",notSent.code(),now());
             log(task.id(),"SUBMIT",notSent.code(),notSent);
         } catch (RuntimeException unknown) {
@@ -120,7 +163,7 @@ public final class GenerationWorker {
             }else if(externalId!=null){
                 // 只补写已取得的任务编号，绝不重新调用生成；日志不包含歌词、密钥或供应商响应。
                 LOG.warning("music_acceptance_persist_retry task="+task.id()+" external="+externalId);
-                repository.accepted(task.id(),externalId,now(),now().plusSeconds(10));
+                repository.accepted(task.id(),externalId,now(),now().plus(pollInterval));
                 repository.finishAttempt(attempt,"ACCEPTED",null,now());
             }else{
                 repository.unknown(task.id(),token,"SUBMISSION_UNKNOWN",now());
@@ -130,12 +173,28 @@ public final class GenerationWorker {
         }
     }
 
-    private void query(ExecutionRepository.Execution execution) {
+    private void finishUnaccepted(String task,String token,String code) {
+        int delay=switch(code) {
+            case "PROVIDER_AUTH_FAILED","PROVIDER_BALANCE_LOW","PROVIDER_ENDPOINT_UNAVAILABLE" -> 600;
+            case "PROVIDER_RATE_LIMITED","PROVIDER_COOLDOWN" -> 60;
+            case "PROVIDER_DISPATCH_UNAVAILABLE","PROVIDER_CONNECT_FAILED" -> 15;
+            default -> 0;
+        };
+        Instant now=now();
+        if (accounts.pooled() && delay>0) {
+            // A lost lease may already have moved the operation to UNKNOWN. Leave its settlement to the owner.
+            repository.deferUnaccepted(task,token,code,now,now.plusSeconds(delay));
+            return;
+        }
+        repository.failed(task,token,code,now);
+    }
+
+    private void query(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
         if (execution.providerTaskId()==null) { repository.unknown(task.id(),token,"MISSING_PROVIDER_TASK",now()); return; }
         String attempt=repository.attempt(task.id(),"QUERY",now());
         try {
-            var result=provider.query(execution.providerTaskId());
+            var result=bound.query(execution.providerTaskId());
             if (result==null || !execution.providerTaskId().equals(result.providerTaskId())) throw new IllegalStateException("供应商查询响应不匹配");
             if (result.status()==GenerationStatus.FAILED) repository.failed(task.id(),token,"PROVIDER_FAILED",now());
             else if (result.status()==GenerationStatus.SAVING || result.status()==GenerationStatus.SUCCEEDED) {
@@ -144,7 +203,7 @@ public final class GenerationWorker {
                 if(candidates!=null&&(edits==null||edits.edit(task.id()).isEmpty()))candidates.remember(task.id(),result.candidates());
                 repository.saving(task.id(),token,result.temporaryAudioUrl(),now());
             } else if(task.createdAt().plus(queryReviewAfter).isBefore(now()))repository.review(task.id(),token,"PROVIDER_DELAYED",now(),now().plusSeconds(300));
-            else repository.running(task.id(),token,0,null,now(),now().plusSeconds(10));
+            else repository.running(task.id(),token,0,null,now(),now().plus(pollInterval));
             repository.finishAttempt(attempt,"COMPLETED",null,now());
         } catch (RuntimeException error) {
             int failures=execution.queryFailures()+1;
@@ -156,10 +215,10 @@ public final class GenerationWorker {
         }
     }
 
-    private void save(ExecutionRepository.Execution execution) {
+    private void save(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
-        String attempt=repository.attempt(task.id(),"ARCHIVE",now());
         String candidate="primary";
+        ArchiveReadAhead.Pending prefetched = null;
         try {
             String asset=null;
             var tracks=candidates==null?java.util.List.<AudioCandidates.Candidate>of():candidates.get(task.id());
@@ -168,26 +227,33 @@ public final class GenerationWorker {
                 if(asset==null)try(var input=download(task.id(),candidate,execution.audioUrl())){
                     asset=archive.store(task.id(),task.workId(),input);
                 }
-            }else for(var track:tracks){
+            }else for(int index=0; index<tracks.size(); index++){
+                var track=tracks.get(index);
                 candidate=track.key();
                 String saved=archive.existingCandidate(task.id(),candidate).orElse(null);
-                if(saved==null)try(var input=download(task.id(),candidate,track.audio().audioUrl())){
-                    saved=archive.storeCandidate(task.id(),task.workId(),candidate,track.audio(),input);
+                if(saved==null){
+                    if (index==0 && candidate.equals("primary") && tracks.size()>1 && archiveReadAhead!=null
+                            && execution.archiveAttempts()==0) {
+                        var next=tracks.get(1);
+                        prefetched=archiveReadAhead.tryStart(() -> download(task.id(),next.key(),next.audio().audioUrl()));
+                    }
+                    ArchiveReadAhead.Source source=() -> download(task.id(),track.key(),track.audio().audioUrl());
+                    try(var input=index==1 && prefetched!=null ? prefetched.open(source) : source.open()){
+                        saved=archive.storeCandidate(task.id(),task.workId(),candidate,track.audio(),input);
+                    }
                 }
                 if(candidate.equals("primary"))asset=saved;
             }
             if(asset==null)throw new IllegalStateException("主候选音频未保存");
             repository.succeeded(task.id(),token,asset,now());
-            repository.finishAttempt(attempt,"COMPLETED",null,now());
         } catch (Exception error) {
             var downloadFailure=findCause(error,AudioDownloader.DownloadFailure.class);
             var uploadFailure=findCause(error,MediaFileStore.UploadFailure.class);
             boolean refresh=downloadFailure!=null&&(downloadFailure.problem()==AudioDownloader.Problem.LINK_EXPIRED
                 ||downloadFailure.problem()==AudioDownloader.Problem.URL_NOT_REGISTERED);
-            if(refresh&&execution.providerTaskId()!=null)refreshArchiveLinks(execution);
+            if(refresh&&execution.providerTaskId()!=null)refreshArchiveLinks(execution,bound);
             int attempts=execution.archiveAttempts()+1;
             repository.archiveFailed(task.id(),token,attempts,attempts>=maxArchiveAttempts,now(),now().plusSeconds(Math.min(300,15L<<Math.min(4,attempts))));
-            repository.finishAttempt(attempt,"RETRY","AUDIO_ARCHIVE_FAILED",now());
             String reason=downloadFailure!=null?"DOWNLOAD_"+downloadFailure.problem()
                 :uploadFailure!=null?"OSS_UPLOAD"
                 :error instanceof MediaRepository.RegistrationFailure?"REGISTER"
@@ -195,11 +261,13 @@ public final class GenerationWorker {
                 :"ARCHIVE_INTERNAL";
             LOG.warning("music_task task="+task.id()+" phase=ARCHIVE code=AUDIO_ARCHIVE_FAILED exception="
                 +error.getClass().getSimpleName()+" candidate="+candidate+" reason="+reason);
+        } finally {
+            if (prefetched!=null) prefetched.close();
         }
     }
-    private void refreshArchiveLinks(ExecutionRepository.Execution execution){
+    private void refreshArchiveLinks(ExecutionRepository.Execution execution,MusicProvider bound){
         try{
-            var latest=provider.query(execution.providerTaskId());
+            var latest=bound.query(execution.providerTaskId());
             if(latest==null||!execution.providerTaskId().equals(latest.providerTaskId())
                 ||latest.temporaryAudioUrl()==null||latest.temporaryAudioUrl().isBlank()||latest.temporaryAudioUrl().length()>4096
                 ||(latest.status()!=GenerationStatus.SAVING&&latest.status()!=GenerationStatus.SUCCEEDED))return;
@@ -220,7 +288,7 @@ public final class GenerationWorker {
     private InputStream download(String task,String candidate,String url)throws IOException{
         long started=System.nanoTime();
         InputStream input;
-        try{input=downloader.open(url);}
+        try{downloader.restoreApproval(task,candidate,url);input=downloader.open(url);}
         catch(IOException|RuntimeException failure){logDownload(task,candidate,System.nanoTime()-started);throw failure;}
         return new FilterInputStream(input){
             private long nanos=System.nanoTime()-started;

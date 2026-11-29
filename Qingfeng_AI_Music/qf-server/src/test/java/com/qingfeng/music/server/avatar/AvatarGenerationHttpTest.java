@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @org.springframework.test.context.jdbc.Sql(scripts={"classpath:db/migration/V46__agent_chat_allowance.sql",
         "classpath:db/migration/V53__agent_admission_version.sql"}, executionPhase=org.springframework.test.context.jdbc.Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V63__creation_quotes.sql",
     "spring.datasource.url=jdbc:h2:mem:avatar_generation_http;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "qingfeng.agent.chat.enabled=true", "qingfeng.credits.enabled=true",
     "qingfeng.generation.scheduler-enabled=false", "qingfeng.cover.ai.scheduler-enabled=false",
@@ -71,10 +72,17 @@ class AvatarGenerationHttpTest {
         var request=Map.of("text","生成一张蓝猫头像","requestKey",UUID.randomUUID().toString());
         assertEquals(403,call(alice.client(),"POST",messages,request,null).statusCode());
         assertEquals(404,call(bob.client(),"POST",messages,request,bob.csrf()).statusCode());
-        ok(call(alice.client(),"POST",messages,request,alice.csrf()));
+        var turns=ok(call(alice.client(),"POST",messages,request,alice.csrf())).path("messages");
+        var quote=json.readTree(turns.path(turns.size()-1).path("contentJson").asText()).path("creationQuote");
+        assertEquals("generate_avatar",quote.path("action").asText());
+        assertEquals(5,quote.path("credits").asLong());
         assertEquals(0,submits.get(),"paid provider must not run before user confirmation");
         assertEquals(20,credits.balance(alice.owner()));
-        ok(call(alice.client(),"POST",messages,Map.of("text","确认执行","requestKey",UUID.randomUUID().toString()),alice.csrf()));
+        assertEquals(409,call(alice.client(),"POST",messages,Map.of("text","确认执行","requestKey",UUID.randomUUID().toString()),alice.csrf()).statusCode());
+        String receipt=quote.path("id").asText();
+        var confirmed=Map.of("text","#approve:"+receipt,"requestKey",receipt);
+        ok(call(alice.client(),"POST",messages,confirmed,alice.csrf()));
+        ok(call(alice.client(),"POST",messages,confirmed,alice.csrf()));
         assertEquals(1,submits.get());
         assertEquals(15,credits.balance(alice.owner()));
         assertEquals(20,credits.balance(bob.owner()));

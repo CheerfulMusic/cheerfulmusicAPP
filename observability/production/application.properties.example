@@ -1,0 +1,14 @@
+# Private file outside the repository. Enabling is a separately authorized release step.
+qingfeng.observability.enabled=false
+qingfeng.observability.service=qingfeng-api
+qingfeng.observability.environment=production
+qingfeng.observability.search.endpoint=https://trace-search.internal:9200
+qingfeng.observability.search.username=${QF_OBS_SEARCH_USER}
+qingfeng.observability.search.password=${QF_OBS_SEARCH_PASSWORD}
+qingfeng.observability.metrics.endpoint=https://trace-metrics.internal:9090
+qingfeng.observability.metrics.username=${QF_OBS_METRICS_USER}
+qingfeng.observability.metrics.password=${QF_OBS_METRICS_PASSWORD}
+qingfeng.tracing.viewer-enabled=true
+qingfeng.tracing.viewer-creator-ids=${QF_OBS_VIEWER_CREATOR_IDS}
+spring.datasource.hikari.data-source-properties.openTelemetry=DISABLED
+# Keep the existing production datasource and Flyway startup policy unchanged.

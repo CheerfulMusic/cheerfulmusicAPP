@@ -7,6 +7,14 @@ import { callingCode, countryOptions, internationalPhone, internationalSmsPhone,
 
 afterEach(() => { vi.unstubAllGlobals(); resetCreatorSession() })
 const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
+it('accepts US fixed/mobile metadata only with an explicit US destination switch', () => {
+  expect(internationalSmsPhone('(202) 555-0123', 'US')).toEqual({ number: '+12025550123', region: 'US' })
+  expect(internationalSmsPhone('+1 202 555 0123', 'CN')).toEqual({ number: '+12025550123', region: 'US' })
+  expect(smsRegionAvailable(true, ['CN', 'GB'], 'US')).toBe(false)
+  expect(smsRegionAvailable(true, ['CN', 'US'], 'US')).toBe(true)
+  expect(internationalSmsPhone('+1 416 555 0123', 'US')).toBeUndefined()
+  expect(internationalSmsPhone('+1 800 555 0123', 'US')).toBeUndefined()
+})
 function mockServer(result: unknown) {
   const fetch = vi.fn(async (url: string) => url.endsWith('/csrf') ? reply({token:'native-csrf'})
     : url.endsWith('/session') ? reply({creatorId:'existing-creator'}) : reply(result))
@@ -107,7 +115,7 @@ describe('international phone input', () => {
     expect(internationalSmsPhone('07797 123456','GB')).toEqual({number:'+447797123456',region:'JE'})
     expect(internationalSmsPhone('07911 123456','GB')).toEqual({number:'+447911123456',region:'GG'})
     expect(internationalSmsPhone('+44 7797 123456','CN')).toEqual({number:'+447797123456',region:'JE'})
-    expect(internationalSmsPhone('(213) 373-4253','US')).toBeUndefined()
+    expect(internationalSmsPhone('(213) 373-4253','US')).toEqual({number:'+12133734253',region:'US'})
   })
   it('opens only server-listed regions and fails closed for international numbers on older servers', () => {
     const allowed = ['CN','GB','JE']

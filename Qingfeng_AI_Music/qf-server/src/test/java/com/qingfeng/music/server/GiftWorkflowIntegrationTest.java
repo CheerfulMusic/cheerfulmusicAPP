@@ -77,10 +77,14 @@ class GiftWorkflowIntegrationTest {
   String thumbnail = "https://cheerfulmusic.com" + songApi + "/thumbnail.png";
   assertTrue(page.contains("rel=\"canonical\" href=\"" + canonical + "\""));
   assertTrue(page.contains("property=\"og:url\" content=\"" + canonical + "\""));
-  assertTrue(page.contains("property=\"og:image\" content=\"" + thumbnail + "\""));
+  assertTrue(page.contains("property=\"og:image\" content=\"" + thumbnail + "?card=rich\""));
+  assertTrue(page.contains("data-wechat-image=\"" + thumbnail + "\""));
+  assertTrue(page.contains("property=\"og:image:type\" content=\"image/png\""));
+  assertTrue(page.contains("property=\"og:image:width\" content=\"1200\""));
+  assertTrue(page.contains("property=\"og:image:height\" content=\"630\""));
   assertTrue(page.contains("property=\"og:description\" content=\"我在 Cheerful Music 创作了一首歌曲，邀请你来听听\""));
-  assertTrue(page.contains("name=\"twitter:card\" content=\"summary\""));
-  assertTrue(page.contains("name=\"twitter:image\" content=\"" + thumbnail + "\""));
+  assertTrue(page.contains("name=\"twitter:card\" content=\"summary_large_image\""));
+  assertTrue(page.contains("name=\"twitter:image\" content=\"" + thumbnail + "?card=rich\""));
   var english = call(null, "GET", "/song/" + songId + "?lang=en&from=example", null);
   assertEquals(200, english.statusCode());
   String englishPage = text(english);
@@ -355,7 +359,7 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   var ordinary = call(null, "GET", song + "?lang=en", null);
   assertEquals(200, ordinary.statusCode());
   assertEquals("DENY", ordinary.headers().firstValue("X-Frame-Options").orElseThrow());
-  assertTrue(text(ordinary).contains("name=\"twitter:card\" content=\"summary\""));
+  assertTrue(text(ordinary).contains("name=\"twitter:card\" content=\"summary_large_image\""));
   assertFalse(text(ordinary).contains("name=\"twitter:player\""));
 
   var xCard = call(null, "GET", song + "?card=x&lang=en&tracking=example", null);
@@ -408,6 +412,9 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   var owner = session();
   String work = work(owner), revision = lyrics(owner, work, "给朋友的短链接");
   String api = "/api/app/works/" + work;
+  String ownerId = jdbc.queryForObject("SELECT owner_id FROM music_work WHERE id=?", String.class, work);
+  jdbc.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES(?,?,?,'',TRUE)",
+          ownerId, UUID.randomUUID().toString(), "海风 & 月亮 <Live>");
   assertEquals(200, call(owner, "POST", api + "/lyrics/" + revision + "/confirm", "{}").statusCode());
   String asset = field(text(upload(owner, work, wav())), "id");
   String consent = "{\"assetId\":\"" + asset + "\",\"revisionId\":\"" + revision + "\",\"publicSong\":true}";
@@ -427,12 +434,17 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertEquals("DENY", normal.headers().firstValue("X-Frame-Options").orElseThrow());
   assertTrue(text(normal).contains("rel=\"canonical\" href=\"" + url + "\""));
   assertTrue(text(normal).contains("src=\"/api/songs/" + id + "/audio\""));
-  assertTrue(text(normal).contains("name=\"twitter:card\" content=\"summary\""));
+  assertTrue(text(normal).contains("name=\"twitter:card\" content=\"summary_large_image\""));
+  assertTrue(text(normal).contains("property=\"og:title\" content=\"青风音乐 Cheerful Music｜给你的歌 · 海风 &amp; 月亮 &lt;Live&gt;\""));
+  assertTrue(text(normal).contains("property=\"og:image\" content=\"https://cheerfulmusic.com/api/songs/" + id
+          + "/thumbnail.png?card=rich\""));
   var playerCard = call(null, "GET", path + "?card=x&lang=en&from=example", null);
   assertEquals(200, playerCard.statusCode());
   String markup = text(playerCard);
   assertTrue(markup.contains("rel=\"canonical\" href=\"" + url + "?lang=en&amp;card=x\""));
   assertTrue(markup.contains("property=\"og:url\" content=\"" + url + "?lang=en&amp;card=x\""));
+  assertTrue(markup.contains("property=\"og:title\" content=\"给你的歌 · 海风 &amp; 月亮 &lt;Live&gt;\""));
+  assertTrue(markup.contains("property=\"og:description\" content=\"Come listen to “给你的歌” by 海风 &amp; 月亮 &lt;Live&gt; on Cheerful Music.\""));
   assertTrue(markup.contains("data-wechat-url=\"" + url + "\""));
   assertTrue(markup.contains("value=\"" + url + "?lang=en\""));
   assertTrue(markup.contains("name=\"twitter:card\" content=\"player\""));
@@ -473,7 +485,15 @@ private String albumRelease(Session s,String work,String title)throws Exception 
 
  @Test void uploadedCoverRemainsPrivateUntilSharedAndGiftRevocationClosesItsRoute()throws Exception{
   var a=session();var other=session();String w=work(a),r=lyrics(a,w,"中文与 English");call(a,"POST","/api/app/works/"+w+"/lyrics/"+r+"/confirm","{}");String audio=field(text(upload(a,w,wav())),"id");
-  var pixels=new java.awt.image.BufferedImage(48,48,java.awt.image.BufferedImage.TYPE_INT_RGB);var encoded=new java.io.ByteArrayOutputStream();javax.imageio.ImageIO.write(pixels,"png",encoded);
+  var pixels=new java.awt.image.BufferedImage(48,48,java.awt.image.BufferedImage.TYPE_INT_RGB);
+  var paint = pixels.createGraphics();
+  try {
+   paint.setColor(java.awt.Color.RED);
+   paint.fillRect(0, 0, 48, 6);
+   paint.setColor(java.awt.Color.BLUE);
+   paint.fillRect(0, 42, 48, 6);
+  } finally { paint.dispose(); }
+  var encoded=new java.io.ByteArrayOutputStream();javax.imageio.ImageIO.write(pixels,"png",encoded);
   String boundary="CoverBoundary";byte[] prefix=("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../private.svg\"\r\nContent-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8),suffix=("\r\n--"+boundary+"--\r\n").getBytes(StandardCharsets.UTF_8);byte[] image=encoded.toByteArray();var body=ByteBuffer.allocate(prefix.length+image.length+suffix.length).put(prefix).put(image).put(suffix).array();
   var uploaded=a.client().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/app/works/"+w+"/covers")).header("X-XSRF-TOKEN",a.csrf()).header("Content-Type","multipart/form-data; boundary="+boundary).POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),HttpResponse.BodyHandlers.ofByteArray());assertEquals(200,uploaded.statusCode(),text(uploaded));String cover=field(text(uploaded),"id");
   assertEquals(404,call(other,"GET","/api/app/works/"+w+"/covers/"+cover,null).statusCode());assertEquals(401,call(null,"GET","/api/app/works/"+w+"/covers/"+cover,null).statusCode());assertEquals(200,call(a,"PUT","/api/app/works/"+w+"/covers/selection","{\"coverId\":\""+cover+"\",\"expectedVersion\":0}").statusCode());
@@ -485,6 +505,15 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   var thumbnail = call(null, "GET", songApi + "/thumbnail.png", null);
   assertEquals(200, thumbnail.statusCode());
   assertEquals(240, javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(thumbnail.body())).getWidth());
+  var rich = call(null, "GET", songApi + "/thumbnail.png?card=rich", null);
+  assertEquals(200, rich.statusCode());
+  assertEquals("image/png", rich.headers().firstValue("Content-Type").orElseThrow());
+  assertEquals("no-store", rich.headers().firstValue("Cache-Control").orElseThrow());
+  var cardImage = javax.imageio.ImageIO.read(new ByteArrayInputStream(rich.body()));
+  assertEquals(1200, cardImage.getWidth());
+  assertEquals(630, cardImage.getHeight());
+  assertTrue(new java.awt.Color(cardImage.getRGB(600, 30)).getRed() > 180, "The top edge of the cover is visible");
+  assertTrue(new java.awt.Color(cardImage.getRGB(600, 598)).getBlue() > 180, "The bottom edge of the cover is visible");
 
   jdbc.update("UPDATE cover_asset SET storage_key=? WHERE id=?", "local:" + UUID.randomUUID() + ".jpg", cover);
   assertEquals(404, call(null, "GET", songApi + "/cover", null).statusCode());
@@ -494,8 +523,14 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertEquals(200, fallback.statusCode());
   assertEquals("image/png", fallback.headers().firstValue("Content-Type").orElse(""));
   assertArrayEquals(new org.springframework.core.io.ClassPathResource("static/brand/share-default-cover.png").getContentAsByteArray(), fallback.body());
+  var fallbackRich = call(null, "GET", songApi + "/thumbnail.png?card=rich", null);
+  assertEquals(200, fallbackRich.statusCode());
+  var fallbackImage = javax.imageio.ImageIO.read(new ByteArrayInputStream(fallbackRich.body()));
+  assertEquals(1200, fallbackImage.getWidth());
+  assertEquals(630, fallbackImage.getHeight());
   call(a,"DELETE","/api/app/works/"+w+"/shares",null);assertEquals(404,call(null,"GET",publicPath,null).statusCode());
   assertEquals(404, call(null, "GET", songApi + "/thumbnail.png", null).statusCode());
+  assertEquals(404, call(null, "GET", songApi + "/thumbnail.png?card=rich", null).statusCode());
  }
 
  @Test void deletedVersionCannotCreateOrAdvertisePublicPreview() throws Exception {

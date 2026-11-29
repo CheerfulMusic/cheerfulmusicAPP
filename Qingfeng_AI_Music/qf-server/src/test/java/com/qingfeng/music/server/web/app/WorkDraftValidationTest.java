@@ -20,7 +20,8 @@ class WorkDraftValidationTest {
 
     @Test void refusesAStyleLongerThanTheStorageColumn() throws Exception {
         var works = mock(WorkApi.class);
-        var controller = new WorkController(works, mock(com.qingfeng.music.server.query.WorkLibraryQuery.class));
+        var controller = new WorkController(works, mock(com.qingfeng.music.server.query.WorkLibraryQuery.class),
+                mock(com.qingfeng.music.server.hotsong.HotSongReferenceAccess.class));
         var mvc = MockMvcBuilders.standaloneSetup(controller).setValidator(new LocalValidatorFactoryBean()).build();
         mvc.perform(post("/api/app/works").contentType("application/json").content(body("x".repeat(81))))
             .andExpect(status().isBadRequest());

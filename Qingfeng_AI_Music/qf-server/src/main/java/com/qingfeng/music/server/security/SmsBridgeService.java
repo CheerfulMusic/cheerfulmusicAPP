@@ -32,7 +32,7 @@ public final class SmsBridgeService {
 
     public SmsBridgeService(boolean enabled,String secret,SmsOtpSender sender,int hourlyLimit,int ipHourlyLimit,Clock clock,SmsDestinationPolicy destinations){
         this.enabled=enabled;this.sender=sender;this.clock=clock;this.hourlyLimit=hourlyLimit;this.ipHourlyLimit=ipHourlyLimit;this.destinations=Objects.requireNonNull(destinations);
-        if(enabled&&(sender==null||!secret.matches("[A-Za-z0-9_-]{43,128}")||hourlyLimit<1||hourlyLimit>2000||ipHourlyLimit<1||ipHourlyLimit>2000))throw new IllegalStateException("Incomplete SMS bridge configuration");
+        if(enabled&&(sender==null||!secret.matches("[A-Za-z0-9_-]{43,128}")||hourlyLimit<1||hourlyLimit>10000||ipHourlyLimit<1||ipHourlyLimit>10000))throw new IllegalStateException("Incomplete SMS bridge configuration");
         this.authorization=hash("Bearer "+secret);
     }
     public void deliver(List<String> headers,String contentType,long declaredLength,InputStream input){

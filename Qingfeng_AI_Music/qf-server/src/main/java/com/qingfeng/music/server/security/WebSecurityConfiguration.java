@@ -52,15 +52,21 @@ public class WebSecurityConfiguration {
         return username -> { throw new UsernameNotFoundException("身份服务尚未接入"); };
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.server.observability.DiagnosticRequestFilter diagnosticRequests;
     @Bean @org.springframework.core.annotation.Order(2) SecurityFilterChain apiSecurity(HttpSecurity http, ObjectProvider<CreatorSessionFilter> sessionFilter, ObjectProvider<GoogleOAuthFlow> googleFlow, ObjectProvider<InviteGateFilter> inviteGate,org.springframework.core.env.Environment env,ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis,ObjectProvider<com.qingfeng.music.server.web.RecommendationOssRedirect> recommendationOss) throws Exception {
         var google=googleFlow.getIfAvailable();if(google!=null)google.configure(http);
         var filter=sessionFilter.getIfAvailable();
-        if (filter!=null) http.addFilterBefore(filter, AnonymousAuthenticationFilter.class);
+        if (filter!=null) {
+            if(diagnosticRequests!=null){
+                http.addFilterAfter(filter,org.springframework.security.web.context.SecurityContextHolderFilter.class);
+                http.addFilterAfter(diagnosticRequests,CreatorSessionFilter.class);
+            }else http.addFilterBefore(filter, AnonymousAuthenticationFilter.class);
+        }
         var invite=inviteGate.getIfAvailable();
         if (invite!=null) http.addFilterBefore(invite, org.springframework.security.web.csrf.CsrfFilter.class);
         var samples = recommendationOss.getIfAvailable();
         if (samples != null) http.addFilterAfter(new com.qingfeng.music.server.web.RecommendationOssFilter(samples), org.springframework.security.web.access.intercept.AuthorizationFilter.class);
-        if (filter!=null) http.addFilterAfter(new ApiRateLimitFilter(java.time.Clock.systemUTC(),env.getProperty("qingfeng.redis.enabled",Boolean.class,false)&&env.getProperty("qingfeng.redis.api-rate-limit-enabled",Boolean.class,true)?new RedisApiRateGate(redis.getObject()):null,env.getProperty("qingfeng.payment.webhook.rate-limit-per-minute",Integer.class,600)),CreatorSessionFilter.class);
+        if (filter!=null) http.addFilterAfter(new ApiRateLimitFilter(java.time.Clock.systemUTC(),env.getProperty("qingfeng.redis.enabled",Boolean.class,false)&&env.getProperty("qingfeng.redis.api-rate-limit-enabled",Boolean.class,true)?new RedisApiRateGate(redis.getObject()):null,env.getProperty("qingfeng.payment.webhook.rate-limit-per-minute",Integer.class,600),LoginTrafficPolicy.from(env)),diagnosticRequests==null?CreatorSessionFilter.class:com.qingfeng.music.server.observability.DiagnosticRequestFilter.class);
         var coverNotice = org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.withDefaults()
             .matcher(HttpMethod.POST, com.qingfeng.music.server.ai.CoverCapacityCallbacks.PATH);
         return http.headers(headers -> headers.frameOptions(frame -> frame.disable())
@@ -99,8 +105,8 @@ public class WebSecurityConfiguration {
                 .requestMatchers(HttpMethod.GET,"/api/public/editorial/uploads/*/audio","/api/public/editorial/uploads/*/cover").permitAll()
                 .requestMatchers(HttpMethod.HEAD,"/api/public/editorial/uploads/*/audio","/api/public/editorial/uploads/*/cover").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/discover").permitAll()
-                .requestMatchers(HttpMethod.GET,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/thumbnail.png").permitAll()
-                .requestMatchers(HttpMethod.HEAD,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/thumbnail.png").permitAll()
+                .requestMatchers(HttpMethod.GET,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/audio","/api/public/discover/songs/*/*/lyrics","/api/public/discover/songs/*/*/cover","/api/public/discover/songs/*/*/thumbnail.png").permitAll()
+                .requestMatchers(HttpMethod.HEAD,"/api/public/discover/songs/*/*","/api/public/discover/songs/*/*/comments","/api/public/discover/songs/*/*/audio","/api/public/discover/songs/*/*/lyrics","/api/public/discover/songs/*/*/cover","/api/public/discover/songs/*/*/thumbnail.png").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/discover/songs/*/*/play").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/hot-songs/*/play","/api/songs/*/play").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/auth/google/status",GoogleOAuthFlow.CALLBACK).permitAll()
@@ -117,8 +123,8 @@ public class WebSecurityConfiguration {
                 .requestMatchers(CreatorSessionFilter::isGiftDownload).hasRole("CREATOR")
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/gifts/*","/api/public/gifts/*/audio","/api/public/gifts/*/cover").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/gifts/*","/api/public/gifts/*/audio","/api/public/gifts/*/cover").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/artists/*","/api/public/artists/*/albums","/api/public/artists/*/albums/*","/api/public/artists/*/albums/*/cover/*","/api/public/artists/*/avatar/*","/api/public/artists/*/cover/*","/api/public/artists/*/songs/*/*/audio","/api/public/artists/*/songs/*/*/cover","/api/public/artists/*/songs/*/*/lyrics").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/artists/*","/api/public/artists/*/albums","/api/public/artists/*/albums/*","/api/public/artists/*/albums/*/cover/*","/api/public/artists/*/avatar/*","/api/public/artists/*/cover/*","/api/public/artists/*/songs/*/*/audio","/api/public/artists/*/songs/*/*/cover").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/artists/*","/api/public/artists/*/albums","/api/public/artists/*/albums/*","/api/public/artists/*/albums/*/cover/*","/api/public/artists/*/avatar/*","/api/public/artists/*/cover/*","/api/public/artists/*/songs/*/*/audio","/api/public/artists/*/songs/*/*/profile-audio","/api/public/artists/*/songs/*/*/profile-cover","/api/public/artists/*/songs/*/*/profile-lyrics","/api/public/artists/*/songs/*/*/cover","/api/public/artists/*/songs/*/*/lyrics").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/api/public/artists/*","/api/public/artists/*/albums","/api/public/artists/*/albums/*","/api/public/artists/*/albums/*/cover/*","/api/public/artists/*/avatar/*","/api/public/artists/*/cover/*","/api/public/artists/*/songs/*/*/audio","/api/public/artists/*/songs/*/*/profile-audio","/api/public/artists/*/songs/*/*/profile-cover","/api/public/artists/*/songs/*/*/profile-lyrics","/api/public/artists/*/songs/*/*/cover","/api/public/artists/*/songs/*/*/lyrics").permitAll()
                 .requestMatchers("/api/app/**").hasRole("CREATOR")
                 .anyRequest().denyAll())
             .exceptionHandling(errors -> errors.authenticationEntryPoint((request,response,error)->{

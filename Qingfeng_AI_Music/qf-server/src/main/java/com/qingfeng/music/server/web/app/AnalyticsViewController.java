@@ -338,6 +338,8 @@ public class AnalyticsViewController {
             // 充值明细：周期内全部订单（含未支付/失败），关联身份表给出账号信息，按时间倒序。
             body.put("recharges", template.query(
                     "SELECT " + (fullLists ? "p.id, " : "") + "p.creator_id, p.package_id, p.amount, p.currency, p.credits, p.status, p.created_at, "
+                            + "(SELECT s.country FROM site_event s WHERE s.creator_id=p.creator_id AND s.created_at<=p.created_at "
+                            + "AND s.country IS NOT NULL AND s.country<>'' ORDER BY s.created_at DESC, s.id DESC LIMIT 1) visit_country, "
                             + "COALESCE(g.email, o.email) email, COALESCE(g.display_name, o.display_name, a.display_name) name, o.phone_masked, "
                             + "CASE WHEN g.creator_id IS NOT NULL THEN 'GOOGLE' WHEN o.email IS NOT NULL AND o.email <> '' THEN 'OIDC_EMAIL' "
                             + "WHEN o.creator_id IS NOT NULL THEN 'OIDC_PHONE' WHEN a.creator_id IS NOT NULL THEN 'AUTHING' ELSE 'GUEST' END account_type "
@@ -352,6 +354,9 @@ public class AnalyticsViewController {
                         row.put("name", rs.getString("name"));
                         row.put("email", rs.getString("email"));
                         row.put("phoneMasked", rs.getString("phone_masked"));
+                        var visitCountry = rs.getString("visit_country");
+                        row.put("country", visitCountry);
+                        row.put("countryCode", visitCountry == null ? "" : AnalyticsDetailService.countryCode(visitCountry));
                         if (fullLists) row.put("orderId", rs.getString("id"));
                         row.put("packageId", rs.getString("package_id"));
                         row.put("amount", rs.getDouble("amount"));

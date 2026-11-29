@@ -53,6 +53,10 @@ public final class JdbcAutomaticCoverJobs {
     }
 
     public Optional<Job> claim(int dailyLimit, Instant now) {
+        return claim(dailyLimit,0,false,now);
+    }
+
+    public Optional<Job> claim(int dailyLimit,int imagesPerMinute,boolean deferAtDailyLimit,Instant now) {
         return tx.execute(status -> {
             // Serialize the daily provider-call budget across local workers and instances.
             db.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='COVER' FOR UPDATE", String.class);
@@ -100,7 +104,15 @@ public final class JdbcAutomaticCoverJobs {
             if (submission && db.queryForObject("""
                     SELECT COUNT(*) FROM task_event_outbox WHERE topic IN (?,?) AND published_at>=FROM_UNIXTIME(?)
                     """, Long.class, TOPIC, "music.cover.repair", now.truncatedTo(ChronoUnit.DAYS).getEpochSecond()) >= dailyLimit) {
-                skip(job, "DAILY_LIMIT");
+                if (deferAtDailyLimit) postpone(job,"DAILY_LIMIT",now.truncatedTo(ChronoUnit.DAYS).plus(1,ChronoUnit.DAYS));
+                else skip(job,"DAILY_LIMIT");
+                return Optional.empty();
+            }
+            if (submission && imagesPerMinute>0 && db.queryForObject("""
+                    SELECT COUNT(*) FROM task_event_outbox WHERE topic IN (?,?)
+                      AND published_at>=TIMESTAMPADD(SECOND,-60,CURRENT_TIMESTAMP)
+                    """,Long.class,TOPIC,"music.cover.repair")>=imagesPerMinute) {
+                postpone(job,"IMAGE_MINUTE_LIMIT",now.plusSeconds(2));
                 return Optional.empty();
             }
             int claimed = db.update("""
@@ -116,6 +128,11 @@ public final class JdbcAutomaticCoverJobs {
                     """, UUID.randomUUID().toString(), job.task());
             return claimed == 1 ? Optional.of(job) : Optional.empty();
         });
+    }
+
+    private void postpone(Job job,String reason,Instant until) {
+        db.update("UPDATE task_event_outbox SET last_error=?,next_attempt_at=? WHERE id=? AND state=?",
+            reason,java.sql.Timestamp.from(until),job.id(),job.state());
     }
 
     private void skip(Job job, String reason) {

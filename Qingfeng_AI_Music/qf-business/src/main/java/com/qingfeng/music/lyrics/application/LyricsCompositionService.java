@@ -38,7 +38,25 @@ public final class LyricsCompositionService {
     public interface QueuedComposition {
         LyricsApi.Revision compose(String owner, String work, String key, Command command, List<byte[]> photos);
     }
+    @FunctionalInterface
+    public interface QueueSubmission {
+        void submit(String owner, String work, String key, Command command);
+    }
     private QueuedComposition queuedComposition;
+    private QueueSubmission workflowSubmission;
+
+    public LyricsCompositionService withWorkflowSubmission(QueueSubmission submission) {
+        workflowSubmission = java.util.Objects.requireNonNull(submission);
+        return this;
+    }
+
+    /** A queued workflow resumes from its durable lyrics request on the next scan. */
+    public String startWorkflowLyrics(String owner, String work, long version, String key, String language) {
+        if (workflowSubmission == null) return compose(owner, work, version, key, language).id();
+        var command = new Command(version, language, "", null, new LyricsStructure(null, false), Mode.STANDARD, null);
+        workflowSubmission.submit(owner, work, key, command);
+        return null;
+    }
 
     public LyricsCompositionService withQueue(QueuedComposition queue) {
         queuedComposition = queue;

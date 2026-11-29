@@ -12,6 +12,9 @@ public interface MediaRepository extends com.qingfeng.music.media.api.MediaCapac
     void insert(Asset asset,String storageKey);
     Optional<Stored> find(String work,String id);
     List<Asset> list(String work);
+    default List<Stored> repairCandidates(String work,String task) {
+        return findGenerated(task).filter(row -> work.equals(row.asset().workId())).stream().toList();
+    }
     Optional<Stored> findGenerated(String task);
     default Optional<Stored> findGenerated(String task,String candidate){return candidate.equals("primary")?findGenerated(task):Optional.empty();}
     default Stored registerCandidate(Asset asset,String key,String task,long reserved,String candidate,com.qingfeng.music.generation.application.port.MusicProvider.AudioInfo source){
@@ -22,6 +25,10 @@ public interface MediaRepository extends com.qingfeng.music.media.api.MediaCapac
     Stored insertGenerated(Asset asset,String storageKey,String task);
     boolean reserve(String work,long bytes,long capacity);
     void release(String work,long bytes);
+    /** A cheap admission check. The registration transaction enforces the actual byte limit. */
+    boolean hasRoom(String work, long capacity);
+    Stored registerWithinCapacity(Asset asset, String key, String task, String candidate,
+            com.qingfeng.music.generation.application.port.MusicProvider.AudioInfo source, long capacity);
     /** 文件已经写完；实现必须原子登记、选用与结算容量。提交未知不能补偿删除。 */
     default Stored register(Asset asset,String key,String task,long reserved){
         Stored effective;

@@ -25,11 +25,14 @@ public final class AgentReadOnlyLookup {
             + "|能力清单|你(?:能|可以)(?:为我|帮我)?做什么|有什么功能"
             + "|(?:please )?(?:show|list)(?: me)? (?:available )?(?:features|capabilities)"
             + "|what can you do)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AUDIO = Pattern.compile(
+            "(?:(?:请|帮我|请帮我)?(?:查看|列出|显示|看看|看一下|查一下)(?:(?:当前|这个|这首|该|所选)(?:作品|歌曲)的?)?(?:全部|所有|历史|旧版)?音频(?:版本|候选)?(?:列表)?"
+            + "|(?:当前|这首|该)作品有哪些音频(?:版本)?|(?:please )?(?:show|list)(?: me)? (?:the )?(?:current song.s |this song.s )?(?:audio|audio versions))",Pattern.CASE_INSENSITIVE);
 
     public static String match(String message,List<Capability> capabilities,boolean includeCatalog) {
         if(message==null||message.length()>160)return null;
         String text=message.strip().replaceFirst("[。.!！?？]+$", "").strip();
-        String action=WORKS.matcher(text).matches()?"list_works":CREDITS.matcher(text).matches()?"get_credits":
+        String action=AUDIO.matcher(text).matches()?"list_audio":WORKS.matcher(text).matches()?"list_works":CREDITS.matcher(text).matches()?"get_credits":
             includeCatalog&&CAPABILITIES.matcher(text).matches()?"list_capabilities":null;
         if(action==null)return null;
         var matching=capabilities.stream().filter(c->action.equals(c.id())).toList();

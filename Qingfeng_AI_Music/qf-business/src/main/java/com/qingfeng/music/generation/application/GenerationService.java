@@ -16,6 +16,8 @@ public class GenerationService implements GenerationApi {
  public GenerationService(WorkApi works,LyricsApi lyrics,MusicProvider provider,TaskRepository repository,ExecutionRepository execution,boolean enabled){this(works,lyrics,provider,repository,execution,enabled,(o,w,k,t)->{});}
  public GenerationService(WorkApi works,LyricsApi lyrics,MusicProvider provider,TaskRepository repository,ExecutionRepository execution,boolean enabled,com.qingfeng.music.usage.UsageBudget budget){this.works=works;this.lyrics=lyrics;this.provider=provider;this.repository=repository;this.execution=execution;this.enabled=enabled;this.budget=budget;}
  private com.qingfeng.music.settings.MusicSettings settings;
+ private com.qingfeng.music.generation.application.port.GeneratedAudioArchive archive;
+ public GenerationService withArchive(com.qingfeng.music.generation.application.port.GeneratedAudioArchive value){archive=value;return this;}
  private AudioReferenceClips references=AudioReferenceClips.NONE;
  public GenerationService withAudioReferences(AudioReferenceClips clips){references=Objects.requireNonNull(clips);return this;}
  public GenerationService withSettings(com.qingfeng.music.settings.MusicSettings value){settings=value;return this;}
@@ -36,7 +38,7 @@ public class GenerationService implements GenerationApi {
  }
  private void available(){
   if(!enabled||!provider.isConfigured())throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","音乐生成暂不可用，内容已保留，尚未提交生成。");
-  provider.checkAdmission();
+  MusicAccounts.of(provider).checkAdmission();
  }
  private MusicProvider.Request request(WorkApi.Work work,LyricsApi.Revision revision,com.qingfeng.music.settings.MusicSettings.Direction direction){
   return direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),work.style(),work.vocalGender()):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),direction.effectiveVoice(work.vocalGender()),direction.negativeTags(),true);
@@ -80,7 +82,7 @@ public class GenerationService implements GenerationApi {
   String voice=direction==null?w.vocalGender():direction.effectiveVoice(arrangement==null?w.vocalGender():arrangement.preferences().vocalGender());
   provider.validate(direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),w.style(),voice):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),voice,direction.negativeTags(),true));
   Instant now=Instant.now();
-  String id=UUID.randomUUID().toString();var task=checked(repository.insertOrRead(new Task(id,work,revisionId,w.version(),key,revision.title(),revision.lyrics(),w.style(),provider.name(),GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),voice)),revisionId);
+  String id=UUID.randomUUID().toString();var task=checked(repository.insertOrRead(new Task(id,work,revisionId,w.version(),key,revision.title(),revision.lyrics(),w.style(),MusicAccounts.of(provider).select(id),GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),voice)),revisionId);
   if(task.id().equals(id)){
    if(clip!=null)references.freeze(id,clip);
    if(settings!=null)settings.snapshot(id,direction);
@@ -95,6 +97,10 @@ public class GenerationService implements GenerationApi {
    throw new DomainException("REQUEST_KEY_CONFLICT","该请求标识已用于另一种参考设置，请核对原任务。");
   return task;
  }
+ @Override public Optional<Task> findRequest(String owner,String work,String key){
+  works.get(owner,work);
+  return repository.findRequest(work,key);
+ }
  public List<Task> list(String owner,String work){works.get(owner,work);return repository.list(work);}
  public Task closeChecking(String owner,String work,String id,boolean acknowledge){
   works.get(owner,work);
@@ -104,8 +110,13 @@ public class GenerationService implements GenerationApi {
   if(!execution.closeChecking(work,id,Instant.now()))throw new DomainException("CHECKING_CLOSE_CONFLICT","目前不能结束等待：请至少等待3分钟；已取得平台任务编号的任务会继续自动查询。请刷新状态。");
   return repository.findRequest(work,task.requestKey()).orElseThrow();
  }
- @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
- public void retryArchive(String owner,String work,String task){works.get(owner,work);budget.reserveArchiveRetry();if(!execution.retryArchive(work,task,Instant.now()))throw new DomainException("ARCHIVE_RETRY_CONFLICT","该任务不支持仅重试音频保存，请刷新状态");}
+ public void retryArchive(String owner,String work,String task) {
+  works.get(owner,work);
+  boolean succeeded = repository.list(work).stream().anyMatch(row -> row.id().equals(task) && row.status()==GenerationStatus.SUCCEEDED);
+  if (succeeded && (archive==null || !archive.needsRepair(work,task)))
+   throw new DomainException("ARCHIVE_RETRY_CONFLICT","音频已完整保存，无需恢复。");
+  budget.retryArchive(() -> succeeded ? execution.repairArchive(work,task,Instant.now()) : execution.retryArchive(work,task,Instant.now()));
+ }
  public Task cancel(String owner,String work,String id){
   works.get(owner,work);
   var task=repository.list(work).stream().filter(t->t.id().equals(id)).findFirst().orElseThrow(()->new DomainException("TASK_NOT_FOUND","生成任务不存在"));

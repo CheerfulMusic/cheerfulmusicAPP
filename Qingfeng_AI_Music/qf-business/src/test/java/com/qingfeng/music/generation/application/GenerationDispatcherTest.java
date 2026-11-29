@@ -50,7 +50,8 @@ class GenerationDispatcherTest {
 
     @Test void invalidBudgetsFailBeforeStartingThreadsAndClosedDispatcherCannotRestart() {
         assertThrows(IllegalArgumentException.class, () -> new GenerationDispatcher(p -> {}, Duration.ZERO, 1, 1, 1));
-        assertThrows(IllegalArgumentException.class, () -> new GenerationDispatcher(p -> {}, Duration.ofSeconds(1), 0, 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> new GenerationDispatcher(p -> {}, Duration.ofSeconds(1), -1, 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> new GenerationDispatcher(p -> {}, Duration.ofSeconds(1), 0, 0, 0));
         assertThrows(IllegalArgumentException.class, () -> new GenerationDispatcher(p -> {}, Duration.ofSeconds(1), 1, 17, 1));
         var dispatcher = new GenerationDispatcher(p -> {}, Duration.ofSeconds(1), 1, 1, 1);
         dispatcher.close();dispatcher.close();

@@ -1,3 +1,4 @@
+import { diagnosticToken } from '../../shared/analytics/diagnostic-consent'
 import { apiUrl } from '../../shared/http/api-client'
 
 export type InviteStatus = { enabled: boolean; admitted: boolean; csrfToken: string; expiresAt: string }
@@ -8,7 +9,7 @@ async function call(path: string, csrfToken?: string, code?: string): Promise<Re
   try {
     const response = await fetch(apiUrl('public/invite/' + path), {
       method: code === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(10000),
-      headers: { Accept: 'application/json', ...(code === undefined ? {} : { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrfToken! }) },
+      headers: { Accept: 'application/json', ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(code === undefined ? {} : { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrfToken! }) },
       ...(code === undefined ? {} : { body: JSON.stringify({ code }) }),
     })
     const raw = await response.text()

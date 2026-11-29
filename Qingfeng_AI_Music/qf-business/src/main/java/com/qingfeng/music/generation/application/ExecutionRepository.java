@@ -15,12 +15,13 @@ public interface ExecutionRepository {
     default Optional<Execution> claim(String provider, String token, Instant now, Instant until) {
         return claim(provider, token, now, until, Phase.ANY, 3);
     }
-    /** 在短事务内原子领取；排队任务的有效租约也占用在途名额，防止并发超发。 */
+    /** 领取排队任务时占用在途名额。归档租约与尝试记录一同创建，结束归档时一同结算。 */
     Optional<Execution> claim(String provider, String token, Instant now, Instant until,
                               Phase phase, int maxInFlight);
     void release(String task, String token);
     boolean renew(String provider,String task,String token,Instant now,Instant until);
     boolean startSubmission(String task, String token, Instant now);
+    default boolean deferUnaccepted(String task,String token,String code,Instant now,Instant next){return false;}
     void accepted(String task, String externalId, Instant now, Instant next);
     void unknown(String task, String token, String code, Instant now);
     void running(String task, String token, int failures, String code, Instant now, Instant next);
@@ -30,6 +31,7 @@ public interface ExecutionRepository {
     void archiveFailed(String task, String token, int attempts, boolean terminal, Instant now, Instant next);
     void succeeded(String task, String token, String asset, Instant now);
     void failed(String task, String token, String code, Instant now);
+    default boolean repairArchive(String work,String task,Instant now){return false;}
     boolean retryArchive(String work, String task, Instant now);
     default boolean closeChecking(String work,String task,Instant now){return false;}
     String attempt(String task, String phase, Instant now);

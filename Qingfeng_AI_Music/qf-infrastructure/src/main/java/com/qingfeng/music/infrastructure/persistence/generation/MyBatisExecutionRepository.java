@@ -8,6 +8,11 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     private final ExecutionMapper mapper;
     public MyBatisExecutionRepository(ExecutionMapper mapper) { this.mapper=mapper; }
     private boolean mysql;
+    private boolean sharedAccountLimits;
+    public MyBatisExecutionRepository shareVocalAccountLimits(boolean value) {
+        sharedAccountLimits=value;
+        return this;
+    }
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
     private org.springframework.transaction.support.TransactionTemplate transactions;
     private org.springframework.transaction.support.TransactionTemplate claimTransactions;
@@ -41,20 +46,32 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             boolean submitting=phase==Phase.SUBMIT || phase==Phase.ANY;
             // Readers share the legacy lease gate. Only new submissions serialize capacity decisions.
             boolean shared=mysql && !submitting;
-            String gate=shared ? mapper.sharedGate(provider,token,now) : mapper.claimGate(provider,token,now);
-            if(gate==null){
-                mapper.ensureProvider(provider);
-                if(mapper.claimGate(provider,token,now)==null)return Optional.empty();
-            }
-            boolean allowSubmission=submitting && mapper.inFlight(provider,now)<maxInFlight;
+            boolean grouped = submitting && sharedAccountLimits && com.qingfeng.music.generation.application.MusicAccounts.isSuno(provider);
+            String account = grouped ? com.qingfeng.music.generation.application.MusicAccounts.musicQueue(provider) : provider;
+            if (!account.equals(provider) && !gate(account,token,now,false)) return Optional.empty();
+            if (!gate(provider,token,now,shared)) return Optional.empty();
+            int occupied = submitting ? mapper.inFlight(account,now) : 0;
+            if (grouped) occupied += mapper.inFlight(com.qingfeng.music.generation.application.MusicAccounts.vocalQueue(account),now);
+            boolean allowSubmission=submitting && occupied<maxInFlight;
             if(!allowSubmission && phase==Phase.SUBMIT)return Optional.empty();
             if(!allowSubmission && phase==Phase.ANY)candidates=mapper.candidates(provider,now,phase.name(),false);
             for(String id:candidates) if(mapper.claim(id,provider,phase.name(),allowSubmission,token,now,until)==1) {
                 var row=mapper.find(id);
+                if ("SAVING".equals(row.status)) {
+                    // The task row is locked by this claim. Its new lease owns exactly one archive attempt.
+                    mapper.interruptArchiveAttempts(id, now);
+                    mapper.attempt(token, id, "ARCHIVE", now);
+                }
                 return Optional.of(new Execution(MyBatisTaskRepository.toTask(row),row.providerTaskId,row.audioUrl,row.submitAttempts,row.archiveAttempts,row.queryFailures,token));
             }
             return Optional.empty();
         });
+    }
+    private boolean gate(String queue,String token,Instant now,boolean shared) {
+        String held=shared ? mapper.sharedGate(queue,token,now) : mapper.claimGate(queue,token,now);
+        if (held!=null) return true;
+        mapper.ensureProvider(queue);
+        return mapper.claimGate(queue,token,now)!=null;
     }
     public void release(String task,String token) { mapper.release(task,token); }
     public boolean renew(String provider,String task,String token,Instant now,Instant until){return mapper.renewTask(task,token,now,until)==1;}
@@ -63,6 +80,9 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     public MyBatisExecutionRepository withPermitReset(Runnable reset) {
         resetMusicPermits=reset;
         return this;
+    }
+    public boolean deferUnaccepted(String task,String token,String code,Instant now,Instant next){
+        return mapper.deferUnaccepted(task,token,code,now,next)==1;
     }
     public void accepted(String task,String external,Instant now,Instant next) {
         if(mapper.accepted(task,external,now,next)==1)return;
@@ -79,19 +99,35 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     public void review(String task,String token,String code,Instant now,Instant next){mapper.review(task,token,code,now,next);}
     public void saving(String task,String token,String url,Instant now) { mapper.saving(task,token,url,now); }
     public void refreshAudioUrl(String task,String token,String url){mapper.refreshUrl(task,token,url);}
-    public void archiveFailed(String task,String token,int attempts,boolean terminal,Instant now,Instant next) { mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next); }
+    public void archiveFailed(String task,String token,int attempts,boolean terminal,Instant now,Instant next) {
+        if (transactions==null) { mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next); return; }
+        transactions.executeWithoutResult(tx -> {
+            if (mapper.archiveFailed(task,token,attempts,terminal?"FAILED":"SAVING",now,next)==1)
+                mapper.finishArchiveAttempt(task,token,terminal?"FAILED":"RETRY","AUDIO_ARCHIVE_FAILED",now);
+        });
+    }
     public void succeeded(String task,String token,String asset,Instant now) {
-        if(transactions==null||lyricFreeAllowance==null){mapper.succeeded(task,token,asset,now);return;}
+        if (transactions==null) { mapper.succeeded(task,token,asset,now); return; }
         transactions.executeWithoutResult(tx->{
+            if (lyricFreeAllowance==null) {
+                if (mapper.succeeded(task,token,asset,now)==1)
+                    mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);
+                return;
+            }
             var owners=jdbc.query("SELECT w.owner_id,t.work_id FROM generation_task t JOIN music_work w ON w.id=t.work_id WHERE t.id=?",
                 (rs,n)->new String[]{rs.getString(1),rs.getString(2)},task);
             if(owners.size()!=1)throw new IllegalStateException("Music task owner missing");
             var row=owners.get(0);
             lockCreator(row[0]);
             jdbc.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='LYRICS' FOR UPDATE",String.class);
+            if(mapper.finishRepair(task,token,asset,now)==1){
+                mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);
+                return;
+            }
             if(mapper.succeeded(task,token,asset,now)==1){
                 lyricFreeAllowance.grantMusic(row[0],row[1],task);
                 automaticCover.accept(task);
+                mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);
             }
         });
     }
@@ -111,6 +147,7 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     }
     /** 以 creator 行的排他锁作为任务失败事务的第一把锁，与 cancelMusic / 账本保持一致。 */
     private void lockCreator(String owner){ if(owner!=null && !owner.isBlank()) jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner); }
+    public boolean repairArchive(String work,String task,Instant now) { return mapper.repair(work,task,now)==1; }
     public boolean retryArchive(String work,String task,Instant now) { return mapper.retry(work,task,now)==1; }
     public boolean closeChecking(String work,String task,Instant now){return mapper.closeChecking(work,task,now,now.minusSeconds(180))==1;}
     public String attempt(String task,String phase,Instant now) { String id=UUID.randomUUID().toString();mapper.attempt(id,task,phase,now);return id; }

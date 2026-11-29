@@ -51,6 +51,7 @@ public final class AvatarGenerationService {
             if(count!=null && count>=dailyLimit) throw new DomainException("AVATAR_DAILY_LIMIT","头像生成次数已达上限，请稍后再试。");
             String id=UUID.randomUUID().toString(); String expected=avatars.current(owner).version();
             // The task and debit commit together under the creator lock; request replay never charges again.
+            com.qingfeng.music.credits.CreationSpending.consume(owner,null,key,com.qingfeng.music.credits.CreationSpending.Item.AVATAR,AVATAR_COST);
             credits.debit(owner,AVATAR_COST,reference(id));
             db.update("INSERT INTO avatar_generation_task (id,creator_id,request_key,prompt,expected_version,status,created_at,updated_at) VALUES (?,?,?,?,?,'SUBMITTING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",id,owner,key,direction,expected);
             return new Task(id,owner,key,direction,expected,"SUBMITTING",null);

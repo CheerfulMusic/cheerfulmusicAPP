@@ -58,6 +58,8 @@ public final class JdbcUsageBudget implements UsageBudget {
         boolean free=kind==Kind.LYRICS&&lyricFreeAllowance!=null&&lyricFreeAllowance.reserve(owner,work,key);
         long cost=free?0:pricing.cost(priced);
         if(approval!=null)approval.checkCharge(owner,work,key,kind,cost);
+        com.qingfeng.music.credits.CreationSpending.consume(owner,work,key,
+                com.qingfeng.music.credits.CreationSpending.Item.valueOf(kind.name()),cost);
         if(free)return;
         credits.debit(owner,cost,reference(kind,work,key));
         // 消费流水目前只覆盖歌词生成；歌曲生成沿用原有记账口径，不在本次改动范围内。
@@ -102,6 +104,9 @@ public final class JdbcUsageBudget implements UsageBudget {
             charge(owner,work,key,kind);
             jdbc.update("INSERT INTO model_usage_reservation(kind,work_id,request_key,owner_id,usage_day,created_at) VALUES(?,?,?,?,?,?)",kind.name(),work,key,owner,java.sql.Date.valueOf(day),Timestamp.from(clock.instant()));
         });
+    }
+    @Override public void retryArchive(java.util.function.BooleanSupplier transition) {
+        transactions.executeWithoutResult(tx -> UsageBudget.super.retryArchive(transition));
     }
     @Override
     public void reserveArchiveRetry() {

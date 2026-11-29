@@ -5,6 +5,7 @@ import com.qingfeng.music.agent.api.SongCard;
 import com.qingfeng.music.agent.application.AgentToolHandler;
 import com.qingfeng.music.agent.application.SongCardProjector;
 import com.qingfeng.music.common.exception.DomainException;
+import com.qingfeng.music.credits.ConfirmedCreation;
 import com.qingfeng.music.generation.application.SectionEditingService;
 import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.lyrics.api.LyricsApi.Revision;
@@ -55,6 +56,13 @@ public class ModifySectionHandler implements AgentToolHandler {
         Revision revision = AgentCreationSupport.selected(lyrics, creatorId, workId, null, AgentCreationSupport.snapshot(ctx));
         if (revision == null) {
             throw new DomainException("NO_LYRICS", "请先确认歌词，再局部修改。");
+        }
+        var approval = ConfirmedCreation.current();
+        if (approval != null) {
+            approval.checkTarget(creatorId, workId, revision.id(), work.version());
+            if (!selection.assetId().equals(approval.assetId())) {
+                throw new DomainException("AGENT_QUOTE_STALE", "所选音频版本已变化，请重新报价并确认。");
+            }
         }
         if (!media.matchesGenerationRevision(creatorId, workId, selection.assetId(), revision.id()))
             throw new DomainException("INVALID_SECTION_SOURCE", "当前歌词与选定音频不匹配，请选择对应版本后再修改音频片段。");

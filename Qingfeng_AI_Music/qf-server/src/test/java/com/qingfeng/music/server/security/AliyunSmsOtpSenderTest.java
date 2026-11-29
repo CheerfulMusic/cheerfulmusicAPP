@@ -11,6 +11,17 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AliyunSmsOtpSenderTest {
+    @Test void usRouteRequiresItsOwnNumericSenderAndKeepsOtherRegionsOnTheirExistingRoute()throws Exception {
+        var policy=new SmsDestinationPolicy(true,true,true,false,true,"US,GB");var wire=new Wire();
+        assertThrows(IllegalStateException.class,()->new AliyunSmsOtpSender(client("ap-southeast-1",new Wire()),null,"Cheerful","3790","","",policy));
+        assertThrows(IllegalStateException.class,()->new AliyunSmsOtpSender.UsRoute("Cheerful",""));
+        try(var sender=new AliyunSmsOtpSender(client("ap-southeast-1",wire),null,"Cheerful","3790","","",policy,new AliyunSmsOtpSender.UsRoute("12025550199",""))) {
+            sender.send("12025550123","123456");var us=fields(wire.sent.get(0));
+            assertEquals("12025550199",us.get("From"));assertEquals("12025550123",us.get("To"));assertFalse(us.containsKey("ChannelId"));
+            sender.send("447400123123","123456");var gb=fields(wire.sent.get(1));
+            assertEquals("Cheerful",gb.get("From"));assertEquals("3790",gb.get("ChannelId"));
+        }
+    }
     private static final SmsDestinationPolicy GB=new SmsDestinationPolicy(true,true,true,false,true,"GB");
     private static final SmsDestinationPolicy CN=new SmsDestinationPolicy(true,false,true,true,false,"");
     private static final class Wire extends IHttpClient {

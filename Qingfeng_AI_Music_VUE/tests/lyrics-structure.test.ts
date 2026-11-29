@@ -44,7 +44,7 @@ it('sends structural choices as distinct API fields together with language and r
   const fetch=vi.fn(async (url:unknown)=>Response.json(String(url).endsWith('/csrf')?{token:'csrf'}:String(url).endsWith('/session')?{creatorId:'owner'}:{id:'revision',workId:'work',workVersion:0,title:'song',lyrics:'lyrics',confirmed:false}))
   vi.stubGlobal('fetch',fetch)
   await generateLyrics('work',0,crypto.randomUUID(),'mixed','保留原话','base',{templateId:'ABCD',chorusFirst:true})
-  const call=fetch.mock.calls.find(([url])=>String(url).endsWith('/generate'))!
+  const call=fetch.mock.calls.find(([url])=>String(url).endsWith('/generate/submit'))!
   const init=(call as unknown as [string,RequestInit])[1]
   expect(JSON.parse(String(init.body))).toMatchObject({language:'mixed',instructions:'保留原话',baseRevisionId:'base',templateId:'ABCD',chorusFirst:true})
   const custom:LyricsStructure={templateId:'CUSTOM',chorusFirst:false,customSections:['Verse','Chorus','Bridge','Chorus']}

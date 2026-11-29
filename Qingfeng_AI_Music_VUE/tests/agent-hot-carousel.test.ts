@@ -56,7 +56,7 @@ it('browses the public chart in both directions, loads later pages once and keep
   await next().trigger('click')
   expect(title()).toBe(a.song.title)
   expect(view.get('.hot-featured-copy small').text()).toBe(a.stageName)
-  expect(view.get('.hot-featured > img').attributes('src')).toContain('/artists/artist-a/songs/a/1/cover?cover=v2')
+  expect(view.get('.hot-featured > img').attributes('src')).toContain('/discover/songs/a/1/cover?cover=v2')
   expect(view.get('li .hot-rank').text()).toBe('01')
   expect(view.get('li strong').text()).toBe(top)
   await next().trigger('keydown', { key: 'ArrowRight' })
@@ -83,8 +83,8 @@ it('queues versioned public audio and counts each release only after playback st
   await next().trigger('click')
   await play()
   expect(player.tracks.map(track => track.audio)).toEqual([
-    '/api/public/artists/artist-play-a/songs/play-a/4/audio',
-    '/api/public/artists/artist-play-b/songs/play-b/7/audio',
+    '/api/public/discover/songs/play-a/4/audio',
+    '/api/public/discover/songs/play-b/7/audio',
   ])
   expect(player.toggle).toHaveBeenCalledWith(player.tracks[0])
   player.current = player.tracks[0]!

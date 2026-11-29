@@ -23,6 +23,15 @@ beforeEach(() => {
   api.get.mockResolvedValue(snapshot()); api.public.mockResolvedValue(snapshot()); api.sync.mockResolvedValue(snapshot())
 })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks() })
+it('keeps Discover lyrics in the same publication scope as the audio', () => {
+  expect(lyricsSource('/api/public/discover/songs/release/4/audio')).toEqual({
+    kind: 'public', path: 'public/discover/songs/release/4/lyrics',
+  })
+  expect(lyricsSource('/api/public/artists/person/songs/release/4/profile-audio')).toEqual({
+    kind: 'public', path: 'public/artists/person/songs/release/4/profile-lyrics',
+  })
+})
+
 it('follows exact singing boundaries, pause and seek without showing provenance', async () => {
   mount(); await flush(); expect(document.body.textContent).toContain('前奏…')
   player.time = 10; await flush(); expect(document.body.textContent).toContain('第一句唱词')

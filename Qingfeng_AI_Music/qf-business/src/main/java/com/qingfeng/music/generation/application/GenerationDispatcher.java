@@ -44,13 +44,14 @@ public final class GenerationDispatcher implements AutoCloseable {
         validateWorkers(submissions);
         validateWorkers(queries);
         validateWorkers(archives);
+        if (submissions + queries + archives == 0) throw new IllegalArgumentException("至少启用一个音乐执行阶段");
         this.submissions = submissions;
         this.queries = queries;
         this.archives = archives;
     }
 
     private static void validateWorkers(int count) {
-        if (count < 1 || count > 16) throw new IllegalArgumentException("每个音乐执行阶段的线程数须在1到16之间");
+        if (count < 0 || count > 16) throw new IllegalArgumentException("每个音乐执行阶段的线程数须在0到16之间");
     }
 
     public synchronized void start() {
@@ -63,6 +64,7 @@ public final class GenerationDispatcher implements AutoCloseable {
     }
 
     private void startPool(ExecutionRepository.Phase phase, int workers) {
+        if (workers == 0) return;
         var sequence = new AtomicInteger();
         var pool = new ScheduledThreadPoolExecutor(workers, runnable -> {
             var thread = new Thread(runnable, "music-" + phase.name().toLowerCase(java.util.Locale.ROOT)

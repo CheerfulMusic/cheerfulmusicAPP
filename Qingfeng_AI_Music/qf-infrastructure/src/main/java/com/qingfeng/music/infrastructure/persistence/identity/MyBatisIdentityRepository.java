@@ -9,6 +9,7 @@ public class MyBatisIdentityRepository implements IdentityRepository {
     public MyBatisIdentityRepository(IdentityMapper mapper) { this.mapper = mapper; }
     public void create(String id, String hash, Instant now, Instant expires) { mapper.insertCreator(id, now); mapper.insertSession(hash,id,expires); }
     public Optional<String> findCreator(String hash, Instant now) { return Optional.ofNullable(mapper.find(hash, now)); }
+    @Override public Optional<com.qingfeng.music.identity.api.IdentityApi.DiagnosticIdentity> findCreatorAndDiagnostic(String hash,String diagnosticHash,Instant now){var row=mapper.findDiagnostic(hash,diagnosticHash,now);return row==null?Optional.empty():Optional.of(new com.qingfeng.music.identity.api.IdentityApi.DiagnosticIdentity((String)row.get("creator_id"),(String)row.get("subject_id")));}
     public void addSession(String creator,String hash,Instant expires){mapper.insertSession(hash,creator,expires);}
     public boolean lockCreator(String creator){return mapper.lockCreator(creator)!=null;}
     public Optional<String> googleCreator(String hash){return Optional.ofNullable(mapper.googleCreator(hash));}

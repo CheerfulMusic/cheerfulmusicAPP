@@ -305,10 +305,27 @@ class GateTests(unittest.TestCase):
             ({**scripts, path: b"SELECT 1;"}, "Module migration source changed"),
             ({name: data for name, data in scripts.items() if name != path}, "Incomplete module"),
             ({**scripts, "db/operations/V7__extra.sql": b"SELECT 1;"}, "Unexpected module"),
+            ({**scripts, gate.DIAGNOSTIC_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, "db/observability/V2__extra.sql": b"SELECT 1;"}, "Unexpected module"),
             ({"db/preview/V1__demo.sql": b"SELECT 1;"}, "alternate migration"),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(gate.GateError, message):
                 gate.inspect_artifact(self.jar(module_sql=wrong))
+
+    def test_previous_module_set_remains_valid_for_approved_rollback(self):
+        resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
+        for previous in (
+            gate.LEGACY_MODULE_MIGRATIONS,
+            gate.LEGACY_MODULE_MIGRATIONS | {gate.DIAGNOSTIC_MODULE_MIGRATION},
+            gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION},
+            gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION, gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
+        ):
+            with self.subTest(module_count=len(previous)):
+                scripts = {name: (resources / name).read_bytes() for name in previous}
+                jar = self.jar(module_sql=scripts)
+                contract, pin, value = self.contract(jar)
+                self.assertEqual(previous, value["moduleMigrations"].keys())
+                gate.verify_contract(jar, contract, pin, "a" * 40)
 
     def test_truncated_outer_jar_rejected(self):
         jar=self.jar(); jar.write_bytes(jar.read_bytes()[:80])
@@ -333,9 +350,19 @@ class GateTests(unittest.TestCase):
             (ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources/db/migration").glob("V*__*.sql")}
         self.assertEqual("49", gate.verify_migration_set(migrations)["lyricsPreparationVersion"])
         self.assertEqual("50", gate.verify_migration_set(migrations)["discoverShelvesVersion"])
+        old_quote_chain = {name: digest for name, digest in migrations.items()
+                           if name not in ("V60__song_finalization.sql", "V61__image_moderation.sql", "V63__creation_quotes.sql")}
+        with self.assertRaises(gate.GateError):
+            gate.verify_migration_set({**migrations, "V61__unreviewed.sql": migrations["V63__creation_quotes.sql"]})
+        with self.assertRaises(gate.GateError):
+            gate.verify_migration_set({k: v for k, v in migrations.items() if k != "V61__image_moderation.sql"})
+        old_quote_chain["V60__creation_quotes.sql"] = migrations["V63__creation_quotes.sql"]
+        with self.assertRaises(gate.GateError):
+            gate.verify_migration_set(old_quote_chain)
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V63__creation_quotes.sql", "63", "creationQuoteVersion"),
             ("V62__summit_check_in.sql", "62", "summitCheckInVersion"),
             ("V61__image_moderation.sql", "61", "imageModerationVersion"),
             ("V60__song_finalization.sql", "60", "songFinalizationVersion"),

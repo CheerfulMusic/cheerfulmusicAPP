@@ -185,3 +185,110 @@ export async function renderInternationalSongPoster(input: InternationalPosterIn
   return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob)
     : reject(new Error('The poster could not be generated. Try again or copy the link.')), 'image/png'))
 }
+
+export interface SongShareCardInput {
+  title: string
+  artist?: string
+  cover: string
+  link: string
+  scanLabel?: string
+}
+
+function artworkColors(cover: HTMLImageElement): [string, string] {
+  const sample = document.createElement('canvas')
+  sample.width = sample.height = 20
+  const context = sample.getContext('2d', { willReadFrequently: true })
+  if (!context) return ['#f2c8b7', '#a24d54']
+  context.drawImage(cover, 0, 0, sample.width, sample.height)
+  const { data } = context.getImageData(0, 0, sample.width, sample.height)
+  let red = 0, green = 0, blue = 0, sum = 0
+  for (let i = 0; i < data.length; i += 4) {
+    const [r, g, b, alpha] = [data[i], data[i + 1], data[i + 2], data[i + 3]]
+    const color = Math.max(r, g, b) - Math.min(r, g, b)
+    const weight = alpha * (16 + color * color)
+    red += r * weight
+    green += g * weight
+    blue += b * weight
+    sum += weight
+  }
+  if (!sum) return ['#f2c8b7', '#a24d54']
+  const channels = [red / sum, green / sum, blue / sum]
+  const blend = (base: number[], amount: number) => `rgb(${channels.map((channel, i) => Math.round(base[i] * (1 - amount) + channel * amount)).join(', ')})`
+  return [blend([255, 230, 213], .55), blend([54, 27, 44], .66)]
+}
+
+export async function renderSongShareCard(input: SongShareCardInput): Promise<Blob> {
+  const [cover, logo] = await Promise.all([
+    image(input.cover || '/brand/share-default-cover.png').catch(() => image('/brand/share-default-cover.png')),
+    image('/brand/logo-symbol.svg').catch(() => null),
+    document.fonts?.ready,
+  ])
+  const canvas = document.createElement('canvas')
+  canvas.width = 1080
+  canvas.height = 1920
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Could not create the song card.')
+  const ctx = context
+
+  const colors = artworkColors(cover)
+  const background = ctx.createLinearGradient(0, 0, 880, canvas.height)
+  background.addColorStop(0, colors[0])
+  background.addColorStop(1, colors[1])
+  ctx.fillStyle = background
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+  function roundedPath(x: number, y: number, width: number, height: number, radius: number) {
+    ctx.beginPath()
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, width, height, radius)
+    else ctx.rect(x, y, width, height)
+  }
+
+  ctx.save()
+  ctx.shadowColor = '#15102055'
+  ctx.shadowBlur = 70
+  ctx.shadowOffsetY = 28
+  ctx.fillStyle = '#fff8ee'
+  roundedPath(108, 220, 864, 1458, 56)
+  ctx.fill()
+  ctx.restore()
+
+  const left = 150
+  const width = 780
+  ctx.textBaseline = 'top'
+  if (logo) ctx.drawImage(logo, left, 270, 47, 42)
+  ctx.fillStyle = '#261d28'
+  ctx.font = `650 36px ${font}`
+  ctx.fillText('Cheerful Music', logo ? left + 64 : left, 272)
+
+  ctx.save()
+  roundedPath(left, 344, width, width, 34)
+  ctx.clip()
+  const side = Math.min(cover.naturalWidth, cover.naturalHeight)
+  ctx.drawImage(cover, (cover.naturalWidth - side) / 2, (cover.naturalHeight - side) / 2, side, side,
+    left, 344, width, width)
+  ctx.restore()
+
+  const measure = (text: string) => ctx.measureText(text).width
+  ctx.font = `750 69px ${font}`
+  const title = textLines(input.title, measure, width, 3)
+  title.forEach((line, index) => ctx.fillText(line, left, 1170 + index * 81))
+  ctx.fillStyle = '#645563'
+  ctx.font = `450 39px ${font}`
+  const [artist] = textLines(input.artist ?? '', measure, width, 1)
+  if (artist) ctx.fillText(artist, left, 1170 + title.length * 81 + 11)
+
+  ctx.fillStyle = '#e8d8dc'
+  ctx.fillRect(left, 1495, width, 2)
+  ctx.fillStyle = '#81423e'
+  ctx.font = `650 34px ${font}`
+  ctx.fillText(input.scanLabel || 'Scan to listen', left, 1534, 610)
+  ctx.fillStyle = '#645563'
+  ctx.font = `450 27px ${font}`
+  ctx.fillText('cheerfulmusic.com', left, 1584)
+
+  const qr = document.createElement('canvas')
+  await QRCode.toCanvas(qr, input.link, { width: 128, margin: 4, errorCorrectionLevel: 'M' })
+  ctx.drawImage(qr, left + width - qr.width, 1522)
+  return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob)
+    : reject(new Error('Could not create the song card.')), 'image/png'))
+}

@@ -82,7 +82,7 @@ final class PublicDiscoverDocuments {
         }
         String canonical = origin + path(song, english);
         String artistPath = "/artist/" + song.artistId();
-        String media = "/api/public/artists/" + song.artistId() + "/songs/" + song.id() + "/" + song.version();
+        String media = "/api/public" + path(song, false);
         String image = origin + (song.hasCover() ? media + "/cover" : "/brand/share-default-cover.png");
         String thumbnail = origin + "/api/public" + path(song, false) + "/thumbnail.png"
                 + (song.coverVersion() == null ? "" : "?v=" + song.coverVersion());

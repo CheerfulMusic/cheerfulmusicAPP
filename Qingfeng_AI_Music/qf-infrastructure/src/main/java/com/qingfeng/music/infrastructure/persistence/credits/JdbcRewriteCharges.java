@@ -53,6 +53,7 @@ public final class JdbcRewriteCharges implements RewriteCharges {
             // freePerDay：-1 永久免费；0 无免费额度（全部按积分收费）；正数表示前 N 次免费。
             boolean free = !pricing.enabled() || freePerDay < 0 || quota.consume(owner, DailyQuota.REWRITE, freePerDay);
             long cost = free ? 0L : pricing.cost(CreditsPricing.Kind.REWRITE);
+            com.qingfeng.music.credits.CreationSpending.consume(owner,null,requestKey,com.qingfeng.music.credits.CreationSpending.Item.REWRITE,cost);
             if (!free) credits.debit(owner, cost, CreditReferences.of("rewrite", owner, requestKey));
             jdbc.update("INSERT INTO rewrite_consumption(id,creator_id,request_key,amount,charged,status,refunded,created_at,updated_at) VALUES(?,?,?,?,?,'RESERVED',0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
                 UUID.randomUUID().toString(), owner, requestKey, cost, free ? 0 : 1);

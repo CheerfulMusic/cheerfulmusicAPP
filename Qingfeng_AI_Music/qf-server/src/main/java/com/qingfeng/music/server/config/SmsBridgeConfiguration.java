@@ -24,7 +24,8 @@ public class SmsBridgeConfiguration {
         if(!overseas&&!cn)throw new IllegalStateException("No SMS delivery provider configured");
         DefaultAcsClient international=overseas?AliyunSmsOtpSender.client("ap-southeast-1",value(env,prefix+"international.access-key-id"),value(env,prefix+"international.access-key-secret")):null;
         DefaultAcsClient mainland=cn?AliyunSmsOtpSender.client("cn-hangzhou",value(env,prefix+"cn.access-key-id"),value(env,prefix+"cn.access-key-secret")):null;
-        return new AliyunSmsOtpSender(international,mainland,value(env,prefix+"international.sender-id"),env.getProperty(prefix+"international.channel-id",""),value(env,prefix+"cn.sign-name"),value(env,prefix+"cn.template-code"),destinations);
+        return new AliyunSmsOtpSender(international,mainland,value(env,prefix+"international.sender-id"),env.getProperty(prefix+"international.channel-id",""),value(env,prefix+"cn.sign-name"),value(env,prefix+"cn.template-code"),destinations,
+            new AliyunSmsOtpSender.UsRoute(value(env,prefix+"international.sender-id-us"),value(env,prefix+"international.channel-id-us")));
     }
     @Bean SmsBridgeService smsBridgeService(Environment env,SmsOtpSender sender,SmsDestinationPolicy destinations){
         String p="qingfeng.auth.sms-bridge.";

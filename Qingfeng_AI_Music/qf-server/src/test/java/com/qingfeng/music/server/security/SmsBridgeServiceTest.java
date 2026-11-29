@@ -72,4 +72,11 @@ class SmsBridgeServiceTest {
         assertEquals(400,assertThrows(SmsBridgeService.Failure.class,()->limited.deliver(List.of("Bearer "+SECRET),"application/json",-1,
             new ByteArrayInputStream(body("447400123459","123456","localhost")))).status());
     }
+    @Test void summitBudgetAcceptsOneThousandRecipientsOnOneIpAndStillDeduplicates() {
+        var sent=new AtomicInteger();var service=new SmsBridgeService(true,SECRET,(phone,code)->sent.incrementAndGet(),3000,3000,Clock.systemUTC(),GB);
+        for(int i=0;i<1000;i++)send(service,"447400"+String.format("%06d",100000+i),"123456");
+        send(service,"447400100000","123456");assertEquals(1000,sent.get());
+        assertEquals(429,assertThrows(SmsBridgeService.Failure.class,()->send(service,"447400100000","999999")).status());
+        assertThrows(IllegalStateException.class,()->new SmsBridgeService(true,SECRET,(phone,code)->{},10001,3000,Clock.systemUTC(),GB));
+    }
 }

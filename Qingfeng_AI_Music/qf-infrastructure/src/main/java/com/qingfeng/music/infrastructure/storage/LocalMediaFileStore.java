@@ -91,6 +91,9 @@ public final class LocalMediaFileStore implements MediaFileStore {
         Path file=resolve(key);if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||!file.toRealPath().startsWith(root))throw new FileNotFoundException("音频资源不存在");
         return Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS);
     }
+    @Override public void restore(String key, Saved staged) throws IOException {
+        Files.move(resolve(staged.key()), resolve(key), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
     public void discard(String key)throws IOException{Files.deleteIfExists(resolve(key));}
     public boolean exists(String key){return Files.isRegularFile(resolve(key),LinkOption.NOFOLLOW_LINKS);}
     private Path resolve(String key){if(key==null||!key.matches("[0-9a-f-]{36}\\.(wav|mp3)"))throw new DomainException("INVALID_MEDIA_KEY","非法资源标识");Path file=root.resolve(key).normalize();if(!file.getParent().equals(root))throw new DomainException("INVALID_MEDIA_KEY","非法资源路径");return file;}

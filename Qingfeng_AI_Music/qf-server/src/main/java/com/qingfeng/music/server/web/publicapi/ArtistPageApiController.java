@@ -3,7 +3,6 @@ package com.qingfeng.music.server.web.publicapi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.artist.ArtistProfileService.PublicProfile;
 import com.qingfeng.music.server.web.AudioResponse;
-import com.qingfeng.music.server.web.MediaCdnSigner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -17,11 +16,9 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/public/artists/{artist}")
 public class ArtistPageApiController {
     private final ArtistProfileService profiles;
-    private final MediaCdnSigner signer;
 
-    public ArtistPageApiController(ArtistProfileService profiles, MediaCdnSigner signer) {
+    public ArtistPageApiController(ArtistProfileService profiles) {
         this.profiles = profiles;
-        this.signer = signer;
     }
 
     @GetMapping
@@ -40,6 +37,13 @@ public class ArtistPageApiController {
     }
 
     @GetMapping("/songs/{song}/{version}/lyrics")
+    public ResponseEntity<com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot> legacyLyrics(
+            @PathVariable String artist, @PathVariable String song, @PathVariable long version) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(profiles.legacyPlaybackLyrics(artist, song, version));
+    }
+
+    @GetMapping("/songs/{song}/{version}/profile-lyrics")
     public ResponseEntity<com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot> lyrics(
             @PathVariable String artist, @PathVariable String song, @PathVariable long version) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
@@ -47,26 +51,26 @@ public class ArtistPageApiController {
     }
 
     @GetMapping("/songs/{song}/{version}/audio")
+    public ResponseEntity<Resource> legacyAudio(@PathVariable String artist, @PathVariable String song,
+            @PathVariable long version, @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
+        return AudioResponse.from(profiles.legacyPublicAudio(artist, song, version), false, range);
+    }
+
+    @GetMapping("/songs/{song}/{version}/profile-audio")
     public ResponseEntity<Resource> audio(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version, @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
-        if (signer.enabled()) {
-            try {
-                var location = signer.audio(profiles.publicAudioRef(artist, song, version).storageKey());
-                if (location.isPresent()) return AudioResponse.redirect(location.get());
-            } catch (RuntimeException ignored) {
-                // 回退时重新校验歌曲公开状态及版本。
-            }
-        }
         return AudioResponse.from(profiles.publicAudio(artist, song, version), false, range);
     }
 
     @GetMapping("/songs/{song}/{version}/cover")
+    public ResponseEntity<Resource> legacyCover(@PathVariable String artist, @PathVariable String song,
+            @PathVariable long version) {
+        return AudioResponse.cover(profiles.legacyPublicCover(artist, song, version));
+    }
+
+    @GetMapping("/songs/{song}/{version}/profile-cover")
     public ResponseEntity<Resource> cover(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version) {
-        if (signer.enabled()) {
-            var location = signer.cover(profiles.publicCoverRef(artist, song, version).storageKey());
-            if (location.isPresent()) return AudioResponse.redirect(location.get());
-        }
         return AudioResponse.cover(profiles.publicCover(artist, song, version));
     }
 

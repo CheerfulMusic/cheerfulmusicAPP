@@ -11,6 +11,10 @@ import com.qingfeng.music.server.web.util.SongShareTitle;
 import jakarta.servlet.http.HttpServletRequest;
 import static com.qingfeng.music.server.web.publicapi.PublicSongAccess.missing;
 import static java.util.Map.entry;
+import java.awt.AlphaComposite;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +22,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.Resource;
@@ -32,7 +37,13 @@ public class PublicSongController {
     static final String DESCRIPTION = "我在 Cheerful Music 创作了一首歌曲，邀请你来听听";
     private static final int X_PLAYER_WIDTH = 480;
     private static final int X_PLAYER_HEIGHT = 270;
+    private static final int RICH_IMAGE_WIDTH = 1200;
+    private static final int RICH_IMAGE_HEIGHT = 630;
+    private static final int MAX_COVER_BYTES = 5 * 1024 * 1024;
+    private static final int MAX_COVER_DIMENSION = 8000;
+    private static final long MAX_COVER_PIXELS = 16_000_000;
     private static final String X_CARD_IMAGE_QUERY = "?card=x";
+    private static final String RICH_CARD_IMAGE_QUERY = "?card=rich";
     private static final Pattern TEMPLATE_SLOT = Pattern.compile("\\{\\{(\\w+)}}");
     private final PublicSongAccess access;
     private final SharedMediaAccess media;
@@ -103,6 +114,8 @@ public class PublicSongController {
         boolean hasArtist = song.artistId() != null;
         String credit = hasArtist ? " by " + song.creator() : "";
         String shareTitle = hasArtist ? song.title() + " · " + song.creator() : song.title();
+        String richImage = song.thumbnail() + RICH_CARD_IMAGE_QUERY;
+        String imageAlt = englishShare ? "Artwork for “" + song.title() + "”" : "《" + song.title() + "》的歌曲配图";
         var fields = java.util.Map.ofEntries(
                 entry("title", song.title()), entry("creator", song.creator()),
                 entry("siteName", SongShareTitle.SITE_NAME),
@@ -113,9 +126,11 @@ public class PublicSongController {
                 entry("shareLocale", englishShare ? "en_US" : "zh_CN"),
                 entry("wechatUrl", publicUrl), entry("wechatDescription", DESCRIPTION),
                 entry("image", song.image().substring(origin.length())),
-                entry("thumbnail", song.thumbnail()), entry("audio", song.audio().substring(origin.length())),
-                entry("twitterCard", xCard ? "player" : "summary"),
-                entry("twitterImage", xCard ? song.thumbnail() + X_CARD_IMAGE_QUERY : song.thumbnail()),
+                entry("thumbnail", song.thumbnail()), entry("richImage", richImage), entry("imageAlt", imageAlt),
+                entry("richImageWidth", Integer.toString(RICH_IMAGE_WIDTH)), entry("richImageHeight", Integer.toString(RICH_IMAGE_HEIGHT)),
+                entry("audio", song.audio().substring(origin.length())),
+                entry("twitterCard", xCard ? "player" : "summary_large_image"),
+                entry("twitterImage", xCard ? song.thumbnail() + X_CARD_IMAGE_QUERY : richImage),
                 entry("artistId", hasArtist ? song.artistId() : ""),
                 entry("description", englishShare ? "Come listen to “" + song.title() + "”" + credit + " on Cheerful Music." : DESCRIPTION),
                 entry("duration", knownDuration ? duration.toString() : ""),
@@ -222,56 +237,97 @@ public class PublicSongController {
     public ResponseEntity<byte[]> thumbnail(@PathVariable String id, @RequestParam(required=false) String card) throws IOException {
         var gift = access.require(id);
         boolean xCard = "x".equals(card);
+        boolean rich = "rich".equals(card);
+        int width = rich ? RICH_IMAGE_WIDTH : xCard ? X_PLAYER_WIDTH : 240;
+        int height = rich ? RICH_IMAGE_HEIGHT : xCard ? X_PLAYER_HEIGHT : 240;
         byte[] bytes = null;
         if (gift.cover()!=null) {
             try {
                 var cover = covers.content(gift.work(),gift.cover());
                 try (var stream = cover.source().open(0)) {
-                    bytes = xCard ? thumbnailBytes(stream, X_PLAYER_WIDTH, X_PLAYER_HEIGHT) : thumbnailBytes(stream);
+                    bytes = thumbnailBytes(stream, width, height, rich);
                 }
             } catch (com.qingfeng.music.common.exception.DomainException missingCover) {
                 if (!"COVER_NOT_FOUND".equals(missingCover.code())) throw missingCover;
             } catch (IOException badImage) { /* Keep the brand fallback for unreadable artwork. */ }
         }
-        if (bytes == null && xCard) {
+        if (bytes == null && (xCard || rich)) {
             try (var stream = fallback.getInputStream()) {
-                bytes = thumbnailBytes(stream, X_PLAYER_WIDTH, X_PLAYER_HEIGHT);
+                bytes = thumbnailBytes(stream, width, height, rich);
             }
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(bytes == null ? fallback.getContentAsByteArray() : bytes);
     }
 
     static byte[] thumbnailBytes(InputStream stream) throws IOException {
-        return thumbnailBytes(stream, 240, 240);
+        return thumbnailBytes(stream, 240, 240, false);
     }
 
-    private static byte[] thumbnailBytes(InputStream stream, int width, int height) throws IOException {
-        try (var input = ImageIO.createImageInputStream(stream)) {
-            if (input == null) return null;
+    private static byte[] thumbnailBytes(InputStream stream, int width, int height, boolean rich) throws IOException {
+        // Stored covers are bounded artwork. Validate unexpected objects before decoding.
+        byte[] encoded = stream.readNBytes(MAX_COVER_BYTES + 1);
+        if (encoded.length > MAX_COVER_BYTES) return null;
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(encoded))) {
             var readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) return null;
             var reader = readers.next();
             BufferedImage source;
             try {
-                reader.setInput(input);
+                String format = reader.getFormatName();
+                if (!"JPEG".equalsIgnoreCase(format) && !"PNG".equalsIgnoreCase(format)) return null;
+                reader.setInput(input, true, true);
+                int sourceWidth = reader.getWidth(0);
+                int sourceHeight = reader.getHeight(0);
+                if (sourceWidth <= 0 || sourceHeight <= 0 || sourceWidth > MAX_COVER_DIMENSION
+                        || sourceHeight > MAX_COVER_DIMENSION || (long) sourceWidth * sourceHeight > MAX_COVER_PIXELS) return null;
                 var params = reader.getDefaultReadParam();
                 int sampleSize = Math.max(320, Math.max(width, height));
-                int step = Math.max(1, Math.max(reader.getWidth(0), reader.getHeight(0)) / sampleSize);
+                int step = Math.max(1, Math.max(sourceWidth, sourceHeight) / sampleSize);
                 params.setSourceSubsampling(step,step,0,0);
                 source = reader.read(0,params);
             } finally { reader.dispose(); }
-            int cropWidth = Math.min(source.getWidth(), Math.max(1, Math.round(source.getHeight() * (float) width / height)));
-            int cropHeight = Math.min(source.getHeight(), Math.max(1, Math.round(source.getWidth() * (float) height / width)));
             BufferedImage thumb = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
             var g = thumb.createGraphics();
             try {
-                g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                g.drawImage(source.getSubimage((source.getWidth() - cropWidth) / 2, (source.getHeight() - cropHeight) / 2,
-                        cropWidth, cropHeight), 0, 0, width, height, null);
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                if (rich) drawRichArtwork(g, source, width, height);
+                else drawCroppedArtwork(g, source, width, height);
             } finally { g.dispose(); }
             var buffer = new ByteArrayOutputStream();
             ImageIO.write(thumb,"png",buffer);
             return buffer.toByteArray();
         }
+    }
+
+    private static void drawCroppedArtwork(Graphics2D graphics, BufferedImage source, int width, int height) {
+        int cropWidth = Math.min(source.getWidth(), Math.max(1, Math.round(source.getHeight() * (float) width / height)));
+        int cropHeight = Math.min(source.getHeight(), Math.max(1, Math.round(source.getWidth() * (float) height / width)));
+        graphics.drawImage(source.getSubimage((source.getWidth() - cropWidth) / 2, (source.getHeight() - cropHeight) / 2,
+                cropWidth, cropHeight), 0, 0, width, height, null);
+    }
+
+    private static void drawRichArtwork(Graphics2D graphics, BufferedImage source, int width, int height) {
+        // Keep the complete cover in the central square used by narrower platform crops.
+        var backdrop = new BufferedImage(20, 11, BufferedImage.TYPE_INT_RGB);
+        var backdropGraphics = backdrop.createGraphics();
+        try {
+            backdropGraphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            drawCroppedArtwork(backdropGraphics, source, backdrop.getWidth(), backdrop.getHeight());
+        } finally { backdropGraphics.dispose(); }
+        graphics.drawImage(backdrop, 0, 0, width, height, null);
+        graphics.setComposite(AlphaComposite.SrcOver.derive(.68f));
+        graphics.setColor(new Color(255, 245, 234));
+        graphics.fillRect(0, 0, width, height);
+        graphics.setComposite(AlphaComposite.SrcOver);
+
+        int artworkBox = Math.min(width, height) - 40;
+        double scale = Math.min((double) artworkBox / source.getWidth(), (double) artworkBox / source.getHeight());
+        int artworkWidth = Math.max(1, (int) Math.round(source.getWidth() * scale));
+        int artworkHeight = Math.max(1, (int) Math.round(source.getHeight() * scale));
+        int x = (width - artworkWidth) / 2;
+        int y = (height - artworkHeight) / 2;
+        graphics.setColor(Color.WHITE);
+        graphics.fillRect(x - 2, y - 2, artworkWidth + 4, artworkHeight + 4);
+        graphics.drawImage(source, x, y, artworkWidth, artworkHeight, null);
     }
 }

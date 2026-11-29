@@ -93,6 +93,10 @@ async function copyInvite(value: unknown) {
         <span class="agent-result-index" aria-hidden="true">{{ index + 1 }}</span>
         <img v-if="media(item.data.imageUrl, 'image')" :src="media(item.data.imageUrl, 'image')" :alt="item.title" loading="lazy"/>
         <div class="agent-result-detail"><strong>{{ item.title }}</strong><p v-if="!isWorksList && item.subtitle">{{ item.subtitle }}</p>
+          <div v-if="result.kind === 'lyric_edit'" class="agent-lyric-comparison">
+            <p><span>{{ en ? 'Original' : '原句' }}</span>{{ item.data.original }}</p>
+            <p class="agent-lyric-candidate"><span>{{ en ? 'Suggestion' : '建议' }}</span>{{ item.data.replacement }}</p>
+          </div>
           <button v-if="result.kind==='lyrics_download' && typeof item.data.lyrics==='string'" type="button" :disabled="disabled" @click="downloadLyrics(item)">{{ en?'Download lyrics (TXT)':'下载歌词（TXT）' }}</button>
           <a v-if="sharedDownloadUrl(item.data.downloadUrl)" :href="sharedDownloadUrl(item.data.downloadUrl)" download>下载已解锁歌曲</a>
           <small v-if="item.data.current === true">{{ en ? 'Current selection' : '当前选择' }}</small>
@@ -112,6 +116,7 @@ async function copyInvite(value: unknown) {
   </section>
 </template>
 <style scoped>
+.agent-lyric-comparison p{padding:10px 12px;border-radius:10px;background:#f2efed;color:#5b514b;font-size:14px}.agent-lyric-comparison span{display:block;font-size:12px;opacity:.7;margin-bottom:4px}.agent-lyric-comparison .agent-lyric-candidate{background:#f0e8ff;color:#492d78}
 .agent-source-excerpt{margin:8px 0;padding:8px 12px;border-left:3px solid #e8ccba;background:#fff;white-space:pre-wrap;overflow-wrap:anywhere}
 .agent-result-invite{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.agent-result-invite input{min-width:0;flex:1;padding:8px;border:1px solid #e8ccba;border-radius:6px;background:#fff;color:#725541}.agent-result-invite button{border:1px solid #e8ccba;border-radius:6px;background:#fff;color:#965d3d;cursor:pointer}
 .agent-result-card{margin-top:10px;padding:14px;border:1px solid #efd9cc;border-radius:14px;background:#fffaf7;max-width:680px;color:#59463d}

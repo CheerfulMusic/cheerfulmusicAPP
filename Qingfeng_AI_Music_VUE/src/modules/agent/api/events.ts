@@ -1,3 +1,4 @@
+import { diagnosticToken } from '../../../shared/analytics/diagnostic-consent'
 import { platform } from '../../../platform'
 import { ApiError } from '../../../shared/http/api-client'
 import { validResponse } from '../../../shared/http/response-contracts'
@@ -20,7 +21,7 @@ export async function observeConversation(conversationId: string, afterSeq: numb
     if (signal.aborted) return
     touch()
     const response = await fetch(`${base.replace(/\/$/, '')}/${path}/events${query}`, {
-      method: 'GET', headers: { Accept: 'text/event-stream' }, cache: 'no-store',
+      method: 'GET', headers: { Accept: 'text/event-stream', ...(diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}) }, cache: 'no-store',
       credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal: controller.signal,
     })
     if (!response.ok) throw new ApiError('实时进度暂不可用，正在核对已保存的状态。', response.status)

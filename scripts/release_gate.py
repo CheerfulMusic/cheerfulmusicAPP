@@ -93,9 +93,11 @@ FEATURE_MIGRATION_SHA256 = {
     "V60__song_finalization.sql": "424009ddd4dc1f4e69e5780bf14dc600d8f638350e351cb63dda7bc6adcc0bcd",
     "V61__image_moderation.sql": "e0563aed166ae97a66b25e0b794354952e3ae94ad1d22452b51c0aaccb9f670a",
     "V62__summit_check_in.sql": "5c5fec8b939cf02a8f73a058331d4f2ddb4ed21dc84770f287aad5a035ed5a65",
+    "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
 }
 
 # These resources are applied separately from the canonical Flyway history.
+DIAGNOSTIC_MODULE_MIGRATION = "db/observability/V1__diagnostic_control_metadata.sql"
 MODULE_MIGRATION_SHA256 = {
     "db/distribution/V1__orders_and_payments.sql": "98980e694278ec106f809c71b762870f6726d6aea9d59c8e8ae7725d308c3091",
     "db/distribution/V2__operations_workbench.sql": "6dd5d672df3867d1d6b91a7ef45766f13a41a0d66265a2981c0b128e2c2ec38b",
@@ -112,8 +114,21 @@ MODULE_MIGRATION_SHA256 = {
     "db/operations/V6__uploaded_track_library.sql": "a9b956176a18823ef2a17c03887fecd2287d860334829cdde25de8f5b739319b",
     "db/operations/V7__employee_rbac.sql": "710f6280f5c04d85085f3f2debd5c848ea0cc736421b6e338dd4762204b804d5",
     "db/operations/V8__employee_passwords.sql": "9adb8c1ac3a7b3d21781d6d28362fe00705b318f2aca6d237250caef10d0fe23",
+    DIAGNOSTIC_MODULE_MIGRATION: "664b4a951baacbc3fd97e23736cbbe671c4f3d6095de2fb6bf28049e139c08d0",
 }
-MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/")
+MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/", "db/observability/")
+EMPLOYEE_RBAC_MODULE_MIGRATION = "db/operations/V7__employee_rbac.sql"
+EMPLOYEE_PASSWORDS_MODULE_MIGRATION = "db/operations/V8__employee_passwords.sql"
+LEGACY_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {
+    DIAGNOSTIC_MODULE_MIGRATION, EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION,
+}
+APPROVED_MODULE_MIGRATION_SETS = {
+    LEGACY_MODULE_MIGRATIONS,
+    LEGACY_MODULE_MIGRATIONS | {DIAGNOSTIC_MODULE_MIGRATION},
+    LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION},
+    LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
+    frozenset(MODULE_MIGRATION_SHA256),
+}
 
 class GateError(ValueError):
     pass
@@ -208,6 +223,7 @@ def verify_migration_set(normalized):
         ("V60__song_finalization.sql", "songFinalizationVersion"),
         ("V61__image_moderation.sql", "imageModerationVersion"),
         ("V62__summit_check_in.sql", "summitCheckInVersion"),
+        ("V63__creation_quotes.sql", "creationQuoteVersion"),
     ):
         if name not in normalized:
             break
@@ -299,7 +315,9 @@ def inspect_artifact(jar):
         for name in libraries:
             with checked_zip(z.read(name)) as nested:
                 collect(nested, infrastructure=True)
-        if module_sql and module_sql.keys() != MODULE_MIGRATION_SHA256.keys():
+        # Keep previously approved rollback artifacts valid; including the pinned
+        # diagnostic SQL resource never authorizes applying that separate stream.
+        if module_sql and frozenset(module_sql) not in APPROVED_MODULE_MIGRATION_SETS:
             raise GateError("Incomplete module migration set")
         versions = sorted(int(n.split("__")[0][1:]) for n in sql)
         if not versions or versions != list(range(1, versions[-1] + 1)):

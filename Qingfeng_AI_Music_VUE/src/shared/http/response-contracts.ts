@@ -108,6 +108,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  path=endpoint!
  if(value==null)return method==='GET'&&/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path)||emptyResponseAllowed(path,method)
  if(/^app\/works\/[^/]+\/quick-creations(?:\/[^/]+(?:\/retry)?)?$/.test(path))return quickCreation(value)
+ if(path==='app/analytics/trace-consent')return obj(value)&&(method==='POST'?value.enabled===true&&text(value.token):method==='DELETE'?(value.deleted===true||value.revoked===true&&value.cleanupStatus==='PENDING'):method==='GET'&&typeof value.authorized==='boolean')
  if(path==='public/csrf')return obj(value)&&text(value.token)
  if(path==='app/image-reviews')return method==='GET'&&list(value,row=>obj(row)
    &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER'].includes(String(row.kind))

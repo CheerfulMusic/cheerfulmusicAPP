@@ -1,3 +1,6 @@
+import { setAnalyticsEnabled } from '../src/shared/analytics/track'
+import { clearDiagnosticToken, setDiagnosticToken } from '../src/shared/analytics/diagnostic-consent'
+import { fetchInviteStatus, submitInviteCode } from '../src/modules/identity/api/invite-gate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enterInvite, readInviteStatus } from '../src/modules/beta-access/api'
 import { requestJson } from '../src/shared/http/api-client'
@@ -44,4 +47,19 @@ describe('Independent beta access', () => {
     expect(required).toHaveBeenCalledTimes(1)
     expect(fetch).toHaveBeenCalledTimes(1)
   })
+})
+
+it('attaches diagnostic authorization to direct invite requests only while analysis is enabled', async () => {
+  const values = new Map<string, string>()
+  vi.stubGlobal('localStorage', { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v) })
+  vi.stubGlobal('navigator', { doNotTrack: '0' })
+  const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) => reply({ enabled: false, admitted: true, csrfToken: '', expiresAt: '' }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    setAnalyticsEnabled(true); setDiagnosticToken('grant')
+    await readInviteStatus(); await fetchInviteStatus(); await submitInviteCode('csrf', 'invite')
+    for (const call of fetch.mock.calls) expect(call[1]?.headers).toHaveProperty('X-QF-Diagnostic-Consent', 'grant')
+    setAnalyticsEnabled(false); await readInviteStatus()
+    expect(fetch.mock.calls[3]![1]?.headers).not.toHaveProperty('X-QF-Diagnostic-Consent')
+  } finally { clearDiagnosticToken() }
 })

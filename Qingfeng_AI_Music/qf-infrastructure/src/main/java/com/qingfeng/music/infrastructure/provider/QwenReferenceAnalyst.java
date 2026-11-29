@@ -83,7 +83,7 @@ public final class QwenReferenceAnalyst implements ReferenceAnalyst {
                 .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
             var tokens = AiModelUsage.before("qwen", endpoint, body);
-            HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = com.qingfeng.music.common.observability.ProviderObservation.send(client, http, HttpResponse.BodyHandlers.ofString(), com.qingfeng.music.common.observability.ProviderObservation.Operation.PROVIDER_HTTP);
             if (response.statusCode() / 100 == 2) AiModelUsage.reported(tokens, response.body());
             if (response.statusCode() == 401 || response.statusCode() == 403) throw unavailable("AI 参考分析服务认证失败，请检查后端千问配置。");
             if (response.statusCode() == 402) throw unavailable("千问余额不足，请充值后重试。");

@@ -122,7 +122,7 @@ class WechatSelfCardTest {
 
     @Test void sendsAPublishedDiscoverRecordingWithItsPublicCover() {
         String id = "1485ddee-9a1f-435b-bfc8-403cccb8c243";
-        var song = new ArtistProfileService.PublicSong(id, 3, "Night", true, null);
+        var song = new ArtistProfileService.PublicSong(id, 3, "Night", true, null, true);
         when(discover.sharingRelease(id, 3)).thenReturn(new ArtistProfileService.DiscoverSong(
                 "public-artist", "Singer", song, clock.instant(), "pop", 0));
         accept("wechat-first", service.challenge("first").command());
@@ -130,7 +130,7 @@ class WechatSelfCardTest {
         assertEquals(SENT, service.send("first", UUID.randomUUID(), path));
         verify(client).sendNews("wechat-first", new WechatOfficialClient.News("Night · Singer",
                 "在青风音乐广场收听这首歌。", ORIGIN + path,
-                ORIGIN + "/api/public/artists/public-artist/songs/" + id + "/3/cover"));
+                ORIGIN + "/api/public/discover/songs/" + id + "/3/cover"));
     }
 
     private void accept(String openId, String content) {

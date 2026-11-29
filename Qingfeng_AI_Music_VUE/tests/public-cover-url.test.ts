@@ -20,7 +20,7 @@ it('refreshes the public cover URL while keeping the song and audio version stab
   const song = { id: 'song', title: '歌名', version: 3, hasCover: true, coverVersion: 'first' }
   const before = publicTrack('artist', song)
   const after = publicTrack('artist', { ...song, coverVersion: 'second' })
-  expect(after.cover).toBe('/api/public/artists/artist/songs/song/3/cover?cover=second')
+  expect(after.cover).toBe('/api/public/artists/artist/songs/song/3/profile-cover?cover=second')
   expect(after.cover).not.toBe(before.cover)
   expect(after.audio).toBe(before.audio)
   expect(after.id).toBe(before.id)
@@ -29,7 +29,7 @@ it('refreshes the public cover URL while keeping the song and audio version stab
 
 it('accepts public song data returned before cover identifiers were included', () => {
   expect(publicTrack('artist', { id: 'song', title: '歌名', version: 3, hasCover: true }).cover)
-    .toBe('/api/public/artists/artist/songs/song/3/cover')
+    .toBe('/api/public/artists/artist/songs/song/3/profile-cover')
 })
 
 it.each([
@@ -62,7 +62,9 @@ it('uses the square artwork from Discover for the artist feature, list and playb
     expect(rows[0]!.get('img').attributes('src')).toBe(publicTrack(artistId, original).cover)
     expect(rows[1]!.get('img').attributes('src')).toBe(track.cover)
     await rows[1]!.trigger('click')
-    expect(player.toggle).toHaveBeenLastCalledWith(expect.objectContaining({ cover: track.cover, audio: track.audio }))
+    const artistAudio = publicTrack(artistId, sea).audio
+    expect(artistAudio).not.toBe(track.audio)
+    expect(player.toggle).toHaveBeenLastCalledWith(expect.objectContaining({ cover: track.cover, audio: artistAudio }))
   } finally {
     wrapper.unmount()
   }
