@@ -70,7 +70,7 @@ public class SongMetricsController {
 
     private OpsStaff.Profile requireEditor(Authentication auth) {
         var employee = staff.require(auth);
-        if (!employee.canEdit() || !employee.canPublish()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (!employee.canAdjustSongMetrics()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         if (!metrics.enabled()) throw new Unavailable("当前环境尚未启用歌曲数据调整");
         return employee;
     }

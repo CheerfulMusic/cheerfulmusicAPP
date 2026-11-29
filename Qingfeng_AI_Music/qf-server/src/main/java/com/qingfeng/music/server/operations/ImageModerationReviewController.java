@@ -53,7 +53,7 @@ class ImageModerationReviewController {
 
     private OpsStaff.Profile requireReviewer(Authentication auth) {
         var employee = staff.require(auth);
-        if (!employee.canEdit() || !employee.canPublish()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (!employee.canReviewImages()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return employee;
     }
 }

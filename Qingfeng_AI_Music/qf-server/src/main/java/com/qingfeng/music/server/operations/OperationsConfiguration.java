@@ -69,7 +69,10 @@ class OperationsConfiguration {
 
     @Bean PaymentOperationsView paymentOperationsView(JdbcTemplate jdbc) { return new PaymentOperationsView(jdbc); }
 
-    @Bean OpsStaff opsStaff(JdbcTemplate jdbc) { return new OpsStaff(jdbc); }
+    @Bean OpsRbac opsRbac(JdbcTemplate jdbc, TransactionTemplate transactions, tools.jackson.databind.ObjectMapper json, Environment env) {
+        return new OpsRbac(jdbc, transactions, json, env.getProperty("qingfeng.operations.rbac.bootstrap-staff-id", "").strip());
+    }
+    @Bean OpsStaff opsStaff(JdbcTemplate jdbc, OpsRbac rbac) { return new OpsStaff(jdbc, rbac); }
     @Bean OperationsCatalog operationsCatalog(ArtistProfileService artists, Optional<EditorialUploads> uploads) {
         return new OperationsCatalog(artists, uploads);
     }
