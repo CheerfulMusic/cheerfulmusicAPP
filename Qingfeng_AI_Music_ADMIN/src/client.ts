@@ -79,10 +79,11 @@ export function serverClient(): OperationsClient {
       for (const [key, value] of Object.entries(song)) body.set(key, value)
       return call<Track>('/catalog/uploads', 'POST', body)
     },
-    async uploadCarouselImage(file) {
+    async uploadCarouselImage(file, purpose) {
       const body = new FormData()
       body.set('file', file)
-      return (await call<{ id: string }>('/carousel/banner-images', 'POST', body)).id
+      const path = '/carousel/banner-images' + (purpose === 'track-cover' ? '?trackCover=true' : '')
+      return (await call<{ id: string }>(path, 'POST', body)).id
     },
     carouselImageUrl: (id) => '/api/admin/carousel/banner-images/' + encodeURIComponent(id),
     save: (key: string, version: Version, layout: Layout) => call<Placement>(placement(key) + '/draft', 'PUT', { ...version, layout }),

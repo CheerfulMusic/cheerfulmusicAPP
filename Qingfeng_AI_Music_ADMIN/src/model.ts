@@ -161,7 +161,7 @@ export interface OperationsClient {
   search(query: string, placement?: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>
   uploadSong?(song: SongUpload): Promise<Track>
-  uploadCarouselImage(file: File): Promise<string>
+  uploadCarouselImage(file: File, purpose?: 'track-cover'): Promise<string>
   carouselImageUrl(id: string): string
   save(key: string, version: Version, layout: Layout): Promise<Placement>
   importBaseline(key: string, revision: number, layout: Layout): Promise<Placement>

@@ -11,22 +11,24 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.springframework.web.multipart.MultipartFile;
 
 final class CarouselImage {
-    private static final long MAX_BYTES = 5L * 1024 * 1024;
+    private static final int BANNER_MAX_MB = 5;
+    private static final int TRACK_COVER_MAX_MB = 15;
     private static final int MAX_SIDE = 8192;
     private static final long MAX_PIXELS = 20_000_000L;
     private static final int OUTPUT_SIDE = 1920;
 
     private CarouselImage() {}
 
-    static byte[] jpeg(MultipartFile file) {
-        if (file.isEmpty() || file.getSize() > MAX_BYTES) throw invalid();
+    static byte[] jpeg(MultipartFile file, boolean trackCover) {
+        int maxMb = trackCover ? TRACK_COVER_MAX_MB : BANNER_MAX_MB;
+        if (file.isEmpty() || file.getSize() > maxMb * 1024L * 1024) throw invalid(maxMb);
         try (var stream = file.getInputStream(); var input = new MemoryCacheImageInputStream(stream)) {
             var readers = ImageIO.getImageReaders(input);
-            if (!readers.hasNext()) throw invalid();
+            if (!readers.hasNext()) throw invalid(maxMb);
             var reader = readers.next();
             try {
                 String format = reader.getFormatName();
-                if (!"JPEG".equalsIgnoreCase(format) && !"PNG".equalsIgnoreCase(format)) throw invalid();
+                if (!"JPEG".equalsIgnoreCase(format) && !"PNG".equalsIgnoreCase(format)) throw invalid(maxMb);
                 reader.setInput(input, true, true);
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
@@ -54,11 +56,11 @@ final class CarouselImage {
                 reader.dispose();
             }
         } catch (IOException | IllegalArgumentException error) {
-            throw invalid();
+            throw invalid(maxMb);
         }
     }
 
-    private static EditorialService.Rejected invalid() {
-        return EditorialService.invalid("请选择 5 MB 以内、可正常读取的 JPG 或 PNG 图片。");
+    private static EditorialService.Rejected invalid(int maxMb) {
+        return EditorialService.invalid("请选择 " + maxMb + " MB 以内、可正常读取的 JPG 或 PNG 图片。");
     }
 }

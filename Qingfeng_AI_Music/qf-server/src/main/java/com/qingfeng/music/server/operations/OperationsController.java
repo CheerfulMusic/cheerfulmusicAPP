@@ -69,10 +69,11 @@ public class OperationsController {
     }
 
     @PostMapping(value="/carousel/banner-images", consumes="multipart/form-data")
-    java.util.Map<String, UUID> uploadCarouselImage(Authentication authentication, @RequestParam MultipartFile file) {
+    java.util.Map<String, UUID> uploadCarouselImage(Authentication authentication, @RequestParam MultipartFile file,
+                                                      @RequestParam(defaultValue = "false") boolean trackCover) {
         var employee = staff.require(authentication);
         if (!employee.canEdit()) throw forbidden();
-        return java.util.Map.of("id", editorial.uploadBanner(employee.id(), CarouselImage.jpeg(file)));
+        return java.util.Map.of("id", editorial.uploadBanner(employee.id(), CarouselImage.jpeg(file, trackCover)));
     }
 
     @GetMapping("/carousel/banner-images/{id}")

@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RequestError } from './client'
 import type { OperationsClient, Ref, Track } from './model'
 
+const MAX_COVER_MB = 15
+
 const props = defineProps<{ client: OperationsClient; reference: Ref; track: Track }>()
 const emit = defineEmits<{ apply: [edit: Pick<Ref, 'displayTitle' | 'coverImage'>]; close: []; expired: [] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -26,8 +28,8 @@ function chooseImage(event: Event) {
   const next = input.files?.[0]
   input.value = ''
   if (!next) return
-  if (next.size > 5 * 1024 * 1024) {
-    error.value = '封面最大支持 5 MB。'
+  if (next.size > MAX_COVER_MB * 1024 * 1024) {
+    error.value = `封面最大支持 ${MAX_COVER_MB} MB。`
     return
   }
   error.value = ''
@@ -39,7 +41,7 @@ async function apply() {
   busy.value = true
   error.value = ''
   try {
-    const image = file.value ? await props.client.uploadCarouselImage(file.value) : coverImage.value
+    const image = file.value ? await props.client.uploadCarouselImage(file.value, 'track-cover') : coverImage.value
     const name = title.value.trim()
     emit('apply', { displayTitle: name && name !== props.track.title ? name : null, coverImage: image })
   } catch (cause) {
@@ -70,7 +72,7 @@ onBeforeUnmount(() => setFile())
           <label class="field">更换封面
             <input type="file" accept="image/jpeg,image/png" :disabled="busy" @change="chooseImage">
           </label>
-          <small class="quiet">支持 JPG、PNG，最大 5 MB。</small>
+          <small class="quiet">支持 JPG、PNG，最大 {{ MAX_COVER_MB }} MB。</small>
           <button v-if="coverImage || file" type="button" class="plain link" :disabled="busy"
             @click="coverImage = null; setFile()">使用原封面</button>
         </div>

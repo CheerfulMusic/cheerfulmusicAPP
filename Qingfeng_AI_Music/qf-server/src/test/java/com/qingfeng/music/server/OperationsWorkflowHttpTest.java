@@ -507,8 +507,14 @@ class OperationsWorkflowHttpTest {
         var original = ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0);
         var bytes = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", bytes);
-        String imageId = ok(uploadBanner(staff, "/api/admin/carousel/banner-images", bytes.toByteArray(), csrf))
-                .path("id").asText();
+        String bannerUpload = "/api/admin/carousel/banner-images";
+        String coverUpload = bannerUpload + "?trackCover=true";
+        int coverLimit = 15 * 1024 * 1024;
+        // Padding keeps the PNG readable while exercising the multipart size boundary.
+        byte[] atLimit = java.util.Arrays.copyOf(bytes.toByteArray(), coverLimit);
+        assertEquals(422, uploadBanner(staff, bannerUpload, atLimit, csrf).statusCode());
+        assertEquals(422, uploadBanner(staff, coverUpload, java.util.Arrays.copyOf(atLimit, coverLimit + 1), csrf).statusCode());
+        String imageId = ok(uploadBanner(staff, coverUpload, atLimit, csrf)).path("id").asText();
         String imageUrl = "/api/public/editorial/banner-images/" + imageId;
         assertEquals(404, get(visitor, imageUrl).statusCode());
 
