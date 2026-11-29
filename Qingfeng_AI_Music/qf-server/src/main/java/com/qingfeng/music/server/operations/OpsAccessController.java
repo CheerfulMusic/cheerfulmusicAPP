@@ -33,17 +33,20 @@ final class OpsAccessController {
     record EmployeeCreate(@NotBlank @Size(max=100) String name, @NotBlank @Size(max=500) String issuer,
                           @NotBlank @Size(max=255) String subject, @NotNull @Size(max=100) List<@NotBlank @Size(max=36) String> roles,
                           @NotNull @Size(max=16) List<@NotNull Permission> direct) {}
+    record PasswordEmployeeCreate(@NotBlank @Size(max=100) String name, @NotBlank @Size(max=100) String username,
+                                  String password, @NotNull @Size(max=100) List<@NotBlank @Size(max=36) String> roles,
+                                  @NotNull @Size(max=16) List<@NotNull Permission> direct) {}
     record EmployeeEdit(@NotBlank @Size(max=100) String name, @NotNull Boolean active, @Min(0) Long revision,
                         @NotNull @Size(max=100) List<@NotBlank @Size(max=36) String> roles,
-                        @NotNull @Size(max=16) List<@NotNull Permission> direct) {}
+                        @NotNull @Size(max=16) List<@NotNull Permission> direct, String newPassword) {}
     record RoleEdit(@NotBlank @Size(max=100) String name, @Min(0) Long revision,
                     @NotNull @Size(max=16) List<@NotNull Permission> permissions) {}
-    record Access(List<OpsRbac.Employee> employees, List<OpsRbac.Role> roles, Permission[] permissions) {}
+    record Access(List<OpsRbac.Employee> employees, List<OpsRbac.Role> roles, Permission[] permissions, boolean passwordAccountsEnabled) {}
 
     @GetMapping
     Access access(Authentication auth) {
         manager(auth);
-        return new Access(rbac.employees(), rbac.roles(), Permission.values());
+        return new Access(rbac.employees(), rbac.roles(), Permission.values(), rbac.passwordAccountsEnabled());
     }
 
     @PostMapping("/employees")
@@ -52,10 +55,16 @@ final class OpsAccessController {
                 request.roles(), request.direct());
     }
 
+    @PostMapping("/employees/password")
+    OpsRbac.Employee createPasswordAccount(Authentication auth, @Valid @RequestBody PasswordEmployeeCreate request) {
+        return rbac.createPasswordAccount(manager(auth), request.name().strip(), request.username(), request.password(),
+                request.roles(), request.direct());
+    }
+
     @PutMapping("/employees/{id}")
     OpsRbac.Employee employee(Authentication auth, @PathVariable @Size(max=36) String id,
                               @Valid @RequestBody EmployeeEdit request) {
-        return rbac.edit(manager(auth), id, request.revision(), request.name().strip(), request.active(), request.roles(), request.direct());
+        return rbac.edit(manager(auth), id, request.revision(), request.name().strip(), request.active(), request.roles(), request.direct(), request.newPassword());
     }
 
     @PostMapping("/roles")

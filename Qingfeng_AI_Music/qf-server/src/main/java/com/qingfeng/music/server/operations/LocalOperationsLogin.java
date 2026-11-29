@@ -6,14 +6,11 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Set;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
-import org.springframework.http.CacheControl;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.core.userdetails.User;
@@ -24,7 +21,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.util.HtmlUtils;
 
 @RestController
 @Profile({"mysql", "test"})
@@ -35,7 +31,7 @@ final class LocalOperationsLogin {
     static final String ISSUER = "urn:qingfeng:operations:local-idea";
     private static final Set<String> LOOPBACK = Set.of("127.0.0.1", "::1", "0:0:0:0:0:0:0:1");
     private final String passwordHash;
-    private final String loginPage;
+    private final OperationsLoginForm loginPage;
 
     LocalOperationsLogin(Environment environment) throws IOException {
         if (!LOOPBACK.contains(environment.getProperty("server.address", "")))
@@ -43,10 +39,7 @@ final class LocalOperationsLogin {
         passwordHash = environment.getRequiredProperty("qingfeng.operations.local-admin.password-hash");
         if (!passwordHash.matches("\\$2[aby]\\$(?:1[0-6])\\$[./A-Za-z0-9]{53}"))
             throw new IllegalStateException("Local operations login requires a BCrypt password hash");
-        try (var resource = LocalOperationsLogin.class.getResourceAsStream("local-login.html")) {
-            if (resource == null) throw new IllegalStateException("Local operations login page is missing");
-            loginPage = new String(resource.readAllBytes(), StandardCharsets.UTF_8);
-        }
+        loginPage = new OperationsLoginForm();
     }
 
     DaoAuthenticationProvider provider() {
@@ -88,10 +81,6 @@ final class LocalOperationsLogin {
 
     @GetMapping(PATH)
     ResponseEntity<String> form(CsrfToken csrf, @RequestParam(defaultValue = "false") boolean error) {
-        String body = loginPage.replace("{{loginPath}}", PATH)
-                .replace("{{error}}", error ? "<p class=\"error\" role=\"alert\">账号或密码错误，请重试。</p>" : "")
-                .replace("{{csrfName}}", HtmlUtils.htmlEscape(csrf.getParameterName()))
-                .replace("{{csrfValue}}", HtmlUtils.htmlEscape(csrf.getToken()));
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("text/html;charset=UTF-8")).body(body);
+        return loginPage.render(PATH, "使用本机管理员账号进入运营后台", csrf, error);
     }
 }

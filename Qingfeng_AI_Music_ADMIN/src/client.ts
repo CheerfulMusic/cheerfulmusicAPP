@@ -42,11 +42,13 @@ export function serverClient(): OperationsClient {
     logout: () => call<void>('/auth/logout', 'POST'),
     access: {
       list: () => call<AccessSnapshot>('/access'),
-      saveEmployee: (value, issuer, subject) => call<AccessEmployee>(
-        value.id ? '/access/employees/' + encodeURIComponent(value.id) : '/access/employees',
-        value.id ? 'PUT' : 'POST', value.id
-          ? { name: value.name, active: value.active, revision: value.revision, roles: value.roles, direct: value.direct }
-          : { name: value.name, issuer, subject, roles: value.roles, direct: value.direct }),
+      saveEmployee: (value, login, newPassword) => {
+        const employee = { name: value.name, roles: value.roles, direct: value.direct }
+        if (value.id) return call<AccessEmployee>('/access/employees/' + encodeURIComponent(value.id), 'PUT',
+          { ...employee, active: value.active, revision: value.revision, newPassword })
+        const url = 'username' in login ? '/access/employees/password' : '/access/employees'
+        return call<AccessEmployee>(url, 'POST', { ...employee, ...login })
+      },
       saveRole: value => call<AccessRole>(value.id ? '/access/roles/' + encodeURIComponent(value.id) : '/access/roles',
         value.id ? 'PUT' : 'POST', { name: value.name, revision: value.revision, permissions: value.permissions }),
       audit: page => call<AuditPage>('/access/audit?page=' + page),

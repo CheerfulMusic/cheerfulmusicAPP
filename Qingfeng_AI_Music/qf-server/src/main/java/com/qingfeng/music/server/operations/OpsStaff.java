@@ -23,12 +23,22 @@ final class OpsStaff {
     }
     private final JdbcTemplate jdbc;
     private final OpsRbac rbac;
+    private final StaffPasswords passwords;
 
-    OpsStaff(JdbcTemplate jdbc) { this(jdbc, null); }
+    OpsStaff(JdbcTemplate jdbc) { this(jdbc, null, null); }
 
-    OpsStaff(JdbcTemplate jdbc, OpsRbac rbac) { this.jdbc = jdbc; this.rbac = rbac; }
+    OpsStaff(JdbcTemplate jdbc, OpsRbac rbac, StaffPasswords passwords) {
+        this.jdbc = jdbc;
+        this.rbac = rbac;
+        this.passwords = passwords;
+    }
 
     Profile require(Authentication authentication) {
+        if (authentication != null && authentication.isAuthenticated()
+                && authentication.getPrincipal() instanceof StaffPasswords.Principal principal) {
+            if (passwords == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            return lookup(passwords.sessionIdentity(principal));
+        }
         if (authentication != null && authentication.isAuthenticated()
                 && authentication.getPrincipal() instanceof LocalOperationsLogin.StaffUser)
             return lookup(identityKey(LocalOperationsLogin.ISSUER, LocalOperationsLogin.USERNAME));
