@@ -110,7 +110,7 @@ export async function copyInternationalShareLink(
 async function openSystemShare(data: ShareData): Promise<ShareResult> {
   try {
     if (typeof navigator.share !== 'function') return 'unavailable'
-    if (data.files && !navigator.canShare?.({ files: data.files })) return 'unavailable'
+    if (data.files && !navigator.canShare?.(data)) return 'unavailable'
     await navigator.share(data)
     return 'shared'
   } catch (cause) {
@@ -126,4 +126,18 @@ export function shareInternationalPoster(poster: Blob, title: string): Promise<S
   if (typeof File !== 'function' || !poster.size || poster.type !== 'image/png') return Promise.resolve('unavailable')
   const file = new File([poster], posterFilename(title), { type: 'image/png' })
   return openSystemShare({ files: [file] })
+}
+
+export function shareCardFilename(title: string): string {
+  return posterFilename(title).replace(/-poster\.png$/, '-share-card.png')
+}
+
+export function availableSongCardShare(image: Blob, title: string, payload?: SongSharePayload): ShareData | undefined {
+  if (typeof File !== 'function' || typeof navigator.share !== 'function' || !image.size || image.type !== 'image/png') return
+  const data = { ...payload, files: [new File([image], shareCardFilename(title), { type: 'image/png' })] }
+  try { return navigator.canShare?.(data) ? data : undefined } catch { return undefined }
+}
+
+export function shareInternationalCard(data: ShareData): Promise<ShareResult> {
+  return openSystemShare(data)
 }

@@ -2,6 +2,10 @@ package com.qingfeng.music.server.web.publicapi;
 
 import com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository;
 import com.qingfeng.music.server.web.publicapi.PublicSongController.Song;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.springframework.core.io.ClassPathResource;
@@ -31,6 +35,15 @@ class PublicSongXCardTest {
 
     @Test void rejectsAnInvalidSiteHandle() {
         assertThrows(IllegalArgumentException.class, () -> controller("https://x.com/fixture_account"));
+    }
+
+    @Test void thumbnailRejectsOversizedSourceBytesAndDimensions() throws Exception {
+        assertNull(PublicSongController.thumbnailBytes(new ByteArrayInputStream(new byte[5 * 1024 * 1024 + 1])));
+
+        var image = new BufferedImage(8001, 1, BufferedImage.TYPE_INT_RGB);
+        var encoded = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", encoded);
+        assertNull(PublicSongController.thumbnailBytes(new ByteArrayInputStream(encoded.toByteArray())));
     }
 
     private PublicSongController controller(String site) {

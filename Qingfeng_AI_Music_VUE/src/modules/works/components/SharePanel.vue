@@ -4,8 +4,8 @@ import { ref, watch, nextTick, onBeforeUnmount, computed } from 'vue'
 import { createShare, getSongShareStatus, revokeSongShare, revokeShares, type Revision, type AudioAsset } from '../api/detail'
 import { platform } from '../../../platform'
 import { apiUrl } from '../../../shared/http/api-client'
-import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songShareUrl, songTimelineTitle, wechatShareEntry, type SongShareStatus, type WechatDestination, type WechatShareFeedback, type WechatSongData } from '../model/song-sharing'
-import { internationalShareChannels, internationalShareHref, copyInternationalShareLink, shareInternationalSong, shareInternationalPoster } from '../model/international-song-sharing'
+import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songShareUrl, wechatShareEntry, type SongShareStatus, type WechatDestination, type WechatShareFeedback, type WechatSongData } from '../model/song-sharing'
+import { internationalShareChannels, internationalShareHref, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard } from '../model/international-song-sharing'
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
 import WechatSelfCard from './WechatSelfCard.vue'
@@ -19,6 +19,7 @@ let fallbackOpener: HTMLElement | undefined
 const english = computed(() => locale.value === 'en')
 const brandMenu = ref<HTMLDetailsElement>(), manage = ref<HTMLDetailsElement>()
 const posterSection = ref<HTMLElement>()
+const shareCardSection = ref<HTMLElement>(), shareCardHeading = ref<HTMLElement>(), cardCopyInput = ref<HTMLInputElement>()
 const summary = ref<SongShareStatus>()
 const song = computed(() => summary.value?.status === 'SHAREABLE' ? summary.value.card : undefined)
 const expires = computed(() => song.value?.expiresAt ?? '')
@@ -52,13 +53,23 @@ const sharePayload = computed(() => ({
 const stateLabel = { PRIVATE: '未启用歌曲分享页', SHAREABLE: '公开试听已开启', REVOKED: '已撤销公开试听', EXPIRED: '分享链接已过期' }
 const busy = ref(false), error = ref(''), notice = ref(''), sharing = ref(false)
 const posterOpen = ref(false), posterBusy = ref(false), posterUrl = ref(''), posterBlob = ref<Blob>(), posterError = ref('')
-type PosterPurpose = 'download' | 'instagram' | 'customize'
+const shareCard = ref<{ image: Blob; url: string }>()
+const cardBusy = ref(false), cardFailed = ref(false), cardHandoffUnavailable = ref(false)
+const cardMode = ref<'share' | 'instagram'>('share')
+const cardCopyStatus = ref<'copied' | 'manual'>()
+let cardGeneration = 0
+type PosterPurpose = 'download' | 'customize'
 const posterPurpose = ref<PosterPurpose>('download')
 const signature = ref(''), quote = ref(''), artworkFailed = ref(false), player = usePlayer()
 let generation = 0, posterGeneration = 0
 const pendingChanges = new Map<string, Promise<unknown>>()
 const insideWechat = isWechatBrowser(navigator.userAgent)
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
+const cardShareData = computed(() => {
+  if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
+  const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
+  return availableSongCardShare(shareCard.value.image, song.value.title, payload)
+})
 const destination = ref<WechatDestination>(), qr = ref(''), qrError = ref(false)
 const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') === 'client'
   ? window.cheerfulWechat : undefined
@@ -90,6 +101,7 @@ function retireExpiredShare() {
   summary.value = { ...summary.value, status: 'EXPIRED', card: null }
   clearDestination()
   clearPoster()
+  clearShareCard()
   posterOpen.value = false
 }
 
@@ -107,6 +119,19 @@ watch([expires, () => props.open], ([until, open], _, onCleanup) => {
   }
   expire()
   onCleanup(() => clearTimeout(timer))
+})
+function clearShareCard() {
+  cardGeneration++
+  if (shareCard.value) URL.revokeObjectURL(shareCard.value.url)
+  shareCard.value = undefined
+  cardBusy.value = false
+  cardFailed.value = false
+  cardHandoffUnavailable.value = false
+  cardCopyStatus.value = undefined
+}
+watch([() => props.open, busy, shareLink, publicCover], () => {
+  clearShareCard()
+  if (valid()) void makeShareCard()
 })
 function clearPoster() {
   posterGeneration++; posterBusy.value = false; posterBlob.value = undefined
@@ -127,6 +152,8 @@ function reset() {
   generation++; busy.value = false; sharing.value = false; summary.value = undefined
   clearDestination()
   notice.value = ''; error.value = ''; posterOpen.value = false
+  cardMode.value = 'share'
+  clearShareCard()
   if (brandMenu.value) brandMenu.value.open = false
   if (manage.value) manage.value.open = false
   quote.value = ''; signature.value = ''; artworkFailed.value = false; clearPoster()
@@ -243,6 +270,75 @@ async function copy() {
   const copied = await copyInternationalShareLink(address, linkInput.value, current)
   if (current()) notice.value = copied ? '复制成功' : '请选中链接手动复制。'
 }
+async function makeShareCard() {
+  if (!song.value || !valid() || cardBusy.value || shareCard.value) return
+  const selected = song.value, card = ++cardGeneration, turn = generation, address = shareLink.value
+  const current = () => card === cardGeneration && turn === generation && shareLink.value === address && valid()
+  cardBusy.value = true
+  cardFailed.value = false
+  try {
+    const renderer = await import('../model/song-poster')
+    if (!current()) return
+    const image = await renderer.renderSongShareCard({
+      title: selected.title, artist: selected.creator, cover: publicCover.value, link: address, scanLabel: t('扫码试听'),
+    })
+    if (!current()) return
+    if (image.type !== 'image/png' || !image.size) {
+      cardFailed.value = true
+      return
+    }
+    shareCard.value = { image, url: URL.createObjectURL(image) }
+  } catch {
+    if (current()) cardFailed.value = true
+  } finally {
+    if (card === cardGeneration) cardBusy.value = false
+  }
+}
+function changeCardMode(mode: 'share' | 'instagram') {
+  if (!checkLink()) return
+  cardMode.value = mode
+  cardHandoffUnavailable.value = false
+  cardCopyStatus.value = undefined
+  if (mode === 'instagram') {
+    clearDestination()
+    posterOpen.value = false
+    focusCardControls()
+  }
+}
+function focusCardControls() {
+  const turn = generation, mode = cardMode.value
+  void nextTick(() => {
+    if (turn !== generation || !valid() || cardMode.value !== mode) return
+    shareCardSection.value?.scrollIntoView?.({ block: 'nearest' })
+    shareCardHeading.value?.focus({ preventScroll: true })
+  })
+}
+async function copyForShareCard() {
+  if (!checkLink()) return
+  const address = shareLink.value, card = cardGeneration, mode = cardMode.value
+  const current = () => card === cardGeneration && cardMode.value === mode && shareLink.value === address && valid()
+  const copied = await copyInternationalShareLink(address, cardCopyInput.value ?? linkInput.value, current)
+  if (!current()) return
+  cardCopyStatus.value = copied ? 'copied' : 'manual'
+  if (!copied) {
+    await nextTick()
+    if (current()) { cardCopyInput.value?.focus(); cardCopyInput.value?.select() }
+  }
+}
+async function sendShareCard() {
+  const data = cardShareData.value
+  if (!data || sharing.value || !checkLink()) return
+  const turn = generation, card = cardGeneration, mode = cardMode.value
+  sharing.value = true
+  try {
+    const result = await shareInternationalCard(data)
+    if (result === 'unavailable' && turn === generation && card === cardGeneration && mode === cardMode.value && valid()) {
+      cardHandoffUnavailable.value = true
+    }
+  } finally {
+    if (turn === generation) sharing.value = false
+  }
+}
 function toggleYoutube() {
   if (!checkLink()) return
   const opening = !youtubeOpen.value
@@ -271,22 +367,15 @@ function showManagement() {
   heading?.focus()
   heading?.scrollIntoView?.({ block: 'nearest' })
 }
-async function systemShare() {
+function openCardOptions() {
   if (brandMenu.value?.open) {
     brandMenu.value.open = false
     brandMenu.value.querySelector('summary')?.focus({ preventScroll: true })
   }
-  if (sharing.value || !song.value || !checkLink()) return
-  const turn = generation
-  sharing.value = true
-  notice.value = ''
-  try {
-    const payload = { ...sharePayload.value, title: english.value ? sharePayload.value.title : songTimelineTitle(song.value) }
-    const result = hasSystemShare ? await shareInternationalSong(payload) : 'unavailable'
-    if (result === 'unavailable' && turn === generation && payload.url === shareLink.value && valid()) await copy()
-  } finally {
-    if (turn === generation) sharing.value = false
-  }
+  if (sharing.value || !checkLink()) return
+  changeCardMode('share')
+  if (cardShareData.value) void sendShareCard()
+  else focusCardControls()
 }
 async function showFeedback(result: WechatShareFeedback | undefined, request: number) {
   if (!result || request !== qrRequest || !props.open || !valid()) return
@@ -378,10 +467,6 @@ async function openPoster(purpose: PosterPurpose) {
   void nextTick(() => {
     if (turn === generation && posterOpen.value) posterSection.value?.scrollIntoView?.({ block: 'nearest' })
   })
-  if (purpose === 'instagram' && posterBlob.value && !insideWechat) {
-    await sharePoster()
-    return
-  }
   await makePoster()
   if (turn !== generation || !posterOpen.value || posterPurpose.value !== purpose || !posterUrl.value || !valid()) return
   if (purpose === 'download' && song.value) {
@@ -402,8 +487,7 @@ async function sharePoster() {
     const result = insideWechat ? 'unavailable' : await shareInternationalPoster(posterBlob.value, song.value.title)
     if (result === 'unavailable' && turn === generation && poster === posterGeneration
       && purpose === posterPurpose.value && posterOpen.value && valid()) {
-      notice.value = purpose === 'instagram' ? '这个浏览器无法分享文件。请保存海报，再到 Instagram 上传。'
-        : '当前应用无法直接分享，请复制链接或保存海报。'
+      notice.value = '当前应用无法直接分享，请复制链接或保存海报。'
     }
   } finally {
     if (turn === generation) sharing.value = false
@@ -420,7 +504,7 @@ function revoke(all: boolean) {
     emit('revoked')
   })
 }
-onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); closeDialog() })
+onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearShareCard(); closeDialog() })
 </script>
 
 <template>
@@ -442,7 +526,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); closeDi
         </summary>
         <div class="international-brand-menu-items">
           <template v-if="song && link && !busy">
-            <button type="button" :disabled="sharing" @click="systemShare">{{ t('更多选项') }}</button>
+            <button type="button" :disabled="sharing" @click="openCardOptions">{{ t('更多选项') }}</button>
             <a :href="listeningLink" target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('打开收听页') }}</a>
             <a :href="xPlayerLink" target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('预览 X 播放器') }}</a>
           </template>
@@ -463,21 +547,54 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); closeDi
       <p v-else-if="!canCreate" role="status">{{ t('正在读取歌曲对应的歌词，请稍候…') }}</p>
       <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
       <template v-if="song && link && !busy">
-        <article class="share-song-card international-song-card" :aria-label="t('歌曲试听')">
-          <div class="international-song-details">
-            <h3>{{ song.title }}</h3>
-            <span v-if="song.creator" class="international-song-artist">{{ song.creator }}</span>
-            <p>{{ invitation }}</p>
+        <section ref="shareCardSection" class="international-rich-share" aria-labelledby="rich-share-heading">
+          <article class="share-song-card international-song-card">
+            <div class="international-song-details">
+              <h3>{{ song.title }}</h3>
+              <span v-if="song.creator" class="international-song-artist">{{ song.creator }}</span>
+              <p>{{ invitation }}</p>
+            </div>
+            <div class="international-song-cover">
+              <img v-if="shareCard" class="international-share-card-image" :src="shareCard.url" :alt="t('歌曲分享图卡预览')">
+              <img v-else-if="song.hasCover && !artworkFailed" :src="cover" :alt="t('歌曲封面')" @error="artworkFailed = true">
+              <span v-else class="international-cover-placeholder" role="img" :aria-label="t('封面暂无')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 17V7l11-3v10M9 10l11-3"/><ellipse cx="6" cy="17" rx="3" ry="2"/><ellipse cx="17" cy="14" rx="3" ry="2"/>
+                </svg>
+              </span>
+            </div>
+          </article>
+          <div class="international-card-controls">
+            <div v-if="cardMode === 'instagram'" class="international-story-heading">
+              <h3 id="rich-share-heading" ref="shareCardHeading" tabindex="-1">{{ t('Instagram 快拍') }}</h3>
+              <button type="button" class="international-back-to-card" @click="changeCardMode('share'); focusCardControls()">{{ t('返回分享图卡') }}</button>
+            </div>
+            <h3 v-else id="rich-share-heading" ref="shareCardHeading" tabindex="-1">{{ t('分享图卡预览') }}</h3>
+            <p v-if="cardMode === 'instagram'" class="international-story-guide">{{ t(cardShareData
+              ? '通过系统分享发送图片，或将图片保存后上传。用链接贴纸添加歌曲链接。'
+              : '保存图片后上传到 Instagram 快拍，再用链接贴纸添加歌曲链接。') }}</p>
+            <p v-if="cardBusy" role="status">{{ t('正在准备分享图卡…') }}</p>
+            <p v-if="cardFailed" class="notice error" role="alert">{{ t('分享图卡生成失败。') }}</p>
+            <p v-if="cardHandoffUnavailable" role="status">{{ t('系统分享未能接收图片。请下载图片并复制链接。') }}</p>
+            <div class="international-card-share-actions">
+              <button v-if="cardShareData" type="button" class="international-card-primary" :disabled="sharing"
+                @click="sendShareCard">{{ t(cardMode === 'instagram' ? '分享快拍图片' : '分享图卡') }}</button>
+              <button v-else-if="cardFailed" type="button" class="international-card-primary" @click="makeShareCard">{{ t('重试') }}</button>
+              <a v-if="shareCard" class="international-secondary" :class="{ 'international-card-primary': !cardShareData }"
+                :href="shareCard.url" :download="shareCardFilename(song.title)"
+                @click="!checkLink() && $event.preventDefault()">{{ t('下载图片') }}</a>
+              <button v-if="shareCard" type="button" class="international-secondary"
+                @click="copyForShareCard">{{ t('复制歌曲链接') }}</button>
+            </div>
+            <p v-if="shareCard && (cardMode === 'instagram' || insideWechat)" class="international-story-guide">{{ t('也可以长按图片保存。') }}</p>
+            <p v-if="cardCopyStatus === 'copied'" role="status">{{ t('复制成功') }}</p>
+            <template v-else-if="cardCopyStatus === 'manual'">
+              <p role="status">{{ t('请选中链接手动复制。') }}</p>
+              <input ref="cardCopyInput" :value="shareLink" :aria-label="t('歌曲分享链接')"
+                readonly spellcheck="false" @focus="($event.target as HTMLInputElement).select()">
+            </template>
           </div>
-          <div class="international-song-cover">
-            <img v-if="song.hasCover && !artworkFailed" :src="cover" :alt="t('歌曲封面')" @error="artworkFailed = true">
-            <span v-else class="international-cover-placeholder" role="img" :aria-label="t('封面暂无')">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 17V7l11-3v10M9 10l11-3"/><ellipse cx="6" cy="17" rx="3" ry="2"/><ellipse cx="17" cy="14" rx="3" ry="2"/>
-              </svg>
-            </span>
-          </div>
-        </article>
+        </section>
         <button class="international-preview" type="button" :aria-busy="previewStarting"
           :aria-label="previewStarting ? t('取消试听') : undefined" @click="previewSong">
           <span class="international-play-icon" aria-hidden="true"><PlaybackIcon :playing="currentPlaying"/></span>
@@ -498,8 +615,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); closeDi
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
               {{ english ? channel.label : channel.chineseLabel }}
             </button>
-            <button v-else-if="channel.id === 'instagram'" type="button" :aria-expanded="posterOpen && posterPurpose === 'instagram'"
-              @click="openPoster('instagram')">
+            <button v-else-if="channel.id === 'instagram'" type="button" :aria-expanded="cardMode === 'instagram'"
+              @click="changeCardMode(cardMode === 'instagram' ? 'share' : 'instagram')">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
               {{ english ? channel.label : channel.chineseLabel }}
             </button>
@@ -559,7 +676,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); closeDi
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>
             {{ t('下载海报') }}
           </button>
-          <button type="button" :disabled="sharing" @click="systemShare">
+          <button type="button" :disabled="sharing" @click="openCardOptions">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/></svg>
             {{ t('更多选项') }}
           </button>
@@ -579,10 +696,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); closeDi
         <p v-if="localShareAddress(link)" class="notice">{{ t('当前链接是本机或内网地址，朋友的设备需要能访问此地址才能收听。') }}</p>
         <section v-if="posterOpen" ref="posterSection" class="international-poster-workspace" aria-labelledby="international-poster-heading">
           <div>
-            <h3 id="international-poster-heading">{{ t(posterPurpose === 'instagram' ? '分享海报到 Instagram' : '歌曲海报') }}</h3>
-            <p v-if="posterPurpose === 'instagram'">{{ t(hasSystemShare
-              ? '在系统分享菜单中选择 Instagram，或保存海报后上传。'
-              : '保存海报后，在 Instagram 中添加。') }}</p>
+            <h3 id="international-poster-heading">{{ t('歌曲海报') }}</h3>
             <div v-if="posterPurpose === 'customize'" class="poster-customization">
               <label>{{ t('海报歌词') }}
                 <select v-model="quote">
@@ -602,7 +716,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); closeDi
               <a v-if="posterUrl" class="international-secondary" :href="posterUrl" :download="posterFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('保存海报') }}</a>
               <button v-if="posterUrl && posterPurpose !== 'download' && hasSystemShare" type="button"
-                class="international-secondary" :disabled="sharing" @click="sharePoster">{{ t(posterPurpose === 'instagram' ? '分享歌曲海报' : '分享海报图片') }}</button>
+                class="international-secondary" :disabled="sharing" @click="sharePoster">{{ t('分享海报图片') }}</button>
               <button v-if="posterError && posterPurpose !== 'customize'" type="button" class="international-secondary" @click="makePoster">{{ t('重试') }}</button>
             </div>
           </div>

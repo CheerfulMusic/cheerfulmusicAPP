@@ -8,7 +8,7 @@ import { setLocale } from '../src/shared/i18n'
 import type { PlayableTrack } from '../src/shared/player/store'
 import type { Revision, AudioAsset } from '../src/modules/works/api/detail'
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), qr: vi.fn() }))
+const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), shareCard: vi.fn(), qr: vi.fn() }))
 vi.mock('../src/modules/works/api/detail', () => ({ createShare: mocks.create, getSongShareStatus: mocks.get, revokeShares: mocks.revoke, revokeSongShare: mocks.revokeVersion }))
 vi.mock('../src/shared/http/api-client', () => ({ apiUrl: (s: string) => '/api/' + s }))
 const player = reactive({
@@ -19,7 +19,7 @@ const player = reactive({
   reset: vi.fn(),
 })
 vi.mock('../src/shared/player/store', () => ({ usePlayer: () => player }))
-vi.mock('../src/modules/works/model/song-poster', () => ({ renderInternationalSongPoster: mocks.internationalPoster, wechatShareQr: mocks.qr }))
+vi.mock('../src/modules/works/model/song-poster', () => ({ renderInternationalSongPoster: mocks.internationalPoster, renderSongShareCard: mocks.shareCard, wechatShareQr: mocks.qr }))
 let app: App | undefined
 const flush = async () => { for (let i = 0; i < 5; i++) { await nextTick(); await new Promise(r => setTimeout(r, 0)) } }
 const token = 'A'.repeat(43)
@@ -50,6 +50,8 @@ function channel(target: string) {
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
 const shareActions = () => document.querySelector('.international-share-actions')!
+const richCard = () => document.querySelector('.international-rich-share')!
+const cardImage = new Blob(['share card image'], { type: 'image/png' })
 function openPosterCustomization() {
   const trigger = button('自定义海报')
   trigger.closest('details')!.open = true
@@ -61,11 +63,12 @@ beforeEach(() => {
   setLocale('zh-CN')
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.open = true } })
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.open = false } })
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:poster') })
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn((image: Blob) => image === cardImage ? 'blob:share-card' : 'blob:poster') })
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
   mocks.create.mockResolvedValue(undefined)
   mocks.get.mockResolvedValue(privateState)
   mocks.internationalPoster.mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
+  mocks.shareCard.mockResolvedValue(cardImage)
   mocks.qr.mockResolvedValue('data:image/png;base64,fixture')
 })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
@@ -128,7 +131,10 @@ describe('share panel state and poster lifecycle', () => {
     const input = shareLink()!
     expect(input.selectionEnd! - input.selectionStart!).toBe(input.value.length)
     expect(document.body.textContent).toContain('请选中链接手动复制。')
-    expect(document.querySelector('.international-song-cover img')?.getAttribute('src')).toContain('/songs/' + token + '/cover')
+    expect(mocks.shareCard).toHaveBeenCalledWith(expect.objectContaining({
+      cover: expect.stringContaining('/songs/' + token + '/cover'),
+    }))
+    expect(document.querySelector('.international-share-card-image')?.getAttribute('src')).toBe('blob:share-card')
   })
   it('starts desktop WeChat friend sharing without copying automatically', async () => {
     const share = vi.fn()
@@ -235,20 +241,23 @@ describe('share panel state and poster lifecycle', () => {
     expect(input.value).toBe(url)
     expect(input.selectionEnd! - input.selectionStart!).toBe(url.length)
   })
-  it('uses the website name in system sharing, including for older song cards', async () => {
+  it('shares the real image and full short link when More Options is used', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { share })
-    const sample = active(token, '米仓山')
-    const named = '青风音乐 Cheerful Music｜米仓山 · SNOW'
-    mocks.get.mockResolvedValueOnce({ ...sample, card: { ...sample.card, timelineTitle: named } })
-    const props = mount(); await flush()
+    const canShare = vi.fn(() => true)
+    vi.stubGlobal('navigator', { share, canShare })
+    mocks.get.mockResolvedValue(active(token, '米仓山', shortCode))
+    mount(); await flush()
     button('更多选项', shareActions()).click()
-    expect(share).toHaveBeenLastCalledWith(expect.objectContaining({ title: named }))
-    mocks.get.mockResolvedValueOnce(active('B'.repeat(43), '新曲'))
-    props.asset = { ...props.asset, id: 'other' }; await flush()
-    button('更多选项', shareActions()).click()
-    expect(share).toHaveBeenLastCalledWith(expect.objectContaining({ title: '青风音乐 Cheerful Music｜新曲' }))
+    const expected = {
+      title: '米仓山 · 公开艺名',
+      text: '来听听我创作的歌曲',
+      url: new URL('/s/' + shortCode, location.origin).href,
+      files: [expect.objectContaining({ name: '米仓山-share-card.png', size: cardImage.size, type: 'image/png' })],
+    }
+    expect(canShare).toHaveBeenLastCalledWith(expected)
+    expect(share).toHaveBeenCalledExactlyOnceWith(expected)
   })
+
   it('retries only the status read after a confirmed change', async () => {
     mount(); await flush()
     mocks.get.mockRejectedValueOnce(new Error('暂时无法读取'))
@@ -291,7 +300,7 @@ describe('share panel state and poster lifecycle', () => {
   it('releases the sharing lock after a new card replaces a pending system handoff', async () => {
     let finish!: () => void
     const share = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
-    vi.stubGlobal('navigator', { share })
+    vi.stubGlobal('navigator', { share, canShare: () => true })
     mocks.get.mockResolvedValueOnce(active()).mockResolvedValueOnce(active('B'.repeat(43)))
     mount(); await flush()
     button('更多选项', shareActions()).click(); await nextTick()
@@ -362,7 +371,8 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     )
     expect(panel.querySelector('.international-song-details h3')?.textContent).toBe('Live & Loud')
     expect(panel.querySelector('.international-song-artist')?.textContent).toBe('公开艺名')
-    expect(panel.querySelector('.international-song-cover img')?.getAttribute('src')).toBe('/api/songs/' + token + '/cover')
+    expect(panel.querySelector('.international-share-card-image')?.getAttribute('src')).toBe('blob:share-card')
+    expect(mocks.shareCard).toHaveBeenCalledWith(expect.objectContaining({ cover: '/api/songs/' + token + '/cover' }))
     expect(panel.querySelectorAll('img[src="/brand/logo-symbol.svg"]')).toHaveLength(1)
     expect(panel.querySelector('header img[src="/brand/logo-symbol.svg"]')).not.toBeNull()
     const channels = [...panel.querySelectorAll<HTMLAnchorElement>('.international-share-channels > *')]
@@ -488,36 +498,80 @@ describe('share panel system actions', () => {
     expect(document.body.textContent).not.toContain('复制成功')
   })
 
-  it('copies the full link via More Options and leaves the link selected if clipboard access is denied', async () => {
+  it('shows download and explicit copy side by side when image-plus-link sharing is unavailable', async () => {
+    const share = vi.fn()
+    const canShare = vi.fn(() => false)
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('unavailable'))
-    vi.stubGlobal('navigator', { clipboard: { writeText } })
-    mocks.get.mockResolvedValue(active())
-    mount(); await flush()
-    const input = document.querySelector<HTMLInputElement>('.international-share-link input')!
-    button('More Options', shareActions()).click(); await flush()
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(new URL('/song/' + token + '?lang=en', location.origin).href)
-    expect(document.body.textContent).toContain('Copy successful')
-    button('Copy Link', shareActions()).click(); await flush()
-    expect(input.selectionEnd! - input.selectionStart!).toBe(input.value.length)
-    expect(document.body.textContent).toContain('Select the link and copy it manually.')
-  })
-
-  it('sends a real poster file to the system share sheet only after the poster is ready', async () => {
-    const share = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { share, canShare: () => true })
+    vi.stubGlobal('navigator', { share, canShare, clipboard: { writeText } })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
-    button('Instagram').click(); await flush()
-    expect(mocks.internationalPoster).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      title: '我的歌',
-      artist: '公开艺名',
-      cover: '/api/songs/' + token + '/cover',
-      link: new URL('/s/' + shortCode + '?lang=en', location.origin).href,
-    }))
+
+    button('More Options', shareActions()).click(); await flush()
     expect(share).not.toHaveBeenCalled()
-    await vi.waitFor(() => expect(button('Share poster')).toBeDefined())
-    button('Share poster').click()
-    expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.objectContaining({ name: '我的歌-poster.png', type: 'image/png' })] })
+    expect(writeText).not.toHaveBeenCalled()
+    const image = richCard().querySelector<HTMLImageElement>('.international-share-card-image')!
+    const download = richCard().querySelector<HTMLAnchorElement>('a[download]')!
+    expect(download.href).toBe(image.src)
+    expect(download.download).toBe('我的歌-share-card.png')
+
+    button('Copy song link', richCard()).click(); await flush()
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(new URL('/s/' + shortCode + '?lang=en', location.origin).href)
+    expect(richCard().textContent).toContain('Copy successful')
+    button('Copy song link', richCard()).click(); await flush()
+    const input = richCard().querySelector<HTMLInputElement>('input')!
+    expect(input.selectionEnd! - input.selectionStart!).toBe(input.value.length)
+    expect(richCard().textContent).toContain('Select the link and copy it manually.')
+  })
+
+  it('does not fall back to link-only sharing when the share sheet rejects the card', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('blocked', 'NotAllowedError'))
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { share, canShare: () => true, clipboard: { writeText } })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    button('Share card', richCard()).click(); await flush()
+    expect(share).toHaveBeenCalledOnce()
+    expect(writeText).not.toHaveBeenCalled()
+    expect(button('Share card', richCard())).toBeUndefined()
+    expect(richCard().querySelector('a[download]')).not.toBeNull()
+    expect(button('Copy song link', richCard())).toBeDefined()
+  })
+
+  it('shares the rendered Story image without a caption URL and keeps the short link available for a sticker', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { share, canShare: () => true, clipboard: { writeText } })
+    mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    mount(); await flush()
+    const imageUrl = richCard().querySelector<HTMLImageElement>('.international-share-card-image')?.src
+    button('Instagram').click(); await flush()
+    const url = new URL('/s/' + shortCode + '?lang=en', location.origin).href
+    expect(mocks.shareCard).toHaveBeenCalledExactlyOnceWith({
+      title: '我的歌', artist: '公开艺名', cover: '/api/songs/' + token + '/cover', link: url, scanLabel: 'Scan to listen',
+    })
+    expect(richCard().querySelector<HTMLImageElement>('.international-share-card-image')?.src).toBe(imageUrl)
+    expect(richCard().textContent).toContain('Link sticker')
+    expect(share).not.toHaveBeenCalled()
+    button('Share Story image', richCard()).click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({
+      files: [expect.objectContaining({ name: '我的歌-share-card.png', size: cardImage.size, type: 'image/png' })],
+    })
+    button('Copy song link', richCard()).click(); await flush()
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
+  })
+
+  it('discards an exported PNG that still belonged to the previous song', async () => {
+    let finish!: (blob: Blob) => void
+    mocks.shareCard.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    mocks.get.mockResolvedValueOnce(active()).mockResolvedValueOnce(active('B'.repeat(43), 'New song'))
+    const props = mount(); await flush()
+    expect(richCard().querySelector('.international-share-card-image')).toBeNull()
+
+    props.asset = { ...props.asset, id: 'new-audio' }; await flush()
+    finish(new Blob(['previous song'], { type: 'image/png' })); await flush()
+    expect(URL.createObjectURL).toHaveBeenCalledExactlyOnceWith(cardImage)
+    expect(shareTitle()).toBe('New song')
+    expect(richCard().querySelector<HTMLAnchorElement>('a[download]')?.download).toBe('New song-share-card.png')
   })
 
   it('opens and closes an accessible fallback when the browser lacks native dialog methods', async () => {
