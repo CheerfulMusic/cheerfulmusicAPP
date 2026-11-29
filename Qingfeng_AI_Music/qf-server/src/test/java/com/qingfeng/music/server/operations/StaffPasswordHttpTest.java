@@ -44,7 +44,7 @@ class StaffPasswordHttpTest {
 
     @Test void employeePasswordsUseAssignedPermissionsAndInvalidateOldSessions() throws Exception {
         String adminPassword = UUID.randomUUID().toString();
-        String initialPassword = UUID.randomUUID().toString();
+        String initialPassword = UUID.randomUUID().toString().substring(0, 6);
         String replacementPassword = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO ops_staff (id,identity_key,display_name) VALUES (?,?,?)", ADMIN_ID,
                 StaffPasswords.identity(ADMIN_ID), "Test administrator");
@@ -65,6 +65,9 @@ class StaffPasswordHttpTest {
                 "name", "Restricted editor", "roles", List.of(), "direct", List.of("CONTENT_VIEW"));
         String create = ACCESS + "/employees/password";
         assertEquals(403, change(admin, "POST", create, input, null).statusCode());
+        var tooShort = new java.util.HashMap<>(input);
+        tooShort.put("password", initialPassword.substring(0, 5));
+        assertEquals(422, change(admin, "POST", create, tooShort, csrf).statusCode());
         var employee = json(change(admin, "POST", create, input, csrf));
         assertEquals(input.get("username"), employee.path("username").asText());
         assertFalse(employee.toString().contains(initialPassword));
