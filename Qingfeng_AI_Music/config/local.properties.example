@@ -76,6 +76,7 @@ qingfeng.media.creator-capacity-bytes=1073741824
 # qingfeng.oss.access-key-secret=
 
 # 用户头像和封面审核。数据库需已包含 V61，阿里云 RAM 账号需有图片审核和获取临时上传凭证的权限。
+# 资料头像、主页封面和歌曲封面使用文字识别及阿里云 baselineCheckByVL 复检，审核账号须能调用该服务。
 # qingfeng.image-review.enabled=true
 # qingfeng.image-review.aliyun.access-key-id=
 # qingfeng.image-review.aliyun.access-key-secret=

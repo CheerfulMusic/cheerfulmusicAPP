@@ -90,6 +90,7 @@ qingfeng.agent.retrieval.scheduler-enabled=false
 
 # 图片审核由处理写请求的主站应用启用。真实值只保存在服务器私有配置。
 # V61 审核表完成且凭据通过正式审核接口验证后，将 enabled 设为 true。
+# 资料头像、主页封面和歌曲封面使用文字识别及阿里云 baselineCheckByVL 复检，审核账号须能调用该服务。
 # qingfeng.image-review.enabled=true
 # qingfeng.image-review.aliyun.endpoint=green-cip.cn-shanghai.aliyuncs.com
 # qingfeng.image-review.aliyun.avatar-service=profilePhotoCheck

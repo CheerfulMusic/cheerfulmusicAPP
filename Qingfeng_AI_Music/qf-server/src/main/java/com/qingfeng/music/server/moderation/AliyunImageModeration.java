@@ -4,6 +4,7 @@ import com.aliyun.green20220302.Client;
 import com.aliyun.green20220302.models.DescribeUploadTokenResponseBody.DescribeUploadTokenResponseBodyData;
 import com.aliyun.green20220302.models.ImageModerationRequest;
 import com.aliyun.green20220302.models.ImageModerationResponse;
+import com.aliyun.green20220302.models.ImageModerationResponseBody.ImageModerationResponseBodyData;
 import com.aliyun.oss.ClientBuilderConfiguration;
 import com.aliyun.oss.OSSClientBuilder;
 import com.aliyun.oss.common.comm.Protocol;
@@ -12,10 +13,11 @@ import com.aliyun.teaopenapi.models.Config;
 import com.aliyun.teautil.models.RuntimeOptions;
 import java.io.ByteArrayInputStream;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.stream.Collectors;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
@@ -25,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 final class AliyunImageModeration implements ImageModerationGateway {
     private static final String PREFIX = "qingfeng.image-review.aliyun.";
+    private static final String VISUAL_SERVICE = "baselineCheckByVL";
     private final ObjectMapper json;
     private final Client client;
     private final String avatarService;
@@ -72,15 +75,30 @@ final class AliyunImageModeration implements ImageModerationGateway {
             } finally {
                 oss.shutdown();
             }
-            var request = new ImageModerationRequest()
-                    .setService(kind == Kind.PROFILE_AVATAR ? avatarService : coverService)
-                    .setServiceParameters(json.writeValueAsString(Map.of(
-                            "ossBucketName", token.getBucketName(), "ossObjectName", object, "dataId", UUID.randomUUID().toString())));
-            return result(client.imageModerationWithOptions(request, new RuntimeOptions()));
+            String service = kind == Kind.PROFILE_AVATAR ? avatarService : coverService;
+            if (kind == Kind.DISTRIBUTION_COVER) {
+                return moderate(service, token.getBucketName(), object, false);
+            }
+            // The visual model does not return OCR. Retain the standard service's OCR even when the model is configured as primary.
+            String textService = VISUAL_SERVICE.equals(service)
+                    ? (kind == Kind.PROFILE_AVATAR ? "profilePhotoCheck" : "baselineCheck") : service;
+            var primary = moderate(textService, token.getBucketName(), object, true);
+            if (primary.status() == Status.REJECTED) return primary;
+            var visual = moderate(VISUAL_SERVICE, token.getBucketName(), object, true);
+            return visual.status() == Status.REJECTED || primary.status() == Status.APPROVED ? visual : primary;
         } catch (Exception error) {
             LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation unavailable ({})", error.getClass().getSimpleName());
             throw unavailable();
         }
+    }
+
+    private Result moderate(String service, String bucket, String object, boolean enhanced) throws Exception {
+        var parameters = new HashMap<>(Map.of(
+                "ossBucketName", bucket, "ossObjectName", object, "dataId", UUID.randomUUID().toString()));
+        if (enhanced) parameters.put("infoType", "textInImage");
+        var request = new ImageModerationRequest().setService(service)
+                .setServiceParameters(json.writeValueAsString(parameters));
+        return result(client.imageModerationWithOptions(request, new RuntimeOptions()), enhanced);
     }
 
     private synchronized DescribeUploadTokenResponseBodyData token() throws Exception {
@@ -94,7 +112,7 @@ final class AliyunImageModeration implements ImageModerationGateway {
         return uploadToken;
     }
 
-    static Result result(ImageModerationResponse response) {
+    static Result result(ImageModerationResponse response, boolean enhanced) {
         var body = response.getBody();
         if (!Objects.equals(response.getStatusCode(), 200) || body == null
                 || !Objects.equals(body.getCode(), 200) || body.getData() == null) throw unavailable();
@@ -105,9 +123,37 @@ final class AliyunImageModeration implements ImageModerationGateway {
             case "high" -> Status.REJECTED;
             default -> throw unavailable();
         };
-        String labels = data.getResult() == null ? "" : data.getResult().stream()
-                .map(label -> label.getLabel()).filter(Objects::nonNull).distinct().collect(Collectors.joining(", "));
-        return new Result(status, body.getRequestId(), labels);
+        var labels = new LinkedHashSet<String>();
+        if (data.getResult() != null) {
+            for (var match : data.getResult()) {
+                if (match != null && match.getLabel() != null) labels.add(match.getLabel());
+            }
+        }
+        if (enhanced && status != Status.REJECTED) {
+            if (status == Status.APPROVED && labels.stream().anyMatch(AliyunImageModeration::targetedLabel)) {
+                status = Status.PENDING;
+            }
+            var text = ImageReviewTextPolicy.evaluate(recognizedText(data));
+            if (text.status() == Status.REJECTED || status == Status.APPROVED) status = text.status();
+            labels.addAll(text.labels());
+        }
+        return new Result(status, body.getRequestId(), String.join(", ", labels));
+    }
+
+    private static boolean targetedLabel(String label) {
+        return label.startsWith("pornographic") || label.startsWith("contraband_gamble")
+                || label.startsWith("contraband_drug");
+    }
+
+    private static String recognizedText(ImageModerationResponseBodyData data) {
+        var ext = data.getExt();
+        var text = ext == null ? null : ext.getTextInImage();
+        if (text == null || text.getOcrResult() == null) return "";
+        var joined = new StringBuilder();
+        for (var line : text.getOcrResult()) {
+            if (line != null && line.getText() != null) joined.append(line.getText()).append('\n');
+        }
+        return joined.toString();
     }
 
     private static DomainException unavailable() {
