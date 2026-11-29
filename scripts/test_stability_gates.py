@@ -305,10 +305,20 @@ class GateTests(unittest.TestCase):
             ({**scripts, path: b"SELECT 1;"}, "Module migration source changed"),
             ({name: data for name, data in scripts.items() if name != path}, "Incomplete module"),
             ({**scripts, "db/operations/V7__extra.sql": b"SELECT 1;"}, "Unexpected module"),
+            ({**scripts, gate.DIAGNOSTIC_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, "db/observability/V2__extra.sql": b"SELECT 1;"}, "Unexpected module"),
             ({"db/preview/V1__demo.sql": b"SELECT 1;"}, "alternate migration"),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(gate.GateError, message):
                 gate.inspect_artifact(self.jar(module_sql=wrong))
+
+    def test_previous_module_set_remains_valid_for_approved_rollback(self):
+        resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
+        scripts = {name: (resources / name).read_bytes() for name in gate.LEGACY_MODULE_MIGRATIONS}
+        jar = self.jar(module_sql=scripts)
+        contract, pin, value = self.contract(jar)
+        self.assertNotIn(gate.DIAGNOSTIC_MODULE_MIGRATION, value["moduleMigrations"])
+        gate.verify_contract(jar, contract, pin, "a" * 40)
 
     def test_truncated_outer_jar_rejected(self):
         jar=self.jar(); jar.write_bytes(jar.read_bytes()[:80])

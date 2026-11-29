@@ -97,6 +97,7 @@ FEATURE_MIGRATION_SHA256 = {
 }
 
 # These resources are applied separately from the canonical Flyway history.
+DIAGNOSTIC_MODULE_MIGRATION = "db/observability/V1__diagnostic_control_metadata.sql"
 MODULE_MIGRATION_SHA256 = {
     "db/distribution/V1__orders_and_payments.sql": "98980e694278ec106f809c71b762870f6726d6aea9d59c8e8ae7725d308c3091",
     "db/distribution/V2__operations_workbench.sql": "6dd5d672df3867d1d6b91a7ef45766f13a41a0d66265a2981c0b128e2c2ec38b",
@@ -111,8 +112,10 @@ MODULE_MIGRATION_SHA256 = {
     "db/operations/V4__summit_playlist.sql": "d4ab12ccdf65b7d8ad55520b19d26eab6c4d33c04595693e642c94222bc45a59",
     "db/operations/V5__song_metric_adjustments.sql": "e4814976ccec8dd006a7cfca2341ce46ca28613324d136479440d22e4c767be7",
     "db/operations/V6__uploaded_track_library.sql": "a9b956176a18823ef2a17c03887fecd2287d860334829cdde25de8f5b739319b",
+    DIAGNOSTIC_MODULE_MIGRATION: "664b4a951baacbc3fd97e23736cbbe671c4f3d6095de2fb6bf28049e139c08d0",
 }
-MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/")
+MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/", "db/observability/")
+LEGACY_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {DIAGNOSTIC_MODULE_MIGRATION}
 
 class GateError(ValueError):
     pass
@@ -299,7 +302,9 @@ def inspect_artifact(jar):
         for name in libraries:
             with checked_zip(z.read(name)) as nested:
                 collect(nested, infrastructure=True)
-        if module_sql and module_sql.keys() != MODULE_MIGRATION_SHA256.keys():
+        # Keep previously approved rollback artifacts valid; including the pinned
+        # diagnostic SQL resource never authorizes applying that separate stream.
+        if module_sql and set(module_sql) not in (LEGACY_MODULE_MIGRATIONS, set(MODULE_MIGRATION_SHA256)):
             raise GateError("Incomplete module migration set")
         versions = sorted(int(n.split("__")[0][1:]) for n in sql)
         if not versions or versions != list(range(1, versions[-1] + 1)):
