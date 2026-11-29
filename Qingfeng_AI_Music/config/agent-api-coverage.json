@@ -111,6 +111,24 @@
       ]
     },
     {
+      "controller": "OpsAccessController",
+      "source": "com/qingfeng/music/server/operations/OpsAccessController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/access\")",
+        "@GetMapping",
+        "@PostMapping(\"/employees\")",
+        "@PostMapping(\"/employees/password\")",
+        "@PutMapping(\"/employees/{id}\")",
+        "@PostMapping(\"/roles\")",
+        "@PutMapping(\"/roles/{id}\")",
+        "@GetMapping(\"/audit\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Authorized operations administrators manage employee access and roles and review the access audit in the staff application"
+      ]
+    },
+    {
       "controller": "OperationsController",
       "source": "com/qingfeng/music/server/operations/OperationsController.java",
       "mappingDeclarations": [

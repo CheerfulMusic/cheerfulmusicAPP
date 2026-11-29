@@ -41,7 +41,8 @@ import tools.jackson.databind.ObjectMapper;
 @Validated
 @Profile({"mysql", "test"})
 @ConditionalOnExpression("${qingfeng.operations.enabled:false} and (${qingfeng.distribution.enabled:false}"
-        + " or ${qingfeng.distribution.preview-enabled:false} or ${qingfeng.distribution.local-acceptance.enabled:false})")
+        + " or ${qingfeng.distribution.review-enabled:false} or ${qingfeng.distribution.preview-enabled:false}"
+        + " or ${qingfeng.distribution.local-acceptance.enabled:false})")
 @RequestMapping({"/api/admin/distribution", "/api/admin/distribution-preview"})
 public class DistributionReviewController {
     private final OpsStaff staff;

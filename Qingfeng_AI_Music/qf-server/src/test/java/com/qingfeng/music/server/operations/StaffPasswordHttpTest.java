@@ -1,5 +1,7 @@
 package com.qingfeng.music.server.operations;
 
+import com.qingfeng.music.server.payment.DistributionPayments;
+import com.qingfeng.music.server.web.app.DistributionController;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.URI;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
@@ -26,12 +29,16 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
         "spring.datasource.url=jdbc:h2:mem:ops_staff_passwords;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "server.address=127.0.0.1", "qingfeng.operations.enabled=true", "qingfeng.invite-gate.enabled=false",
-        "qingfeng.operations.employee-login.enabled=true",
+        "qingfeng.operations.employee-login.enabled=true", "qingfeng.distribution.review-enabled=true",
         "qingfeng.operations.rbac.bootstrap-staff-id=" + StaffPasswordHttpTest.ADMIN_ID
 })
 @ActiveProfiles("test")
 @Sql({"classpath:db/operations/V1__editorial.sql", "classpath:db/operations/V7__employee_rbac.sql",
-        "classpath:db/operations/V8__employee_passwords.sql"})
+        "classpath:db/operations/V8__employee_passwords.sql",
+        "classpath:db/distribution/V1__orders_and_payments.sql", "classpath:db/distribution/V2__operations_workbench.sql",
+        "classpath:db/distribution/V3__channel_management.sql", "classpath:db/distribution/V4__checkout_attempts.sql",
+        "classpath:db/distribution/V5__review_and_delivery_details.sql",
+        "classpath:db/distribution/V6__channel_refunds_and_payment_checks.sql"})
 class StaffPasswordHttpTest {
     static final String ADMIN_ID = "e05f933c-c9bc-4c67-a66e-e4e43b788e60";
     private static final String ACCESS = "/api/admin/access";
@@ -40,6 +47,7 @@ class StaffPasswordHttpTest {
     @Value("${local.server.port}") int port;
     @Autowired JdbcTemplate jdbc;
     @Autowired StaffPasswords passwords;
+    @Autowired ApplicationContext application;
     private final ObjectMapper json = new ObjectMapper();
 
     @Test void employeePasswordsUseAssignedPermissionsAndInvalidateOldSessions() throws Exception {
@@ -53,12 +61,17 @@ class StaffPasswordHttpTest {
 
         var admin = browser();
         assertEquals(401, get(admin, ACCESS).statusCode());
+        var queue = "/api/admin/distribution/queue";
+        assertEquals(401, get(admin, queue).statusCode());
         assertEquals(StaffPasswords.PATH, get(admin, OperationsLoginEntry.PATH).headers().firstValue("Location").orElseThrow());
         assertEquals(403, send(admin, "POST", StaffPasswords.PATH, "application/x-www-form-urlencoded", "username=ops.admin", null).statusCode());
         assertTrue(login(admin, "ops.admin", initialPassword).endsWith("?error=true"));
         assertEquals("/", URI.create(login(admin, "OPS.Admin", adminPassword)).getPath());
         var session = json(get(admin, SESSION));
         assertTrue(session.path("employee").path("canManageStaff").asBoolean());
+        assertTrue(json(get(admin, queue)).path("items").isEmpty());
+        assertTrue(application.getBeansOfType(DistributionController.class).isEmpty());
+        assertTrue(application.getBeansOfType(DistributionPayments.class).isEmpty());
         String csrf = session.path("csrfToken").asText();
 
         var input = Map.of("username", "editor@company.example", "password", initialPassword,
@@ -81,6 +94,7 @@ class StaffPasswordHttpTest {
         assertEquals("Restricted editor", editorSession.path("employee").path("name").asText());
         assertEquals(200, get(editor, "/api/admin/placements").statusCode());
         assertEquals(403, get(editor, ACCESS).statusCode());
+        assertEquals(403, get(editor, queue).statusCode());
         assertEquals(403, get(editor, "/api/admin/payments").statusCode());
         assertEquals(403, change(editor, "POST", create, input, editorSession.path("csrfToken").asText()).statusCode());
 
