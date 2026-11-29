@@ -3,9 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { RequestError } from './client'
 import type { AccessClient, AccessEmployee, AccessRole, AccessSnapshot, AuditPage } from './model'
 
-const props = defineProps<{ api: AccessClient }>()
+const props = defineProps<{ api: AccessClient; section: 'employees' | 'roles' | 'audit'; title: string }>()
 const emit = defineEmits<{ expired: []; changed: [] }>()
-const tabs = { employees: '员工', roles: '角色', audit: '授权记录' }
 const labels: Record<string, string> = {
   CONTENT_VIEW: '查看运营内容', CONTENT_EDIT: '内容编辑', CONTENT_PUBLISH: '内容发布', PAYMENTS_VIEW: '查看支付',
   DISTRIBUTION_REVIEW: '发行审核', CHANNEL_MANAGE: '渠道管理', REFUND_REVIEW: '财务复核', IMAGE_REVIEW: '图片审核', SONG_METRICS_ADJUST: '调整歌曲公开数据', STAFF_MANAGE: '管理员工权限',
@@ -16,7 +15,6 @@ const actions: Record<string,string> = {
 }
 const blankEmployee = (): AccessEmployee => ({ id: '', name: '', active: true, revision: null, roles: [], direct: [] })
 const blankRole = (): AccessRole => ({ id: '', name: '', revision: 0, permissions: [] })
-const tab = ref<keyof typeof tabs>('employees')
 const data = ref<AccessSnapshot>()
 const employee = ref<AccessEmployee>()
 const role = ref<AccessRole>()
@@ -51,12 +49,6 @@ async function run(task: () => Promise<void>) {
     if (cause instanceof RequestError && cause.status === 401) emit('expired')
     else error.value = cause instanceof Error ? cause.message : '操作失败'
   } finally { busy.value = false }
-}
-async function changeTab(value: keyof typeof tabs) {
-  await run(async () => {
-    if (value === 'audit') { history.value = await props.api.audit(0); page.value = 0 }
-    tab.value = value
-  })
 }
 function openEmployee(value?: AccessEmployee) {
   employee.value = value ? { ...value, roles: [...value.roles], direct: [...value.direct] } : blankEmployee()
@@ -94,18 +86,22 @@ function saveRole() {
 function auditPage(next: number) {
   void run(async () => { history.value = await props.api.audit(next); page.value = next })
 }
-onMounted(() => void run(async () => { data.value = await props.api.list() }))
+onMounted(() => void run(async () => {
+  if (props.section === 'audit') {
+    const [snapshot, records] = await Promise.all([props.api.list(), props.api.audit(0)])
+    data.value = snapshot
+    history.value = records
+  } else {
+    data.value = await props.api.list()
+  }
+}))
 </script>
 
 <template>
-  <header class="page-head"><h1>员工权限</h1></header>
-  <div class="access-tabs segments" aria-label="员工权限管理">
-    <button v-for="(label, value) in tabs" :key="value" :class="{ on: tab === value }" :aria-pressed="tab === value"
-      :disabled="busy" @click="changeTab(value)">{{ label }}</button>
-  </div>
+  <header class="page-head"><h1>{{ title }}</h1></header>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-  <div v-if="tab === 'employees' && data" class="editor-grid access-grid">
+  <div v-if="section === 'employees' && data" class="editor-grid access-grid">
     <section class="panel">
       <div class="panel-head"><h2>员工</h2><button class="button primary" :disabled="busy" @click="openEmployee()">新增员工</button></div>
       <div class="table-wrap"><table><thead><tr><th>员工</th><th>状态</th><th>角色</th><th>操作</th></tr></thead>
@@ -119,7 +115,7 @@ onMounted(() => void run(async () => { data.value = await props.api.list() }))
       <label class="field">员工姓名<input v-model="employee.name" required maxlength="100" :disabled="busy"></label>
       <template v-if="!employee.id && data.passwordAccountsEnabled">
         <label class="field">登录账号<input v-model.trim="username" required minlength="3" maxlength="100" autocomplete="off" :disabled="busy"></label>
-        <label class="field">初始密码<input v-model="password" type="password" autocomplete="new-password" required minlength="12" maxlength="72" :disabled="busy"></label>
+        <label class="field">初始密码<input v-model="password" type="password" autocomplete="new-password" required minlength="6" maxlength="72" placeholder="至少 6 个字符" :disabled="busy"></label>
       </template>
       <template v-else-if="!employee.id">
         <label class="field">公司身份提供方 Issuer<input v-model="issuer" required maxlength="500" :disabled="busy"></label>
@@ -141,7 +137,7 @@ onMounted(() => void run(async () => { data.value = await props.api.list() }))
         <button class="button primary" :disabled="busy">保存员工</button></div>
     </form>
   </div>
-  <div v-if="tab === 'roles' && data" class="editor-grid access-grid">
+  <div v-if="section === 'roles' && data" class="editor-grid access-grid">
     <section class="panel">
       <div class="panel-head"><h2>角色</h2><button class="button primary" :disabled="busy" @click="openRole()">新增角色</button></div>
       <div class="table-wrap"><table><thead><tr><th>角色</th><th>权限</th><th>操作</th></tr></thead>
@@ -160,22 +156,21 @@ onMounted(() => void run(async () => { data.value = await props.api.list() }))
         <button v-if="managedRole" class="button primary" :disabled="busy">保存角色</button></div>
     </form>
   </div>
-  <section v-if="tab === 'audit'" class="panel">
+  <section v-if="section === 'audit' && history" class="panel">
     <div class="table-wrap"><table><thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>操作前</th><th>操作后</th></tr></thead>
-      <tbody><tr v-for="item in history?.items" :key="item.id">
+      <tbody><tr v-for="item in history.items" :key="item.id">
         <td>{{ new Date(item.at).toLocaleString('zh-CN') }}</td><td>{{ item.actorName }}</td><td>{{ actions[item.action] ?? item.action }}</td>
         <td>{{ summary(item.before) }}</td><td>{{ summary(item.after) }}</td>
       </tr></tbody></table></div>
-    <p v-if="!history?.items.length" class="empty">暂无授权记录</p>
-    <div v-if="page || history?.hasMore" class="actions audit-pages">
+    <p v-if="!history.items.length" class="empty">暂无授权记录</p>
+    <div v-if="page || history.hasMore" class="actions audit-pages">
       <button class="button" :disabled="busy || !page" @click="auditPage(page - 1)">上一页</button>
-      <button class="button" :disabled="busy || !history?.hasMore" @click="auditPage(page + 1)">下一页</button>
+      <button class="button" :disabled="busy || !history.hasMore" @click="auditPage(page + 1)">下一页</button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.access-tabs { inline-size: fit-content; margin-bottom: 16px; }
 .access-grid { align-items: start; }
 .staff-username { display: block; color: var(--muted); }
 .access-form { padding: 16px; display: grid; gap: 14px; }

@@ -105,7 +105,7 @@
 
 - 运营模块默认关闭。获准启用时核对主库基线，再单独执行 `db/operations/V1__editorial.sql` 准备运营表，再配置 `qingfeng.operations.enabled=true`。
 - 员工使用后台账号密码时，先执行运营 V7（RBAC）和 V8（密码凭据），然后在后台 Java 私有配置启用 `qingfeng.operations.employee-login.enabled=true`。正式后台通过 HTTPS 提供服务，并设置 `server.servlet.session.cookie.secure=true`。
-- 首位权限管理员需要开通专属账号。事先确定其员工 UUID、显示名、规范化的小写账号和 BCrypt 密码哈希，在同一个数据库事务登记 `ops_staff` 与 `ops_staff_password`。`identity_key` 是 UTF-8 的 `urn:qingfeng:operations:password`、换行符和员工 UUID 拼接后的 SHA-256 小写十六进制。私有配置的 `qingfeng.operations.rbac.bootstrap-staff-id` 指向该 UUID。该账号首次进入时获得内置管理员角色并写入授权记录。后续由管理员在「员工权限」开户、设置或重置密码、分配角色及停用。重置密码或停用会使旧会话失效。
+- 首位权限管理员需要开通专属账号。事先确定其员工 UUID、显示名、规范化的小写账号和 BCrypt 密码哈希，在同一个数据库事务登记 `ops_staff` 与 `ops_staff_password`。`identity_key` 是 UTF-8 的 `urn:qingfeng:operations:password`、换行符和员工 UUID 拼接后的 SHA-256 小写十六进制。私有配置的 `qingfeng.operations.rbac.bootstrap-staff-id` 指向该 UUID。该账号首次进入时获得内置管理员角色并写入授权记录。后续由管理员在「系统 → 员工管理」开户、重置密码、分配角色及停用。初始密码至少 6 个字符。角色设置和授权记录在「系统」下分别打开。重置密码或停用会使旧会话失效。
 - 若公司已接入 OIDC，可配置 Spring 注册名 `operations`，回调地址为 `https://admin.cheerfulmusic.com/api/admin/auth/callback/operations`。在 `ops_staff` 登记对应身份，`identity_key` 是 UTF-8 的 issuer、换行符和 subject 拼接后的 SHA-256 小写十六进制。
 - 反向代理将后台域名下的 `/api/admin/**` 及试听所需的公开媒体路由转给 Java。用户域名只公开用户端和公共配置接口。员工应用使用后台同源 API。
 - 运营发布在一个事务中记录不可变版本和操作者。未发布过的栏目继续使用现有展示规则。已发布的空栏目保留其版本，公开接口按空配置返回。
