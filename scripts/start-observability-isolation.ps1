@@ -23,10 +23,15 @@ $disks=& (Join-Path $PSScriptRoot 'prepare-observability-storage.ps1') -Runtime 
 if($disks -isnot [hashtable]){throw 'Independent Linux observation storage is unavailable.'}
 foreach($key in $disks.Keys){[IO.File]::AppendAllText($environmentFile,"$key=$($disks[$key])`n")}
 $changedDisk=@($previousDisks | Where-Object {$_.volume -notin @($disks.Values)}).Count -gt 0
+$configurationFiles=@('compose.yml','collector.yml','pipelines.yml','data-prepper.yml','prometheus.yml')
+$configurationHash=(@($configurationFiles | ForEach-Object {(Get-FileHash -LiteralPath (Join-Path $root "observability/isolation/$_") -Algorithm SHA256).Hash}) -join ':')
+$configurationState=Join-Path $runtimePath 'docker-config.sha256'
+$changedConfiguration=!(Test-Path -LiteralPath $configurationState) -or [IO.File]::ReadAllText($configurationState) -ne $configurationHash
 $composeArguments=@('compose','--env-file',$environmentFile,'-f',$compose,'up','--detach','--pull','never')
-if($changedDisk){$composeArguments+='--force-recreate'}
+if($changedDisk -or $changedConfiguration){$composeArguments+='--force-recreate'}
 & docker @composeArguments
 if($LASTEXITCODE -ne 0){throw 'Isolation services did not start.'}
+[IO.File]::WriteAllText($configurationState,$configurationHash)
 $stateFile=Join-Path $runtimePath 'processes.json'
 $previous=if(Test-Path -LiteralPath $stateFile){@(Get-Content $stateFile -Raw | ConvertFrom-Json)}else{@()}
 foreach($owned in $previous){$process=Get-Process -Id $owned.id -ErrorAction SilentlyContinue;if($process -and $process.StartTime.ToUniversalTime().Ticks -eq $owned.started){Stop-Process -Id $process.Id;[void]$process.WaitForExit(10000)}}
@@ -50,7 +55,11 @@ Copy-Item -LiteralPath (Join-Path $root 'observability/agent.properties') -Desti
 $jar=Join-Path $runFolder 'application.jar'
 $extension=Join-Path $runFolder 'extension.jar'
 $processes=@()
-$sourceVersion=(& git -C $root describe --always --dirty).Trim()
+$artifactHashes=@{}
+foreach($item in @{'application'=$jar;'extension'=$extension;'agent-config'=(Join-Path $runFolder 'agent.properties')}.GetEnumerator()){$artifactHashes[$item.Key]=(Get-FileHash -LiteralPath $item.Value -Algorithm SHA256).Hash.ToLowerInvariant()}
+$deployment=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes((@($artifactHashes.Keys | Sort-Object | ForEach-Object {$artifactHashes[$_]}) -join ':')))).ToLowerInvariant()
+$sourceVersion='obs-'+$deployment.Substring(0,12)
+[IO.File]::WriteAllText((Join-Path $runFolder 'artifacts.json'),(@{version=$sourceVersion;hashes=$artifactHashes;workspaceHead=(& git -C $root rev-parse HEAD).Trim()} | ConvertTo-Json))
 foreach($instance in @('a','b')){
   $port=if($instance -eq 'a'){18081}else{18082}
   $properties=Join-Path $runtimePath "app-$instance.properties"

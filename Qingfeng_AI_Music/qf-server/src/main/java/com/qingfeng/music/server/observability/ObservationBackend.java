@@ -22,9 +22,12 @@ public final class ObservationBackend {
     }
     public Map<String,Object> detail(String id){return detail(id,"");}
     public Map<String,Object> detail(String id,String cursor){
-        var subject=search.subjectOfTrace(id);
+        return detail(id,cursor,"");
+    }
+    public Map<String,Object> detail(String id,String cursor,String request){
+        var subject=search.subjectOfTrace(id,request);
         if(subject.isEmpty()||!grants.visible(subject.get()))return Map.of("allowed",true,"error","NOT_FOUND");
-        var result=search.detail(id,List.of(subject.get()),cursor);
+        var result=search.detail(id,List.of(subject.get()),cursor,request);
         if(result.get("trace") instanceof Map<?,?> map){var owners=grants.visibleOwners(List.of(subject.get()));if(!owners.containsKey(map.get("diagnosticSubject")))return Map.of("allowed",true,"error","NOT_FOUND");enrich(map,owners);}return result;
     }
     @SuppressWarnings("unchecked") private static void enrich(Map<?,?> raw,Map<String,String> owners){var row=(Map<String,Object>)raw;row.put("userId",owners.get(row.remove("diagnosticSubject")));}

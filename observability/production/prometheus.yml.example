@@ -7,16 +7,16 @@ scrape_configs:
       ca_file: /etc/qf-observation/tls/ca.crt
       cert_file: /etc/qf-observation/tls/prometheus-client.crt
       key_file: /etc/qf-observation/tls/prometheus-client.key
-    static_configs: [{targets: ['trace-collector.internal:8889']}]
+    static_configs: [{targets: ['trace-collector.internal:8889'], labels: {observation_service: qingfeng-music, observation_environment: production}}]
   # Internal endpoints must be routed by the private TLS metrics proxy.
   - job_name: qingfeng-collector
     scheme: https
     basic_auth: {username: qf_prometheus, password_file: /etc/qf-observation/secrets/scrape-password}
     tls_config: {ca_file: /etc/qf-observation/tls/ca.crt}
-    static_configs: [{targets: ['collector-self-metrics.internal:443']}]
+    static_configs: [{targets: ['collector-self-metrics.internal:443'], labels: {observation_service: qingfeng-music, observation_environment: production}}]
   - job_name: qingfeng-prepper
     scheme: https
     metrics_path: /metrics/prometheus
     basic_auth: {username: qf_prometheus, password_file: /etc/qf-observation/secrets/scrape-password}
     tls_config: {ca_file: /etc/qf-observation/tls/ca.crt}
-    static_configs: [{targets: ['prepper-metrics.internal:443']}]
+    static_configs: [{targets: ['prepper-metrics.internal:443'], labels: {observation_service: qingfeng-music, observation_environment: production}}]

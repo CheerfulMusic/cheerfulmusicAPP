@@ -5,6 +5,9 @@ spring:
   datasource:
     hikari:
       data-source-properties:
+        cachePrepStmts: true
+        prepStmtCacheSize: 256
+        prepStmtCacheSqlLimit: 4096
         # JDBC agent is the single timing source; Connector/J PREFERRED would duplicate SQL spans.
         openTelemetry: DISABLED
   flyway:

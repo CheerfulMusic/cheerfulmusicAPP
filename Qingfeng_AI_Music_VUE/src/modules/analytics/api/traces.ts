@@ -6,7 +6,7 @@ export interface TraceSpan {
 }
 export interface TraceRecord {
   traceId: string; userId: string | null; method: string; route: string; status: number
-  startedAt: string; durationMs: number; spans?: TraceSpan[]; parentTraceId?: string | null; requestSpanId?: string; durationUs?: number
+  startedAt: string; durationMs: number; spans?: TraceSpan[]; parentTraceId?: string | null; requestSpanId?: string; requestScopeConfirmed?: boolean; durationUs?: number
 }
 export interface TraceMetrics {
   requests: number | null; errors: number | null; p50Ms: number | null; p95Ms: number | null; p99Ms: number | null
@@ -17,6 +17,11 @@ export interface TraceList {
   allowed: boolean; enabled: boolean; dropped: number | null; backend?: string; cursor?: string; coverage?: string; total: number; page: number; size: number; traces: TraceRecord[]; metrics?: TraceMetrics | null
 }
 export const fetchTraces = (params: URLSearchParams) => getJson<TraceList>(`app/analytics/traces?${params}`)
-export const fetchTrace = (id: string, spanCursor = '') => getJson<{ allowed: boolean; trace: TraceRecord | null; children?: TraceRecord[]; nextSpanCursor?: string; totalSpans?: number }>(`app/analytics/traces/${encodeURIComponent(id)}${spanCursor ? '?spanCursor=' + encodeURIComponent(spanCursor) : ''}`)
+export const fetchTrace = (id: string, spanCursor = '', requestSpanId = '') => {
+  const params = new URLSearchParams()
+  if (requestSpanId) params.set('requestSpanId', requestSpanId)
+  if (spanCursor) params.set('spanCursor', spanCursor)
+  return getJson<{ allowed: boolean; trace: TraceRecord | null; children?: TraceRecord[]; nextSpanCursor?: string; totalSpans?: number }>('app/analytics/traces/' + encodeURIComponent(id) + (params.size ? '?' + params : ''))
+}
 
 export const fetchTraceMetrics = (windowSeconds: number, version = '', instanceId = '') => getJson<{ allowed: boolean; metrics: TraceMetrics }>(`app/analytics/trace-metrics?${new URLSearchParams({ windowSeconds: String(windowSeconds), version, instanceId })}`)

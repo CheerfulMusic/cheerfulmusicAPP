@@ -11,6 +11,8 @@ import java.util.*;
 import org.springframework.transaction.annotation.Transactional;
 
 public class IdentityService implements IdentityApi {
+    private static final java.util.regex.Pattern SESSION_TOKEN=java.util.regex.Pattern.compile("[A-Za-z0-9_-]{43}");
+    private static final java.util.regex.Pattern DIAGNOSTIC_TOKEN=java.util.regex.Pattern.compile("[a-f0-9-]{72}");
     private final IdentityRepository repository;
     private final FirstLoginCredits firstLoginCredits;
     private final SecureRandom random = new SecureRandom();
@@ -27,12 +29,12 @@ public class IdentityService implements IdentityApi {
         return new Session(token, id);
     }
     public Optional<String> resolve(String token) {
-        if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) return Optional.empty();
+        if (token == null || !SESSION_TOKEN.matcher(token).matches()) return Optional.empty();
         return repository.findCreator(hash(token), Instant.now());
     }
     @Override public Optional<DiagnosticIdentity> resolveForDiagnostics(String token,String diagnosticToken){
-        if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))return Optional.empty();
-        if(diagnosticToken==null||!diagnosticToken.matches("[a-f0-9-]{72}"))return resolve(token).map(id->new DiagnosticIdentity(id,null));
+        if(token==null||!SESSION_TOKEN.matcher(token).matches())return Optional.empty();
+        if(diagnosticToken==null||!DIAGNOSTIC_TOKEN.matcher(diagnosticToken).matches())return resolve(token).map(id->new DiagnosticIdentity(id,null));
         return repository.findCreatorAndDiagnostic(hash(token),hash(diagnosticToken),Instant.now());
     }
     @Transactional

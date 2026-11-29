@@ -40,6 +40,18 @@ public class ObservabilityIsolationController {
             return Map.of("status",response.statusCode());
         }
     }
+    @GetMapping("/async") public org.springframework.web.context.request.async.DeferredResult<Map<String,Object>> async(@RequestParam(defaultValue="false")boolean fail){
+        var result=new org.springframework.web.context.request.async.DeferredResult<Map<String,Object>>(5000L);
+        java.util.concurrent.CompletableFuture.runAsync(()->{
+            try(var stage=DiagnosticScope.stage("probe.async")){
+                try{Thread.sleep(25);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                jdbc.queryForObject("SELECT ?",String.class,"async-probe");
+                if(fail){stage.failed();result.setErrorResult(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE));}
+                else result.setResult(Map.of("status","complete"));
+            }catch(RuntimeException failure){result.setErrorResult(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR));}
+        });
+        return result;
+    }
     @PostMapping("/tasks") public Map<String,Object> create(@AuthenticationPrincipal CreatorPrincipal owner){
         String id=UUID.randomUUID().toString();tx.executeWithoutResult(s->{jdbc.update("INSERT INTO diagnostic_probe_task VALUES (?,?,'QUEUED')",id,owner.id());grants.saveTask(id);});return Map.of("id",id);
     }

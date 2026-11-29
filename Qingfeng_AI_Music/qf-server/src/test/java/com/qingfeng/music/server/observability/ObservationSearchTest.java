@@ -10,6 +10,42 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ObservationSearchTest {
+    @Test void requestsSharingATraceHaveSeparateRootsAndEnvironmentScopedSteps() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var json=new ObjectMapper();
+        var bodies=Collections.synchronizedList(new ArrayList<String>());var closed=new java.util.concurrent.CountDownLatch(2);
+        String trace="11111111111111111111111111111111",first="aaaa111111111111",second="bbbb222222222222",subject="a1111111-1111-1111-1111-111111111111";
+        String marker="span.attributes.qf@request@span_id",time=java.time.Instant.now().toString();
+        server.createContext("/",exchange->{
+            String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);bodies.add(body);
+            Map<String,Object> result;
+            if("DELETE".equals(exchange.getRequestMethod())){closed.countDown();result=Map.of("successful",true);}
+            else if(exchange.getRequestURI().getPath().endsWith("point_in_time"))result=Map.of("pit_id","fixture-pit");
+            else if(body.contains("SPAN_KIND_SERVER")){
+                String root=body.contains(second)?second:first;
+                result=Map.of("hits",Map.of("hits",List.of(Map.of("_source",Map.of("traceId",trace,"spanId",root,"startTime",time,ObservationSearch.SUBJECT,subject,marker,root)))));
+            }else{
+                var hits=new ArrayList<Object>();
+                for(String root:List.of(first,second)){
+                    if(body.contains(marker)&&!body.contains(root))continue;
+                    String id=root.equals(first)?"3333333333333333":"4444444444444444";
+                    hits.add(Map.of("sort",List.of(time,id),"_source",Map.of("traceId",trace,"spanId",id,"parentSpanId",root,"startTime",time,ObservationSearch.SUBJECT,subject,marker,root,"span.attributes.db@system","mysql")));
+                }
+                result=Map.of("hits",Map.of("total",Map.of("value",hits.size()),"hits",hits));
+            }
+            byte[] bytes=json.writeValueAsBytes(result);exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();
+        });server.start();
+        try{
+            var search=new ObservationSearch("http://127.0.0.1:"+server.getAddress().getPort(),"","",true,"music","staging");
+            for(String root:List.of(first,second)){
+                var record=(Map<?,?>)search.detail(trace,List.of(subject),"",root).get("trace");
+                assertEquals(root,record.get("requestSpanId"));assertEquals(true,record.get("requestScopeConfirmed"));
+                var spans=(List<?>)record.get("spans");assertEquals(1,spans.size());assertEquals(root,((Map<?,?>)spans.get(0)).get("parentId"));
+            }
+            assertTrue(closed.await(2,java.util.concurrent.TimeUnit.SECONDS),"Exhausted span snapshots must be closed");
+            assertTrue(bodies.stream().filter(b->b.contains("query")).allMatch(b->b.contains("resource.attributes.service@name")&&b.contains("music")&&b.contains("resource.attributes.deployment@environment@name")&&b.contains("staging")));
+            assertThrows(IllegalArgumentException.class,()->search.list(List.of(subject),"",null,0,"not-a-date",null,20,""));
+        }finally{server.stop(0);}
+    }
     @Test void proxyOrExpiredSnapshot404CannotMasqueradeAsAnEmptyIndex()throws Exception{
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/",exchange->{String type=exchange.getRequestURI().getPath().equals("/missing-index")?"index_not_found_exception":"resource_not_found_exception";byte[] bytes=("{\"error\":{\"type\":\""+type+"\"}}").getBytes(StandardCharsets.UTF_8);exchange.sendResponseHeaders(404,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();});server.start();

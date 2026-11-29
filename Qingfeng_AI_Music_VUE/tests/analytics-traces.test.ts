@@ -4,6 +4,27 @@ import { afterEach, expect, it, vi } from 'vitest'
 import AnalyticsRequestTraces from '../src/modules/analytics/components/AnalyticsRequestTraces.vue'
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const record = { traceId: 't-1', userId: 'u1', method: 'GET', route: '/works', status: 200, startedAt: '2026-11-28T00:00:00Z', durationMs: 40 }
+
+it('keeps requests with the same trace ID separate during detail and span pagination', async () => {
+  const roots = ['1111111111111111', '2222222222222222']
+  const fetcher = vi.fn((url: unknown) => {
+    const path = String(url)
+    if (path.includes('trace-metrics')) return Promise.resolve(json({ allowed: true, metrics: { requests: 2, errors: 0, p50Ms: 1, p95Ms: 1, p99Ms: 1, startedAt: record.startedAt } }))
+    if (path.includes('/t-1')) {
+      const root = new URL(path, 'http://localhost').searchParams.get('requestSpanId')
+      return Promise.resolve(json({ allowed: true, trace: { ...record, requestSpanId: root, requestScopeConfirmed: true, route: root === roots[0] ? '/first' : '/second', spans: [] }, nextSpanCursor: path.includes('spanCursor=') ? '' : 'next' }))
+    }
+    return Promise.resolve(json({ allowed: true, enabled: true, backend: 'opensearch', dropped: null, total: 2, size: 20, traces: roots.map(requestSpanId => ({ ...record, requestSpanId })) }))
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const wrapper = mount(AnalyticsRequestTraces, { props: { userId: 'u1', selection: 0 } })
+  await wrapper.setProps({ selection: 1 }); await flushPromises()
+  await wrapper.findAll('tbody button')[1]!.trigger('click'); await flushPromises()
+  expect(wrapper.find('.detail').text()).toContain('/second')
+  await wrapper.findAll('button').find(b => b.text().includes('加载更多步骤'))!.trigger('click'); await flushPromises()
+  expect(fetcher.mock.calls.some(c => String(c[0]).includes('requestSpanId=' + roots[1]) && String(c[0]).includes('spanCursor=next'))).toBe(true)
+  wrapper.unmount()
+})
 afterEach(() => vi.unstubAllGlobals())
 it('按用户查询并展开请求及 SQL 明细', async () => {
   const fetcher = vi.fn((url: unknown) => Promise.resolve(String(url).includes('/t-1')

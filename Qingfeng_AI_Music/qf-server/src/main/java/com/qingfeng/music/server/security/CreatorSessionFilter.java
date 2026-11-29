@@ -13,6 +13,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 public class CreatorSessionFilter extends OncePerRequestFilter {
     private static final Pattern GIFT_FILE = Pattern.compile("/api/public/gifts/[A-Za-z0-9_-]{43}/(download|audio)");
+    private static final Pattern DIAGNOSTIC_TOKEN=Pattern.compile("[a-f0-9-]{72}");
     private static final Set<String> ATTACHMENT_VALUES = Set.of("true", "on", "yes", "1");
 
     private final IdentityApi identity;
@@ -36,7 +37,7 @@ public class CreatorSessionFilter extends OncePerRequestFilter {
 
     protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain) throws ServletException,IOException {
         String diagnosticToken=request.getHeader("X-QF-Diagnostic-Consent");
-        boolean attach=diagnostics && diagnosticToken!=null && diagnosticToken.matches("[a-f0-9-]{72}") && request.getRequestURI().startsWith("/api/");
+        boolean attach=diagnostics && diagnosticToken!=null && DIAGNOSTIC_TOKEN.matcher(diagnosticToken).matches() && request.getRequestURI().startsWith("/api/");
         if(attach){
             try{identity.resolveForDiagnostics(token(request),diagnosticToken).ifPresent(value->{
                 SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new CreatorPrincipal(value.creatorId()),null,List.of(new SimpleGrantedAuthority("ROLE_CREATOR"))));

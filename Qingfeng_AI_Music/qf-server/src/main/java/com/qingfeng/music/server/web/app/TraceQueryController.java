@@ -89,11 +89,12 @@ public class TraceQueryController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("allowed",true,"enabled",store.enabled(),"dropped",store.dropped(),"total",matches.size(),"page",page,"size",size,"traces",items,"metrics",store.metrics()));
     }
     public ResponseEntity<Map<String,Object>> detail(String traceId){return detail(traceId,"");}
+    public ResponseEntity<Map<String,Object>> detail(String traceId,String spanCursor){return detail(traceId,spanCursor,"");}
     @GetMapping("/traces/{traceId}")
-    public ResponseEntity<Map<String,Object>> detail(@PathVariable String traceId,@RequestParam(defaultValue="") String spanCursor) {
+    public ResponseEntity<Map<String,Object>> detail(@PathVariable String traceId,@RequestParam(defaultValue="") String spanCursor,@RequestParam(defaultValue="") String requestSpanId) {
         var actor = principal();
         if (!allowed(actor)) return denied();
-        if(standard!=null){try{var result=standard.detail(traceId,spanCursor);AUDIT.info("standard trace detail viewed by creator {}",actor);return ResponseEntity.status(result.containsKey("error")?404:200).cacheControl(CacheControl.noStore()).body(result);}catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_ID"));}catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","DIAGNOSTICS_UNAVAILABLE"));}}
+        if(standard!=null){try{var result=standard.detail(traceId,spanCursor,requestSpanId);AUDIT.info("standard trace detail viewed by creator {}",actor);return ResponseEntity.status(result.containsKey("error")?404:200).cacheControl(CacheControl.noStore()).body(result);}catch(IllegalArgumentException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error","INVALID_ID"));}catch(RuntimeException e){return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).body(Map.of("error","DIAGNOSTICS_UNAVAILABLE"));}}
         if (!traceId.matches("[A-Za-z0-9-]{1,128}")) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", "INVALID_ID"));
         var snapshot = store.snapshot();
         var trace = snapshot.stream().filter(t -> t.traceId().equals(traceId)).findFirst();

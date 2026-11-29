@@ -28,7 +28,7 @@ function buildParams(): URLSearchParams {
 async function load(reset = false) {
   if (reset) { page.value = 1; positions.value = [''] }
   const turn = ++listTurn; ++detailTurn; ++metricsTurn
-  loading.value = true; error.value = ''; selected.value = null; children.value = []; result.value = null; detailLoading.value = false; detailError.value = ''
+  loading.value = true; error.value = ''; selected.value = null; children.value = []; result.value = null; detailLoading.value = false; detailError.value = ''; spanLoading.value = false; spanCursor.value = ''
   try {
     const data = await fetchTraces(buildParams())
     if (turn !== listTurn) return
@@ -40,10 +40,10 @@ async function load(reset = false) {
   } finally { if (turn === listTurn) loading.value = false }
 }
 watch(() => props.selection, () => { userId.value = props.userId; void load(true) })
-async function show(id: string) {
-  const turn = ++detailTurn; spanCursor.value = ''; selected.value = null; children.value = []; detailError.value = ''; detailLoading.value = true
+async function show(id: string, requestSpanId = '') {
+  const turn = ++detailTurn; spanCursor.value = ''; spanLoading.value = false; selected.value = null; children.value = []; detailError.value = ''; detailLoading.value = true
   try {
-    const data = await fetchTrace(id)
+    const data = await fetchTrace(id, '', requestSpanId)
     if (turn !== detailTurn) return
     if (!data.allowed || !data.trace) throw new Error('missing')
     selected.value = data.trace
@@ -57,7 +57,7 @@ async function moreSpans() {
   const turn = detailTurn, id = selected.value.traceId
   spanLoading.value = true
   try {
-    const data = await fetchTrace(id, spanCursor.value)
+    const data = await fetchTrace(id, spanCursor.value, selected.value.requestSpanId)
     if (turn !== detailTurn || !selected.value) return
     if (!data.allowed || !data.trace) throw new Error('Unavailable')
     const spans = new Map((selected.value.spans ?? []).map(span => [span.id, span]))
@@ -65,7 +65,7 @@ async function moreSpans() {
     selected.value.spans = [...spans.values()]
     spanCursor.value = data.nextSpanCursor ?? ''
   } catch { if (turn === detailTurn) detailError.value = tr('更多步骤加载失败，请重试。', 'More steps could not be loaded. Please retry.') }
-  finally { spanLoading.value = false }
+  finally { if (turn === detailTurn) spanLoading.value = false }
 }
 function spanNodes(trace: TraceRecord | null): SpanNode[] {
   const spans: TraceSpan[] = Array.isArray(trace?.spans) ? trace.spans : []
@@ -140,13 +140,13 @@ function when(value: string) { const d = new Date(value); return Number.isNaN(d.
         <p v-else>{{ tr('采集丢弃数', 'Dropped records') }}: {{ result.dropped }} · {{ tr('数据可能不完整。', 'Data may be incomplete.') }}</p>
         <p v-if="!result.traces.length">{{ tr('没有符合条件的追踪记录；这不代表没有请求。', 'No matching trace records; this does not mean there were no requests.') }}</p>
         <div v-else class="table-scroll"><table><thead><tr><th>{{ tr('时间', 'Time') }}</th><th>{{ tr('用户 ID', 'User ID') }}</th><th>{{ tr('请求', 'Request') }}</th><th>{{ tr('状态', 'Status') }}</th><th>{{ tr('耗时', 'Duration') }}</th><th>{{ tr('详情', 'Details') }}</th></tr></thead><tbody>
-          <tr v-for="trace in result.traces" :key="trace.traceId + (trace.requestSpanId || '')"><td>{{ when(trace.startedAt) }}</td><td>{{ trace.userId || '—' }}</td><td>{{ trace.method }} {{ trace.route }}</td><td>{{ trace.status }}</td><td>{{ trace.durationMs }} ms</td><td><button type="button" @click="show(trace.traceId)">{{ tr('展开', 'Open') }}</button></td></tr>
+          <tr v-for="trace in result.traces" :key="trace.traceId + (trace.requestSpanId || '')"><td>{{ when(trace.startedAt) }}</td><td>{{ trace.userId || '—' }}</td><td>{{ trace.method }} {{ trace.route }}</td><td>{{ trace.status }}</td><td>{{ trace.durationMs }} ms</td><td><button type="button" @click="show(trace.traceId, trace.requestSpanId)">{{ tr('展开', 'Open') }}</button></td></tr>
         </tbody></table></div>
         <div class="pages"><button type="button" :disabled="page <= 1" @click="move(-1)">{{ tr('上一页', 'Previous') }}</button><span>{{ page }} · {{ tr('共', 'Total') }} {{ result.total }}</span><button type="button" :disabled="!canNext" @click="move(1)">{{ tr('下一页', 'Next') }}</button></div>
       </template>
     </template>
     <p v-if="detailLoading" role="status">{{ tr('正在加载详情…', 'Loading details…') }}</p><p v-if="detailError" role="alert">{{ detailError }}</p>
-    <div v-if="selected" class="detail"><strong>{{ selected.method }} {{ selected.route }} · {{ selected.durationMs }} ms</strong><p>{{ tr('追踪编号', 'Trace ID') }}: {{ selected.traceId }}</p><p v-if="standard">{{ tr('步骤按查询快照分页，后台任务或尚在入库的步骤可刷新后查看；完整性尚未确认。', 'Steps are paginated from a query snapshot. Refresh for new background or delayed steps; completeness is unverified.') }} <button type="button" @click="show(selected.traceId)">{{ tr('刷新步骤', 'Refresh steps') }}</button></p><p v-if="!nodes.length">{{ tr('没有可用的步骤明细，不代表没有 SQL 调用。', 'No step details are available; this does not mean there were no SQL calls.') }}</p><ul v-else><TraceSpanNode v-for="node in nodes" :key="node.span.id" :node="node" /></ul><button v-if="spanCursor" type="button" :disabled="spanLoading" @click="moreSpans">{{ tr('加载更多步骤', 'Load more steps') }}</button>
+    <div v-if="selected" class="detail"><strong>{{ selected.method }} {{ selected.route }} · {{ selected.durationMs }} ms</strong><p>{{ tr('追踪编号', 'Trace ID') }}: {{ selected.traceId }}</p><p v-if="standard">{{ tr('步骤按查询快照分页，后台任务或尚在入库的步骤可刷新后查看；完整性尚未确认。', 'Steps are paginated from a query snapshot. Refresh for new background or delayed steps; completeness is unverified.') }} <button type="button" @click="show(selected.traceId, selected.requestSpanId)">{{ tr('刷新步骤', 'Refresh steps') }}</button></p><p v-if="!nodes.length">{{ tr('没有可用的步骤明细，不代表没有 SQL 调用。', 'No step details are available; this does not mean there were no SQL calls.') }}</p><p v-if="standard && selected.requestScopeConfirmed === false">{{ tr('旧记录没有请求边界标记，步骤按整条追踪展示。', 'Older records have no request boundary; steps cover the whole trace.') }}</p><ul v-if="nodes.length"><TraceSpanNode v-for="node in nodes" :key="node.span.id" :node="node" /></ul><button v-if="spanCursor" type="button" :disabled="spanLoading" @click="moreSpans">{{ tr('加载更多步骤', 'Load more steps') }}</button>
       <p v-if="children.length">{{ tr('关联异步任务（同进程尽力采集，可能缺失；不计入请求总数）', 'Associated asynchronous jobs (best effort in this process; may be missing; excluded from request totals)') }}</p>
       <details v-for="child in children" :key="child.traceId"><summary>{{ child.route }} · {{ when(child.startedAt) }} · {{ child.durationMs }} ms</summary><p v-if="!spanNodes(child).length">{{ tr('没有可用的步骤明细。', 'No step details are available.') }}</p><ul v-else><TraceSpanNode v-for="node in spanNodes(child)" :key="node.span.id" :node="node" /></ul></details>
     </div>

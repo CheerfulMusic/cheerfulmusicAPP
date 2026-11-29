@@ -8,6 +8,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ObservationMetricsTest {
+    @Test void stalledResponseBodiesCannotHoldTheDashboardThreadIndefinitely() throws Exception {
+        var release=new java.util.concurrent.CountDownLatch(1);
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/",exchange->{exchange.sendResponseHeaders(200,0);exchange.getResponseBody().flush();try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}finally{exchange.close();}});server.start();
+        try{
+            var metrics=new ObservationMetrics("http://127.0.0.1:"+server.getAddress().getPort(),"","","music","staging",true);
+            assertTimeout(java.time.Duration.ofSeconds(5),()->assertThrows(IllegalStateException.class,()->metrics.snapshot(900)));
+        }finally{release.countDown();server.stop(0);}
+    }
     @Test void fixedQueriesAreScopedAndNoClientPromQlCanBeInjected()throws Exception{
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         var queries=Collections.synchronizedList(new ArrayList<String>());var headers=Collections.synchronizedList(new ArrayList<String>());
@@ -20,6 +29,8 @@ class ObservationMetricsTest {
             var metrics=new ObservationMetrics("http://127.0.0.1:"+server.getAddress().getPort(),"reader","fixture","music","staging",true);
             var result=metrics.snapshot(3600,"v1","b");assertEquals(4.0,result.get("requests"));assertEquals("staging",result.get("environment"));
             assertEquals(11,queries.size());assertTrue(queries.stream().filter(q->q.contains("qingfeng_api_")).allMatch(q->q.contains("service_name=\"music\"")&&q.contains("deployment_environment_name=\"staging\"")&&q.contains("service_version=\"v1\"")&&q.contains("service_instance_id=\"b\"")));
+            assertTrue(queries.stream().filter(q->q.contains("otelcol_")||q.contains("up{")).allMatch(q->q.contains("observation_service=\"music\"")&&q.contains("observation_environment=\"staging\"")));
+            assertTrue(queries.stream().anyMatch(q->q.contains("outcome=~\"error|timeout\"")&&q.contains("status!~\"5..\"")));
             assertTrue(headers.stream().allMatch(h->h!=null&&h.startsWith("Basic ")));
             assertThrows(IllegalArgumentException.class,()->metrics.snapshot(900,"v1\"} or vector(1)",""));
             assertThrows(IllegalArgumentException.class,()->metrics.snapshot(1));

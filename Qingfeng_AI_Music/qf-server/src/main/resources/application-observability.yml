@@ -3,6 +3,9 @@ spring:
   datasource:
     hikari:
       data-source-properties:
+        cachePrepStmts: true
+        prepStmtCacheSize: 256
+        prepStmtCacheSqlLimit: 4096
         openTelemetry: DISABLED
 qingfeng:
   observability:

@@ -32,7 +32,7 @@ public class ObservabilityConfiguration {
     @Bean DiagnosticStages diagnosticStages(){return new DiagnosticStages();}
     @Bean ApiMetricsFilter apiMetricsFilter(){return new ApiMetricsFilter();}
     @Bean DiagnosticStages.SqlIdentifier diagnosticSqlIdentifier(){return new DiagnosticStages.SqlIdentifier();}
-    @Bean ObservationSearch observationSearch(org.springframework.core.env.Environment env){return new ObservationSearch(env.getRequiredProperty("qingfeng.observability.search.endpoint"),env.getProperty("qingfeng.observability.search.username",""),env.getProperty("qingfeng.observability.search.password",""),env.acceptsProfiles(org.springframework.core.env.Profiles.of("observability-isolation")));}
+    @Bean ObservationSearch observationSearch(org.springframework.core.env.Environment env){return new ObservationSearch(env.getRequiredProperty("qingfeng.observability.search.endpoint"),env.getProperty("qingfeng.observability.search.username",""),env.getProperty("qingfeng.observability.search.password",""),env.acceptsProfiles(org.springframework.core.env.Profiles.of("observability-isolation")),env.getRequiredProperty("qingfeng.observability.service"),env.getRequiredProperty("qingfeng.observability.environment"));}
     @Bean ObservationBackend observationBackend(DiagnosticAuthorizations grants,ObservationSearch search){return new ObservationBackend(grants,search);}
     @Bean ObservationMetrics observationMetrics(org.springframework.core.env.Environment env){return new ObservationMetrics(
         env.getRequiredProperty("qingfeng.observability.metrics.endpoint"),env.getProperty("qingfeng.observability.metrics.username",""),env.getProperty("qingfeng.observability.metrics.password",""),

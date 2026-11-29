@@ -8,15 +8,16 @@ if runtime.drive.upper()!='D:':raise SystemExit('The isolated runtime must be on
 settings=json.loads((runtime/'settings.json').read_text())
 jar=http.cookiejar.CookieJar();jar.set_cookie(http.cookiejar.Cookie(0,'QF_SESSION',settings['session'],None,False,'127.0.0.1',False,False,'/',True,False,None,True,None,None,{}))
 client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-report={'checks':[],'startedAt':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
+report={'result':'FAIL','checks':[],'startedAt':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
 def check(name,condition):
     if not condition:raise AssertionError(name)
     report['checks'].append(name);print('PASS',name,flush=True)
-def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False,quiet=False):
+def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False,quiet=False,extra_headers=None):
     assert port in (18081,18082)
     headers={'Content-Type':'application/json'}
     if token:headers['X-QF-Diagnostic-Consent']=token
     if csrf:headers['X-XSRF-TOKEN']=csrf
+    if extra_headers:headers.update(extra_headers)
     request=urllib.request.Request(f'http://127.0.0.1:{port}'+path,headers=headers,method=method,data=b'{}' if method!='GET' else None)
     try:response=(urllib.request.urlopen(request,timeout=10) if anonymous else client.open(request,timeout=10))
     except urllib.error.HTTPError as error:response=error
@@ -28,10 +29,11 @@ def api(port,path,method='GET',token=None,csrf=None,expected=200,anonymous=False
 def search(query):
     request=urllib.request.Request('http://127.0.0.1:19210/otel-v1-apm-span*/_search',data=json.dumps(query).encode(),headers={'Content-Type':'application/json'})
     return json.load(urllib.request.urlopen(request,timeout=10))
-def wait_trace(trace,condition=None):
+def wait_trace(trace,condition=None,request_span=''):
     until=time.monotonic()+60
     while time.monotonic()<until:
-        data,_=api(18081,'/api/app/analytics/traces/'+trace,expected=200 if search({'query':{'bool':{'filter':[{'term':{'traceId':trace}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}},'size':0})['hits']['total']['value'] else 404,quiet=True)
+        path='/api/app/analytics/traces/'+trace+('?requestSpanId='+request_span if request_span else '')
+        data,_=api(18081,path,expected=200 if search({'query':{'bool':{'filter':[{'term':{'traceId':trace}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}},'size':0})['hits']['total']['value'] else 404,quiet=True)
         if data.get('trace') and (condition is None or condition(data)):return data
         time.sleep(.5)
     raise AssertionError('Trace not stored within 60 seconds')
@@ -86,6 +88,22 @@ try:
     check('external HTTP child captured',any(s['kind']=='SPAN_KIND_CLIENT' for s in wait_trace(external_trace,lambda d:any(s['kind']=='SPAN_KIND_CLIENT' for s in d['trace']['spans']))['trace']['spans']))
     check('security rejection status stored',wait_trace(rejected_trace)['trace']['status']==403)
     check('failed request status stored',wait_trace(failed_trace)['trace']['status']==500)
+    shared=uuid.uuid4().hex
+    parent={'traceparent':'00-'+shared+'-1234567890123456-00','tracestate':'private='+marker}
+    for count in (1,2):api(18081,'/api/app/observability-isolation/sql?count='+str(count),token=grant,extra_headers=parent)
+    traces.append(shared);settle_trace(shared,16)
+    roots=search({'size':10,'query':{'bool':{'filter':[{'term':{'traceId':shared}},{'term':{'kind':'SPAN_KIND_SERVER'}}]}},'sort':[{'startTime':'asc'}]})['hits']['hits']
+    check('one server span for each request sharing an incoming trace',len(roots)==2)
+    for count,row in enumerate(roots,2):
+        request_span=row['_source']['spanId']
+        record=wait_trace(shared,lambda d:sum(s['kind']=='SQL' for s in d['trace']['spans'])==count,request_span)['trace']
+        check('request root separates shared-trace SQL '+str(count),record['requestSpanId']==request_span and record['requestScopeConfirmed'] is True and sum(s['kind']=='SQL' for s in record['spans'])==count)
+    for failed in (False,True):
+        _,headers=api(18081,'/api/app/observability-isolation/async?fail='+str(failed).lower(),token=grant,expected=503 if failed else 200)
+        async_trace=correlation(headers)
+        record=wait_trace(async_trace,lambda d:any(s['name']=='probe.async' for s in d['trace']['spans']) and any(s['kind']=='SQL' for s in d['trace']['spans']))['trace']
+        check('asynchronous final status and SQL retained '+str(failed),record['status']==(503 if failed else 200) and record['requestScopeConfirmed'] is True)
+    api(18081,'/api/app/analytics/traces?from=not-a-date',expected=400)
     wait_trace(task_trace)
     if args.restart:
         with (runtime/('verification-restart-'+time.strftime('%Y%m%d-%H%M%S')+'.log')).open('w') as log:
@@ -108,6 +126,7 @@ try:
     check('no bound value or raw URL leaked',marker not in encoded)
     check('no events or process command line leaked','process@command_line' not in encoded and all(not item['_source'].get('events') for item in raw['hits']['hits']))
     check('duplicate driver-native SQL instrumentation disabled',all(item['_source'].get('instrumentationScope.name')!='MySQL Connector/J' for item in raw['hits']['hits']))
+    check('client trace state is absent from exported spans',marker not in encoded)
     until=time.monotonic()+20
     while time.monotonic()<until:
         text=urllib.request.urlopen('http://127.0.0.1:18889/metrics',timeout=5).read().decode()

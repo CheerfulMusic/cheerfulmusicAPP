@@ -8,7 +8,7 @@ public interface IdentityMapper {
     @Insert("INSERT INTO creator(id,created_at) VALUES(#{id},#{now})") void insertCreator(@Param("id") String id, @Param("now") Instant now);
     @Insert("INSERT INTO creator_session(token_hash,creator_id,expires_at) VALUES(#{hash},#{id},#{expires})") void insertSession(@Param("hash") String hash, @Param("id") String id, @Param("expires") Instant expires);
     @Select("SELECT creator_id FROM creator_session WHERE token_hash=#{hash} AND expires_at>#{now}") String find(@Param("hash") String hash, @Param("now") Instant now);
-    @Select("SELECT s.creator_id,a.subject_id FROM creator_session s LEFT JOIN diagnostic_authorization a ON a.token_hash=#{diagnosticHash} AND a.creator_id=s.creator_id AND a.revoked_at IS NULL AND a.expires_at>#{now} WHERE s.token_hash=#{hash} AND s.expires_at>#{now}")
+    @Select("SELECT s.creator_id,a.subject_id FROM creator_session s LEFT JOIN diagnostic_authorization a ON a.token_hash=#{diagnosticHash} AND a.creator_id=s.creator_id AND a.revoked_at IS NULL AND a.expires_at>CURRENT_TIMESTAMP(6) WHERE s.token_hash=#{hash} AND s.expires_at>#{now}")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     java.util.Map<String,Object> findDiagnostic(@Param("hash")String hash,@Param("diagnosticHash")String diagnosticHash,@Param("now")Instant now);
     @Select("SELECT id FROM creator WHERE id=#{id} FOR UPDATE") String lockCreator(String id);

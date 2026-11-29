@@ -16,7 +16,7 @@ public final class StandardQuickObservation {
         var task=grants.task(entry.id());if(task.isEmpty())return ()->{};
         var t=task.get();String[] parts=t.traceparent().split("-");if(parts.length!=4)return ()->{};
         var parent=SpanContext.createFromRemoteParent(parts[1],parts[2],TraceFlags.getSampled(),TraceState.getDefault());if(!parent.isValid())return ()->{};
-        var context=Baggage.builder().put(DiagnosticScope.SUBJECT,t.subject()).build().storeInContext(Span.wrap(parent).storeInContext(Context.root()));
+        var context=Baggage.builder().put(DiagnosticScope.SUBJECT,t.subject()).put(DiagnosticScope.REQUEST,parts[2]).build().storeInContext(Span.wrap(parent).storeInContext(Context.root()));
         long queueMicros=grants.queueMicros(entry.id()),attempt=grants.nextAttempt(entry.id());
         var span=GlobalOpenTelemetry.getTracer("qingfeng.tasks").spanBuilder("quick.advance").setParent(context).startSpan();
         span.setAttribute(DiagnosticScope.SUBJECT,t.subject()).setAttribute("qf.operation","quick.advance").setAttribute("qf.task.id",entry.id());

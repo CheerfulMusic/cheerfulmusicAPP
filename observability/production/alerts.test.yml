@@ -1,0 +1,23 @@
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_spans_total{observation_service="music",observation_environment="staging"}'
+        values: '0 0 5 5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: QingfengObservationDeliveryProblems
+        exp_alerts:
+          - exp_labels: {severity: warning, observation_service: music, observation_environment: staging}
+            exp_annotations: {summary: 'Trace delivery failures or backpressure detected; final loss is unknown'}
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_receiver_refused_spans_total{observation_service="music",observation_environment="production"}'
+        values: '0 0 3 3'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: QingfengObservationDeliveryProblems
+        exp_alerts:
+          - exp_labels: {severity: warning, observation_service: music, observation_environment: production}
+            exp_annotations: {summary: 'Trace delivery failures or backpressure detected; final loss is unknown'}
