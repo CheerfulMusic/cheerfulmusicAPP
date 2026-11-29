@@ -3,10 +3,20 @@ import { apiUrl } from '../../../shared/http/api-client'
 import { publicTrack } from '../../artist/api/artist'
 import type { PreviewTrack } from './tracks'
 
+export function applyEditorialPresentation<T extends Pick<PreviewTrack, 'title' | 'cover'>>(item: EditorialTrack, track: T): T {
+  const { displayTitle, coverImage } = item.ref
+  if (!displayTitle && !coverImage) return track
+  return {
+    ...track,
+    ...(displayTitle ? { title: displayTitle, authoredTitle: true } : {}),
+    ...(coverImage ? { cover: apiUrl('public/editorial/banner-images/' + encodeURIComponent(coverImage)) } : {}),
+  }
+}
+
 export function editorialPreviewTrack(track: EditorialTrack, legacy: readonly PreviewTrack[]): PreviewTrack {
   const matching = track.ref.source !== 'UPLOADED' && legacy.find(item => item.id === track.ref.id && (track.ref.source === 'SAMPLE'
     ? !item.publication : item.publication?.song.version === track.ref.version))
-  if (matching) return track.counts ? { ...matching, editorialCounts: track.counts } : matching
+  if (matching) return applyEditorialPresentation(track, track.counts ? { ...matching, editorialCounts: track.counts } : matching)
   const song = { id: track.ref.id, version: track.ref.version, title: track.title,
     hasCover: Boolean(track.coverVersion), coverVersion: track.coverVersion }
   const trackData = track.ref.source === 'PUBLIC_RELEASE' && track.artistId
@@ -17,13 +27,13 @@ export function editorialPreviewTrack(track: EditorialTrack, legacy: readonly Pr
   const audio = uploaded ? apiUrl(asset + '/audio') : trackData.audio
   const cover = uploaded && track.coverVersion != null
     ? apiUrl(asset + '/cover?v=' + encodeURIComponent(track.coverVersion)) : trackData.cover
-  return {
+  return applyEditorialPresentation(track, {
     ...trackData, audio, cover, lyrics, lyricLines: lyrics ? parseEditorialLrc(lyrics) : undefined,
     editorialCounts: track.counts, editorialUpload: uploaded,
     authoredTitle: true, recipient: '', subtitle: track.artist, category: track.genre ?? '',
     style: track.genre ?? '', occasion: '', description: '', quote: '', durationSeconds: 0, filters: [], tags: [],
     ...(track.artistId ? { publication: { artistId: track.artistId, stageName: track.artist, song } } : {}),
-  }
+  })
 }
 
 export function parseEditorialLrc(lyrics: string) {

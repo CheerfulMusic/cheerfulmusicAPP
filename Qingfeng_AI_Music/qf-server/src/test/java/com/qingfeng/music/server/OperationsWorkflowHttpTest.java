@@ -504,20 +504,53 @@ class OperationsWorkflowHttpTest {
         assertEquals("after-midnight", ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0).path("ref").path("id").asText());
         assertTrue(ok(get(visitor, "/api/public/editorial?surface=home")).isEmpty());
 
-        var empty = Map.of("expectedDraftRevision", 3, "expectedPublishedVersion", 1,
+        var original = ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0);
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        String bannerUpload = "/api/admin/carousel/banner-images";
+        String coverUpload = bannerUpload + "?trackCover=true";
+        int coverLimit = 15 * 1024 * 1024;
+        // Padding keeps the PNG readable while exercising the multipart size boundary.
+        byte[] atLimit = java.util.Arrays.copyOf(bytes.toByteArray(), coverLimit);
+        assertEquals(422, uploadBanner(staff, bannerUpload, atLimit, csrf).statusCode());
+        assertEquals(422, uploadBanner(staff, coverUpload, java.util.Arrays.copyOf(atLimit, coverLimit + 1), csrf).statusCode());
+        String imageId = ok(uploadBanner(staff, coverUpload, atLimit, csrf)).path("id").asText();
+        String imageUrl = "/api/public/editorial/banner-images/" + imageId;
+        assertEquals(404, get(visitor, imageUrl).statusCode());
+
+        var editedTrack = Map.of("source", "SAMPLE", "id", "after-midnight", "version", 0,
+                "displayTitle", "新的推荐名称", "coverImage", imageId);
+        var editedLayout = Map.of("enabled", true, "items", List.of(editedTrack));
+        var edited = Map.of("expectedDraftRevision", 3, "expectedPublishedVersion", 1, "layout", editedLayout);
+        assertEquals(4, ok(send(staff, "PUT", FEATURED + "/draft", edited, "X-CSRF-TOKEN", csrf)).path("revision").asLong());
+        assertEquals(original.path("title"), ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0).path("title"));
+        assertEquals(404, get(visitor, imageUrl).statusCode());
+
+        ok(send(staff, "POST", FEATURED + "/publish", publish(4, 1, null), "X-CSRF-TOKEN", csrf));
+        var displayed = ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0);
+        assertEquals("新的推荐名称", displayed.path("title").asText());
+        assertEquals(imageUrl, displayed.path("cover").asText());
+        assertEquals(original.path("audio"), displayed.path("audio"));
+        assertEquals(original.path("artist"), displayed.path("artist"));
+        assertEquals(200, get(visitor, imageUrl).statusCode());
+
+        var empty = Map.of("expectedDraftRevision", 5, "expectedPublishedVersion", 2,
                 "layout", Map.of("enabled", true, "items", List.of()));
         ok(send(staff, "PUT", FEATURED + "/draft", empty, "X-CSRF-TOKEN", csrf));
-        var emptyPublication = publish(4, 1, null);
+        var emptyPublication = publish(6, 2, null);
         assertEquals(422, send(staff, "POST", FEATURED + "/publish", emptyPublication, "X-CSRF-TOKEN", csrf).statusCode());
         emptyPublication.put("confirmEmpty", true);
         ok(send(staff, "POST", FEATURED + "/publish", emptyPublication, "X-CSRF-TOKEN", csrf));
         var hidden = ok(get(visitor, PUBLIC)).path("discover.featured");
-        assertEquals(2, hidden.path("version").asLong());
+        assertEquals(3, hidden.path("version").asLong());
         assertTrue(hidden.path("tracks").isEmpty());
-        ok(send(staff, "POST", FEATURED + "/restore", publish(5, 2, 0L), "X-CSRF-TOKEN", csrf));
+        assertEquals(404, get(visitor, imageUrl).statusCode());
+        ok(send(staff, "POST", FEATURED + "/restore", publish(7, 3, 0L), "X-CSRF-TOKEN", csrf));
         var restored = ok(get(visitor, PUBLIC)).path("discover.featured");
-        assertEquals(3, restored.path("version").asLong());
+        assertEquals(4, restored.path("version").asLong());
         assertEquals(1, restored.path("tracks").size());
+        assertEquals(original.path("title"), restored.path("tracks").get(0).path("title"));
+        assertEquals(original.path("cover"), restored.path("tracks").get(0).path("cover"));
 
         assertEquals(200, send(staff, "POST", "/api/admin/auth/logout", null, "X-CSRF-TOKEN", csrf).statusCode());
         assertEquals(401, get(staff, "/api/admin/session").statusCode());

@@ -15,7 +15,7 @@ import { accountState, ensureAccountState, refreshAccountState } from '../../sha
 import { logtoState, refreshLogtoState } from '../../shared/identity/logto-state'
 import { creditBalance, refreshCreditBalance } from '../../shared/identity/credit-balance'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
-import { distributionAvailable } from '../../modules/distribution/api'
+import { distributionPublicEntry } from '../../modules/distribution/api'
 import { newYorkSummit } from '../../modules/music-events/event'
 
 const route = useRoute(), player = usePlayer()
@@ -38,7 +38,7 @@ const navigation = computed(() => [
   { to: '/#inspiration', label: '推荐', icon: 'music', agent: false },
   { to: discoverHref.value, label: '广场', icon: 'music', agent: false },
   ...(isHome.value ? [{ to: newYorkSummit.path, label: newYorkSummit.copy[locale.value].name, icon: 'music', agent: false }] : []),
-  ...(distributionAvailable ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
+  ...(distributionPublicEntry ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
   { to: '/#how', label: '如何制作', icon: 'guide', agent: false },
 ])
 const isActive = (to: string) => {

@@ -24,7 +24,7 @@ import {
 import { vocalPerformanceRows } from '../model/vocal-performances'
 import PlaylistDetails from '../../home/components/PlaylistDetails.vue'
 import { usePreviewPlaylists, type PreviewPlaylist } from '../../home/model/playlists'
-import { editorialPreviewTrack } from '../../home/model/editorial-tracks'
+import { applyEditorialPresentation, editorialPreviewTrack } from '../../home/model/editorial-tracks'
 import { loadHouseRecommendations } from '../../home/model/published-recommendations'
 import { captureRef, editorialCapture, editorialPublicationReporter } from '../../../shared/http/editorial-capture'
 import { apiUrl } from '../../../shared/http/api-client'
@@ -169,9 +169,12 @@ async function refreshEditorial(publicAudience = false) {
 function editorialRow(item: EditorialTrack): DiscoverShelfTrack {
   if (item.ref.source === 'SAMPLE') {
     const curated = [...vocalPerformanceRows, ...discoverJazzRows, ...discoverRockRows].find(row => row.track.id === item.ref.id)
-    if (curated) return item.counts ? { ...curated, track: { ...curated.track, editorialCounts: item.counts } } : curated
+    if (curated) {
+      const track = item.counts ? { ...curated.track, editorialCounts: item.counts } : curated.track
+      return { ...curated, track: applyEditorialPresentation(item, track) }
+    }
   }
-  const track = withDiscoverPreviewCover(editorialPreviewTrack(item, previewTracks.value))
+  const track = withDiscoverPreviewCover(editorialPreviewTrack(item, previewTracks.value), !!item.ref.coverImage)
   return { track, stageName: item.artist, artistId: item.artistId ?? undefined,
     song: track.publication?.song, publishedAt: track.publication ? 'published' : undefined }
 }
@@ -235,7 +238,10 @@ const bannerImageUrl = (id: string) => apiUrl('public/editorial/banner-images/' 
 
 function managedHero(item: EditorialTrack): HeroSlide {
   const banner = item.ref.banner
-  const original = inheritedHeroArtwork[item.ref.artwork ?? ''] ?? { desktop: item.cover, compact: item.cover, position: 'center' }
+  const row = editorialRow(item)
+  const cover = item.ref.coverImage ? row.track.cover : item.cover
+  const inherited = item.ref.coverImage ? undefined : inheritedHeroArtwork[item.ref.artwork ?? '']
+  const original = inherited ?? { desktop: cover, compact: cover, position: 'center' }
   const desktop = banner?.desktopImage ? bannerImageUrl(banner.desktopImage) : undefined
   const compact = banner?.mobileImage ? bannerImageUrl(banner.mobileImage) : desktop
   const artwork = desktop || compact ? {
@@ -244,7 +250,7 @@ function managedHero(item: EditorialTrack): HeroSlide {
   } : original
   const target = banner?.jump === 'SONG' && item.ref.source === 'PUBLIC_RELEASE'
     ? discoverSongHref(item.ref) : banner?.jump === 'URL' ? banner.url ?? undefined : undefined
-  return { row: editorialRow(item), artworkKey: item.ref.artwork ?? undefined, artwork, target }
+  return { row, artworkKey: item.ref.coverImage ? undefined : item.ref.artwork ?? undefined, artwork, target }
 }
 
 function originalHeroSlides(invited: boolean): HeroSlide[] {
@@ -325,7 +331,7 @@ const visibleArtists = computed(() => {
 })
 const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? ([
   ...previewPlaylists.value.map(playlist => ({
-    ...playlist, tracks: playlist.tracks.map(withDiscoverPreviewCover),
+    ...playlist, tracks: playlist.tracks.map(track => withDiscoverPreviewCover(track)),
   })),
   {
     id: 'christmas', title: t('圣诞'), subtitle: 'CHRISTMAS', cover: christmasCover,

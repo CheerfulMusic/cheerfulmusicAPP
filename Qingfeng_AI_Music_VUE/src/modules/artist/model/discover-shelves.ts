@@ -97,8 +97,8 @@ export function publicDiscoverTrack({ artistId, stageName, song, genre }: NonNul
   return { id: song.id, title: song.title, cover: discoverReleaseCover(song, discoverCoverUrl(song)), audio: discoverAudioUrl(song), ...(genre ? { genre } : {}), publication: { artistId, stageName, song } }
 }
 
-export function withDiscoverPreviewCover(track: PreviewTrack): PreviewTrack {
-  const cover = track.publication
+export function withDiscoverPreviewCover(track: PreviewTrack, useEditorialCover = false): PreviewTrack {
+  const cover = useEditorialCover ? track.cover : track.publication
     ? discoverReleaseCover(track.publication.song, discoverCoverUrl(track.publication.song))
     : sampleCovers[track.id] ?? track.cover
   const audio = track.publication ? discoverAudioUrl(track.publication.song) : track.audio

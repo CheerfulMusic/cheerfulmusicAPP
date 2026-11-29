@@ -5,6 +5,7 @@ import { layoutDiff, layoutHasVisibleItems, move, placementRefKey, placementVers
 import { captureEditorialLayout, verifyEditorialPublication } from './editorial-capture'
 import CarouselBannerEditor from './CarouselBannerEditor.vue'
 import EditorialSongUpload from './EditorialSongUpload.vue'
+import EditorialTrackEditor from './EditorialTrackEditor.vue'
 import EditorialReleaseReview from './EditorialReleaseReview.vue'
 import type { CarouselBanner, EditorialAudience, Employee, FrontPublication, Layout, OperationsClient, Placement, PublicationReview, Ref, Release, Track } from './model'
 
@@ -23,6 +24,7 @@ const uploading = ref(false)
 const query = ref('')
 const audio = ref<Track>()
 const bannerReference = ref<Ref>()
+const trackEditor = ref<{ reference: Ref; track: Track }>()
 const mobile = ref(false)
 const busy = ref(false)
 const searching = ref(false)
@@ -60,7 +62,25 @@ const audienceLabel = (audience: EditorialAudience) => key.value === 'summit.new
 const baseline = computed(() => history.value.find(item => item.version === 0))
 const currentRelease = computed(() => history.value.find(item => item.version === current.value?.publishedVersion))
 const comparison = computed(() => currentRelease.value ? layoutDiff(currentRelease.value.layout, draft.value) : undefined)
-const displayName = (item: Ref) => (known.value[refKey(item)]?.title ?? item.id) + (item.group === 'wide' ? '（横卡）' : '')
+const trackName = (item: Ref, track?: Track) => item.displayTitle ?? track?.title ?? item.id
+const displayName = (item: Ref) => trackName(item, known.value[refKey(item)]) + (item.group === 'wide' ? '（横卡）' : '')
+
+function applyTrackEdit(edit: Pick<Ref, 'displayTitle' | 'coverImage'>) {
+  const target = trackEditor.value?.reference
+  if (target && draft.value.items.includes(target) && props.employee.canEdit && !busy.value) {
+    target.displayTitle = edit.displayTitle
+    target.coverImage = edit.coverImage
+  }
+  trackEditor.value = undefined
+}
+
+function trackCover(reference: Ref, track?: Track) {
+  return (reference.coverImage && props.client.carouselImageUrl(reference.coverImage)) || track?.cover
+}
+
+function playTrack(reference: Ref, track?: Track) {
+  if (track) audio.value = { ...track, title: trackName(reference, track) }
+}
 function applyBanner(banner: CarouselBanner | null) {
   if (!bannerReference.value || !props.employee.canEdit || busy.value) return
   const item = draft.value.items.find(reference => placementRefKey(reference) === placementRefKey(bannerReference.value!))
@@ -70,7 +90,7 @@ function applyBanner(banner: CarouselBanner | null) {
 function previewCover(reference: Ref, track?: Track) {
   const banner = reference.banner
   const id = mobile.value ? banner?.mobileImage ?? banner?.desktopImage : banner?.desktopImage
-  return (id && props.client.carouselImageUrl(id)) || track?.cover
+  return (id && props.client.carouselImageUrl(id)) || trackCover(reference, track)
 }
 const publishable = computed(() => !!current.value && !!currentRelease.value && !dirty.value && props.employee.canPublish
   && !busy.value && !opening.value)
@@ -98,6 +118,7 @@ async function openPlacement(row: Placement) {
   known.value = {}
   history.value = []
   audio.value = undefined
+  trackEditor.value = undefined
   try {
     const versions = await props.client.history(row.key)
     const live = versions.find(record => record.version === row.publishedVersion)?.layout
@@ -348,6 +369,8 @@ async function release(target?: number, confirmEmpty?: boolean) {
         <dt>新增 {{ comparison.added.length }}</dt><dd>{{ comparison.added.map(displayName).join('、') || '无' }}</dd>
         <dt>移出 {{ comparison.removed.length }}</dt><dd>{{ comparison.removed.map(displayName).join('、') || '无' }}</dd>
         <dt>顺序变化 {{ comparison.reordered.length }}</dt><dd>{{ comparison.reordered.map(displayName).join('、') || '无' }}</dd>
+        <template v-if="comparison.displayChanged.length"><dt>名称或封面变更 {{ comparison.displayChanged.length }}</dt>
+          <dd>{{ comparison.displayChanged.map(displayName).join('、') }}</dd></template>
         <template v-if="area === 'carousel'"><dt>横幅设置变更 {{ comparison.bannerChanged.length }}</dt>
           <dd>{{ comparison.bannerChanged.map(displayName).join('、') || '无' }}</dd></template>
       </dl>
@@ -369,15 +392,17 @@ async function release(target?: number, confirmEmpty?: boolean) {
             <td><span class="order" :draggable="employee.canEdit && !busy" @dragstart="held = index" @dragend="held = undefined">⠿ {{ index + 1 }}</span>
               <button class="icon-button" :disabled="!employee.canEdit || busy || !canSwap(index, index - 1)" aria-label="上移" @click="swap(index, index - 1)">↑</button>
               <button class="icon-button" :disabled="!employee.canEdit || busy || !canSwap(index, index + 1)" aria-label="下移" @click="swap(index, index + 1)">↓</button></td>
-            <td><div class="song"><img v-if="track?.cover" :src="track.cover" alt="" width="52" height="52"><div>
-              <strong>{{ track?.title ?? reference.id }}</strong><small>{{ track?.artist ?? '曲目已不可用' }}{{ reference.group === 'wide' ? ' · 横卡' : '' }}</small></div></div></td>
+            <td><div class="song"><img v-if="trackCover(reference, track)" :src="trackCover(reference, track)" alt="" width="52" height="52"><div>
+              <strong>{{ trackName(reference, track) }}</strong><small>{{ track?.artist ?? '曲目已不可用' }}{{ reference.group === 'wide' ? ' · 横卡' : '' }}</small></div></div></td>
             <td>{{ trackSources[reference.source] }}
               <select v-if="grouped" :value="reference.group ?? 'square'" :aria-label="displayName(reference) + '展示分组'" :disabled="busy || !employee.canEdit"
                 @change="setGroup(reference, ($event.target as HTMLSelectElement).value as 'square' | 'wide')">
                 <option value="square" :disabled="!canMoveToGroup(reference, 'square')">方卡</option>
                 <option value="wide" :disabled="!canMoveToGroup(reference, 'wide')">横卡</option>
               </select></td>
-            <td><button class="icon-button play" :disabled="!track" aria-label="试听" @click="audio = track">▶</button>
+            <td><button class="icon-button play" :disabled="!track" aria-label="试听" @click="playTrack(reference, track)">▶</button>
+              <button v-if="track && employee.canEdit" class="plain link" :disabled="busy || opening"
+                :aria-label="'编辑歌曲 ' + trackName(reference, track)" @click="trackEditor = { reference, track }">编辑</button>
               <button v-if="area === 'carousel'" class="plain link" :disabled="busy || !employee.canEdit"
                 :aria-label="displayName(reference) + '横幅设置'" @click="bannerReference = reference">横幅设置</button>
               <button class="plain link" :disabled="busy || !employee.canEdit" @click="draft.items.splice(index, 1)">移出</button></td>
@@ -391,8 +416,8 @@ async function release(target?: number, confirmEmpty?: boolean) {
           <h3>{{ slotLabel(key) }}</h3>
           <p v-if="!draft.enabled || !items.some(item => item.track)" class="quiet">{{ draft.enabled ? '暂无可展示曲目' : '栏目已停用' }}</p>
           <div v-else class="preview-tracks">
-            <button v-for="{ track, reference } in items.filter(item => item.track)" :key="placementRefKey(reference)" @click="audio = track">
-              <img :src="previewCover(reference, track)" alt="" width="200" height="200"><strong>{{ track?.title }}</strong><span>▶</span>
+            <button v-for="{ track, reference } in items.filter(item => item.track)" :key="placementRefKey(reference)" @click="playTrack(reference, track)">
+              <img :src="previewCover(reference, track)" alt="" width="200" height="200"><strong>{{ trackName(reference, track) }}</strong><span>▶</span>
             </button>
           </div>
         </div>
@@ -405,6 +430,8 @@ async function release(target?: number, confirmEmpty?: boolean) {
     @close="publicationReview = undefined" @confirm="confirmEmpty => release(publicationReview?.targetVersion ?? undefined, confirmEmpty)" />
   <CarouselBannerEditor v-if="bannerReference" :client="client" :reference="bannerReference" :title="displayName(bannerReference)"
     @close="bannerReference = undefined" @apply="applyBanner" @expired="emit('expired')" />
+  <EditorialTrackEditor v-if="trackEditor" :client="client" :reference="trackEditor.reference" :track="trackEditor.track"
+    @close="trackEditor = undefined" @apply="applyTrackEdit" @expired="emit('expired')" />
   <dialog ref="picker" class="picker" @close="pickerOpen = false; pickMode = 'library'"
     @cancel="uploading && $event.preventDefault()">
     <div class="panel-head"><h2>添加歌曲</h2><button class="plain" :disabled="uploading" @click="picker?.close()">关闭</button></div>

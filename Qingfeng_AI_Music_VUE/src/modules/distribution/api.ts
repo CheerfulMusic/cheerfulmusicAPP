@@ -17,6 +17,7 @@ export const distributionLocalAcceptance = ref(false)
 export const distributionBrowserPreview = computed(() => browserPreviewAllowed && !distributionLocalAcceptance.value)
 export const distributionPreview = distributionServerPreview || browserPreviewAllowed
 export const distributionAvailable = distributionFormal || distributionPreview
+export const distributionPublicEntry = distributionAvailable && import.meta.env.VITE_DISTRIBUTION_PILOT !== 'true'
 export const copy = (zh: string, en: string) => locale.value === 'en' ? en : zh
 
 export interface Recording { workId: string; assetId: string; title: string; version: number | null; coverId: string | null }

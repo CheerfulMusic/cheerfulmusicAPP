@@ -314,11 +314,18 @@ class GateTests(unittest.TestCase):
 
     def test_previous_module_set_remains_valid_for_approved_rollback(self):
         resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
-        scripts = {name: (resources / name).read_bytes() for name in gate.LEGACY_MODULE_MIGRATIONS}
-        jar = self.jar(module_sql=scripts)
-        contract, pin, value = self.contract(jar)
-        self.assertNotIn(gate.DIAGNOSTIC_MODULE_MIGRATION, value["moduleMigrations"])
-        gate.verify_contract(jar, contract, pin, "a" * 40)
+        for previous in (
+            gate.LEGACY_MODULE_MIGRATIONS,
+            gate.LEGACY_MODULE_MIGRATIONS | {gate.DIAGNOSTIC_MODULE_MIGRATION},
+            gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION},
+            gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION, gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
+        ):
+            with self.subTest(module_count=len(previous)):
+                scripts = {name: (resources / name).read_bytes() for name in previous}
+                jar = self.jar(module_sql=scripts)
+                contract, pin, value = self.contract(jar)
+                self.assertEqual(previous, value["moduleMigrations"].keys())
+                gate.verify_contract(jar, contract, pin, "a" * 40)
 
     def test_truncated_outer_jar_rejected(self):
         jar=self.jar(); jar.write_bytes(jar.read_bytes()[:80])

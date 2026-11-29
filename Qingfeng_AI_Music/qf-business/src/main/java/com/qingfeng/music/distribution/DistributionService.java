@@ -2,6 +2,7 @@ package com.qingfeng.music.distribution;
 
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.cover.api.CoverApi;
+import com.qingfeng.music.generation.api.GenerationApi;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.work.api.WorkApi;
 
@@ -42,6 +43,7 @@ public final class DistributionService {
 
     private final DistributionRepository repository;
     private final WorkApi works;
+    private final GenerationApi generations;
     private final MediaApi media;
     private final CoverApi covers;
     private final Clock clock;
@@ -49,10 +51,11 @@ public final class DistributionService {
     private final DistributionChannels channels;
     private final boolean simulation;
 
-    public DistributionService(DistributionRepository repository, WorkApi works, MediaApi media, CoverApi covers,
+    public DistributionService(DistributionRepository repository, WorkApi works, GenerationApi generations, MediaApi media, CoverApi covers,
                                Clock clock, Catalog baseCatalog, DistributionChannels channels, boolean simulation) {
         this.repository = repository;
         this.works = works;
+        this.generations = generations;
         this.media = media;
         this.covers = covers;
         this.clock = clock;
@@ -98,17 +101,23 @@ public final class DistributionService {
             var playable = media.list(owner, work.id()).stream().filter(DistributionService::eligible).toList();
             if (playable.isEmpty()) continue;
             String cover = covers.state(owner, work.id()).currentCoverId();
-            for (var asset : playable) recordings.add(recording(work, asset, cover));
+            var tasks = titleFallbackTasks(owner, work, playable);
+            for (var asset : playable) recordings.add(recording(work, asset, cover, tasks));
         }
         return new Songs(List.copyOf(recordings), workId == null && rows.size() == 20);
     }
 
     public DistributionOrder create(String owner, String requestKey, String workId, String assetId,
                                     List<String> platformIds, String acceptedTerms, Long revision) {
+        return create(owner, requestKey, workId, assetId, platformIds, acceptedTerms, revision, null);
+    }
+
+    public DistributionOrder create(String owner, String requestKey, String workId, String assetId,
+                                    List<String> platformIds, String acceptedTerms, Long revision, Catalog quote) {
         var selected = selectedPlatforms(platformIds);
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), workId, assetId, selected);
-        var platforms = orderPlatforms(selected, acceptedTerms, revision);
+        var platforms = orderPlatforms(selected, acceptedTerms, revision, quote == null ? catalog() : quote);
 
         var work = works.get(owner, workId);
         var asset = media.get(owner, workId, assetId);
@@ -118,7 +127,8 @@ public final class DistributionService {
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
         files.put(FileKind.AUDIO, snapshot(media.openForSnapshot(owner, workId, assetId), MAX_AUDIO));
         if (coverId != null) files.put(FileKind.COVER, snapshot(covers.open(owner, workId, coverId), MAX_ATTACHMENT));
-        return insertOrder(owner, requestKey, recording(work, asset, coverId), platforms, acceptedTerms, selected, files);
+        var recording = recording(work, asset, coverId, titleFallbackTasks(owner, work, List.of(asset)));
+        return insertOrder(owner, requestKey, recording, platforms, acceptedTerms, selected, files);
     }
 
     /** The loopback fixture copies the already-authorized playback bytes into the isolated order. */
@@ -128,7 +138,7 @@ public final class DistributionService {
         var selected = selectedPlatforms(platformIds);
         var previous = repository.findRequest(owner, requestKey);
         if (previous.isPresent()) return sameRequest(previous.get(), recording.workId(), recording.assetId(), selected);
-        var platforms = orderPlatforms(selected, acceptedTerms, revision);
+        var platforms = orderPlatforms(selected, acceptedTerms, revision, catalog());
 
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
         byte[] audioBytes = bounded(audio, MAX_AUDIO);
@@ -147,8 +157,7 @@ public final class DistributionService {
         return selected;
     }
 
-    private List<Platform> orderPlatforms(Set<String> selected, String acceptedTerms, Long revision) {
-        var catalog = catalog();
+    private List<Platform> orderPlatforms(Set<String> selected, String acceptedTerms, Long revision, Catalog catalog) {
         if (catalog.revision() != (revision == null ? 0L : revision)) throw DistributionChannels.stale();
         var platforms = catalog.platforms().stream().filter(offer -> selected.contains(offer.id()))
                 .map(offer -> new Platform(offer.id(), offer.priceMinor(), Progress.WAITING_REVIEW, null, null, offer.usdPriceMinor())).toList();
@@ -463,8 +472,27 @@ public final class DistributionService {
                 review == Review.NEEDS_CHANGES ? order.reviewNote() : null, List.copyOf(events), order.createdAt(), order.refundsAllocated());
     }
 
-    private static Recording recording(WorkApi.Work work, MediaApi.Asset asset, String cover) {
-        return new Recording(work.id(), asset.id(), asset.finalizedTitle() == null ? work.title() : asset.finalizedTitle(), asset.versionNumber(), cover);
+    private List<GenerationApi.Task> titleFallbackTasks(String owner, WorkApi.Work work, List<MediaApi.Asset> assets) {
+        return assets.stream().anyMatch(asset -> savedTitle(work, asset) == null)
+                ? generations.list(owner, work.id()) : List.of();
+    }
+
+    private static String savedTitle(WorkApi.Work work, MediaApi.Asset asset) {
+        if (asset.finalizedTitle() != null && !asset.finalizedTitle().isBlank()) return asset.finalizedTitle();
+        return work.title() == null || work.title().isBlank() ? null : work.title();
+    }
+
+    private static Recording recording(WorkApi.Work work, MediaApi.Asset asset, String cover, List<GenerationApi.Task> tasks) {
+        String title = savedTitle(work, asset);
+        if (title == null) {
+            title = tasks.stream()
+                    .filter(task -> asset.generationTaskId() == null
+                            ? asset.id().equals(task.assetId()) : task.id().equals(asset.generationTaskId()))
+                    .map(GenerationApi.Task::title)
+                    .filter(candidate -> candidate != null && !candidate.isBlank())
+                    .findFirst().orElse("未命名歌曲");
+        }
+        return new Recording(work.id(), asset.id(), title, asset.versionNumber(), cover);
     }
 
     private static boolean eligible(MediaApi.Asset asset) {

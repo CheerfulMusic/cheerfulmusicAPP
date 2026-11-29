@@ -179,6 +179,23 @@ describe('Discover editorial layout with real content', () => {
     expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
   })
 
+  it('uses the published recommendation title and cover even when Discover has its own artwork', async () => {
+    const release = song('0a67006e-997d-49b1-a162-a1a02f424c91')
+    mocks.list.mockResolvedValue(page([release]))
+    mocks.editorial.mockResolvedValue({
+      'discover.featured': { enabled: true, version: 3, tracks: [{
+        title: '新的推荐名称', artist: '青风音乐', audio: '/media/track.mp3',
+        cover: '/api/public/editorial/banner-images/featured-edit',
+        artistId: 'artist', ref: { source: 'PUBLIC_RELEASE', id: release.song.id, version: release.song.version,
+          displayTitle: '新的推荐名称', coverImage: 'featured-edit' },
+      }] },
+    })
+    const wrapper = await open()
+    const featured = wrapper.get('#discover-featured')
+    expect(featured.get('.track-title').text()).toBe('新的推荐名称')
+    expect(featured.get('.shelf-track img').attributes('src')).toContain('/editorial/banner-images/featured-edit')
+  })
+
   it('preserves a published empty featured shelf and disables a published empty carousel', async () => {
     mocks.editorial.mockResolvedValue({
       'discover.featured': { enabled: true, version: 1, tracks: [] },

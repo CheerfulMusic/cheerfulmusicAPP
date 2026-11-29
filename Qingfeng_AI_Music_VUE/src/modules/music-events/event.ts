@@ -28,6 +28,8 @@ export interface MusicEvent {
   editorialPlacement?: string
   title: string
   playlistTitle: string
+  playlistHeading: string
+  playlistCover: { artwork: string; title: readonly [string, string, string] }
   artwork: string
   artworkPosition: string
   heroArtwork: string
@@ -45,6 +47,11 @@ export const newYorkSummit: MusicEvent = {
   editorialPlacement: 'summit.new-york',
   title: 'Sounds of New York',
   playlistTitle: 'Sounds of New York — AI Summit 2026',
+  playlistHeading: 'The Sound of New York',
+  playlistCover: {
+    artwork: '/brand/events/new-york-2026/playlist-sunset.webp',
+    title: ['THE SOUND OF', 'NEW YORK', 'AI SUMMIT 2026'],
+  },
   artwork: '/brand/events/new-york-2026/skyline.webp',
   artworkPosition: '64% 55%',
   heroArtwork: '/brand/events/new-york-2026/summit-twilight.webp',

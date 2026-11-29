@@ -59,16 +59,22 @@ public class DistributionController {
     public record CheckoutRequest(@NotBlank @Size(max = 20) String method, @Positive long amountMinor) {}
     public record AttemptRequest(@NotNull @Pattern(regexp = "[0-9a-f]{32}") String attemptId) {}
 
+    @ModelAttribute
+    public void requirePilotAccount(@AuthenticationPrincipal CreatorPrincipal creator) {
+        payments.ifPresent(payment -> payment.requirePilotOwner(creator == null ? null : creator.id()));
+    }
+
     @GetMapping("/payment-options")
-    public ResponseEntity<?> paymentOptions(@RequestParam @Size(min = 1, max = DistributionService.MAX_PLATFORMS) List<String> platforms) {
+    public ResponseEntity<?> paymentOptions(@AuthenticationPrincipal CreatorPrincipal creator,
+                                            @RequestParam @Size(min = 1, max = DistributionService.MAX_PLATFORMS) List<String> platforms) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(attempts
-                .map(checkout -> java.util.Map.of("multichannel", true, "options", checkout.options(platforms)))
+                .map(checkout -> java.util.Map.of("multichannel", true, "options", checkout.options(creator == null ? null : creator.id(), platforms)))
                 .orElseGet(() -> java.util.Map.of("multichannel", false, "options", List.of())));
     }
 
     @GetMapping("/catalog")
     public ResponseEntity<DistributionService.Catalog> catalog() {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.catalog());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(payments.map(DistributionPayments::catalog).orElseGet(service::catalog));
     }
 
     @GetMapping("/songs")
