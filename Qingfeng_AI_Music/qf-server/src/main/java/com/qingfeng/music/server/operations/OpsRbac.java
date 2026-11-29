@@ -116,7 +116,7 @@ final class OpsRbac {
         String username = StaffPasswords.username(login);
         if (!StaffPasswords.validUsername(username))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "请输入 3 至 100 个字符的员工账号");
-        return createAccount(actor, name, null, username, service.hash(password), roles, direct);
+        return createAccount(actor, name, null, username, service.hashInitialPassword(password), roles, direct);
     }
 
     private Employee createAccount(String actor, String name, String externalIdentity, String username, String hash,

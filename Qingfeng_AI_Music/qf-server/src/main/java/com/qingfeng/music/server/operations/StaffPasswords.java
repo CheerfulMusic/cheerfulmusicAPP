@@ -35,10 +35,15 @@ final class StaffPasswords {
 
     static boolean validUsername(String name) { return name.matches("[a-z0-9][a-z0-9._@+\\-]{2,99}"); }
 
-    String hash(String password) {
-        if (password == null || password.length() < 12 || password.isBlank()
+    String hashInitialPassword(String password) { return hash(password, 6); }
+
+    String hash(String password) { return hash(password, 12); }
+
+    private String hash(String password, int minimumLength) {
+        if (password == null || password.length() < minimumLength || password.isBlank()
                 || password.indexOf(0) >= 0 || byteLength(password) > 72)
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "密码至少 12 个字符，UTF-8 长度最多 72 字节");
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "密码至少 " + minimumLength + " 个字符，UTF-8 长度最多 72 字节");
         return encoder.encode(password);
     }
 

@@ -60,11 +60,21 @@ const groups = [
     { key: 'channels', name: '渠道管理', icon: '◇' },
   ] },
   { label: '财务管理', links: [{ key: 'payments', name: '支付订单', icon: '▭' }] },
-  { label: '系统', links: [{ key: 'staff', name: '员工权限', icon: '◎' }] },
+  { label: '系统', links: [
+    { key: 'staff', name: '员工管理', icon: '◎' },
+    { key: 'roles', name: '角色管理', icon: '◇' },
+    { key: 'access-audit', name: '授权记录', icon: '▤' },
+  ] },
 ]
 const links = groups.flatMap(group => group.links)
 const active = computed(() => links.find(link => link.key === page.value) ?? links[0]!)
 const syncPage = () => { hash.value = location.hash.slice(1) }
+const accessSections = new Map<string, 'employees' | 'roles' | 'audit'>([
+  ['staff', 'employees'], ['roles', 'roles'], ['access-audit', 'audit'],
+])
+const accessSection = computed(() => accessSections.get(active.value.key))
+const canManageAccess = computed(() => !!(employee.value?.canManageStaff && client.value.access))
+const pageTitle = computed(() => active.value.key === 'staff' && !canManageAccess.value ? '我的权限' : active.value.name)
 const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews'].includes(active.value.key)
   && groups[1]!.links.some(link => link.key === active.value.key))
 const canAdjustMetrics = computed(() => !!(client.value.songMetrics && (employee.value?.canAdjustSongMetrics
@@ -113,11 +123,12 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
           <template v-for="link in group.links" :key="link.key">
             <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'song-metrics' || canAdjustMetrics)
               && (link.key !== 'song-library' || client.songLibrary)
+              && (!['roles', 'access-audit'].includes(link.key) || canManageAccess)
               && (link.key !== 'channels' || !employee.rbacManaged || employee.canManageChannels)
               && (group.label !== '内容运营' || ['song-metrics', 'image-reviews'].includes(link.key) || employee.canViewContent !== false)
               && (link.key !== 'image-reviews' || canReviewImages) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
               :aria-current="active.key === link.key ? 'page' : undefined" :class="{ selected: active.key === link.key }">
-              <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.name }}
+              <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.key === 'staff' && !canManageAccess ? '我的权限' : link.name }}
             </a>
           </template>
         </section>
@@ -127,7 +138,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       </div>
     </aside>
     <main class="main">
-      <div class="trail">运营后台 <span>›</span> {{ active.name }}
+      <div class="trail">运营后台 <span>›</span> {{ pageTitle }}
         <span v-if="demo" class="demo">本地演示</span>
         <span v-else-if="employee.distributionAcceptance && ['distribution', 'delivery-failures', 'channels'].includes(active.key)"
           class="demo">本地发行验收</span>
@@ -146,8 +157,10 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       <FailedDeliveryView v-else-if="active.key === 'delivery-failures' && employee.canReviewDistribution"
         :client="client" @expired="sessionExpired" />
       <ChannelView v-else-if="active.key === 'channels' && (!employee.rbacManaged || employee.canManageChannels)" :client="client" @expired="sessionExpired" />
+      <EmployeeAccessView v-else-if="accessSection && canManageAccess && client.access" :key="active.key"
+        :api="client.access" :section="accessSection" :title="pageTitle" @expired="sessionExpired" @changed="load" />
       <template v-else>
-        <header v-if="active.key !== 'staff' || !employee.canManageStaff || !client.access" class="page-head"><h1>{{ active.name }}</h1></header>
+        <header class="page-head"><h1>{{ pageTitle }}</h1></header>
         <WorkbenchTodos v-if="active.key === 'workspace'" :client="client" :employee="employee" @expired="sessionExpired" />
         <div v-if="active.key === 'workspace'" class="workbench">
           <section class="panel"><h2>内容运营</h2><div class="work-list">
@@ -163,8 +176,6 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
             <a v-if="employee.canViewPayments" href="#payments">支付订单 <span>→</span></a>
           </div></section>
         </div>
-        <EmployeeAccessView v-else-if="active.key === 'staff' && employee.canManageStaff && client.access"
-          :api="client.access" @expired="sessionExpired" @changed="load" />
         <section v-else-if="active.key === 'staff'" class="panel summary">
           <h2>{{ employee.name }}</h2><dl><dt>内容编辑</dt><dd>{{ employee.canEdit ? '已授权' : '未授权' }}</dd>
           <dt>内容发布</dt><dd>{{ employee.canPublish ? '已授权' : '未授权' }}</dd>
