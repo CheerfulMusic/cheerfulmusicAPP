@@ -41,9 +41,9 @@ public final class GenerationDispatcher implements AutoCloseable {
         this.scan = java.util.Objects.requireNonNull(scan);
         this.scanMillis = interval.toMillis();
         if (scanMillis < 1) throw new IllegalArgumentException("任务扫描间隔必须大于0");
-        validateWorkers(submissions);
-        validateWorkers(queries);
-        validateWorkers(archives);
+        validateWorkers(submissions, 16);
+        validateWorkers(queries, 16);
+        validateWorkers(archives, 64);
         if (submissions + queries + archives == 0) throw new IllegalArgumentException("至少启用一个音乐执行阶段");
         this.submissions = submissions;
         this.queries = queries;
@@ -59,8 +59,8 @@ public final class GenerationDispatcher implements AutoCloseable {
         };
     }
 
-    private static void validateWorkers(int count) {
-        if (count < 0 || count > 16) throw new IllegalArgumentException("每个音乐执行阶段的线程数须在0到16之间");
+    private static void validateWorkers(int count, int maximum) {
+        if (count < 0 || count > maximum) throw new IllegalArgumentException("音乐执行阶段的线程数须在0到" + maximum + "之间");
     }
 
     public synchronized void start() {

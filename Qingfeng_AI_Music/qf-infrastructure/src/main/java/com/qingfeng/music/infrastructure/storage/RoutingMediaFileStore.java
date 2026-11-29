@@ -9,7 +9,10 @@ public final class RoutingMediaFileStore implements MediaFileStore {
     public Saved save(InputStream input)throws IOException{return save(input,(stage,elapsed)->{});}
     public Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
         var saved=(cloud?oss:local).save(input,observe);
-        return new Saved((cloud?"oss:":"local:")+saved.key(),saved.size(),saved.contentType(),saved.sha256());
+        return saved.withKey((cloud?"oss:":"local:")+saved.key());
+    }
+    @Override public boolean confirmsFreshUpload(Saved saved) {
+        return store(saved.key()).confirmsFreshUpload(saved.withKey(value(saved.key())));
     }
     @Override public boolean ossAvailable() { return oss != null; }
     @Override public Saved saveToOss(InputStream input) throws IOException {

@@ -97,7 +97,7 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
                 throw error;
             }
             finally{if(task!=null)logArchiveStep(task,candidate,MediaFileStore.Stage.REGISTER,System.nanoTime()-registrationStarted);}
-            if (task != null && !intact(effective)) {
+            if (task != null && !verifiedArchive(task, candidate, effective, saved)) {
                 if (effective.storageKey().equals(saved.key())) throw new IOException("新归档未通过完整性核验");
                 restore(effective, saved);
             }
@@ -112,6 +112,19 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
             boolean compensate=!registering||rollback;
             try{if(saved!=null&&(compensate||effective!=null&&!effective.storageKey().equals(saved.key())))files.discard(saved.key());}
             catch(IOException cleanup){/* 孤儿文件由停机维护扫描隔离，避免覆盖原始数据库错误。 */}
+        }
+    }
+    private boolean verifiedArchive(String task, String candidate, MediaRepository.Stored row, MediaFileStore.Saved saved) {
+        var asset = row.asset();
+        long started = System.nanoTime();
+        boolean fresh = saved.uploadCrc64() != null && row.storageKey().equals(saved.key())
+                && asset.byteSize() == saved.size() && asset.contentType().equals(saved.contentType())
+                && asset.sha256().equalsIgnoreCase(saved.sha256()) && files.confirmsFreshUpload(saved);
+        try {
+            return fresh || intact(row);
+        } finally {
+            logArchiveStep(task, candidate, fresh ? MediaFileStore.Stage.VERIFY_UPLOAD : MediaFileStore.Stage.VERIFY_READBACK,
+                    System.nanoTime() - started);
         }
     }
     private void logArchiveStep(String task,String candidate,MediaFileStore.Stage stage,long nanos){

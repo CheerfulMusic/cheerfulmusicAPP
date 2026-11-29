@@ -44,6 +44,16 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         if(maxInFlight<0)throw new IllegalArgumentException("音乐在途并发上限不能为负数");
         if(claimTransactions==null)throw new IllegalStateException("任务领取必须配置独立短事务");
         return claimTransactions.execute(tx->{
+            if (mysql && phase == Phase.ARCHIVE) {
+                // Avoid touching account gates on idle scans. With work ready, always lock the
+                // legacy provider gate before the task, in the same order as older workers.
+                if (mapper.nextArchive(provider,now,false) == null || !gate(provider,token,now,true))
+                    return Optional.empty();
+                String id = mapper.nextArchive(provider,now,true);
+                if (id == null || mapper.claim(id,provider,phase.name(),false,token,now,until) != 1)
+                    return Optional.empty();
+                return Optional.of(claimed(id,token,now));
+            }
             var candidates=mapper.candidates(provider,now,phase.name(),true);
             if(candidates.isEmpty())return Optional.empty();
             boolean submitting=phase==Phase.SUBMIT || phase==Phase.ANY;
@@ -59,16 +69,18 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             if(!allowSubmission && phase==Phase.SUBMIT)return Optional.empty();
             if(!allowSubmission && phase==Phase.ANY)candidates=mapper.candidates(provider,now,phase.name(),false);
             for(String id:candidates) if(mapper.claim(id,provider,phase.name(),allowSubmission,token,now,until)==1) {
-                var row=mapper.find(id);
-                if ("SAVING".equals(row.status)) {
-                    // The task row is locked by this claim. Its new lease owns exactly one archive attempt.
-                    mapper.interruptArchiveAttempts(id, now);
-                    mapper.attempt(token, id, "ARCHIVE", now);
-                }
-                return Optional.of(new Execution(MyBatisTaskRepository.toTask(row),row.providerTaskId,row.audioUrl,row.submitAttempts,row.archiveAttempts,row.queryFailures,token));
+                return Optional.of(claimed(id,token,now));
             }
             return Optional.empty();
         });
+    }
+    private Execution claimed(String id, String token, Instant now) {
+        var row = mapper.find(id);
+        if ("SAVING".equals(row.status)) {
+            mapper.interruptArchiveAttempts(id, now);
+            mapper.attempt(token, id, "ARCHIVE", now);
+        }
+        return new Execution(MyBatisTaskRepository.toTask(row),row.providerTaskId,row.audioUrl,row.submitAttempts,row.archiveAttempts,row.queryFailures,token);
     }
     private boolean gate(String queue,String token,Instant now,boolean shared) {
         String held=shared ? mapper.sharedGate(queue,token,now) : mapper.claimGate(queue,token,now);

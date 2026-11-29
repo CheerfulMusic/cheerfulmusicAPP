@@ -5,8 +5,14 @@ import com.qingfeng.music.common.exception.DomainException;
 import com.aliyun.oss.OSS;
 import com.aliyun.oss.ClientException;
 import com.aliyun.oss.OSSException;
+import com.aliyun.oss.common.utils.CRC64;
 import com.aliyun.oss.model.*;
 import java.io.*;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.zip.CheckedInputStream;
 
 /** 先在本地暂存并验证容器及大小，再上传私有对象；播放仍经过应用授权。 */
 public final class OssMediaFileStore implements MediaFileStore {
@@ -17,46 +23,70 @@ public final class OssMediaFileStore implements MediaFileStore {
     private final LocalMediaFileStore staging;
     private final OssAudioMultipart multipart;
     private final int partBytes;
+    private final boolean verifyUploadCrc;
     public OssMediaFileStore(OSS client,String bucket,String prefix,LocalMediaFileStore staging){
         this(client,bucket,prefix,staging,0);
     }
     public OssMediaFileStore(OSS client,String bucket,String prefix,LocalMediaFileStore staging,int partBytes){
+        this(client,bucket,prefix,staging,partBytes,false);
+    }
+    public OssMediaFileStore(OSS client,String bucket,String prefix,LocalMediaFileStore staging,int partBytes,boolean verifyUploadCrc){
         if(!bucket.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")||!prefix.matches("[a-zA-Z0-9/_-]{1,100}/")||prefix.contains(".."))throw new IllegalArgumentException("OSS存储配置无效");
         this.client=client;this.bucket=bucket;this.prefix=prefix;this.staging=staging;
         this.partBytes=partBytes;
+        this.verifyUploadCrc=verifyUploadCrc;
         this.multipart=partBytes==0?null:new OssAudioMultipart(client,bucket,partBytes);
     }
     public Saved save(InputStream input)throws IOException{return save(input,(stage,elapsed)->{});}
     public Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
         var saved=staging.save(input,observe);
         try{
-            try{upload(saved,observe);}
+            try{return upload(saved,observe);}
             catch(UploadFailure first){
                 if(!temporary(first.getCause()))throw first;
                 // Reopen the staged file and use the same object key even if the first PUT reached OSS.
-                upload(saved,observe);
+                return upload(saved,observe);
             }
-            return saved;
         }finally{
             try{staging.discard(saved.key());}
             catch(IOException ignored){java.util.logging.Logger.getLogger(getClass().getName()).warning("audio_staging_cleanup_failed");}
         }
     }
-    private void upload(Saved saved,java.util.function.BiConsumer<Stage,Long> observe)throws UploadFailure{
+    private Saved upload(Saved saved,java.util.function.BiConsumer<Stage,Long> observe)throws UploadFailure{
         long started=System.nanoTime();
-        try(var content=staging.open(saved.key())){
+        try(var file=staging.open(saved.key())){
+            var sha = verifyUploadCrc ? MessageDigest.getInstance("SHA-256") : null;
+            var crc = verifyUploadCrc ? new CRC64() : null;
+            InputStream content = verifyUploadCrc ? new DigestInputStream(new CheckedInputStream(file,crc),sha) : file;
             var metadata=new ObjectMetadata();metadata.setContentType(saved.contentType());
             metadata.setObjectAcl(CannedAccessControlList.Private);
             metadata.addUserMetadata("qf-sha256",saved.sha256());
             if (multipart!=null && saved.size()>partBytes) {
                 multipart.upload(key(saved.key()),saved,content,metadata);
-                return;
+            } else {
+                metadata.setContentLength(saved.size());
+                var request=new PutObjectRequest(bucket,key(saved.key()),content,metadata);
+                client.putObject(request);
             }
-            metadata.setContentLength(saved.size());
-            var request=new PutObjectRequest(bucket,key(saved.key()),content,metadata);
-            client.putObject(request);
+            // A retry/replayed stream may not represent one complete pass. In that case the
+            // caller verifies the remote bytes in full, including ambiguous multipart commits.
+            if (verifyUploadCrc && HexFormat.of().formatHex(sha.digest()).equalsIgnoreCase(saved.sha256()))
+                return new Saved(saved.key(),saved.size(),saved.contentType(),saved.sha256(),crc.getValue());
+            return saved;
+        }catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);
         }catch(IOException|RuntimeException failure){throw new UploadFailure(failure);}
         finally{observe.accept(Stage.OSS_UPLOAD,System.nanoTime()-started);}
+    }
+    @Override public boolean confirmsFreshUpload(Saved saved) {
+        if (!verifyUploadCrc || saved.uploadCrc64() == null) return false;
+        try {
+            var remote = client.getObjectMetadata(bucket,key(saved.key()));
+            return saved.uploadCrc64().equals(remote.getServerCRC()) && saved.size() == remote.getContentLength()
+                    && saved.contentType().equals(remote.getContentType())
+                    && saved.sha256().equalsIgnoreCase(remote.getUserMetadata().get("qf-sha256"));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
     static boolean temporary(Throwable failure){
         if(failure instanceof ClientException clientFailure){

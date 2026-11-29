@@ -23,10 +23,11 @@
 | API | 空 `SUMMIT_AI_WORKER_LANES`，各创作 Worker 开关关闭，`qingfeng.scheduling.enabled=false` | 持久接单、作者鉴权和读进度。关闭本机 Quick 直跑。峰会以外的同步 AI 工具入口需另外分流。 |
 | 一键编排、写词 | `SUMMIT_QUICK_WORKER=true`，`SUMMIT_AI_WORKER_LANES=lyrics` | 每实例 40 个写词位置，4 个实例共 160。Quick 入队即释放工位，再按原写词键恢复。 |
 | 音乐提交、查单 | `SUMMIT_MUSIC_WORKER=true`，每实例 `SUMMIT_SUBMIT_THREADS=4`、`SUMMIT_QUERY_THREADS=8`、归档为 0 | 多实例分摊查单；每个阶段允许独立缩到 0。 |
-| 音频归档 | `SUMMIT_MUSIC_WORKER=true`，仅设 `SUMMIT_ARCHIVE_THREADS=12` | 只下载、入 OSS、登记资产。跨进程按数据库内的任务、候选和精确 URL 恢复授权，并继续校验每次媒体跳转。第一条持久音频可通过现有作者试听接口访问。 |
+| 音频归档 | `SUMMIT_MUSIC_WORKER=true`，仅设置 `SUMMIT_ARCHIVE_THREADS` | 每实例支持 1–64 个归档位置。跨进程按任务、候选和精确 URL 恢复授权。作者可在第一条音频入库后试听。 |
+| Outbox 发布 | `qingfeng.scheduling.enabled=true`、`qingfeng.events.dispatcher-enabled=true`、`qingfeng.events.rabbit.enabled=true` | 从 MySQL 领取已提交事件，收到 RabbitMQ 路由确认后登记送达。仅发布的进程关闭业务 Worker 与 Rabbit 消费者，用回环地址监听。 |
 | 自动封面 | 保留 `qingfeng.cover.automatic.enabled=true`，仅封面角色设 `SUMMIT_COVER_WORKER=true` | 使用现有 Seedream，控每分钟提交和每天支出。达到每日上限可延后到下一 UTC 日。已送达结果不明时保留核对。 |
 
-专用 Worker 仅监听内网或回环端口，沿用现有生产入口单独运行支付、助手、头像、MV 和歌词时间轴等后台任务。现有 Rabbit 通知属于唤醒机制；没有已部署 broker 时应关闭 `qingfeng.events.rabbit.enabled` 和消费者，使用到期扫描。API profile 会开启 Rabbit，需核对最终属性。请保留现有通用 Outbox 的实际消费角色。不要把 Redis 或 Rabbit 当作资金账本。
+专用 Worker 仅监听内网或回环端口，沿用现有生产入口单独运行支付、助手、头像、MV 和歌词时间轴等后台任务。启用 `qingfeng.events.workflow-queues-enabled` 后，写词、编排、作曲提交、查单和归档都在业务事务中写入 Outbox。API 关闭 Spring 调度时，至少一个健康实例须同时开启上表的三个发布设置。各 Worker 消费自己启用的阶段，数据库到期扫描负责补领。MySQL 保存资金账本和最终状态。保留原通用 Outbox 的消费角色。
 
 歌词执行额度和等待额度各自最多为 1000。峰会示例为 160 个执行位置和 1000 个等待位置。达到总数 1160 后，后续一键创作保留在编排队列。API 和 Worker 都在启动时验证各通道容量，超过支持范围的配置会阻止进程启动。
 
@@ -51,3 +52,15 @@
 2026 年 11 月 29 日已按授权收紧音频源站，核对了单域名私有 OSS 回源和 600 秒 CDN 签名链接。活动验收时，用自有作品分别覆盖作者播放、匿名源站、CDN 冷缓存及公开作品首播。
 
 首次归档直接下载整文件。为中断重试配置 SUMMIT_ARCHIVE_RANGE_BYTES 后，Worker 在源站支持强 ETag 时分段复读，并核对每段的字节位置、总长和 ETag。SUMMIT_ARCHIVE_OSS_PART_BYTES 可在归档节点单独启用私有分片上传。两项参数设为 0 可退回整文件路径。封面达到分钟或日预算时分批延后尚未提交的记录，已经取得图片地址的作品仍可归档。
+
+## 峰会容量配置与实测
+
+四个账号均已核实后，在基础创作配置之后加载[峰会容量配置](../Qingfeng_AI_Music/deploy/summit-throughput.properties.example)。该配置固定使用原账号和 b、c、d，把音乐准入调到 1000，并要求显式提供 `SUMMIT_VERIFIED_MUSIC_INFLIGHT`。四个账号须分别承受分配给自己的份额。按历史归档耗时 45.73 秒估算，4 个专用归档进程各 48 个位置共 192 个，200 单/分钟时占用率约 79%。若按单实例中断规划，4×64 减去一个实例仍有 192 个位置。该算式假设 OSS 连接、供应商下载、CPU、暂存空间和带宽能随并行度供给。活动验证应使用实际歌曲长度、线上归档格式及两条候选的字节数。
+
+MySQL 归档领取使用已有 `idx_task_scan` 按到期时间跳过被锁住的任务，同一事务写入租约和归档尝试。峰会配置启用 `SUMMIT_ARCHIVE_VERIFY_UPLOAD_CRC`。Worker 对实际上传字节计算 SHA-256 和 CRC64，随后用 OSS HEAD 核对对象长度、类型、元数据与服务端 CRC64。缺少证明、重复登记复用其他对象、历史音频、恢复与修复走整文件 SHA-256。设为 `false` 可恢复完整回读。观察日志里的 `VERIFY_UPLOAD` 与 `VERIFY_READBACK` 即可区分。[OSS 数据校验](https://www.alibabacloud.com/help/en/oss/user-guide/data-verification/)
+
+**现场播放计数。** 固定预热结束时间，在 5000 会话背景下连续观测三个五分钟窗口，从最后一个窗口结束再观察至少八分钟。所有客户端使用有时区且同步的时钟。只导出该轮订单和预热订单。纽约客户端在作者授权音频返回有效字节且播放器实际开始播放时记录时间。
+
+- `orders.csv` 每次创作确认一行，字段为 `request_id,creator_id,submitted_at,accepted_at,order_id`。请求键稳定，时间从原始提交算起。未拿到回执也保留，最后两列留空。
+- `plays.csv` 字段为 `order_id,creator_id,played_at,http_status,content_type,bytes_received`。同一订单多条音轨、重播或网络重试只计第一次成功播放。两个文件都只需匿名标识和测量值。
+- 运行 `python scripts/check-summit-playback.py --orders orders.csv --plays plays.csv --start <预先选定的带时区时间> --observed-through <观测结束时间>`。每个窗口要求至少 1000 位不同创作者取得回执、至少 1000 位不同创作者的订单首次可播。对该窗口发起的订单计算 P95 ≤ 300 秒、P99 ≤ 480 秒，并列出尚未播放的数量。退出码 0 表示三个窗口的播放指标均达标，1 表示未达标，2 表示输入无效。登录、真实供应商回执及账本核对另留证据。

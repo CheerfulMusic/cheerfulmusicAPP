@@ -22,6 +22,7 @@ qingfeng.generation.archive-workers=${SUMMIT_ARCHIVE_THREADS:0}
 # Retry an interrupted supplier transfer with ETag-checked ranges, leaving healthy first downloads on one GET.
 # Optional private multipart OSS uploads. Zero retains one whole-object PUT.
 qingfeng.oss.audio-multipart-bytes=${SUMMIT_ARCHIVE_OSS_PART_BYTES:0}
+qingfeng.oss.audio-verify-upload-crc=${SUMMIT_ARCHIVE_VERIFY_UPLOAD_CRC:true}
 qingfeng.generation.audio-range-bytes=${SUMMIT_ARCHIVE_RANGE_BYTES:65536}
 qingfeng.generation.archive-prefetch-workers=${SUMMIT_ARCHIVE_PREFETCH_WORKERS:0}
 qingfeng.generation.vocal-adjustment-worker-enabled=${SUMMIT_VOCAL_WORKER:false}

@@ -1,0 +1,7 @@
+# Optional overlay for the four-account event, loaded AFTER summit-creation.properties.
+# Supply each registered account's credentials in the private base configuration.
+qingfeng.providers.kie.music.extra-accounts=b,c,d
+qingfeng.usage.music.concurrent-global=1000
+# Shared between all API and worker instances. The worker divides this value across four accounts.
+# Use capacity verified for all four accounts. There is deliberately no inferred supplier quota.
+qingfeng.generation.max-in-flight=${SUMMIT_VERIFIED_MUSIC_INFLIGHT}

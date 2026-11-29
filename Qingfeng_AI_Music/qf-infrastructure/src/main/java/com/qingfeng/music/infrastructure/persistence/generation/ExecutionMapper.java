@@ -37,6 +37,14 @@ public interface ExecutionMapper {
         "</script>"})
     List<String> candidates(@Param("provider")String provider,@Param("now")Instant now,
                             @Param("phase")String phase,@Param("allowSubmission")boolean allowSubmission);
+    // idx_task_scan ends with the InnoDB primary key. Stop at the first due, unlocked row.
+    @Select({"<script>",
+        "SELECT id FROM generation_task FORCE INDEX (idx_task_scan)",
+        "WHERE provider=#{provider} AND status='SAVING' AND next_attempt_at &lt;= #{now}",
+        "AND (lease_until IS NULL OR lease_until &lt;= #{now})",
+        "ORDER BY next_attempt_at,lease_until,id LIMIT 1",
+        "<if test='lockRow'>FOR UPDATE SKIP LOCKED</if>", "</script>"})
+    String nextArchive(@Param("provider") String provider, @Param("now") Instant now, @Param("lockRow") boolean lockRow);
     @Update({"<script>","UPDATE generation_task SET lease_token=#{token},lease_until=#{until} WHERE id=#{id} AND provider=#{provider}",
         PHASE_CONDITION,
         "AND next_attempt_at &lt;= #{now} AND (lease_until IS NULL OR lease_until &lt;= #{now})",
