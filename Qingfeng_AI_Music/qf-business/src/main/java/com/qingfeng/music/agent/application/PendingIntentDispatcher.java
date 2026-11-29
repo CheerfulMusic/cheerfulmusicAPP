@@ -46,10 +46,14 @@ public class PendingIntentDispatcher {
             String creatorId = asString(intent.get("creatorId"));
             if (!isTerminal(creatorId, workId, prevTaskId)) continue;
 
-            repository.updateMessageState(message.id(), AgentMessage.STATE_RUNNING);
             String toolId = asString(intent.get("tool"));
             AgentTool tool = AgentTool.fromId(toolId);
-            if (tool == null) continue;
+            // Legacy placeholders carry a request key but no confirmed price or spending authority.
+            if (tool != AgentTool.GET_CURRENT_SONG && tool != AgentTool.SET_STYLE) {
+                repository.updateMessageState(message.id(), AgentMessage.STATE_FAILED);
+                continue;
+            }
+            repository.updateMessageState(message.id(), AgentMessage.STATE_RUNNING);
             Object args = AgentToolArgs.deserialize(tool, AgentJson.write(asMap(intent.get("args"))));
             String requestKey = asString(intent.get("requestKey"));
             dispatcher.redispatch(tool, args, creatorId, requestKey);

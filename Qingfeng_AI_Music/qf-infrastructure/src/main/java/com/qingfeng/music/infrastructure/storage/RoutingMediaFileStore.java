@@ -19,6 +19,26 @@ public final class RoutingMediaFileStore implements MediaFileStore {
     }
     private MediaFileStore store(String key){if(key.startsWith("oss:")){if(oss==null)throw new DomainException("MEDIA_STORAGE_UNAVAILABLE","此音频需要已配置的OSS存储");return oss;}return local;}
     private String value(String key){return key.startsWith("oss:")?key.substring(4):key.startsWith("local:")?key.substring(6):key;}
+    @Override public Saved stageRepair(String key, InputStream bytes) throws IOException {
+        var backend = store(key);
+        var saved = backend.save(bytes);
+        return new Saved((backend == local ? "local:" : "oss:") + saved.key(), saved.size(), saved.contentType(), saved.sha256());
+    }
+    @Override public void restore(String key, Saved staged) throws IOException {
+        var backend = store(key);
+        if (backend == store(staged.key())) {
+            backend.restore(value(key), new Saved(value(staged.key()), staged.size(), staged.contentType(), staged.sha256()));
+            return;
+        }
+        try (var bytes = open(staged.key())) {
+            var copy = backend.save(bytes);
+            try {
+                if (copy.size() != staged.size() || !copy.sha256().equalsIgnoreCase(staged.sha256()))
+                    throw new IOException("跨存储恢复时录音内容变化");
+                backend.restore(value(key), copy);
+            } finally { backend.discard(copy.key()); }
+        }
+    }
     public InputStream open(String key)throws IOException{return store(key).open(value(key));}
     public InputStream open(String key,long offset)throws IOException{return store(key).open(value(key),offset);}
     public boolean readable(String key)throws IOException{return store(key).readable(value(key));}

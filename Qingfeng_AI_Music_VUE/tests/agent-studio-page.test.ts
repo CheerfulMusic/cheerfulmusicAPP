@@ -603,6 +603,22 @@ describe('会话恢复与任务生命周期', () => {
   })
 })
 
+it('加号打开所有文件，选中文档时提示选择参考音频', async () => {
+  const { wrapper } = await page()
+  const picker = wrapper.get<HTMLInputElement>('input[type="file"]')
+  const open = vi.spyOn(picker.element, 'click')
+  await wrapper.get('button[aria-label="添加参考音频"]').trigger('click')
+  expect(open).toHaveBeenCalledOnce()
+  expect(picker.element.accept).toBe('')
+
+  const textFile = new File(['示例'], '歌词.txt', { type: 'text/plain' })
+  Object.defineProperty(picker.element, 'files', { value: [textFile] })
+  await picker.trigger('change')
+  expect(wrapper.get('.agent-upload-error').text()).toContain('请选择 MP3、WAV、M4A 等音频文件')
+  expect(api.analyse).not.toHaveBeenCalled()
+  expect(api.send).not.toHaveBeenCalled()
+})
+
 it('用户头像显示资料头像并提供页内修改按钮', async () => {
   const { wrapper } = await page(state({ messages: [message('写一首歌', 1, 'user')] }))
   const avatar = wrapper.get('button.agent-user-avatar')

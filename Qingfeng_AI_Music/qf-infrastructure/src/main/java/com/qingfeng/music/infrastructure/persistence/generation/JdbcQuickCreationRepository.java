@@ -9,7 +9,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public final class JdbcQuickCreationRepository implements QuickCreationRepository {
     private final JdbcTemplate jdbc;private final TransactionTemplate transactions;
     private static final String SELECT="SELECT q.*,w.owner_id FROM quick_creation q JOIN music_work w ON w.id=q.work_id AND w.deleted_at IS NULL ";
-    public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions){this.jdbc=jdbc;this.transactions=transactions;}
+    private final java.util.function.Consumer<String> diagnosticTask;
+    public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions){this(jdbc,transactions,id->{});}
+    public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions,java.util.function.Consumer<String> diagnosticTask){this.jdbc=jdbc;this.transactions=transactions;this.diagnosticTask=diagnosticTask;}
     public Entry create(Entry entry){return transactions.execute(tx->{
         // 与额度准入及访客迁移保持相同顺序：创建者锁在作品锁之前。
         if(jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,entry.owner()).isEmpty())throw new DomainException("CREATOR_SESSION_CHANGED","登录身份已改变，请刷新后继续。");
@@ -20,6 +22,9 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
         if(!prior.isEmpty()){
             var saved=prior.get(0);
             if(saved.workVersion()!=entry.workVersion()||!saved.language().equals(entry.language()))throw new DomainException("REQUEST_KEY_CONFLICT","请求标识已用于其他创作内容。");
+            var approval=com.qingfeng.music.credits.CreationSpending.current();
+            if (approval!=null && jdbc.queryForObject("SELECT COUNT(*) FROM quick_creation WHERE id=? AND quote_id IS NULL",Long.class,saved.id())==1)
+                bindQuote(saved.id());
             return saved;
         }
         if(!query("WHERE w.owner_id=? AND q.work_id<>? AND q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') LIMIT 1",entry.owner(),entry.workId()).isEmpty())
@@ -36,13 +41,24 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
             throw new DomainException("PERSONAL_GENERATION_BUSY","你已有音乐正在制作，请先查看原作品。");
         jdbc.update("INSERT INTO quick_creation(id,work_id,work_version,request_key,language,status,lyrics_key,music_key,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,'QUEUED',?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
             entry.id(),entry.workId(),entry.workVersion(),entry.requestKey(),entry.language(),entry.lyricsKey(),entry.musicKey());
+        bindQuote(entry.id());
+        // Same transaction as task creation: no worker can claim the task before its context commits.
+        // Diagnostics remain optional; a failed observation must not reject a paid creation.
+        try { diagnosticTask.accept(entry.id()); } catch (RuntimeException ignored) { }
         return find(entry.workId(),entry.id()).orElseThrow();
     });}
+    private void bindQuote(String flow) {
+        var approval=com.qingfeng.music.credits.CreationSpending.current();
+        if (approval==null) return;
+        if (jdbc.update("UPDATE creation_quote SET quick_flow=? WHERE id=? AND confirmed_at IS NOT NULL AND (quick_flow IS NULL OR quick_flow=?)",
+                flow,approval.quoteId(),flow)!=1) throw new DomainException("CREATION_QUOTE_STALE","一键创作报价已变化。");
+        jdbc.update("UPDATE quick_creation SET quote_id=? WHERE id=?",approval.quoteId(),flow);
+    }
     public Optional<Entry> find(String work,String id){return query("WHERE q.work_id=? AND q.id=?",work,id).stream().findFirst();}
     public Optional<Entry> latest(String work){return query("WHERE q.work_id=? ORDER BY q.created_at DESC,q.id DESC LIMIT 1",work).stream().findFirst();}
     public Optional<Entry> claim(String token){
-        var due=query("WHERE q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND q.next_attempt_at<=CURRENT_TIMESTAMP AND (q.lease_until IS NULL OR q.lease_until<CURRENT_TIMESTAMP) ORDER BY q.created_at,q.id LIMIT 16");
-        for(var entry:due)if(jdbc.update("UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP) WHERE id=? AND status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP) AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",token,entry.id())==1)return find(entry.workId(),entry.id());
+        var due=query("WHERE q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND q.next_attempt_at<=CURRENT_TIMESTAMP AND (q.lease_until IS NULL OR q.lease_until<CURRENT_TIMESTAMP) ORDER BY q.next_attempt_at,q.created_at,q.id LIMIT 16");
+        for(var entry:due)if(jdbc.update("UPDATE quick_creation SET lease_token=?,lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP) WHERE id=? AND status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') AND next_attempt_at<=CURRENT_TIMESTAMP AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP) AND EXISTS(SELECT 1 FROM music_work w WHERE w.id=quick_creation.work_id AND w.deleted_at IS NULL)",token,entry.id())==1)return find(entry.workId(),entry.id());
         return Optional.empty();
     }
     public Optional<Entry> claim(String work,String id,String token){
@@ -67,13 +83,22 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
         String owner=entry.get().owner();
         if (jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner).isEmpty()
             || jdbc.queryForList("SELECT version FROM music_work WHERE id=? AND owner_id=? AND deleted_at IS NULL FOR UPDATE",Long.class,work,owner).isEmpty()) return false;
+        var approval=com.qingfeng.music.credits.CreationSpending.current();
+        if (approval!=null) {
+            if (jdbc.queryForObject("SELECT COUNT(*) FROM creation_quote WHERE id=? AND quick_flow=?",Long.class,approval.quoteId(),id)==1) return true;
+            if (jdbc.queryForObject("""
+                SELECT COUNT(*) FROM creation_quote c JOIN quick_creation q ON q.id=? WHERE c.id=?
+                    AND c.retry_basis=CONCAT(q.lyrics_key,'/',COALESCE(q.quote_id,'')) AND c.confirmed_at IS NOT NULL AND c.quick_flow IS NULL
+                """,Long.class,id,approval.quoteId())!=1)
+                throw new DomainException("CREATION_QUOTE_STALE","原一键创作已更新，请重新核对费用。");
+        }
         if (!query("""
             WHERE w.owner_id=? AND q.id<>?
               AND (q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
                    OR (w.id=? AND q.status='SUBMISSION_UNKNOWN' AND COALESCE(q.error_code,'')<>'LYRICS_SUBMISSION_UNKNOWN'))
             LIMIT 1 FOR UPDATE
             """,owner,id,work).isEmpty()) return false;
-        return jdbc.update("""
+        boolean changed=jdbc.update("""
             UPDATE quick_creation
             SET status=CASE WHEN revision_id IS NULL THEN 'QUEUED' ELSE 'LYRICS_READY' END,
                 lyrics_key=CASE WHEN revision_id IS NULL AND NOT EXISTS (
@@ -86,9 +111,11 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
               AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
               AND NOT EXISTS (
                   SELECT 1 FROM lyrics_composition_request r WHERE r.work_id=quick_creation.work_id
-                    AND r.request_key=quick_creation.lyrics_key AND r.status='PENDING')
+                    AND r.request_key=quick_creation.lyrics_key AND r.status IN ('QUEUED','PENDING','UNKNOWN'))
               AND NOT EXISTS (SELECT 1 FROM generation_task g WHERE g.work_id=quick_creation.work_id AND g.request_key=quick_creation.music_key)
             """,lyricsKey,work,id)==1;
+        if (changed) bindQuote(id);
+        return changed;
     });}
     private List<Entry> query(String suffix,Object...args){return jdbc.query(SELECT+suffix,(r,n)->new Entry(r.getString("id"),r.getString("owner_id"),r.getString("work_id"),r.getLong("work_version"),r.getString("request_key"),r.getString("language"),r.getString("status"),r.getString("lyrics_key"),r.getString("music_key"),r.getString("revision_id"),r.getString("task_id"),r.getString("error_code"),r.getString("lease_token"),r.getTimestamp("created_at").toInstant()),args);}
 }

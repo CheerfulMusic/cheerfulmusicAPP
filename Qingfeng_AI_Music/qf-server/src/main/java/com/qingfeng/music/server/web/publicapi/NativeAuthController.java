@@ -28,8 +28,7 @@ public class NativeAuthController {
     private final SmsDestinationPolicy destinations;
     private final boolean emailEnabled,phoneEnabled,phoneInternationalEnabled;
     private final String issuer;
-    private final Map<String,Bucket> limits=new HashMap<>();
-    private static final class Bucket { long until; int count; Bucket(long until){this.until=until;} }
+    private final NativeLoginRateLimiter rateLimiter;
     private static final class Pending {
         final String creator,tokenHash,channel,value,purpose,verification;
         final long started=System.currentTimeMillis();
@@ -48,12 +47,12 @@ public class NativeAuthController {
         Failure(int status,String code,String message){super(message);this.status=status;this.code=code;}
     }
 
-    public NativeAuthController(ObjectProvider<LogtoNativeClient> clients,IdentityApi identity,LogtoIdentityService identities,SmsDestinationPolicy destinations,
+    public NativeAuthController(ObjectProvider<LogtoNativeClient> clients,IdentityApi identity,LogtoIdentityService identities,SmsDestinationPolicy destinations,NativeLoginRateLimiter rateLimiter,
         @Value("${qingfeng.auth.logto.email-enabled:false}")boolean emailEnabled,
         @Value("${qingfeng.auth.logto.phone-enabled:false}")boolean phoneEnabled,
         @Value("${qingfeng.auth.logto.phone-international-enabled:false}")boolean phoneInternationalEnabled,
         @Value("${qingfeng.auth.logto.issuer:}")String issuer){
-        this.clients=clients;this.identity=identity;this.identities=identities;this.destinations=destinations;this.emailEnabled=emailEnabled;this.phoneEnabled=phoneEnabled;this.phoneInternationalEnabled=phoneInternationalEnabled;this.issuer=issuer;
+        this.clients=clients;this.identity=identity;this.identities=identities;this.destinations=destinations;this.rateLimiter=rateLimiter;this.emailEnabled=emailEnabled;this.phoneEnabled=phoneEnabled;this.phoneInternationalEnabled=phoneInternationalEnabled;this.issuer=issuer;
     }
 
     @GetMapping("/status") public ResponseEntity<Map<String,Object>> status(HttpServletRequest request){
@@ -215,14 +214,10 @@ public class NativeAuthController {
     private String boundCreator(HttpServletRequest request){return identity.resolve(CreatorSessionFilter.token(request)).orElseThrow(NativeAuthController::expired);}
     private static HttpSession session(HttpServletRequest request){var session=request.getSession(false);if(session==null)throw expired();return session;}
     private LogtoNativeClient client(){var client=clients.getIfAvailable();if(client==null)throw unavailable();return client;}
-    private synchronized void rate(HttpServletRequest request,String identifier,boolean sending){
-        long now=System.currentTimeMillis();limits.entrySet().removeIf(e->e.getValue().until<now);
-        if(limits.size()>10000)throw limited();
-        take((sending?"send-ip:":"verify-ip:")+request.getRemoteAddr(),sending?20:60,60000,now);
-        take((sending?"send-id:":"verify-id:")+hash(identifier.toLowerCase(Locale.ROOT)),sending?5:15,3600000,now);
-        if(sending){take("send:"+hash(identifier.toLowerCase(Locale.ROOT)),1,60000,now);take("global:send",200,3600000,now);}
+    private void rate(HttpServletRequest request,String identifier,boolean sending){
+        try { rateLimiter.acquire(request.getRemoteAddr(),identifier,sending); }
+        catch (NativeLoginRateLimiter.Limited limit) { var failure=limited(); failure.retryAfter=limit.retryAfter(); throw failure; }
     }
-    private void take(String key,int max,long window,long now){var bucket=limits.computeIfAbsent(key,k->new Bucket(now+window));if(bucket.count>=max){var failure=limited();failure.retryAfter=Math.max(1,(bucket.until-now+999)/1000);throw failure;}bucket.count++;}
     private static String email(String value){if(value==null||value.length()>254||!EMAIL.matcher(value.trim()).matches())throw invalid();return value.trim();}
     private static String phone(String value){if(value==null||!PHONE.matcher(value).matches())throw invalid();return value;}
     private static void password(String value,boolean creating){if(value==null||value.length()<(creating?8:1)||value.length()>128)throw invalid();}

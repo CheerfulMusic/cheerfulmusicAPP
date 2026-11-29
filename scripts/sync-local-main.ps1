@@ -136,7 +136,10 @@ try {
         return
     }
     $plan = Get-Content -LiteralPath (Join-Path $cache 'plan.json') -Raw | ConvertFrom-Json
-    if ($plan.runId -ne $state.runId -or $plan.commit -ne (git -C $root rev-parse refs/heads/main) -or
+    $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+    $targetCommit = & $python -B (Join-Path $PSScriptRoot 'local_hot_update.py') target $root
+    if ($LASTEXITCODE -ne 0) { throw '本机源码选择校验失败，保持当前运行版本。' }
+    if ($plan.runId -ne $state.runId -or $plan.commit -ne $targetCommit -or
         $plan.activeFrontend -ne [IO.Path]::GetFullPath($state.frontendRoot) -or
         $plan.baselineSha256 -ne $manifest.jarSha256 -or $plan.previousBackend -ne $state.sourceCommit) { throw '构建时运行状态或 main 已改变，重新准备。' }
     $originalMetadata = @{}

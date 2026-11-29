@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
     "server.address=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:capacity_http;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "qingfeng.usage.music.daily-global=-1",
-    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/optional/music_admission_permits.sql",
+    "spring.sql.init.schema-locations=classpath:db/migration/V63__creation_quotes.sql,classpath:db/test/audio_version_annotations.sql,classpath:db/optional/music_admission_permits.sql",
     "qingfeng.credits.enabled=true", "qingfeng.generation.enabled=true"
 })
 @ActiveProfiles({"test","capacity-5000"})
@@ -124,7 +124,7 @@ class MusicCapacityHttpTest {
                 while(System.nanoTime()<due) LockSupport.parkNanos(due-System.nanoTime());
                 workers.execute(()->{
                     try{
-                        var r=client.send(request(users.get(i%users.size()),write,i),HttpResponse.BodyHandlers.ofString());
+                        var r=CommercialTestClient.send(client,request(users.get(i%users.size()),write,i));
                         if(r.statusCode()!=200 || !r.headers().firstValue("Content-Type").orElse("").contains("application/json")) throw new IllegalStateException(r.statusCode()+" "+r.body());
                     }catch(Exception e){failures.incrementAndGet();first.compareAndSet(null,e.toString());}
                     finally{times[i]=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-due);done.countDown();}
@@ -157,7 +157,7 @@ class MusicCapacityHttpTest {
         assertEquals(users,db.queryForObject("SELECT COUNT(DISTINCT owner_id) FROM credit_ledger WHERE entry_type='DEBIT'",Integer.class));
         assertEquals(0,provider.submissions.get());
         var extra=fixture();
-        var denied=client.send(request(extra,true,0),HttpResponse.BodyHandlers.ofString());
+        var denied=CommercialTestClient.send(client,request(extra,true,0));
         assertEquals(429,denied.statusCode(),denied.body());
         assertTrue(denied.body().contains("GLOBAL_GENERATION_BUSY"),denied.body());
         var first=sessions.get(0);
@@ -166,7 +166,7 @@ class MusicCapacityHttpTest {
             .header("Cookie",first.cookie()).header("X-XSRF-TOKEN",first.csrf()).POST(HttpRequest.BodyPublishers.noBody()).build();
         var cancelled=client.send(cancel,HttpResponse.BodyHandlers.ofString());
         assertEquals(200,cancelled.statusCode(),cancelled.body());
-        var accepted=client.send(request(extra,true,0),HttpResponse.BodyHandlers.ofString());
+        var accepted=CommercialTestClient.send(client,request(extra,true,0));
         assertEquals(200,accepted.statusCode(),accepted.body());
         assertEquals(users,db.queryForObject("SELECT COUNT(*) FROM generation_task WHERE status='QUEUED'",Integer.class));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE entry_type='REFUND'",Integer.class));

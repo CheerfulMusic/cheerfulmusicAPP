@@ -3,6 +3,11 @@ package com.qingfeng.music.server.web.publicapi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.artist.ArtistProfileService.DiscoverPage;
 import com.qingfeng.music.server.artist.ArtistProfileService.DiscoverShelves;
+import com.qingfeng.music.lyrics.playback.PlaybackLyrics;
+import com.qingfeng.music.server.web.AudioResponse;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.bind.annotation.RequestHeader;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Pattern;
@@ -42,6 +47,22 @@ public class DiscoverController {
     @GetMapping(params = "view=shelves")
     public ResponseEntity<DiscoverShelves> shelves() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(profiles.discoverShelves());
+    }
+
+    @GetMapping("/songs/{song}/{version}/audio")
+    public ResponseEntity<Resource> audio(@PathVariable UUID song, @PathVariable @Positive long version,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
+        return AudioResponse.from(profiles.discoverAudio(song.toString(), version), false, range);
+    }
+
+    @GetMapping("/songs/{song}/{version}/cover")
+    public ResponseEntity<Resource> cover(@PathVariable UUID song, @PathVariable @Positive long version) {
+        return AudioResponse.cover(profiles.discoverCover(song.toString(), version));
+    }
+
+    @GetMapping("/songs/{song}/{version}/lyrics")
+    public ResponseEntity<PlaybackLyrics.Snapshot> lyrics(@PathVariable UUID song, @PathVariable @Positive long version) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(profiles.discoverPlaybackLyrics(song.toString(), version));
     }
 
     @PostMapping("/songs/{song}/{version}/play")

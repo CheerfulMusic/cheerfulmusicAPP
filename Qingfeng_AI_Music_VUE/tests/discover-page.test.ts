@@ -62,11 +62,11 @@ beforeEach(() => {
   mocks.profile.mockResolvedValue({
     stageName: 'SergioBeats',
     songs: [
-      { id: '1cf20b2d-76cd-46de-9666-77a7303588a8', version: 1, title: 'Nochebuena en la Mesa', hasCover: true },
-      { id: '752fa2d9-ec96-47c3-87a5-a1d49d0135af', version: 1, title: 'Snow on the Floor', hasCover: true },
-      { id: 'd4b1ec5a-e68f-43e6-8624-226981ecef5c', version: 1, title: 'Christmas Sky', hasCover: true },
-      { id: '1c5c325c-6a45-4607-a8e4-5baadabc2032', version: 2, title: 'Navidad', hasCover: true },
-      { id: '0485811c-0297-4513-9fb1-75f981af8707', version: 1, title: 'Gravity', hasCover: true },
+      { id: '1cf20b2d-76cd-46de-9666-77a7303588a8', version: 1, title: 'Nochebuena en la Mesa', hasCover: true, onDiscover: true },
+      { id: '752fa2d9-ec96-47c3-87a5-a1d49d0135af', version: 1, title: 'Snow on the Floor', hasCover: true, onDiscover: true },
+      { id: 'd4b1ec5a-e68f-43e6-8624-226981ecef5c', version: 1, title: 'Christmas Sky', hasCover: true, onDiscover: true },
+      { id: '1c5c325c-6a45-4607-a8e4-5baadabc2032', version: 2, title: 'Navidad', hasCover: true, onDiscover: true },
+      { id: '0485811c-0297-4513-9fb1-75f981af8707', version: 1, title: 'Gravity', hasCover: true, onDiscover: true },
     ],
   })
   const counted = new Set<string>()
@@ -212,7 +212,7 @@ describe('Discover editorial layout with real content', () => {
     expect(new Set(covers('晚风车站')).size).toBe(1)
     expect(covers('晚风车站')[0]).toContain('wan-feng-che-zhan.webp')
     expect(new Set(covers(original.song.title)).size).toBe(1)
-    expect(covers(original.song.title)[0]).toContain('/public/artists/artist-original/songs/original/1/cover')
+    expect(covers(original.song.title)[0]).toContain('/public/discover/songs/original/1/cover')
 
     expect(covers('AFTER MIDNIGHT')).toHaveLength(2)
     expect(new Set(covers('AFTER MIDNIGHT')).size).toBe(1)
@@ -476,7 +476,7 @@ describe('Discover editorial layout with real content', () => {
     streetlight.song.title = 'Streetlight'
     const mascot = song('1485ddee-9a1f-435b-bfc8-403cccb8c243')
     mascot.song.title = '吉祥物 （短剧插曲）'
-    const mascotMedia = `/api/public/artists/${mascot.artistId}/songs/${mascot.song.id}/1`
+    const mascotMedia = `/api/public/discover/songs/${mascot.song.id}/1`
     const prayerMedia = discoverMedia['prayer-beneath-the-stars']
     const popular = [song('航线'), micangshan, invincible, song('雨夜'), streetlight, ...(mascotRanked ? [mascot] : [])]
     mocks.list.mockImplementation(async (tab: string, _offset: number, _genre: string, query: string) =>
@@ -490,7 +490,7 @@ describe('Discover editorial layout with real content', () => {
       '查看推荐：Prayer Beneath the Stars', '查看推荐：歌曲雨夜', '查看推荐：Christmas Sky',
     ])
     for (const [dot, title, banner, cover, audio] of [
-      [dots[3]!, mascot.song.title, discoverMedia['jixiangwu-hero'].cover, `${mascotMedia}/cover`, `${mascotMedia}/audio`],
+      [dots[3]!, mascot.song.title, discoverMedia['jixiangwu-hero'].cover, `${mascotMedia}/cover`, `/api/public/discover/songs/${mascot.song.id}/${mascot.song.version}/audio`],
       [dots[4]!, 'Prayer Beneath the Stars', discoverMedia['prayer-beneath-the-stars-hero'].cover, prayerMedia.cover, prayerMedia.audio],
     ] as const) {
       await dot.trigger('click')

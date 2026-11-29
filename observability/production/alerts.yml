@@ -1,0 +1,21 @@
+groups:
+  - name: qingfeng-observation
+    rules:
+      - alert: QingfengObservationUnavailable
+        expr: min by (observation_service, observation_environment) (up{job=~"qingfeng-otel|qingfeng-collector|qingfeng-prepper"}) < 1
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: 'Observation pipeline unavailable; request details may be incomplete'}
+      - alert: QingfengObservationDeliveryProblems
+        expr: (sum by (observation_service, observation_environment) (increase(otelcol_exporter_send_failed_spans_total[5m])) > 0) or (sum by (observation_service, observation_environment) (increase(otelcol_receiver_refused_spans_total[5m])) > 0)
+        labels: {severity: warning}
+        annotations: {summary: 'Trace delivery failures or backpressure detected; final loss is unknown'}
+      - alert: QingfengObservationQueuePressure
+        expr: sum by (observation_service, observation_environment) (otelcol_exporter_queue_size) / clamp_min(sum by (observation_service, observation_environment) (otelcol_exporter_queue_capacity), 1) > 0.7
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: 'Persistent trace queue is above 70 percent capacity'}
+      - alert: QingfengObservationStorageProblems
+        expr: sum by (service_name, deployment_environment_name) (increase(qingfeng_observation_backend_failures_total[5m])) > 0
+        labels: {severity: warning}
+        annotations: {summary: 'Diagnostic search or cleanup could not be confirmed'}

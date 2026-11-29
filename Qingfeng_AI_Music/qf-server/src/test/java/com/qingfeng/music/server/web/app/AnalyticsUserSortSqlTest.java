@@ -114,6 +114,29 @@ class AnalyticsUserSortSqlTest {
     }
 
     @Test @SuppressWarnings("unchecked")
+    void rechargeCountryUsesLastKnownVisitAtOrBeforeEachOrder() {
+        jdbc.update("INSERT INTO site_event(id,visitor_id,event,created_at,creator_id,country) VALUES(?,?,?,?,?,?)",
+                "event-1", "visitor", "pageview", Timestamp.from(earlier), "alice", "中国");
+        jdbc.update("INSERT INTO site_event(id,visitor_id,event,created_at,creator_id,country) VALUES(?,?,?,?,?,?)",
+                "event-2", "visitor", "pageview", Timestamp.from(recent), "alice", "美国");
+        jdbc.update("INSERT INTO payment_order VALUES (?,?,?,?,?,?,?,?)", "first", "alice", "package", 10, "USD", 100, "PAID", Timestamp.from(earlier));
+        jdbc.update("INSERT INTO payment_order VALUES (?,?,?,?,?,?,?,?)", "second", "alice", "package", 10, "USD", 100, "PAID", Timestamp.from(recent));
+        jdbc.update("INSERT INTO payment_order VALUES (?,?,?,?,?,?,?,?)", "unknown", "bob", "package", 10, "CNY", 100, "PAID", Timestamp.from(recent));
+
+        var body = controller.summary(30, "active", true).getBody();
+        assertNotNull(body);
+        assertFalse(body.containsKey("error"));
+        var orders = (List<Map<String, Object>>) body.get("recharges");
+        var byId = orders.stream().collect(java.util.stream.Collectors.toMap(row -> (String) row.get("orderId"), row -> row));
+        assertEquals("中国", byId.get("first").get("country"));
+        assertEquals("CN", byId.get("first").get("countryCode"));
+        assertEquals("美国", byId.get("second").get("country"));
+        assertEquals("US", byId.get("second").get("countryCode"));
+        assertNull(byId.get("unknown").get("country"));
+        assertEquals("", byId.get("unknown").get("countryCode"));
+    }
+
+    @Test @SuppressWarnings("unchecked")
     void dashboardIncludesNewRegisteredAccountsWithoutEventsAndKeepsActiveUsersUnique() {
         jdbc.update("INSERT INTO creator VALUES ('new-phone',?), ('active-account',?), ('guest-only',?), ('old-account',?)",
                 Timestamp.from(recent.minus(40, ChronoUnit.DAYS)), Timestamp.from(earlier), Timestamp.from(recent),

@@ -87,7 +87,7 @@ public record AgentCreationRequest(Action action, String brief, String choice) {
     static long amount(CreditsPricing pricing,LyricFreeAllowance allowance,String owner,SongCard target,String action) {
         if(pricing==null) throw new DomainException("AGENT_PRICE_UNAVAILABLE","暂时无法核实创作费用，请稍后重新报价。");
         if(!pricing.enabled()) return 0;
-        if("generate_song".equals(action)) return pricing.cost(CreditsPricing.Kind.MUSIC);
+        if("generate_song".equals(action) || "modify_section".equals(action)) return pricing.cost(CreditsPricing.Kind.MUSIC);
         if(target==null || allowance==null) throw new DomainException("AGENT_PRICE_UNAVAILABLE","请先选择作品，再查看这版歌词的费用。");
         return allowance.freeAvailable(owner,target.songId())?0:pricing.cost(CreditsPricing.Kind.LYRICS);
     }

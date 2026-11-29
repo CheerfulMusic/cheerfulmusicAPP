@@ -1,0 +1,9 @@
+# US activation worksheet, not an automatically loaded configuration.
+# Obtain an approved numeric US Sender ID and confirm OTP throughput with Alibaba Cloud first.
+# Fill the PRIVATE server properties below. Do not put credentials or real test recipients here.
+qingfeng.auth.sms-bridge.international.sender-id-us=
+qingfeng.auth.sms-bridge.international.channel-id-us=
+# After approval + a real delivery test, merge US into the existing approved destination list:
+# qingfeng.auth.sms-bridge.international.allowed-regions=GB,JE,IT,FR,MY,US
+# Keep existing international credentials and enabled flags in private configuration.
+# Enabling US without an explicitly configured numeric sender intentionally fails startup.

@@ -1,0 +1,59 @@
+extensions:
+  file_storage:
+    directory: /var/lib/qf-observation/collector
+  basicauth/prepper:
+    client_auth:
+      username: qf_collector
+      password: ${env:QF_OBS_PREPPER_PASSWORD}
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        tls:
+          cert_file: /etc/qf-observation/tls/collector.crt
+          key_file: /etc/qf-observation/tls/collector.key
+          client_ca_file: /etc/qf-observation/tls/app-clients-ca.crt
+processors:
+  memory_limiter: {check_interval: 1s, limit_mib: 512, spike_limit_mib: 128}
+  filter/diagnostic:
+    error_mode: propagate
+    traces:
+      span: ['attributes["qf.diagnostic.subject"] == nil']
+  batch: {timeout: 1s, send_batch_size: 512}
+exporters:
+  otlp/prepper:
+    endpoint: trace-prepper.internal:21890
+    auth: {authenticator: basicauth/prepper}
+    tls: {ca_file: /etc/qf-observation/tls/ca.crt}
+    retry_on_failure: {enabled: true, max_elapsed_time: 15m}
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 10000
+      storage: file_storage
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    tls:
+      cert_file: /etc/qf-observation/tls/collector.crt
+      key_file: /etc/qf-observation/tls/collector.key
+      client_ca_file: /etc/qf-observation/tls/metrics-clients-ca.crt
+    resource_to_telemetry_conversion: {enabled: true}
+service:
+  # Protect the internal self-metrics endpoint with the private network / a TLS proxy.
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus: {host: 127.0.0.1, port: 8888}
+  extensions: [file_storage, basicauth/prepper]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/diagnostic, batch]
+      exporters: [otlp/prepper]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]

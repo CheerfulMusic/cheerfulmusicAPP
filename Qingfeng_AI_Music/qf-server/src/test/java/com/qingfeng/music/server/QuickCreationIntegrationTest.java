@@ -325,7 +325,7 @@ class QuickCreationIntegrationTest {
         assertEquals(calls + 1, writer.calls.get()); assertEquals(1, backup.calls.get());
         assertEquals(songs, music.purchases.get());
     }
-    @Test void timedOutLyricsStopUntilAnExplicitRetry(){
+    @Test void uncertainLyricsRetainTheirOriginalRequestOnManualRetry(){
         writer.failureCode="LYRICS_PROVIDER_NETWORK_ERROR";
         var flow=start();
         int calls=writer.calls.get(),songs=music.purchases.get();
@@ -336,7 +336,7 @@ class QuickCreationIntegrationTest {
         assertEquals("LYRICS_SUBMISSION_UNKNOWN",stopped.errorCode());
         assertNull(stopped.revisionId());
         assertNull(stopped.taskId());
-        assertTrue(stopped.canRetry());
+        assertFalse(stopped.canRetry());
         assertEquals("GENERATION_FAILED",library.list(owner,0).get(0).status());
 
         var entry=repository.find(work.id(),flow.id()).orElseThrow();
@@ -348,13 +348,14 @@ class QuickCreationIntegrationTest {
 
         // Older application versions left this same timeout in SUBMISSION_UNKNOWN.
         jdbc.update("UPDATE quick_creation SET status='SUBMISSION_UNKNOWN' WHERE id=?",flow.id());
-        assertTrue(service.get(owner,work.id(),flow.id()).canRetry());
+        assertFalse(service.get(owner,work.id(),flow.id()).canRetry());
         writer.failureCode=null;
-        service.retry(owner,work.id(),flow.id());
-        assertThrows(DomainException.class,()->service.retry(owner,work.id(),flow.id()));
-        assertTrue(service.runOnce());
-        assertEquals(calls+2,writer.calls.get());
-        assertEquals(songs+1,music.purchases.get());
+        assertEquals("LYRICS_SUBMISSION_UNKNOWN",assertThrows(DomainException.class,
+                () -> service.retry(owner,work.id(),flow.id())).code());
+        assertFalse(service.runOnce());
+        assertEquals(entry.lyricsKey(),repository.find(work.id(),flow.id()).orElseThrow().lyricsKey());
+        assertEquals(calls+1,writer.calls.get());
+        assertEquals(songs,music.purchases.get());
     }
     @Test void musicFailureKeepsSuccessfulLyricsAndRetryDoesNotWriteAnotherVersion(){
         music.reject=true;var flow=start();int calls=writer.calls.get();service.runOnce();
@@ -393,7 +394,7 @@ class QuickCreationIntegrationTest {
         service.runOnce();assertEquals("WRITING",service.get(owner,work.id(),flow.id()).status());assertEquals(before,writer.calls.get());
         jdbc.update("UPDATE lyrics_composition_request SET created_at=TIMESTAMPADD(SECOND,-181,CURRENT_TIMESTAMP) WHERE work_id=? AND request_key=?",work.id(),entry.lyricsKey());
         due(flow.id());assertTrue(service.runOnce());var unknown=service.get(owner,work.id(),flow.id());
-        assertEquals("FAILED",unknown.status());assertEquals("LYRICS_SUBMISSION_UNKNOWN",unknown.errorCode());assertTrue(unknown.canRetry());assertNull(unknown.taskId());
+        assertEquals("FAILED",unknown.status());assertEquals("LYRICS_SUBMISSION_UNKNOWN",unknown.errorCode());assertFalse(unknown.canRetry());assertNull(unknown.taskId());
         assertEquals("UNKNOWN",composer.requestState(owner,work.id(),entry.lyricsKey()).status());
         assertFalse(service.runOnce());assertEquals(before,writer.calls.get());assertEquals(purchases,music.purchases.get());
     }

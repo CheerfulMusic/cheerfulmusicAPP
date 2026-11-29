@@ -47,7 +47,32 @@ describe('数据看板用户排序', () => {
     await inputs[0]!.setValue('listener 21')
     expect(names(wrapper)).toEqual(['Listener 21'])
     await inputs[2]!.setValue('12')
+    expect(names(wrapper)).toEqual(['Listener 21'])
+  })
+
+  it('数值按下限筛选，停留按秒，最近访问按本地日期筛选', async () => {
+    const users = [
+      { ...people[0]!, works: 12, pageviews: 1000, avgDurationMs: 2500, samples: 1, lastSeen: '2026-12-31T23:30:00Z' },
+      { ...people[1]!, works: 11, pageviews: 2000, avgDurationMs: 3000, samples: 1, lastSeen: '2026-12-31T23:30:00Z' },
+      { ...people[2]!, works: 12, pageviews: 1000, avgDurationMs: 0, samples: 0, lastSeen: '' },
+    ]
+    const wrapper = start(() => json({ ...summary(), users }))
+    await flushPromises()
+    const inputs = wrapper.findAll('.column-filters input')
+    await inputs[2]!.setValue('12')
+    expect(names(wrapper)).toEqual(['Old Active', 'Recent Visitor'])
+    await inputs[3]!.setValue('1000')
+    await inputs[4]!.setValue('2.5')
+    expect(names(wrapper)).toEqual(['Old Active'])
+    const date = new Date(users[0]!.lastSeen)
+    const day = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-')
+    await inputs[5]!.setValue(day)
+    expect(names(wrapper)).toEqual(['Old Active'])
+    await inputs[5]!.setValue('2025-01-01')
     expect(names(wrapper)).toEqual([])
+    await inputs[5]!.setValue('')
+    await inputs[4]!.setValue('0')
+    expect(names(wrapper)).toEqual(['Old Active'])
   })
 
   it('默认列出新注册但没有访问记录的账号，并单独计数', async () => {

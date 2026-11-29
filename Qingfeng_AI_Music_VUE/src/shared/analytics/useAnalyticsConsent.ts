@@ -34,6 +34,6 @@ export function useAnalyticsConsent() {
     isUndecided: computed(() => state.value === 'undecided'),
     isAccepted: computed(() => state.value === 'accepted'),
     isRejected: computed(() => state.value === 'rejected'),
-    accept, reject, withdraw, manage,
+    accept, reject, withdraw, manage, sync,
   }
 }

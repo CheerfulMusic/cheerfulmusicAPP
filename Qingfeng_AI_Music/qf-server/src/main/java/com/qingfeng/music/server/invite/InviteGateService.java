@@ -1,6 +1,5 @@
 package com.qingfeng.music.server.invite;
 
-import com.qingfeng.music.server.security.ApiRateLimitFilter;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -26,21 +25,41 @@ public final class InviteGateService {
     private final Clock clock;
     private final List<String> tags;
     private final SecureRandom random = new SecureRandom();
-    private final ApiRateLimitFilter attempts;
+    private final java.util.Map<String,Integer> failedAttempts = new java.util.HashMap<>();
+    private long failedWindow = Long.MIN_VALUE;
+    public static final class RateLimited extends RuntimeException {}
 
     public InviteGateService(InviteGateSettings settings) { this(settings, Clock.systemUTC()); }
 
     public InviteGateService(InviteGateSettings settings, Clock clock) {
         this.settings = settings;
         this.clock = clock;
-        this.attempts = new ApiRateLimitFilter(clock);
         this.tags = settings.enabled() ? settings.codes().stream().map(this::tag).toList() : List.of();
     }
 
     public InviteGateSettings settings() { return settings; }
 
-    public boolean allowAttempt(String remoteAddress) {
-        return attempts.allow("invite:" + remoteAddress, settings.attemptsPerMinute());
+    public synchronized String admit(String remoteAddress, String code) {
+        if (!hasAttempt(remoteAddress)) throw new RateLimited();
+        String cookie = admit(code);
+        if (cookie == null) failedAttempts.merge(remoteAddress, 1, Integer::sum);
+        return cookie;
+    }
+
+    public synchronized boolean allowAttempt(String remoteAddress) {
+        if (!hasAttempt(remoteAddress)) return false;
+        failedAttempts.merge(remoteAddress, 1, Integer::sum);
+        return true;
+    }
+
+    private boolean hasAttempt(String remoteAddress) {
+        long window = clock.millis() / 60_000;
+        if (window > failedWindow) { failedAttempts.clear(); failedWindow = window; }
+        int failures = failedAttempts.getOrDefault(remoteAddress, 0);
+        // Check before testing the candidate: guesses beyond the budget must never be evaluated.
+        if (failures >= settings.attemptsPerMinute()
+                || (!failedAttempts.containsKey(remoteAddress) && failedAttempts.size() >= 32_768)) return false;
+        return true;
     }
 
     /** 返回通行证到期的 epoch 秒；签名无效、已过期或门禁关闭时返回 0。 */

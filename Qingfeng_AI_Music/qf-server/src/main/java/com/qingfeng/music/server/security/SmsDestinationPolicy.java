@@ -47,7 +47,11 @@ public final class SmsDestinationPolicy {
         if(digits==null||!digits.matches("[1-9][0-9]{7,14}"))return Optional.empty();
         try{
             PhoneNumber number=PHONES.parse("+"+digits,"ZZ");
-            return PHONES.isValidNumber(number)&&PHONES.getNumberType(number)==PhoneNumberUtil.PhoneNumberType.MOBILE
+            var type=PHONES.getNumberType(number);
+            // NANP metadata cannot distinguish US mobile from fixed lines. OTP proves reachability.
+            boolean mobile=type==PhoneNumberUtil.PhoneNumberType.MOBILE
+                ||(type==PhoneNumberUtil.PhoneNumberType.FIXED_LINE_OR_MOBILE&&"US".equals(PHONES.getRegionCodeForNumber(number)));
+            return PHONES.isValidNumber(number)&&mobile
                 &&("+"+digits).equals(PHONES.format(number,PhoneNumberUtil.PhoneNumberFormat.E164))
                 ?Optional.of(number):Optional.empty();
         }catch(NumberParseException invalid){return Optional.empty();}

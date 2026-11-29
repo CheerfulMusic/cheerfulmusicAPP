@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
     "qingfeng.lyrics.photo.enabled=true", "qingfeng.providers.ark.api-key=offline-test",
     "qingfeng.credits.enabled=true", "qingfeng.credits.lyrics-cost=5",
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V63__creation_quotes.sql",
     "spring.datasource.url=jdbc:h2:mem:photo_lyrics;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     "qingfeng.generation.enabled=true", "qingfeng.invite-gate.enabled=false"
 })
@@ -308,8 +309,8 @@ class PhotoLyricsIntegrationTest {
     private HttpResponse<String> call(Session session,String method,String path,Object body) throws Exception {
         var request=request(session,path);
         if(body!=null)request.header("Content-Type","application/json");
-        return session.client().send(request.method(method,body==null?HttpRequest.BodyPublishers.noBody()
-            :HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build(),HttpResponse.BodyHandlers.ofString());
+        return CommercialTestClient.send(session.client(),request.method(method,body==null?HttpRequest.BodyPublishers.noBody()
+            :HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build());
     }
     private HttpResponse<String> upload(Session session,String root,String key,byte[] photo) throws Exception {
         return uploadParts(session,root,key,"photo",photo);
@@ -377,10 +378,10 @@ class PhotoLyricsIntegrationTest {
             body.add(HttpRequest.BodyPublishers.ofString("\r\n"));
         }
         body.add(HttpRequest.BodyPublishers.ofString("--"+boundary+"--\r\n"));
-        return session.client().send(request(session,root+"/lyrics/generate-photo")
+        return CommercialTestClient.send(session.client(),request(session,root+"/lyrics/generate-photo")
             .header("Content-Type","multipart/form-data; boundary="+boundary)
             .POST(HttpRequest.BodyPublishers.concat(body.toArray(HttpRequest.BodyPublisher[]::new)))
-            .build(),HttpResponse.BodyHandlers.ofString());
+            .build());
     }
     private HttpRequest.Builder request(Session session,String path){
         return HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).header("X-XSRF-TOKEN",session.csrf());

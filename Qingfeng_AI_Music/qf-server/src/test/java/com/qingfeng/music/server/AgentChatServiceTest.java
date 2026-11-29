@@ -43,6 +43,51 @@ class AgentChatServiceTest {
         service=new AgentChatService(conversations,tools,model,store,social).withCreationPricing(mock(com.qingfeng.music.credits.CreditsPricing.class),mock(com.qingfeng.music.credits.LyricFreeAllowance.class));
     }
     String key(){return UUID.randomUUID().toString();}
+    @Test void firstLineFollowupExecutesABoundPreviewWithoutAnotherPlannerRound() {
+        var app=app("rewrite_lyric_line");
+        service.send("owner","conversation","想让第一句更顺口/更有画面感",key(),"zh-CN");
+        var args=ArgumentCaptor.forClass(Map.class);
+        verify(app).execute(anyString(),anyString(),eq("rewrite_lyric_line"),args.capture(),anyString(),anyString(),any());
+        assertEquals("原来的副歌",args.getValue().get("line"));
+        assertEquals("lyrics",args.getValue().get("revisionId"));
+        verifyNoInteractions(model);
+        verify(tools,never()).dispatch(eq(AgentTool.GENERATE_LYRICS),any(),anyString(),anyString());
+    }
+    @Test void audioQueriesAndLegacyButtonsAlwaysUseTheRealListTool() {
+        var app=app("list_audio");
+        for(String text:List.of("查看音频","查看当前作品的音频版本","查看作品 145d7b8b-2851-4efb-af3e-6039e1f9e89c 的音频列表"))
+            service.send("owner","conversation",text,key(),"zh-CN");
+        verify(app,times(3)).execute(anyString(),anyString(),eq("list_audio"),anyMap(),anyString(),anyString(),any());
+        verifyNoInteractions(model);
+    }
+    @Test void resultButtonUsesPersistedArgumentsAndSameRequestCannotRunTwice() {
+        var app=app("list_audio");
+        var command=com.qingfeng.music.server.agent.AgentResultCommand.command("查看音频版本","list_audio",Map.of("workId","owned"));
+        var row=conversations.appendMessage("owner","conversation","assistant","TEXT","DONE",
+            new ObjectMapper().writeValueAsString(Map.of("kind","video","commands",List.of(command))),null);
+        String request=key(),text="#command:"+row.id()+":"+row.seq()+":0 查看音频版本";
+        service.send("owner","conversation",text,request,"zh-CN");
+        service.send("owner","conversation",text,request,"zh-CN");
+        verify(app).execute(anyString(),anyString(),eq("list_audio"),eq(Map.of("workId","owned")),anyString(),anyString(),any());
+        verifyNoInteractions(model);
+    }
+    @Test void forgedResultReferenceCannotBecomeAnAction() {
+        var app=app("list_audio");
+        service.send("owner","conversation","#command:"+key()+":1:0 查看音频版本",key(),"zh-CN");
+        verify(app,never()).execute(any(),any(),any(),any(),any(),any(),any());
+        assertTrue(messages.get(messages.size()-1).contentJson().contains("AGENT_RESULT_CHANGED"));
+        verifyNoInteractions(model);
+    }
+    @Test void adoptingAPreviewKeepsNumericVersionAndLineBindingThroughThePersistedCommand() {
+        var app=app("apply_lyric_line");
+        var bound=Map.<String,Object>of("workId","work","revisionId","lyrics","expectedVersion",1,"lineIndex",0,"original","原来的副歌","replacement","新的这一句");
+        var command=com.qingfeng.music.server.agent.AgentResultCommand.command("采用这句","apply_lyric_line",bound);
+        var row=conversations.appendMessage("owner","conversation","assistant","TEXT","DONE",
+            new ObjectMapper().writeValueAsString(Map.of("kind","lyric_edit","commands",List.of(command))),null);
+        service.send("owner","conversation","#command:"+row.id()+":"+row.seq()+":0 采用这句",key(),"zh-CN");
+        verify(app).execute(anyString(),anyString(),eq("apply_lyric_line"),eq(bound),anyString(),anyString(),any());
+        verifyNoInteractions(model);
+    }
     String approval(){
         String id=new ObjectMapper().readTree(messages.get(messages.size()-1).contentJson()).path("creationQuote").path("id").asText();
         UUID.fromString(id);
@@ -251,6 +296,33 @@ class AgentChatServiceTest {
         assertTrue(body.path("text").asText().contains("歌词 2 积分，音乐 9 积分"));
         verify(feature,never()).execute(anyString(),anyString(),anyString(),anyMap(),anyString(),anyString(),any());
     }
+    @Test void quickConfirmationUsesThePersistedCommercialReceiptExactlyOnce() {
+        var app=app("start_quick_creation");
+        var pricing=mock(com.qingfeng.music.credits.CreditsPricing.class);
+        when(pricing.enabled()).thenReturn(true);
+        var quotes=mock(com.qingfeng.music.server.web.app.CreationQuotes.class);
+        var type=com.qingfeng.music.server.web.app.CreationQuotes.Action.QUICK;
+        var receipt=key();
+        var amount=Map.of(com.qingfeng.music.credits.CreationSpending.Item.LYRICS,0L,com.qingfeng.music.credits.CreationSpending.Item.MUSIC,5L);
+        when(quotes.offerForConversation(eq(type),eq("owner"),eq("work"),anyString(),any(),isNull()))
+                .thenReturn(new com.qingfeng.music.server.web.app.CreationQuotes.Offer(receipt,amount,5,Instant.now().plusSeconds(600)));
+        when(quotes.confirmForConversation(eq(type),eq("owner"),eq("work"),anyString(),any(),isNull(),eq(receipt)))
+                .thenReturn(new com.qingfeng.music.credits.CreationSpending(receipt,(o,w,k,i,c)->{}));
+        when(app.prepare(anyString(),anyString(),eq("start_quick_creation"),anyMap(),any())).thenReturn(Map.of("workId","work","expectedVersion",2));
+        when(model.respond(any())).thenReturn(plan("start_quick_creation"));
+        service.withCreationPricing(pricing,mock(com.qingfeng.music.credits.LyricFreeAllowance.class)).withCommercialQuotes(quotes);
+        var offer=service.send("owner","conversation","一键创作当前作品",key(),"zh-CN");
+        assertTrue(offer.messages().get(offer.messages().size()-1).contentJson().contains("本次共 5 积分"));
+        verify(app,never()).execute(anyString(),anyString(),anyString(),anyMap(),anyString(),anyString(),any());
+        assertTrue(offer.messages().get(offer.messages().size()-1).contentJson().contains("#approve:"+receipt));
+        String stale=key();
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->service.send("owner","conversation","#approve:"+stale,stale,"zh-CN"));
+        service.send("owner","conversation","#approve:"+receipt,receipt,"zh-CN");
+        service.send("owner","conversation","#approve:"+receipt,receipt,"zh-CN");
+        verify(quotes).confirmForConversation(eq(type),eq("owner"),eq("work"),anyString(),any(),isNull(),eq(receipt));
+        verify(app).execute(eq("owner"),eq("conversation"),eq("start_quick_creation"),anyMap(),anyString(),anyString(),any());
+    }
+
     @Test void coverRequestActuallySubmitsToExistingCoverService(){
         var app=app("edit_cover");when(model.respond(any())).thenReturn(new AgentChatModel.Plan("chat",Map.of(),"已按小猫准备生成封面"));
         service.send("owner","conversation","帮我为当前作品设计封面，画面是一只小猫",key(),"zh-CN");
@@ -332,7 +404,7 @@ class AgentChatServiceTest {
     @Test void modelCannotClaimSavedStateWithoutToolEvidence(){
         when(model.respond(any())).thenReturn(new AgentChatModel.Plan("chat",Map.of(),"歌词已经生成好了，共62行。"));
         service.send("owner","conversation","刚才是什么情况",key(),"zh-CN");
-        assertTrue(messages.get(messages.size()-1).contentJson().contains("尚未取得"));
+        assertTrue(messages.get(messages.size()-1).contentJson().contains("还没有取得实际结果"));
         verify(tools,never()).dispatch(eq(AgentTool.GENERATE_LYRICS),any(),anyString(),anyString());
     }
     @Test void executionProgressIsDurableExcludedFromPromptAndReplayDoesNotExecuteTwice(){

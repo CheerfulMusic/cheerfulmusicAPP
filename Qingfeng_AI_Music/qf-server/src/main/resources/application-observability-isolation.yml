@@ -1,0 +1,44 @@
+# Explicit, isolated verification profile. Never use for the daily main-database entry.
+server:
+  address: 127.0.0.1
+spring:
+  datasource:
+    hikari:
+      data-source-properties:
+        cachePrepStmts: true
+        prepStmtCacheSize: 256
+        prepStmtCacheSqlLimit: 4096
+        # JDBC agent is the single timing source; Connector/J PREFERRED would duplicate SQL spans.
+        openTelemetry: DISABLED
+  flyway:
+    enabled: true
+    target: 44
+qingfeng:
+  observability:
+    enabled: true
+    service: qingfeng-isolation
+    environment: isolation
+    search:
+      endpoint: http://127.0.0.1:19210
+    metrics:
+      endpoint: http://127.0.0.1:19091
+  tracing:
+    enabled: false
+    viewer-enabled: true
+  invite-gate:
+    enabled: false
+  events:
+    dispatcher-enabled: false
+  credits:
+    enabled: false
+  quick:
+    scheduler-enabled: false
+    accept-enabled: false
+  generation:
+    scheduler-enabled: false
+  cover:
+    ai:
+      scheduler-enabled: false
+  payment:
+    inbox:
+      scheduler-enabled: false

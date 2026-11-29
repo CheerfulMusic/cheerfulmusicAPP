@@ -15,7 +15,7 @@ const props = defineProps<{
   detailLoading?: boolean
   detailError?: string
 }>()
-const emit = defineEmits<{ toggle: [creatorId: string]; retrySort: []; denied: [] }>()
+const emit = defineEmits<{ toggle: [creatorId: string]; retrySort: []; denied: []; trace: [creatorId: string] }>()
 
 const filter = defineModel<UserFilter>('filter', { default: 'all' })
 const sort = defineModel<AnalyticsUserSort>('sort', { default: 'active' })
@@ -78,10 +78,22 @@ const identityRows = computed(() => {
   return filterUsers([...rows.values()], filter.value)
 })
 const suggestions = computed(() => columns.map(column => [...new Set(identityRows.value.flatMap(column.value))]))
-const normalize = (value: string) => value.trim().toLowerCase().replaceAll(',', '')
+const normalize = (value: string | number) => String(value).trim().toLowerCase().replaceAll(',', '')
+function localDate(value: string): string {
+  const date = new Date(value)
+  if (!value || Number.isNaN(date.getTime())) return ''
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
 const visible = computed(() => identityRows.value.filter(row => columns.every((column, index) => {
   const query = normalize(queries.value[index] ?? '')
-  return !query || column.value(row).some(value => normalize(value).includes(query))
+  if (!query) return true
+  if (index >= 2 && index <= 4) {
+    const threshold = Number(query)
+    const metric = index === 2 ? row.works : index === 3 ? row.pageviews : row.samples > 0 ? row.avgDurationMs / 1000 : undefined
+    return Number.isFinite(threshold) && threshold >= 0 && metric != null && Number.isFinite(metric) && metric >= threshold
+  }
+  if (index === 5) return localDate(row.lastSeen) === query
+  return column.value(row).some(value => normalize(value).includes(query))
 })))
 const { page, displayed } = useAnalyticsPagination(visible)
 watch(sort, () => { page.value = 1 })
@@ -106,8 +118,10 @@ watch(sort, () => { page.value = 1 })
     <div v-if="!sortError" class="column-filters">
       <label v-for="(column, index) in columns" :key="column.label">
         {{ t(column.label) }}
-        <input v-model="queries[index]" type="search" :list="`${filterId}-${index}`" :placeholder="t(index === 0 ? '昵称、账号或手机号后四位' : '输入或选择')">
-        <datalist :id="`${filterId}-${index}`">
+        <input v-if="index < 2" v-model="queries[index]" type="search" :list="`${filterId}-${index}`" :placeholder="t(index === 0 ? '昵称、账号或手机号后四位' : '输入或选择')">
+        <input v-else-if="index < 5" v-model="queries[index]" type="number" min="0" :step="index === 4 ? 'any' : '1'" :placeholder="t(index === 4 ? '秒及以上' : '输入数值及以上')">
+        <input v-else v-model="queries[index]" type="date">
+        <datalist v-if="index < 2" :id="`${filterId}-${index}`">
           <option v-for="value in suggestions[index]" :key="value" :value="value" />
         </datalist>
       </label>
@@ -140,6 +154,7 @@ watch(sort, () => { page.value = 1 })
           <span class="caret" aria-hidden="true"></span>
         </button>
         <div v-if="openUser === row.creatorId" :id="`user-pages-${row.creatorId}`" class="user-detail">
+          <button type="button" class="trace-link" @click="$emit('trace', row.creatorId)">{{ t('查看请求追踪') }}</button>
           <p v-if="detailLoading" class="user-detail-state">{{ t('正在读取页面明细…') }}</p>
           <p v-else-if="detailError" class="user-detail-state error" role="alert">{{ t(detailError) }}</p>
           <p v-else-if="!(detailRows ?? []).length" class="user-detail-state">{{ t('这位用户在当前时间范围内没有有效停留记录。') }}</p>
@@ -196,6 +211,7 @@ watch(sort, () => { page.value = 1 })
 .caret::before { content: ''; width: 0; height: 0; border-left: 5px solid #c3b4ad; border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s ease; }
 .users-list > li.open .caret::before { transform: rotate(90deg); }
 .user-detail { margin: 0 0 12px 50px; padding: 10px 14px; border-radius: 12px; background: #fbf6f3; border: 1px solid #f0e5e0; }
+.trace-link { margin-bottom: 10px; padding: 5px 10px; border: 1px solid #e5d3cc; border-radius: 8px; background: #fff; color: #a23930; cursor: pointer; }
 .user-detail-state { margin: 0; color: #8a7c76; font-size: 12px; }
 .user-detail-state.error { color: #a0332a; }
 .user-pages { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import AgentPlayerControls from './AgentPlayerControls.vue'
+import AgentSimilarSongs from './AgentSimilarSongs.vue'
 import InspirationGalaxy from './InspirationGalaxy.vue'
 import { computed, ref, watch } from 'vue'
 import { usePlayer } from '../../../shared/player/store'
@@ -27,6 +28,7 @@ const owner=computed(()=>source.value?.kind==='owner'?source.value:undefined)
 const playing=computed(()=>!!player.current&&(player.playing||player.starting))
 const tab=ref<'lyrics'|'story'|'similar'|'queue'>('lyrics'), story=ref(''), publicLyrics=ref(''), notice=ref('')
 const loadedLines=ref<PlaybackLyrics['lines']>([])
+const recommendationStyle=ref('')
 const timedLines=computed(()=>track.value?.lyricLines?.length?track.value.lyricLines:loadedLines.value)
 const lyricRows=ref<HTMLElement>()
 const lineIndex=computed(()=>timedLines.value.findIndex(line=>player.time>=line.start && player.time<line.end)??-1)
@@ -44,20 +46,15 @@ async function toggle(){
   if(starting && player.playing && player.current?.id===selected.id && sample.value)recordPlay(selected.id)
 }
 watch([track,tab],async ([song,view],_,cleanup)=>{
-  let live=true;cleanup(()=>{live=false});notice.value='';story.value='';publicLyrics.value='';loadedLines.value=[]
+  let live=true;cleanup(()=>{live=false});notice.value='';story.value='';publicLyrics.value='';loadedLines.value=[];recommendationStyle.value=''
   try{
-    if(view==='story'&&owner.value){const work=await loadWork(owner.value.work);if(live)story.value=work.story??''}
+    if((view==='story'||view==='similar')&&owner.value){const work=await loadWork(owner.value.work);if(live){story.value=work.story??'';recommendationStyle.value=work.style??''}}
     if(view==='lyrics'&&source.value?.kind==='public'&&!song?.lyricLines?.length){
       const data=await getJson<PlaybackLyrics>(source.value.path)
       if(live){publicLyrics.value=data.text;loadedLines.value=data.lines??[]}
     }
   }catch{if(live)notice.value=tr('暂时无法读取歌曲详情','Song details are unavailable')}
 },{immediate:true})
-const similar=computed(()=>sortByHeat(catalog.value).filter(row=>row.id!==track.value?.id).sort((a,b)=>Number(b.category===sample.value?.category)-Number(a.category===sample.value?.category)).slice(0,5))
-function playSimilar(row:typeof catalog.value[number]){
-  player.setQueue(similar.value)
-  void player.toggle(row)
-}
 watch(track,()=>{shareLink.value=''})
 async function share(){
   const selected=track.value
@@ -82,7 +79,7 @@ async function download(){
 }
 </script>
 <template>
-  <section v-if="track" class="listening-panel">
+  <section v-if="track" class="listening-panel" :class="{'showing-similar':tab==='similar'}">
     <header class="music-player-heading"><NavIcon name="headphones"/>{{ tr('音乐播放','Music player') }}<span class="player-meter" aria-hidden="true"/></header>
     <div class="record-summary"><div class="agent-album"><div class="agent-album-art"><img :src="track.cover" alt=""/></div></div>
     <div class="record-copy"><h2>{{ track.title }}</h2><p class="listen-meta">{{ track.publication?.stageName || sample?.genre || sample?.category || tr('我的作品','My music') }} · {{ clock(duration) }}</p>
@@ -105,9 +102,14 @@ async function download(){
         <div v-else class="listen-lyrics-empty"><NavIcon name="music"/><span>{{ tr('这首歌暂无歌词', 'No lyrics available for this track') }}</span><button type="button" @click="tab = 'story'">{{ tr('查看作品资料', 'View song info') }} ›</button></div>
       </template>
       <p v-else-if="tab==='story'">{{ story||sample?.description||tr('暂无作品故事','No story available') }}</p>
-      <template v-else-if="tab==='similar'"><button v-for="row in similar" :key="row.id" @click="playSimilar(row)">▶ {{ row.title }}</button></template>
+      <AgentSimilarSongs v-else-if="tab==='similar'" :current="track" :current-genre="recommendationStyle"/>
       <template v-else><button v-for="row in player.tracks" :key="row.id" :aria-current="row.id===track.id" @click="player.toggle(row)">{{ row.title }}</button><p v-if="!player.tracks.length">{{ tr('播放歌曲后会显示队列','Play a song to start the queue') }}</p></template>
     </div>
     <footer class="listen-footer"><span v-if="!owner" class="preview-only"><NavIcon name="headphones"/>{{ tr('仅供试听','Preview only') }}</span><button v-if="owner" @click="download"><NavIcon name="download"/> {{ tr('下载 · 首次15积分','Download · 15 credits first time') }}</button><button v-if="owner || sample" :disabled="sharing" @click="share"><NavIcon name="share"/>{{ tr('分享','Share') }}</button><button @click="emit('remix',track.title)">＋ {{ tr('改编这首歌','Remix') }}</button></footer>
   </section>
 </template>
+
+<style scoped>
+/* Leave room for browsing songs in the compact desktop listening column. */
+.showing-similar :deep(.galaxy-scene) { height: 84px; aspect-ratio: auto; }
+</style>

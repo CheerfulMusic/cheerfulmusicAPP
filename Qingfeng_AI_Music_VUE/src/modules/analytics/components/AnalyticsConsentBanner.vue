@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DiagnosticConsentControl from './DiagnosticConsentControl.vue'
 import { useAnalyticsConsent } from '../../../shared/analytics/useAnalyticsConsent'
 
 const { isUndecided, isAccepted, accept, reject, withdraw, manage } = useAnalyticsConsent()
@@ -28,6 +29,7 @@ const { isUndecided, isAccepted, accept, reject, withdraw, manage } = useAnalyti
     <span>已拒绝分析采集</span>
     <button class="consent-link" type="button" @click="manage">更改</button>
   </div>
+  <DiagnosticConsentControl />
 </template>
 
 <style scoped>

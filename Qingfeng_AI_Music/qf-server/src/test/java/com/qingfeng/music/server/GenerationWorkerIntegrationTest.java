@@ -46,7 +46,7 @@ class GenerationWorkerIntegrationTest {
     }
     record Fixture(String owner,String work,String id,GenerationApi api,Provider provider,Time time){}
     Fixture fixture(){return fixture(new Provider(),new Time());}
-    Fixture fixture(Provider provider,Time time){String owner=identity.create().creatorId();var work=works.create(owner,new WorkApi.Draft("朋友","毕业","故事","祝福","民谣","歌曲"));var revision=lyrics.save(owner,work.id(),0,"离线验证歌曲","[副歌]一起向前");lyrics.confirm(owner,work.id(),revision.id());var api=new GenerationService(works,lyrics,provider,new MyBatisTaskRepository(mapper),repository);var task=api.submit(owner,work.id(),revision.id(),UUID.randomUUID().toString());time.allowSubmission(task.createdAt());return new Fixture(owner,work.id(),task.id(),api,provider,time);}
+    Fixture fixture(Provider provider,Time time){String owner=identity.create().creatorId();var work=works.create(owner,new WorkApi.Draft("朋友","毕业","故事","祝福","民谣","歌曲"));var revision=lyrics.save(owner,work.id(),0,"离线验证歌曲","[副歌]一起向前");lyrics.confirm(owner,work.id(),revision.id());var api=new GenerationService(works,lyrics,provider,new MyBatisTaskRepository(mapper),repository).withArchive(media);var task=api.submit(owner,work.id(),revision.id(),UUID.randomUUID().toString());time.allowSubmission(task.createdAt());return new Fixture(owner,work.id(),task.id(),api,provider,time);}
     GenerationWorker worker(Fixture f,AudioDownloader downloader){return new GenerationWorker(repository,f.provider(),downloader,media,f.time(),Duration.ofMinutes(2),2);}
     byte[] wav(){var b=ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN);b.put("RIFF".getBytes()).putInt(40).put("WAVEfmt ".getBytes()).putInt(16).putShort((short)1).putShort((short)1).putInt(8000).putInt(16000).putShort((short)2).putShort((short)16).put("data".getBytes()).putInt(4).putInt(0);return b.array();}
     GenerationStatus status(Fixture f){return f.api().list(f.owner(),f.work()).get(0).status();}
@@ -82,6 +82,59 @@ class GenerationWorkerIntegrationTest {
     @Test void workerSendsPersistedVoiceAfterWorkChanges(){
         var provider=new Provider();var time=new Time();String owner=identity.create().creatorId();var work=works.create(owner,new WorkApi.Draft("朋友","毕业","故事","祝福","民谣","歌曲","FEMALE"));var revision=lyrics.save(owner,work.id(),0,"歌名","歌词");lyrics.confirm(owner,work.id(),revision.id());var api=new GenerationService(works,lyrics,provider,new MyBatisTaskRepository(mapper),repository);var accepted=api.submit(owner,work.id(),revision.id(),UUID.randomUUID().toString());works.update(owner,work.id(),0,new WorkApi.Draft("朋友","毕业","新故事","祝福","民谣","歌曲","MALE"));var test=new Fixture(owner,work.id(),accepted.id(),api,provider,time);assertTrue(worker(test,url->new ByteArrayInputStream(wav())).runOnce());assertEquals("FEMALE",provider.received.vocalGender());
     }
+    @Autowired com.qingfeng.music.media.application.MediaFileStore archiveFiles;
+
+    @Test void registeredButMissingAudioIsRepairedUnderTheSameAssetWithoutAnotherPurchase() throws Exception {
+        var f = fixture();
+        var worker = worker(f, url -> new ByteArrayInputStream(wav()));
+        assertTrue(worker.runOnce());
+        f.time().advance(11);
+        assertTrue(worker.runOnce());
+        assertEquals(GenerationStatus.SAVING, status(f));
+        String asset = media.store(f.id(), f.work(), new ByteArrayInputStream(wav()));
+        String key = jdbc.queryForObject("SELECT storage_key FROM media_asset WHERE id=?", String.class, asset);
+        archiveFiles.discard(key);
+        assertTrue(worker.runOnce());
+        assertEquals(GenerationStatus.SUCCEEDED, status(f));
+        assertEquals(asset, media.existingCandidate(f.id(), "primary").orElseThrow());
+        try (var restored = media.open(f.owner(), f.work(), asset).source().open()) {
+            assertArrayEquals(wav(), restored.readAllBytes());
+        }
+        assertEquals(1, f.provider().submissions.get());
+        assertEquals(1, media.list(f.owner(), f.work()).size());
+    }
+
+    @Test void completedTaskRepairsCorruptionOnlyFromTheOriginalRecording() throws Exception {
+        var f = fixture();
+        var worker = worker(f, url -> new ByteArrayInputStream(wav()));
+        assertTrue(worker.runOnce());
+        f.time().advance(11);
+        assertTrue(worker.runOnce());
+        assertTrue(worker.runOnce());
+        var asset = media.list(f.owner(), f.work()).get(0);
+        var key = jdbc.queryForObject("SELECT storage_key FROM media_asset WHERE id=?", String.class, asset.id());
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class, () -> f.api().retryArchive(f.owner(), f.work(), f.id()));
+        var wrong = wav();
+        wrong[47] = 7;
+        var staged = archiveFiles.save(new ByteArrayInputStream(wrong));
+        archiveFiles.restore(key, staged);
+        assertTrue(media.existingCandidate(f.id(), "primary").isEmpty());
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+                () -> f.api().retryArchive(identity.create().creatorId(), f.work(), f.id()));
+        f.api().retryArchive(f.owner(), f.work(), f.id());
+        assertEquals(GenerationStatus.SAVING, status(f));
+        f.time().advance(20);
+        assertTrue(worker(f, url -> new ByteArrayInputStream(wrong)).runOnce());
+        assertEquals(GenerationStatus.SAVING, status(f));
+        assertTrue(media.existingCandidate(f.id(), "primary").isEmpty());
+        f.time().advance(301);
+        assertTrue(worker.runOnce());
+        assertEquals(GenerationStatus.SUCCEEDED, status(f));
+        assertEquals(asset.id(), media.existingCandidate(f.id(), "primary").orElseThrow());
+        assertEquals(asset.byteSize(), jdbc.queryForObject("SELECT media_bytes FROM creator WHERE id=?", Long.class, f.owner()));
+        assertEquals(1, f.provider().submissions.get());
+    }
+
     @Test void freshWorkerResumesQueryAndArchivesExactlyOneResult(){
         var f=fixture();var first=worker(f,url->new ByteArrayInputStream(wav()));assertTrue(first.runOnce());assertEquals(GenerationStatus.RUNNING,status(f));
         f.time().advance(11);var afterRestart=worker(f,url->new ByteArrayInputStream(wav()));assertTrue(afterRestart.runOnce());assertEquals(GenerationStatus.SAVING,status(f));

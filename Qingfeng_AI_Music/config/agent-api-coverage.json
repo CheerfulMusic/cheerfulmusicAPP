@@ -11,7 +11,9 @@
         "@PostMapping(\"/api/app/summit/work\")"
       ],
       "mode": "protocol",
-      "flows": ["Validate the venue QR, claim event access as a signed-in creator and start an attributed summit work from the event page"]
+      "flows": [
+        "Validate the venue QR, claim event access as a signed-in creator and start an attributed summit work from the event page"
+      ]
     },
     {
       "controller": "ImageModerationReviewController",
@@ -23,7 +25,9 @@
         "@PutMapping(\"/{id}\")"
       ],
       "mode": "native",
-      "flows": ["Authorized operations staff preview and resolve queued image moderation decisions"]
+      "flows": [
+        "Authorized operations staff preview and resolve queued image moderation decisions"
+      ]
     },
     {
       "controller": "ImageModerationController",
@@ -33,7 +37,9 @@
         "@GetMapping"
       ],
       "mode": "native",
-      "flows": ["Read the signed-in creator's image moderation state for profile and release settings"]
+      "flows": [
+        "Read the signed-in creator's image moderation state for profile and release settings"
+      ]
     },
     {
       "controller": "SongMetricsController",
@@ -45,7 +51,9 @@
         "@GetMapping(\"/{source}/{id}/history\")"
       ],
       "mode": "native",
-      "flows": ["Employee-only review and adjustment of public song counters through the operations dashboard"]
+      "flows": [
+        "Employee-only review and adjustment of public song counters through the operations dashboard"
+      ]
     },
     {
       "controller": "DistributionLocalAcceptanceController",
@@ -59,7 +67,9 @@
         "@GetMapping(\"/orders/{id}/payment\")"
       ],
       "mode": "native",
-      "flows": ["Local-only distribution acceptance UI backed by isolated fixture services"]
+      "flows": [
+        "Local-only distribution acceptance UI backed by isolated fixture services"
+      ]
     },
     {
       "controller": "DistributionReviewController",
@@ -82,7 +92,9 @@
         "@GetMapping(\"/orders/{id}/comparison/files/{kind}\")"
       ],
       "mode": "native",
-      "flows": ["Employee-only review of submitted distribution applications and versioned snapshot files"]
+      "flows": [
+        "Employee-only review of submitted distribution applications and versioned snapshot files"
+      ]
     },
     {
       "controller": "EditorialPublicController",
@@ -184,7 +196,7 @@
         "@GetMapping",
         "@PostMapping(\"/prepare\")",
         "@PostMapping(\"/storyboard\")",
-        "@PostMapping",
+        "@PostMapping({\"\",\"/submit\"})",
         "@PostMapping(value=\"/images\",consumes=\"multipart/form-data\")",
         "@GetMapping(\"/images/{imageId}\")",
         "@GetMapping(\"/{id}\")",
@@ -499,7 +511,7 @@
         "@RequestMapping(\"/api/app/works/{work}/generations\")",
         "@GetMapping(\"/audio-reference\")",
         "@PostMapping(\"/preflight\")",
-        "@PostMapping",
+        "@PostMapping({\"\",\"/submit\"})",
         "@GetMapping",
         "@PostMapping(\"/{task}/cancel\")",
         "@PostMapping(\"/{task}/close-checking\")",
@@ -538,7 +550,7 @@
       "source": "com/qingfeng/music/server/web/app/InspirationController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/inspiration\")",
-        "@PostMapping(\"/rewrite\")"
+        "@PostMapping({\"/rewrite\",\"/rewrite/submit\"})"
       ],
       "mode": "tool",
       "flows": [
@@ -550,11 +562,11 @@
       "source": "com/qingfeng/music/server/web/app/LyricsController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/works/{work}/lyrics\")",
-        "@PostMapping(\"/rewrite-line\")",
-        "@PostMapping(\"/rhyme-line\")",
-        "@PostMapping(\"/rewrite-selection\")",
-        "@PostMapping(\"/generate\")",
-        "@PostMapping(value=\"/generate-photo\", consumes=\"multipart/form-data\")",
+        "@PostMapping({\"/rewrite-line\",\"/rewrite-line/submit\"})",
+        "@PostMapping({\"/rhyme-line\",\"/rhyme-line/submit\"})",
+        "@PostMapping({\"/rewrite-selection\",\"/rewrite-selection/submit\"})",
+        "@PostMapping({\"/generate\",\"/generate/submit\"})",
+        "@PostMapping(value={\"/generate-photo\",\"/generate-photo/submit\"}, consumes=\"multipart/form-data\")",
         "@GetMapping(\"/requests/{key}\")",
         "@GetMapping",
         "@GetMapping(\"/{revision}\")",
@@ -656,10 +668,10 @@
       "source": "com/qingfeng/music/server/web/app/QuickCreationController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/works/{work}/quick-creations\")",
-        "@PostMapping",
+        "@PostMapping({\"\",\"/submit\"})",
         "@GetMapping(\"/latest\")",
         "@GetMapping(\"/{id}\")",
-        "@PostMapping(\"/{id}/retry\")"
+        "@PostMapping({\"/{id}/retry\",\"/{id}/retry/submit\"})"
       ],
       "mode": "tool",
       "flows": [
@@ -689,7 +701,7 @@
         "@RequestMapping(\"/api/app/works/{work}\")",
         "@GetMapping(\"/audio/{asset}/section-context\")",
         "@GetMapping(\"/section-edits\")",
-        "@PostMapping(\"/section-edits\")"
+        "@PostMapping({\"/section-edits\",\"/section-edits/submit\"})"
       ],
       "mode": "tool+native",
       "flows": [
@@ -800,8 +812,11 @@
         "@GetMapping(\"/avatar/{key}\")",
         "@GetMapping(\"/cover/{key}\")",
         "@GetMapping(\"/songs/{song}/{version}/lyrics\")",
+        "@GetMapping(\"/songs/{song}/{version}/profile-lyrics\")",
         "@GetMapping(\"/songs/{song}/{version}/audio\")",
-        "@GetMapping(\"/songs/{song}/{version}/cover\")"
+        "@GetMapping(\"/songs/{song}/{version}/profile-audio\")",
+        "@GetMapping(\"/songs/{song}/{version}/cover\")",
+        "@GetMapping(\"/songs/{song}/{version}/profile-cover\")"
       ],
       "mode": "native",
       "flows": [
@@ -816,6 +831,9 @@
         "@RequestMapping(\"/api/public/discover\")",
         "@GetMapping",
         "@GetMapping(params = \"view=shelves\")",
+        "@GetMapping(\"/songs/{song}/{version}/audio\")",
+        "@GetMapping(\"/songs/{song}/{version}/cover\")",
+        "@GetMapping(\"/songs/{song}/{version}/lyrics\")",
         "@PostMapping(\"/songs/{song}/{version}/play\")"
       ],
       "mode": "native",
@@ -1101,6 +1119,40 @@
       "flows": [
         "open_feature:gift",
         "open_feature:discover"
+      ]
+    },
+    {
+      "controller": "ObservabilityIsolationController",
+      "source": "com/qingfeng/music/server/observability/ObservabilityIsolationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/observability-isolation\")",
+        "@GetMapping(\"/sql\")",
+        "@GetMapping(\"/external\")",
+        "@GetMapping(\"/async\")",
+        "@PostMapping(\"/tasks\")",
+        "@PostMapping(\"/tasks/{id}/run\")"
+      ],
+      "mode": "protocol",
+      "flows": [
+        "isolated observability verification only; disabled outside the guarded isolation profile"
+      ]
+    },
+    {
+      "controller": "TraceQueryController",
+      "source": "com/qingfeng/music/server/web/app/TraceQueryController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/analytics\")",
+        "@GetMapping(\"/traces\")",
+        "@GetMapping(\"/traces/{traceId}\")",
+        "@GetMapping(\"/trace-consent\")",
+        "@PostMapping(\"/trace-consent\")",
+        "@DeleteMapping(\"/trace-consent\")",
+        "@GetMapping(\"/trace-metrics\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "restricted request tracing dashboard",
+        "explicit diagnostic consent and withdrawal"
       ]
     }
   ]

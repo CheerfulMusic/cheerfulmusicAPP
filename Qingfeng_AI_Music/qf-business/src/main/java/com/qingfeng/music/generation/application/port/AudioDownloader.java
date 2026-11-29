@@ -2,6 +2,8 @@ package com.qingfeng.music.generation.application.port;
 import java.io.*;
 public interface AudioDownloader {
     InputStream open(String url) throws IOException;
+    /** Re-establish a previously authenticated result on an archive-only worker. */
+    default void restoreApproval(String task,String candidate,String url) throws IOException {}
 
     enum Problem { LINK_EXPIRED, URL_NOT_REGISTERED, INVALID_URL, HTTP_STATUS, CONNECT_TIMEOUT, READ_TIMEOUT, DEADLINE, SIZE_LIMIT, INCOMPLETE_BODY, IO }
 

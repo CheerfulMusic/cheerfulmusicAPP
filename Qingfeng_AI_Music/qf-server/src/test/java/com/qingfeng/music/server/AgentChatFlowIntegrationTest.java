@@ -31,7 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @org.springframework.test.context.jdbc.Sql(scripts={"classpath:db/migration/V46__agent_chat_allowance.sql",
         "classpath:db/migration/V47__music_video_projects.sql","classpath:db/migration/V53__agent_admission_version.sql","classpath:db/migration/V54__song_share_statistics.sql"}, executionPhase=org.springframework.test.context.jdbc.Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
-        "spring.datasource.url=jdbc:h2:mem:agent_chat_flow;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V63__creation_quotes.sql",
+    "spring.datasource.url=jdbc:h2:mem:agent_chat_flow;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "qingfeng.agent.chat.enabled=true", "qingfeng.credits.enabled=true", "qingfeng.lyrics.enabled=true", "qingfeng.generation.enabled=true",
         "qingfeng.generation.scheduler-enabled=false", "qingfeng.cover.ai.scheduler-enabled=false",
         "qingfeng.agent.admission.global-rpm=600", "qingfeng.agent.admission.user-rpm=60", "qingfeng.agent.admission.user-daily-tokens=10000000"})
@@ -66,6 +67,7 @@ class AgentChatFlowIntegrationTest {
                 if (text.equals("你好")) return new AgentChatModel.Plan("chat", Map.of(), "你好，今天想聊些什么？");
                 if (text.contains("先写歌词")) return new AgentChatModel.Plan("generate_lyrics", Map.of("text", text, "mode", "new", "language", "yue"), "我来写歌词。");
                 if (text.equals("请润色副歌，让语气更温柔")) return new AgentChatModel.Plan("generate_lyrics",Map.of("mode","new","text",text),"");
+                if (text.equals("请修改当前歌曲的音频片段，替换副歌的第一句")) return new AgentChatModel.Plan("modify_section", Map.of("section","校园里的合成歌词", "replacementLyrics","新的合成歌词","startS",10,"endS",20),"");
                 if (text.equals("请改写当前作品的歌词，让副歌更温柔")) return new AgentChatModel.Plan("generate_lyrics",Map.of("text",text),"");
                 if (text.contains("副歌")) return new AgentChatModel.Plan("generate_lyrics", Map.of("text", text, "mode", "rewrite", "revisionId", context.song().revisionId()), "我来改副歌。");
                 if (text.contains("女声")) return new AgentChatModel.Plan("set_style", Map.of("vocal", "FEMALE", "bpm", 90), "调整演唱设置。");
@@ -249,7 +251,7 @@ class AgentChatFlowIntegrationTest {
         assertEquals(lastText(result),lastText(say(user,command,key)));
         assertTrue(works.list(user.creator(),0).isEmpty());
         evidence("polish-without-target",user,0,0,0,0,0,0);
-        var draft=say(user,"帮我写一首歌词，主题是 平凡的一天");
+        var draft=approve(user,say(user,"帮我写一首歌词，主题是 平凡的一天"));
         assertEquals("generate_lyrics",draft.path("action").asText());
     }
 
@@ -283,7 +285,7 @@ class AgentChatFlowIntegrationTest {
         var work=works.create(user.creator(),new WorkApi.Draft("","","","","","原作品"));
         var old=lyrics.save(user.creator(),work.id(),0,"旧歌词","原来的词");
         say(user,"打开作品 "+work.id()+" 的歌词版本 "+old.id());
-        var fresh=say(user,"帮我写一首歌词，主题是 欢快的歌曲").path("songCard");
+        var fresh=approve(user,say(user,"帮我写一首歌词，主题是 欢快的歌曲")).path("songCard");
         assertNotEquals(work.id(),fresh.path("songId").asText());
         assertFalse(fresh.path("revisionId").asText("").isBlank());
         assertEquals(1,lyrics.list(user.creator(),work.id()).size());
@@ -460,16 +462,17 @@ class AgentChatFlowIntegrationTest {
 
     @Test void waitingForMvApprovalCannotGenerateOrChargeForASongWithoutAudio() throws Exception {
         var user=browser();
-        var card=say(user,"帮我写一首歌词，主题是平凡的一天").path("songCard");
+        var card=approve(user,say(user,"帮我写一首歌词，主题是平凡的一天")).path("songCard");
         String work=card.path("songId").asText(), key=UUID.randomUUID().toString();
         long before=credits.balance(user.creator());
         String request="帮我设计当前歌曲的 MV，先给我分镜方案和费用，等我确认后再生成。 剧情短片";
         var preview=edit(user,request,key,card);
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM generation_task WHERE work_id=?",Integer.class,work));
-        assertEquals("video_capabilities",preview.path("action").asText());
+        assertEquals("preview_music_video",preview.path("action").asText());
+        assertEquals("video_concept",lastText(preview).path("kind").asText());
         assertTrue(lastText(preview).path("text").asText().contains("音频"),lastText(preview).toString());
-        assertEquals(3,lastText(preview).path("items").size());
-        assertTrue(lastText(preview).path("text").asText().contains("720P 2 积分"));
+        assertTrue(lastText(preview).path("items").size()>0);
+        assertFalse(lastText(preview).path("text").asText().contains("720P 2 积分"));
         assertEquals(card,edit(user,request,key,card).path("songCard"));
         assertEquals("video_capabilities",say(user,"确认生成").path("action").asText());
         var status=say(user,"歌曲呢");
@@ -484,7 +487,9 @@ class AgentChatFlowIntegrationTest {
         Browser user=browser();
         var offered=say(user,"方向定好了");
         assertTrue(offered.path("messages").toString().contains("choice_menu"));
-        var selected=say(user,"1");
+        var quote=say(user,"1");
+        assertTrue(works.list(user.creator(),0).isEmpty());
+        var selected=approve(user,quote);
         assertEquals("generate_lyrics",selected.path("action").asText());
         assertTrue(selected.path("songCard").path("lyrics").asText().contains("一起走过校园"));
     }
@@ -496,7 +501,7 @@ class AgentChatFlowIntegrationTest {
         assertTrue(greeting.path("songCard").isNull(),greeting.toString());
         assertTrue(greeting.path("messages").toString().contains("今天想聊些什么"));
 
-        JsonNode first = say(browser,"写一首关于毕业的粤语歌，先写歌词，不生成音乐");
+        JsonNode first = approve(browser,say(browser,"写一首关于毕业的粤语歌，先写歌词，不生成音乐"));
         String work = first.path("songCard").path("songId").asText();
         String firstRevision = first.path("songCard").path("revisionId").asText();
         assertFalse(work.isBlank(),first.toString());
@@ -649,7 +654,8 @@ class AgentChatFlowIntegrationTest {
         ok(fromTab(user,"先别生成",collision,music));
         assertEquals(409,fromTab(user,"先别生成",collision,entry(card,"PREVIEW_MV")).statusCode());
         var mv=ok(fromTab(user,"剧情短片，只要分镜和报价",UUID.randomUUID().toString(),entry(card,"PREVIEW_MV")));
-        assertEquals("video_capabilities",mv.path("action").asText());
+        assertEquals("preview_music_video",mv.path("action").asText());
+        assertEquals("video_concept",lastText(mv).path("kind").asText());
         var draft=say(user,"歌曲呢？");assertTrue(lastText(draft).path("text").asText().contains("音频"));
         var missing=ok(fromTab(user,"快一点",UUID.randomUUID().toString(),Map.of("creationAction","GENERATE_SONG")));
         assertEquals("AGENT_LYRIC_TARGET_CHANGED",lastText(missing).path("errorCode").asText());
@@ -675,6 +681,27 @@ class AgentChatFlowIntegrationTest {
         assertEquals(4,count("SELECT remaining_turns FROM agent_chat_allowance WHERE creator_id=?",user.creator()));
         assertEquals(-1,count("SELECT SUM(amount) FROM credit_ledger WHERE owner_id=? AND reference_id LIKE 'agent-chat:%'",user.creator()));
         evidence("read-only-paid-chat",user,0,0,0,0,0,0,1);
+    }
+
+    @Test void aSectionEditQuotesTheMusicPriceForTheSelectedRecordingBeforeSubmission() throws Exception {
+        var user = browser();
+        var card = fixtureCard(user);
+        String work = card.path("songId").asText();
+        String revision = card.path("revisionId").asText();
+        var queued = approve(user, ok(fromTab(user, "轻快流行", UUID.randomUUID().toString(), entry(card, "GENERATE_SONG"))));
+        String originalTask = queued.path("taskId").asText();
+        byte[] wave = java.util.HexFormat.of().parseHex("524946462800000057415645666d74201000000001000100401f0000803e000002001000646174610400000000000000");
+        String audio = media.store(originalTask, work, new ByteArrayInputStream(wave));
+        db.update("UPDATE generation_task SET status='SUCCEEDED',asset_id=? WHERE id=?", audio, originalTask);
+        assertEquals(audio, state(user).path("songCard").path("assetId").asText());
+        assertTrue(media.matchesGenerationRevision(user.creator(), work, audio, revision));
+        var response = lastText(say(user, "请修改当前歌曲的音频片段，替换副歌的第一句"));
+        var quote = response.path("creationQuote");
+        assertEquals("modify_section", quote.path("action").asText(), response::toString);
+        assertEquals(5, quote.path("credits").asLong());
+        assertEquals(revision, quote.path("revisionId").asText());
+        assertEquals(audio, quote.path("assetId").asText());
+        evidence("section-edit-quote", user, 1, 0, 0, 1, -5, 0);
     }
 
     @Test void plannerCannotSkipRewriteQuoteByOmittingMode() throws Exception {
@@ -811,7 +838,7 @@ class AgentChatFlowIntegrationTest {
 
     @Test void successfulTaskResumesOnlyThePersistedAuthorizedShareOnce() throws Exception {
         Browser browser=browser();
-        say(browser,"先写歌词，不生成音乐");
+        approve(browser,say(browser,"先写歌词，不生成音乐"));
         var started=approve(browser,say(browser,"用当前歌词生成音乐然后分享"));
         String work=started.path("songCard").path("songId").asText(),task=started.path("taskId").asText();
         assertFalse(task.isBlank(),started.toString());assertEquals("waiting",lastText(started).path("kind").asText());

@@ -1,7 +1,6 @@
 package com.qingfeng.music.server.web;
 
 import com.qingfeng.music.common.exception.DomainException;
-import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.artist.ArtistProfileService.CatalogSong;
 import com.qingfeng.music.server.artist.DiscoverSongService;
@@ -51,8 +50,7 @@ class DiscoverSongPageTest {
                     .andExpect(content().string(containsString("name=\"twitter:card\" content=\"summary\"")))
                     .andExpect(content().string(containsString("name=\"twitter:image\" content=\"" + ORIGIN
                             + "/api/public" + PATH + "/thumbnail.png?v=cover-revision\"")))
-                    .andExpect(content().string(containsString("src=\"/api/public/artists/public-artist/songs/"
-                            + ID + "/1/audio\"")))
+                    .andExpect(content().string(containsString("src=\"/api/public" + PATH + "/audio\"")))
                     .andExpect(content().string(containsString("<script src=\"/assets/app.js\"")))
                     .andExpect(content().string(not(containsString("Generic description"))));
         }
@@ -68,17 +66,14 @@ class DiscoverSongPageTest {
     }
 
     @Test void thumbnailRechecksDiscoverPublicationBeforeOpeningTheCover() {
-        var withdrawn = new DomainException("ARTIST_NOT_FOUND", "Song no longer public on Discover");
-        var cover = new ArtistProfileService.PublicSong(ID, 1, "Song", true, "cover-revision");
+        var cover = new ArtistProfileService.PublicSong(ID, 1, "Song", true, "cover-revision", true);
         when(songs.sharingRelease(ID, 1)).thenReturn(new ArtistProfileService.DiscoverSong(
-                "public-artist", "Singer", cover, Instant.EPOCH, "pop", 0)).thenThrow(withdrawn);
+                "public-artist", "Singer", cover, Instant.EPOCH, "pop", 0));
         var profiles = mock(ArtistProfileService.class);
-        var source = mock(MediaApi.Source.class);
-        when(profiles.publicCover("public-artist", ID, 1))
-                .thenReturn(new MediaApi.Content(12, "image/jpeg", "cover.jpg", source));
+        var withdrawn = new DomainException("ARTIST_NOT_FOUND", "Song no longer public on Discover");
+        when(profiles.discoverCover(ID, 1)).thenThrow(withdrawn);
 
         var controller = new DiscoverSongController(songs, null, profiles);
         assertSame(withdrawn, assertThrows(DomainException.class, () -> controller.thumbnail(UUID.fromString(ID), 1)));
-        verifyNoInteractions(source);
     }
 }

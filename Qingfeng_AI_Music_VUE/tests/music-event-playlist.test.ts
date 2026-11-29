@@ -5,7 +5,10 @@ import { eventPlaylistReferences, loadEventPlaylist, publishedEventPlaylist } fr
 import { newYorkSummit } from '../src/modules/music-events/event'
 import newYorkLyrics from '../src/modules/music-events/new-york-lyrics.json'
 
-vi.mock('../src/modules/artist/api/discover-song', () => ({ getDiscoverSong: vi.fn() }))
+vi.mock('../src/modules/artist/api/discover-song', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/modules/artist/api/discover-song')>(),
+  getDiscoverSong: vi.fn(),
+}))
 afterEach(() => vi.useRealTimers())
 
 it('uses the published order and keeps the first-import references and original media consistent', async () => {

@@ -59,6 +59,7 @@ public final class AgentLibraryActions implements AgentApplicationActions {
         cap("list_versions","查看当前或指定作品的歌词历史版本","workId?:作品ID","read"),
         cap("select_version","切换当前作品歌词版本","workId?:作品ID,revisionId?:版本ID,index?:上次版本列表序号,relative?:previous 表示当前所选歌词的上一版","write"),
         cap("replace_lyric_line","按用户明确给定的文字精确替换当前歌词第一句或最后一句，保留其他文本，不调用写词模型","","write"),
+        cap("apply_lyric_line","采用结果卡中已展示的单句建议，仅能通过原结果卡执行","","write"),
         cap("save_lyrics","保存用户提供的完整歌词与标题，不调用生成模型","workId?:作品ID,title:标题,lyrics:完整歌词,baseRevisionId?:基础版本","write"),
         cap("list_audio","列出作品所有音频候选及历史版本","workId?:作品ID","read"),
         cap("select_audio","选择作品的某个真实音频候选，切换对应歌词。导入音频仅在用户明确指定时关联歌词","workId?:作品ID,assetId?:音频ID,index?:上次音频列表序号,revisionId?:用户明确指定的导入音频歌词版本","write"),
@@ -180,12 +181,13 @@ public final class AgentLibraryActions implements AgentApplicationActions {
                 yield openLyrics(owner,conversation,id,revision,action);
             }
             case "replace_lyric_line" -> transactions.execute(status->replaceLine(owner,conversation,work,text,current));
+            case "apply_lyric_line" -> { var suggestion=args; yield transactions.execute(status->applyLine(owner,conversation,work,suggestion,current)); }
             case "save_lyrics" -> {
                 var revision=lyrics.save(owner,id,work.version(),required(args,"title",100),required(args,"lyrics",12000),value(args,"baseRevisionId",null));
                 var confirmed=lyrics.confirm(owner,id,revision.id()); point(owner,conversation,id,confirmed.id(),null,null);
                 yield ok(action,"你的歌词已保存并选中，没有提交音乐生成。");
             }
-            case "list_audio" -> listAudio(owner,work);
+            case "list_audio" -> listAudio(owner,work,current);
             case "select_audio" -> {
                 String assetId=selectedId(owner,conversation,args,"assetId","audio",id);
                 var asset=media.get(owner,id,assetId);
@@ -224,6 +226,33 @@ public final class AgentLibraryActions implements AgentApplicationActions {
         };
     }
 
+    private Result applyLine(String owner,String conversation,WorkApi.Work work,Map<String,Object> args,SongCard current) {
+        String revision=required(args,"revisionId",80);
+        if(current==null||!work.id().equals(current.songId())||!revision.equals(current.revisionId())
+                ||number(args,"expectedVersion",-1)!=work.version())
+            throw invalid("作品或歌词版本已变化，请基于当前版本重新预览，旧建议不会覆盖新歌词。");
+        var state=conversations.state(owner,conversation);
+        var active=conversations.current(owner);
+        var snapshot=state.currentSongJson()==null?Map.of():AgentJson.read(state.currentSongJson());
+        if(!conversation.equals(active.id())||!work.id().equals(active.currentWorkId())||!revision.equals(snapshot.get("revisionId")))
+            throw invalid("当前歌词版本已切换，请重新预览。");
+        var base=lyrics.get(owner,work.id(),revision);
+        String[] rows=base.lyrics().split("\\R",-1);
+        long index=number(args,"lineIndex",-1);
+        String original=required(args,"original",160),replacement=required(args,"replacement",160);
+        if(index<0||index>=rows.length||!rows[(int)index].equals(original)||replacement.matches("(?s).*\\R.*"))
+            throw invalid("这条建议与当前歌词行不一致，请重新预览。");
+        if(original.equals(replacement))return ok("apply_lyric_line","这句与原句相同，原版本已保留。");
+        var delimiters=java.util.regex.Pattern.compile("\\R").matcher(base.lyrics());
+        int start=0;for(int i=0;i<index;i++){if(!delimiters.find())throw invalid("歌词行已变化，请重新预览。");start=delimiters.end();}
+        String updated=base.lyrics().substring(0,start)+replacement+base.lyrics().substring(start+original.length());
+        var saved=lyrics.save(owner,work.id(),work.version(),base.title(),updated,base.id());
+        var confirmed=lyrics.confirm(owner,work.id(),saved.id());
+        point(owner,conversation,work.id(),confirmed.id(),null,null,state);
+        return new Result("已采用这句并保存新歌词版本；其他歌词保持原样。已有音频保留在历史版本中。",
+            "lyric_saved",List.of(),List.of(AgentResultCommand.command("返回修改前的歌词","select_version",
+                Map.of("workId",work.id(),"revisionId",base.id()))),"apply_lyric_line");
+    }
     private Result replaceLine(String owner,String conversation,WorkApi.Work work,String text,SongCard current){
         String id=work.id();
         var request=ExactLyricEdit.parse(text);
@@ -317,11 +346,37 @@ public final class AgentLibraryActions implements AgentApplicationActions {
         var commands=items.stream().limit(10).map(i->send("选择第 "+(items.indexOf(i)+1)+" 版","选择作品 "+work.id()+" 的歌词版本 "+i.id())).toList();
         return new Result(items.isEmpty()?"这首作品还没有歌词版本。":"这是歌词版本列表，最新版本在前。","versions",items,commands,"list_versions");
     }
-    private Result listAudio(String owner,WorkApi.Work work) {
-        var selection=media.selection(owner,work.id()); var assets=new ArrayList<>(media.list(owner,work.id()));
+    private Result listAudio(String owner,WorkApi.Work work,SongCard current) {
+        var assets=new ArrayList<>(media.list(owner,work.id()));
         assets.sort(Comparator.comparing(MediaApi.Asset::createdAt,Comparator.nullsLast(Comparator.reverseOrder())));
-        var items=assets.stream().limit(50).map(a->new Item(a.id(),"音频 "+(assets.indexOf(a)+1),a.origin()+" · "+a.createdAt()+(a.id().equals(selection.assetId())?" · 当前选用":""),Map.<String,Object>of("workId",work.id(),"assetId",a.id(),"current",a.id().equals(selection.assetId()),"audioUrl","/api/app/works/"+work.id()+"/audio/"+a.id()))).toList();
-        return new Result(items.isEmpty()?"这首作品还没有音频。":"选择一个音频候选后，会同步对应歌词版本。","audio",items,items.stream().limit(10).map(i->send("选用「"+i.title()+"」","选择作品 "+work.id()+" 的音频 "+i.id())).toList(),"list_audio");
+        var tasks=generation.list(owner,work.id());var versions=orderedRevisions(owner,work.id());
+        String selectedRevision=current!=null&&work.id().equals(current.songId())?current.revisionId():null;
+        var items=new ArrayList<Item>();int matches=0;
+        for(var asset:assets.stream().limit(50).toList()){
+            var task=tasks.stream().filter(t->Objects.equals(t.id(),asset.generationTaskId())).findFirst().orElse(null);
+            String revision=task==null?null:task.revisionId();
+            var lyricsVersion=versions.stream().filter(r->r.id().equals(revision)).findFirst().orElse(null);
+            boolean matching=selectedRevision!=null&&selectedRevision.equals(revision);
+            if(matching)matches++;
+            String title="音频 "+(items.size()+1)+(lyricsVersion==null?"":" · "+lyricsVersion.title());
+            String subtitle="IMPORTED".equals(asset.origin())?"上传音频":matching?"对应当前歌词":"历史歌词版本";
+            if(lyricsVersion!=null)subtitle+=" · 歌词 V"+(versions.size()-versions.indexOf(lyricsVersion));
+            subtitle+=" · "+asset.createdAt();
+            var data=new LinkedHashMap<String,Object>();
+            data.put("workId",work.id());data.put("assetId",asset.id());data.put("current",current!=null&&asset.id().equals(current.assetId()));
+            data.put("matchesCurrentLyrics",matching);data.put("audioUrl","/api/app/works/"+work.id()+"/audio/"+asset.id());
+            if(revision!=null)data.put("revisionId",revision);
+            items.add(new Item(asset.id(),title,subtitle,data));
+        }
+        String reply=items.isEmpty()?"这首作品还没有音频。可以上传音频，或用当前歌词生成音乐。":
+            selectedRevision!=null&&matches==0?"当前歌词版本还没有对应音频；这个作品已有 "+assets.size()+" 份历史音频。可以先试听，选用后会切换到对应歌词版本。":
+            "找到 "+assets.size()+" 份音频。可以先试听；选用后，播放器与歌词会一起切换到对应版本。";
+        var commands=new ArrayList<Command>();
+        items.stream().limit(10).forEach(i->commands.add(AgentResultCommand.command("选用「"+i.title()+"」","select_audio",Map.of("workId",work.id(),"assetId",i.id()))));
+        if(current!=null&&work.id().equals(current.songId())&&current.revisionId()!=null)
+            commands.add(send("用当前歌词生成音乐","用当前歌词生成音乐"));
+        commands.add(new Command("上传音频","audio:"+work.id(),"upload"));
+        return new Result(reply,"audio",items,commands,"list_audio");
     }
     private Result listCovers(String owner,WorkApi.Work work) {
         var state=covers.state(owner,work.id());

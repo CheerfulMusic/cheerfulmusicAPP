@@ -14,6 +14,11 @@ public interface MediaFileStore {
     default boolean readable(String key)throws IOException{try(var input=open(key)){return input.read()!=-1;}}
     default InputStream open(String key,long offset)throws IOException{var input=open(key);try{input.skipNBytes(offset);return input;}catch(IOException e){input.close();throw e;}}
     boolean exists(String key);
+    default Saved stageRepair(String key, InputStream bytes) throws IOException { return save(bytes); }
+    /** Replace a registered object's bytes atomically with a staged and verified recording. */
+    default void restore(String key, Saved staged) throws IOException {
+        throw new IOException("存储器不支持恢复已登记音频");
+    }
     void discard(String key)throws IOException;
     record Saved(String key,long size,String contentType,String sha256) {}
 }

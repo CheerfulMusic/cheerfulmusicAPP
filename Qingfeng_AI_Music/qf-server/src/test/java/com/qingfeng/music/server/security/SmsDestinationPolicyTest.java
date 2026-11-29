@@ -5,6 +5,14 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SmsDestinationPolicyTest {
+    @Test void usMobileCandidatesRequireExplicitUsApprovalAndDoNotOpenOtherNanpRegions() {
+        var us=new SmsDestinationPolicy(true,true,true,false,true,"US");
+        assertEquals("US",us.region("12025550123").orElseThrow());assertTrue(us.allows("12025550123"));
+        assertFalse(new SmsDestinationPolicy(true,true,true,false,true,"GB").allows("12025550123"));
+        assertFalse(us.allows("14165550123")); // Canada shares +1.
+        assertFalse(us.allows("18005550123")); // Toll-free is not a mobile candidate.
+        assertFalse(us.allows("442079460000"));assertFalse(us.allows("1202555"));
+    }
     @Test void noInternationalDestinationIsAllowedByDefault(){
         var policy=new SmsDestinationPolicy(true,true,true,true,true,"");
         assertTrue(policy.allows("8613800000000"));

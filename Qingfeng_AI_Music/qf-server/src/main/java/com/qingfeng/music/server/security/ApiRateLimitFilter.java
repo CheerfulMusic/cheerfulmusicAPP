@@ -17,12 +17,24 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
     private final Clock clock;
     private final SharedGate shared;
     private final int webhookLimit;
+    private final LoginTrafficPolicy login;
+    private static final Set<String> LOGIN_READS = Set.of("/api/public/invite/status", "/api/public/hot-songs", "/api/public/discover",
+        "/api/public/auth/google/status", "/api/public/auth/google/callback",
+        "/api/public/auth/logto/status", "/api/public/auth/logto/callback", "/api/public/auth/native/status");
+    private static final Set<String> LOGIN_WRITES = Set.of("/api/public/session", "/api/public/session/logout",
+        "/api/public/invite/enter", "/api/public/auth/google/start", "/api/public/auth/logto/start",
+        "/api/public/auth/native/code", "/api/public/auth/native/register", "/api/public/auth/native/password/sign-in",
+        "/api/public/auth/native/password/reset", "/api/public/auth/native/email/sign-in",
+        "/api/public/auth/native/phone/sign-in", "/api/public/auth/native/phone/bind");
     public ApiRateLimitFilter(){this(Clock.systemUTC());}
     public ApiRateLimitFilter(Clock clock){this(clock,null);}
     public ApiRateLimitFilter(Clock clock,SharedGate shared){this(clock,shared,600);}
     public ApiRateLimitFilter(Clock clock,SharedGate shared,int webhookLimit){
+        this(clock,shared,webhookLimit,LoginTrafficPolicy.defaults());
+    }
+    public ApiRateLimitFilter(Clock clock,SharedGate shared,int webhookLimit,LoginTrafficPolicy login){
         if(webhookLimit<1||webhookLimit>1_000_000)throw new IllegalArgumentException("Invalid webhook rate limit");
-        this.clock=clock;this.shared=shared;this.webhookLimit=webhookLimit;
+        this.clock=clock;this.shared=shared;this.webhookLimit=webhookLimit;this.login=Objects.requireNonNull(login);
     }
     public boolean allow(String key,int limit){
         if(shared!=null)return shared.allow(key,limit);
@@ -52,8 +64,16 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
         var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
         String actor=auth!=null&&auth.getPrincipal() instanceof CreatorPrincipal creator?creator.id():request.getRemoteAddr();
         String key=coverNotice?"cover-provider-notice:"+actor:webhook?"payment-webhook:"+path:(analytics?"analytics:":write?"write:":"read:")+actor;
+        int limit=coverNotice?3000:webhook?webhookLimit:analytics?300:write?60:180;
+        if ("POST".equals(request.getMethod()) && path.equals("/api/public/auth/sms/deliver")) {
+            key="login-sms-callback:"+request.getRemoteAddr(); limit=login.smsCallbackIpPerMinute();
+        } else if (("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod())) && LOGIN_READS.contains(path)) {
+            key="login-read:"+request.getRemoteAddr(); limit=login.httpReadIpPerMinute();
+        } else if ("POST".equals(request.getMethod()) && LOGIN_WRITES.contains(path)) {
+            key="login-write:"+request.getRemoteAddr(); limit=login.httpWriteIpPerMinute();
+        }
         boolean allowed;
-        try{allowed=allow(key,coverNotice?3000:webhook?webhookLimit:analytics?300:write?60:180);}
+        try{allowed=allow(key,limit);}
         catch(RuntimeException unavailable){response.setStatus(503);response.setHeader("Retry-After","30");response.setContentType("application/json;charset=UTF-8");response.getWriter().write("{\"code\":\"RATE_LIMIT_UNAVAILABLE\",\"message\":\"请求调度暂不可用，请稍后重试\"}");return;}
         if(!allowed){
             response.setStatus(429);response.setHeader("Retry-After","60");response.setHeader("Cache-Control","no-store");response.setContentType("application/json;charset=UTF-8");response.getWriter().write("{\"code\":\"RATE_LIMITED\",\"message\":\"操作较频繁，请稍后再试\"}");return;

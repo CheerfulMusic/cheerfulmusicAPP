@@ -9,13 +9,13 @@ export interface PublishedSong {
   title: string
   hasCover: boolean
   coverVersion?: string | null
+  onDiscover?: boolean
 }
 
 export interface ArtistRelease extends Omit<PublishedSong, 'hasCover'> {
   workId: string
   assetId: string
   coverId: string | null
-  onDiscover?: boolean
 }
 
 export interface ArtistProfile {
@@ -194,8 +194,8 @@ export const publicSongPlaceholder = '/brand/share-default-cover.png'
 export function publicTrack(id: string, song: PublishedSong) {
   const path = `${publicArtist(id)}/songs/${encodeURIComponent(song.id)}/${song.version}`
   const coverQuery = song.coverVersion ? `?cover=${encodeURIComponent(song.coverVersion)}` : ''
-  return { id: song.id, title: song.title, cover: song.hasCover ? apiUrl(`${path}/cover${coverQuery}`) : publicSongPlaceholder,
-    audio: apiUrl(`${path}/audio`) }
+  return { id: song.id, title: song.title, cover: song.hasCover ? apiUrl(`${path}/profile-cover${coverQuery}`) : publicSongPlaceholder,
+    audio: apiUrl(`${path}/profile-audio`) }
 }
 
 export function ownerTrack(song: ArtistRelease) {

@@ -1,0 +1,28 @@
+# Render private credentials into a root-readable configuration outside this repository.
+traces:
+  workers: 4
+  source:
+    otel_trace_source:
+      port: 21890
+      ssl: true
+      sslKeyCertChainFile: /etc/qf-observation/tls/prepper.crt
+      sslKeyFile: /etc/qf-observation/tls/prepper.key
+      authentication:
+        http_basic:
+          username: qf_collector
+          password: REPLACE_WITH_PRIVATE_PREPPER_PASSWORD
+      thread_count: 16
+      max_connection_count: 64
+  processor:
+    - otel_traces: {trace_flush_interval: 2}
+  sink:
+    - opensearch:
+        hosts: ['https://trace-search.internal:9200']
+        username: qf_trace_writer
+        password: REPLACE_WITH_PRIVATE_SEARCH_WRITER_PASSWORD
+        cert: /etc/qf-observation/tls/ca.crt
+        index_type: trace-analytics-raw
+        flush_timeout: 1000
+        connect_timeout: 2000
+        socket_timeout: 5000
+        max_retries: 20

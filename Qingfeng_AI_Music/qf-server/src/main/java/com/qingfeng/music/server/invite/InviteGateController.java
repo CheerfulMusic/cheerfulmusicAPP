@@ -43,12 +43,15 @@ public class InviteGateController {
         if (!gate.settings().enabled()) {
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("admitted", true));
         }
-        if (!gate.allowAttempt(request.getRemoteAddr())) {
+        // A shared venue IP must not spend its guessing allowance on valid invitations.
+        // Overall HTTP admission remains bounded by ApiRateLimitFilter.
+        String cookie;
+        try { cookie = gate.admit(request.getRemoteAddr(), invitation == null ? null : invitation.code()); }
+        catch (InviteGateService.RateLimited limited) {
             return ResponseEntity.status(429).cacheControl(CacheControl.noStore())
                     .header("Retry-After", "60")
                     .body(Map.of("code", "INVITE_RATE_LIMITED", "message", "尝试次数较多，请一分钟后再试。"));
         }
-        String cookie = gate.admit(invitation == null ? null : invitation.code());
         if (cookie == null) {
             return ResponseEntity.status(403).cacheControl(CacheControl.noStore())
                     .body(Map.of("code", "INVITE_INVALID", "message", "邀请码不正确，请检查后重试。"));
