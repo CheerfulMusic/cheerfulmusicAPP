@@ -9,6 +9,7 @@ import com.qingfeng.music.infrastructure.persistence.credits.JdbcCreditsLedger;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionChannels;
 import com.qingfeng.music.infrastructure.persistence.distribution.JdbcDistributionRepository;
 import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.generation.api.GenerationApi;
 import com.qingfeng.music.server.operations.DistributionOperationsBackend;
 import com.qingfeng.music.work.api.WorkApi;
 import com.zaxxer.hikari.HikariConfig;
@@ -55,7 +56,7 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
     private final StripePaymentService stripe;
     private final PayPalPaymentService paypal;
 
-    public DistributionLocalAcceptance(WorkApi works, MediaApi media, CoverApi covers) {
+    public DistributionLocalAcceptance(WorkApi works, GenerationApi generations, MediaApi media, CoverApi covers) {
         var config = new HikariConfig();
         config.setPoolName("DistributionAcceptance");
         config.setJdbcUrl("jdbc:h2:mem:distribution_acceptance_" + UUID.randomUUID()
@@ -80,7 +81,7 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
                     defaults.authorizationVersion(), defaults.paymentTermsUrl(), defaults.authorizationUrl(), defaults.revision());
             var channels = new DistributionChannels(new JdbcDistributionChannels(db, tx), Clock.systemUTC(),
                     catalog.platforms().stream().map(offer -> new DistributionChannels.Channel(offer.id(), true, offer.priceMinor(), "")).toList());
-            distribution = new DistributionService(new JdbcDistributionRepository(db, tx), works, media, covers,
+            distribution = new DistributionService(new JdbcDistributionRepository(db, tx), works, generations, media, covers,
                     Clock.systemUTC(), catalog, channels, false);
 
             var inbox = new PaymentInbox(db, tx);
