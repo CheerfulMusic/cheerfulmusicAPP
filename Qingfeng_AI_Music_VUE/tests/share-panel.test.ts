@@ -68,6 +68,9 @@ function loadWechatClient() {
   })
   vi.stubGlobal('cheerfulWechat', clientWindow.cheerfulWechat)
 }
+function harmonyMobileAgent(device: 'Phone' | 'Tablet') {
+  return `Mozilla/5.0 (${device}; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1${device === 'Phone' ? ' Mobile' : ''}`
+}
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
 const shareActions = () => document.querySelector('.international-share-actions')!
@@ -291,9 +294,11 @@ describe('share panel state and poster lifecycle', () => {
     expect(share).not.toHaveBeenCalled()
     expect(mocks.qr).not.toHaveBeenCalled()
   })
-  it('shares the playable song URL even when a PNG cover is ready to send separately', async () => {
+  it.each(['iPhone', harmonyMobileAgent('Phone')])('shares the playable song URL on %s even when a PNG cover is ready', async userAgent => {
     const share = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { userAgent, share, canShare: () => true, clipboard: { writeText } })
+    loadWechatClient()
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
     expect(document.querySelector('.international-share-card-image')?.getAttribute('src')).toBe('blob:share-card')
@@ -304,6 +309,7 @@ describe('share panel state and poster lifecycle', () => {
     await flush()
     expect(mocks.createVideo).not.toHaveBeenCalled()
     expect(mocks.qr).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
     button('微信扫码发送歌曲卡片').click()
     await flush()
     expect(document.querySelector('#wechat-friend-guide img')).not.toBeNull()
@@ -332,9 +338,25 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.createVideo).not.toHaveBeenCalled()
   })
 
-  it.each(['MicroMessenger', 'WindowsWechat/test'])('navigates in %s to the signed public song for WeChat friends', async userAgent => {
+  it('shows the song QR on a HarmonyOS tablet when Web Share is unavailable', async () => {
     const writeText = vi.fn()
-    vi.stubGlobal('navigator', { userAgent, clipboard: { writeText } })
+    vi.stubGlobal('navigator', { userAgent: harmonyMobileAgent('Tablet'), clipboard: { writeText } })
+    loadWechatClient()
+    mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    mount(); await flush()
+    expect(channel('wechat').hash).toBe('#wechat-friend-guide')
+    expect(clickChannel('wechat')).toBe(false)
+    await flush()
+    expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(shareLink()?.value, 'friend')
+    expect(document.querySelector('#wechat-friend-guide img')).not.toBeNull()
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it.each(['MicroMessenger', 'WindowsWechat/test', harmonyMobileAgent('Phone') + ' MicroMessenger/8.0'])('navigates in %s to the signed public song for WeChat friends', async userAgent => {
+    const share = vi.fn()
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { userAgent, share, clipboard: { writeText } })
+    loadWechatClient()
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
     const anchor = channel('wechat')
@@ -346,6 +368,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(navigates).toBe(true)
     expect(mocks.qr).not.toHaveBeenCalled()
     expect(mocks.createVideo).not.toHaveBeenCalled()
+    expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
   })
   it.each(['zh-CN', 'en'] as const)('offers real link copy and YouTube Studio in %s', async language => {
