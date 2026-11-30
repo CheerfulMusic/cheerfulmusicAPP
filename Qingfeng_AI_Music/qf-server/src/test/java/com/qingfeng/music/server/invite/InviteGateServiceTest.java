@@ -26,6 +26,48 @@ class InviteGateServiceTest {
         return new InviteGateSettings(true, List.of(CODE), KEY, Duration.ofDays(7), 10, false);
     }
 
+    @Test void signedBrowserTicketSurvivesANodeChangeButNeverGrantsAdmission() {
+        var policy = new InviteGateSettings(true, List.of(CODE), KEY, Duration.ofDays(7), 2, false, 5);
+        var nodeA = new InviteGateService(policy, Clock.fixed(NOW, ZoneOffset.UTC));
+        var nodeB = new InviteGateService(policy, Clock.fixed(NOW, ZoneOffset.UTC));
+        String ticket = nodeA.issueBrowserTicket();
+        String browser = nodeA.browserId(ticket);
+        assertNotNull(browser);
+        assertEquals(browser, nodeB.browserId(ticket));
+        var slowerNode = new InviteGateService(policy, Clock.fixed(NOW.minusSeconds(5), ZoneOffset.UTC));
+        String access = nodeA.admit(CODE);
+        assertEquals(browser, slowerNode.browserId(ticket));
+        assertTrue(slowerNode.expiresAt(access) > 0);
+        var outOfSync = new InviteGateService(policy, Clock.fixed(NOW.minusSeconds(6), ZoneOffset.UTC));
+        assertNull(outOfSync.browserId(ticket));
+        assertEquals(0, outOfSync.expiresAt(access));
+        assertEquals(0, nodeB.expiresAt(ticket));
+        assertNull(nodeB.browserId(nodeA.admit(CODE)));
+        assertNull(nodeB.browserId("invalid"));
+        assertNull(nodeB.browserId(ticket.substring(0, ticket.lastIndexOf('.') + 1) + "AA"));
+        var later = new InviteGateService(policy, Clock.fixed(NOW.plus(InviteGateService.BROWSER_TTL), ZoneOffset.UTC));
+        assertNull(later.browserId(ticket));
+    }
+
+    @Test void separateBrowserBudgetsKeepTheVenueCeilingAndBoundCookielessClients() {
+        var policy = new InviteGateSettings(true, List.of(CODE), KEY, Duration.ofDays(7), 2, false, 5);
+        var gate = new InviteGateService(policy, Clock.fixed(NOW, ZoneOffset.UTC));
+        String a = gate.browserId(gate.issueBrowserTicket());
+        String b = gate.browserId(gate.issueBrowserTicket());
+        String ip = "venue";
+        assertNull(gate.admit(ip, a, "wrong"));
+        assertNull(gate.admit(ip, a, "wrong"));
+        assertThrows(InviteGateService.RateLimited.class, () -> gate.admit(ip, a, CODE));
+        assertNotNull(gate.admit(ip, b, CODE));
+        assertNull(gate.admit(ip, "wrong"));
+        assertNull(gate.admit(ip, "wrong"));
+        assertThrows(InviteGateService.RateLimited.class, () -> gate.admit(ip, CODE));
+        assertNotNull(gate.admit(ip, b, CODE));
+        assertNull(gate.admit(ip, b, "wrong"));
+        assertThrows(InviteGateService.RateLimited.class, () -> gate.admit(ip, b, CODE));
+        assertNotNull(gate.admit("another venue", b, CODE));
+    }
+
     private static MockHttpServletRequest requestWith(String value) {
         var request = new MockHttpServletRequest();
         request.setCookies(new Cookie(InviteGateService.COOKIE, value));

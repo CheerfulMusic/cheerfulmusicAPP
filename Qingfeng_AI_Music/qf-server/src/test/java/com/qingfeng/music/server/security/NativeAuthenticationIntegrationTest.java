@@ -69,6 +69,11 @@ class NativeAuthenticationIntegrationTest {
             try(var reader=java.nio.file.Files.newBufferedReader(java.nio.file.Path.of("../deploy/summit-login.properties.example"))){settings.load(reader);}
             catch(java.io.IOException error){throw new IllegalStateException(error);}
             settings.forEach((key,value)->registry.add(key.toString(),value::toString));
+            // This legacy mixed-channel test also exercises 1,000 SMS callbacks in both modes.
+            // The venue's email-only deployment configuration leaves SMS at its ordinary limits.
+            registry.add("qingfeng.auth.rate-limit.sms-callback-ip-per-minute",()->"3000");
+            registry.add("qingfeng.auth.sms-bridge.hourly-limit",()->"3000");
+            registry.add("qingfeng.auth.sms-bridge.ip-hourly-limit",()->"3000");
             registry.add("qingfeng.invite-gate.enabled",()->"true");
             registry.add("qingfeng.invite-gate.codes",()->"QF-SUMMIT-FIXTURE-2026");
             registry.add("qingfeng.invite-gate.signing-key",()->"summit-fixture-private-key-more-than-32-characters");

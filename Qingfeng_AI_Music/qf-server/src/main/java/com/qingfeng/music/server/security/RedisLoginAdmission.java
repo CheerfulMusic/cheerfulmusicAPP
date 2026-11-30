@@ -16,19 +16,25 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 /** Shared venue invitation budget and SMS delivery reservations for API replicas. */
 public final class RedisLoginAdmission {
     private static final String INVITES = "qingfeng:{invite-budget}:failures";
+    private static final String INVITE_BROWSERS = "qingfeng:{invite-budget}:browsers";
     private static final String SMS = "qingfeng:{sms-bridge}:";
     private static final DefaultRedisScript<Long> INVITE = new DefaultRedisScript<>("""
             if redis.replicate_commands then redis.replicate_commands() end
-            local n = redis.call('HGET',KEYS[1],ARGV[1])
-            if (n and tonumber(n)>=tonumber(ARGV[2])) or (not n and redis.call('HLEN',KEYS[1])>=32768) then
-                return 0
+            local function exhausted(key,field,maximum)
+                local n=redis.call('HGET',key,field)
+                return (n and tonumber(n)>=tonumber(maximum)) or (not n and redis.call('HLEN',key)>=32768)
             end
+            local browser=ARGV[4]~=''
+            if exhausted(KEYS[1],ARGV[1],ARGV[2]) or (browser and exhausted(KEYS[2],ARGV[4],ARGV[5])) then return 0 end
             if ARGV[3]=='1' then
-                redis.call('HINCRBY',KEYS[1],ARGV[1],1)
-                if redis.call('PTTL',KEYS[1])<0 then
-                    local t=redis.call('TIME')
-                    redis.call('PEXPIRE',KEYS[1],60000-(tonumber(t[1])%60)*1000-math.floor(tonumber(t[2])/1000))
+                local t=redis.call('TIME')
+                local ttl=60000-(tonumber(t[1])%60)*1000-math.floor(tonumber(t[2])/1000)
+                local function record(key,field)
+                    redis.call('HINCRBY',key,field,1)
+                    if redis.call('PTTL',key)<0 then redis.call('PEXPIRE',key,ttl) end
                 end
+                record(KEYS[1],ARGV[1])
+                if browser then record(KEYS[2],ARGV[4]) end
             end
             return 1
             """,Long.class);
@@ -82,7 +88,13 @@ public final class RedisLoginAdmission {
     }
 
     public boolean allowInvite(String ip, int maximum, boolean recordFailure) {
-        return execute(INVITE,List.of(INVITES),tag("invite",ip),Integer.toString(maximum),recordFailure?"1":"0")==1;
+        return allowInvite(ip, maximum, null, maximum, recordFailure);
+    }
+
+    public boolean allowInvite(String ip, int ipLimit, String browser, int browserLimit, boolean recordFailure) {
+        String browserTag = browser == null ? "" : tag("invite-browser", browser);
+        return execute(INVITE, List.of(INVITES, INVITE_BROWSERS), tag("invite", ip), Integer.toString(ipLimit),
+                recordFailure ? "1" : "0", browserTag, Integer.toString(browserLimit)) == 1;
     }
 
     SmsBridgeService.Reservation reserveSms(String phone, String receiptHash, String ipHash, int hourly, int perIp) {

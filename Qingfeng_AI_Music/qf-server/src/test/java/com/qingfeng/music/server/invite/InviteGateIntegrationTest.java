@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
     "qingfeng.invite-gate.enabled=true", "qingfeng.invite-gate.codes=QF-TEST-INVITATION-2026",
     "qingfeng.invite-gate.signing-key=test-only-private-signing-key-with-more-than-32-characters", "qingfeng.invite-gate.attempts-per-minute=100",
-    "spring.flyway.target=44"
+    "qingfeng.invite-gate.ip-attempts-per-minute=150", "spring.flyway.target=44"
 })
 @ActiveProfiles("test")
 class InviteGateIntegrationTest {
@@ -61,6 +61,17 @@ class InviteGateIntegrationTest {
         return new Browser(http, cookies, field(response.body(), "csrfToken"));
     }
     private HttpResponse<String> enter(Browser browser) throws Exception { return send(browser.http(), "POST", "/api/public/invite/enter", "{\"code\":\" qf-test-invitation-2026 \"}", browser.csrf()); }
+
+    @Test void firstVenueVisitSetsBothCookiesAndCanEnterWithoutRefreshing() throws Exception {
+        var first = browser();
+        var cookies = first.cookies().getCookieStore().getCookies();
+        var browserTicket = cookies.stream().filter(c -> InviteGateService.BROWSER_COOKIE.equals(c.getName())).findFirst().orElseThrow();
+        assertTrue(browserTicket.isHttpOnly());
+        assertEquals("/api/public/invite", browserTicket.getPath());
+        var csrfCookie = cookies.stream().filter(c -> "XSRF-TOKEN".equals(c.getName())).findFirst().orElseThrow();
+        assertEquals(first.csrf(), csrfCookie.getValue());
+        assertEquals(200, enter(first).statusCode());
+    }
 
     @Test void noInvitationBlocksAccountGoogleAndDirectMediaRequests() throws Exception {
         var browser = browser();
