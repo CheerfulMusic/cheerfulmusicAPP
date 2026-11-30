@@ -22,6 +22,8 @@ const route = useRoute(), player = usePlayer()
 const screen = window.matchMedia('(max-width: 1200px)')
 const mobile = ref(screen.matches), menuOpen = ref(false)
 const menuButton = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
+const desktopNavigation = ref<HTMLElement>(), moreButton = ref<HTMLButtonElement>()
+const visibleNavigationCount = ref(Infinity), moreOpen = ref(false)
 const isDiscoverSong = computed(() => route.name === 'discover-song')
 const isMusicEvent = computed(() => route.name === 'music-event')
 const publicListening = computed(() => route.name === 'gift' || route.name === 'artist-home' || route.name === 'discover' || isDiscoverSong.value || isMusicEvent.value)
@@ -41,6 +43,47 @@ const navigation = computed(() => [
   ...(distributionPublicEntry ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
   { to: '/#how', label: '如何制作', icon: 'guide', agent: false },
 ])
+const overflowNavigation = computed(() => navigation.value.slice(visibleNavigationCount.value))
+
+function fitHomeNavigation() {
+  const nav = desktopNavigation.value
+  const button = moreButton.value
+  if (!nav?.clientWidth || !button) return
+  const widths = Array.from(nav.querySelectorAll(':scope > a'), link => link.getBoundingClientRect().width)
+  const gap = parseFloat(getComputedStyle(nav).columnGap) || 0
+  const available = nav.clientWidth
+  if (widths.reduce((total, width) => total + width, 0) + gap * Math.max(0, widths.length - 1) <= available) {
+    visibleNavigationCount.value = widths.length
+    moreOpen.value = false
+    return
+  }
+  let used = button.getBoundingClientRect().width
+  let count = 0
+  for (const width of widths) {
+    used += width + gap
+    if (used > available) break
+    count++
+  }
+  visibleNavigationCount.value = count
+}
+
+watch([desktopNavigation, navigation, locale, isHome], ([nav], _previous, cleanup) => {
+  if (!nav || !isHome.value) {
+    visibleNavigationCount.value = Infinity
+    moreOpen.value = false
+    return
+  }
+  fitHomeNavigation()
+  if (typeof ResizeObserver === 'undefined') {
+    window.addEventListener('resize', fitHomeNavigation)
+    cleanup(() => window.removeEventListener('resize', fitHomeNavigation))
+    return
+  }
+  const observer = new ResizeObserver(fitHomeNavigation)
+  observer.observe(nav)
+  nav.querySelectorAll(':scope > a, .home-nav-more-button').forEach(element => observer.observe(element))
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const isActive = (to: string) => {
   if (to.startsWith('/#')) return route.name === 'home' && route.hash === to.slice(1)
   if (to === '/') return isHome.value && !route.hash
@@ -49,9 +92,24 @@ const isActive = (to: string) => {
 }
 const navigationTarget = (to: string) =>
   to === '/' || to.startsWith('/#') ? homePath.value + to.slice(1) : to
-function resize() { mobile.value = screen.matches; if (!mobile.value) menuOpen.value = false }
+function resize() {
+  mobile.value = screen.matches
+  if (mobile.value) moreOpen.value = false
+  else menuOpen.value = false
+}
 async function closeMenu() { menuOpen.value = false; await nextTick(); menuButton.value?.focus() }
+function dismissMore(event: PointerEvent) {
+  if (moreOpen.value && event.target instanceof Node && !moreButton.value?.parentElement?.contains(event.target)) {
+    moreOpen.value = false
+  }
+}
 function onKey(event: KeyboardEvent) {
+  if (event.key === 'Escape' && moreOpen.value) {
+    event.preventDefault()
+    moreOpen.value = false
+    moreButton.value?.focus()
+    return
+  }
   if (!menuOpen.value) return
   if (event.key === 'Escape') { event.preventDefault(); void closeMenu(); return }
   if (event.key !== 'Tab') return
@@ -64,7 +122,7 @@ watch(menuOpen, async value => {
   document.body.classList.toggle('navigation-open', value)
   if (value) { await nextTick(); menu.value?.querySelector<HTMLElement>('nav a')?.focus() }
 })
-watch(() => route.fullPath, () => { menuOpen.value = false })
+watch(() => route.fullPath, () => { menuOpen.value = false; moreOpen.value = false })
 watch(() => !!player.current, value => document.body.classList.toggle('has-preview', value), { immediate: true })
 // 峰会页不显示余额。等签到后进入创作页再读，避免登录成功但签到尚未完成时触发内测门禁。
 watch([authenticated, isMusicEvent], ([value, event]) => {
@@ -80,6 +138,7 @@ function refreshAccount() {
 function visibleAccount() { if (document.visibilityState === 'visible') refreshAccount() }
 onMounted(() => {
   screen.addEventListener('change', resize); document.addEventListener('keydown', onKey)
+  document.addEventListener('pointerdown', dismissMore)
   // The account page owns its initial read after ensuring the creator session.
   if (route.name !== 'identity' && !publicListening.value) { void ensureAccountState().catch(() => undefined); void refreshLogtoState().catch(() => undefined) }
   window.addEventListener('qingfeng:identity-changed', refreshAccount)
@@ -87,25 +146,33 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   screen.removeEventListener('change', resize); document.removeEventListener('keydown', onKey)
+  document.removeEventListener('pointerdown', dismissMore)
   window.removeEventListener('qingfeng:identity-changed', refreshAccount)
   document.removeEventListener('visibilitychange', visibleAccount)
   document.body.classList.remove('navigation-open', 'has-preview')
 })
 </script>
 <template>
-  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'signed-in-home':isHome && authenticated, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent}">
+  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent}">
     <a class="skip-link" href="#main-content">{{ t('跳到主要内容') }}</a>
     <header v-if="!isDiscover && !isMusicEvent" class="consumer-header">
       <div class="consumer-header-inner">
         <RouterLink class="consumer-brand" :to="homePath" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo :compact="mobile || publicListening"/></RouterLink>
-        <nav v-if="!publicListening" class="consumer-navigation" :aria-label="t('主导航')">
-          <template v-for="item in navigation" :key="item.to">
-            <RouterLink v-if="item.agent" to="/agent" class="agent-nav-link" :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined">
+        <nav v-if="!publicListening" ref="desktopNavigation" class="consumer-navigation" :class="{'has-home-nav-overflow':isHome && overflowNavigation.length}" :aria-label="t('主导航')">
+          <template v-for="(item, index) in navigation" :key="item.to">
+            <RouterLink v-if="item.agent" to="/agent" class="agent-nav-link" :class="{'is-active':isActive(item.to), 'home-nav-hidden':isHome && index >= visibleNavigationCount}" :aria-current="isActive(item.to)?'page':undefined">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16h5"/></svg>
               <span>{{ t(item.label) }}</span><span class="agent-nav-new">New</span>
             </RouterLink>
-            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'summit-nav-link':item.to === newYorkSummit.path}" :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
+            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'summit-nav-link':item.to === newYorkSummit.path, 'home-nav-hidden':isHome && index >= visibleNavigationCount}" :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
           </template>
+          <div v-if="isHome" class="home-nav-more" :class="{'home-nav-hidden':!overflowNavigation.length}">
+            <button ref="moreButton" type="button" class="home-nav-more-button" :aria-expanded="moreOpen" aria-controls="home-nav-overflow" @click="moreOpen=!moreOpen">{{ t('更多') }}<span aria-hidden="true"/></button>
+            <div v-show="moreOpen" id="home-nav-overflow" class="home-nav-menu">
+              <RouterLink v-for="item in overflowNavigation" :key="item.to" :to="navigationTarget(item.to)"
+                :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined" @click="moreOpen=false">{{ t(item.label) }}</RouterLink>
+            </div>
+          </div>
         </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
@@ -118,7 +185,7 @@ onBeforeUnmount(() => {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 14.2 8.8 20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3Z"/></svg>
             <strong>{{ creditBalance }}</strong><span>{{ t('积分') }}</span>
           </RouterLink>
-          <button v-if="!publicListening" ref="menuButton" class="mobile-menu-toggle" :aria-expanded="menuOpen" aria-controls="consumer-navigation" :aria-label="menuOpen?t('关闭导航'):t('打开导航')" @click="menuOpen=!menuOpen"><NavIcon name="menu"/></button>
+          <button v-if="!publicListening" ref="menuButton" class="mobile-menu-toggle" :aria-expanded="menuOpen" aria-controls="consumer-navigation" :aria-label="menuOpen?t('关闭导航'):t(isHome?'更多':'打开导航')" @click="menuOpen=!menuOpen"><NavIcon name="menu"/><span v-if="isHome">{{ t('更多') }}</span></button>
         </div>
       </div>
     </header>
@@ -158,28 +225,75 @@ onBeforeUnmount(() => {
 }
 @media(min-width:1201px) {
   .home-light-shell .consumer-header-inner {
-    display:var(--home-header-layout, flex);
     width:calc(100% - 32px);
-    gap:0 12px;
-    grid-template-columns:auto minmax(0,1fr) auto;
-    grid-template-rows:calc(var(--home-header-height) - 50px) 50px;
+    max-width:1640px;
+    column-gap:clamp(12px, 1.4vw, 24px);
   }
-  .signed-in-home .consumer-header-inner { max-width:1400px; }
-  .home-light-shell .consumer-brand { grid-column:1; }
-  .home-light-shell .consumer-header-actions { grid-column:3; justify-self:end; flex-shrink:0; gap:10px; }
+  .home-light-shell .consumer-header-actions { flex-shrink:0; gap:10px; }
   .home-light-shell .consumer-navigation {
-    grid-column:1 / -1;
-    grid-row:2;
+    position:relative;
+    flex:1;
+    min-width:0;
     justify-content:center;
-    gap:clamp(9px,calc(2vw - 15px),16px);
+    gap:clamp(18px, 1.5vw, 28px);
+  }
+  html[lang="en"] .home-light-shell .consumer-navigation { gap:clamp(13px, 1.2vw, 20px); }
+  .home-light-shell .consumer-navigation.has-home-nav-overflow { justify-content:flex-start; }
+  .home-light-shell .consumer-navigation > a { flex:none; font-size:15px; white-space:nowrap; }
+  .home-light-shell .consumer-navigation > .home-nav-hidden {
+    position:absolute;
+    inset-inline-end:0;
+    visibility:hidden;
+    pointer-events:none;
   }
 }
-@media(min-width:1440px) {
-  .home-light-shell .consumer-navigation { min-width:0; gap:8px; }
-  .home-light-shell .consumer-navigation a { font-size:15px; white-space:normal; text-align:center; line-height:1.3; }
+.home-nav-more { position:relative; flex:none; margin-inline-start:auto; }
+.home-nav-more-button {
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  min-height:36px;
+  padding:0 12px;
+  border:1px solid var(--line);
+  border-radius:20px;
+  color:var(--ink);
+  white-space:nowrap;
+  font-size:14px;
 }
-@media(min-width:1201px) and (max-width:1439px) {
-  .home-light-shell { --home-header-layout:grid; --home-header-height:116px; }
+.home-nav-more-button:hover, .home-nav-more-button[aria-expanded="true"] { background:var(--accent-soft); }
+.home-nav-more-button span {
+  width:6px;
+  height:6px;
+  border:solid currentColor;
+  border-width:0 1px 1px 0;
+  transform:translateY(-2px) rotate(45deg);
+}
+.home-nav-menu {
+  position:absolute;
+  top:calc(100% + 8px);
+  inset-inline-end:0;
+  min-width:180px;
+  padding:6px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:#fffaf8;
+  box-shadow:0 12px 28px #44221119;
+}
+.home-nav-menu a { display:block; padding:9px 12px; border-radius:7px; font-size:14px; }
+.home-nav-menu a:hover, .home-nav-menu a.is-active { background:var(--accent-soft); }
+.home-light-shell .home-nav-menu a.is-active::after { display:none; }
+@media(max-width:1200px) {
+  .home-light-shell .mobile-menu-toggle {
+    display:inline-flex;
+    align-items:center;
+    gap:5px;
+    width:auto;
+    padding-inline:9px;
+    border-radius:20px;
+    flex:none;
+    white-space:nowrap;
+    font-size:12px;
+  }
 }
 @media(max-width:480px) {
   .home-light-shell .consumer-header-inner,
