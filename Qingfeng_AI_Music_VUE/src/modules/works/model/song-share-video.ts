@@ -40,6 +40,31 @@ export function chorusStart(lyrics: string, timed: readonly LyricLine[]): number
   }
 }
 
+export function preferredShareExcerpt(lyrics: string, timed: readonly LyricLine[]): number | undefined {
+  const labelledChorus = chorusStart(lyrics, timed)
+  if (labelledChorus !== undefined) return labelledChorus
+
+  const firstStarts = new Map<string, number>()
+  const phrases = timed.map(line => lyricKey(line.text))
+  let repeatedStart: number | undefined
+  for (let index = 0; index + 1 < timed.length; index++) {
+    const start = timed[index]!.start
+    const nextStart = timed[index + 1]!.start
+    const opening = phrases[index]!
+    const following = phrases[index + 1]!
+    if (!Number.isFinite(start) || start < 0 || !Number.isFinite(nextStart)
+      || nextStart <= start || nextStart - start > shareExcerptSeconds) continue
+    if (!opening || !following || opening === following || opening.length + following.length < 6) continue
+
+    // Two different lines repeated in a later excerpt are stronger evidence than an isolated repeat.
+    const pair = `${opening}:${following}`
+    const firstStart = firstStarts.get(pair)
+    if (firstStart === undefined) firstStarts.set(pair, start)
+    else if (start - firstStart >= shareExcerptSeconds) repeatedStart = Math.min(repeatedStart ?? firstStart, firstStart)
+  }
+  return repeatedStart
+}
+
 export function shareVideoFilename(title: string) {
   return posterFilename(title).replace(/-poster\.png$/, '-music-video.mp4')
 }
