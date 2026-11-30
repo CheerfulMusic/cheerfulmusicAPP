@@ -86,6 +86,7 @@ const channelRoutes = computed(() => internationalShareChannels.map(channel => (
   ...channel, ...internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent),
 })))
 const webFallback = computed(() => channelRoutes.value.find(channel => channel.id === fallbackChannel.value))
+const instagramHref = computed(() => channelRoutes.value.find(channel => channel.id === 'instagram')?.href)
 const wechatLinkHref = computed(() => insideWechat ? wechatShareEntry(link.value, 'friend')
   : channelRoutes.value.find(channel => channel.id === 'wechat')?.href)
 function channelHref(channel: (typeof channelRoutes.value)[number]) {
@@ -384,11 +385,6 @@ function changeCardMode(mode: 'share' | 'instagram') {
   cardMode.value = mode
   cardHandoffUnavailable.value = false
   cardCopyStatus.value = undefined
-  if (mode === 'instagram') {
-    clearDestination()
-    posterOpen.value = false
-    focusCardControls()
-  }
 }
 function focusCardControls() {
   const turn = generation, mode = cardMode.value
@@ -419,6 +415,7 @@ async function sendShareCard() {
     const result = await shareInternationalCard(data)
     if (result === 'unavailable' && turn === generation && card === cardGeneration && mode === cardMode.value && valid()) {
       cardHandoffUnavailable.value = true
+      if (mode === 'instagram') focusCardControls()
     }
   } finally {
     if (turn === generation) sharing.value = false
@@ -475,8 +472,18 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
   clearDestination()
   posterOpen.value = false
   notice.value = ''
+  if (channel.id === 'instagram') {
+    if (videoMode.value) {
+      videoTarget.value = 'instagram'
+      if (!videoComposer.value?.send('instagram')) videoComposer.value?.focusControls()
+    } else {
+      changeCardMode('instagram')
+      if (cardShareData.value) void sendShareCard()
+      else focusCardControls()
+    }
+    return
+  }
   if (videoMode.value) videoTarget.value = channel.id
-  else if (channel.id === 'instagram') changeCardMode('instagram')
   else {
     if (cardMode.value === 'instagram') changeCardMode('share')
     youtubeOpen.value = channel.id === 'youtube'
@@ -700,7 +707,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             </div>
             <h3 v-else id="rich-share-heading" ref="shareCardHeading" tabindex="-1">{{ t('分享图卡预览') }}</h3>
             <p v-if="cardMode === 'instagram'" class="international-story-guide">{{ t(cardShareData
-              ? '通过系统分享发送图片，或将图片保存后上传。用链接贴纸添加歌曲链接。'
+              ? '在系统分享菜单选择 Instagram 快拍。进入编辑界面后，可以用链接贴纸添加歌曲链接。'
               : '保存图片后上传到 Instagram 快拍，再用链接贴纸添加歌曲链接。') }}</p>
             <p v-if="cardBusy" role="status">{{ t('正在准备分享图卡…') }}</p>
             <p v-if="cardFailed" class="notice error" role="alert">{{ t('分享图卡生成失败。') }}</p>
@@ -716,6 +723,10 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
                 @click="copyForShareCard">{{ t('复制歌曲链接') }}</button>
             </div>
             <p v-if="shareCard && (cardMode === 'instagram' || insideWechat)" class="international-story-guide">{{ t('也可以长按图片保存。') }}</p>
+            <p v-if="cardMode === 'instagram' && shareCard && !cardShareData && instagramHref" class="international-story-guide">
+              <a :href="instagramHref" :target="shareClient === 'desktop' ? '_blank' : undefined"
+                rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('打开 Instagram') }}</a>
+            </p>
             <p v-if="cardCopyStatus === 'copied'" role="status">{{ t('复制成功') }}</p>
             <template v-else-if="cardCopyStatus === 'manual'">
               <p role="status">{{ t('请选中链接手动复制。') }}</p>
@@ -739,7 +750,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         </div>
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
-            <button v-if="channel.id === 'email'" type="button" aria-haspopup="dialog"
+            <button v-if="channel.id === 'email' || channel.id === 'instagram'" type="button"
+              :aria-haspopup="channel.id === 'email' ? 'dialog' : undefined"
               :class="{ 'share-channel-selected': videoMode && videoTarget === channel.id }"
               :aria-current="(videoMode && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
