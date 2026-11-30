@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(properties={"spring.datasource.url=jdbc:h2:mem:lyrics_fallback;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "spring.flyway.target=49","qingfeng.generation.enabled=true","qingfeng.lyrics.timing.enabled=true","qingfeng.usage.timing.daily-per-creator=2"})
 @Import(LyricsFallbackIntegrationTest.TranscriptionConfig.class)
-@org.springframework.test.context.jdbc.Sql(scripts={"classpath:h2-lyrics-preparation.sql","classpath:db/migration/V64__lyrics_fallback_candidates.sql"},executionPhase=org.springframework.test.context.jdbc.Sql.ExecutionPhase.BEFORE_TEST_CLASS)
+@org.springframework.test.context.jdbc.Sql(scripts={"classpath:h2-lyrics-preparation.sql","classpath:h2-lyrics-fallback.sql"},executionPhase=org.springframework.test.context.jdbc.Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class LyricsFallbackIntegrationTest extends PlaybackLyricsIntegrationTest {
     @TestConfiguration(proxyBeanMethods=false) static class TranscriptionConfig {
         @Bean @Primary FakeTranscription fakeTranscription(){return new FakeTranscription();}
