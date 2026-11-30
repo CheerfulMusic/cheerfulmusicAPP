@@ -218,6 +218,12 @@ function artworkColors(cover: HTMLImageElement): [string, string] {
 }
 
 export async function renderSongShareCard(input: SongShareCardInput): Promise<Blob> {
+  const canvas = await drawSongShareCard(input)
+  return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob)
+    : reject(new Error('Could not create the song card.')), 'image/png'))
+}
+
+export async function drawSongShareCard(input: SongShareCardInput): Promise<HTMLCanvasElement> {
   const [cover, logo] = await Promise.all([
     image(input.cover || '/brand/share-default-cover.png').catch(() => image('/brand/share-default-cover.png')),
     image('/brand/logo-symbol.svg').catch(() => null),
@@ -289,6 +295,5 @@ export async function renderSongShareCard(input: SongShareCardInput): Promise<Bl
   const qr = document.createElement('canvas')
   await QRCode.toCanvas(qr, input.link, { width: 128, margin: 4, errorCorrectionLevel: 'M' })
   ctx.drawImage(qr, left + width - qr.width, 1522)
-  return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob)
-    : reject(new Error('Could not create the song card.')), 'image/png'))
+  return canvas
 }

@@ -6,6 +6,7 @@ import { platform } from '../../../platform'
 import { createSongShareVideo, getPlaybackLyrics, getSongShareVideo, songShareVideoFile } from '../api/detail'
 import { copyInternationalShareLink, internationalShareChannels, shareInternationalCard } from '../model/international-song-sharing'
 import { chorusStart, preferredShareExcerpt, shareVideoFilename, videoShareData } from '../model/song-share-video'
+import { browserSongVideoType, recordBrowserSongVideo } from '../model/browser-song-share-video'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
@@ -21,6 +22,9 @@ const sending = ref(false)
 const video = ref<File>()
 const preview = ref('')
 const audioDownload = ref('')
+const videoDownload = ref('')
+const localAvailable = ref(false)
+const localRecording = ref(false)
 const filename = computed(() => shareVideoFilename(props.track.title))
 const targetName = computed(() => {
   const channel = internationalShareChannels.find(value => value.id === props.target)
@@ -30,12 +34,15 @@ let alive = true
 let turn = 0
 let transfer: AbortController | undefined
 let startMillis = 0
+let pendingJob: string | undefined
 
 onMounted(async () => {
+  let timer: number | undefined
   try {
-    const snapshot = await getPlaybackLyrics(props.work, props.asset)
+    const snapshot = await Promise.race([getPlaybackLyrics(props.work, props.asset),
+      new Promise<undefined>(resolve => { timer = window.setTimeout(resolve, 2500) })])
     if (!alive) return
-    if (snapshot.status === 'READY') {
+    if (snapshot?.status === 'READY') {
       const cue = chorusStart(snapshot.text, snapshot.lines)
         ?? preferredShareExcerpt(props.lyrics, snapshot.lines)
       if (cue !== undefined && cue <= 3585) {
@@ -44,24 +51,29 @@ onMounted(async () => {
       }
     }
   } catch { /* Use the opening excerpt when timed lyrics are unavailable. */ }
+  finally { clearTimeout(timer) }
   if (!alive) return
   readingLyrics.value = false
   void generate()
 })
 function clearVideo() {
   transfer?.abort()
-  if (preview.value) URL.revokeObjectURL(preview.value)
+  if (preview.value.startsWith('blob:')) URL.revokeObjectURL(preview.value)
   preview.value = ''
+  videoDownload.value = ''
   audioDownload.value = ''
   video.value = undefined
 }
 async function awaitRender(start: number, current: () => boolean) {
-  let job = await createSongShareVideo(props.work, props.asset, start)
-  const deadline = Date.now() + 150_000
+  let job = pendingJob ? await getSongShareVideo(props.work, props.asset, pendingJob)
+    : await createSongShareVideo(props.work, props.asset, start)
+  const deadline = Date.now() + 25_000
   while (current() && job.state === 'PENDING' && Date.now() < deadline) {
+    pendingJob = job.id
     await new Promise(resolve => setTimeout(resolve, 1300))
     if (current()) job = await getSongShareVideo(props.work, props.asset, job.id)
   }
+  if (current() && job.state !== 'PENDING') pendingJob = undefined
   return job
 }
 async function generate() {
@@ -72,6 +84,8 @@ async function generate() {
   busy.value = true
   const task = ++turn
   const current = () => alive && task === turn
+  const offerLocal = () => { if (current()) localAvailable.value = !!browserSongVideoType() }
+  const offerTimer = setTimeout(offerLocal, 5000)
   try {
     let job = await awaitRender(startMillis, current)
     if (current() && startMillis > 0 && job.state === 'FAILED') {
@@ -82,25 +96,75 @@ async function generate() {
     }
     if (!current()) return
     if (job.state !== 'READY') throw new Error('Share clip is not ready')
-    transfer = new AbortController()
-    const response = await fetch(songShareVideoFile(props.work, props.asset, job.id), {
-      credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal: transfer.signal,
-    })
-    if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'video/mp4') throw new Error('Unexpected share media')
-    const blob = await response.blob()
-    if (!blob.size) throw new Error('Empty share media')
-    if (!current()) return
-    video.value = new File([blob], filename.value, { type: 'video/mp4' })
-    preview.value = URL.createObjectURL(blob)
-    audioDownload.value = songShareVideoFile(props.work, props.asset, job.id) + '?audio=true&download=true'
+    const fileUrl = songShareVideoFile(props.work, props.asset, job.id)
+    preview.value = fileUrl
+    videoDownload.value = fileUrl + '?download=true'
+    audioDownload.value = fileUrl + '?audio=true&download=true'
+    busy.value = false
+    localAvailable.value = false
+    clearTimeout(offerTimer)
+    // Stream the preview immediately. Only devices that can hand off a file need a copy in memory.
+    if (props.insideWechat || typeof navigator.canShare !== 'function' || typeof navigator.share !== 'function') return
+    const controller = new AbortController()
+    transfer = controller
+    const timeout = setTimeout(() => controller.abort(), 20_000)
+    try {
+      const response = await fetch(fileUrl, {
+        credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal: controller.signal,
+      })
+      if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'video/mp4') return
+      const blob = await response.blob()
+      if (current() && blob.size) {
+        video.value = new File([blob], filename.value, { type: 'video/mp4' })
+      }
+    } catch { /* The authorized streaming and download URLs remain usable. */ }
+    finally { clearTimeout(timeout) }
   } catch {
     if (current()) {
       generationFailed.value = true
-      status.value = '有声封面生成失败，请重试。'
+      offerLocal()
+      status.value = pendingJob ? '服务端仍在处理，可稍后查看进度。' : '有声封面生成失败，请重试。'
     }
   } finally {
+    clearTimeout(offerTimer)
     if (current()) busy.value = false
   }
+}
+async function generateLocally() {
+  if (!localAvailable.value || localRecording.value) return
+  const task = ++turn
+  clearVideo()
+  const controller = new AbortController()
+  transfer = controller
+  localRecording.value = busy.value = true
+  status.value = ''
+  generationFailed.value = false
+  const timeout = setTimeout(() => controller.abort(), 60_000)
+  try {
+    const result = await recordBrowserSongVideo({
+      title: props.track.title, artist: props.artist, cover: props.track.cover, link: props.link,
+      scanLabel: t('扫码试听'),
+    }, props.track.audio, startMillis / 1000, controller.signal)
+    if (!alive || task !== turn) return
+    if (result.start === 0) hasChorus.value = false
+    video.value = new File([result.blob], filename.value, { type: 'video/mp4' })
+    preview.value = videoDownload.value = URL.createObjectURL(result.blob)
+    localAvailable.value = false
+  } catch {
+    if (alive && task === turn) {
+      generationFailed.value = true
+      status.value = '本机生成未完成，请重试或查看服务端进度。'
+    }
+  } finally {
+    clearTimeout(timeout)
+    if (alive && task === turn) localRecording.value = busy.value = false
+  }
+}
+function previewFailed() {
+  if (!preview.value) return
+  localAvailable.value = !!browserSongVideoType()
+  generationFailed.value = true
+  status.value = '视频预览未能加载，可重试或下载视频。'
 }
 function shareData(target: Channel | undefined) {
   return videoShareData(video.value, props.track.title, props.link, target === 'instagram')
@@ -149,7 +213,7 @@ onBeforeUnmount(() => {
       <p>{{ t(hasChorus ? '15 秒副歌 · 9:16 · 1080 × 1920' : '15 秒试听 · 9:16 · 1080 × 1920') }}</p>
     </div>
     <div v-if="preview" class="share-video-result">
-      <video :src="preview" controls playsinline preload="metadata" :aria-label="t('有声封面预览')"></video>
+      <video :src="preview" controls playsinline preload="metadata" :aria-label="t('有声封面预览')" @error="previewFailed"></video>
       <div class="share-video-result-info">
         <strong>{{ track.title }}</strong>
         <span v-if="artist">{{ artist }}</span>
@@ -162,13 +226,14 @@ onBeforeUnmount(() => {
         <p v-else>{{ t('保存视频后，在目标应用上传。') }}</p>
       </div>
     </div>
-    <p v-if="readingLyrics || busy" role="status">{{ t('正在生成有声封面…') }}</p>
+    <p v-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : '正在生成有声封面…') }}</p>
     <div class="share-video-actions">
-      <button v-if="generationFailed" type="button" class="primary" @click="generate">{{ t('重试') }}</button>
+      <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>
+      <button v-if="generationFailed" type="button" @click="generate">{{ t(pendingJob ? '查看进度' : '重试') }}</button>
       <button v-if="canSend" type="button" class="primary" :disabled="sending" @click="send()">
         {{ t(target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
-      <a v-if="preview" :class="{ primary: !canSend }" :href="preview" :download="filename">{{ t('保存视频') }}</a>
+      <a v-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">{{ t('保存视频') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
       <a v-if="audioDownload" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
