@@ -104,8 +104,9 @@ export function internationalShareHref(channel: InternationalShareChannel, { tit
 
 type ShareClient = 'android' | 'ios' | 'desktop'
 interface AppShareRoute { href: string; fallback?: string }
+export const youtubeUploadUrl = 'https://www.youtube.com/upload'
 const appEntryPages: Partial<Record<InternationalShareChannel, string>> = {
-  youtube: 'https://studio.youtube.com/',
+  youtube: youtubeUploadUrl,
   instagram: 'https://www.instagram.com/',
 }
 const androidAppIds: Partial<Record<InternationalShareChannel, string>> = {
@@ -127,7 +128,7 @@ export function internationalAppShareRoute(channel: InternationalShareChannel, p
   const caption = [payload.title, payload.text].filter(Boolean).join('\n')
   const native: Partial<Record<InternationalShareChannel, string>> = {
     wechat: 'weixin://',
-    youtube: 'https://www.youtube.com/upload',
+    youtube: web,
     whatsapp: web?.replace('https://wa.me/', 'whatsapp://send'),
     instagram: web,
     facebook: web,

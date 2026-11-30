@@ -10,7 +10,7 @@ import { createShare, getSongShareStatus, revokeSongShare, revokeShares, type Re
 import { platform } from '../../../platform'
 import { apiUrl } from '../../../shared/http/api-client'
 import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songShareUrl, wechatShareEntry, type SongShareStatus, type WechatDestination, type WechatShareFeedback, type WechatSongData } from '../model/song-sharing'
-import { internationalShareChannels, internationalAppShareRoute, internationalShareClient, type InternationalShareChannel, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard, webmailShareLinks } from '../model/international-song-sharing'
+import { internationalShareChannels, internationalAppShareRoute, internationalShareClient, type InternationalShareChannel, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard, webmailShareLinks, youtubeUploadUrl } from '../model/international-song-sharing'
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
 import ShareVideoComposer from './ShareVideoComposer.vue'
@@ -484,10 +484,8 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
     return
   }
   if (videoMode.value) videoTarget.value = channel.id
-  else {
-    if (cardMode.value === 'instagram') changeCardMode('share')
-    youtubeOpen.value = channel.id === 'youtube'
-  }
+  else if (cardMode.value === 'instagram') changeCardMode('share')
+  youtubeOpen.value = channel.id === 'youtube'
   if (channel.id === 'email') openEmailDialog(event.currentTarget)
   else if (channel.fallback && !youtubeOpen.value) {
     fallbackChannel.value = channel.id
@@ -781,13 +779,13 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         </p>
         <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">
           <div>
-            <p>{{ t('复制歌曲链接，再粘贴到 YouTube Studio 的视频简介里。') }}</p>
+            <p>{{ t('选择要上传的视频，再把歌曲链接粘贴到视频简介里。') }}</p>
             <div class="youtube-share-actions">
               <button type="button" class="international-secondary" @click="copyForYoutube">
                 {{ t('复制歌曲链接') }}
               </button>
-              <a class="international-secondary" href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer"
-                @click="!checkLink() && $event.preventDefault()">{{ t('打开 YouTube Studio') }}</a>
+              <a class="international-secondary" :href="youtubeUploadUrl" target="_blank" rel="noopener noreferrer"
+                @click="!checkLink() && $event.preventDefault()">{{ t('打开 YouTube 上传页面') }}</a>
             </div>
             <p v-if="youtubeCopyStatus === 'copied'" role="status">{{ t('复制成功') }}</p>
             <template v-if="youtubeCopyStatus === 'manual'">

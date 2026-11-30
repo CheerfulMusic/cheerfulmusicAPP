@@ -320,7 +320,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.qr).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
   })
-  it.each(['zh-CN', 'en'] as const)('offers real link copy and YouTube Studio in %s', async language => {
+  it.each(['zh-CN', 'en'] as const)('opens the YouTube upload workflow and copies the song link in %s', async language => {
     setLocale(language)
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
     vi.stubGlobal('navigator', { clipboard: { writeText } })
@@ -328,14 +328,15 @@ describe('share panel state and poster lifecycle', () => {
     mount(); await flush()
     const launcher = channel('youtube')
     expect(launcher.textContent?.trim()).toBe(language === 'en' ? 'YouTube' : '油管')
-    expect(launcher.href).toBe('https://studio.youtube.com/')
+    expect(launcher.href).toBe('https://www.youtube.com/upload')
     expect(launcher.target).toBe('_blank')
     expect(clickChannel('youtube')).toBe(true)
     await flush()
     const guide = document.querySelector('.youtube-share-guide')!
-    const studio = guide.querySelector<HTMLAnchorElement>('a')!
-    expect(studio.href).toBe('https://studio.youtube.com/')
-    expect(studio.target).toBe('_blank')
+    const upload = guide.querySelector<HTMLAnchorElement>('a')!
+    expect(upload.href).toBe('https://www.youtube.com/upload')
+    expect(upload.target).toBe('_blank')
+    expect(upload.textContent?.trim()).toBe(language === 'en' ? 'Open YouTube upload' : '打开 YouTube 上传页面')
     const url = new URL('/s/' + shortCode + (language === 'en' ? '?lang=en' : ''), location.origin).href
     const copy = guide.querySelector<HTMLButtonElement>('button')!
     copy.click(); await flush()
@@ -346,6 +347,18 @@ describe('share panel state and poster lifecycle', () => {
     expect(input.value).toBe(url)
     expect(input.selectionEnd! - input.selectionStart!).toBe(url.length)
   })
+  it('keeps the upload link available alongside the video composer', async () => {
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    button('有声封面').click()
+    await flush()
+
+    expect(clickChannel('youtube')).toBe(true)
+    await flush()
+    expect(document.querySelector('#share-video-composer')).not.toBeNull()
+    expect(document.querySelector<HTMLAnchorElement>('.youtube-share-guide a')?.href).toBe('https://www.youtube.com/upload')
+  })
+
   it('shares the real image and full short link when More Options is used', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     const canShare = vi.fn(() => true)
@@ -502,7 +515,7 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
     expect(channels).toHaveLength(6)
     expect(channel('wechat').hash).toBe('#share-video-composer')
-    expect(channels[1]?.href).toBe('https://studio.youtube.com/')
+    expect(channels[1]?.href).toBe('https://www.youtube.com/upload')
     expect(channels[1]?.target).toBe('_blank')
     expect(entries[3]?.tagName).toBe('BUTTON')
     expect(channels[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
