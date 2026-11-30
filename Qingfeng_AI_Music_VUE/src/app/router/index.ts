@@ -60,10 +60,8 @@ export const router = createRouter({
 })
 
 router.beforeEach(to => {
-  if (to.name === 'identity' && (to.query.view === 'orders' || to.hash === '#payment-orders' || to.query.paypal_order !== undefined || to.query.paypal_cancel !== undefined)) {
-    const query = { ...to.query }
-    if (query.view === 'orders') delete query.view
-    return { name: 'account-orders', query, replace: true }
+  if (to.name === 'identity' && (to.hash === '#payment-orders' || to.query.paypal_order !== undefined || to.query.paypal_cancel !== undefined)) {
+    return { name: 'account-orders', query: to.query, replace: true }
   }
 })
 installCreationLoginGate(router)

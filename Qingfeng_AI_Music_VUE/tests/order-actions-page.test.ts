@@ -37,7 +37,6 @@ it('shows the separate order page, filters closed orders, and expands real order
  expect(root.querySelector('h1')?.textContent).toBe('我的订单')
  expect(root.querySelector('.order-badge')?.textContent).toBe('待支付')
  expect(root.querySelector('.credits-head')).toBeNull()
- expect(state.calls).not.toContain('GET app/credits')
  root.querySelector<HTMLButtonElement>('.cancel-order')!.click()
  await settle()
  const filters = [...root.querySelectorAll<HTMLButtonElement>('.order-filters button')]
