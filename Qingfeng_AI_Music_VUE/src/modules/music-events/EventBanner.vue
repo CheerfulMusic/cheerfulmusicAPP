@@ -11,7 +11,7 @@ defineProps<{ event: MusicEvent; variant?: 'home' }>()
     <span class="music-event-banner-copy">
       <span class="music-event-banner-kicker" lang="en">Special event</span>
       <strong lang="en">{{ event.heroTitle.join(' ') }}</strong>
-      <span class="music-event-banner-tagline" lang="en">Everyone Can Be a Creator.</span>
+      <span v-if="variant !== 'home'" class="music-event-banner-tagline" lang="en">Everyone Can Be a Creator.</span>
       <span class="music-event-banner-note" lang="en">Your Story. Your Song. Made in New York.</span>
       <span class="music-event-banner-action">{{ t('立即进入纽约专区') }} <span aria-hidden="true">→</span></span>
     </span>
@@ -51,9 +51,23 @@ defineProps<{ event: MusicEvent; variant?: 'home' }>()
 .music-event-banner--home .music-event-banner-copy { gap:3px; }
 .music-event-banner--home .music-event-banner-kicker { color:#785045; font-size:10px; }
 .music-event-banner--home strong { font-size:clamp(20px, 2vw, 25px); line-height:1.12; }
-.music-event-banner--home .music-event-banner-tagline { font-size:14px; }
 .music-event-banner--home .music-event-banner-note { color:#655043; font-size:11px; }
-.music-event-banner--home .music-event-banner-action { color:#ac3827; }
+.music-event-banner--home .music-event-banner-action {
+  display:inline-flex;
+  align-items:center;
+  justify-self:start;
+  gap:8px;
+  min-height:44px;
+  margin-top:6px;
+  padding:8px 16px;
+  border:1px solid #efcbbd;
+  border-radius:999px;
+  background:#fff;
+  color:#a33424;
+  font-size:clamp(14px, 1.25vw, 16px);
+  box-shadow:0 2px 6px #66311c12;
+}
+.music-event-banner--home:hover .music-event-banner-action { border-color:#dc9a86; text-decoration:none; }
 .music-event-banner--home:hover { border-color:#e7ad99; }
 .music-event-banner--home:focus-visible { outline-color:var(--accent-text); }
 </style>
