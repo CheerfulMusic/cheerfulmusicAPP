@@ -18,7 +18,15 @@ async function switchLanguage(value: Locale) {
     if (route.name === 'discover') target = discoverPaths[value]
     else if (route.name === 'home') target = homePaths[value]
     if (target && target !== route.path) {
-      const failure = await router.push({ path: target, query: route.query, hash: route.hash, force: true })
+      const failure = await router.push({
+        path: target,
+        query: route.query,
+        hash: route.hash,
+        force: true,
+        state: route.name === 'home'
+          ? { homeLanguageScroll: { left: window.scrollX, top: window.scrollY } }
+          : undefined,
+      })
       if (failure) return
     }
   }
