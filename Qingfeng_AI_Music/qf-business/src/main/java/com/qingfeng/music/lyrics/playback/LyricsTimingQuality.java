@@ -9,7 +9,7 @@ public final class LyricsTimingQuality {
     private static final Pattern HEADING=Pattern.compile("(?i)(?:\\[.{0,160}\\]|(?:verse|chorus|pre[- ]?chorus|bridge|intro|outro|hook|interlude|instrumental)(?:\\s*\\d+)?|(?:主歌|副歌|桥段|前奏|尾奏|间奏)\\s*\\d*)");
     public static List<String> originalLines(String text) {
         if(text==null)return List.of();
-        return text.lines().map(String::strip).filter(s->!s.isBlank()&&!HEADING.matcher(s).matches()).toList();
+        return text.lines().map(String::strip).filter(s->!normalized(s).isEmpty()&&!HEADING.matcher(s).matches()).toList();
     }
     public static String normalized(String text) { return text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]",""); }
     public static boolean validTimes(List<PlaybackLyrics.Word> words,double duration) {

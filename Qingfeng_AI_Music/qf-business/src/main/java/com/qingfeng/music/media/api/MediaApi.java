@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 public interface MediaApi {
+    /** Internal service access; no controller exposes this bearer URL. */
+    default Optional<String> temporaryReadUrl(String owner,String work,String asset,java.time.Instant expires){return Optional.empty();}
     Asset importAudio(String creator,String work,InputStream content);
     List<Asset> list(String creator,String work);
     default Asset saveNote(String creator,String work,String asset,String note,long version){throw new UnsupportedOperationException();}

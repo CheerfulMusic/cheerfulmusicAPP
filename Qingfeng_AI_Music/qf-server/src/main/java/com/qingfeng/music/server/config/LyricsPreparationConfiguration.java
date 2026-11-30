@@ -4,6 +4,7 @@ import com.qingfeng.music.infrastructure.provider.KieAudioTranscriptionProvider;
 import com.qingfeng.music.infrastructure.provider.KieRequestLimiter;
 import com.qingfeng.music.infrastructure.provider.ArkAudioLyricsProvider;
 import com.qingfeng.music.infrastructure.provider.DoubaoSubtitleProvider;
+import com.qingfeng.music.infrastructure.provider.DoubaoRecordingLyricsProvider;
 import com.qingfeng.music.lyrics.playback.*;
 import com.qingfeng.music.server.lyrics.LyricsPreparation;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -18,6 +19,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class LyricsPreparationConfiguration {
     @Bean AudioTranscriptionProvider audioTranscriptionProvider(Environment env,KieRequestLimiter limiter) {
         String provider=env.getProperty("qingfeng.lyrics.preparation.fallback-provider","kie");
+        if(provider.equals("doubao-asr")){
+            if(!DoubaoRecordingLyricsProvider.RESOURCE.equals(env.getProperty("qingfeng.lyrics.preparation.doubao.resource-id",DoubaoRecordingLyricsProvider.RESOURCE)))throw new IllegalArgumentException("歌词兜底目前只支持录音识别 2.0 标准版");
+            return new DoubaoRecordingLyricsProvider(env.getProperty("qingfeng.lyrics.preparation.doubao.api-key",""));
+        }
         if(provider.equals("doubao-subtitle"))return new DoubaoSubtitleProvider(
                 env.getProperty("qingfeng.lyrics.preparation.doubao.app-id",""),env.getProperty("qingfeng.lyrics.preparation.doubao.access-token",""));
         if(provider.equals("ark"))return new ArkAudioLyricsProvider(env.getProperty("qingfeng.providers.ark.api-key",""),
@@ -36,7 +41,13 @@ public class LyricsPreparationConfiguration {
                 .withDailySeconds(env.getProperty("qingfeng.lyrics.preparation.daily-audio-seconds",Double.class,7200D))
                 .withFallbackProviders(java.util.List.of(
                         new KieAudioTranscriptionProvider(env.getProperty("qingfeng.lyrics.preparation.transcription-api-key",env.getProperty("qingfeng.providers.kie.api-key","")),limiter::beforeCreate,limiter::beforeRead),
-                        new DoubaoSubtitleProvider(env.getProperty("qingfeng.lyrics.preparation.doubao.app-id",""),env.getProperty("qingfeng.lyrics.preparation.doubao.access-token",""))))
+                        new DoubaoSubtitleProvider(env.getProperty("qingfeng.lyrics.preparation.doubao.app-id",""),env.getProperty("qingfeng.lyrics.preparation.doubao.access-token","")),
+                        new DoubaoRecordingLyricsProvider(env.getProperty("qingfeng.lyrics.preparation.doubao.api-key",""))))
+                .withArchivedAudioUrl((work,asset)->{
+                    String owner=db.queryForObject("SELECT owner_id FROM music_work WHERE id=? AND deleted_at IS NULL",String.class,work);
+                    return media.temporaryReadUrl(owner,work,asset,java.time.Instant.now().plusSeconds(21500))
+                            .orElseThrow(()->new AudioTranscriptionProvider.Rejected("ARCHIVED_CLOUD_AUDIO_REQUIRED"));
+                })
                 .withArchivedAudio((work,asset)->{
                     String owner=db.queryForObject("SELECT owner_id FROM music_work WHERE id=? AND deleted_at IS NULL",String.class,work);
                     return media.open(owner,work,asset);

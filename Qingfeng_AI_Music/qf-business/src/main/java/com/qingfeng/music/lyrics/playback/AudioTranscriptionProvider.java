@@ -8,6 +8,9 @@ public interface AudioTranscriptionProvider {
     /** Persist this identity with a job; changing vendor/model must never redirect an old task. */
     default String providerId() { return "kie"; }
     default boolean supportsAlignment() { return false; }
+    /** Recognize once, then match observed timestamps to the frozen authored transcript locally. */
+    default boolean usesTranscriptMatching() { return false; }
+    default int resultWaitSeconds() { return 1800; }
     String submit(String audioUrl);
     Result poll(String taskId);
     default Result start(Audio audio, java.util.function.Consumer<String> accepted) {
@@ -20,8 +23,9 @@ public interface AudioTranscriptionProvider {
     }
     @FunctionalInterface interface Source { java.io.InputStream open() throws java.io.IOException; }
     /** Raw candidates are private audit material and must never be returned by public endpoints. */
-    record Result(String state, List<PlaybackLyrics.Word> words,String candidate) {
-        public Result(String state,List<PlaybackLyrics.Word> words) { this(state,words,null); }
+    record Result(String state, List<PlaybackLyrics.Word> words,String candidate,double durationSeconds) {
+        public Result(String state,List<PlaybackLyrics.Word> words) { this(state,words,null,0); }
+        public Result(String state,List<PlaybackLyrics.Word> words,String candidate) { this(state,words,candidate,0); }
     }
     class Rejected extends RuntimeException {
         public final String code;

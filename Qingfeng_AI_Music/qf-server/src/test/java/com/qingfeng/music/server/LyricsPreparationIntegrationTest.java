@@ -24,11 +24,13 @@ class LyricsPreparationIntegrationTest extends PlaybackLyricsIntegrationTest {
     }
     static class FakeTranscription implements AudioTranscriptionProvider {
         AtomicInteger submits=new AtomicInteger(),polls=new AtomicInteger();String state="READY",submission="OK";
-        boolean alignment=false;String provider="kie";final List<Audio> requests=new ArrayList<>();final Deque<Result> replies=new ArrayDeque<>();
+        boolean alignment=false,transcriptMatching=false;String provider="kie";final List<Audio> requests=new ArrayList<>();final Deque<Result> replies=new ArrayDeque<>();
         public boolean supportsAlignment(){return alignment;}
+        public boolean usesTranscriptMatching(){return transcriptMatching;}
+        public int resultWaitSeconds(){return transcriptMatching?14400:1800;}
         public String providerId(){return provider;}
         public Result start(Audio audio,java.util.function.Consumer<String> accepted){
-            if(!alignment)return AudioTranscriptionProvider.super.start(audio,accepted);
+            if(!alignment&&!transcriptMatching)return AudioTranscriptionProvider.super.start(audio,accepted);
             requests.add(audio);submits.incrementAndGet();
             if(submission.equals("UNKNOWN_BEFORE_ID"))throw new IllegalStateException("lost before id");
             accepted.accept("saved-external");
@@ -54,7 +56,7 @@ class LyricsPreparationIntegrationTest extends PlaybackLyricsIntegrationTest {
         jdbc.update("UPDATE music_work SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL");
         jdbc.update("DELETE FROM lyrics_preparation_control");
         transcribe.submits.set(0);transcribe.polls.set(0);transcribe.state="READY";transcribe.submission="OK";
-        transcribe.alignment=false;transcribe.provider="kie";transcribe.requests.clear();transcribe.replies.clear();
+        transcribe.alignment=false;transcribe.transcriptMatching=false;transcribe.provider="kie";transcribe.requests.clear();transcribe.replies.clear();
     }
     Fixture transcriptionFixture(){var f=fixture();jdbc.update("UPDATE generation_task SET provider_task_id=NULL WHERE asset_id=?",f.asset());preparation.enqueueArchived(25);return f;}
     String state(){return jdbc.queryForObject("SELECT state FROM lyrics_preparation_job ORDER BY created_at,source_key LIMIT 1",String.class);}
@@ -212,5 +214,39 @@ class LyricsPreparationIntegrationTest extends PlaybackLyricsIntegrationTest {
             assertEquals("SAVING",jdbc.queryForObject("SELECT status FROM generation_task WHERE id=?",String.class,task));
             assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_job",Integer.class));
         }finally{repo.withArchivedLyrics(ignored->{});}
+    }
+    LyricsPreparation recordingWorker(){return new LyricsPreparation(jdbc,new TransactionTemplate(manager),repository,timing,transcribe,40)
+            .withArchivedAudio((work,asset)->media.open(jdbc.queryForObject("SELECT owner_id FROM music_work WHERE id=?",String.class,work),work,asset))
+            .withArchivedAudioUrl((work,asset)->"https://owned-copy.example/signed.mp3");}
+    Fixture recordingFixture(){transcribe.transcriptMatching=true;transcribe.provider="recording-test";var f=fixture();jdbc.update("UPDATE media_asset SET duration_s=90 WHERE id=?",f.asset());jdbc.update("UPDATE generation_task SET provider_task_id=NULL WHERE asset_id=?",f.asset());return f;}
+    @Test void standardRecognitionUsesFrozenLyricsAndOwnedAudioWithoutASecondAlignmentCall(){
+        var f=recordingFixture();var worker=recordingWorker();worker.enqueueArchived(25);transcribe.replies.add(cloudWords("原始已确认歌词"));worker.processOnce();
+        assertEquals("READY",repository.find(f.asset()).orElseThrow().status());assertEquals(1,transcribe.submits.get());assertEquals("原始已确认歌词",transcribe.requests.get(0).lyrics());assertEquals("https://owned-copy.example/signed.mp3",transcribe.requests.get(0).url());
+        due();worker.processOnce();assertEquals(1,transcribe.submits.get());assertEquals(0,jdbc.queryForObject("SELECT alignment_attempts FROM lyrics_preparation_job",Integer.class));
+    }
+    @Test void standardRecognitionHasItsOwnLongWaitWindowAndNeverRepostsWhileQueued(){
+        recordingFixture();var worker=recordingWorker();worker.enqueueArchived(25);worker.processOnce();transcribe.state="PENDING";
+        jdbc.update("UPDATE lyrics_preparation_job SET last_submit_at=?",java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(1900)));due();worker.processOnce();assertEquals("POLLING",state());assertEquals(1,transcribe.submits.get());
+        jdbc.update("UPDATE lyrics_preparation_job SET last_submit_at=?",java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(15000)));due();worker.processOnce();assertEquals("UNKNOWN",state());assertEquals(1,transcribe.submits.get());
+    }
+    @Test void inaccurateRecognitionIsKeptPrivatelyAndDoesNotReplaceTheAuthoredLyrics(){
+        var f=recordingFixture();var worker=recordingWorker();worker.enqueueArchived(25);transcribe.replies.add(cloudWords("完全错误的结果"));worker.processOnce();assertEquals("REVIEW",state());assertTrue(repository.find(f.asset()).orElseThrow().words().isEmpty());assertEquals("原始已确认歌词",jdbc.queryForObject("SELECT lyrics FROM generation_task WHERE asset_id=?",String.class,f.asset()));assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_candidate WHERE candidate_json IS NOT NULL",Integer.class));
+    }
+    @Test void recognitionCannotUseTheExpiredUpstreamUrlWhenNoOwnedCloudCopyIsAvailable(){
+        recordingFixture();var worker=new LyricsPreparation(jdbc,new TransactionTemplate(manager),repository,timing,transcribe,40);worker.enqueueArchived(25);worker.processOnce();assertEquals("FAILED",state());assertEquals(0,transcribe.submits.get());assertEquals("ARCHIVED_AUDIO_URL_REQUIRED",jdbc.queryForObject("SELECT error_code FROM lyrics_preparation_job",String.class));
+    }
+    @Test void recognitionDurationMismatchKeepsCandidateAndNeverReplacesTimeline(){
+        var f=recordingFixture();var worker=recordingWorker();worker.enqueueArchived(25);
+        transcribe.replies.add(new AudioTranscriptionProvider.Result("READY",List.of(new PlaybackLyrics.Word("原始已确认歌词",1,4)),"{\"privateCandidate\":true}",180));
+        worker.processOnce();assertEquals("REVIEW",state());assertTrue(repository.find(f.asset()).orElseThrow().words().isEmpty());
+        assertEquals("AUDIO_DURATION_MISMATCH",jdbc.queryForObject("SELECT error_code FROM lyrics_preparation_job",String.class));
+        due();worker.processOnce();assertEquals(1,transcribe.submits.get());
+    }
+    @Test void aQueuedSlowAsrDoesNotBlockAnotherSongsNativeTimeline(){
+        recordingFixture();var worker=recordingWorker();worker.enqueueArchived(25);worker.processOnce();
+        jdbc.update("UPDATE lyrics_preparation_job SET next_attempt_at=?",java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(600)));
+        var nativeSong=fixture();worker.enqueueArchived(25);worker.processOnce();
+        assertEquals("READY",repository.find(nativeSong.asset()).orElseThrow().status());assertEquals(1,timing.calls.get());
+        assertEquals(1,transcribe.submits.get());assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_job WHERE state='POLLING'",Integer.class));
     }
 }

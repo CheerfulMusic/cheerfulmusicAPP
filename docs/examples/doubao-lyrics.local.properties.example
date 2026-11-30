@@ -1,0 +1,12 @@
+# 复制到 E:\qingfeng_AI_music\.secrets\doubao-lyrics.local.properties。
+# 密钥来自豆包语音控制台的 API Key 完整内容，不是方舟 Key、名称或开通编号。
+# 私有文件不得提交；日常入口不会自动加载本文件。
+qingfeng.lyrics.preparation.fallback-provider=doubao-asr
+qingfeng.lyrics.preparation.doubao.resource-id=volc.seedasr.auc
+qingfeng.lyrics.preparation.doubao.api-key=
+
+# 本地验证由显式隔离测试执行；保持两个后台开关关闭。
+qingfeng.lyrics.preparation.enabled=false
+qingfeng.lyrics.preparation.scheduler-enabled=false
+qingfeng.lyrics.preparation.daily-limit=40
+qingfeng.lyrics.preparation.daily-audio-seconds=7200

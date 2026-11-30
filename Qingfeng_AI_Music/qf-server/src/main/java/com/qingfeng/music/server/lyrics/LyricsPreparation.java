@@ -27,9 +27,11 @@ public final class LyricsPreparation {
     private final ObjectMapper json=new ObjectMapper();
     private final int dailyLimit;
     private java.util.function.BiFunction<String,String,com.qingfeng.music.media.api.MediaApi.Content> archivedAudio;
+    private java.util.function.BiFunction<String,String,String> archivedAudioUrl;
     private boolean modelTimestampsApproved;
     private double dailySeconds=7200;
     public LyricsPreparation withArchivedAudio(java.util.function.BiFunction<String,String,com.qingfeng.music.media.api.MediaApi.Content> reader) {this.archivedAudio=reader;return this;}
+    public LyricsPreparation withArchivedAudioUrl(java.util.function.BiFunction<String,String,String> reader){this.archivedAudioUrl=reader;return this;}
     /** General audio LLMs stay experimental until separately accepted against held-out audio. */
     public LyricsPreparation withModelTimestampsApproved(boolean approved){this.modelTimestampsApproved=approved;return this;}
     public LyricsPreparation withDailySeconds(double limit){this.dailySeconds=Math.max(0,Math.min(limit,86400));return this;}
@@ -135,7 +137,8 @@ public final class LyricsPreparation {
             // A lost submission cannot be retried. Known external tasks can safely resume polling.
             db.update("UPDATE lyrics_preparation_job SET state=CASE WHEN external_task_id IS NULL THEN 'UNKNOWN' ELSE 'POLLING' END,error_code='SUBMISSION_INTERRUPTED',lease_token=NULL,lease_until=NULL WHERE state='SUBMITTING' AND lease_until<CURRENT_TIMESTAMP");
             db.update("UPDATE lyrics_preparation_job SET state='POLLING',lease_token=NULL,lease_until=NULL WHERE state='READING' AND lease_until<CURRENT_TIMESTAMP");
-            db.update("UPDATE lyrics_preparation_job SET state='UNKNOWN',error_code='PROVIDER_WAIT_EXPIRED' WHERE state='POLLING' AND last_submit_at<?",Timestamp.from(Instant.now().minusSeconds(1800)));
+            var routes=new HashMap<>(fallbackProviders);routes.put(transcription.providerId(),transcription);
+            for(var route:routes.entrySet())db.update("UPDATE lyrics_preparation_job SET state='UNKNOWN',error_code='PROVIDER_WAIT_EXPIRED' WHERE state='POLLING' AND fallback_provider=? AND last_submit_at<?",route.getKey(),Timestamp.from(Instant.now().minusSeconds(Math.max(300,Math.min(21600,route.getValue().resultWaitSeconds())))));
             db.update("""
                     UPDATE media_lyrics_timeline SET state='UNKNOWN',updated_at=CURRENT_TIMESTAMP
                     WHERE state IN ('PREPARING','FETCHING') AND asset_id IN
@@ -157,7 +160,9 @@ public final class LyricsPreparation {
                 db.update("UPDATE lyrics_preparation_job SET state='UNKNOWN',error_code='FALLBACK_PROVIDER_CHANGED' WHERE source_key=?",job.source());return Optional.empty();
             }
             if(!poll) {
-                if(db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_job WHERE state IN ('SUBMITTING','READING','POLLING')",Integer.class)>0)return Optional.empty();
+                // A slow ASR task may queue for hours; it must not block other songs' native timing reads.
+                String occupied=job.mode().equals("ORIGINAL")?"'SUBMITTING','READING'":"'SUBMITTING','READING','POLLING'";
+                if(db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_job WHERE state IN ("+occupied+")",Integer.class)>0)return Optional.empty();
                 var today=Timestamp.from(LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant());
                 int used=db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_candidate WHERE created_at>=?",Integer.class,today);
                 double seconds=db.queryForObject("SELECT COALESCE(SUM(audio_seconds),0) FROM lyrics_preparation_candidate WHERE created_at>=?",Double.class,today);
@@ -198,8 +203,13 @@ public final class LyricsPreparation {
                 else finish(job,"READY",words);
             } else {
                 var content=archivedAudio==null||job.asset()==null?null:archivedAudio.apply(job.work(),job.asset());
-                String lyrics=job.mode().startsWith("ALIGN")?Objects.toString(job.alignment(),Objects.toString(job.lyrics(),"")):"";
-                var audio=new AudioTranscriptionProvider.Audio(job.audio(),lyrics,job.duration(),content==null?"audio/mpeg":content.contentType(),content==null?null:content.source()::open,AudioTranscriptionProvider.Audio.languageFor(job.lyrics()));
+                String lyrics=job.mode().startsWith("ALIGN")?Objects.toString(job.alignment(),Objects.toString(job.lyrics(),"")):provider.usesTranscriptMatching()?Objects.toString(job.lyrics(),""):"";
+                String url=job.audio();
+                if(provider.usesTranscriptMatching()){
+                    if(archivedAudioUrl==null||job.asset()==null)throw new AudioTranscriptionProvider.Rejected("ARCHIVED_AUDIO_URL_REQUIRED");
+                    url=archivedAudioUrl.apply(job.work(),job.asset());
+                }
+                var audio=new AudioTranscriptionProvider.Audio(url,lyrics,job.duration(),content==null?"audio/mpeg":content.contentType(),content==null?null:content.source()::open,AudioTranscriptionProvider.Audio.languageFor(job.lyrics()));
                 var result=provider.start(audio,id->{
                     if(db.update("UPDATE lyrics_preparation_job SET external_task_id=? WHERE source_key=? AND lease_token=?",id,job.source(),job.token())!=1)throw new IllegalStateException("歌词任务租约已失效");
                     db.update("UPDATE lyrics_preparation_candidate SET external_task_id=?,updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND attempt=?",id,job.source(),job.attempts()+1);
@@ -227,6 +237,17 @@ public final class LyricsPreparation {
         if(result.state().equals("PENDING")){reschedule(job,"POLLING",null,10);return;}
         if(result.state().equals("FAILED")){rejected(job,"TRANSCRIPTION_FAILED");return;}
         var provider=fallback(job);
+        if(provider.usesTranscriptMatching()){
+            if(!result.state().equals("READY")){finish(job,"REVIEW",List.of());return;}
+            if(result.durationSeconds()>0&&Math.abs(result.durationSeconds()-job.duration())>Math.max(1,job.duration()*.01)){
+                finish(job,"REVIEW",List.of());
+                db.update("UPDATE lyrics_preparation_job SET error_code='AUDIO_DURATION_MISMATCH' WHERE source_key=? AND request_key=?",job.source(),job.request());return;
+            }
+            var matched=AsrLyricsMatcher.match(job.lyrics(),result.words(),job.duration());
+            finish(job,matched.ready()?"READY":"REVIEW",matched.lines());
+            if(!matched.ready())db.update("UPDATE lyrics_preparation_job SET error_code=? WHERE source_key=? AND request_key=?",matched.reason(),job.source(),job.request());
+            return;
+        }
         if(!provider.supportsAlignment()) {finish(job,result.state(),result.words());return;}
         if(provider.providerId().startsWith("ark:")&&!modelTimestampsApproved){finish(job,"REVIEW",List.of());return;}
         boolean valid=result.state().equals("READY")&&LyricsTimingQuality.validTimes(result.words(),job.duration());
@@ -253,7 +274,7 @@ public final class LyricsPreparation {
         // Only a definite rejection can lead to a new bounded attempt. Model authorization is terminal.
         if(job.mode().equals("ORIGINAL")&&job.attempts()<1&&provider!=null&&provider.isConfigured()) {
             changeStage(job,firstFallback(job),null,code,true);
-        }else if(provider!=null&&!provider.supportsAlignment()&&job.attempts()<1&&!code.equals("PROVIDER_401")&&!code.equals("PROVIDER_402")&&!code.equals("PROVIDER_403"))reschedule(job,"PENDING",code,60);
+        }else if(provider!=null&&!provider.supportsAlignment()&&!provider.usesTranscriptMatching()&&job.attempts()<1&&!code.equals("PROVIDER_401")&&!code.equals("PROVIDER_402")&&!code.equals("PROVIDER_403"))reschedule(job,"PENDING",code,60);
         else { finish(job,"FAILED",List.of());db.update("UPDATE lyrics_preparation_job SET error_code=? WHERE source_key=?",code,job.source()); }
     }
     private void reschedule(Job job,String state,String error,int seconds) {

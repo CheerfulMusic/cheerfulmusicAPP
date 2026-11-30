@@ -68,6 +68,11 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
     public Selection select(String owner,String work,String asset,long version){works.get(owner,work);find(work,asset);if(!repository.select(work,asset,version))throw new DomainException("AUDIO_SELECTION_CONFLICT","当前歌曲版本已改变，请刷新后再选择。");return selection(owner,work);}
     public void keepOriginal(String owner,String work,String asset){works.get(owner,work);find(work,asset);repository.keepOriginal(work,asset);}
     public Content open(String owner,String work,String id){works.get(owner,work);return content(work,id);}
+    public Optional<String> temporaryReadUrl(String owner,String work,String asset,Instant expires){
+        works.get(owner,work);var stored=find(work,asset);
+        if(expires==null||expires.isBefore(Instant.now().plusSeconds(60))||expires.isAfter(Instant.now().plusSeconds(21600)))throw new IllegalArgumentException("临时音频链接有效期不合法");
+        return files.temporaryReadUrl(stored.storageKey(),expires);
+    }
     public MediaRef locate(String creator,String work,String id){works.get(creator,work);return ref(work,id);}
     public MediaRef ref(String work,String id){
         var stored=find(work,id);
