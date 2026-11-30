@@ -42,6 +42,21 @@
       ]
     },
     {
+      "controller": "FinalizedSongPublicationController",
+      "source": "com/qingfeng/music/server/web/app/FinalizedSongPublicationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/works/{work}/audio\")",
+        "@PostMapping(\"/{asset}/finalize-publication\")",
+        "@GetMapping(\"/finalize-publication\")",
+        "@DeleteMapping(\"/finalize-publication/{requestId}\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Confirm the exact song version and public scope on the work result page",
+        "Read or cancel the owner's publication while its cover is under review"
+      ]
+    },
+    {
       "controller": "SongMetricsController",
       "source": "com/qingfeng/music/server/operations/SongMetricsController.java",
       "mappingDeclarations": [

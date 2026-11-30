@@ -42,6 +42,13 @@ const artistSong=(v:unknown):v is Row=>obj(v)&&text(v.id)&&Number.isSafeInteger(
 const publicArtistSong=(v:unknown)=>artistSong(v)&&typeof v.hasCover==='boolean'&&(v.coverVersion===undefined||nullableText(v.coverVersion))&&(v.coverId===undefined||nullableText(v.coverId))
 const artistRelease=(v:unknown)=>artistSong(v)&&text(v.workId)&&text(v.assetId)&&nullableText(v.coverId)
   &&(v.onDiscover===undefined||typeof v.onDiscover==='boolean')
+const releaseSelection=(v:unknown):v is Row=>obj(v)&&typeof v.profileReady==='boolean'&&typeof v.published==='boolean'
+  &&(v.publicId===undefined||nullableText(v.publicId))&&(v.stageName===undefined||str(v.stageName))
+  &&(v.song===null||artistRelease(v.song))
+  &&(v.reopensSongs===undefined||typeof v.reopensSongs==='boolean')
+  &&(v.summitWork===undefined||typeof v.summitWork==='boolean')
+const finalizationIntent=(v:unknown)=>v===null||obj(v)&&text(v.requestId)&&text(v.assetId)
+  &&['WAITING_COVER','PUBLISH_QUEUED','COVER_REJECTED','COVER_CHANGED','RELEASE_CHANGED','PUBLISH_FAILED'].includes(String(v.state))
 const nonnegativeCount=(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>=0
 const rhymeEnding=(v:unknown)=>obj(v)&&text(v.word)&&text(v.sound)
 const rhymeCandidate=(v:unknown)=>obj(v)&&text(v.text)&&String(v.text).length<=160
@@ -159,12 +166,8 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
   if(!unified&&method==='DELETE')return myArtist(value)
   if(!unified&&method==='PUT')return artistRelease(value)
   return (unified?['PUT','POST','DELETE'].includes(method):method==='GET')
-    &&obj(value)&&typeof value.profileReady==='boolean'&&typeof value.published==='boolean'
-    &&(value.publicId===undefined||nullableText(value.publicId))&&(value.stageName===undefined||str(value.stageName))
-    &&(value.song===null||artistRelease(value.song))
+    &&releaseSelection(value)
     &&(!unified||typeof value.publicationPending==='boolean')
-    &&(value.reopensSongs===undefined||typeof value.reopensSongs==='boolean')
-    &&(value.summitWork===undefined||typeof value.summitWork==='boolean')
  }
  if(/^app\/artist-profile\/releases\/[^/]+\/discover$/.test(path))
   return method==='DELETE'?myArtist(value):method==='PUT'&&artistRelease(value)&&obj(value)&&value.onDiscover===true
@@ -223,6 +226,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/\/lyrics\/generate(?:-photo)?$/.test(path)&&method==='POST')return httpStatus===202?lyricReceipt(value):revision(value)
  if(/\/lyrics(?:\/[^/]+(?:\/confirm)?)?$/.test(path)||/\/lyrics\/generate$/.test(path))return method==='GET'&&path.endsWith('/lyrics')?list(value,revision):revision(value)
  if(/\/audio\/[^/]+\/note$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&str(value.note)&&num(value.noteVersion)&&value.id===path.split('/').at(-2)
+ if(/^app\/works\/[^/]+\/audio\/finalize-publication(?:\/[^/]+)?$/.test(path))
+  return ['GET','DELETE'].includes(method)&&obj(value)&&finalizationIntent(value.intent)
+ if(/^app\/works\/[^/]+\/audio\/[^/]+\/finalize-publication$/.test(path))
+  return method==='POST'&&obj(value)&&asset(value.asset)&&obj(value.asset)&&text(value.asset.finalizedTitle)
+    &&value.asset.id===path.split('/').at(-2)&&releaseSelection(value.publication)&&finalizationIntent(value.intent)
  if(/^app\/works\/[^/]+\/audio\/[^/]+$/.test(path)&&method==='DELETE')return obj(value)&&value.deleted===true&&value.assetId===path.split('/').at(-1)
  if(/\/audio\/selection$/.test(path))return obj(value)&&num(value.version)&&(value.assetId===null?value.asset===null:asset(value.asset)&&obj(value.asset)&&value.asset.id===value.assetId)
  if(/\/audio$/.test(path))return method==='GET'?list(value,asset):asset(value)

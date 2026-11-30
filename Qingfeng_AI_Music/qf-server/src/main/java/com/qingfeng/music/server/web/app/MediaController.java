@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.web.app;
 import com.qingfeng.music.media.api.MediaApi;
+import com.qingfeng.music.server.artist.FinalizedSongPublication;
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import com.qingfeng.music.server.web.AudioResponse;
 import com.qingfeng.music.server.web.MediaCdnSigner;
@@ -18,8 +19,10 @@ public class MediaController {
  private final MediaApi media;
  private final MediaCdnSigner signer;
  private final com.qingfeng.music.server.download.DownloadEntitlements downloads;
+ private final FinalizedSongPublication publications;
  @org.springframework.beans.factory.annotation.Autowired
- public MediaController(MediaApi media,MediaCdnSigner signer,com.qingfeng.music.server.download.DownloadEntitlements downloads){this.media=media;this.signer=signer;this.downloads=downloads;}
+ public MediaController(MediaApi media,MediaCdnSigner signer,com.qingfeng.music.server.download.DownloadEntitlements downloads,FinalizedSongPublication publications){this.media=media;this.signer=signer;this.downloads=downloads;this.publications=publications;}
+ public MediaController(MediaApi media,MediaCdnSigner signer,com.qingfeng.music.server.download.DownloadEntitlements downloads){this(media,signer,downloads,null);}
  public MediaController(MediaApi media,MediaCdnSigner signer){this(media,signer,null);}
  public record DownloadStatus(boolean unlocked,long price){}
  @GetMapping("/{asset}/download") public DownloadStatus downloadStatus(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){String owner=downloads.verifiedOwner(creator);media.get(owner,work,asset);return new DownloadStatus(downloads.unlocked(owner,work),com.qingfeng.music.server.download.DownloadEntitlements.PRICE);}
@@ -33,7 +36,7 @@ public class MediaController {
  @PostMapping("/{asset}/finalize")
  public MediaApi.Asset finalizeVersion(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,
      @PathVariable String asset,@jakarta.validation.Valid @RequestBody FinalizeRequest request){
-  return media.finalizeVersion(creator.id(),work,asset,request.version(),request.workVersion(),request.title());
+  return publications.finalizePrivately(creator.id(),work,asset,request.version(),request.workVersion(),request.title());
  }
  public record DeletedVersion(boolean deleted,String assetId){}
  @DeleteMapping("/{asset}") public DeletedVersion delete(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){media.deleteVersion(creator.id(),work,asset);return new DeletedVersion(true,asset);}

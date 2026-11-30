@@ -234,6 +234,7 @@ public class ArtistProfileService {
         db.update("UPDATE artist_profile SET published=? WHERE creator_id=?", publish, creator);
         if (!publish) {
             cancelPendingPublications(creator, null);
+            FinalizedSongPublication.cancelOutstanding(db, creator, null);
             db.update("""
                     UPDATE artist_song_release SET discover_published_at=NULL,discover_featured=FALSE
                     WHERE creator_id=? AND discover_published_at IS NOT NULL
@@ -279,16 +280,22 @@ public class ArtistProfileService {
     public ReleaseSelection publishEverywhere(String creator, String work, String asset, String cover, String title,
                                               String stageName) {
         lockCreator(creator);
+        publishConfirmedVersion(creator, work, asset, cover, title, stageName);
+        FinalizedSongPublication.cancelOutstanding(db, creator, work);
+        return selection(creator, work);
+    }
+
+    void publishConfirmedVersion(String creator, String work, String asset, String cover, String title, String stageName) {
         prepareStageName(creator, stageName);
         publishEverywhere(creator, work, asset, cover, title, true);
         cancelPendingPublications(creator, work);
-        return selection(creator, work);
     }
 
     @Transactional
     public ReleaseSelection makePrivate(String creator, String work) {
         lockCreator(creator);
         cancelPendingPublications(creator, work);
+        FinalizedSongPublication.cancelOutstanding(db, creator, work);
         if (ownerRelease(creator, work).isPresent()) removeSong(creator, work);
         return selection(creator, work);
     }
@@ -366,9 +373,11 @@ public class ArtistProfileService {
 
     @Transactional
     public Release publishSong(String creator, String work, String assetId, String coverId, String title) {
+        lockCreator(creator);
         var profile = requireOwnerProfile(creator);
         requireStageName(profile.stageName());
         var source = media.locate(creator, work, assetId);
+        FinalizedSongPublication.requireCoverReady(db, creator, work);
         // Serialize publishing with version removal, after media.locate has verified ownership.
         if (db.queryForList("SELECT m.id FROM media_asset m LEFT JOIN media_asset_annotation v ON v.asset_id=m.id WHERE m.work_id=? AND m.id=? AND v.deleted_at IS NULL FOR UPDATE", work, assetId).isEmpty())
             throw new DomainException("MEDIA_NOT_FOUND", "歌曲版本已删除，请选择其他版本。");
@@ -398,7 +407,9 @@ public class ArtistProfileService {
 
     @Transactional
     public void removeSong(String creator, String work) {
+        lockCreator(creator);
         var profile = requireOwnerProfile(creator);
+        FinalizedSongPublication.cancelOutstanding(db, creator, work);
         db.update("""
                 UPDATE artist_song_release SET show_on_profile=FALSE,version=version+1,
                     discover_published_at=NULL,discover_featured=FALSE
@@ -425,6 +436,7 @@ public class ArtistProfileService {
             throw new DomainException("ARTIST_HOME_REQUIRED", "请先公开歌手主页，再发布到广场。");
         }
         var song = ownerRelease(creator, work).orElseThrow(ArtistProfileService::missing);
+        FinalizedSongPublication.requireCoverReady(db, creator, work);
         if (song.version() != version) {
             throw new DomainException("ARTIST_RELEASE_CHANGED", "主页上的歌曲版本已更新，请重新确认后发布。");
         }
@@ -444,6 +456,7 @@ public class ArtistProfileService {
         lockCreator(creator);
         requireOwnerProfile(creator);
         var song = ownerRelease(creator, work).orElseThrow(ArtistProfileService::missing);
+        FinalizedSongPublication.cancelOutstanding(db, creator, work);
         db.update("UPDATE artist_song_release SET discover_published_at=NULL,discover_featured=FALSE WHERE id=?", song.id());
         summitStorage.updatePublication(work, null);
         return ownerView(findOwner(creator, false).orElseThrow());

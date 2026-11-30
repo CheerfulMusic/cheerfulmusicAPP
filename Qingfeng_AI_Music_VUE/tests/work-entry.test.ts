@@ -6,7 +6,7 @@ import type {AudioAsset,Revision} from '../src/modules/works/api/detail'
 const api=vi.hoisted(()=>({
  work:vi.fn(),tasks:vi.fn(),system:vi.fn(),quick:vi.fn(),audio:vi.fn(),selection:vi.fn(),usage:vi.fn(),revision:vi.fn(),
  push:vi.fn(),replace:vi.fn(),paid:vi.fn(),retryArchive:vi.fn(),preflight:vi.fn(),prepareLyrics:vi.fn(),audioReference:vi.fn(),
- publication:vi.fn(),publish:vi.fn(),covers:vi.fn(),restoreRemake:vi.fn(),finalize:vi.fn(),saveRevision:vi.fn(),lyricsReady:false,lyricsNeedSave:false,authenticated:false,
+ publication:vi.fn(),publish:vi.fn(),covers:vi.fn(),restoreRemake:vi.fn(),finalize:vi.fn(),finalizeAndPublish:vi.fn(),intent:vi.fn(),reviews:vi.fn(),saveRevision:vi.fn(),lyricsReady:false,lyricsNeedSave:false,authenticated:false,
  route:{params:{id:'work-a'},query:{}} as {params:{id:string};query:Record<string,string|undefined>},
 }))
 vi.mock('vue-router',()=>({useRoute:()=>reactive(api.route),useRouter:()=>({push:api.push,replace:api.replace}),onBeforeRouteLeave:vi.fn(),onBeforeRouteUpdate:vi.fn()}))
@@ -15,7 +15,8 @@ vi.mock('../src/shared/http/system',()=>({getSystemInfo:api.system}))
 vi.mock('../src/modules/artist/api/artist',async original=>({...await original<typeof import('../src/modules/artist/api/artist')>(),getSongPublication:api.publication,publishSongEverywhere:api.publish}))
 vi.mock('../src/shared/identity/account-state',()=>({accountState:{get value(){return {authenticated:api.authenticated}}}}))
 vi.mock('../src/shared/http/api-client',async original=>({...await original<typeof import('../src/shared/http/api-client')>(),currentCreatorId:()=> 'fixture-owner'}))
-vi.mock('../src/modules/works/api/detail',async original=>({...await original<typeof import('../src/modules/works/api/detail')>(),listTasks:api.tasks,listAudio:api.audio,getUsage:api.usage,getRevision:api.revision,submitTask:api.paid,retryTaskArchive:api.retryArchive,preflightGeneration:api.preflight,audioReferenceAvailable:api.audioReference,finalizeAudioVersion:api.finalize,saveRevision:api.saveRevision}))
+vi.mock('../src/modules/works/api/detail',async original=>({...await original<typeof import('../src/modules/works/api/detail')>(),listTasks:api.tasks,listAudio:api.audio,getUsage:api.usage,getRevision:api.revision,submitTask:api.paid,retryTaskArchive:api.retryArchive,preflightGeneration:api.preflight,audioReferenceAvailable:api.audioReference,finalizeAudioVersion:api.finalize,finalizeAndPublishAudio:api.finalizeAndPublish,getFinalizationPublication:api.intent,saveRevision:api.saveRevision}))
+vi.mock('../src/shared/http/image-reviews',async original=>({...await original<typeof import('../src/shared/http/image-reviews')>(),getImageReviews:api.reviews}))
 vi.mock('../src/modules/works/model/remake-settings',()=>({restoreRemakeSettings:api.restoreRemake}))
 vi.mock('../src/modules/works/api/section-edits',()=>({getAudioSelection:api.selection,selectAudio:api.paid}))
 vi.mock('../src/modules/works/api/covers',()=>({loadCovers:api.covers,coverUrl:(_work:string,id?:string)=>id?`/covers/${id}`:undefined}))
@@ -69,6 +70,8 @@ beforeEach(()=>{
  Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value(){this.open=false;this.dispatchEvent(new Event('close'))}})
  api.covers.mockRejectedValue(new Error('offline'))
  api.publication.mockResolvedValue(privateState)
+ api.intent.mockResolvedValue(null)
+ api.reviews.mockResolvedValue([])
  api.preflight.mockResolvedValue({notice:''})
  api.prepareLyrics.mockResolvedValue(confirmed)
  api.paid.mockResolvedValue({id:'new-task',status:'QUEUED'})
@@ -226,7 +229,8 @@ it('confirms the exact version, then resumes a separate draft from that recordin
  expect(dialog.open).toBe(true)
  expect(dialog.textContent).toContain(`${confirmed.title} · 版本 2`)
  expect(api.finalize).not.toHaveBeenCalled()
- dialog.querySelector('form')!.dispatchEvent(new Event('submit',{cancelable:true}))
+ const keepPrivate=[...dialog.querySelectorAll('button')].find(button=>button.textContent?.trim()==='仅定稿，保持私密')!
+ keepPrivate.click()
  await flush()
  expect(api.finalize).toHaveBeenCalledExactlyOnceWith('work-a','audio-a',2,1,confirmed.title)
  expect(document.querySelector('.finalize-result')).toBeNull()
@@ -247,6 +251,38 @@ it('confirms the exact version, then resumes a separate draft from that recordin
  await flush()
  expect(api.saveRevision).toHaveBeenCalledExactlyOnceWith('work-a',1,confirmed.title,'新版歌词',confirmed.id)
  expect(api.paid).toHaveBeenCalledExactlyOnceWith('work-a','new-lyrics',expect.any(String),{scope:'private'},false)
+})
+
+it('confirms both versions before scheduling publication while the chosen cover is pending',async()=>{
+ const previous={...audio,id:'audio-old',versionNumber:1,finalizedTitle:'原版本'}
+ const recording={...audio,generationTaskId:'photo-task',versionNumber:2,finalizationRequired:true}
+ const publicState={...privateState,published:true,song:{assetId:previous.id,version:7,title:'原版本',coverId:null,onDiscover:true}}
+ const awaiting={requestId:'request',assetId:recording.id,state:'WAITING_COVER'}
+ api.authenticated=true
+ api.audio.mockResolvedValue([recording,previous])
+ api.selection.mockResolvedValue({asset:recording,version:1})
+ api.tasks.mockResolvedValue([{id:'photo-task',status:'SUCCEEDED',assetId:recording.id,revisionId:confirmed.id,title:confirmed.title}])
+ api.revision.mockResolvedValue(confirmed)
+ api.publication.mockResolvedValue(publicState)
+ api.reviews.mockResolvedValue([{kind:'SONG_COVER',status:'PENDING'}])
+ api.finalizeAndPublish.mockImplementation(async()=>{
+  api.intent.mockResolvedValue(awaiting)
+  return {asset:{...recording,finalizedTitle:confirmed.title},publication:publicState,intent:awaiting}
+ })
+ mount();await flush()
+ document.querySelector<HTMLButtonElement>('.finalize-result')!.click()
+ await flush()
+ const dialog=document.querySelector<HTMLDialogElement>('dialog[aria-labelledby="finalize-song-heading"]')!
+ expect(dialog.textContent).toContain(`将广场展示从「原版本 · 版本 1」替换为「${confirmed.title} · 版本 2」。`)
+ expect(dialog.textContent).toContain('封面正在审核，通过后会自动发布到广场。')
+ dialog.querySelector('form')!.dispatchEvent(new Event('submit',{cancelable:true}))
+ await flush()
+ expect(api.finalizeAndPublish).toHaveBeenCalledExactlyOnceWith('work-a',recording.id,{
+  version:2,workVersion:1,title:confirmed.title,requestId:expect.any(String),previousAssetId:previous.id,previousReleaseVersion:7,stageName:undefined,
+ })
+ expect(api.finalize).not.toHaveBeenCalled()
+ expect(document.querySelector('.finalization-notice')?.textContent).toContain('已定稿，等待封面审核')
+ expect(document.querySelector('#song-result')?.textContent).toContain('广场展示版本 1')
 })
 
 it.each(['试听页','我的音乐'])('requires confirmation to publish the selected version from %s',async entry=>{

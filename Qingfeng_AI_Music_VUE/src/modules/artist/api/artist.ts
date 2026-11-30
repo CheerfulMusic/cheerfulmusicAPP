@@ -45,7 +45,7 @@ export interface SongPublication {
   title: string
 }
 
-interface ReleaseSelection {
+export interface ReleaseSelection {
   profileReady: boolean
   published: boolean
   publicId?: string | null
