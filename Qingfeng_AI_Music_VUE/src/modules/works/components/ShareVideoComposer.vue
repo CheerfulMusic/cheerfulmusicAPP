@@ -143,7 +143,7 @@ function focusControls() {
   panel.value?.scrollIntoView?.({ block: 'nearest' })
   panel.value?.querySelector('h3')?.focus({ preventScroll: true })
 }
-defineExpose({ send, focusControls })
+defineExpose({ focusControls })
 onBeforeUnmount(() => {
   alive = false
   ++turn
