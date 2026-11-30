@@ -12,9 +12,6 @@
 .language-switch button.selected,.language-switch a.selected { color:var(--ink); font-weight:700; }
 .language-switch > span { color:var(--muted); }
 .app-header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-html[lang="en"] .consumer-header-inner { gap:20px; }
-html[lang="en"] .consumer-navigation { gap:24px; }
-html[lang="en"] .consumer-header-actions { gap:17px; }
 html[lang="en"] .consumer-shell .p-intro h1 { font-size:clamp(36px,4.1vw,56px); line-height:1.15; letter-spacing:-1.8px; }
 html[lang="en"] .p-intro-description { max-width:390px; line-height:1.8; }
 html[lang="en"] .p-intro-description br { display:none; }
@@ -35,15 +32,10 @@ html[lang="en"] .actions { flex-wrap:wrap; }
 html[lang="en"] .work-overview .button { white-space:normal; }
 html[lang="en"] .draft-aside h2 { line-height:1.4; }
 @media(min-width:881px) and (max-width:1100px) {
-  html[lang="en"] .consumer-header-inner { width:calc(100% - 40px); gap:16px; }
-  html[lang="en"] .consumer-navigation { gap:16px; }
-  html[lang="en"] .consumer-header-actions { gap:12px; }
   html[lang="en"] .consumer-create { padding-inline:15px; }
   html[lang="en"] .brand-logo-type strong { font-size:16px; }
 }
 @media(max-width:600px) {
-  html[lang="en"] .consumer-header-inner { gap:10px; }
-  html[lang="en"] .consumer-header-actions { gap:8px; }
   html[lang="en"] .consumer-shell .p-intro h1 { font-size:40px; letter-spacing:-1.4px; }
   html[lang="en"] .p-invitation { font-size:11px; }
   html[lang="en"] .consumer-shell .p-gallery-heading h2 { font-size:26px; }

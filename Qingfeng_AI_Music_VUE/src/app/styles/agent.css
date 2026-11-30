@@ -15,8 +15,6 @@ nav.consumer-navigation a.agent-nav-link {
   transition: transform .18s ease, box-shadow .18s ease;
 }
 nav.consumer-navigation a.agent-nav-link:hover { transform: translateY(-1px); box-shadow: 0 8px 20px #6a5acd2b; }
-nav.consumer-navigation a.agent-nav-link.is-active { border-color: #9c88ee; box-shadow: 0 0 0 2px #b6a6f23d, 0 6px 18px #6a5acd26; }
-nav.consumer-navigation a.agent-nav-link.is-active::after { display: none; }
 nav.consumer-navigation a.agent-nav-link > svg { width: 17px; height: 17px; flex: 0 0 17px; }
 .agent-nav-new {
   position: absolute;
@@ -43,7 +41,6 @@ nav.consumer-navigation a.agent-nav-link > svg { width: 17px; height: 17px; flex
 }
 .has-preview .consumer-shell.agent-shell { --agent-chrome: 185px; }
 @media (max-width: 700px) { .has-preview .consumer-shell.agent-shell { --agent-chrome: 250px; } }
-.agent-shell .consumer-header { background: #fffaf8f0; border-bottom: 1px solid #f5e2d7; }
 .consumer-shell.agent-shell .workspace { width: 100%; max-width: none; min-height: 0; padding: 0; }
 .agent-shell .site-footer { display: none; }
 /* Agent 页贴底排版；但播放器是 fixed 悬浮层，出现时必须让出同等高度，否则会压住右栏操作。 */
