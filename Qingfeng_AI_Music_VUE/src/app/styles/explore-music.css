@@ -52,7 +52,7 @@
 .playlist-explore .explore-footer .p-button { min-width:165px; justify-content:center; font-size:15px; }
 .playlist-explore button:focus-visible,.playlist-dialog button:focus-visible,.playlist-dialog a:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
 
-.playlist-dialog { --ink:#26211f; --muted:#79685f; --line:#eaded9; --accent:#ff432e; --accent-text:#bd3825; --accent-soft:#fff0e8; position:relative; width:min(720px,calc(100vw - 32px)); max-height:90svh; margin:auto; padding:28px; overflow:hidden; border:1px solid var(--line); border-radius:24px; background:#fffaf8; color:var(--ink); box-shadow:0 24px 80px #29161026; }
+.playlist-dialog { --ink:#26211f; --muted:#79685f; --line:#eaded9; --accent:#ff432e; --accent-text:#bd3825; --accent-soft:#fff0e8; position:fixed; inset:0; width:min(720px,calc(100vw - 32px)); max-height:90svh; margin:auto; padding:28px; overflow:hidden; border:1px solid var(--line); border-radius:24px; background:#fffaf8; color:var(--ink); box-shadow:0 24px 80px #29161026; }
 .playlist-dialog::backdrop { background:#30201b66; backdrop-filter:blur(4px); }
 html:has(.playlist-dialog[open]) { overflow:hidden; }
 .playlist-close { position:absolute; top:12px; right:12px; display:grid; place-items:center; width:40px; height:40px; border-radius:50%; background:#f3eeea; color:var(--ink); font-size:26px; }
