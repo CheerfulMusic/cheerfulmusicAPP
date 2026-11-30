@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { layoutDiff, layoutHasVisibleItems, move, placementVersion, slotLabel } from '../src/model.ts'
+import { layoutDiff, layoutHasVisibleItems, move, placementVersion, publicSongMediaUrl, slotLabel } from '../src/model.ts'
+
+test('uses the public site for published song artwork and audio on the hosted admin', () => {
+  const cover = '/api/public/artists/artist-id/songs/song-id/3/cover?v=5'
+  const audio = '/api/public/artists/artist-id/songs/song-id/3/audio'
+  assert.equal(publicSongMediaUrl(cover, 'admin.cheerfulmusic.com'), 'https://cheerfulmusic.com' + cover)
+  assert.equal(publicSongMediaUrl(audio, 'admin.cheerfulmusic.com', 'https://preview.example.com'), 'https://preview.example.com' + audio)
+  assert.equal(publicSongMediaUrl(cover, '127.0.0.1'), cover)
+  const uploadedCover = '/api/admin/catalog/uploads/upload-id/cover?v=1'
+  assert.equal(publicSongMediaUrl(uploadedCover, 'admin.cheerfulmusic.com'), uploadedCover)
+  const cdnCover = 'https://cdn.example.com/song.jpg'
+  assert.equal(publicSongMediaUrl(cdnCover, 'admin.cheerfulmusic.com'), cdnCover)
+})
 
 test('moves a row without changing the original and ignores invalid moves', () => {
   const items = ['a', 'b', 'c']

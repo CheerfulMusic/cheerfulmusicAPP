@@ -1,4 +1,6 @@
-import type { AccessEmployee, AccessRole, AccessSnapshot, AuditPage } from './model'
+import { publicSongMediaUrl } from './model'
+import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
+import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
 import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, Track, Version } from './model'
 
 export class RequestError extends Error {
@@ -33,6 +35,14 @@ export function serverClient(): OperationsClient {
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   const review = (id: string) => '/image-reviews/' + encodeURIComponent(id)
   const librarySong = (id: string) => '/catalog/library/' + encodeURIComponent(id)
+  const previewUrl = (path: string) => publicSongMediaUrl(path, window.location.hostname,
+    import.meta.env.VITE_EDITORIAL_SOURCE_ORIGIN || undefined)
+  function previewMedia<T extends { cover: string; audio: string }>(track: T): T {
+    return { ...track, cover: track.cover === '/media/brand-cover-light.svg' ? brandCover : previewUrl(track.cover),
+      audio: previewUrl(track.audio) }
+  }
+  const previewAudience = (audience: AudienceReview | null) =>
+    audience && { ...audience, entries: audience.entries.map(previewMedia) }
   return {
     async session() {
       const session = await call<{ employee: Employee; csrfToken: string; distributionAcceptance?: boolean }>('/session')
@@ -72,8 +82,8 @@ export function serverClient(): OperationsClient {
       },
     },
     placements: () => call<Placement[]>('/placements'),
-    search: (q, placement = '') => call<Track[]>('/catalog/tracks?' + new URLSearchParams({ q, placement })),
-    resolve: (refs: Ref[]) => call<Track[]>('/catalog/resolve', 'POST', refs),
+    search: async (q, placement = '') => (await call<Track[]>('/catalog/tracks?' + new URLSearchParams({ q, placement }))).map(previewMedia),
+    resolve: async (refs: Ref[]) => (await call<Track[]>('/catalog/resolve', 'POST', refs)).map(previewMedia),
     uploadSong(song) {
       const body = new FormData()
       for (const [key, value] of Object.entries(song)) body.set(key, value)
@@ -88,11 +98,15 @@ export function serverClient(): OperationsClient {
     carouselImageUrl: (id) => '/api/admin/carousel/banner-images/' + encodeURIComponent(id),
     save: (key: string, version: Version, layout: Layout) => call<Placement>(placement(key) + '/draft', 'PUT', { ...version, layout }),
     importBaseline: (key, revision, layout) => call<Placement>(placement(key) + '/import', 'POST', { expectedDraftRevision: revision, layout }),
-    publicationCheck: (key, version, targetVersion) => call<PublicationReview>(placement(key) + '/publication-check?' +
-      new URLSearchParams({
-        expectedDraftRevision: String(version.expectedDraftRevision), expectedPublishedVersion: String(version.expectedPublishedVersion),
+    async publicationCheck(key, version, targetVersion) {
+      const params = new URLSearchParams({
+        expectedDraftRevision: String(version.expectedDraftRevision),
+        expectedPublishedVersion: String(version.expectedPublishedVersion),
         ...(targetVersion == null ? {} : { targetVersion: String(targetVersion) }),
-      })),
+      })
+      const review = await call<PublicationReview>(placement(key) + '/publication-check?' + params)
+      return { ...review, invited: previewAudience(review.invited), guest: previewAudience(review.guest) }
+    },
     publish: (key, version, requestId, targetVersion, confirmEmpty) => call<Release>(
       placement(key) + (targetVersion == null ? '/publish' : '/restore'), 'POST', { ...version, requestId, targetVersion, confirmEmpty }),
     history: (key, page = 0) => call<Release[]>(placement(key) + '/releases?page=' + page),
