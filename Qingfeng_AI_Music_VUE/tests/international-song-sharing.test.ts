@@ -32,12 +32,16 @@ describe('international share destinations', () => {
     expect(new URL(ios.x).origin).toBe('https://x.com')
     expect(new URL(new URL(ios.x).searchParams.get('url')!).searchParams.get('card')).toBe('x')
     expect(new URL(ios.email).searchParams.get('body')).toContain(payload.url)
-    expect(internationalAppShareRoute('youtube', payload, 'desktop').href).toBe('https://studio.youtube.com/')
+    expect(internationalAppShareRoute('youtube', payload, 'desktop').href).toBe('https://www.youtube.com/upload')
   })
 
   it('targets Android apps with explicit web fallbacks where available', () => {
     expect(internationalShareClient('Mozilla (Android 15) Chrome/140.0')).toBe('android')
     expect(internationalShareClient('Mozilla (Macintosh) Safari/605.1', true)).toBe('ios')
+    const youtube = internationalAppShareRoute('youtube', payload, 'android', true)
+    expect(youtube.href).toContain('intent://www.youtube.com/upload#Intent;')
+    expect(youtube.href).toContain('S.browser_fallback_url=https%3A%2F%2Fwww.youtube.com%2Fupload;')
+    expect(youtube.fallback).toBe('https://www.youtube.com/upload')
     const instagram = internationalAppShareRoute('instagram', payload, 'android', true)
     expect(instagram.href).toBe('intent://www.instagram.com/#Intent;scheme=https;package=com.instagram.android;S.browser_fallback_url=https%3A%2F%2Fwww.instagram.com%2F;end')
     const x = internationalAppShareRoute('x', payload, 'android', true)
