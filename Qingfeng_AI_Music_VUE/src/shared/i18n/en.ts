@@ -2359,6 +2359,8 @@ export const english: Record<string, string> = {
   '分享快拍图片': 'Share Story image',
   '在系统分享菜单选择 Instagram 快拍。进入编辑界面后，可以用链接贴纸添加歌曲链接。': 'Choose Instagram Stories in the share sheet. Add the song link with a Link sticker in the editor.',
   '打开 Instagram': 'Open Instagram',
+  '发给 IG 好友': 'Send to IG friends',
+  '歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。': 'Song link copied. Choose a friend on Instagram, then paste and send it.',
   '保存图片后上传到 Instagram 快拍，再用链接贴纸添加歌曲链接。': 'Save the image and upload it to your Instagram Story. Add the song link with a Link sticker.',
   '分享菜单': 'Sharing menu',
   '打开收听页': 'Open listening page',

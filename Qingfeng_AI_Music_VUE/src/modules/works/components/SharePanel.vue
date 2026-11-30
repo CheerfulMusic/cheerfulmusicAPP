@@ -69,7 +69,7 @@ const cardMode = ref<'share' | 'instagram'>('share')
 const videoMode = ref(false), videoTarget = ref<InternationalShareChannel>()
 const fallbackChannel = ref<InternationalShareChannel>()
 const videoComposer = ref<InstanceType<typeof ShareVideoComposer>>()
-const cardCopyStatus = ref<'copied' | 'manual'>()
+const cardCopyStatus = ref<'copied' | 'instagram' | 'manual'>()
 let cardGeneration = 0
 type PosterPurpose = 'download' | 'customize'
 const posterPurpose = ref<PosterPurpose>('download')
@@ -394,13 +394,13 @@ function focusCardControls() {
     shareCardHeading.value?.focus({ preventScroll: true })
   })
 }
-async function copyForShareCard() {
+async function copyForShareCard(success: 'copied' | 'instagram' = 'copied') {
   if (!checkLink()) return
   const address = shareLink.value, card = cardGeneration, mode = cardMode.value
   const current = () => card === cardGeneration && cardMode.value === mode && shareLink.value === address && valid()
   const copied = await copyInternationalShareLink(address, cardCopyInput.value ?? linkInput.value, current)
   if (!current()) return
-  cardCopyStatus.value = copied ? 'copied' : 'manual'
+  cardCopyStatus.value = copied ? success : 'manual'
   if (!copied) {
     await nextTick()
     if (current()) { cardCopyInput.value?.focus(); cardCopyInput.value?.select() }
@@ -720,7 +720,10 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
                 :href="shareCard.url" :download="shareCardFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('下载图片') }}</a>
               <button v-if="shareCard" type="button" class="international-secondary"
-                @click="copyForShareCard">{{ t('复制歌曲链接') }}</button>
+                @click="copyForShareCard()">{{ t('复制歌曲链接') }}</button>
+              <a class="international-secondary" href="https://www.instagram.com/direct/new/"
+                target="_blank" rel="noopener noreferrer"
+                @click="checkLink() ? copyForShareCard('instagram') : $event.preventDefault()">{{ t('发给 IG 好友') }}</a>
             </div>
             <p v-if="shareCard && (cardMode === 'instagram' || insideWechat)" class="international-story-guide">{{ t('也可以长按图片保存。') }}</p>
             <p v-if="cardMode === 'instagram' && shareCard && !cardShareData && instagramHref" class="international-story-guide">
@@ -728,6 +731,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
                 rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('打开 Instagram') }}</a>
             </p>
             <p v-if="cardCopyStatus === 'copied'" role="status">{{ t('复制成功') }}</p>
+            <p v-else-if="cardCopyStatus === 'instagram'" role="status">{{ t('歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。') }}</p>
             <template v-else-if="cardCopyStatus === 'manual'">
               <p role="status">{{ t('请选中链接手动复制。') }}</p>
               <input ref="cardCopyInput" :value="shareLink" :aria-label="t('歌曲分享链接')"
