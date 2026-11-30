@@ -192,9 +192,10 @@ describe('share panel state and poster lifecycle', () => {
     expect(composer.textContent).toContain('15 秒试听')
     expect(button('重试', composer)).toBeUndefined()
   })
-  it('offers the WeChat QR and clears it when switching to YouTube', async () => {
+  it.each(['Macintosh; Intel Mac OS X', 'X11; Linux x86_64'])('offers the WeChat QR on %s and clears it when switching to YouTube', async userAgent => {
+    const share = vi.fn().mockResolvedValue(undefined)
     const writeText = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    vi.stubGlobal('navigator', { userAgent, share, clipboard: { writeText } })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
     expect(mocks.create).not.toHaveBeenCalled()
@@ -210,6 +211,7 @@ describe('share panel state and poster lifecycle', () => {
     mocks.qr.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve }))
     expect(clickChannel('wechat')).toBe(false)
     await flush()
+    expect(share).not.toHaveBeenCalled()
     expect(mocks.qr).toHaveBeenCalledWith(url, 'friend')
     expect(clickChannel('youtube')).toBe(true)
     await flush()
@@ -230,11 +232,12 @@ describe('share panel state and poster lifecycle', () => {
     }))
     expect(document.querySelector('.international-share-card-image')?.getAttribute('src')).toBe('blob:share-card')
   })
-  it('offers the signed song QR and explicit desktop handoff without launching an empty chat', async () => {
+  it('offers the song QR and explicit Windows WeChat handoff even when system sharing is available', async () => {
     const assign = vi.fn()
+    const share = vi.fn().mockResolvedValue(undefined)
     let deny!: (error: Error) => void
     const writeText = vi.fn(() => new Promise<void>((_, reject) => { deny = reject }))
-    vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0', clipboard: { writeText } })
+    vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0', share, clipboard: { writeText } })
     const clientWindow = { location: { assign }, cheerfulWechat: undefined }
     runInNewContext(readFileSync('public/brand/wechat-handoff.js', 'utf8'), {
       navigator, window: clientWindow, location: clientWindow.location, URL,
@@ -246,6 +249,8 @@ describe('share panel state and poster lifecycle', () => {
     const url = new URL('/song/' + token + '#share-friend', location.origin).href
     expect(clickChannel('wechat')).toBe(false)
     await flush()
+    expect(share).not.toHaveBeenCalled()
+    expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(shareLink()?.value, 'friend')
     expect(assign).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
     expect(mocks.createVideo).not.toHaveBeenCalled()
@@ -293,9 +298,9 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.qr).not.toHaveBeenCalled()
     expect(document.querySelector('#wechat-friend-guide')).toBeNull()
   })
-  it('shows the WeChat QR when system sharing fails', async () => {
+  it('shows the WeChat QR when mobile system sharing fails', async () => {
     const share = vi.fn().mockRejectedValue(new Error('unavailable'))
-    vi.stubGlobal('navigator', { userAgent: 'Windows NT', share })
+    vi.stubGlobal('navigator', { userAgent: 'Android', share })
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
     clickChannel('wechat'); await flush()

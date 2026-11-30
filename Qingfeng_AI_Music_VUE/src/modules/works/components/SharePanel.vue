@@ -91,6 +91,7 @@ function channelHref(channel: (typeof channelRoutes.value)[number]) {
   return insideWechat ? wechatShareEntry(shareLink.value, 'friend') : '#wechat-friend-guide'
 }
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
+const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
@@ -524,7 +525,7 @@ async function chooseWechat(event: MouseEvent) {
     } finally { if (turn === generation) sharing.value = false }
     return
   }
-  if (hasSystemShare) {
+  if (canUseMobileShareSheet) {
     sharing.value = true
     const request = qrRequest
     try {
@@ -760,7 +761,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         <ShareVideoComposer v-if="videoMode && asset && track" id="share-video-composer"
           :key="song.songId" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat" />
-        <button v-if="platform.kind === 'web' && hasSystemShare && !destination" class="wechat-qr-entry"
+        <button v-if="canUseMobileShareSheet && !destination" class="wechat-qr-entry"
           type="button" :disabled="sharing" @click="showWechatGuide">{{ t('微信扫码发送歌曲卡片') }}</button>
         <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">
           <div>
