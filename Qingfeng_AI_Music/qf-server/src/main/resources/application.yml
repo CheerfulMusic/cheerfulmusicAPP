@@ -17,8 +17,8 @@ spring:
     default: mysql
   servlet:
     multipart:
-      max-file-size: 20MB
-      max-request-size: 21MB
+      max-file-size: 80MB
+      max-request-size: 81MB
 server:
   servlet:
     session:

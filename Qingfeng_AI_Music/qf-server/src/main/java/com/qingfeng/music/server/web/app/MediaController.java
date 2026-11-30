@@ -11,11 +11,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartFile;
 
 @RestController @Profile({"mysql","test"})
 @RequestMapping("/api/app/works/{work}/audio")
 public class MediaController {
+ private static final long MAX_UPLOAD_BYTES = 20L * 1024 * 1024;
  private final MediaApi media;
  private final MediaCdnSigner signer;
  private final com.qingfeng.music.server.download.DownloadEntitlements downloads;
@@ -43,7 +45,11 @@ public class MediaController {
  @GetMapping("/selection") public MediaApi.Selection selection(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work){return media.selection(creator.id(),work);}
  public record SelectionRequest(@jakarta.validation.constraints.NotBlank String assetId,@jakarta.validation.constraints.PositiveOrZero long version){}
  @PutMapping("/selection") public MediaApi.Selection select(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@jakarta.validation.Valid @RequestBody SelectionRequest request){return media.select(creator.id(),work,request.assetId(),request.version());}
- @PostMapping(consumes="multipart/form-data") public MediaApi.Asset upload(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@RequestParam("file") MultipartFile file)throws IOException{try(var input=file.getInputStream()){return media.importAudio(creator.id(),work,input);}}
+ @PostMapping(consumes="multipart/form-data")
+ public MediaApi.Asset upload(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@RequestParam("file") MultipartFile file)throws IOException{
+  if(file.getSize()>MAX_UPLOAD_BYTES)throw new MaxUploadSizeExceededException(MAX_UPLOAD_BYTES);
+  try(var input=file.getInputStream()){return media.importAudio(creator.id(),work,input);}
+ }
  @GetMapping("/{asset}") public ResponseEntity<Resource> audio(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset,@RequestParam(defaultValue="false") boolean download,@RequestHeader(value="Range",required=false) String range,@RequestParam(required=false) String downloadName){
   if(download){String owner=downloads.verifiedOwner(creator);if(!downloads.unlocked(owner,work))throw new com.qingfeng.music.common.exception.DomainException("DOWNLOAD_LOCKED","请先解锁下载。");}
   // CDN 关闭时完全走改动前的路径，不额外触发 locate() 的授权与文件存在性检查。
