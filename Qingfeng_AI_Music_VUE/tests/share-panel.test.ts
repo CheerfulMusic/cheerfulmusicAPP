@@ -500,21 +500,20 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
       : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '邮件'])
     const baseUrl = new URL('/s/' + shortCode, location.origin).href
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
-    expect(channels).toHaveLength(7)
+    expect(channels).toHaveLength(6)
     expect(channel('wechat').hash).toBe('#share-video-composer')
     expect(channels[1]?.href).toBe('https://studio.youtube.com/')
     expect(channels[1]?.target).toBe('_blank')
-    expect(channels[3]?.href).toBe('https://www.instagram.com/')
-    expect(channels[3]?.target).toBe('_blank')
+    expect(entries[3]?.tagName).toBe('BUTTON')
     expect(channels[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
     expect(channels[2]?.href).toMatch(/^https:\/\/wa\.me\/\?text=/)
     expect(channels[2]?.target).toBe('_blank')
     expect(new URL(channels[2]!.href).searchParams.get('text')).toContain(expectedUrl)
-    expect(new URL(channels[4]!.href).searchParams.get('u')).toBe(expectedUrl)
-    expect(channels[5]?.href).toMatch(/^https:\/\/t\.me\/share\/url\?url=/)
-    expect(channels[5]?.target).toBe('_blank')
-    expect(new URL(channels[5]!.href).searchParams.get('url')).toBe(expectedUrl)
-    expect(new URL(channels[6]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
+    expect(new URL(channels[3]!.href).searchParams.get('u')).toBe(expectedUrl)
+    expect(channels[4]?.href).toMatch(/^https:\/\/t\.me\/share\/url\?url=/)
+    expect(channels[4]?.target).toBe('_blank')
+    expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl)
+    expect(new URL(channels[5]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
     expect(entries.at(-1)?.tagName).toBe('BUTTON')
     expect(entries.at(-1)?.getAttribute('aria-haspopup')).toBe('dialog')
     const xPreview = panel.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!
@@ -701,15 +700,17 @@ describe('share panel system actions', () => {
     expect(button('Copy song link', richCard())).toBeDefined()
   })
 
-  it('shares the rendered Story image without a caption URL and keeps the short link available for a sticker', async () => {
+  it('opens the system share sheet on the Instagram click with the prepared image', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { share, canShare: () => true, clipboard: { writeText } })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
     const imageUrl = richCard().querySelector<HTMLImageElement>('.international-share-card-image')?.src
-    expect(channel('instagram').href).toBe('https://www.instagram.com/')
-    expect(clickChannel('instagram')).toBe(true)
+    button('Instagram').click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({
+      files: [expect.objectContaining({ name: '我的歌-share-card.png', size: cardImage.size, type: 'image/png' })],
+    })
     await flush()
     const url = new URL('/s/' + shortCode + '?lang=en', location.origin).href
     expect(mocks.shareCard).toHaveBeenCalledExactlyOnceWith({
@@ -717,11 +718,7 @@ describe('share panel system actions', () => {
     })
     expect(richCard().querySelector<HTMLImageElement>('.international-share-card-image')?.src).toBe(imageUrl)
     expect(richCard().textContent).toContain('Link sticker')
-    expect(share).not.toHaveBeenCalled()
-    button('Share Story image', richCard()).click()
-    expect(share).toHaveBeenCalledExactlyOnceWith({
-      files: [expect.objectContaining({ name: '我的歌-share-card.png', size: cardImage.size, type: 'image/png' })],
-    })
+    expect(richCard().querySelector('a[href*="instagram.com"]')).toBeNull()
     button('Copy song link', richCard()).click(); await flush()
     expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
   })
@@ -729,18 +726,55 @@ describe('share panel system actions', () => {
   it.each([
     ['Mozilla/5.0 (iPhone) Safari/604.1', 'https://www.youtube.com/upload', 'https://www.instagram.com/'],
     ['Mozilla/5.0 (Linux; Android 15) Chrome/130.0', 'intent://www.youtube.com/upload#Intent;', 'intent://www.instagram.com/#Intent;'],
-  ])('uses direct YouTube and Instagram launchers on %s', async (userAgent, youtube, instagram) => {
+  ])('offers a manual Instagram upload on %s without file sharing', async (userAgent, youtube, instagram) => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
     expect(channel('youtube').getAttribute('href')).toContain(youtube)
-    expect(channel('instagram').getAttribute('href')).toContain(instagram)
     expect(channel('youtube').target).toBe('')
-    expect(channel('instagram').target).toBe('')
     expect(clickChannel('youtube')).toBe(true)
-    expect(clickChannel('instagram')).toBe(true)
+    button('Instagram').click()
     await flush()
     expect(richCard().textContent).toContain('Link sticker')
+    expect(richCard().querySelector('a[download]')).not.toBeNull()
+    expect([...richCard().querySelectorAll('a')].find(link => link.textContent === 'Open Instagram')
+      ?.getAttribute('href')).toContain(instagram)
+  })
+
+  it('waits for a fresh click if the Story image is still rendering', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    let finish!: (blob: Blob) => void
+    vi.stubGlobal('navigator', { share, canShare: () => true })
+    mocks.shareCard.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    button('Instagram').click()
+    await flush()
+    expect(richCard().querySelector('[role="status"]')).not.toBeNull()
+    finish(cardImage); await flush()
+    expect(share).not.toHaveBeenCalled()
+    button('Share Story image', richCard()).click()
+    expect(share).toHaveBeenCalledOnce()
+  })
+
+  it('hands a ready music video to the system share sheet on the Instagram click', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
+      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+    }))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
+
+    mount(); await flush()
+    button('Music video').click()
+    await flush()
+    expect(document.querySelector('#share-video-composer video')).not.toBeNull()
+    button('Instagram').click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({
+      files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })],
+    })
   })
 
   it('discards an exported PNG that still belonged to the previous song', async () => {
