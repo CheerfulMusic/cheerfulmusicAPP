@@ -45,7 +45,17 @@ function button(text: string, root: ParentNode = document) {
   })!
 }
 function channel(target: string) {
-  return document.querySelector<HTMLAnchorElement>('.international-share-channels a[href$="#share-' + target + '"]')!
+  return document.querySelector<HTMLImageElement>('.international-share-channels a img[src*="/share-channels/' + target + '."]')!.closest('a')!
+}
+function clickChannel(target: string) {
+  const anchor = channel(target)
+  let navigates = false
+  anchor.addEventListener('click', event => {
+    navigates = !event.defaultPrevented
+    event.preventDefault()
+  }, { once: true })
+  anchor.click()
+  return navigates
 }
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
@@ -109,16 +119,19 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.create).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('5 次访问')
     expect(shareTitle()).toBe('我的歌')
-    expect(channel('friend').textContent?.trim()).toBe('微信')
-    expect(channel('timeline')).toBeNull()
+    expect(channel('wechat').textContent?.trim()).toBe('微信')
+    expect(channel('wechat').href).toBe('weixin://')
+    expect(document.querySelector('.international-share-channels a[href$="#share-timeline"]')).toBeNull()
     const copy = button('复制本曲链接', shareActions())
     const url = new URL('/s/' + shortCode, location.origin).href
     expect(shareLink()?.value).toBe(url)
     let finish!: (data: string) => void
     mocks.qr.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve }))
-    channel('friend').click(); await flush()
+    expect(clickChannel('wechat')).toBe(true)
+    await flush()
     expect(mocks.qr).toHaveBeenCalledWith(url, 'friend')
-    button('油管').click(); await flush()
+    expect(clickChannel('youtube')).toBe(true)
+    await flush()
     expect(mocks.qr).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.youtube-share-guide')?.textContent).toContain('打开 YouTube Studio')
     finish('data:image/png;base64,stale'); await flush()
@@ -150,10 +163,11 @@ describe('share panel state and poster lifecycle', () => {
     const listeners = vi.spyOn(HTMLAnchorElement.prototype, 'addEventListener')
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    const anchor = channel('friend')
+    const anchor = channel('wechat')
     expect(anchor.textContent?.trim()).toBe('微信')
+    expect(anchor.href).toBe('weixin://')
     const url = new URL('/song/' + token + '#share-friend', location.origin).href
-    anchor.click()
+    clickChannel('wechat')
     expect(assign).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
 
@@ -195,7 +209,7 @@ describe('share panel state and poster lifecycle', () => {
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
 
-    const anchor = channel('friend')
+    const anchor = channel('wechat')
     const index = listeners.mock.calls.findIndex(([type], index) => type === 'click' && listeners.mock.contexts[index] === anchor)
     const listener = listeners.mock.calls[index]?.[1] as EventListener
     listener.call(anchor, { isTrusted: true, preventDefault: vi.fn() } as unknown as MouseEvent)
@@ -211,7 +225,7 @@ describe('share panel state and poster lifecycle', () => {
     vi.stubGlobal('navigator', { userAgent, clipboard: { writeText } })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
-    const anchor = channel('friend')
+    const anchor = channel('wechat')
     expect(anchor.pathname).toBe('/s/' + shortCode)
     let navigates = false
     anchor.addEventListener('click', event => { navigates = !event.defaultPrevented; event.preventDefault() }, { once: true })
@@ -226,7 +240,12 @@ describe('share panel state and poster lifecycle', () => {
     vi.stubGlobal('navigator', { clipboard: { writeText } })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
-    button(language === 'en' ? 'YouTube' : '油管').click(); await flush()
+    const launcher = channel('youtube')
+    expect(launcher.textContent?.trim()).toBe(language === 'en' ? 'YouTube' : '油管')
+    expect(launcher.href).toBe('https://studio.youtube.com/')
+    expect(launcher.target).toBe('_blank')
+    expect(clickChannel('youtube')).toBe(true)
+    await flush()
     const guide = document.querySelector('.youtube-share-guide')!
     const studio = guide.querySelector<HTMLAnchorElement>('a')!
     expect(studio.href).toBe('https://studio.youtube.com/')
@@ -381,8 +400,12 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
       : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '邮件'])
     const baseUrl = new URL('/s/' + shortCode, location.origin).href
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
-    expect(channels[0]?.href).toBe(baseUrl + '#share-friend')
-    expect(channels[1]?.tagName).toBe('BUTTON')
+    expect(channels.every(entry => entry.tagName === 'A')).toBe(true)
+    expect(channels[0]?.href).toBe('weixin://')
+    expect(channels[1]?.href).toBe('https://studio.youtube.com/')
+    expect(channels[1]?.target).toBe('_blank')
+    expect(channels[3]?.href).toBe('https://www.instagram.com/')
+    expect(channels[3]?.target).toBe('_blank')
     expect(channels[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
     expect(new URL(channels[2]!.href).searchParams.get('text')).toContain(expectedUrl)
     expect(new URL(channels[4]!.href).searchParams.get('u')).toBe(expectedUrl)
@@ -467,7 +490,10 @@ describe('share panel system actions', () => {
     mount(); await flush()
     const publicAddress = 'https://cheerfulmusic.com/s/' + shortCode
     expect(shareLink()?.value).toBe(publicAddress + '?lang=en')
-    expect(channel('friend').href).toBe(publicAddress + '#share-friend')
+    expect(channel('wechat').href).toBe('weixin://')
+    expect(clickChannel('wechat')).toBe(true)
+    await flush()
+    expect(mocks.qr).toHaveBeenCalledWith(publicAddress, 'friend')
     const listening = [...document.querySelectorAll<HTMLAnchorElement>('.international-brand-menu a')]
       .find(anchor => anchor.textContent?.trim() === 'Open listening page')
     expect(listening?.href).toBe(new URL('/s/' + shortCode + '?lang=en', location.origin).href)
@@ -544,7 +570,9 @@ describe('share panel system actions', () => {
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
     const imageUrl = richCard().querySelector<HTMLImageElement>('.international-share-card-image')?.src
-    button('Instagram').click(); await flush()
+    expect(channel('instagram').href).toBe('https://www.instagram.com/')
+    expect(clickChannel('instagram')).toBe(true)
+    await flush()
     const url = new URL('/s/' + shortCode + '?lang=en', location.origin).href
     expect(mocks.shareCard).toHaveBeenCalledExactlyOnceWith({
       title: '我的歌', artist: '公开艺名', cover: '/api/songs/' + token + '/cover', link: url, scanLabel: 'Scan to listen',
@@ -558,6 +586,23 @@ describe('share panel system actions', () => {
     })
     button('Copy song link', richCard()).click(); await flush()
     expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
+  })
+
+  it.each([
+    ['Mozilla/5.0 (iPhone) Safari/604.1', 'https://www.youtube.com/upload', 'https://www.instagram.com/'],
+    ['Mozilla/5.0 (Linux; Android 15) Chrome/130.0', 'intent://www.youtube.com/upload#Intent;', 'intent://www.instagram.com/#Intent;'],
+  ])('uses direct YouTube and Instagram launchers on %s', async (userAgent, youtube, instagram) => {
+    vi.stubGlobal('navigator', { userAgent })
+    mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    mount(); await flush()
+    expect(channel('youtube').getAttribute('href')).toContain(youtube)
+    expect(channel('instagram').getAttribute('href')).toContain(instagram)
+    expect(channel('youtube').target).toBe('')
+    expect(channel('instagram').target).toBe('')
+    expect(clickChannel('youtube')).toBe(true)
+    expect(clickChannel('instagram')).toBe(true)
+    await flush()
+    expect(richCard().textContent).toContain('Link sticker')
   })
 
   it('discards an exported PNG that still belonged to the previous song', async () => {
