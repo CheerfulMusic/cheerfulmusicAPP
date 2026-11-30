@@ -45,6 +45,14 @@ public final class LyricsCompositionService {
     }
     private QueuedComposition queuedComposition;
     private QueueSubmission workflowSubmission;
+    private java.util.function.Function<java.util.function.Supplier<LyricsApi.Revision>, LyricsApi.Revision> directExecution
+        = java.util.function.Supplier::get;
+
+    public LyricsCompositionService withDirectExecution(
+            java.util.function.Function<java.util.function.Supplier<LyricsApi.Revision>, LyricsApi.Revision> execution) {
+        directExecution = java.util.Objects.requireNonNull(execution);
+        return this;
+    }
 
     public LyricsCompositionService withWorkflowSubmission(QueueSubmission submission) {
         workflowSubmission = java.util.Objects.requireNonNull(submission);
@@ -130,7 +138,7 @@ public final class LyricsCompositionService {
 
     private LyricsApi.Revision compose(String owner, String work, String key, Command command, List<byte[]> photos) {
         if (queuedComposition != null) return queuedComposition.compose(owner, work, key, command, photos);
-        return run(owner, work, key, command, photos, false, false);
+        return directExecution.apply(() -> run(owner, work, key, command, photos, false, false));
     }
 
     public void reserveQueued(String owner, String work, String key, Command command, List<byte[]> photos) {

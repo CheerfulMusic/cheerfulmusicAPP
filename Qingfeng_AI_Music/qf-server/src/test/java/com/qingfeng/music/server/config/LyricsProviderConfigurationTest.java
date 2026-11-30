@@ -73,6 +73,29 @@ class LyricsProviderConfigurationTest {
         assertEquals("GEMINI", config.customLyricsWriter(env).source());
     }
 
+    @Test void localGeminiRequiresLoopbackAndDisabledSharedWorkers() {
+        var env = new MockEnvironment()
+            .withProperty("qingfeng.lyrics.local-execution-enabled", "true")
+            .withProperty("qingfeng.lyrics.quick.gemini-primary-enabled", "true")
+            .withProperty("qingfeng.ai.capacity.text.gemini.rpm", "5")
+            .withProperty("qingfeng.ai.capacity.text.gemini.tpm", "50000")
+            .withProperty("qingfeng.ai.capacity.text.gemini.daily-requests", "30")
+            .withProperty("qingfeng.providers.gemini.api-key", "offline-gemini-key");
+        var standard = config.lyricsWriter(env);
+        assertThrows(IllegalArgumentException.class, () -> config.quickLyricsWriter(env, standard));
+
+        env.setProperty("server.address", "127.0.0.1");
+        assertThrows(IllegalArgumentException.class, () -> config.quickLyricsWriter(env, standard));
+        env.setProperty("qingfeng.quick.scheduler-enabled", "false");
+        assertEquals("GEMINI", config.quickLyricsWriter(env, standard).source());
+
+        env.setProperty("qingfeng.ai.capacity.enabled", "true");
+        assertThrows(IllegalArgumentException.class, () -> config.quickLyricsWriter(env, standard));
+        env.setProperty("qingfeng.ai.capacity.enabled", "false");
+        env.setProperty("qingfeng.agent.legacy-pending.enabled", "true");
+        assertThrows(IllegalArgumentException.class, () -> config.quickLyricsWriter(env, standard));
+    }
+
     @Test void reportsPartialRewriteCapabilityFromTheQwenConfiguration() {
         var env = new MockEnvironment().withProperty("qingfeng.lyrics.enabled", "true")
             .withProperty("qingfeng.lyrics.qwen-fallback-enabled", "false")

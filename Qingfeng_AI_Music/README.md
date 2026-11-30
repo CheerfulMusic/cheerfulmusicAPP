@@ -38,6 +38,19 @@ MySQL 模式启动执行 Flyway V1—V23，包含身份、作品、歌词、媒�
 
 开关默认为 `false`，单独设为 `true` 并重启对应后端即可切换。快速生成和自定义创作验证后，再用样例验证照片写歌的识图、歌词段落和粤语口语后开启照片入口。照片入口还需启用 `qingfeng.lyrics.photo.enabled`。明确未受理的失败或额度不足时，同一次写词请求会尝试已配置的备选模型。请求结果未知时按原任务状态处理。
 
+本机 8080 可在私有配置中使用以下选项直接执行本机收到的写词请求。写词仍保留请求状态和模型额度记录，快速生成由现有本机执行器处理。
+
+```properties
+server.address=127.0.0.1
+qingfeng.lyrics.local-execution-enabled=true
+qingfeng.ai.capacity.enabled=false
+qingfeng.quick.scheduler-enabled=false
+qingfeng.quick.local-execution-enabled=true
+qingfeng.agent.legacy-pending.enabled=false
+```
+
+此模式使用上面的三个入口开关与额度设置。共享 AI 队列与本机写词模式互斥。
+
 ## 业务入口
 
 - GET /actuator/health：进程健康。
