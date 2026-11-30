@@ -93,6 +93,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
           <RouterLink to="/profile"><NavIcon name="account" />{{ t('我的资料') }}</RouterLink>
           <RouterLink to="/account"><NavIcon name="account" />{{ t('账号与登录') }}</RouterLink>
           <RouterLink to="/works"><NavIcon name="music" />{{ t('我的音乐') }}</RouterLink>
+          <RouterLink to="/account?view=orders" @click="close()"><NavIcon name="receipt" />{{ t('我的订单') }}</RouterLink>
           <RouterLink v-if="analyticsAllowed" to="/analytics"><NavIcon name="account" />数据看板</RouterLink>
           <button type="button" class="account-sign-out" :disabled="accountLoggingOut" @click="signOut"><NavIcon name="logout" />{{ accountLoggingOut ? t('正在处理…') : t('退出登录') }}</button>
         </nav>

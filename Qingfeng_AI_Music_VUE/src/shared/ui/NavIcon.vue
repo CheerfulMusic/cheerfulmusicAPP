@@ -11,6 +11,7 @@ const paths: Record<string,string> = {
   menu: 'M4 6h16M4 12h16M4 18h16',
   close: 'm6 6 12 12M18 6 6 18',
   account: 'M20 21v-2a8 8 0 0 0-16 0v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
+  receipt: 'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21V3Zm4 5h6m-6 4h6',
   headphones: 'M3 15v-3a9 9 0 0 1 18 0v3M3 13h3a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2v-5Zm18 0h-3a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1a2 2 0 0 0 2-2v-5Z',
   pen: 'm14 5 5 5M3 21l5-1 13-13a2 2 0 0 0-5-5L4 15l-1 6Z',
   wave: 'M3 11v2m4-6v10m5-14v18m5-14v10m4-6v2',

@@ -21,6 +21,18 @@ vi.mock('../src/shared/http/api-client',()=>({currentCreatorId:()=> 'owner',ensu
 const settle=async()=>{await new Promise(resolve=>setTimeout(resolve,0));await nextTick()}
 beforeEach(()=>{localStorage.clear();state.status='PENDING';state.reject=false;state.calls=[]})
 async function mount(){const root=document.createElement('div'),app=createApp(CreditsPanel);app.mount(root);await settle();return{root,app}}
+it('shows orders immediately in the standalone view without loading the credit balance', async () => {
+ const root = document.createElement('div')
+ const app = createApp(CreditsPanel, { ordersOnly: true })
+ app.mount(root)
+ try {
+  await settle()
+  expect(root.querySelector('details')).toBeNull()
+  expect(root.querySelector('.orders')?.textContent).toContain('11111111-1111-4111-8111-111111111111')
+  expect(root.querySelector('.order-period select')).not.toBeNull()
+  expect(state.calls).not.toContain('GET app/credits')
+ } finally { app.unmount() }
+})
 it('anchors a visible order card and cancels only through server confirmation',async()=>{
  const {root,app}=await mount();expect(root.querySelector('#payment-orders')).not.toBeNull();expect(root.textContent).toContain('我的订单')
  const cancel=root.querySelector<HTMLButtonElement>('.cancel-order')!;expect(cancel.textContent).toContain('取消订单');cancel.click();await settle();await settle()

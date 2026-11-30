@@ -9,7 +9,7 @@ import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { canCapturePaypal, paypalReturn } from '../model/paypal-return'
 import { isPendingOrder, mergeOrderHistory, orderAmount, trustedCheckoutUrl, type Order } from '../model/order-history'
 
-const props = withDefaults(defineProps<{ preview?: boolean }>(), { preview: false })
+const props = defineProps<{ preview?: boolean; ordersOnly?: boolean }>()
 // Preview is only reachable in a development build and must never call the payment API.
 const isPreview = import.meta.env.DEV && props.preview
 
@@ -62,7 +62,7 @@ async function load() {
         recent = mergeOrderHistory(recent, history.orders.map(order => ({ ...order, provider })))
         const unresolved = history.orders.filter(order => isPendingOrder(order.status))
         const pending = [...new Set([...unresolved.map(order => order.orderId), ...readPendingOrders(localStorage, creatorId, provider)])]
-        const returned = provider === 'paypal' ? paypalReturn(window.location.search) : null
+        const returned = provider === 'paypal' && !props.ordersOnly ? paypalReturn(window.location.search) : null
         if (returned && !returned.approved && pending.includes(returned.orderId) && currentCreatorId() === creatorId) {
           try { await requestJson(`${base}/${encodeURIComponent(returned.orderId)}/close`, 'POST', undefined, 30000) } catch { /* Keep the order pending until the server confirms its state. */ }
           savePendingOrders(localStorage, creatorId, readPendingOrders(localStorage, creatorId, 'paypal-approved').filter(id => id !== returned.orderId), 'paypal-approved')
@@ -101,11 +101,12 @@ async function load() {
       else if (stillPending) orderNotice.value = '有订单仍待确认，请稍后刷新；请先核对付款记录，避免重复支付。'
       else if (paidAny) orderNotice.value = '支付已确认，积分余额已更新。'
     }
+    if (props.ordersOnly) return
     const balance = await requestJson<Credits>('app/credits').catch(() => undefined)
     if (epoch !== loadEpoch) return
     credits.value = balance
     balanceUnavailable.value = balance === undefined
-  } catch { if (epoch === loadEpoch) error.value = '暂时无法读取积分信息，请稍后重试。' }
+  } catch { if (epoch === loadEpoch) error.value = props.ordersOnly ? '订单暂时无法读取，请稍后刷新。' : '暂时无法读取积分信息，请稍后重试。' }
   finally { if (epoch === loadEpoch) loading.value = false }
 }
 async function retryPaypal(order: Order) {
@@ -194,20 +195,24 @@ onMounted(load)
 watch(signedIn, (current, previous) => { if (current !== previous) void load() })
 </script>
 <template>
-  <section id="payment-orders" class="credits-section" :aria-label="t('创作积分')">
-    <div class="credits-head"><div><span class="eyebrow">{{ t('为下一首歌准备') }}</span><h2>{{ t('创作积分') }}</h2><p>{{ t('购买积分，用于创作歌曲。') }}</p></div><button type="button" class="refresh" :disabled="loading || busy" @click="load">{{ t('刷新') }}</button></div>
-    <div v-if="!isPreview" class="recharge-entry">
+  <section id="payment-orders" class="credits-section" :aria-label="t(ordersOnly ? '充值订单' : '创作积分')">
+    <div class="credits-head">
+      <h2 v-if="ordersOnly">{{ t('充值订单') }}</h2>
+      <div v-else><span class="eyebrow">{{ t('为下一首歌准备') }}</span><h2>{{ t('创作积分') }}</h2><p>{{ t('购买积分，用于创作歌曲。') }}</p></div>
+      <button type="button" class="refresh" :disabled="loading || busy" @click="load">{{ t('刷新') }}</button>
+    </div>
+    <div v-if="!isPreview && !ordersOnly" class="recharge-entry">
       <RouterLink class="recharge-link" to="/recharge">{{ t('充值积分') }}</RouterLink>
     </div>
-    <p v-if="loading" class="subtle" role="status">{{ t('正在读取积分…') }}</p>
+    <p v-if="loading" class="subtle" role="status">{{ t(ordersOnly ? '正在读取订单…' : '正在读取积分…') }}</p>
     <p v-else-if="error" class="error" role="alert">{{ t(error) }}</p>
     <template v-else>
       <div v-if="credits && (signedIn || credits.enabled)" class="balance"><span>{{ t('可用积分') }}</span><strong>{{ credits.balance }}</strong><small v-if="credits.enabled">{{ t('每次歌曲生成消耗 {count} 积分', {count: credits.musicCost}) }}</small></div>
       <p v-if="orderNotice" class="subtle" role="status">{{ t(orderNotice) }}</p>
       <p v-if="balanceUnavailable" class="subtle" role="status">{{ t('暂时无法读取积分信息，请稍后重试。') }}</p>
-      <details v-if="signedIn" class="history">
-        <summary>{{ t('我的订单') }}</summary>
-        <p class="history-help">{{ t('待付款订单可继续支付或申请取消；是否可取消由服务端核对付款状态。') }}</p>
+      <component :is="ordersOnly ? 'div' : 'details'" v-if="signedIn" :class="ordersOnly ? 'order-history' : 'history'">
+        <summary v-if="!ordersOnly">{{ t('我的订单') }}</summary>
+        <p v-if="!ordersOnly" class="history-help">{{ t('待付款订单可继续支付或申请取消；是否可取消由服务端核对付款状态。') }}</p>
         <label v-if="recentOrders.length" class="order-period">
           {{ t('下单时间') }}
           <select v-model="orderPeriod">
@@ -233,7 +238,7 @@ watch(signedIn, (current, previous) => { if (current !== previous) void load() }
             <p v-else class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
           </div>
         </li></ul>
-      </details>
+      </component>
       <template v-if="isPreview">
         <div class="selection-head"><div><h3>{{ t('选择积分套餐') }}</h3><p>{{ t('选择适合你的创作计划。') }}</p></div><span class="currency-label">USD $</span></div>
         <section class="provider-section" aria-label="PayPal">
@@ -253,6 +258,7 @@ watch(signedIn, (current, previous) => { if (current !== previous) void load() }
   </section>
 </template>
 <style scoped>
+.order-history { margin-top: 18px; }
 .history summary { cursor: pointer; font-size: 21px; font-weight: 700; }
 .order-period { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
 .order-period select { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }

@@ -18,6 +18,7 @@ const props = defineProps<{ embedded?: boolean }>()
 const emit = defineEmits<{ close: []; works: [] }>()
 const router = useRouter(), player = usePlayer(), busy = ref(true), error = ref('')
 const route = useRoute()
+const ordersView = computed(() => !props.embedded && route.query.view === 'orders')
 const googleStatus = accountState
 const googleBusy = ref(false), googleError = ref(''), googleNotice = ref(''), googleNoticeKind = ref<'success' | 'info'>('info')
 const logtoError = ref(''), logtoNotice = ref('')
@@ -41,7 +42,7 @@ function reloadForAccountChange() {
   if (!pageReady || busy.value || googleBusy.value || accountLoggingOut.value) return
   busy.value = true
   inviteLink.value = ''
-  window.location.replace(props.embedded ? '/agent' : '/account')
+  window.location.replace(props.embedded ? '/agent' : ordersView.value ? '/account?view=orders' : '/account')
 }
 onMounted(async () => {
   const result = route.query.google
@@ -104,8 +105,16 @@ async function manageGoogleSession(action: 'switch' | 'logout') {
 async function copyInvite() { try { await navigator.clipboard.writeText(inviteLink.value); inviteNotice.value = '邀请链接已复制' } catch { inviteNotice.value = '请手动复制邀请链接' } }
 </script>
 <template>
-  <div class="account-page">
-    <a class="button secondary" href="#payment-orders">{{ t('查看我的订单 / 待处理付款') }}</a>
+  <div v-if="ordersView" class="account-page">
+    <header class="account-intro"><h1>{{ t('我的订单') }}</h1></header>
+    <p v-if="busy" role="status">{{ t('正在读取…') }}</p>
+    <CreditsPanel v-else-if="googleStatus.authenticated || logtoState.authenticated" orders-only />
+    <p v-else-if="error || logtoError" class="notice error" role="alert">{{ t(error || logtoError) }}</p>
+    <button v-else type="button" class="button primary" @click="showLoginDialog">{{ t('登录后查看订单') }}</button>
+  </div>
+  <div v-else class="account-page">
+    <a v-if="props.embedded" class="button secondary" href="#payment-orders">{{ t('查看我的订单 / 待处理付款') }}</a>
+    <RouterLink v-else class="button secondary" to="/account?view=orders">{{ t('查看我的订单 / 待处理付款') }}</RouterLink>
 
   <header class="account-intro">
     <p class="account-eyebrow"><span></span>{{ t('我的账号') }}</p>
