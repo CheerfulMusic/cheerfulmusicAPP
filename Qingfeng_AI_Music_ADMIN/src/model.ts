@@ -199,6 +199,14 @@ export function slotLabel(key: string): string {
   return parts[0] === 'home' ? `首页 · ${name}` : parts[1] === 'genre' ? `风格区 · ${name}` : name
 }
 
+export const PUBLIC_EDITORIAL_ORIGIN = 'https://cheerfulmusic.com'
+
+export function publicSongMediaUrl(path: string, hostname: string, origin = PUBLIC_EDITORIAL_ORIGIN) {
+  if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)
+      || !/^\/api\/public\/artists\/[\w-]+\/songs\/[\w-]+\/\d+\/(cover|audio)(?:[?#]|$)/.test(path)) return path
+  return new URL(path, origin).href
+}
+
 export const refKey = (ref: Ref) => `${ref.source}:${ref.id}:${ref.version}`
 export const placementRefKey = (ref: Ref) => refKey(ref) + ':' + (ref.group ?? 'square')
 

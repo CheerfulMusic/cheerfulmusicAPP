@@ -1,10 +1,10 @@
-import type { EditorialAudience, FrontPublication, Layout } from './model'
+import { PUBLIC_EDITORIAL_ORIGIN, type EditorialAudience, type FrontPublication, type Layout } from './model'
 
 function editorialTarget(key: string) {
   const local = ['127.0.0.1', 'localhost'].includes(window.location.hostname)
   const defaultOrigin = local
     ? 'http://127.0.0.1:' + (import.meta.env.MODE === 'integration' ? '15177' : '5173')
-    : 'https://cheerfulmusic.com'
+    : PUBLIC_EDITORIAL_ORIGIN
   const origin = import.meta.env.VITE_EDITORIAL_SOURCE_ORIGIN || defaultOrigin
   const path = key === 'summit.new-york' ? '/newyork' : key.startsWith('home.') ? '/' : '/discover'
   return new URL(path, origin)
