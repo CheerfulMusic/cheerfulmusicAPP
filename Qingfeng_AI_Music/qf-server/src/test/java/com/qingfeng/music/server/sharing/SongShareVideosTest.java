@@ -8,6 +8,7 @@ import com.qingfeng.music.cover.api.SharedCoverAccess;
 import com.qingfeng.music.media.api.MediaApi;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -16,25 +17,32 @@ import javax.sound.sampled.AudioFileFormat;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioInputStream;
 import javax.sound.sampled.AudioSystem;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SongShareVideosTest {
     @TempDir Path cache;
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @EnabledIfEnvironmentVariable(named = "QF_TEST_SHARE_FFMPEG", matches = ".+")
-    void rendersAndReusesPrivateMusicVideoAndStandaloneAudio() throws Exception {
+    void rendersAndReusesPrivateMusicVideoAndStandaloneAudio(boolean loopback) throws Exception {
         String ffmpeg = System.getenv("QF_TEST_SHARE_FFMPEG");
         var source = testAudio();
         var media = mock(MediaApi.class);
-        when(media.open("alice", "work", "asset")).thenReturn(
-                new MediaApi.Content(source.length, "audio/wav", "song.wav", () -> new ByteArrayInputStream(source)));
+        var audio = new MediaApi.Content(source.length, "audio/wav", "song.wav", () -> new ByteArrayInputStream(source));
+        var publicId = "a".repeat(43);
+        var publicMedia = loopback ? mock(PublicSongRenderMedia.class) : null;
+        if (loopback) {
+            when(publicMedia.audio(eq(publicId), any(Path.class))).thenReturn(audio);
+            when(publicMedia.cover(eq(publicId), any(Path.class))).thenThrow(new IOException("Cover not available"));
+        } else when(media.open("alice", "work", "asset")).thenReturn(audio);
         var asset = new MediaApi.Asset("asset", "work", "IMPORTED", "audio/wav", source.length, "sha", Instant.now());
-        var song = new SongShareVideos.Song("一首歌 A Song", "原创艺人", null);
+        var song = new SongShareVideos.Song("一首歌 A Song", "原创艺人", loopback ? "cover" : null, publicId);
         var store = new SongShareVideoStore(cache, null, "", "");
-        var videos = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg);
+        var videos = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg, publicMedia);
         try {
             var job = videos.submit("alice", "work", asset, song, 3_000);
             assertEquals(job.id(), videos.submit("alice", "work", asset, song, 3_000).id());
@@ -58,12 +66,16 @@ class SongShareVideosTest {
             assertTrue(streams.contains("Audio: aac"), streams);
             assertTrue(streams.contains("A Song"), streams);
 
-            var restarted = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg);
+            var restarted = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg, publicMedia);
             try {
                 assertEquals("READY", restarted.status("alice", "work", "asset", job.id()).state());
                 assertEquals(job.id(), restarted.submit("alice", "work", asset, song, 3_000).id());
                 awaitReady(restarted, job.id());
-                verify(media, times(1)).open(anyString(), anyString(), anyString());
+                if (loopback) {
+                    verifyNoInteractions(media);
+                    verify(publicMedia).audio(eq(publicId), any(Path.class));
+                    verify(publicMedia).cover(eq(publicId), any(Path.class));
+                } else verify(media).open(anyString(), anyString(), anyString());
             } finally {
                 restarted.stop();
             }
