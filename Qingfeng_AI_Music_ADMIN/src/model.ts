@@ -15,6 +15,7 @@ export type AssetStatus = {
 }
 export type SongStorage = { audio: AssetStatus; cover: AssetStatus | null; checkedAt: string }
 export type SongUpload = { uploadId: string; file: File; title: string; artist: string; lyrics: string }
+export type SongUploadProgress = number | 'sending' | 'processing' | 'confirming'
 export const trackSources: Record<Ref['source'], string> = { SAMPLE: '站内样曲', PUBLIC_RELEASE: '公开作品', UPLOADED: '运营上传' }
 export type Layout = { enabled: boolean; items: Ref[]; publicItems?: Ref[] | null }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
@@ -160,7 +161,7 @@ export interface OperationsClient {
   placements(): Promise<Placement[]>
   search(query: string, placement?: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>
-  uploadSong?(song: SongUpload): Promise<Track>
+  uploadSong?(song: SongUpload, progress: (state: SongUploadProgress) => void, retry: boolean): Promise<Track>
   uploadCarouselImage(file: File, purpose?: 'track-cover'): Promise<string>
   carouselImageUrl(id: string): string
   save(key: string, version: Version, layout: Layout): Promise<Placement>
