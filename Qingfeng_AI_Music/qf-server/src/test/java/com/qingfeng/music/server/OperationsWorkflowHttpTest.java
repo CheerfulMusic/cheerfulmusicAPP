@@ -526,7 +526,7 @@ class OperationsWorkflowHttpTest {
         ImageIO.write(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", bytes);
         String bannerUpload = "/api/admin/carousel/banner-images";
         String coverUpload = bannerUpload + "?trackCover=true";
-        int coverLimit = 15 * 1024 * 1024;
+        int coverLimit = 20 * 1024 * 1024;
         // Padding keeps the PNG readable while exercising the multipart size boundary.
         byte[] atLimit = java.util.Arrays.copyOf(bytes.toByteArray(), coverLimit);
         assertEquals(422, uploadBanner(staff, bannerUpload, atLimit, csrf).statusCode());

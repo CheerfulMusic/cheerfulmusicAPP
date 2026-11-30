@@ -12,7 +12,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 final class CarouselImage {
     private static final int BANNER_MAX_MB = 5;
-    private static final int TRACK_COVER_MAX_MB = 15;
+    private static final int TRACK_COVER_MAX_MB = 20;
     private static final int MAX_SIDE = 8192;
     private static final long MAX_PIXELS = 20_000_000L;
     private static final int OUTPUT_SIDE = 1920;

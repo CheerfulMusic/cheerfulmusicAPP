@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { decodeUploadImage, encodeUploadJpeg } from '../../Qingfeng_AI_Music_VUE/src/shared/media/image-upload'
 import { RequestError } from './client'
 import type { OperationsClient, Ref, Track } from './model'
 
-const MAX_COVER_MB = 15
+const MAX_COVER_MB = 20
+const MAX_UPLOAD_BYTES = 900 * 1024
 
 const props = defineProps<{ client: OperationsClient; reference: Ref; track: Track }>()
 const emit = defineEmits<{ apply: [edit: Pick<Ref, 'displayTitle' | 'coverImage'>]; close: []; expired: [] }>()
@@ -13,6 +15,8 @@ const coverImage = ref(props.reference.coverImage ?? null)
 const file = ref<File>()
 const preview = ref('')
 const busy = ref(false)
+const compressing = ref(false)
+let compression: AbortController | undefined
 const error = ref('')
 const artwork = computed(() => preview.value
   || (coverImage.value && props.client.carouselImageUrl(coverImage.value)) || props.track.cover)
@@ -23,21 +27,49 @@ function setFile(next?: File) {
   preview.value = next ? URL.createObjectURL(next) : ''
 }
 
-function chooseImage(event: Event) {
+async function chooseImage(event: Event) {
   const input = event.target as HTMLInputElement
   const next = input.files?.[0]
   input.value = ''
   if (!next) return
+  setFile()
   if (next.size > MAX_COVER_MB * 1024 * 1024) {
     error.value = `封面最大支持 ${MAX_COVER_MB} MB。`
     return
   }
   error.value = ''
-  setFile(next)
+  const request = new AbortController()
+  compression = request
+  compressing.value = true
+  try {
+    const { element, release } = await decodeUploadImage(next, request.signal, { allowWebp: false })
+    try {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d', { alpha: false })
+      if (!context) throw new Error('无法处理这张封面，请换一张重试。')
+      const { naturalWidth: width, naturalHeight: height } = element
+      const encode = (edge: number) => {
+        const scale = Math.min(1, edge / Math.max(width, height))
+        canvas.width = Math.max(1, Math.round(width * scale))
+        canvas.height = Math.max(1, Math.round(height * scale))
+        context.fillStyle = '#fff'
+        context.fillRect(0, 0, canvas.width, canvas.height)
+        context.drawImage(element, 0, 0, canvas.width, canvas.height)
+        return encodeUploadJpeg(canvas, 'cover.jpg', MAX_UPLOAD_BYTES)
+      }
+      const cover = await encode(1920).catch(() => encode(1200))
+      if (!request.signal.aborted) setFile(cover)
+    } finally { release() }
+  } catch (cause) {
+    if (!request.signal.aborted) error.value = cause instanceof Error ? cause.message : '封面处理失败，请重试。'
+  } finally {
+    compression = undefined
+    compressing.value = false
+  }
 }
 
 async function apply() {
-  if (busy.value) return
+  if (busy.value || compressing.value) return
   busy.value = true
   error.value = ''
   try {
@@ -51,7 +83,7 @@ async function apply() {
 }
 
 onMounted(() => dialog.value?.showModal())
-onBeforeUnmount(() => setFile())
+onBeforeUnmount(() => { compression?.abort(); setFile() })
 </script>
 
 <template>
@@ -70,16 +102,16 @@ onBeforeUnmount(() => setFile())
         <img v-if="artwork" :src="artwork" alt="封面预览" width="88" height="88">
         <div class="field">
           <label class="field">更换封面
-            <input type="file" accept="image/jpeg,image/png" :disabled="busy" @change="chooseImage">
+            <input type="file" accept="image/jpeg,image/png" :disabled="busy || compressing" @change="chooseImage">
           </label>
-          <small class="quiet">支持 JPG、PNG，最大 {{ MAX_COVER_MB }} MB。</small>
-          <button v-if="coverImage || file" type="button" class="plain link" :disabled="busy"
+          <small class="quiet">支持 JPG、PNG，原图最大 {{ MAX_COVER_MB }} MB，上传前自动压缩。</small>
+          <button v-if="coverImage || file" type="button" class="plain link" :disabled="busy || compressing"
             @click="coverImage = null; setFile()">使用原封面</button>
         </div>
       </div>
       <div class="actions">
         <button type="button" class="button" :disabled="busy" @click="dialog?.close()">取消</button>
-        <button type="submit" class="button primary" :disabled="busy">{{ busy ? '正在上传…' : '应用到草稿' }}</button>
+        <button type="submit" class="button primary" :disabled="busy || compressing">{{ compressing ? '正在压缩…' : busy ? '正在上传…' : '应用到草稿' }}</button>
       </div>
     </form>
   </dialog>

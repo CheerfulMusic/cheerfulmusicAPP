@@ -20,18 +20,18 @@ function header(blob: Blob): Promise<Uint8Array> {
 }
 
 /** Detect the format from the bytes, since the file name and MIME label can disagree. */
-async function imageType(blob: Blob) {
+async function imageType(blob: Blob, allowWebp = true) {
   const bytes = await header(blob)
   const starts = (signature: number[], offset = 0) => signature.every((value, index) => bytes[offset + index] === value)
   if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg'
   if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png'
-  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return 'image/webp'
-  throw invalidFormat()
+  if (allowWebp && starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return 'image/webp'
+  throw allowWebp ? invalidFormat() : new Error('请选择 JPG 或 PNG 图片。')
 }
 
-export async function decodeUploadImage(blob: Blob, signal: AbortSignal) {
+export async function decodeUploadImage(blob: Blob, signal: AbortSignal, { allowWebp = true } = {}) {
   if (blob.size > maxSourceBytes) throw new Error('图片超过 50 MB，请选择较小的原图。')
-  const type = await imageType(blob)
+  const type = await imageType(blob, allowWebp)
   if (signal.aborted) throw unreadable()
   const url = URL.createObjectURL(blob.type === type ? blob : blob.slice(0, blob.size, type))
   const element = new Image()
@@ -67,13 +67,13 @@ export async function decodeUploadImage(blob: Blob, signal: AbortSignal) {
   }
 }
 
-export async function encodeUploadJpeg(canvas: HTMLCanvasElement, filename: string) {
+export async function encodeUploadJpeg(canvas: HTMLCanvasElement, filename: string, maxBytes = maxUploadBytes) {
   for (const quality of jpegQualities) {
     const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', quality))
     if (!jpeg?.size || jpeg.type !== 'image/jpeg') throw unreadable()
-    if (jpeg.size > maxUploadBytes) continue
+    if (jpeg.size > maxBytes) continue
     if (await imageType(jpeg) !== 'image/jpeg') throw unreadable()
     return new File([jpeg], filename, { type: 'image/jpeg' })
   }
-  throw new Error('图片压缩后仍超过 1 MB，请更换图片。')
+  throw new Error(maxBytes === maxUploadBytes ? '图片压缩后仍超过 1 MB，请更换图片。' : '图片压缩后仍然过大，请更换图片。')
 }
