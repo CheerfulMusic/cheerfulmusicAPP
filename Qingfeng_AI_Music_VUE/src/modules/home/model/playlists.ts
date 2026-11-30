@@ -9,10 +9,10 @@ import houseCover from '../../../assets/discover/playlists/house.webp'
 
 export interface PreviewPlaylist {id:string;title:string;subtitle:string;cover:string;tracks:PreviewTrack[]}
 export const playlistDefinitions=[
-  {id:'mandopop',title:'华语流行',subtitle:'MANDOPOP',cover:mandopopCover,trackIds:['feng-ye-xing','ming-chui-si-hai','liu-lang-shi-ren','luo-yu-de-cao-chang','mei-jian-fu-yun','wu-ren-dai-ti','wu-ren-qu','wu-ye-zhi-shi','love','red-guofeng','family','travel','river-instrumental','scenery-folk']},
-  {id:'electronic',title:'电子',subtitle:'ELECTRONIC',cover:electronicCover,trackIds:['meng-de-chi-bang','all-night-one-more-time','euphoric-drop','i-run-this-show','light-it-up','hometown-electronic','rain-disco','tomorrow-rock','body-language','into-the-sun','one-more-night']},
   {id:'global-pop',title:'欧美流行',subtitle:'GLOBAL POP',cover:globalPopCover,trackIds:['after-midnight','if-you-wanna-feel-me','where-the-wind-goes','cant-stop-this-feeling','midnight-call','summer-on-repeat']},
   {id:'hip-hop-rnb',title:'Hip-Hop&R&B',subtitle:'RAP & SOUL',cover:houseCover,trackIds:['golden-hour-love','no-reply','too-close','big-motion','running-through-my-mind','westside-summer']},
+  {id:'mandopop',title:'华语流行',subtitle:'MANDOPOP',cover:mandopopCover,trackIds:['feng-ye-xing','ming-chui-si-hai','liu-lang-shi-ren','luo-yu-de-cao-chang','mei-jian-fu-yun','wu-ren-dai-ti','wu-ren-qu','wu-ye-zhi-shi','love','red-guofeng','family','travel','river-instrumental','scenery-folk']},
+  {id:'electronic',title:'电子',subtitle:'ELECTRONIC',cover:electronicCover,trackIds:['meng-de-chi-bang','all-night-one-more-time','euphoric-drop','i-run-this-show','light-it-up','hometown-electronic','rain-disco','tomorrow-rock','body-language','into-the-sun','one-more-night']},
 ]
 
 export function filterPlaylists(playlists:readonly PreviewPlaylist[],filter:string):PreviewPlaylist[]{
