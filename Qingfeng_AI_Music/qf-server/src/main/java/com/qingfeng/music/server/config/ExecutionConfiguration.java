@@ -19,11 +19,18 @@ public class ExecutionConfiguration {
             com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance,
             com.qingfeng.music.infrastructure.persistence.usage.JdbcUsageBudget budget,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs,
+            org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.lyrics.LyricsPreparation> lyrics,
+            org.springframework.core.env.Environment env,
             @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts){
         var repository = new MyBatisExecutionRepository(mapper).shareVocalAccountLimits(!extraAccounts.isBlank())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
                 .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits);
         coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
+        if(env.getProperty("qingfeng.lyrics.preparation.enabled",Boolean.class,false)
+                &&env.getProperty("qingfeng.lyrics.preparation.scheduler-enabled",Boolean.class,false)
+                &&env.getProperty("qingfeng.lyrics.timing.enabled",Boolean.class,true)
+                &&!env.matchesProfiles("sg-reader"))
+            repository.withArchivedLyrics(task->lyrics.getObject().enqueueTask(task));
         return repository;
     }
     @Bean io.micrometer.core.instrument.binder.MeterBinder generationCapacityMetrics(

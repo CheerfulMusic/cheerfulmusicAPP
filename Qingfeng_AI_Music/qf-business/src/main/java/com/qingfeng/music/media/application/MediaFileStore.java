@@ -1,6 +1,7 @@
 package com.qingfeng.music.media.application;
 import java.io.*;
 public interface MediaFileStore {
+    default java.util.Optional<String> temporaryReadUrl(String key,java.time.Instant expires){return java.util.Optional.empty();}
     Saved save(InputStream input)throws IOException;
     default boolean ossAvailable() { return false; }
     default Saved saveToOss(InputStream input) throws IOException { throw new UploadFailure(null); }

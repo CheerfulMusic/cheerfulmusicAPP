@@ -290,6 +290,10 @@ export const english: Record<string, string> = {
   '尾奏…': 'Outro…',
   '歌词加载中…': 'Loading lyrics…',
   '歌词准备中…': 'Preparing lyrics…',
+  '歌词暂时加载失败': 'Lyrics are temporarily unavailable',
+  '歌词时间轴待校验': 'Lyric timing is awaiting review',
+  '歌词准备结果待确认': 'Lyrics preparation is awaiting confirmation',
+  '歌词暂未准备成功': 'Lyrics preparation failed',
   '暂无同步歌词': 'Synced lyrics unavailable',
   '纯音乐（无歌词）': 'Instrumental · No lyrics',
 
