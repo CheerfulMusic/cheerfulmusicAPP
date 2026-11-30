@@ -188,13 +188,23 @@ it('opens the share dialog on the library and keeps the recording shown on the c
  let finishSelection!: (result: Response) => void
  const selection = new Promise<Response>(resolve => { finishSelection = resolve })
  const selectedElsewhere = { ...recording, id: 'selected-elsewhere' }
+ const songId = 'A'.repeat(43)
+ const expiresAt = '2099-01-01T00:00:00Z'
+ let shareCreated = false
  const original = vi.mocked(fetch).getMockImplementation()!
  vi.mocked(fetch).mockImplementation(async (input, options) => {
   const path = String(input)
   if (path.endsWith('/audio/selection')) return selection
   if (path.endsWith('/audio')) return reply([selectedElsewhere, recording])
   if (path.endsWith('/covers')) return reply({ version: 0, currentCoverId: null, assets: [], edits: [], aiAvailable: false })
-  if (path.endsWith('/shares/' + recording.id)) return reply({ status: 'PRIVATE', card: null, views: 0, plays: 0 })
+  if (path.endsWith('/shares/' + recording.id)) return reply(shareCreated ? {
+   status: 'SHAREABLE', views: 0, plays: 0,
+   card: { songId, title: work.title, lyrics: '', hasCover: false, expiresAt },
+  } : { status: 'PRIVATE', card: null, views: 0, plays: 0 })
+  if (path.endsWith('/shares') && options?.method === 'POST') {
+   shareCreated = true
+   return reply({ id: 'share-id', token: songId, songId, expiresAt })
+  }
   return original(input, options)
  })
  mount()
@@ -208,9 +218,13 @@ it('opens the share dialog on the library and keeps the recording shown on the c
  expect(document.querySelector('.library-song-title')?.getAttribute('href')).toBe('/works/' + work.id)
  finishSelection(reply({ assetId: selectedElsewhere.id, version: 1, asset: selectedElsewhere }))
  await flush()
- expect(button('启用公开试听')).toBeTruthy()
- const shares = vi.mocked(fetch).mock.calls.filter(([path]) => String(path).includes('/shares/'))
- expect(shares.map(([path, init]) => [String(path).split('/').at(-1), init?.method])).toEqual([[recording.id, 'GET']])
+ expect(document.querySelectorAll('.international-share-channels a')).toHaveLength(8)
+ expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === '启用公开试听')).toBe(false)
+ const shares = vi.mocked(fetch).mock.calls.filter(([path]) => /\/shares(?:\/|$)/.test(String(path)))
+ expect(shares.map(([path, init]) => [String(path).split('/').at(-1), init?.method])).toEqual([
+  [recording.id, 'GET'], ['shares', 'POST'], [recording.id, 'GET'],
+ ])
+ expect(JSON.parse(String(shares[1]?.[1]?.body))).toMatchObject({ assetId: recording.id, publicSong: true })
  document.querySelector<HTMLButtonElement>('.song-share-close')!.click()
  await flush()
  expect(document.querySelector('.song-share-dialog')).toBeNull()
@@ -240,5 +254,5 @@ it('discards an unfinished library share when the account changes', async () => 
  finishSelection(reply({ assetId: recording.id, version: 1, asset: recording }))
  await flush()
  expect(document.querySelector('.song-share-dialog')).toBeNull()
- expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes('/shares/'))).toBe(false)
+ expect(vi.mocked(fetch).mock.calls.some(([path]) => /\/shares(?:\/|$)/.test(String(path)))).toBe(false)
 })
