@@ -470,6 +470,24 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertTrue(markup.contains("name=\"twitter:card\" content=\"player\""));
   assertTrue(markup.contains("name=\"twitter:player\" content=\"https://cheerfulmusic.com/song/" + id + "/x-player?lang=en\""));
   assertEquals(initial.path("views").asLong() + 2, json(call(owner, "GET", status, null), 200).path("views").asLong());
+  var whatsappCard = call(null, "GET", path + "?lang=en&card=whatsapp&from=example", null);
+  assertEquals(200, whatsappCard.statusCode());
+  String whatsappMarkup = text(whatsappCard);
+  String whatsappUrl = url + "?lang=en&amp;card=whatsapp";
+  assertTrue(whatsappMarkup.contains("rel=\"canonical\" href=\"" + whatsappUrl + "\""));
+  assertTrue(whatsappMarkup.contains("property=\"og:url\" content=\"" + whatsappUrl + "\""));
+  assertTrue(whatsappMarkup.contains("property=\"og:title\" content=\"给你的歌 · 海风 &amp; 月亮 &lt;Live&gt;\""));
+  assertTrue(whatsappMarkup.contains("property=\"og:image\" content=\"https://cheerfulmusic.com/api/songs/" + id
+          + "/whatsapp-cover.jpg\""));
+  assertTrue(whatsappMarkup.contains("property=\"og:image:type\" content=\"image/jpeg\""));
+  assertTrue(whatsappMarkup.contains("property=\"og:image:width\" content=\"640\""));
+  assertTrue(whatsappMarkup.contains("property=\"og:image:height\" content=\"640\""));
+  assertTrue(whatsappMarkup.contains("src=\"/api/songs/" + id + "/audio\""));
+  assertFalse(whatsappMarkup.contains("name=\"twitter:player\""));
+  var legacyWhatsappCard = call(null, "GET", "/song/" + id + "?card=whatsapp", null);
+  assertEquals(200, legacyWhatsappCard.statusCode());
+  assertTrue(text(legacyWhatsappCard).contains("property=\"og:url\" content=\"https://cheerfulmusic.com/song/"
+          + id + "?card=whatsapp\""));
   assertEquals(200, call(null, "HEAD", "/song/" + id, null).statusCode());
   assertEquals(404, call(null, "GET", "/s/" + "A".repeat(22), null).statusCode());
 
@@ -535,6 +553,23 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertTrue(new java.awt.Color(cardImage.getRGB(600, 30)).getRed() > 180, "The top edge of the cover is visible");
   assertTrue(new java.awt.Color(cardImage.getRGB(600, 598)).getBlue() > 180, "The bottom edge of the cover is visible");
 
+  String whatsappCover = songApi + "/whatsapp-cover.jpg";
+  var whatsapp = call(null, "GET", whatsappCover, null);
+  assertEquals(200, whatsapp.statusCode());
+  assertEquals("image/jpeg", whatsapp.headers().firstValue("Content-Type").orElseThrow());
+  assertEquals("no-store", whatsapp.headers().firstValue("Cache-Control").orElseThrow());
+  assertTrue(whatsapp.body().length < 600_000);
+  var whatsappImage = javax.imageio.ImageIO.read(new ByteArrayInputStream(whatsapp.body()));
+  assertEquals(640, whatsappImage.getWidth());
+  assertEquals(640, whatsappImage.getHeight());
+  var topLeft = new java.awt.Color(whatsappImage.getRGB(0, 0));
+  var bottomRight = new java.awt.Color(whatsappImage.getRGB(639, 639));
+  assertTrue(topLeft.getRed() > 180 && topLeft.getBlue() < 80, "Artwork reaches the top left corner");
+  assertTrue(bottomRight.getBlue() > 180 && bottomRight.getRed() < 80, "Artwork reaches the bottom right corner");
+  var whatsappHead = call(null, "HEAD", whatsappCover, null);
+  assertEquals(200, whatsappHead.statusCode());
+  assertEquals(0, whatsappHead.body().length);
+
   jdbc.update("UPDATE cover_asset SET storage_key=? WHERE id=?", "local:" + UUID.randomUUID() + ".jpg", cover);
   assertEquals(404, call(null, "GET", songApi + "/cover", null).statusCode());
   assertEquals(404, call(null, "HEAD", songApi + "/cover", null).statusCode());
@@ -548,9 +583,17 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   var fallbackImage = javax.imageio.ImageIO.read(new ByteArrayInputStream(fallbackRich.body()));
   assertEquals(1200, fallbackImage.getWidth());
   assertEquals(630, fallbackImage.getHeight());
+  var fallbackWhatsapp = call(null, "GET", whatsappCover, null);
+  assertEquals(200, fallbackWhatsapp.statusCode());
+  assertEquals("image/jpeg", fallbackWhatsapp.headers().firstValue("Content-Type").orElseThrow());
+  var fallbackWhatsappImage = javax.imageio.ImageIO.read(new ByteArrayInputStream(fallbackWhatsapp.body()));
+  assertEquals(640, fallbackWhatsappImage.getWidth());
+  assertEquals(640, fallbackWhatsappImage.getHeight());
   call(a,"DELETE","/api/app/works/"+w+"/shares",null);assertEquals(404,call(null,"GET",publicPath,null).statusCode());
   assertEquals(404, call(null, "GET", songApi + "/thumbnail.png", null).statusCode());
   assertEquals(404, call(null, "GET", songApi + "/thumbnail.png?card=rich", null).statusCode());
+  assertEquals(404, call(null, "GET", whatsappCover, null).statusCode());
+  assertEquals(404, call(null, "HEAD", whatsappCover, null).statusCode());
  }
 
  @Test void deletedVersionCannotCreateOrAdvertisePublicPreview() throws Exception {

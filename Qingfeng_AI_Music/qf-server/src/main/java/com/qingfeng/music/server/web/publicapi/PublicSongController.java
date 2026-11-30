@@ -39,6 +39,8 @@ public class PublicSongController {
     private static final int X_PLAYER_HEIGHT = 270;
     private static final int RICH_IMAGE_WIDTH = 1200;
     private static final int RICH_IMAGE_HEIGHT = 630;
+    private static final int WHATSAPP_IMAGE_SIZE = 640;
+    private static final String WHATSAPP_COVER_SUFFIX = "/whatsapp-cover.jpg";
     private static final int MAX_COVER_BYTES = 5 * 1024 * 1024;
     private static final int MAX_COVER_DIMENSION = 8000;
     private static final long MAX_COVER_PIXELS = 16_000_000;
@@ -106,10 +108,13 @@ public class PublicSongController {
         Double duration = song.durationSeconds();
         boolean knownDuration = duration != null && Double.isFinite(duration) && duration > 0;
         boolean englishShare = "en".equals(request.getParameter("lang"));
-        boolean xCard = "x".equals(request.getParameter("card")) && origin.startsWith("https://");
+        String requestedCard = request.getParameter("card");
+        boolean xCard = "x".equals(requestedCard) && origin.startsWith("https://");
+        boolean whatsappCard = "whatsapp".equals(requestedCard);
         String languageQuery = englishShare ? "?lang=en" : "";
         String shareUrl = publicUrl + languageQuery;
-        String canonical = xCard ? shareUrl + (englishShare ? "&card=x" : X_CARD_IMAGE_QUERY) : shareUrl;
+        String card = xCard ? "x" : whatsappCard ? "whatsapp" : "";
+        String canonical = card.isEmpty() ? shareUrl : shareUrl + (englishShare ? "&" : "?") + "card=" + card;
         String timelineTitle = SongShareTitle.forTimeline(song.title(), song.creator());
         boolean hasArtist = song.artistId() != null;
         String credit = hasArtist ? " by " + song.creator() : "";
@@ -126,8 +131,11 @@ public class PublicSongController {
                 entry("shareLocale", englishShare ? "en_US" : "zh_CN"),
                 entry("wechatUrl", publicUrl), entry("wechatDescription", DESCRIPTION),
                 entry("image", song.image().substring(origin.length())),
-                entry("thumbnail", song.thumbnail()), entry("richImage", richImage), entry("imageAlt", imageAlt),
-                entry("richImageWidth", Integer.toString(RICH_IMAGE_WIDTH)), entry("richImageHeight", Integer.toString(RICH_IMAGE_HEIGHT)),
+                entry("thumbnail", song.thumbnail()), entry("imageAlt", imageAlt),
+                entry("richImage", whatsappCard ? origin + "/api/songs/" + id + WHATSAPP_COVER_SUFFIX : richImage),
+                entry("richImageType", whatsappCard ? "image/jpeg" : "image/png"),
+                entry("richImageWidth", Integer.toString(whatsappCard ? WHATSAPP_IMAGE_SIZE : RICH_IMAGE_WIDTH)),
+                entry("richImageHeight", Integer.toString(whatsappCard ? WHATSAPP_IMAGE_SIZE : RICH_IMAGE_HEIGHT)),
                 entry("audio", song.audio().substring(origin.length())),
                 entry("twitterCard", xCard ? "player" : "summary_large_image"),
                 entry("twitterImage", xCard ? song.thumbnail() + X_CARD_IMAGE_QUERY : richImage),
@@ -240,30 +248,46 @@ public class PublicSongController {
         boolean rich = "rich".equals(card);
         int width = rich ? RICH_IMAGE_WIDTH : xCard ? X_PLAYER_WIDTH : 240;
         int height = rich ? RICH_IMAGE_HEIGHT : xCard ? X_PLAYER_HEIGHT : 240;
-        byte[] bytes = null;
-        if (gift.cover()!=null) {
-            try {
-                var cover = covers.content(gift.work(),gift.cover());
-                try (var stream = cover.source().open(0)) {
-                    bytes = thumbnailBytes(stream, width, height, rich);
-                }
-            } catch (com.qingfeng.music.common.exception.DomainException missingCover) {
-                if (!"COVER_NOT_FOUND".equals(missingCover.code())) throw missingCover;
-            } catch (IOException badImage) { /* Keep the brand fallback for unreadable artwork. */ }
-        }
+        byte[] bytes = sharedThumbnail(gift, width, height, rich, "png");
         if (bytes == null && (xCard || rich)) {
             try (var stream = fallback.getInputStream()) {
-                bytes = thumbnailBytes(stream, width, height, rich);
+                bytes = thumbnailBytes(stream, width, height, rich, "png");
             }
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(bytes == null ? fallback.getContentAsByteArray() : bytes);
     }
 
-    static byte[] thumbnailBytes(InputStream stream) throws IOException {
-        return thumbnailBytes(stream, 240, 240, false);
+    @GetMapping(value="/api/songs/{id}" + WHATSAPP_COVER_SUFFIX, produces=MediaType.IMAGE_JPEG_VALUE)
+    public ResponseEntity<byte[]> whatsappCover(@PathVariable String id) throws IOException {
+        var gift = access.require(id);
+        byte[] bytes = sharedThumbnail(gift, WHATSAPP_IMAGE_SIZE, WHATSAPP_IMAGE_SIZE, false, "jpeg");
+        if (bytes == null) {
+            try (var stream = fallback.getInputStream()) {
+                bytes = thumbnailBytes(stream, WHATSAPP_IMAGE_SIZE, WHATSAPP_IMAGE_SIZE, false, "jpeg");
+            }
+            if (bytes == null) throw new IOException("Cannot render the default song cover");
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(bytes);
     }
 
-    private static byte[] thumbnailBytes(InputStream stream, int width, int height, boolean rich) throws IOException {
+    private byte[] sharedThumbnail(Grant gift, int width, int height, boolean rich, String imageFormat) {
+        if (gift.cover() == null) return null;
+        try {
+            var cover = covers.content(gift.work(), gift.cover());
+            try (var stream = cover.source().open(0)) {
+                return thumbnailBytes(stream, width, height, rich, imageFormat);
+            }
+        } catch (com.qingfeng.music.common.exception.DomainException missingCover) {
+            if (!"COVER_NOT_FOUND".equals(missingCover.code())) throw missingCover;
+        } catch (IOException badImage) { /* Keep the brand fallback for unreadable artwork. */ }
+        return null;
+    }
+
+    static byte[] thumbnailBytes(InputStream stream) throws IOException {
+        return thumbnailBytes(stream, 240, 240, false, "png");
+    }
+
+    private static byte[] thumbnailBytes(InputStream stream, int width, int height, boolean rich, String imageFormat) throws IOException {
         // Stored covers are bounded artwork. Validate unexpected objects before decoding.
         byte[] encoded = stream.readNBytes(MAX_COVER_BYTES + 1);
         if (encoded.length > MAX_COVER_BYTES) return null;
@@ -294,7 +318,7 @@ public class PublicSongController {
                 else drawCroppedArtwork(g, source, width, height);
             } finally { g.dispose(); }
             var buffer = new ByteArrayOutputStream();
-            ImageIO.write(thumb,"png",buffer);
+            ImageIO.write(thumb, imageFormat, buffer);
             return buffer.toByteArray();
         }
     }

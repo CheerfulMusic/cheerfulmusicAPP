@@ -30,6 +30,7 @@ function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = tr
   fields.shareTitle = englishShare ? fields.title + ' · ' + fields.creator : fields.timelineTitle
   fields.canonical = fields.shareUrl + (xCard ? (englishShare ? '&card=x' : '?card=x') : '')
   fields.richImage = fields.thumbnail + '?card=rich'
+  fields.richImageType = 'image/png'
   fields.richImageWidth = '1200'
   fields.richImageHeight = '630'
   fields.imageAlt = 'Song artwork'

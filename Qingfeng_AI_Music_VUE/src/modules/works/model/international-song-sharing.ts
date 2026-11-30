@@ -65,25 +65,35 @@ export function webmailShareLinks(payload: SongSharePayload) {
   ]
 }
 
+function songCardUrl(url: string, card: 'whatsapp' | 'x'): string | undefined {
+  let address: URL
+  try { address = new URL(url) } catch { return undefined }
+  if (address.protocol !== 'http:' && address.protocol !== 'https:') return undefined
+  address.searchParams.set('card', card)
+  address.hash = ''
+  return address.href
+}
+
 export function internationalShareHref(channel: InternationalShareChannel, { title, text, url }: SongSharePayload): string | undefined {
   if (!url) return undefined
   const invitation = [title, text].filter(Boolean).join('\n')
   const encodedUrl = encodeShareValue(url)
   switch (channel) {
-    case 'whatsapp': return `https://wa.me/?text=${encodeShareValue(`${invitation}\n${url}`)}`
+    case 'whatsapp': {
+      const cardUrl = songCardUrl(url, 'whatsapp')
+      // Send a single URL so WhatsApp can show the link preview without a caption.
+      return cardUrl ? `https://wa.me/?text=${encodeShareValue(cardUrl)}` : undefined
+    }
     // Facebook reads the link preview fields from the public song HTML.
     case 'facebook': return `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`
     case 'telegram': return `https://t.me/share/url?url=${encodedUrl}&text=${encodeShareValue(invitation)}`
     case 'x': {
-      let playerCardUrl: URL
-      try { playerCardUrl = new URL(url) } catch { return undefined }
-      if (!['http:', 'https:'].includes(playerCardUrl.protocol)) return undefined
-      playerCardUrl.searchParams.set('card', 'x')
-      playerCardUrl.hash = ''
+      const playerCardUrl = songCardUrl(url, 'x')
+      if (!playerCardUrl) return undefined
       const captionLimit = 280 - 23 - 1 // X's shortened song URL and separator.
       const caption = fitXText(text, captionLimit)
       const shortTitle = fitXText(title, captionLimit - (caption ? xWeight(caption) + 1 : 0))
-      return `https://twitter.com/intent/tweet?url=${encodeShareValue(playerCardUrl.href)}&text=${encodeShareValue([shortTitle, caption].filter(Boolean).join('\n'))}`
+      return `https://twitter.com/intent/tweet?url=${encodeShareValue(playerCardUrl)}&text=${encodeShareValue([shortTitle, caption].filter(Boolean).join('\n'))}`
     }
     case 'email': {
       const { subject, body } = emailDraft({ title, text, url })
@@ -115,11 +125,10 @@ export function internationalAppShareRoute(channel: InternationalShareChannel, p
   if (channel === 'email') return { href: web ?? 'mailto:' }
   if (client === 'desktop' && channel !== 'wechat') return { href: web ?? '' }
   const caption = [payload.title, payload.text].filter(Boolean).join('\n')
-  const contactMessage = [caption, payload.url].filter(Boolean).join('\n')
   const native: Partial<Record<InternationalShareChannel, string>> = {
     wechat: 'weixin://',
     youtube: 'https://www.youtube.com/upload',
-    whatsapp: 'whatsapp://send?text=' + encodeShareValue(contactMessage),
+    whatsapp: web?.replace('https://wa.me/', 'whatsapp://send'),
     instagram: web,
     facebook: web,
     telegram: 'tg://msg_url?url=' + encodeShareValue(payload.url) + '&text=' + encodeShareValue(caption),
