@@ -15,6 +15,12 @@ import PlaylistCard from './PlaylistCard.vue'
 import PlaylistDetails from './PlaylistDetails.vue'
 const originalPlaylists=usePreviewPlaylists(),filter=ref('all'),more=ref(false),gallery=ref<HTMLElement>(),selectedPlaylist=ref('')
 const defaultPlaylistLimit = 4
+const featuredPlaylistOrder = new Map([
+  ['global-pop', 0],
+  ['hip-hop-rnb', 1],
+  ['mandopop', 2],
+  ['electronic', 3],
+])
 const playlistsExpanded = ref(false)
 const placements=ref<EditorialPage>({})
 const discoverPlacements=ref<EditorialPage>({})
@@ -44,7 +50,9 @@ const fullQueues=computed(()=>new Map(allPlaylists.value.map(playlist=>[playlist
 const visible=computed(()=>{
   const genre=inspirationGenres.find(item=>item.filter===filter.value)
   if(genre)return genrePlaylists.value.filter(playlist=>playlist.id===genre.id)
-  return filterPlaylists(filter.value==='all'?allPlaylists.value:rankedPlaylists.value,filter.value)
+  const matches = filterPlaylists(filter.value==='all'?allPlaylists.value:rankedPlaylists.value,filter.value)
+  const position = (id: string) => featuredPlaylistOrder.get(id) ?? featuredPlaylistOrder.size
+  return matches.sort((a, b) => position(a.id) - position(b.id))
 })
 const shownPlaylists = computed(() => playlistsExpanded.value ? visible.value : visible.value.slice(0, defaultPlaylistLimit))
 const details=computed(()=>allPlaylists.value.find(playlist=>playlist.id===selectedPlaylist.value))

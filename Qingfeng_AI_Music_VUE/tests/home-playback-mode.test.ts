@@ -69,12 +69,13 @@ it('expands the remaining inspiration playlists only after clicking More', async
   try {
     await flushPromises()
     const toggle = wrapper.get('.explore-playlists-toggle')
-    expect(wrapper.findAll('.playlist-card')).toHaveLength(4)
+    const playlistTitles = () => wrapper.findAll('.playlist-card h3').map(heading => heading.text())
+    expect(playlistTitles()).toEqual(['欧美流行', 'Hip-Hop&R&B', '华语流行', '电子'])
     expect(toggle.text()).toBe('更多')
     expect(toggle.attributes('aria-expanded')).toBe('false')
 
     await toggle.trigger('click')
-    expect(wrapper.findAll('.playlist-card')).toHaveLength(6)
+    expect(playlistTitles()).toEqual(['欧美流行', 'Hip-Hop&R&B', '华语流行', '电子', '独立摇滚', '爵士与灵魂乐'])
     expect(toggle.text()).toBe('收起')
     expect(toggle.attributes('aria-expanded')).toBe('true')
 

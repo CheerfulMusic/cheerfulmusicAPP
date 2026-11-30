@@ -5,11 +5,11 @@ import {tracks} from '../src/modules/home/model/tracks'
 const playlists:PreviewPlaylist[]=playlistDefinitions.map(playlist=>({...playlist,tracks:playlist.trackIds.map(id=>tracks.find(track=>track.id===id)!)}))
 describe('compact preview playlists',()=>{
  it('keeps the existing recommendations and restores each sample to its requested playlist once',()=>{
-  expect(playlists.map(playlist=>playlist.title)).toEqual(['欧美流行','Hip-Hop&R&B','华语流行','电子'])
-  expect(playlists.map(playlist=>playlist.tracks.length)).toEqual([6,6,14,11])
-  expect(playlists.find(playlist=>playlist.id==='mandopop')!.tracks.slice(-6).map(track=>track.id)).toEqual(['love','red-guofeng','family','travel','river-instrumental','scenery-folk'])
-  expect(playlists.find(playlist=>playlist.id==='electronic')!.tracks.slice(-6).map(track=>track.id)).toEqual(['hometown-electronic','rain-disco','tomorrow-rock','body-language','into-the-sun','one-more-night'])
-  expect(playlists.find(playlist=>playlist.id==='hip-hop-rnb')!.tracks.map(track=>track.id)).toEqual(['golden-hour-love','no-reply','too-close','big-motion','running-through-my-mind','westside-summer'])
+  expect(playlists.map(playlist=>playlist.title)).toEqual(['华语流行','电子','欧美流行','Hip-Hop&R&B'])
+  expect(playlists.map(playlist=>playlist.tracks.length)).toEqual([14,11,6,6])
+  expect(playlists[0]!.tracks.slice(-6).map(track=>track.id)).toEqual(['love','red-guofeng','family','travel','river-instrumental','scenery-folk'])
+  expect(playlists[1]!.tracks.slice(-6).map(track=>track.id)).toEqual(['hometown-electronic','rain-disco','tomorrow-rock','body-language','into-the-sun','one-more-night'])
+  expect(playlists[3]!.tracks.map(track=>track.id)).toEqual(['golden-hour-love','no-reply','too-close','big-motion','running-through-my-mind','westside-summer'])
   for(const playlist of playlists){expect(playlist.tracks.every(Boolean)).toBe(true)}
   const ids=playlists.flatMap(playlist=>playlist.tracks.map(track=>track.id))
   expect(new Set(ids).size).toBe(ids.length)
@@ -18,7 +18,7 @@ describe('compact preview playlists',()=>{
  it('filters new pop songs without duplicates or changing the full playlist',()=>{
   const before=JSON.stringify(playlists)
   const found=filterPlaylists(playlists,'pop')
-  expect(found.map(playlist=>playlist.id)).toEqual(['global-pop','mandopop'])
+  expect(found.map(playlist=>playlist.id)).toEqual(['mandopop','global-pop'])
   expect(new Set(found.flatMap(playlist=>playlist.tracks.map(track=>track.id))).size).toBe(20)
   expect(JSON.stringify(playlists)).toBe(before)
   expect(filterPlaylists(playlists,'all').flatMap(playlist=>playlist.tracks)).toHaveLength(37)
