@@ -40,6 +40,10 @@ public final class InviteGateFilter extends OncePerRequestFilter {
         String path = request.getServletPath();
         boolean apiLike = path.startsWith("/api/") || path.startsWith("/media/");
         boolean webhook = "POST".equals(request.getMethod()) && WEBHOOKS.contains(path);
+        // Expired invitation access must never prevent revoking an existing login.
+        // The logout POST still passes through Spring Security's CSRF protection.
+        boolean logout = ("GET".equals(request.getMethod()) && "/api/public/csrf".equals(path))
+                || ("POST".equals(request.getMethod()) && "/api/public/session/logout".equals(path));
         boolean read = "GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod());
         boolean publicGift = read && path.matches("/api/public/gifts/[A-Za-z0-9_-]{43}(?:/audio|/cover)?")
                 && !CreatorSessionFilter.isGiftDownload(request);
@@ -58,7 +62,7 @@ public final class InviteGateFilter extends OncePerRequestFilter {
                 || ("GET".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[a-z0-9-]{1,64}/(?:lyrics|creation-reference)"))
                 || ("POST".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[A-Za-z0-9_-]{1,64}/play"));
         boolean summitMedia = read && RecommendationOssRedirect.isSummitMediaPath(path);
-        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
+        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook || logout
                 || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response);
             return;
