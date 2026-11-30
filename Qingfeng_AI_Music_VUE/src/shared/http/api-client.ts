@@ -74,8 +74,12 @@ async function confirmedResponse<T>(path: string, method: string, timeoutMs: num
   if (confirmed.kind !== 'result') throw invalidResponse()
   return confirmed.value
 }
+/** Refresh without creating a creator or touching local drafts, including during logout. */
+export async function refreshCsrfToken(): Promise<void> {
+  csrf = (await requestJson<{ token: string }>('public/csrf')).token
+}
 export function ensureCreator(): Promise<void> {
-  sessionPromise ??= (async () => { csrf = (await requestJson<{ token: string }>('public/csrf')).token; const session = await requestJson<{creatorId:string;associatedGuestCreatorId?:string}>('public/session', 'POST', {});
+  sessionPromise ??= (async () => { await refreshCsrfToken(); const session = await requestJson<{creatorId:string;associatedGuestCreatorId?:string}>('public/session', 'POST', {});
     if(session.associatedGuestCreatorId && !migrateRecoveryOwner(session.associatedGuestCreatorId,session.creatorId))throw new ApiError('本机草稿备份失败，请保留当前编辑，恢复浏览器存储后重试。',0,'LOCAL_DRAFT_MIGRATION_FAILED');
     creatorId = session.creatorId; associatedGuest = session.associatedGuestCreatorId || '';try{sessionStorage.setItem('qingfeng.lastCreator',creatorId)}catch{/* 身份依赖服务器 Cookie，不依赖这个本机恢复提示。 */} })().catch(error => { sessionPromise = undefined; throw error })
   return sessionPromise
