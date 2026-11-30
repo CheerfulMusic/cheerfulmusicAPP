@@ -42,13 +42,16 @@ export function useSummitAccess(eventPath: string) {
       }
       let next = await readStatus()
       if (!current()) return
-      if (next.awaitingLogin && next.signedIn) {
+      const canCheckIn = next.awaitingLogin && next.signedIn
+      if (canCheckIn) {
         await ensureCreator()
+        if (!current()) return
         next = await requestJson<SummitStatus>('app/summit/check-in', 'POST', {})
       }
       if (!current()) return
       status.value = next
-      if (next.awaitingLogin && (offerLogin || key !== undefined)) showLoginDialog()
+      if (canCheckIn && next.qualified && next.open) window.scrollTo({ top: 0, behavior: 'instant' })
+      if (next.awaitingLogin && !next.signedIn && (offerLogin || key !== undefined)) showLoginDialog()
     } catch (cause) {
       if (!current()) return
       const code = cause instanceof ApiError ? cause.code : undefined
@@ -108,7 +111,7 @@ export function useSummitAccess(eventPath: string) {
     if (canCreate.value) return t('签到成功，可以开始峰会创作。')
     if (awaitingLogin.value) return t('登录后即可开始峰会创作。')
     if (status.value?.qualified) return t('峰会创作已结束。你仍可以在我的音乐完成和发布现场作品。')
-    return t('现场嘉宾请扫描现场二维码参与创作。')
+    return t('现场嘉宾请扫码参与')
   })
 
   return { canCreate, canResume, awaitingLogin, loading, starting, message, errorKey, start,
