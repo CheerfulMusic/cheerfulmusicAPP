@@ -9,9 +9,9 @@ export class RequestError extends Error {
 
 export function serverClient(): OperationsClient {
   let csrf = ''
-  async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  async function call<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch('/api/admin' + path, {
-      method, credentials: 'same-origin', cache: 'no-store',
+      method, credentials: 'same-origin', cache: 'no-store', signal,
       headers: { Accept: 'application/json', ...(method === 'GET' ? {} : { 'X-CSRF-TOKEN': csrf }),
         ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) },
       body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
@@ -84,10 +84,30 @@ export function serverClient(): OperationsClient {
     placements: () => call<Placement[]>('/placements'),
     search: async (q, placement = '') => (await call<Track[]>('/catalog/tracks?' + new URLSearchParams({ q, placement }))).map(previewMedia),
     resolve: async (refs: Ref[]) => (await call<Track[]>('/catalog/resolve', 'POST', refs)).map(previewMedia),
-    uploadSong(song) {
+    async uploadSong(song) {
       const body = new FormData()
       for (const [key, value] of Object.entries(song)) body.set(key, value)
-      return call<Track>('/catalog/uploads', 'POST', body)
+      try {
+        return await call<Track>('/catalog/uploads', 'POST', body)
+      } catch (cause) {
+        const uncertain = cause instanceof TypeError || cause instanceof SyntaxError
+          || cause instanceof RequestError && (cause.status === 408 || cause.status >= 500)
+        if (!uncertain) throw cause
+
+        // The proxy or browser can lose the response after the server saves the upload.
+        const signal = AbortSignal.timeout(5000)
+        for (const delay of [0, 500, 1200]) {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+          if (signal.aborted) break
+          try {
+            const { track } = await call<LibrarySong>(librarySong(song.uploadId), 'GET', undefined, signal)
+            if (track?.ref.source === 'UPLOADED' && track.ref.id === song.uploadId) return track
+          } catch (checkError) {
+            if (checkError instanceof RequestError && checkError.status === 401) throw checkError
+          }
+        }
+        throw cause
+      }
     },
     async uploadCarouselImage(file, purpose) {
       const body = new FormData()

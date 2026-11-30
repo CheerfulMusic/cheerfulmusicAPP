@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { RequestError } from './client'
 import { layoutDiff, layoutHasVisibleItems, move, placementRefKey, placementVersion, refKey, slotLabel, trackSources } from './model'
 import { captureEditorialLayout, verifyEditorialPublication } from './editorial-capture'
@@ -23,6 +23,8 @@ const pickMode = ref<'library' | 'upload'>('library')
 const uploading = ref(false)
 const query = ref('')
 const audio = ref<Track>()
+const audioPlayer = ref<HTMLAudioElement>()
+const audioError = ref('')
 const bannerReference = ref<Ref>()
 const trackEditor = ref<{ reference: Ref; track: Track }>()
 const mobile = ref(false)
@@ -78,8 +80,23 @@ function trackCover(reference: Ref, track?: Track) {
   return (reference.coverImage && props.client.carouselImageUrl(reference.coverImage)) || track?.cover
 }
 
-function playTrack(reference: Ref, track?: Track) {
-  if (track) audio.value = { ...track, title: trackName(reference, track) }
+async function playTrack(reference: Ref, track?: Track) {
+  if (!track) return
+  const selectedTrack = { ...track, title: trackName(reference, track) }
+  audio.value = selectedTrack
+  audioError.value = ''
+  await nextTick()
+  const player = pickerOpen.value ? picker.value?.querySelector('audio') : audioPlayer.value
+  if (!player || toRaw(audio.value) !== selectedTrack) return
+  try {
+    if (player.ended) player.currentTime = 0
+    await player.play()
+  } catch (cause) {
+    if (toRaw(audio.value) !== selectedTrack || cause instanceof DOMException && cause.name === 'AbortError') return
+    audioError.value = cause instanceof DOMException && cause.name === 'NotAllowedError'
+      ? '浏览器阻止了播放，请点击播放器上的播放键。'
+      : '音频暂时无法播放，请重试。'
+  }
 }
 function applyBanner(banner: CarouselBanner | null) {
   if (!bannerReference.value || !props.employee.canEdit || busy.value) return
@@ -179,6 +196,8 @@ function add(track: Track) {
 }
 function openPicker() {
   pickMode.value = 'library'
+  audio.value = undefined
+  audioError.value = ''
   picker.value?.showModal()
   pickerOpen.value = true
   void search()
@@ -408,7 +427,13 @@ async function release(target?: number, confirmEmpty?: boolean) {
               <button class="plain link" :disabled="busy || !employee.canEdit" @click="draft.items.splice(index, 1)">移出</button></td>
           </tr></tbody></table></div>
         <p v-if="items.length === 0" class="empty">当前草稿为空。添加歌曲后可预览展示效果。</p>
-        <div v-if="audio && !pickerOpen" class="player"><strong>{{ audio.title }}</strong><audio :key="audio.audio" :src="audio.audio" controls autoplay preload="none" /><button class="plain" @click="audio = undefined">关闭</button></div>
+        <div v-if="audio && !pickerOpen" class="player">
+          <strong>{{ audio.title }}</strong>
+          <audio ref="audioPlayer" :key="audio.audio" :src="audio.audio" controls preload="none"
+            @playing="audioError = ''" @error="audioError = '音频暂时无法播放，请重试。'" />
+          <span v-if="audioError" role="status">{{ audioError }}</span>
+          <button class="plain" @click="audio = undefined">关闭</button>
+        </div>
       </section>
       <section class="panel preview">
         <div class="panel-head"><h2>前台预览</h2><div class="segments"><button :class="{ on: !mobile }" @click="mobile = false">桌面</button><button :class="{ on: mobile }" @click="mobile = true">手机</button></div></div>
@@ -432,7 +457,7 @@ async function release(target?: number, confirmEmpty?: boolean) {
     @close="bannerReference = undefined" @apply="applyBanner" @expired="emit('expired')" />
   <EditorialTrackEditor v-if="trackEditor" :client="client" :reference="trackEditor.reference" :track="trackEditor.track"
     @close="trackEditor = undefined" @apply="applyTrackEdit" @expired="emit('expired')" />
-  <dialog ref="picker" class="picker" @close="pickerOpen = false; pickMode = 'library'"
+  <dialog ref="picker" class="picker" @close="pickerOpen = false; pickMode = 'library'; audio = undefined"
     @cancel="uploading && $event.preventDefault()">
     <div class="panel-head"><h2>添加歌曲</h2><button class="plain" :disabled="uploading" @click="picker?.close()">关闭</button></div>
     <div v-if="client.uploadSong" class="tools" aria-label="添加歌曲方式">
@@ -447,10 +472,12 @@ async function release(target?: number, confirmEmpty?: boolean) {
     <form class="tools" @submit.prevent="search"><input v-model="query" autofocus placeholder="搜索歌曲名称" aria-label="搜索歌曲名称"><button class="button">搜索</button></form>
     <p v-if="searchError" class="error">{{ searchError }}</p>
     <p v-else-if="candidates.length === 0" class="empty">{{ searching ? '正在搜索…' : '没有找到歌曲。' }}</p>
+    <p v-if="audio && audioError" class="error" role="status">{{ audioError }}</p>
     <div class="pick-list"><div v-for="track in candidates" :key="refKey(track.ref)" class="pick-row">
       <div class="song"><img :src="track.cover" alt="" width="46" height="46"><div><strong>{{ track.title }}</strong><small>{{ track.artist }}</small></div></div>
-      <audio v-if="audio && refKey(audio.ref) === refKey(track.ref)" :src="track.audio" autoplay controls preload="none" />
-      <button v-else class="icon-button play" aria-label="试听" @click="audio = track">▶</button>
+      <audio v-if="audio && refKey(audio.ref) === refKey(track.ref)" :src="track.audio" controls preload="none"
+        @playing="audioError = ''" @error="audioError = '音频暂时无法播放，请重试。'" />
+      <button v-else class="icon-button play" aria-label="试听" @click="playTrack(track.ref, track)">▶</button>
       <button class="button" :disabled="slotFull || selected.has(track.ref.source + ':' + track.ref.id)" @click="add(track)">{{ selected.has(track.ref.source + ':' + track.ref.id) ? '已添加' : '加入' }}</button>
     </div></div>
     <footer><button class="button primary" @click="picker?.close()">完成</button></footer>
