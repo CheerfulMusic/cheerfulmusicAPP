@@ -276,10 +276,11 @@ const production = {
 };
 export default {
   root: frontendRoot, base: '/', envDir: false, plugins: [vue(), ...withdrawalPlugins],
+  define: developmentFeatures ? { 'import.meta.env.VITE_SONG_SHARE_ORIGIN': JSON.stringify(gateway.upstream) } : {},
   server: { host: '127.0.0.1', port: 5173, strictPort: true, cors: false,
     allowedHosts: ['127.0.0.1', 'localhost'], fs: { strict: true, allow: [frontendRoot] },
     proxy: {
-      ...(developmentFeatures ? { '^/api/app/(?:agent|music-videos)(?:/|[?]|$)': { target, changeOrigin: true } } : {}),
+      ...(developmentFeatures ? { '^/api/app/(?:agent|music-videos|works/[^/?]+/shares/[^/?]+/video)(?:/|[?]|$)': { target, changeOrigin: true } } : {}),
       '^/api/public/auth/native(?:/|[?]|$)': production,
       '^/api/app(?:/|[?]|$)': production,
       '^/api/public/(?!(?:auth|session|csrf|invite)(?:/|[?]|$))': production,

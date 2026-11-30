@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import QRCode from 'qrcode'
 import {
-  copyInternationalShareLink, internationalShareHref, shareInternationalPoster, shareInternationalSong,
+  copyInternationalShareLink, internationalAppShareRoute, internationalShareClient, internationalShareChannels, internationalShareHref, shareInternationalPoster, shareInternationalSong, webmailShareLinks,
 } from '../src/modules/works/model/international-song-sharing'
 import { renderInternationalSongPoster, textLines } from '../src/modules/works/model/song-poster'
 
@@ -19,8 +19,41 @@ afterEach(() => {
 })
 
 describe('international share destinations', () => {
+  it('provides a direct destination for each channel and keeps the song link in supported composers', () => {
+    const ios = Object.fromEntries(internationalShareChannels.map(({ id }) => [id, internationalAppShareRoute(id, payload, 'ios').href]))
+    expect(ios.wechat).toBe('weixin://')
+    expect(ios.youtube).toBe('https://www.youtube.com/upload')
+    expect(ios.whatsapp).toMatch(/^whatsapp:\/\/send\?/)
+    expect(new URL(ios.whatsapp).searchParams.get('text')).toBe(payload.title + '\n' + payload.text + '\n' + payload.url)
+    expect(ios.instagram).toBe('https://www.instagram.com/')
+    expect(new URL(ios.facebook).searchParams.get('u')).toBe(payload.url)
+    expect(ios.telegram).toMatch(/^tg:\/\/msg_url\?/)
+    expect(new URL(ios.telegram).searchParams.get('url')).toBe(payload.url)
+    expect(new URL(ios.x).origin).toBe('https://x.com')
+    expect(new URL(new URL(ios.x).searchParams.get('url')!).searchParams.get('card')).toBe('x')
+    expect(new URL(ios.email).searchParams.get('body')).toContain(payload.url)
+    expect(internationalAppShareRoute('youtube', payload, 'desktop').href).toBe('https://studio.youtube.com/')
+  })
+
+  it('targets Android apps with explicit web fallbacks where available', () => {
+    expect(internationalShareClient('Mozilla (Android 15) Chrome/140.0')).toBe('android')
+    expect(internationalShareClient('Mozilla (Macintosh) Safari/605.1', true)).toBe('ios')
+    const instagram = internationalAppShareRoute('instagram', payload, 'android', true)
+    expect(instagram.href).toBe('intent://www.instagram.com/#Intent;scheme=https;package=com.instagram.android;S.browser_fallback_url=https%3A%2F%2Fwww.instagram.com%2F;end')
+    const x = internationalAppShareRoute('x', payload, 'android', true)
+    expect(x.href).toContain('package=com.twitter.android;')
+    expect(x.href).toContain(encodeURIComponent(x.fallback!))
+    const whatsapp = internationalAppShareRoute('whatsapp', payload, 'android', true)
+    expect(whatsapp.href).toContain('scheme=whatsapp;')
+    expect(whatsapp.href).not.toContain('package=com.whatsapp;') // Either WhatsApp client can handle its scheme.
+    expect(whatsapp.href).toContain(`S.browser_fallback_url=${encodeURIComponent(whatsapp.fallback!)};`)
+    const telegram = internationalAppShareRoute('telegram', payload, 'android', true)
+    expect(telegram.href).toContain('scheme=tg;')
+    expect(telegram.href).toContain(`S.browser_fallback_url=${encodeURIComponent(telegram.fallback!)};`)
+  })
+
   it('passes the current link and Unicode invitation to the corresponding platform endpoints', () => {
-    const whatsapp = new URL(internationalShareHref('whatsapp', payload)!)
+    const whatsapp = new URL(internationalAppShareRoute('whatsapp', payload, 'desktop').href)
     expect(whatsapp.origin).toBe('https://wa.me')
     expect(whatsapp.searchParams.get('text')).toBe(`${payload.title}\n${payload.text}\n${payload.url}`)
 
@@ -28,7 +61,7 @@ describe('international share destinations', () => {
     expect(facebook.origin + facebook.pathname).toBe('https://www.facebook.com/sharer/sharer.php')
     expect([...facebook.searchParams]).toEqual([['u', payload.url]])
 
-    const telegram = new URL(internationalShareHref('telegram', payload)!)
+    const telegram = new URL(internationalAppShareRoute('telegram', payload, 'desktop').href)
     const x = new URL(internationalShareHref('x', payload)!)
     expect(telegram.origin + telegram.pathname).toBe('https://t.me/share/url')
     expect(x.origin + x.pathname).toBe('https://twitter.com/intent/tweet')
@@ -44,6 +77,22 @@ describe('international share destinations', () => {
       ['subject', `${payload.title}  Bcc:test`], ['body', `${payload.text}\r\n\r\n${payload.url}`],
     ])
     expect(internationalShareHref('whatsapp', { ...payload, url: '' })).toBeUndefined()
+  })
+
+  it('prefills the same subject and body for the default email client and both webmail options', () => {
+    const draft = { ...payload, title: `${payload.title}\r\nBcc:test`, text: 'First line\nSecond & third' }
+    const email = new URL(internationalAppShareRoute('email', draft, 'desktop').href)
+    const subject = email.searchParams.get('subject')
+    const body = email.searchParams.get('body')
+    const links = webmailShareLinks(draft)
+    expect(links.map(({ label }) => label)).toEqual(['Gmail', 'Outlook'])
+    const [gmail, outlook] = links.map(({ href }) => new URL(href))
+    expect(gmail!.origin + gmail!.pathname).toBe('https://mail.google.com/mail/')
+    expect([...gmail!.searchParams]).toEqual([['view', 'cm'], ['fs', '1'], ['su', subject], ['body', body]])
+    expect(outlook!.origin + outlook!.pathname).toBe('https://outlook.live.com/mail/0/deeplink/compose')
+    expect([...outlook!.searchParams]).toEqual([['subject', subject], ['body', body]])
+    expect(subject).toBe(`${payload.title}  Bcc:test`)
+    expect(body).toBe(`First line\r\nSecond & third\r\n\r\n${payload.url}`)
   })
 
   it('preserves other X URL parameters, overwrites the single card selector and strips fragments', () => {

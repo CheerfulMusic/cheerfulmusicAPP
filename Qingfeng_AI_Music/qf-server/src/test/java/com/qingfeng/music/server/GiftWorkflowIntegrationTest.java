@@ -51,6 +51,26 @@ class GiftWorkflowIntegrationTest {
   return s.client().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/app/works/"+w+"/audio")).header("X-XSRF-TOKEN",s.csrf()).header("Content-Type","multipart/form-data; boundary="+boundary).POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),HttpResponse.BodyHandlers.ofByteArray());
  }
  String share(Session s,String w,String revision,String asset)throws Exception{var response=call(s,"POST","/api/app/works/"+w+"/shares","{\"revisionId\":\""+revision+"\",\"assetId\":\""+asset+"\"}");assertEquals(200,response.statusCode(),text(response));return field(text(response),"token");}
+ @Test void shareVideoRequiresTheOwnerAndAnActivePublicGrant() throws Exception {
+  var owner = session();
+  var other = session();
+  String work = work(owner), revision = lyrics(owner, work, "[副歌]\\n一起唱歌\\n听见海浪");
+  String shares = "/api/app/works/" + work + "/shares";
+  call(owner, "POST", "/api/app/works/" + work + "/lyrics/" + revision + "/confirm", "{}");
+  String asset = field(text(upload(owner, work, wav())), "id");
+  String video = shares + "/" + asset + "/video";
+  String unknownFile = video + "/" + "a".repeat(64);
+  assertEquals(404, call(owner, "POST", video, "{\"startMillis\":0}").statusCode());
+  json(call(owner, "POST", shares, "{\"assetId\":\"" + asset + "\",\"revisionId\":\"" + revision + "\",\"publicSong\":true}"), 200);
+  assertEquals(400, call(owner, "POST", video, "{\"startMillis\":-1}").statusCode());
+  assertEquals(404, call(other, "POST", video, "{\"startMillis\":0}").statusCode());
+  assertEquals("MISSING", json(call(owner, "GET", unknownFile, null), 200).path("state").asString());
+  assertEquals(404, call(owner, "GET", unknownFile + "/file", null).statusCode());
+  assertEquals(404, call(other, "GET", unknownFile, null).statusCode());
+  assertEquals(200, call(owner, "DELETE", shares + "/" + asset, null).statusCode());
+  assertEquals(404, call(owner, "GET", unknownFile + "/file?audio=true", null).statusCode());
+ }
+
  @Test void lyricVersionsAreImmutableAndOwned()throws Exception{
   var a=session();var b=session();String w=work(a),r=lyrics(a,w,"第一版歌词");
   assertEquals(200,call(a,"POST","/api/app/works/"+w+"/lyrics/"+r+"/confirm","{}").statusCode());

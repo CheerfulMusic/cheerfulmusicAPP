@@ -24,6 +24,7 @@ function Get-LocalMainServerArguments([string]$runtimeJar, [string]$privateUri, 
         '--qingfeng.scheduling.enabled=false'
         '--qingfeng.cover.automatic.scheduler-enabled=false'
         '--qingfeng.ai.capacity.enabled=false'
+        '--qingfeng.sharing.local-public-render-media=true'
         '--qingfeng.providers.ark.qwen-timeout-fallback-enabled=false'
     }
 }

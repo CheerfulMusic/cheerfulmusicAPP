@@ -180,3 +180,79 @@ it('uses the Discover cover for the matching published audio and restores the wo
  expect(cover()).toContain('/covers/work-cover')
  expect(player.updateCover).toHaveBeenLastCalledWith('audio-a',cover())
 })
+
+it('opens the share dialog on the library and keeps the recording shown on the clicked card', async () => {
+ const recording = { id: 'card-recording', workId: work.id, origin: 'GENERATED', contentType: 'audio/mpeg',
+  byteSize: 128, createdAt: work.createdAt }
+ list = [{ ...row, status: 'COMPLETED', audioId: recording.id, audioOrigin: 'GENERATED', awaitingFinalization: false }]
+ let finishSelection!: (result: Response) => void
+ const selection = new Promise<Response>(resolve => { finishSelection = resolve })
+ const selectedElsewhere = { ...recording, id: 'selected-elsewhere' }
+ const songId = 'A'.repeat(43)
+ const expiresAt = '2099-01-01T00:00:00Z'
+ let shareCreated = false
+ const original = vi.mocked(fetch).getMockImplementation()!
+ vi.mocked(fetch).mockImplementation(async (input, options) => {
+  const path = String(input)
+  if (path.endsWith('/audio/selection')) return selection
+  if (path.endsWith('/audio')) return reply([selectedElsewhere, recording])
+  if (path.endsWith('/covers')) return reply({ version: 0, currentCoverId: null, assets: [], edits: [], aiAvailable: false })
+  if (path.endsWith('/shares/' + recording.id)) return reply(shareCreated ? {
+   status: 'SHAREABLE', views: 0, plays: 0,
+   card: { songId, title: work.title, lyrics: '', hasCover: false, expiresAt },
+  } : { status: 'PRIVATE', card: null, views: 0, plays: 0 })
+  if (path.endsWith('/shares') && options?.method === 'POST') {
+   shareCreated = true
+   return reply({ id: 'share-id', token: songId, songId, expiresAt })
+  }
+  return original(input, options)
+ })
+ mount()
+ await flush()
+ const opener = button('试听与分享')
+ const locationBefore = window.location.href
+ opener.click()
+ await flush()
+ expect(document.querySelector<HTMLDialogElement>('.song-share-dialog')?.open).toBe(true)
+ expect(window.location.href).toBe(locationBefore)
+ expect(document.querySelector('.library-song-title')?.getAttribute('href')).toBe('/works/' + work.id)
+ finishSelection(reply({ assetId: selectedElsewhere.id, version: 1, asset: selectedElsewhere }))
+ await flush()
+ expect(document.querySelectorAll('.international-share-channels > :is(a, button)')).toHaveLength(8)
+ expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === '启用公开试听')).toBe(false)
+ const shares = vi.mocked(fetch).mock.calls.filter(([path]) => /\/shares(?:\/|$)/.test(String(path)))
+ expect(shares.map(([path, init]) => [String(path).split('/').at(-1), init?.method])).toEqual([
+  [recording.id, 'GET'], ['shares', 'POST'], [recording.id, 'GET'],
+ ])
+ expect(JSON.parse(String(shares[1]?.[1]?.body))).toMatchObject({ assetId: recording.id, publicSong: true })
+ document.querySelector<HTMLButtonElement>('.song-share-close')!.click()
+ await flush()
+ expect(document.querySelector('.song-share-dialog')).toBeNull()
+ expect(document.activeElement).toBe(opener)
+})
+
+it('discards an unfinished library share when the account changes', async () => {
+ const recording = { id: 'account-recording', workId: work.id, origin: 'GENERATED', contentType: 'audio/mpeg',
+  byteSize: 128, createdAt: work.createdAt }
+ list = [{ ...row, status: 'COMPLETED', audioId: recording.id, audioOrigin: 'GENERATED', awaitingFinalization: false }]
+ let finishSelection!: (result: Response) => void
+ const selection = new Promise<Response>(resolve => { finishSelection = resolve })
+ const original = vi.mocked(fetch).getMockImplementation()!
+ vi.mocked(fetch).mockImplementation(async (input, options) => {
+  const path = String(input)
+  if (path.endsWith('/audio/selection')) return selection
+  if (path.endsWith('/covers')) return reply({ version: 0, currentCoverId: null, assets: [], edits: [], aiAvailable: false })
+  return original(input, options)
+ })
+ mount()
+ await flush()
+ button('试听与分享').click()
+ await flush()
+ expect(document.querySelector<HTMLDialogElement>('.song-share-dialog')?.open).toBe(true)
+ list = []
+ window.dispatchEvent(new Event('qingfeng:identity-changed'))
+ finishSelection(reply({ assetId: recording.id, version: 1, asset: recording }))
+ await flush()
+ expect(document.querySelector('.song-share-dialog')).toBeNull()
+ expect(vi.mocked(fetch).mock.calls.some(([path]) => /\/shares(?:\/|$)/.test(String(path)))).toBe(false)
+})

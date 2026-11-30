@@ -8,6 +8,9 @@ import com.aliyun.oss.common.comm.SignVersion;
 import com.qingfeng.music.media.application.MediaFileStore;
 import com.qingfeng.music.infrastructure.storage.*;
 import com.qingfeng.music.server.hotsong.HotSongCreationReferences;
+import com.qingfeng.music.server.sharing.PublicSongRenderMedia;
+import com.qingfeng.music.server.sharing.SongShareVideoStore;
+import com.qingfeng.music.server.sharing.SongShareVideos;
 import java.nio.file.*;
 import java.io.IOException;
 import org.springframework.context.annotation.*;
@@ -67,6 +70,22 @@ public class StorageConfiguration {
         }
         return new com.qingfeng.music.server.hotsong.OssAudioReferenceClips(db,approved,references,client,setting(env,"qingfeng.oss.bucket"),java.time.Clock.systemUTC());
     }
+    @Bean @DependsOn("mediaFileStore")
+    SongShareVideos songShareVideos(Environment env, com.qingfeng.music.media.api.MediaApi media,
+                                    com.qingfeng.music.cover.api.SharedCoverAccess covers) {
+        Path data = Path.of(env.getProperty("qingfeng.media.directory", "./data/audio"));
+        Path videos = Path.of(env.getProperty("qingfeng.video.storage-root", data.resolveSibling("videos").toString()));
+        String prefix = env.getProperty("qingfeng.oss.prefix", "qingfeng/audio/") + "share-videos/v1/";
+        boolean localPublicMedia = env.getProperty("qingfeng.sharing.local-public-render-media", Boolean.class, false);
+        if (localPublicMedia && !"127.0.0.1".equals(env.getProperty("server.address"))) {
+            throw new IllegalArgumentException("Local song rendering requires a loopback server");
+        }
+        var store = new SongShareVideoStore(videos.resolve("share-covers"), localPublicMedia ? null : client,
+                setting(env, "qingfeng.oss.bucket"), prefix);
+        return new SongShareVideos(store, media, covers, env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"),
+                localPublicMedia ? new PublicSongRenderMedia() : null);
+    }
+
     private String required(Environment env,String name){String value=setting(env,name);if(value.isBlank())throw new IllegalArgumentException("缺少存储配置项："+name);return value;}
     @jakarta.annotation.PreDestroy void close(){if(client!=null)client.shutdown();}
 }

@@ -12,7 +12,7 @@ export const internationalShareChannels = [
   { id: 'email', label: 'Email', chineseLabel: '邮件', icon: `${iconPath}email.svg` },
 ] as const
 
-type Channel = typeof internationalShareChannels[number]['id']
+export type InternationalShareChannel = typeof internationalShareChannels[number]['id']
 interface SongSharePayload { title: string; text: string; url: string }
 type ShareResult = 'shared' | 'cancelled' | 'unavailable'
 
@@ -51,7 +51,21 @@ function fitXText(text: string, limit: number): string {
   return result.trimEnd() + ellipsis
 }
 
-export function internationalShareHref(channel: Channel, { title, text, url }: SongSharePayload): string | undefined {
+function emailDraft({ title, text, url }: SongSharePayload) {
+  const subject = title.replace(/[\x00-\x1f\x7f]/g, ' ').trim()
+  const description = text.replace(/\r\n|\r|\n/g, '\r\n')
+  return { subject: encodeShareValue(subject), body: encodeShareValue(`${description}\r\n\r\n${url}`) }
+}
+
+export function webmailShareLinks(payload: SongSharePayload) {
+  const { subject, body } = emailDraft(payload)
+  return [
+    { label: 'Gmail', href: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}` },
+    { label: 'Outlook', href: `https://outlook.live.com/mail/0/deeplink/compose?subject=${subject}&body=${body}` },
+  ]
+}
+
+export function internationalShareHref(channel: InternationalShareChannel, { title, text, url }: SongSharePayload): string | undefined {
   if (!url) return undefined
   const invitation = [title, text].filter(Boolean).join('\n')
   const encodedUrl = encodeShareValue(url)
@@ -72,11 +86,59 @@ export function internationalShareHref(channel: Channel, { title, text, url }: S
       return `https://twitter.com/intent/tweet?url=${encodeShareValue(playerCardUrl.href)}&text=${encodeShareValue([shortTitle, caption].filter(Boolean).join('\n'))}`
     }
     case 'email': {
-      const subject = title.replace(/[\x00-\x1f\x7f]/g, ' ').trim()
-      const description = text.replace(/\r\n|\r|\n/g, '\r\n')
-      return `mailto:?subject=${encodeShareValue(subject)}&body=${encodeShareValue(`${description}\r\n\r\n${url}`)}`
+      const { subject, body } = emailDraft({ title, text, url })
+      return `mailto:?subject=${subject}&body=${body}`
     }
   }
+}
+
+type ShareClient = 'android' | 'ios' | 'desktop'
+interface AppShareRoute { href: string; fallback?: string }
+const appEntryPages: Partial<Record<InternationalShareChannel, string>> = {
+  youtube: 'https://studio.youtube.com/',
+  instagram: 'https://www.instagram.com/',
+}
+const androidAppIds: Partial<Record<InternationalShareChannel, string>> = {
+  wechat: 'com.tencent.mm', youtube: 'com.google.android.youtube',
+  instagram: 'com.instagram.android', facebook: 'com.facebook.katana', x: 'com.twitter.android',
+}
+
+export function internationalShareClient(userAgent: string, ipadDesktop = false): ShareClient {
+  if (/Android/i.test(userAgent)) return 'android'
+  return ipadDesktop || /iPhone|iPad|iPod/i.test(userAgent) ? 'ios' : 'desktop'
+}
+
+export function internationalAppShareRoute(channel: InternationalShareChannel, payload: SongSharePayload,
+  client: ShareClient, androidIntent = false): AppShareRoute {
+  const web = internationalShareHref(channel, payload) ?? appEntryPages[channel]
+  // Desktop systems may have no protocol handler. Use the official sharing page as the entry point.
+  if (channel === 'email') return { href: web ?? 'mailto:' }
+  if (client === 'desktop' && channel !== 'wechat') return { href: web ?? '' }
+  const caption = [payload.title, payload.text].filter(Boolean).join('\n')
+  const contactMessage = [caption, payload.url].filter(Boolean).join('\n')
+  const native: Partial<Record<InternationalShareChannel, string>> = {
+    wechat: 'weixin://',
+    youtube: 'https://www.youtube.com/upload',
+    whatsapp: 'whatsapp://send?text=' + encodeShareValue(contactMessage),
+    instagram: web,
+    facebook: web,
+    telegram: 'tg://msg_url?url=' + encodeShareValue(payload.url) + '&text=' + encodeShareValue(caption),
+  }
+
+  // X's canonical host associates the composer URL with the app.
+  const app = channel === 'x' ? web?.replace('https://twitter.com/', 'https://x.com/') : native[channel]
+  if (!app) return { href: web ?? '' }
+  if (client === 'android' && androidIntent) {
+    const split = app.indexOf(':')
+    const pkg = androidAppIds[channel]
+    const fallback = web ? 'S.browser_fallback_url=' + encodeShareValue(web) + ';' : ''
+    return {
+      href: 'intent:' + app.slice(split + 1) + '#Intent;scheme=' + app.slice(0, split) + ';'
+        + (pkg ? 'package=' + pkg + ';' : '') + fallback + 'end',
+      fallback: web,
+    }
+  }
+  return { href: app, fallback: web !== app ? web : undefined }
 }
 
 export async function copyInternationalShareLink(

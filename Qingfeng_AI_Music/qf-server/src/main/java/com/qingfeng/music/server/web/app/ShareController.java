@@ -2,7 +2,13 @@ package com.qingfeng.music.server.web.app;
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.sharing.api.SharingApi;
 import com.qingfeng.music.media.api.MediaApi;
+import java.io.IOException;
 import java.time.Instant;
+import com.qingfeng.music.server.sharing.SongShareVideos;
+import com.qingfeng.music.server.web.AudioResponse;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -24,11 +30,13 @@ public class ShareController {
  private final MediaApi media;
  private final JdbcTemplate db;
  private final PublicSongShortLinks shortLinks;
- public ShareController(SharingApi sharing, MediaApi media, JdbcTemplate db, PublicSongShortLinks shortLinks) {
+ private final SongShareVideos videos;
+ public ShareController(SharingApi sharing, MediaApi media, JdbcTemplate db, PublicSongShortLinks shortLinks, SongShareVideos videos) {
      this.sharing = sharing;
      this.media = media;
      this.db = db;
      this.shortLinks = shortLinks;
+     this.videos = videos;
  }
  public record Request(@Pattern(regexp="\\S+") String revisionId,@NotBlank String assetId,@Size(max=100) String workTitle, Boolean publicSong){}
  public record Result(String id,String token,java.time.Instant expiresAt,String songId){}
@@ -49,11 +57,57 @@ public class ShareController {
      }
  }
  public record ShareStatus(String status, Card card, long views, long plays) {}
+ private record LatestShare(ShareStatus status, String cover) {}
+
+ public record VideoRequest(@jakarta.validation.constraints.Min(0)
+                            @jakarta.validation.constraints.Max(3_600_000) int startMillis) {}
+
+ @PostMapping("/{asset}/video")
+ public SongShareVideos.Status createVideo(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
+         @PathVariable String asset, @Valid @RequestBody VideoRequest request) {
+     var mediaAsset = requireVisibleVersion(creator.id(), work, asset, false);
+     var share = latestShare(creator.id(), work, asset);
+     var card = share.status().card();
+     if (card == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+     return videos.submit(creator.id(), work, mediaAsset,
+             new SongShareVideos.Song(card.title(), card.creator(), share.cover(), card.songId()), request.startMillis());
+ }
+
+ @GetMapping("/{asset}/video/{video}")
+ public ResponseEntity<SongShareVideos.Status> videoStatus(@AuthenticationPrincipal CreatorPrincipal creator,
+         @PathVariable String work, @PathVariable String asset, @PathVariable String video) {
+     requireVideoAccess(creator.id(), work, asset);
+     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(videos.status(creator.id(), work, asset, video));
+ }
+
+ @GetMapping("/{asset}/video/{video}/file")
+ public ResponseEntity<Resource> videoFile(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
+         @PathVariable String asset, @PathVariable String video, @RequestParam(defaultValue = "false") boolean audio,
+         @RequestParam(defaultValue = "false") boolean download, @RequestHeader(value = "Range", required = false) String range)
+         throws IOException {
+     requireVideoAccess(creator.id(), work, asset);
+     return AudioResponse.from(videos.open(creator.id(), work, asset, video, audio), download, range);
+ }
+
+ private void requireVideoAccess(String owner, String work, String asset) {
+     requireVisibleVersion(owner, work, asset, false);
+     if (latestShare(owner, work, asset).status().card() == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+ }
+
 
  @GetMapping("/{asset}")
  public ResponseEntity<ShareStatus> status(@AuthenticationPrincipal CreatorPrincipal creator,
          @PathVariable String work, @PathVariable String asset) {
      requireVisibleVersion(creator.id(), work, asset, false);
+     var status = latestShare(creator.id(), work, asset).status();
+     if (status.card() != null) {
+         var code = shortLinks.codeFor(status.card().songId());
+         if (code.isPresent()) status = new ShareStatus(status.status(), status.card().withShortCode(code.get()), status.views(), status.plays());
+     }
+     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(status);
+ }
+
+ private LatestShare latestShare(String owner, String work, String asset) {
      var latest = db.query("""
          SELECT public_song_id, title, lyrics, cover_id, expires_at,
                 COALESCE((SELECT stage_name FROM artist_profile WHERE creator_id=? AND published=TRUE),'匿名创作者') AS public_artist,
@@ -69,21 +123,14 @@ public class ShareController {
              Card card = "SHAREABLE".equals(status) ? new Card(row.getString("public_song_id"), row.getString("title"),
                      row.getString("lyrics"), row.getString("cover_id") != null, row.getTimestamp("expires_at").toInstant(),
                      SongShareTitle.forTimeline(row.getString("title"), row.getString("public_artist")), row.getString("public_artist"), null) : null;
-             return new ShareStatus(status, card, row.getLong("total_views"), row.getLong("total_plays"));
-         }, creator.id(), work, asset);
-     var status = latest.isEmpty() ? new ShareStatus("PRIVATE", null, 0, 0) : latest.get(0);
-     var card = status.card();
-     if (card != null) {
-         var code = shortLinks.codeFor(card.songId());
-         if (code.isPresent()) {
-             status = new ShareStatus(status.status(), card.withShortCode(code.get()), status.views(), status.plays());
-         }
-     }
-     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(status);
+             return new LatestShare(new ShareStatus(status, card, row.getLong("total_views"), row.getLong("total_plays")),
+                     row.getString("cover_id"));
+         }, owner, work, asset);
+     return latest.isEmpty() ? new LatestShare(new ShareStatus("PRIVATE", null, 0, 0), null) : latest.get(0);
  }
 
- private void requireVisibleVersion(String creator, String work, String asset, boolean forUpdate) {
-     media.get(creator, work, asset);
+ private MediaApi.Asset requireVisibleVersion(String creator, String work, String asset, boolean forUpdate) {
+     var mediaAsset = media.get(creator, work, asset);
      // Public grant creation locks the same row as version deletion.
      var visible = db.query("""
          SELECT m.id FROM media_asset m
@@ -91,6 +138,7 @@ public class ShareController {
          WHERE m.work_id=? AND m.id=? AND v.deleted_at IS NULL
          """ + (forUpdate ? " FOR UPDATE" : ""), (row, n) -> row.getString(1), work, asset);
      if (visible.isEmpty()) throw new DomainException("MEDIA_NOT_FOUND", "音频不存在");
+     return mediaAsset;
  }
 
  @DeleteMapping("/{asset}")
