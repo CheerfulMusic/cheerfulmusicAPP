@@ -700,6 +700,38 @@ describe('share panel system actions', () => {
     expect(button('Copy song link', richCard())).toBeDefined()
   })
 
+  it('copies the public song link and opens Instagram Direct from the friends action', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const share = vi.fn()
+    vi.stubGlobal('navigator', { clipboard: { writeText }, share, canShare: () => true })
+    mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    mount(); await flush()
+
+    const direct = richCard().querySelector<HTMLAnchorElement>('a[href="https://www.instagram.com/direct/new/"]')!
+    expect(direct.textContent?.trim()).toBe('Send to IG friends')
+    expect(direct.target).toBe('_blank')
+    expect(clickAnchor(direct)).toBe(true)
+    const url = new URL('/s/' + shortCode + '?lang=en', location.origin).href
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
+    expect(share).not.toHaveBeenCalled()
+    await flush()
+    expect(richCard().textContent).toContain('Song link copied. Choose a friend on Instagram')
+  })
+
+  it('keeps the song URL available for manual copying when Instagram Direct clipboard access fails', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard denied'))
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    mount(); await flush()
+
+    expect(clickAnchor(richCard().querySelector<HTMLAnchorElement>('a[href="https://www.instagram.com/direct/new/"]')!)).toBe(true)
+    await flush()
+    const input = richCard().querySelector('input[readonly]') as HTMLInputElement
+    expect(input.value).toBe(new URL('/s/' + shortCode + '?lang=en', location.origin).href)
+    expect(input.selectionEnd).toBe(input.value.length)
+    expect(richCard().textContent).not.toContain('Song link copied')
+  })
+
   it('opens the system share sheet on the Instagram click with the prepared image', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -718,7 +750,7 @@ describe('share panel system actions', () => {
     })
     expect(richCard().querySelector<HTMLImageElement>('.international-share-card-image')?.src).toBe(imageUrl)
     expect(richCard().textContent).toContain('Link sticker')
-    expect(richCard().querySelector('a[href*="instagram.com"]')).toBeNull()
+    expect(richCard().textContent).not.toContain('Open Instagram')
     button('Copy song link', richCard()).click(); await flush()
     expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
   })
