@@ -49,9 +49,7 @@ it('switches homepages in both directions while preserving the query and fragmen
       expect(hero.findAll('h1 > span').map(line => line.text())).toEqual(language === 'en'
         ? ['cheerfulmusic Ai', 'Everyone Can Be a Creator']
         : ['做自己的歌', 'Everyone Can Be a Creator'])
-      expect(hero.get('.p-reassurance').text()).toBe(language === 'en'
-        ? 'Start with an idea Choose your style Create your own music'
-        : '写下灵感 选择风格 创作出属于你的音乐')
+      expect(hero.find('.p-reassurance').exists()).toBe(false)
     }
   } finally {
     hero.unmount()

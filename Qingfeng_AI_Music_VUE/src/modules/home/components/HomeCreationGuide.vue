@@ -2,13 +2,15 @@
 import { t, locale } from '../../../shared/i18n'
 import { homeSeo } from '../../../shared/i18n/home-seo'
 import HomePublicInfo from './HomePublicInfo.vue'
+
+const englishIntro = 'Start with an idea, a story, or your own lyrics. Choose a style and a voice, then listen to your new song and share it.'
 </script>
 
 <template>
   <section id="how" class="simple-third p-width" aria-labelledby="creation-guide-title">
     <div class="simple-third-content">
       <h2 id="creation-guide-title">{{ t('你的第一首歌，只需三步。') }}</h2>
-      <p class="simple-third-description"><span data-nosnippet>{{ homeSeo[locale].description }}</span></p>
+      <p class="simple-third-description"><span data-nosnippet>{{ locale === 'en' ? englishIntro : homeSeo['zh-CN'].description }}</span></p>
       <ol class="simple-third-steps">
         <li>
           <span aria-hidden="true">01</span>
