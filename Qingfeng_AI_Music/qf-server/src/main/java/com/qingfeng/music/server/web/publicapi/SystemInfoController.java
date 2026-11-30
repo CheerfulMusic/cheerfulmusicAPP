@@ -16,12 +16,15 @@ public class SystemInfoController {
     private final Environment environment;
     private final LyricsWriter lyricsWriter;
     private final LyricsWriter customLyricsWriter;
+    private final LyricsWriter quickLyricsWriter;
     public SystemInfoController(MusicProvider musicProvider, Environment environment, LyricsWriter lyricsWriter,
-                                @Qualifier("customLyricsWriter") LyricsWriter customLyricsWriter) {
+                                @Qualifier("customLyricsWriter") LyricsWriter customLyricsWriter,
+                                @Qualifier("quickLyricsWriter") LyricsWriter quickLyricsWriter) {
         this.musicProvider = musicProvider;
         this.environment = environment;
         this.lyricsWriter = lyricsWriter;
         this.customLyricsWriter = customLyricsWriter;
+        this.quickLyricsWriter = quickLyricsWriter;
     }
 
     @GetMapping("/info")
@@ -31,7 +34,7 @@ public class SystemInfoController {
         boolean writing=lyricsEnabled&&lyricsWriter.isConfigured();
         boolean customWriting=lyricsEnabled&&customLyricsWriter.isConfigured();
         boolean music=persisted&&musicProvider.isConfigured()&&environment.getProperty("qingfeng.generation.enabled",Boolean.class,false);
-        boolean quick=writing&&music&&environment.getProperty("qingfeng.quick.enabled",Boolean.class,true)&&com.qingfeng.music.server.config.QuickCreationConfiguration.acceptEnabled(environment);
+        boolean quick=lyricsEnabled&&quickLyricsWriter.isConfigured()&&music&&environment.getProperty("qingfeng.quick.enabled",Boolean.class,true)&&com.qingfeng.music.server.config.QuickCreationConfiguration.acceptEnabled(environment);
         boolean photo=persisted&&com.qingfeng.music.server.config.LyricsCompositionConfiguration.photoLyricsConfigured(environment);
         boolean lyricSelectionRewrite = lyricsEnabled && com.qingfeng.music.server.config.LyricsCompositionConfiguration.lyricSelectionRewriteConfigured(environment);
         return new SystemInfo("青风音乐", "0.1.0-SNAPSHOT", persisted?"LOCAL_WORKFLOW_READY":"SCAFFOLD", new Capabilities(writing,music,persisted,persisted,quick,photo,customWriting,lyricSelectionRewrite));

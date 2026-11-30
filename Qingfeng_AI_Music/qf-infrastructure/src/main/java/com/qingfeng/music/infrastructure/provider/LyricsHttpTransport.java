@@ -4,6 +4,8 @@ import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.common.concurrent.LyricsRequestBudget;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
@@ -20,6 +22,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class LyricsHttpTransport {
     private static final System.Logger LOG = System.getLogger(LyricsHttpTransport.class.getName());
     private LyricsHttpTransport() {}
+
+    static HttpClient.Builder configureProxy(HttpClient.Builder builder, String proxyUrl, String provider) {
+        if (proxyUrl.isBlank()) return builder;
+        String error = provider + " lyrics proxy must be http://host:port";
+        final URI proxy;
+        try {
+            proxy = URI.create(proxyUrl.trim());
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(error);
+        }
+        if (!"http".equalsIgnoreCase(proxy.getScheme()) || proxy.getHost() == null ||
+                proxy.getPort() < 1 || proxy.getPort() > 65535 || proxy.getUserInfo() != null ||
+                !proxy.getPath().isEmpty() || proxy.getQuery() != null || proxy.getFragment() != null)
+            throw new IllegalArgumentException(error);
+        return builder.proxy(ProxySelector.of(new InetSocketAddress(proxy.getHost(), proxy.getPort())));
+    }
 
     static HttpResponse<String> post(HttpClient client, URI endpoint, String key, String json)
             throws IOException, InterruptedException {

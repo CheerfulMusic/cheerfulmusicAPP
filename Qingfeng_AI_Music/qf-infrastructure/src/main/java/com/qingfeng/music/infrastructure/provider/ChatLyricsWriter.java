@@ -145,6 +145,8 @@ class ChatLyricsWriter implements LyricsWriter {
             var response = LyricsHttpTransport.post(client, endpoint, key, body, LyricsQualityReview.remaining(deadline, maximum));
             int status = response.statusCode();
             if (status == 408 || status == 504) throw new HttpTimeoutException("Lyrics response timed out");
+            if ("GEMINI".equals(providerSource) && GeminiLyricsWriter.refusedForHighDemand(status, response.body()))
+                throw new DomainException("LYRICS_PROVIDER_REJECTED", "歌词服务当前繁忙，请稍后再试。");
             if (status != 200) throw new TextModelTransport.HttpFailure(status);
             return new Completion(response.body(), false);
         }
@@ -180,7 +182,7 @@ class ChatLyricsWriter implements LyricsWriter {
     private DomainException providerFailure(int status) {
         if ("GEMINI".equals(providerSource)) {
             if (status == 408 || status >= 500) return LyricsSectionRepair.unknownConnection();
-            return new DomainException("LYRICS_PROVIDER_REJECTED","备用歌词服务暂时无法接受请求。");
+            return new DomainException("LYRICS_PROVIDER_REJECTED","歌词服务暂时无法接受请求。");
         }
         return switch (status) {
             case 502 -> LyricsSectionRepair.unknownConnection();

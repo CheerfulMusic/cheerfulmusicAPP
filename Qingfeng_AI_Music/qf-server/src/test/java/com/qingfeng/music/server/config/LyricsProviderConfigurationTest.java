@@ -41,13 +41,45 @@ class LyricsProviderConfigurationTest {
         assertEquals("offline-qwen-model", RewriteProviderSettings.settings(env).model());
     }
 
+    @Test void enablesGeminiIndependentlyForEachCreationEntry() {
+        var env = new MockEnvironment()
+            .withProperty("qingfeng.ai.capacity.enabled", "true")
+            .withProperty("qingfeng.ai.capacity.text.gemini.rpm", "5")
+            .withProperty("qingfeng.ai.capacity.text.gemini.tpm", "50000")
+            .withProperty("qingfeng.ai.capacity.text.gemini.daily-requests", "30")
+            .withProperty("GEMINI_API_KEY", "offline-gemini-key")
+            .withProperty("qingfeng.lyrics.photo.qwen-api-key", "")
+            .withProperty("qingfeng.lyrics.photo.enabled", "true");
+        var standard = config.lyricsWriter(env);
+        assertSame(standard, config.quickLyricsWriter(env, standard));
+        assertEquals("OPENAI", config.customLyricsWriter(env).source());
+        assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
+
+        env.setProperty("qingfeng.lyrics.quick.gemini-primary-enabled", "true");
+        assertEquals("GEMINI", config.quickLyricsWriter(env, standard).source());
+        assertEquals("OPENAI", config.customLyricsWriter(env).source());
+        assertEquals("OPENAI", config.lyricsWriter(env).source());
+
+        env.setProperty("qingfeng.lyrics.custom.gemini-primary-enabled", "true");
+        assertEquals("GEMINI", config.customLyricsWriter(env).source());
+        assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
+
+        env.setProperty("qingfeng.lyrics.photo.gemini-primary-enabled", "true");
+        assertTrue(LyricsCompositionConfiguration.photoLyricsConfigured(env));
+        assertNotNull(config.photoLyricsWriter(env));
+
+        env.setProperty("qingfeng.lyrics.quick.gemini-primary-enabled", "false");
+        assertSame(standard, config.quickLyricsWriter(env, standard));
+        assertEquals("GEMINI", config.customLyricsWriter(env).source());
+    }
+
     @Test void reportsPartialRewriteCapabilityFromTheQwenConfiguration() {
         var env = new MockEnvironment().withProperty("qingfeng.lyrics.enabled", "true")
             .withProperty("qingfeng.lyrics.qwen-fallback-enabled", "false")
             .withProperty("qingfeng.providers.qwen.api-key", "offline-qwen-key");
         env.setActiveProfiles("test");
         var system = new SystemInfoController(org.mockito.Mockito.mock(MusicProvider.class), env,
-            config.lyricsWriter(env), config.customLyricsWriter(env));
+            config.lyricsWriter(env), config.customLyricsWriter(env), config.lyricsWriter(env));
         assertFalse(system.info().capabilities().lyricsGeneration());
         assertTrue(system.info().capabilities().customLyricsGeneration());
         assertTrue(system.info().capabilities().lyricSelectionRewrite());

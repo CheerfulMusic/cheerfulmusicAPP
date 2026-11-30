@@ -31,7 +31,8 @@ public final class LyricsCompositionService {
     private com.qingfeng.music.settings.MusicSettings settings;
     private com.qingfeng.music.settings.CreativePlan.Repository plans;
     private PhotoLyricsWriter photoWriter;
-    public enum Mode { STANDARD, CUSTOM, PHOTO }
+    private LyricsWriter quickWriter;
+    public enum Mode { STANDARD, CUSTOM, PHOTO, QUICK }
     public record Command(long version, String language, String instructions, String baseRevisionId,
                           LyricsStructure structure, Mode mode, String rewriteSource) {}
     @FunctionalInterface
@@ -52,8 +53,8 @@ public final class LyricsCompositionService {
 
     /** A queued workflow resumes from its durable lyrics request on the next scan. */
     public String startWorkflowLyrics(String owner, String work, long version, String key, String language) {
-        if (workflowSubmission == null) return compose(owner, work, version, key, language).id();
-        var command = new Command(version, language, "", null, new LyricsStructure(null, false), Mode.STANDARD, null);
+        var command = new Command(version, language, "", null, new LyricsStructure(null, false), Mode.QUICK, null);
+        if (workflowSubmission == null) return compose(owner, work, key, command, List.of()).id();
         workflowSubmission.submit(owner, work, key, command);
         return null;
     }
@@ -80,6 +81,10 @@ public final class LyricsCompositionService {
         return new Command(version, language, "", null, PhotoLyricsWriter.DEFAULT_STRUCTURE, Mode.PHOTO, null);
     }
 
+    public LyricsCompositionService withQuickWriter(LyricsWriter value) {
+        quickWriter = java.util.Objects.requireNonNull(value);
+        return this;
+    }
     public LyricsCompositionService withPhotoWriter(PhotoLyricsWriter value){photoWriter=value;return this;}
     public LyricsCompositionService withCreativePlans(com.qingfeng.music.settings.MusicSettings settings,com.qingfeng.music.settings.CreativePlan.Repository plans){this.settings=settings;this.plans=plans;return this;}
     public LyricsCompositionService(WorkApi works,LyricsApi lyrics,LyricsRepository revisions,LyricsWriter writer,CompositionRequests requests,boolean enabled){
@@ -87,7 +92,7 @@ public final class LyricsCompositionService {
     }
     public LyricsCompositionService(WorkApi works,LyricsApi lyrics,LyricsRepository revisions,LyricsWriter writer,
                                    LyricsWriter customWriter,CompositionRequests requests,boolean enabled){
-        this.works=works;this.lyrics=lyrics;this.revisions=revisions;this.writer=writer;this.customWriter=customWriter;this.requests=requests;this.enabled=enabled;
+        this.works=works;this.lyrics=lyrics;this.revisions=revisions;this.writer=writer;this.quickWriter=writer;this.customWriter=customWriter;this.requests=requests;this.enabled=enabled;
     }
     public LyricsApi.Revision compose(String owner,String work,long expectedVersion,String key,String language){
         return compose(owner,work,expectedVersion,key,language,"",null);
@@ -144,7 +149,9 @@ public final class LyricsCompositionService {
         String baseRevisionId = command.baseRevisionId();
         String rewriteSource = command.rewriteSource();
         LyricsStructure structure = command.structure();
-        LyricsWriter selectedWriter = command.mode() == Mode.CUSTOM ? customWriter : writer;
+        LyricsWriter selectedWriter = writer;
+        if (command.mode() == Mode.QUICK) selectedWriter = quickWriter;
+        if (command.mode() == Mode.CUSTOM) selectedWriter = customWriter;
         if ((command.mode() == Mode.PHOTO) != !photos.isEmpty())
             throw new DomainException("INVALID_LYRICS_REQUEST", "请选择 1–5 张照片。");
         var snapshot=works.get(owner,work);

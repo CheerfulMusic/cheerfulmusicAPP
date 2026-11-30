@@ -19,7 +19,7 @@ import static org.mockito.Mockito.*;
 class QuickSchedulerConfigurationTest {
     @Test void apiOnlyOptInAdvertisesAcceptanceWithoutStartingQuickWorker(){
         context("qingfeng.generation.scheduler-enabled=false","qingfeng.quick.scheduler-enabled=false","qingfeng.quick.accept-enabled=true").run(c->{
-            assertNull(c.getStartupFailure());assertFalse(c.containsBean("quickRunner"));assertTrue(new SystemInfoController(music,c.getEnvironment(),writer,customWriter).info().capabilities().quickCreation());
+            assertNull(c.getStartupFailure());assertFalse(c.containsBean("quickRunner"));assertTrue(new SystemInfoController(music,c.getEnvironment(),writer,customWriter,writer).info().capabilities().quickCreation());
         });
     }
     private final MusicProvider music = mock(MusicProvider.class);
@@ -38,19 +38,19 @@ class QuickSchedulerConfigurationTest {
                 .withBean(LyricsCompositionService.class, () -> mock(LyricsCompositionService.class))
                 .withBean(GenerationApi.class, () -> mock(GenerationApi.class))
             .withBean(com.qingfeng.music.server.web.app.CreationQuotes.class, () -> mock(com.qingfeng.music.server.web.app.CreationQuotes.class))
-                .withBean(LyricsWriter.class, () -> writer).withBean(MusicProvider.class, () -> music);
+                .withBean("quickLyricsWriter", LyricsWriter.class, () -> writer).withBean(MusicProvider.class, () -> music);
     }
     @Test void dailyMainModeDoesNotStartQuickWorkersByDefault() {
         context("qingfeng.generation.scheduler-enabled=false").run(c -> {
             assertNull(c.getStartupFailure()); assertFalse(c.containsBean("quickRunner"));
-            assertFalse(new SystemInfoController(music,c.getEnvironment(),writer,customWriter).info().capabilities().quickCreation());
+            assertFalse(new SystemInfoController(music,c.getEnvironment(),writer,customWriter,writer).info().capabilities().quickCreation());
         });
     }
     @Test void localQuickWorkerCanRunWithoutTakingOverMusicQueues() {
         context("qingfeng.generation.scheduler-enabled=false", "qingfeng.quick.scheduler-enabled=true").run(c -> {
             assertNull(c.getStartupFailure()); assertTrue(c.containsBean("quickRunner"));
             assertFalse(c.getEnvironment().getProperty("qingfeng.generation.scheduler-enabled",Boolean.class,true));
-            var capabilities = new SystemInfoController(music,c.getEnvironment(),writer,customWriter).info().capabilities();
+            var capabilities = new SystemInfoController(music,c.getEnvironment(),writer,customWriter,writer).info().capabilities();
             assertTrue(capabilities.quickCreation());
             assertTrue(capabilities.lyricsGeneration());
             assertFalse(capabilities.customLyricsGeneration());
@@ -60,13 +60,13 @@ class QuickSchedulerConfigurationTest {
     @Test void explicitQuickOffAlsoWorksWithMusicWorkerOn() {
         context("qingfeng.generation.scheduler-enabled=true", "qingfeng.quick.scheduler-enabled=false").run(c -> {
             assertNull(c.getStartupFailure()); assertFalse(c.containsBean("quickRunner"));
-            assertFalse(new SystemInfoController(music,c.getEnvironment(),writer,customWriter).info().capabilities().quickCreation());
+            assertFalse(new SystemInfoController(music,c.getEnvironment(),writer,customWriter,writer).info().capabilities().quickCreation());
         });
     }
     @Test void productionDefaultsStillStartQuickRunnerAlongsideMusic() {
         context("qingfeng.generation.scheduler-enabled=true").run(c -> {
             assertNull(c.getStartupFailure()); assertTrue(c.containsBean("quickRunner"));
-            assertTrue(new SystemInfoController(music,c.getEnvironment(),writer,customWriter).info().capabilities().quickCreation());
+            assertTrue(new SystemInfoController(music,c.getEnvironment(),writer,customWriter,writer).info().capabilities().quickCreation());
         });
     }
 }

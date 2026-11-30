@@ -15,12 +15,22 @@ public final class FallbackPhotoLyricsWriter implements PhotoLyricsWriter {
         "LYRICS_RESPONSE_FORMAT", "LYRICS_RESPONSE_TRUNCATED", "LYRICS_STRUCTURE_MISMATCH",
         CantonesePhotoLyrics.LANGUAGE_MISMATCH);
     private static final Duration MINIMUM_BACKUP_TIME = Duration.ofSeconds(20);
-    private final PhotoLyricsWriter doubao;
-    private final PhotoLyricsWriter qwen;
+    private final PhotoLyricsWriter primary;
+    private final PhotoLyricsWriter backup;
+    private final boolean beforeAcceptanceOnly;
 
-    public FallbackPhotoLyricsWriter(PhotoLyricsWriter doubao, PhotoLyricsWriter qwen) {
-        this.doubao = doubao;
-        this.qwen = qwen;
+    public FallbackPhotoLyricsWriter(PhotoLyricsWriter primary, PhotoLyricsWriter backup) {
+        this(primary, backup, false);
+    }
+
+    private FallbackPhotoLyricsWriter(PhotoLyricsWriter primary, PhotoLyricsWriter backup, boolean beforeAcceptanceOnly) {
+        this.primary = primary;
+        this.backup = backup;
+        this.beforeAcceptanceOnly = beforeAcceptanceOnly;
+    }
+
+    public static PhotoLyricsWriter beforeAcceptance(PhotoLyricsWriter primary, PhotoLyricsWriter backup) {
+        return new FallbackPhotoLyricsWriter(primary, backup, true);
     }
 
     @Override
@@ -32,13 +42,20 @@ public final class FallbackPhotoLyricsWriter implements PhotoLyricsWriter {
     public LyricsWriter.Draft writeValidated(WorkApi.Work work, String language, List<byte[]> photos,
                                              LyricsWriter.Direction direction,
                                              BiFunction<PhotoLyricsWriter, LyricsWriter.Draft, LyricsWriter.Draft> validate) {
-        try (var ignored = LyricsRequestBudget.enter(Duration.ofSeconds(110))) {
+        boolean[] receivedDraft = {false};
+        try (var ignored = LyricsRequestBudget.enter(Duration.ofSeconds(110), beforeAcceptanceOnly)) {
             try {
-                return doubao.writeValidated(work, language, photos, direction, validate);
+                return primary.writeValidated(work, language, photos, direction, (source, draft) -> {
+                    receivedDraft[0] = true;
+                    return validate.apply(source, draft);
+                });
             } catch (DomainException failure) {
-                if (!CONFIRMED_FAILURES.contains(failure.code()) || !LyricsRequestBudget.hasRemaining(MINIMUM_BACKUP_TIME)) throw failure;
-                LOG.log(System.Logger.Level.WARNING, "Switching photo lyrics from Doubao to Qwen: {0}", failure.code());
-                return qwen.writeValidated(work, language, photos, direction, validate);
+                boolean eligible = beforeAcceptanceOnly
+                    ? !receivedDraft[0] && FallbackLyricsWriter.beforeAcceptanceFailure(failure)
+                    : CONFIRMED_FAILURES.contains(failure.code());
+                if (!eligible || !LyricsRequestBudget.hasRemaining(MINIMUM_BACKUP_TIME)) throw failure;
+                LOG.log(System.Logger.Level.WARNING, "Switching to backup photo lyrics provider: {0}", failure.code());
+                return backup.writeValidated(work, language, photos, direction, validate);
             }
         }
     }
