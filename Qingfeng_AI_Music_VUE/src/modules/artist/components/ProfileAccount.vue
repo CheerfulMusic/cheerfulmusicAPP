@@ -58,7 +58,7 @@ onMounted(() => {
       </dl>
       <PhoneBinding v-if="binding" @bound="binding = false" />
       <RouterLink class="profile-account-row profile-account-link" to="/account">
-        <span><NavIcon name="account" />{{ t('账号与登录') }}</span>
+        <span><NavIcon name="account-settings" />{{ t('账号管理') }}</span>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
       </RouterLink>
     </section>
