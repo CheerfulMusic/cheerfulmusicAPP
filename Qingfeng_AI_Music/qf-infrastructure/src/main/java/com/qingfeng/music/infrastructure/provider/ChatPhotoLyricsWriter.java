@@ -64,6 +64,7 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
     private final String model;
     private final URI endpoint;
     private final HttpClient client;
+    private final boolean lowReasoning;
     private final ObjectMapper json = new ObjectMapper();
 
     public static ChatPhotoLyricsWriter doubao(String key, String model) {
@@ -71,8 +72,13 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
     }
 
     public static ChatPhotoLyricsWriter gemini(String key, String model, String proxyUrl) {
+        return gemini(key, model, proxyUrl, false);
+    }
+
+    public static ChatPhotoLyricsWriter gemini(String key, String model, String proxyUrl, boolean lowReasoning) {
         if (model.isBlank()) throw new IllegalArgumentException("Gemini model is required");
-        return new ChatPhotoLyricsWriter("GEMINI", key, model, GeminiLyricsWriter.CHAT_ENDPOINT, GeminiLyricsWriter.client(proxyUrl));
+        return new ChatPhotoLyricsWriter("GEMINI", key, model, GeminiLyricsWriter.CHAT_ENDPOINT,
+            GeminiLyricsWriter.client(proxyUrl), lowReasoning);
     }
 
     public static ChatPhotoLyricsWriter qwen(String key, String model, URI endpoint) {
@@ -87,7 +93,12 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
     }
 
     ChatPhotoLyricsWriter(String source, String key, String model, URI endpoint, HttpClient client) {
+        this(source, key, model, endpoint, client, false);
+    }
+
+    ChatPhotoLyricsWriter(String source, String key, String model, URI endpoint, HttpClient client, boolean lowReasoning) {
         this.source = source;
+        this.lowReasoning = lowReasoning;
         this.key = key;
         this.model = model;
         this.endpoint = endpoint;
@@ -179,6 +190,7 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             Map.of("role", "system", "content", prompt), Map.of("role", "user", "content", content)),
             "max_tokens", maxTokens, "stream", false));
         if (structured) input.put("response_format", Map.of("type", "json_object"));
+        if (lowReasoning) input.put("reasoning_effort", "low");
         if ("DOUBAO".equals(source)) input.put("thinking", Map.of("type", "disabled"));
         else if ("QWEN".equals(source)) input.put("enable_thinking", false);
         return json.writeValueAsString(input);

@@ -135,6 +135,21 @@ class ChatPhotoLyricsWriterTest {
         assertFalse(GeminiLyricsWriter.refusedForHighDemand(503, error.replace("high demand", "an error")));
     }
 
+    @org.junit.jupiter.api.Test
+    void geminiLowReasoningAppliesToDraftAndReviewForTextAndPhotos() throws Exception {
+        try (var model = new PhotoModel(SONG, new Reply(200, REFINED_LYRICS), SONG, new Reply(200, REFINED_LYRICS))) {
+            var endpoint = model.endpoint();
+            var text = new ChatLyricsWriter("offline", "gemini-4-hydrogen", endpoint, HttpClient.newHttpClient(),
+                null, java.time.Duration.ofSeconds(30), "GEMINI", true);
+            var photo = new ChatPhotoLyricsWriter("GEMINI", "offline", "gemini-4-hydrogen", endpoint,
+                HttpClient.newHttpClient(), true);
+            assertEquals(REFINED_LYRICS, text.write(WORK, "zh-CN").lyrics());
+            assertEquals(REFINED_LYRICS, photo.write(WORK, "zh-CN", PHOTOS, DIRECTION).lyrics());
+            assertEquals(4, model.calls.size());
+            model.calls.forEach(request -> assertEquals("low", request.path("reasoning_effort").asText()));
+        }
+    }
+
     private record Reply(int status, String content) {}
 
     private static final class PhotoModel implements AutoCloseable {
@@ -160,9 +175,12 @@ class ChatPhotoLyricsWriterTest {
             server.start();
         }
 
+        URI endpoint() {
+            return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+        }
+
         ChatPhotoLyricsWriter writer(String source) {
-            var endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
-            return new ChatPhotoLyricsWriter(source, "offline", "offline-model", endpoint, HttpClient.newHttpClient());
+            return new ChatPhotoLyricsWriter(source, "offline", "offline-model", endpoint(), HttpClient.newHttpClient());
         }
 
         @Override public void close() { server.stop(0); }

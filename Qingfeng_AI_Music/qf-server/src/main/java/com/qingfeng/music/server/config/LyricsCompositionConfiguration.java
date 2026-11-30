@@ -75,7 +75,11 @@ public class LyricsCompositionConfiguration {
             URI.create(RewriteProviderSettings.endpoint(env)));
         var textBackups = FallbackLyricsWriter.beforeAcceptance(openAiWriter(env), backup);
         return FallbackLyricsWriter.beforeAcceptance(
-            new GeminiLyricsWriter(geminiKey(env), geminiPrimaryModel(env), geminiProxy(env)), textBackups);
+            new GeminiLyricsWriter(geminiKey(env), geminiPrimaryModel(env), geminiProxy(env), geminiLowReasoning(env)), textBackups);
+    }
+
+    private static boolean geminiLowReasoning(Environment env) {
+        return env.getProperty("qingfeng.providers.gemini.low-reasoning-enabled", Boolean.class, false);
     }
 
     private static String geminiPrimaryModel(Environment env) {
@@ -137,7 +141,7 @@ public class LyricsCompositionConfiguration {
         var qwen = qwenKey.isBlank() ? null : ChatPhotoLyricsWriter.qwen(qwenKey,
             env.getProperty("qingfeng.lyrics.photo.qwen-model", ChatPhotoLyricsWriter.QWEN_MODEL), URI.create(qwenEndpoint));
         if (geminiPrimaryEnabled(env, "photo")) {
-            var gemini = ChatPhotoLyricsWriter.gemini(geminiKey(env), geminiPrimaryModel(env), geminiProxy(env));
+            var gemini = ChatPhotoLyricsWriter.gemini(geminiKey(env), geminiPrimaryModel(env), geminiProxy(env), geminiLowReasoning(env));
             var backup = doubao == null ? qwen : qwen == null ? doubao : FallbackPhotoLyricsWriter.beforeAcceptance(doubao, qwen);
             return backup == null ? gemini : FallbackPhotoLyricsWriter.beforeAcceptance(gemini, backup);
         }

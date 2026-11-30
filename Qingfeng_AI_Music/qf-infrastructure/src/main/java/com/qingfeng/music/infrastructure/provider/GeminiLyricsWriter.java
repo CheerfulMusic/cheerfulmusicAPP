@@ -32,7 +32,11 @@ public final class GeminiLyricsWriter extends ChatLyricsWriter {
     }
 
     public GeminiLyricsWriter(String key, String model, String proxyUrl) {
-        super(key, model, CHAT_ENDPOINT, client(proxyUrl), null, Duration.ofSeconds(90), "GEMINI");
+        this(key, model, proxyUrl, false);
+    }
+
+    public GeminiLyricsWriter(String key, String model, String proxyUrl, boolean lowReasoning) {
+        super(key, model, CHAT_ENDPOINT, client(proxyUrl), null, Duration.ofSeconds(90), "GEMINI", lowReasoning);
         if (model.isBlank()) throw new IllegalArgumentException("Gemini model is required");
     }
 

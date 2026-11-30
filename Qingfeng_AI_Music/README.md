@@ -49,7 +49,7 @@ qingfeng.quick.local-execution-enabled=true
 qingfeng.agent.legacy-pending.enabled=false
 ```
 
-此模式使用上面的三个入口开关与额度设置。共享 AI 队列与本机写词模式互斥。
+此模式使用上面的三个入口开关与额度设置。共享 AI 队列与本机写词模式互斥。可通过 `qingfeng.providers.gemini.low-reasoning-enabled=true` 为三个入口的首选 Gemini 启用低推理档。
 
 ## 业务入口
 
