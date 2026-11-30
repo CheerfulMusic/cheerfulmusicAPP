@@ -8,7 +8,7 @@ import PlaybackModeButton from '../../../shared/player/PlaybackModeButton.vue'
 import PreviewTrackRow from './PreviewTrackRow.vue'
 import {songCreationRoute} from '../../studio/model/song-reference'
 
-const props=defineProps<{playlist:PreviewPlaylist}>(),emit=defineEmits<{close:[]}>()
+const props=defineProps<{playlist:PreviewPlaylist;hideMetrics?:boolean}>(),emit=defineEmits<{close:[]}>()
 const dialog=ref<HTMLDialogElement>(),player=usePlayer()
 const isActivePlaylist=computed(()=>{
   const queue=player.tracks
@@ -40,7 +40,7 @@ function backdrop(event:MouseEvent){if(event.target!==dialog.value)return;const 
         </div>
       </header>
       <ul v-if="playlist.tracks.length" class="playlist-detail-tracks"><li v-for="track in playlist.tracks" :key="track.id">
-        <PreviewTrackRow :track="track" :queue="playlist.tracks"/>
+        <PreviewTrackRow :track="track" :queue="playlist.tracks" :hide-metrics="hideMetrics"/>
         <p class="playlist-track-description">{{ track.description }}</p>
         <details v-if="track.lyrics" class="playlist-track-lyrics"><summary>{{ t('歌词') }}</summary><p>{{ track.lyrics }}</p></details>
         <div class="playlist-track-actions"><span class="playlist-track-labels"><span v-for="tag in track.tags" :key="tag">{{ tag }}</span></span><RouterLink :to="songCreationRoute(track)" @click="emit('close')">{{ t('用这个风格创作') }} <span aria-hidden="true">↗</span></RouterLink></div>

@@ -65,5 +65,5 @@ watch(()=>signedIn(),()=>{void loadMyReactions()})
   <div ref="gallery" class="explore-gallery" :class="{'is-filtered':filter!=='all'}" tabindex="0" :aria-label="t('试听歌单列表')"><PlaylistCard v-for="playlist in visible" :key="playlist.id" :playlist="playlist" :queue="fullQueues.get(playlist.id)!" @more="selectedPlaylist=playlist.id"/></div>
   <p v-if="!visible.length" class="explore-no-results" role="status">{{t('这个风格的歌曲即将上新，先听听其他风格吧。')}}</p>
   <footer class="explore-footer"><h3>{{t('下一首，听见你的创作')}}</h3><RouterLink class="p-button" to="/create">{{t('开始创作')}} <span aria-hidden="true">↗</span></RouterLink></footer>
-  <PlaylistDetails v-if="details" :playlist="details" @close="selectedPlaylist=''"/>
+  <PlaylistDetails v-if="details" :playlist="details" hide-metrics @close="selectedPlaylist=''"/>
 </section></template>
