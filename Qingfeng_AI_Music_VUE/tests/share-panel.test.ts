@@ -83,13 +83,13 @@ beforeEach(() => {
 })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 describe('share panel state and poster lifecycle', () => {
-  it('requires the creator to enable each version independently', async () => {
+  it('prepares the first version automatically and keeps other versions private until enabled', async () => {
+    mocks.get.mockResolvedValueOnce(privateState).mockResolvedValueOnce(active())
     const props = mount(); await flush()
-    expect(mocks.create).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('未启用歌曲分享页')
-    mocks.get.mockResolvedValueOnce(active())
-    button('启用公开试听').click(); await flush()
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', undefined, undefined)
+    expect(shareLink()?.value).toContain('/song/' + token)
+    expect(document.querySelectorAll('.international-share-channels a')).toHaveLength(8)
+    expect(button('启用公开试听')).toBeUndefined()
     props.asset = { ...props.asset, id: 'audio-b' }; props.revision = null
     await flush()
     expect(mocks.get).toHaveBeenLastCalledWith('work-a', 'audio-b')
@@ -97,19 +97,32 @@ describe('share panel state and poster lifecycle', () => {
     expect(shareLink()).toBeNull()
     const secondId = 'B'.repeat(43)
     mocks.get.mockResolvedValueOnce(active(secondId))
-    button('启用公开试听').click(); await flush()
+    button('启用公开试听', document.querySelector('.song-share-manage')!).click(); await flush()
     expect(mocks.create).toHaveBeenLastCalledWith('work-a', 'audio-b', undefined, undefined)
     await vi.waitFor(() => expect(shareLink()?.value).toBe(new URL('/song/' + secondId, location.origin).href))
   })
-  it('enables imported audio only after lyric confirmation and explicit opt-in', async () => {
+  it('prepares imported audio only after lyric confirmation', async () => {
     const props = mount('IMPORTED')
     await flush()
     expect(button('启用公开试听')).toBeUndefined()
+    expect(mocks.create).not.toHaveBeenCalled()
+    mocks.get.mockResolvedValueOnce(privateState).mockResolvedValueOnce(active())
     props.revision = { id: 'revision-import', confirmed: true } as Revision
     await flush()
-    expect(mocks.create).not.toHaveBeenCalled()
-    button('启用公开试听').click(); await flush()
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 'revision-import', undefined)
+    expect(shareLink()?.value).toContain('/song/' + token)
+  })
+  it('avoids creating a public link when the initial status arrives after closing', async () => {
+    let resolveStatus!: (status: typeof privateState) => void
+    mocks.get.mockImplementationOnce(() => new Promise(resolve => { resolveStatus = resolve }))
+    const props = mount(); await flush()
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a')
+
+    props.open = false; await flush()
+    resolveStatus(privateState); await flush()
+
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(shareLink()).toBeNull()
   })
   it('offers the WeChat QR and clears it when switching to YouTube', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -278,11 +291,23 @@ describe('share panel state and poster lifecycle', () => {
   })
 
   it('retries only the status read after a confirmed change', async () => {
+    mocks.get.mockResolvedValueOnce(privateState).mockRejectedValueOnce(new Error('暂时无法读取'))
     mount(); await flush()
-    mocks.get.mockRejectedValueOnce(new Error('暂时无法读取'))
-    button('启用公开试听').click(); await flush()
     mocks.get.mockResolvedValueOnce(active())
     button('重新读取分享状态').click(); await flush()
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    expect(shareTitle()).toBe('我的歌')
+  })
+  it('reads the current status before retrying a create whose response was lost', async () => {
+    mocks.create.mockRejectedValueOnce(new Error('连接中断'))
+    mount(); await flush()
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain('连接中断')
+    mocks.get.mockResolvedValueOnce(active())
+
+    button('重新读取分享状态').click(); await flush()
+
+    expect(mocks.get).toHaveBeenCalledTimes(2)
     expect(mocks.create).toHaveBeenCalledTimes(1)
     expect(shareTitle()).toBe('我的歌')
   })
@@ -290,7 +315,7 @@ describe('share panel state and poster lifecycle', () => {
     let finish!: () => void
     mocks.create.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
     const props = mount(); await flush()
-    button('启用公开试听').click(); await flush()
+    expect(mocks.create).toHaveBeenCalledTimes(1)
     mocks.get.mockResolvedValueOnce(active('B'.repeat(43),'第二首歌'))
     props.workId = 'work-b'
     await flush()
@@ -299,13 +324,13 @@ describe('share panel state and poster lifecycle', () => {
     expect(shareLink()?.value).toContain('B'.repeat(43))
     expect(mocks.create).toHaveBeenCalledTimes(1)
   })
-  it('waits for a pending write before reading an immediately reopened version', async () => {
+  it('waits for a pending write across an immediate panel remount', async () => {
     let finish!: () => void
     mocks.create.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-    const props = mount(); await flush()
-    button('启用公开试听').click()
-    props.open = false; await flush()
-    props.open = true; await flush()
+    mount(); await flush()
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    app?.unmount()
+    mount(); await flush()
     expect(mocks.get).toHaveBeenCalledTimes(1)
     expect(button('启用公开试听')).toBeUndefined()
 
@@ -374,6 +399,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.create).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('已撤销公开试听')
     expect(shareLink()).toBeNull()
+    expect(button('启用公开试听').closest('.song-share-manage')).not.toBeNull()
   })
 })
 
@@ -435,7 +461,7 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(player.toggle).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['PRIVATE', 'REVOKED', 'EXPIRED'])('hides preview and sharing controls for %s status', async status => {
+  it.each(['REVOKED', 'EXPIRED'])('hides preview and sharing controls for %s status', async status => {
     mocks.get.mockResolvedValue({ ...privateState, status })
     mount(); await flush()
     expect(document.querySelector('.international-preview')).toBeNull()
@@ -444,7 +470,7 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(document.querySelector('.international-public-note')).toBeNull()
     expect(document.querySelector('.international-brand-menu a[href*="/x-player"]')).toBeNull()
     expect(mocks.create).not.toHaveBeenCalled()
-    expect(button(language === 'en' ? 'Enable public listening' : '启用公开试听')).toBeDefined()
+    expect(button(language === 'en' ? 'Enable public listening' : '启用公开试听').closest('.song-share-manage')).not.toBeNull()
   })
 
   it('removes all share actions and clears its current preview when the open grant expires', async () => {

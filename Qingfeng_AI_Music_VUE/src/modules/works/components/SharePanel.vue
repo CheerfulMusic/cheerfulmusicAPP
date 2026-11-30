@@ -1,3 +1,8 @@
+<script lang="ts">
+// The library unmounts the panel on close. A reopened panel must still wait for its writes.
+const pendingChanges = new Map<string, Promise<unknown>>()
+</script>
+
 <script setup lang="ts">
 import { t, formatDate, defaultCover, locale } from '../../../shared/i18n/index'
 import { ref, watch, nextTick, onBeforeUnmount, computed } from 'vue'
@@ -66,7 +71,7 @@ type PosterPurpose = 'download' | 'customize'
 const posterPurpose = ref<PosterPurpose>('download')
 const signature = ref(''), quote = ref(''), artworkFailed = ref(false), player = usePlayer()
 let generation = 0, posterGeneration = 0
-const pendingChanges = new Map<string, Promise<unknown>>()
+let openingVersion: string | undefined
 const insideWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = platform.kind === 'web'
   ? internationalShareClient(navigator.userAgent, navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -185,29 +190,39 @@ watch(locale, () => {
   if (posterOpen.value && posterPurpose.value !== 'customize' && valid()) void makePoster()
 })
 
-async function refresh(change?: () => Promise<unknown>, afterChange?: () => void) {
+async function refresh({ change, afterChange, prepare = false }: {
+  change?: () => Promise<unknown>; afterChange?: () => void; prepare?: boolean
+} = {}) {
   const asset = props.asset, work = props.workId
   if (busy.value || !props.open || !asset) return
+  const revision = importedRevisionId.value, title = props.workTitle
   const turn = ++generation
   clearDestination()
   busy.value = true; sharing.value = false; error.value = ''; notice.value = ''; clearPoster()
-  try {
-    // Reopening or switching versions while a write is pending must read the settled work state.
-    const pending = pendingChanges.get(work)
-    if (pending) await pending.catch(() => undefined)
+  const request = async () => {
     if (turn !== generation) return
-    if (change) {
-      const mutation = change()
-      pendingChanges.set(work, mutation)
-      try { await mutation } finally { pendingChanges.delete(work) }
+    let result = change ? undefined : await getSongShareStatus(work, asset.id)
+    if (turn !== generation) return
+    const firstShare = prepare && result?.status === 'PRIVATE'
+    if (change || firstShare) {
+      await (change ? change() : createShare(work, asset.id, revision, title))
       if (turn !== generation) return
-      afterChange?.()
+      if (firstShare) emit('created')
+      else afterChange?.()
+      result = await getSongShareStatus(work, asset.id)
     }
-    const result = await getSongShareStatus(work, asset.id)
+    return result
+  }
+  // Serialize the first status check with creation so a reopened panel can reuse its result.
+  const pending = pendingChanges.get(work)
+  const operation = pending ? pending.catch(() => undefined).then(request) : request()
+  if (change || prepare) pendingChanges.set(work, operation)
+  try {
+    const result = await operation
     if (turn !== generation) return
     summary.value = result
     quote.value = ''
-    if (change && result.card) {
+    if (change && result?.card) {
       busy.value = false
       await nextTick()
       if (turn === generation) dialog.value?.querySelector<HTMLAnchorElement>('.international-wechat')?.focus({ preventScroll: true })
@@ -216,17 +231,27 @@ async function refresh(change?: () => Promise<unknown>, afterChange?: () => void
     if (turn !== generation) return
     summary.value = undefined
     error.value = cause instanceof Error ? cause.message : '分享状态暂时无法读取'
-  } finally { if (turn === generation) busy.value = false }
+  } finally {
+    if (pendingChanges.get(work) === operation) pendingChanges.delete(work)
+    if (turn === generation) busy.value = false
+  }
+}
+
+function prepareOpenedShare() {
+  const version = props.asset && JSON.stringify([props.workId, props.asset.id])
+  if (openingVersion === undefined && version) openingVersion = version
+  return refresh({ prepare: version === openingVersion && canCreate.value })
 }
 
 function create() {
   const asset = props.asset
   if (!asset || !canCreate.value || !summary.value) return
   const work = props.workId, revision = importedRevisionId.value, title = props.workTitle
-  return refresh(() => createShare(work, asset.id, revision, title), () => emit('created'))
+  return refresh({ change: () => createShare(work, asset.id, revision, title), afterChange: () => emit('created') })
 }
 
 watch([() => props.open, context], async ([open]) => {
+  if (!open) openingVersion = undefined
   reset()
   const turn = generation
   await nextTick()
@@ -242,7 +267,7 @@ watch([() => props.open, context], async ([open]) => {
       element.querySelector<HTMLElement>('#song-share-title')?.focus()
     }
   }
-  await refresh()
+  await prepareOpenedShare()
 }, { immediate: true, flush: 'sync' })
 function closeDialog() {
   const element = dialog.value
@@ -540,11 +565,14 @@ function revoke(all: boolean) {
   const asset = props.asset, work = props.workId, oldTrack = track.value?.id
   const prompt = all ? '将关闭这个作品创建过的所有礼物链接，是否继续？' : '撤销这个歌曲版本的公开试听？'
   if (!asset || busy.value || !window.confirm(t(prompt))) return
-  return refresh(() => all ? revokeShares(work) : revokeSongShare(work, asset.id), () => {
-    posterOpen.value = false
-    if (oldTrack && player.current?.id === oldTrack) player.reset()
-    notice.value = all ? '此作品的全部分享已撤销，已购买者仍可下载已购音频。' : '此版本的公开试听已撤销。'
-    emit('revoked')
+  return refresh({
+    change: () => all ? revokeShares(work) : revokeSongShare(work, asset.id),
+    afterChange: () => {
+      posterOpen.value = false
+      if (oldTrack && player.current?.id === oldTrack) player.reset()
+      notice.value = all ? '此作品的全部分享已撤销，已购买者仍可下载已购音频。' : '此版本的公开试听已撤销。'
+      emit('revoked')
+    },
   })
 }
 onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearShareCard(); closeDialog() })
@@ -768,8 +796,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           <img v-if="posterUrl" :src="posterUrl" :alt="t('带试听二维码的歌曲海报')">
         </section>
       </template>
-      <button v-if="!busy && !summary && error" class="button" type="button" @click="refresh()">{{ t('重新读取分享状态') }}</button>
-      <button v-if="!busy && canCreate && summary && !song" class="button" type="button" @click="create">{{ t('启用公开试听') }}</button>
+      <button v-if="!busy && !summary && error" class="button" type="button" @click="prepareOpenedShare">{{ t('重新读取分享状态') }}</button>
       <p v-if="notice" class="notice" :class="{ success: notice === '复制成功' }" role="status">{{ t(notice) }}</p>
       <details ref="manage" class="song-share-manage">
         <summary>{{ t('管理分享') }}</summary>
@@ -780,6 +807,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           <PublicSongStory :key="'story-' + song.songId" :song-id="song.songId" />
         </template>
         <p>{{ t('撤销后未购买者无法继续访问；已付费解锁者仍可下载已购买音频。') }}</p>
+        <button v-if="!busy && canCreate && summary && !song" class="text-button" type="button" @click="create">{{ t('启用公开试听') }}</button>
         <button v-if="song" class="text-button" type="button" :disabled="busy || !canCreate" @click="create">{{ t('更新分享卡片') }}</button>
         <button v-if="song" class="text-button" type="button" :disabled="busy" @click="revoke(false)">{{ t('撤销此版本分享') }}</button>
         <button class="text-button" type="button" :disabled="busy" @click="revoke(true)">{{ t('撤销本作品全部分享') }}</button>
