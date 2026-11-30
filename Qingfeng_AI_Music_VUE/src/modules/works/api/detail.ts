@@ -116,6 +116,14 @@ export const audioUrl = (work: string, asset: string, download = false, download
 export const createShare = (work: string, assetId: string, revisionId?: string, workTitle?: string) => call<{ id: string; token: string; songId: string; expiresAt: string }>(`app/works/${work}/shares`, 'POST', { assetId, revisionId, workTitle, publicSong: true })
 const versionSharesPath = (work: string, asset: string) => `app/works/${encodeURIComponent(work)}/shares/${encodeURIComponent(asset)}`
 export const getSongShareStatus = (work: string, asset: string) => call<SongShareStatus>(versionSharesPath(work, asset))
+export interface SongShareVideoStatus { id: string; state: 'PENDING' | 'READY' | 'FAILED' | 'MISSING' }
+export const createSongShareVideo = (work: string, asset: string, startMillis: number) =>
+  call<SongShareVideoStatus>(versionSharesPath(work, asset) + '/video', 'POST', { startMillis })
+export const getSongShareVideo = (work: string, asset: string, id: string) =>
+  call<SongShareVideoStatus>(versionSharesPath(work, asset) + '/video/' + encodeURIComponent(id))
+export const songShareVideoFile = (work: string, asset: string, id: string) =>
+  apiUrl(versionSharesPath(work, asset) + '/video/' + encodeURIComponent(id) + '/file')
+
 const publicStoryPath = (id: string) => 'app/song-listening/' + encodeURIComponent(id) + '/story'
 export const getPublicStory = (id: string) => call<{text: string}>(publicStoryPath(id))
 export const savePublicStory = (id: string, text: string) => call<{text: string}>(publicStoryPath(id), 'PUT', { text })
