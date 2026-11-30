@@ -36,13 +36,13 @@ const hasFullNavigation = computed(() => !publicListening.value || route.name ==
 const isPhotoStudio = computed(() => route.name === 'photo-studio')
 const authenticated = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const navigation = computed(() => [
-  { to: '/', label: '首页', icon: 'home', agent: false },
-  { to: '/create', label: '开始创作', icon: 'home', agent: false },
-  { to: '/agent', label: '智能助手', icon: 'agent', agent: true },
-  { to: '/#inspiration', label: '推荐', icon: 'music', agent: false },
-  { to: discoverHref.value, label: '广场', icon: 'music', agent: false },
-  ...(distributionPublicEntry ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
-  { to: '/#how', label: '如何制作', icon: 'guide', agent: false },
+  { to: '/', label: '首页', icon: 'home' },
+  { to: '/create', label: '开始创作', icon: 'home' },
+  ...(import.meta.env.DEV ? [{ to: '/agent', label: '智能助手', icon: 'agent' }] : []),
+  { to: '/#inspiration', label: '推荐', icon: 'music' },
+  { to: discoverHref.value, label: '广场', icon: 'music' },
+  ...(distributionPublicEntry ? [{ to: '/distribution', label: '全球发行', icon: 'music' }] : []),
+  { to: '/#how', label: '如何制作', icon: 'guide' },
 ])
 const overflowNavigation = computed(() => navigation.value.slice(visibleNavigationCount.value))
 
@@ -168,18 +168,12 @@ onBeforeUnmount(() => {
     <header v-if="!isDiscoverSong && !isMusicEvent" class="consumer-header" :class="{ 'site-navigation-header':hasFullNavigation }">
       <div class="consumer-header-inner">
         <RouterLink class="consumer-brand" :to="homePath" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo :compact="mobile || !hasFullNavigation"/></RouterLink>
-        <nav v-if="hasFullNavigation" ref="desktopNavigation" class="consumer-navigation" :class="{'has-nav-overflow':overflowNavigation.length}" :aria-label="t('主导航')">
-          <template v-for="(item, index) in navigation" :key="item.to">
-            <RouterLink v-if="item.agent" to="/agent" class="agent-nav-link" :class="{'is-active':isActive(item.to), 'site-nav-hidden':index >= visibleNavigationCount}" :aria-current="isActive(item.to)?'page':undefined">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16h5"/></svg>
-              <span class="navigation-label" :data-zh="item.label" :data-en="english[item.label]"><span>{{ t(item.label) }}</span></span><span class="agent-nav-new">New</span>
-            </RouterLink>
-            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'site-nav-hidden':index >= visibleNavigationCount}" :aria-current="isActive(item.to)?'page':undefined">
-              <span class="navigation-label" :data-zh="item.label" :data-en="english[item.label]"><span>{{ t(item.label) }}</span></span>
-            </RouterLink>
-          </template>
+        <nav v-if="hasFullNavigation" ref="desktopNavigation" class="consumer-navigation" :aria-label="t('主导航')">
+          <RouterLink v-for="(item, index) in navigation" :key="item.to" :to="navigationTarget(item.to)"
+            :class="{'is-active':isActive(item.to), 'site-nav-hidden':index >= visibleNavigationCount}"
+            :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
           <div class="site-nav-more" :class="{'site-nav-hidden':!overflowNavigation.length}">
-            <button ref="moreButton" type="button" class="site-nav-more-button" :class="{ 'is-active':overflowNavigation.some(item => isActive(item.to)) }" :aria-expanded="moreOpen" aria-controls="site-nav-overflow" @click="moreOpen=!moreOpen"><span class="navigation-label" data-zh="更多" data-en="More"><span>{{ t('更多') }}</span></span><span class="site-nav-chevron" aria-hidden="true"/></button>
+            <button ref="moreButton" type="button" class="site-nav-more-button" :class="{ 'is-active':overflowNavigation.some(item => isActive(item.to)) }" :aria-expanded="moreOpen" aria-controls="site-nav-overflow" @click="moreOpen=!moreOpen">{{ t('更多') }}<span class="site-nav-chevron" aria-hidden="true"/></button>
             <div v-show="moreOpen" id="site-nav-overflow" class="site-nav-menu">
               <RouterLink v-for="item in overflowNavigation" :key="item.to" :to="navigationTarget(item.to)"
                 :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined" @click="moreOpen=false">{{ t(item.label) }}</RouterLink>
@@ -205,7 +199,7 @@ onBeforeUnmount(() => {
       <button class="navigation-backdrop" :aria-label="t('关闭导航')" @click="closeMenu"></button>
       <section id="consumer-navigation" ref="menu" class="consumer-mobile-menu" role="dialog" :aria-label="t('音乐网站导航')" aria-modal="true">
         <div class="consumer-menu-heading"><strong>{{ t('想从哪里开始？') }}</strong><button class="consumer-menu-close" :aria-label="t('关闭导航')" @click="closeMenu"><NavIcon name="close"/></button></div>
-        <nav :aria-label="t('手机导航')"><RouterLink v-for="item in navigation" :key="item.to" :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'agent-menu-link':item.agent}" :aria-current="isActive(item.to)?'page':undefined"><NavIcon :name="item.icon"/>{{ t(item.label) }}<span v-if="item.agent" class="agent-nav-new">New</span></RouterLink><RouterLink to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/>{{ t('我的音乐') }}</RouterLink><RouterLink v-if="accountState.authenticated || logtoState.authenticated" to="/account" :class="{'is-active':route.name==='identity'}"><NavIcon name="account"/>{{ t('账号与登录') }}</RouterLink><button v-else type="button" class="mobile-login-link" @click="menuOpen=false; showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button></nav>
+        <nav :aria-label="t('手机导航')"><RouterLink v-for="item in navigation" :key="item.to" :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined"><NavIcon :name="item.icon"/>{{ t(item.label) }}</RouterLink><RouterLink to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/>{{ t('我的音乐') }}</RouterLink><RouterLink v-if="accountState.authenticated || logtoState.authenticated" to="/account" :class="{'is-active':route.name==='identity'}"><NavIcon name="account"/>{{ t('账号与登录') }}</RouterLink><button v-else type="button" class="mobile-login-link" @click="menuOpen=false; showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button></nav>
         <RouterLink class="consumer-menu-create" to="/create">{{ t('去制作一首歌') }} <NavIcon name="arrow"/></RouterLink>
         <p v-if="creditBalance !== null" class="consumer-menu-credits">{{ t('可用积分') }}：{{ creditBalance }}</p>
         <RouterLink class="consumer-recovery-link" to="/recharge" :aria-current="isActive('/recharge') ? 'page' : undefined">{{ locale === 'en' ? 'Recharge credits' : '充值创作积分' }}</RouterLink>
@@ -220,7 +214,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* Keep both translations in the same grid cell so changing languages cannot move the next control. */
+/* Keep the account controls steady when switching languages. */
 .navigation-label { display:inline-grid; white-space:nowrap; }
 .navigation-label::before, .navigation-label::after, .navigation-label > span { grid-area:1 / 1; }
 .navigation-label::before { content:attr(data-zh); visibility:hidden; }
@@ -274,9 +268,8 @@ onBeforeUnmount(() => {
     flex:1;
     min-width:0;
     justify-content:center;
-    gap:clamp(18px, 1.5vw, 28px);
+    gap:24px;
   }
-  .site-navigation-header .consumer-navigation.has-nav-overflow { justify-content:flex-start; }
   .site-navigation-header .consumer-navigation > a { flex:none; white-space:nowrap; }
   .site-navigation-header .consumer-navigation > .site-nav-hidden {
     position:absolute;
@@ -285,7 +278,7 @@ onBeforeUnmount(() => {
     pointer-events:none;
   }
 }
-.site-nav-more { position:relative; flex:none; margin-inline-start:auto; }
+.site-nav-more { position:relative; flex:none; }
 .site-nav-more-button {
   display:inline-flex;
   align-items:center;
