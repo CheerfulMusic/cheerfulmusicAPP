@@ -45,6 +45,8 @@
 .playlist-explore .explore-track-row.is-playing .explore-track-copy>strong,.playlist-dialog .explore-track-row.is-playing .explore-track-copy>strong { color:var(--accent-text); }
 .playlist-more { display:block; width:100%; min-height:40px; margin-top:auto; padding:9px 16px; border:1px solid var(--line); border-radius:24px; background:transparent; color:var(--ink); font-size:14px; line-height:1.5; }
 .playlist-more:hover { border-color:var(--accent); color:var(--accent-text); }
+.explore-playlists-toggle { display:block; min-height:44px; margin:18px auto 0; padding:9px 28px; border:1px solid var(--line); border-radius:24px; background:var(--surface); color:var(--ink); font-size:14px; }
+.explore-playlists-toggle:hover { border-color:var(--accent); color:var(--accent-text); }
 .playlist-style-filters { padding:15px 18px; margin:-9px 0 22px; border:1px solid var(--line); border-radius:16px; background:var(--surface); }
 .playlist-style-filters .genre-tabs { gap:8px; }
 .home-light-shell .playlist-explore .explore-footer,.playlist-explore .explore-footer { margin-top:24px; padding:21px 0 0; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; }

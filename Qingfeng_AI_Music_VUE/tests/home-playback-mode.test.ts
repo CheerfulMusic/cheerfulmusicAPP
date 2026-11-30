@@ -4,9 +4,25 @@ import { createPinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import ExploreMusic from '../src/modules/home/components/ExploreMusic.vue'
+import { getDiscoverShelves } from '../src/modules/artist/api/artist'
+import { discoverJazzRows, discoverRockRows } from '../src/modules/artist/model/discover-genre-tracks'
+import { readInviteStatus } from '../src/modules/beta-access/api'
 import { editorialPreviewTrack } from '../src/modules/home/model/editorial-tracks'
+import { loadEditorialPage } from '../src/shared/http/editorial'
 import { usePlayer } from '../src/shared/player/store'
 
+vi.mock('../src/modules/artist/api/artist', async original => ({
+  ...await original<typeof import('../src/modules/artist/api/artist')>(),
+  getDiscoverShelves: vi.fn().mockResolvedValue({ listeningDataAvailable: true, today: [], vocal: [], genres: {} }),
+}))
+vi.mock('../src/modules/beta-access/api', async original => ({
+  ...await original<typeof import('../src/modules/beta-access/api')>(),
+  readInviteStatus: vi.fn().mockResolvedValue({ enabled: true, admitted: true, csrfToken: '', expiresAt: '' }),
+}))
+vi.mock('../src/shared/http/editorial', async original => ({
+  ...await original<typeof import('../src/shared/http/editorial')>(),
+  loadEditorialPage: vi.fn().mockResolvedValue({}),
+}))
 vi.mock('../src/modules/home/model/published-recommendations', () => ({
   useHouseRecommendations: () => computed(() => []),
   recordPreviewPlay: vi.fn(),
@@ -46,6 +62,103 @@ it('converts an uploaded editorial song into a playable track with the supplied 
   const timed = editorialPreviewTrack({ ...upload, lyrics: '[00:03.50]第二句\n[00:01.20]第一句' }, [])
   expect(timed.lyricLines?.[0]).toEqual({ start: 1.2, end: 3.5, text: '第一句' })
   expect(timed.lyricLines?.[1]?.text).toBe('第二句')
+})
+
+it('expands the remaining inspiration playlists only after clicking More', async () => {
+  const wrapper = mount(ExploreMusic, { global: { plugins: [createPinia()], stubs: { RouterLink: true } } })
+  try {
+    await flushPromises()
+    const toggle = wrapper.get('.explore-playlists-toggle')
+    expect(wrapper.findAll('.playlist-card')).toHaveLength(4)
+    expect(toggle.text()).toBe('更多')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+
+    await toggle.trigger('click')
+    expect(wrapper.findAll('.playlist-card')).toHaveLength(6)
+    expect(toggle.text()).toBe('收起')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+
+    await toggle.trigger('click')
+    expect(wrapper.findAll('.playlist-card')).toHaveLength(4)
+    await wrapper.findAll('nav button').find(button => button.text() === '爵士')!.trigger('click')
+    expect(wrapper.findAll('.playlist-card')).toHaveLength(1)
+    expect(wrapper.find('.explore-playlists-toggle').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('omits More when there are exactly four inspiration playlists', async () => {
+  const disabledSlot = { enabled: false, version: 1, tracks: [] }
+  vi.mocked(loadEditorialPage).mockResolvedValueOnce({
+    'discover.genre.rock': disabledSlot,
+    'discover.genre.jazz-soul': disabledSlot,
+  })
+  const wrapper = mount(ExploreMusic, { global: { plugins: [createPinia()], stubs: { RouterLink: true } } })
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.playlist-card')).toHaveLength(4)
+    expect(wrapper.find('.explore-playlists-toggle').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('opens the corresponding Discover genre playlist and queues its songs from the home filters', async () => {
+  vi.stubGlobal('Audio', PreviewAudio)
+  const pinia = createPinia()
+  const player = usePlayer(pinia)
+  const wrapper = mount(ExploreMusic, { global: { plugins: [pinia], stubs: { RouterLink: true } } })
+  try {
+    await flushPromises()
+    await wrapper.findAll('nav button').find(button => button.text() === '爵士')!.trigger('click')
+    expect(wrapper.findAll('.playlist-card h3').map(heading => heading.text())).toEqual(['爵士与灵魂乐'])
+    await wrapper.get('.explore-track-row').trigger('click')
+    expect(player.tracks.map(song => song.title)).toContain('Prayer Beneath the Stars')
+    expect(player.current?.audio).toBe(discoverJazzRows[0]!.track.audio)
+
+    await wrapper.findAll('nav button').find(button => button.text() === '摇滚')!.trigger('click')
+    expect(wrapper.findAll('.playlist-card h3').map(heading => heading.text())).toEqual(['独立摇滚'])
+    await wrapper.get('.explore-track-row').trigger('click')
+    expect(player.tracks.map(song => song.title)).toContain('Cardboard Corners')
+    expect(player.tracks.map(song => song.title)).not.toContain('Prayer Beneath the Stars')
+    expect(player.current?.audio).toBe(discoverRockRows[0]!.track.audio)
+  } finally {
+    wrapper.unmount()
+    player.reset()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('honors configured Discover playlists and shows public genre releases to visitors', async () => {
+  vi.mocked(readInviteStatus).mockResolvedValueOnce({ enabled: true, admitted: false, csrfToken: '', expiresAt: '' })
+  vi.mocked(loadEditorialPage).mockResolvedValueOnce({
+    'discover.genre.jazz-soul': {
+      enabled: true, version: 1,
+      tracks: [{
+        ref: { source: 'UPLOADED', id: 'test-jazz', version: 0 },
+        title: '运营爵士', artist: '爵士乐手', audio: '/jazz.mp3', cover: '/jazz.jpg',
+      }],
+    },
+  })
+  vi.mocked(getDiscoverShelves).mockResolvedValueOnce({
+    listeningDataAvailable: true, today: [], vocal: [],
+    genres: { rock: [{ artistId: 'artist-rock', stageName: '摇滚乐手', publishedAt: '2026-11-30T00:00:00Z', song: {
+      id: 'public-rock', version: 1, title: '公开摇滚', hasCover: false,
+    } }] },
+  })
+  const wrapper = mount(ExploreMusic, { global: { plugins: [createPinia()], stubs: { RouterLink: true } } })
+  try {
+    await flushPromises()
+    await wrapper.findAll('nav button').find(button => button.text() === '爵士')!.trigger('click')
+    expect(wrapper.findAll('.explore-track-copy strong').map(title => title.text())).toEqual(['运营爵士'])
+
+    await wrapper.findAll('nav button').find(button => button.text() === '摇滚')!.trigger('click')
+    expect(wrapper.text()).toContain('公开摇滚')
+    expect(wrapper.text()).not.toContain('Cardboard Corners')
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 it('plays the complete ranked recommendation playlist even when the home preview is filtered', async () => {
