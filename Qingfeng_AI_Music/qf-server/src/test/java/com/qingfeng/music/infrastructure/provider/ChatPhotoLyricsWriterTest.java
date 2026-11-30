@@ -126,6 +126,15 @@ class ChatPhotoLyricsWriterTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void detectsExplicitGeminiOverloadInBothErrorEnvelopes(boolean wrapped) {
+        var error = """
+            {"error":{"code":503,"status":"UNAVAILABLE","message":"This model is currently experiencing high demand."}}
+            """;
+        assertTrue(GeminiLyricsWriter.refusedForHighDemand(503, wrapped ? "[" + error + "]" : error));
+        assertFalse(GeminiLyricsWriter.refusedForHighDemand(503, error.replace("high demand", "an error")));
+    }
+
     private record Reply(int status, String content) {}
 
     private static final class PhotoModel implements AutoCloseable {

@@ -28,7 +28,7 @@ MySQL 模式启动执行 Flyway V1—V23，包含身份、作品、歌词、媒�
 
 ## 歌词模型分入口切换
 
-在服务端私有属性中配置 `GEMINI_API_KEY`（也可使用 `qingfeng.providers.gemini.api-key`）、`qingfeng.ai.capacity.enabled=true`，并按 Google 项目实际额度设置 `qingfeng.ai.capacity.text.gemini.rpm`、`tpm` 和 `daily-requests`。启用该配置的写词任务由现有队列处理，记录每次供应商请求的额度。Gemini 首选模型默认是 `gemini-3.5-flash-lite`，可通过 `qingfeng.providers.gemini.primary-model` 覆盖。JAVA 需要经代理连接 Google 时，可单独配置 `qingfeng.providers.gemini.proxy-url`，格式为 `http://host:port`。
+在服务端私有属性中配置 `GEMINI_API_KEY`（也可使用 `qingfeng.providers.gemini.api-key`）、`qingfeng.ai.capacity.enabled=true`，并按 Google 项目实际额度设置 `qingfeng.ai.capacity.text.gemini.rpm`、`tpm` 和 `daily-requests`。启用该配置的写词任务由现有队列处理，记录每次供应商请求的额度。Gemini 首选模型默认是 `gemini-4-hydrogen`，可通过 `qingfeng.providers.gemini.primary-model` 覆盖。JAVA 需要经代理连接 Google 时，可单独配置 `qingfeng.providers.gemini.proxy-url`，格式为 `http://host:port`。
 
 | 创作入口 | 独立开关 | 启用后的调用顺序 |
 | --- | --- | --- |

@@ -8,7 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Uses Google's Chat Completions endpoint with the same lyric structure and review contracts. */
 public final class GeminiLyricsWriter extends ChatLyricsWriter {
-    public static final String PRIMARY_MODEL = "gemini-3.5-flash-lite";
+    public static final String PRIMARY_MODEL = "gemini-4-hydrogen";
     static final URI CHAT_ENDPOINT = URI.create("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -16,7 +16,10 @@ public final class GeminiLyricsWriter extends ChatLyricsWriter {
     static boolean refusedForHighDemand(int status, String body) {
         if (status != 503) return false;
         try {
-            var error = JSON.readTree(body).path("error");
+            var response = JSON.readTree(body);
+            // Gemini's OpenAI-compatible endpoint may wrap a single error in an array.
+            if (response.isArray() && response.size() == 1) response = response.path(0);
+            var error = response.path("error");
             return "UNAVAILABLE".equals(error.path("status").asText())
                 && error.path("message").asText().startsWith("This model is currently experiencing high demand.");
         } catch (JacksonException invalid) {
