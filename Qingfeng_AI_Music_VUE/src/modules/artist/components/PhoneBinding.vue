@@ -27,12 +27,12 @@ async function submit(send: boolean) {
 </script>
 <template>
   <form class="phone-binding" @submit.prevent="submit(false)">
-    <p>{{ t('首次绑定手机号成功赠送50积分，每个账号仅限一次。') }}</p>
+    <p>{{ t('首次绑定手机号成功赠送19积分，每个账号仅限一次。') }}</p>
     <label>{{ t('手机号') }}<input v-model="phone" type="tel" autocomplete="tel" placeholder="+86 13800000000" :disabled="busy" required @input="sent = false"></label>
     <button type="button" :disabled="busy" @click="submit(true)">{{ t('发送验证码') }}</button>
     <label>{{ t('验证码') }}<input v-model="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" :disabled="busy" required></label>
     <p role="status">{{ message }}</p>
-    <button type="submit" :disabled="busy || !sent">{{ t('确认绑定并领取50积分') }}</button>
+    <button type="submit" :disabled="busy || !sent">{{ t('确认绑定并领取19积分') }}</button>
   </form>
 </template>
 <style scoped>
