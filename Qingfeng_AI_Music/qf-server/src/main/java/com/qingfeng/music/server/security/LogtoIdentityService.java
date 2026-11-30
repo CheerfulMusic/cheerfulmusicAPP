@@ -105,7 +105,7 @@ public class LogtoIdentityService {
         if(profile(creator).map(Profile::phoneMasked).isPresent())throw failure("LOGTO_ACCOUNT_CONFLICT");
         try{db.update("INSERT INTO creator_phone_binding(subject_hash,creator_id,phone_masked) VALUES(?,?,?)",key,creator,maskedPhone(phone));}
         catch(org.springframework.dao.DuplicateKeyException conflict){throw failure("LOGTO_ACCOUNT_CONFLICT");}
-        credits.credit(creator,50,"phone-binding:"+creator);
+        credits.credit(creator,19,"phone-binding:"+creator);
     }
 
     /** Call only after the provider has verified this email and completed password reset. */

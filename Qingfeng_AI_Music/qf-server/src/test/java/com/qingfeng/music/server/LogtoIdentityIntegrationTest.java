@@ -39,7 +39,7 @@ class LogtoIdentityIntegrationTest {
         assertThrows(DomainException.class,()->logto.bindPhone(guest.token(),signed.creatorId(),issuer,phoneSubject,"+8613800001234"));
         logto.bindPhone(signed.token(),signed.creatorId(),issuer,phoneSubject,"+8613800001234");
         logto.bindPhone(signed.token(),signed.creatorId(),issuer,phoneSubject,"+8613800001234");
-        assertEquals(before+50,db.queryForObject("SELECT COALESCE(SUM(amount),0) FROM credit_ledger WHERE owner_id=?",Long.class,signed.creatorId()));
+        assertEquals(before+19,db.queryForObject("SELECT COALESCE(SUM(amount),0) FROM credit_ledger WHERE owner_id=?",Long.class,signed.creatorId()));
         assertEquals("****1234",logto.profile(signed.creatorId()).orElseThrow().phoneMasked());
         var other=identity.create();var otherSigned=logto.signIn(other.token(),other.creatorId(),issuer,UUID.randomUUID().toString(),"other@example.test",null,null);
         assertThrows(DomainException.class,()->logto.bindPhone(otherSigned.token(),otherSigned.creatorId(),issuer,phoneSubject,"+8613800001234"));
