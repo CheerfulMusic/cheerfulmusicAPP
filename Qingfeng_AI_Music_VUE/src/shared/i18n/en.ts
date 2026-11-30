@@ -2898,4 +2898,5 @@ export const english: Record<string, string> = {
   '保存试听音频': 'Save preview audio',
   '微信未显示保存入口时，请用系统浏览器打开后再保存视频。': 'If WeChat has no save option, open this page in your browser to save the video.',
   '应用未打开？在网页继续使用{platform}': 'App didn’t open? Continue in {platform} on the web',
+  '邮件应用未打开？可用网页版邮箱继续。': 'Mail app didn’t open? Use webmail to continue.',
 }

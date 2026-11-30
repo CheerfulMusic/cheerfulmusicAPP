@@ -10,7 +10,7 @@ import { createShare, getSongShareStatus, revokeSongShare, revokeShares, type Re
 import { platform } from '../../../platform'
 import { apiUrl } from '../../../shared/http/api-client'
 import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songShareUrl, wechatShareEntry, type SongShareStatus, type WechatDestination, type WechatShareFeedback, type WechatSongData } from '../model/song-sharing'
-import { internationalShareChannels, internationalAppShareRoute, internationalShareClient, type InternationalShareChannel, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard } from '../model/international-song-sharing'
+import { internationalShareChannels, internationalAppShareRoute, internationalShareClient, type InternationalShareChannel, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard, webmailShareLinks } from '../model/international-song-sharing'
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
 import ShareVideoComposer from './ShareVideoComposer.vue'
@@ -56,6 +56,7 @@ const sharePayload = computed(() => ({
   text: invitation.value,
   url: shareLink.value,
 }))
+const webmailLinks = computed(() => webmailShareLinks(sharePayload.value))
 const stateLabel = { PRIVATE: '未启用歌曲分享页', SHAREABLE: '公开试听已开启', REVOKED: '已撤销公开试听', EXPIRED: '分享链接已过期' }
 const busy = ref(false), error = ref(''), notice = ref(''), sharing = ref(false)
 const posterOpen = ref(false), posterBusy = ref(false), posterUrl = ref(''), posterBlob = ref<Blob>(), posterError = ref('')
@@ -429,7 +430,7 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
     if (cardMode.value === 'instagram') changeCardMode('share')
     youtubeOpen.value = channel.id === 'youtube'
   }
-  if (channel.fallback && !youtubeOpen.value) {
+  if ((channel.fallback || channel.id === 'email') && !youtubeOpen.value) {
     fallbackChannel.value = channel.id
   }
 }
@@ -698,6 +699,13 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
           </a>
         </p>
+        <div v-else-if="fallbackChannel === 'email'" class="international-email-fallback">
+          <p role="status">{{ t('邮件应用未打开？可用网页版邮箱继续。') }}</p>
+          <div class="international-email-actions">
+            <a v-for="mail in webmailLinks" :key="mail.label" :href="mail.href" class="international-secondary"
+              target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ mail.label }}</a>
+          </div>
+        </div>
         <ShareVideoComposer v-if="videoMode && asset && track" id="share-video-composer"
           :key="song.songId" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat" />
@@ -832,7 +840,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 .song-share-manage summary { cursor: pointer; min-height: 44px; align-content: center; }
 .song-share-manage .text-button { min-height: 44px; }
 .destination-guide .wechat-open { display: inline-flex; align-items: center; min-height: 44px; }
-.youtube-share-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
+.youtube-share-actions, .international-email-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
 .youtube-share-guide input, .poster-customization input, .poster-customization select {
   box-sizing: border-box;
   display: block;
