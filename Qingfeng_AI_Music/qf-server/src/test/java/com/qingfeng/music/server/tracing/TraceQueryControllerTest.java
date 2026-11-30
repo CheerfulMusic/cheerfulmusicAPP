@@ -2,7 +2,9 @@ package com.qingfeng.music.server.tracing;
 
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import com.qingfeng.music.server.web.app.TraceQueryController;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -12,7 +14,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TraceQueryControllerTest {
-    private final TraceStore store = new TraceStore(true, 10);
+    private static final Instant NOW = Instant.parse("2026-11-29T08:00:00Z");
+    private final TraceStore store = new TraceStore(true, 10, Clock.fixed(NOW, ZoneOffset.UTC));
     private final MockEnvironment env = new MockEnvironment();
     private final TraceQueryController api = new TraceQueryController(store, env);
     private void login(String id) {
@@ -60,7 +63,7 @@ class TraceQueryControllerTest {
         String token = (String) api.grant().getBody().get("token");
         long generation = store.authorize("user", token);
         store.add(new TraceRecord("trace-1", "user", "GET", "/api/items", 200,
-                Instant.parse("2026-11-28T01:00:00Z"), 70, List.of()), generation);
+                Instant.parse("2026-11-28T12:00:00Z"), 70, List.of()), generation);
         store.add(new TraceRecord("trace-2", "user", "POST", "/api/orders", 500,
                 Instant.parse("2026-11-29T01:00:00Z"), 100, List.of()), generation);
         login("viewer");
@@ -76,8 +79,8 @@ class TraceQueryControllerTest {
     }
     @Test void asyncChildrenAppearOnlyInTheirParentDetail() {
         login("user"); String token=(String) api.grant().getBody().get("token"); long generation=store.authorize("user",token);
-        store.add(new TraceRecord("root", "user", "POST", "/api/items", 200, Instant.now(), 30, List.of()), generation);
-        store.add(new TraceRecord("child", "user", "ASYNC", "quick-creation/advance", 0, Instant.now(), 50, List.of(), "root"), generation);
+        store.add(new TraceRecord("root", "user", "POST", "/api/items", 200, NOW, 30, List.of()), generation);
+        store.add(new TraceRecord("child", "user", "ASYNC", "quick-creation/advance", 0, NOW, 50, List.of(), "root"), generation);
         login("viewer"); env.setProperty("qingfeng.tracing.viewer-enabled", "true"); env.setProperty("qingfeng.tracing.viewer-creator-ids", "viewer");
         assertEquals(1, api.list(1,20,"","",null,0,null,null).getBody().get("total"));
         assertEquals(1, ((List<?>)api.detail("root").getBody().get("children")).size());
