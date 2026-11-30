@@ -86,6 +86,27 @@ class OperationsWorkflowHttpTest {
         registry.add("qingfeng.video.ffmpeg", () -> System.getenv().getOrDefault("QF_EDITORIAL_TEST_FFMPEG", "ffmpeg"));
     }
 
+    @Test void employeeSampleCoversUseTheSignedMediaPath() throws Exception {
+        var staff = loginStaff();
+        var csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        String coverPath = "/api/admin/catalog/samples/into-the-sun/cover";
+        var search = ok(get(staff, "/api/admin/catalog/tracks?q=into-the-sun"));
+        assertEquals(coverPath, search.get(0).path("cover").asText());
+        var resolved = ok(send(staff, "POST", "/api/admin/catalog/resolve", List.of(
+                Map.of("source", "SAMPLE", "id", "into-the-sun", "version", 0),
+                Map.of("source", "SAMPLE", "id", "rain-disco", "version", 0)), "X-CSRF-TOKEN", csrf));
+        assertEquals(coverPath, resolved.get(0).path("cover").asText());
+        String original = resolved.get(1).path("cover").asText();
+        assertEquals("/api/admin/catalog/samples/rain-disco/cover", original);
+        var cover = get(staff, coverPath);
+        assertEquals(302, cover.statusCode(), cover.body());
+        assertTrue(location(cover).contains("/into-the-sun-297c430b1904-cover.jpg?auth_key="));
+        assertEquals("no-store", cover.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(location(get(staff, original)).contains("/explore-disco-v1.jpg?auth_key="));
+        assertEquals(404, get(staff, "/api/admin/catalog/samples/not-a-song/cover").statusCode());
+        assertEquals(401, get(browser(), coverPath).statusCode());
+    }
+
     @Test
     @Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql",
             "classpath:db/migration/V56__discover_song_community.sql", "classpath:db/optional/public_song_listening.sql"})

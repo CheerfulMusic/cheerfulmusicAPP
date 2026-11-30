@@ -4,13 +4,25 @@ import com.qingfeng.music.operations.EditorialCatalog;
 import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.hotsong.RecommendationSamples;
+import com.qingfeng.music.server.web.RecommendationOssRedirect;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 
 final class OperationsCatalog implements EditorialCatalog {
     private static final String DEFAULT_COVER = "/media/brand-cover-light.svg";
+    private static final Map<String, String> ORIGINAL_SAMPLE_COVERS = Map.of(
+            "love", "/media/explore-love-v1.webp",
+            "family", "/media/explore-family-v1.webp",
+            "travel", "/media/explore-travel-v1.webp",
+            "red-guofeng", "/media/explore-guofeng-v1.svg",
+            "rain-disco", "/media/explore-disco-v1.jpg",
+            "tomorrow-rock", "/media/explore-rock-v1.jpg",
+            "scenery-folk", "/media/explore-family-v1.webp",
+            "hometown-electronic", "/media/explore-electronic-v1.jpg",
+            "river-instrumental", "/media/explore-instrumental-v1.jpg");
     private static final List<Track> SUMMIT_TRACKS = List.of(
             summit("avenue-at-4-am", "Avenue at 4 AM", "Ace007"),
             summit("crosstown-at-three", "Crosstown at Three", "Ace007"),
@@ -97,6 +109,30 @@ final class OperationsCatalog implements EditorialCatalog {
         var cover = RecommendationSamples.coverPath(song.id()).orElse(DEFAULT_COVER);
         return new Track(new TrackRef(Source.SAMPLE, song.id(), 0), song.title(), "Cheerful Music",
                 song.audio(), cover, null, null, song.genre());
+    }
+
+    static Track forAdmin(Track track) {
+        if (track.ref().source() != Source.SAMPLE) return EditorialUploads.forAdmin(track);
+        String cover = adminCover(track.ref(), track.cover());
+        if (java.util.Objects.equals(cover, track.cover())) return track;
+        return new Track(track.ref(), track.title(), track.artist(), track.audio(), cover,
+                track.artistId(), track.coverVersion(), track.genre(), track.lyrics());
+    }
+
+    static String adminCover(TrackRef ref, String cover) {
+        if (ref.source() != Source.SAMPLE || RecommendationOssRedirect.isSummitMediaPath(cover)) return cover;
+        if (!RecommendationOssRedirect.isSamplePath(sampleArtwork(ref.id(), cover))) return cover;
+        return "/api/admin/catalog/samples/" + ref.id() + "/cover";
+    }
+
+    Optional<String> sampleCoverPath(String id) {
+        return find(new TrackRef(Source.SAMPLE, id, 0))
+                .map(track -> sampleArtwork(id, track.cover()))
+                .filter(RecommendationOssRedirect::isSamplePath);
+    }
+
+    private static String sampleArtwork(String id, String cover) {
+        return DEFAULT_COVER.equals(cover) ? ORIGINAL_SAMPLE_COVERS.getOrDefault(id, cover) : cover;
     }
 
     private static Track summit(String slug, String title, String artist) {
