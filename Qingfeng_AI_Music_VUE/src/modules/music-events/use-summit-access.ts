@@ -1,8 +1,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError, ensureCreator, requestJson } from '../../shared/http/api-client'
+import { ApiError, apiUrl, ensureCreator, requestJson } from '../../shared/http/api-client'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { locale, t } from '../../shared/i18n'
+import { readInviteStatus } from '../beta-access/api'
 
 interface SummitStatus {
   open: boolean
@@ -33,8 +34,9 @@ export function useSummitAccess(eventPath: string) {
     const current = () => active && turn === operation
     try {
       if (key !== undefined) {
-        await ensureCreator()
-        await requestJson('public/summit/scan', 'POST', { key })
+        const { csrfToken } = await readInviteStatus()
+        if (!current()) return
+        await requestJson('public/summit/scan', 'POST', { key }, 10000, { apiBase: apiUrl(''), csrf: csrfToken })
         if (!current()) return
         await router.replace({ path: eventPath, query: route.query, hash: '' })
       }

@@ -66,8 +66,10 @@ watch(menuOpen, async value => {
 })
 watch(() => route.fullPath, () => { menuOpen.value = false })
 watch(() => !!player.current, value => document.body.classList.toggle('has-preview', value), { immediate: true })
-// 登录态一变化就重读余额；初始 immediate 只清空，等身份读取完成后再发请求。
-watch(authenticated, value => { void refreshCreditBalance(value) }, { immediate: true })
+// 峰会页不显示余额。等签到后进入创作页再读，避免登录成功但签到尚未完成时触发内测门禁。
+watch([authenticated, isMusicEvent], ([value, event]) => {
+  if (!event) void refreshCreditBalance(value)
+}, { immediate: true })
 function refreshAccount() {
   if (publicListening.value) return
   void Promise.all([

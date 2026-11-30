@@ -1,10 +1,13 @@
 package com.qingfeng.music.server.invite;
 
+import com.qingfeng.music.server.summit.SummitGateAccess;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -28,8 +31,8 @@ public class InviteGateConfiguration {
     }
 
     @Bean
-    InviteGateService inviteGateService(InviteGateSettings settings) {
-        return new InviteGateService(settings);
+    InviteGateService inviteGateService(InviteGateSettings settings, ObjectProvider<SummitGateAccess> summitAccess) {
+        return new InviteGateService(settings, Clock.systemUTC(), summitAccess::getIfAvailable);
     }
 
     @Bean

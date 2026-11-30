@@ -65,7 +65,7 @@ public class SummitController {
         return ticket(request) != null;
     }
 
-    private static String ticket(HttpServletRequest request) {
+    static String ticket(HttpServletRequest request) {
         if (request.getCookies() == null) return null;
         return Arrays.stream(request.getCookies()).filter(cookie -> COOKIE.equals(cookie.getName()))
                 .map(jakarta.servlet.http.Cookie::getValue).findFirst().orElse(null);
