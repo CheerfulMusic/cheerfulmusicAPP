@@ -230,6 +230,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/\/covers\/edits$/.test(path))return coverEdit(value)
  if(/\/covers\/selection$/.test(path))return cover(value)
  if(/\/covers$/.test(path))return method==='GET'?cover(value):coverAsset(value)
+ if (/^app\/works\/[^/]+\/shares\/[^/]+\/video(?:\/[a-f0-9]{64})?$/.test(path)) {
+  return obj(value) && typeof value.id === 'string' && /^[a-f0-9]{64}$/.test(value.id) &&
+    ['PENDING', 'READY', 'FAILED', 'MISSING'].includes(String(value.state)) &&
+    (method === 'POST' ? path.endsWith('/video') : method === 'GET' && value.id === path.split('/').at(-1))
+ }
  if (/^app\/works\/[^/]+\/shares\/[^/]+$/.test(path) && method === 'GET') {
   if (!obj(value) || !Number.isSafeInteger(value.views) || Number(value.views) < 0 ||
       !Number.isSafeInteger(value.plays) || Number(value.plays) < 0) return false

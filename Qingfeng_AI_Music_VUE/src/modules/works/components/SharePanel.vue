@@ -8,6 +8,7 @@ import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songSh
 import { internationalShareChannels, internationalShareHref, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard } from '../model/international-song-sharing'
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
+import ShareVideoComposer from './ShareVideoComposer.vue'
 import WechatSelfCard from './WechatSelfCard.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 
@@ -56,6 +57,9 @@ const posterOpen = ref(false), posterBusy = ref(false), posterUrl = ref(''), pos
 const shareCard = ref<{ image: Blob; url: string }>()
 const cardBusy = ref(false), cardFailed = ref(false), cardHandoffUnavailable = ref(false)
 const cardMode = ref<'share' | 'instagram'>('share')
+type VideoTarget = typeof internationalShareChannels[number]['id']
+const videoMode = ref(false), videoTarget = ref<VideoTarget>()
+const videoComposer = ref<InstanceType<typeof ShareVideoComposer>>()
 const cardCopyStatus = ref<'copied' | 'manual'>()
 let cardGeneration = 0
 type PosterPurpose = 'download' | 'customize'
@@ -153,6 +157,8 @@ function reset() {
   clearDestination()
   notice.value = ''; error.value = ''; posterOpen.value = false
   cardMode.value = 'share'
+  videoMode.value = false
+  videoTarget.value = undefined
   clearShareCard()
   if (brandMenu.value) brandMenu.value.open = false
   if (manage.value) manage.value.open = false
@@ -366,6 +372,21 @@ function showManagement() {
   const heading = manage.value.querySelector('summary')
   heading?.focus()
   heading?.scrollIntoView?.({ block: 'nearest' })
+}
+function toggleVideoMode() {
+  if (!checkLink()) return
+  videoMode.value = !videoMode.value
+  videoTarget.value = undefined
+  if (!videoMode.value) return
+  clearDestination()
+  posterOpen.value = false
+  cardMode.value = 'share'
+  void nextTick(() => videoComposer.value?.focusControls())
+}
+function chooseVideoTarget(target: VideoTarget) {
+  if (!checkLink()) return
+  videoTarget.value = target
+  if (!videoComposer.value?.send(target)) void nextTick(() => videoComposer.value?.focusControls())
 }
 function openCardOptions() {
   if (brandMenu.value?.open) {
@@ -602,10 +623,19 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           <svg class="international-preview-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
         </button>
         <p v-if="player.current?.id === track?.id && player.error" class="notice error" role="alert">{{ t(player.error) }}</p>
-        <h3 id="international-channel-heading" class="international-channel-heading">{{ t('分享到') }}</h3>
+        <div class="share-video-mode">
+          <h3 id="international-channel-heading" class="international-channel-heading">{{ t('分享到') }}</h3>
+          <button type="button" :aria-pressed="videoMode" aria-controls="share-video-composer" @click="toggleVideoMode">
+            {{ t('有声封面') }}
+          </button>
+        </div>
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in internationalShareChannels" :key="channel.id">
-            <a v-if="channel.id === 'wechat'" class="international-wechat"
+            <button v-if="videoMode" type="button" :aria-pressed="videoTarget === channel.id" @click="chooseVideoTarget(channel.id)">
+              <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
+              {{ english ? channel.label : channel.chineseLabel }}
+            </button>
+            <a v-else-if="channel.id === 'wechat'" class="international-wechat"
               :href="wechatShareEntry(link, 'friend')" :aria-current="destination === 'friend' || undefined"
               @click="chooseWechat">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
@@ -628,6 +658,9 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             </a>
           </template>
         </div>
+        <ShareVideoComposer v-if="videoMode && asset && track" id="share-video-composer"
+          :key="song.songId" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
+          :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat" />
         <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">
           <div>
             <p>{{ t('复制歌曲链接，再粘贴到 YouTube Studio 的视频简介里。') }}</p>
@@ -778,4 +811,11 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
   .song-share-dialog, .song-share-dialog.dialog-fallback[open] { top: auto; right: 0; bottom: 0; left: 0; margin: 0 auto; }
   .youtube-share-guide input, .poster-customization input, .poster-customization select { font-size: 16px; }
 }
+</style>
+
+<style scoped>
+.share-video-mode { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.share-video-mode button { border: 1px solid #cbd9ca; border-radius: 999px; padding: 6px 12px; background: #e8f1e5; color: #164b33; font: inherit; font-weight: 650; }
+.share-video-mode button[aria-pressed="true"] { border-color: #117342; background: #117342; color: white; }
+.international-share-channels button[aria-pressed="true"] .international-channel-icon { outline: 2px solid #117342; outline-offset: 3px; }
 </style>

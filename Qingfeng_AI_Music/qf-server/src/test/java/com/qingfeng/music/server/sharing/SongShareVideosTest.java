@@ -1,0 +1,100 @@
+package com.qingfeng.music.server.sharing;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
+
+import com.qingfeng.music.cover.api.SharedCoverAccess;
+import com.qingfeng.music.media.api.MediaApi;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.concurrent.TimeUnit;
+import javax.sound.sampled.AudioFileFormat;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioInputStream;
+import javax.sound.sampled.AudioSystem;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
+
+class SongShareVideosTest {
+    @TempDir Path cache;
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "QF_TEST_SHARE_FFMPEG", matches = ".+")
+    void rendersAndReusesPrivateMusicVideoAndStandaloneAudio() throws Exception {
+        String ffmpeg = System.getenv("QF_TEST_SHARE_FFMPEG");
+        var source = testAudio();
+        var media = mock(MediaApi.class);
+        when(media.open("alice", "work", "asset")).thenReturn(
+                new MediaApi.Content(source.length, "audio/wav", "song.wav", () -> new ByteArrayInputStream(source)));
+        var asset = new MediaApi.Asset("asset", "work", "IMPORTED", "audio/wav", source.length, "sha", Instant.now());
+        var song = new SongShareVideos.Song("一首歌 A Song", "原创艺人", null);
+        var store = new SongShareVideoStore(cache, null, "", "");
+        var videos = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg);
+        try {
+            var job = videos.submit("alice", "work", asset, song, 3_000);
+            assertEquals(job.id(), videos.submit("alice", "work", asset, song, 3_000).id());
+            awaitReady(videos, job.id());
+            assertEquals("MISSING", videos.status("bob", "work", "asset", job.id()).state());
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> videos.open("bob", "work", "asset", job.id(), false));
+
+            Path exported = cache.resolve("sample.mp4");
+            var content = videos.open("alice", "work", "asset", job.id(), false);
+            assertEquals("video/mp4", content.contentType());
+            try (var input = content.source().open()) { Files.copy(input, exported); }
+            assertEquals("audio/mp4", videos.open("alice", "work", "asset", job.id(), true).contentType());
+            var info = new ProcessBuilder(ffmpeg, "-hide_banner", "-i", exported.toString(), "-t", "0.01", "-f", "null", "-")
+                    .redirectErrorStream(true).start();
+            assertTrue(info.waitFor(20, TimeUnit.SECONDS));
+            String streams = new String(info.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(0, info.exitValue(), streams);
+            assertTrue(streams.contains("1080x1920"), streams);
+            assertTrue(streams.contains("Duration: 00:00:15.00"), streams);
+            assertTrue(streams.contains("Audio: aac"), streams);
+            assertTrue(streams.contains("A Song"), streams);
+
+            var restarted = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg);
+            try {
+                assertEquals("READY", restarted.status("alice", "work", "asset", job.id()).state());
+                assertEquals(job.id(), restarted.submit("alice", "work", asset, song, 3_000).id());
+                awaitReady(restarted, job.id());
+                verify(media, times(1)).open(anyString(), anyString(), anyString());
+            } finally {
+                restarted.stop();
+            }
+        } finally {
+            videos.stop();
+        }
+    }
+
+    private static void awaitReady(SongShareVideos videos, String id) throws InterruptedException {
+        for (int attempts = 0; attempts < 160; attempts++) {
+            String state = videos.status("alice", "work", "asset", id).state();
+            if (state.equals("READY")) return;
+            assertEquals("PENDING", state);
+            Thread.sleep(125);
+        }
+        fail("Video was not ready after 20 seconds");
+    }
+
+    private static byte[] testAudio() throws Exception {
+        int sampleRate = 16_000;
+        byte[] samples = new byte[sampleRate * 20 * 2];
+        for (int index = 0; index < samples.length / 2; index++) {
+            short value = (short) (Math.sin(index * 440 * 2 * Math.PI / sampleRate) * 2000);
+            samples[index * 2] = (byte) value;
+            samples[index * 2 + 1] = (byte) (value >>> 8);
+        }
+        try (var wav = new AudioInputStream(new ByteArrayInputStream(samples),
+                new AudioFormat(sampleRate, 16, 1, true, false), samples.length / 2)) {
+            var output = new ByteArrayOutputStream();
+            AudioSystem.write(wav, AudioFileFormat.Type.WAVE, output);
+            return output.toByteArray();
+        }
+    }
+}

@@ -735,6 +735,9 @@
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/works/{work}/shares\")",
         "@PostMapping",
+        "@PostMapping(\"/{asset}/video\")",
+        "@GetMapping(\"/{asset}/video/{video}\")",
+        "@GetMapping(\"/{asset}/video/{video}/file\")",
         "@GetMapping(\"/{asset}\")",
         "@DeleteMapping(\"/{asset}\")",
         "@DeleteMapping"
