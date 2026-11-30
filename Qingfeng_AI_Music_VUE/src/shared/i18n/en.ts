@@ -1681,7 +1681,7 @@ export const english: Record<string, string> = {
   '仅重试保存音频': 'Retry saving audio',
   '当前没有生成任务。': 'No generation requests yet.',
   '刷新进度': 'Refresh progress',
-  '把每一份心意，留在歌里。': 'Your stories, kept in song.',
+  '想写的、写好的，都在这里。': 'Your stories, kept in song.',
   '再写一首送给TA': 'Make another song',
   '刷新作品': 'Refresh music',
   '· 草稿': '· Draft',
