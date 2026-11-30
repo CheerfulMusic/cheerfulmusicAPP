@@ -5,6 +5,7 @@ import type { SongUpload, Track } from './model'
 
 const props = defineProps<{ upload: (song: SongUpload) => Promise<Track>; submitLabel?: string }>()
 const emit = defineEmits<{ uploaded: [track: Track]; busy: [busy: boolean]; expired: [] }>()
+const maxAudioMb = 80
 const file = ref<File>()
 const title = ref('')
 const artist = ref('')
@@ -41,8 +42,8 @@ async function readLyrics(event: Event) {
 async function submit() {
   const audio = file.value
   if (!audio || uploading.value) return
-  if (!/\.(mp3|mp4|wav)$/i.test(audio.name) || audio.size === 0 || audio.size > 20 * 1024 * 1024) {
-    error.value = '请选择 20 MB 以内的 MP3、MP4 或 WAV 文件。'
+  if (!/\.(mp3|mp4|wav)$/i.test(audio.name) || audio.size === 0 || audio.size > maxAudioMb * 1024 * 1024) {
+    error.value = `请选择 ${maxAudioMb} MB 以内的 MP3、MP4 或 WAV 文件。`
     return
   }
   if (!title.value.trim() || !artist.value.trim()) {
@@ -74,7 +75,7 @@ async function submit() {
     </div>
     <label class="field">歌曲文件
       <input type="file" accept=".mp3,.mp4,.wav" required :disabled="uploading" @change="selectAudio">
-      <small class="quiet">支持 MP3、MP4、WAV，最大 20 MB。MP4 会提取音轨。</small>
+      <small class="quiet">支持 MP3、MP4、WAV，最大 {{ maxAudioMb }} MB。MP4 会提取音轨。</small>
     </label>
     <label class="field">歌词（选填）
       <textarea v-model="lyrics" rows="5" maxlength="10000" :disabled="uploading"

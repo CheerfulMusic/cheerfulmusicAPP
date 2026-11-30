@@ -21,7 +21,12 @@ public final class OssMediaFileStore implements MediaFileStore {
     }
     public Saved save(InputStream input)throws IOException{return save(input,(stage,elapsed)->{});}
     public Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
-        var saved=staging.save(input,observe);
+        return uploadStaged(staging.save(input, observe), observe);
+    }
+    @Override public Saved saveToOss(InputStream input, long maxBytes)throws IOException{
+        return uploadStaged(staging.saveOriginal(input, maxBytes), (stage, elapsed) -> {});
+    }
+    private Saved uploadStaged(Saved saved, java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
         try{
             try{upload(saved,observe);}
             catch(UploadFailure first){

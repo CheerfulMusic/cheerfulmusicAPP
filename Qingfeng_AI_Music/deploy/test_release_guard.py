@@ -14,7 +14,7 @@ spec.loader.exec_module(guard)
 
 class GuardTest(unittest.TestCase):
     def fixture(self, missing=False, missing_audio=False, cdn=False, mismatched_cdn=False,
-                remote_only=False, playback=None, image_review=False):
+                remote_only=False, playback=None, image_review=False, separate_orders=False):
         base = Path(__file__).resolve().parents[2] / '.cache/guard-test-tmp'
         base.mkdir(parents=True, exist_ok=True)
         directory = tempfile.TemporaryDirectory(dir=base)
@@ -32,6 +32,8 @@ class GuardTest(unittest.TestCase):
                 z.writestr(prefix + 'db/migration/' + migration.name, migration.read_bytes())
             z.writestr(prefix + 'static/index.html', '<script src="/assets/index-abc.js"></script>')
             entry = 'IdentityPage-abc.js RechargePage-abc.js AnalyticsPage-abc.js'
+            if separate_orders:
+                entry += ' CreditsPanel-abc.js "/account/orders"'
             if not remote_only:
                 entry += ' `/media/sample.mp3`'
             audio = b'ID3original-audio'
@@ -71,7 +73,12 @@ class GuardTest(unittest.TestCase):
             z.writestr(prefix + 'static/preview-media-manifest.json', json.dumps(manifest))
             if not missing_audio and not remote_only:
                 z.writestr(prefix + 'static/media/sample.mp3', audio)
-            for name, body in [('IdentityPage', 'payment-orders' if missing else 'cancel-order payment-orders'), ('RechargePage', '/account#payment-orders'), ('AnalyticsPage', 'analytics')]:
+            markers = 'payment-orders' if missing else 'cancel-order payment-orders'
+            order_path = '/account/orders' if separate_orders else '/account#payment-orders'
+            pages = [('IdentityPage', 'account' if separate_orders else markers), ('RechargePage', order_path), ('AnalyticsPage', 'analytics')]
+            if separate_orders:
+                pages.append(('CreditsPanel', markers))
+            for name, body in pages:
                 z.writestr(prefix + 'static/assets/' + name + '-abc.js', body)
             for cls in ('web/app/AnalyticsViewController', 'web/publicapi/SiteEventController', 'payment/PayPalPaymentController'):
                 z.writestr(prefix + 'com/qingfeng/music/server/' + cls + '.class', b'/orders/{id}/close')
@@ -92,6 +99,13 @@ class GuardTest(unittest.TestCase):
     def test_complete_artifact(self):
         root, policy = self.fixture()
         guard.verify(root, policy)
+
+    def test_separate_orders_page_requires_payment_actions(self):
+        root, policy = self.fixture(separate_orders=True)
+        guard.verify(root, policy)
+        root, policy = self.fixture(separate_orders=True, missing=True)
+        with self.assertRaisesRegex(ValueError, 'Missing order actions in CreditsPanel'):
+            guard.verify(root, policy)
 
     def test_cataloged_cdn_preview_is_accepted(self):
         root, policy = self.fixture(cdn=True)

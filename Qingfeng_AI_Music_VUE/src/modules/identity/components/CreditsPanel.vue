@@ -5,11 +5,15 @@ import { accountState } from '../../../shared/identity/account-state'
 import { announceCreditsChanged } from '../../../shared/identity/credit-balance'
 import { logtoState } from '../../../shared/identity/logto-state'
 import { t, locale } from '../../../shared/i18n'
+import { showLoginDialog } from '../../../shared/identity/login-dialog'
+import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { canCapturePaypal, paypalReturn } from '../model/paypal-return'
 import { isPendingOrder, mergeOrderHistory, orderAmount, trustedCheckoutUrl, type Order } from '../model/order-history'
 
-const props = defineProps<{ preview?: boolean; ordersOnly?: boolean }>()
+const props = withDefaults(defineProps<{ preview?: boolean; mode?: 'balance' | 'orders' }>(), { preview: false })
+const ordersOnly = props.mode === 'orders'
+const balanceOnly = props.mode === 'balance'
 // Preview is only reachable in a development build and must never call the payment API.
 const isPreview = import.meta.env.DEV && props.preview
 
@@ -24,7 +28,23 @@ const historyUnavailable = ref(false)
 const orderNotice = ref('')
 const recentOrders = ref<Order[]>([])
 const orderPeriod = ref<number>(0)
+const filters = [
+  { id: 'all', label: '全部' },
+  { id: 'pending', label: '待处理' },
+  { id: 'paid', label: '已完成' },
+  { id: 'closed', label: '已关闭' },
+] as const
+const orderFilter = ref<typeof filters[number]['id']>('all')
+const expandedOrder = ref('')
+const orderKey = (order: Order) => `${order.provider}:${order.orderId}`
+const providerName = (order: Order) => order.provider === 'paypal' ? 'PayPal' : order.provider === 'stripe' ? 'Stripe' : 'Airwallex'
 const visibleOrders = computed(() => {
+  if (ordersOnly) {
+    const filter = orderFilter.value
+    if (filter === 'all') return recentOrders.value
+    return recentOrders.value.filter(order => filter === 'pending' ? isPendingOrder(order.status)
+      : filter === 'paid' ? order.status === 'PAID' : order.status === 'CANCELLED' || order.status === 'FAILED')
+  }
   if (!orderPeriod.value) return recentOrders.value
   const now = Date.now()
   const cutoff = now - orderPeriod.value * 24 * 60 * 60 * 1000
@@ -36,6 +56,10 @@ const visibleOrders = computed(() => {
 const paypalApproved = ref<string[]>([])
 const balanceUnavailable = ref(false)
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
+const orderOwner = computed(() => JSON.stringify([
+  accountState.value.authenticated, accountState.value.email, accountState.value.name,
+  logtoState.value.authenticated, logtoState.value.email, logtoState.value.phoneMasked, logtoState.value.name,
+]))
 let loadEpoch = 0
 async function load() {
   const epoch = ++loadEpoch
@@ -49,7 +73,7 @@ async function load() {
     await ensureCreator()
     if (epoch !== loadEpoch) return
     const creatorId = currentCreatorId()
-    if (signedIn.value) {
+    if (signedIn.value && !balanceOnly) {
       let stillPending = false
       let recent: Order[] = []
       let paidAny = false
@@ -62,7 +86,7 @@ async function load() {
         recent = mergeOrderHistory(recent, history.orders.map(order => ({ ...order, provider })))
         const unresolved = history.orders.filter(order => isPendingOrder(order.status))
         const pending = [...new Set([...unresolved.map(order => order.orderId), ...readPendingOrders(localStorage, creatorId, provider)])]
-        const returned = provider === 'paypal' && !props.ordersOnly ? paypalReturn(window.location.search) : null
+        const returned = provider === 'paypal' ? paypalReturn(window.location.search) : null
         if (returned && !returned.approved && pending.includes(returned.orderId) && currentCreatorId() === creatorId) {
           try { await requestJson(`${base}/${encodeURIComponent(returned.orderId)}/close`, 'POST', undefined, 30000) } catch { /* Keep the order pending until the server confirms its state. */ }
           savePendingOrders(localStorage, creatorId, readPendingOrders(localStorage, creatorId, 'paypal-approved').filter(id => id !== returned.orderId), 'paypal-approved')
@@ -100,13 +124,16 @@ async function load() {
       if (failedHistory) orderNotice.value = '暂时无法核对全部订单，请稍后刷新再购买。'
       else if (stillPending) orderNotice.value = '有订单仍待确认，请稍后刷新；请先核对付款记录，避免重复支付。'
       else if (paidAny) orderNotice.value = '支付已确认，积分余额已更新。'
+      if (ordersOnly && paidAny) announceCreditsChanged()
     }
-    if (props.ordersOnly) return
+    if (ordersOnly) return
     const balance = await requestJson<Credits>('app/credits').catch(() => undefined)
     if (epoch !== loadEpoch) return
     credits.value = balance
     balanceUnavailable.value = balance === undefined
-  } catch { if (epoch === loadEpoch) error.value = props.ordersOnly ? '订单暂时无法读取，请稍后刷新。' : '暂时无法读取积分信息，请稍后重试。' }
+  } catch {
+    if (epoch === loadEpoch) error.value = ordersOnly ? '订单暂时无法读取，请稍后刷新。' : '暂时无法读取积分信息，请稍后重试。'
+  }
   finally { if (epoch === loadEpoch) loading.value = false }
 }
 async function retryPaypal(order: Order) {
@@ -191,29 +218,54 @@ function orderTime(value?: string) {
 function orderStatus(status: Order['status']) {
   return status === 'PAID' ? '支付已确认' : status === 'CANCELLED' ? '已取消支付' : status === 'FAILED' ? '支付失败' : status === 'PENDING' ? '订单等待支付确认' : status === 'CREATING' ? '订单创建状态待核对' : '订单状态暂无法确认'
 }
+function orderBadge(order: Order) {
+  if (order.status === 'PAID') return { label: '已完成', tone: 'paid' }
+  if (order.status === 'CANCELLED') return { label: '已关闭', tone: 'closed' }
+  if (order.status === 'FAILED') return { label: '支付失败', tone: 'closed' }
+  if (order.status === 'PENDING' && !(order.provider === 'paypal' && paypalApproved.value.includes(order.orderId))) return { label: '待支付', tone: 'due' }
+  return { label: '确认中', tone: 'checking' }
+}
 onMounted(load)
-watch(signedIn, (current, previous) => { if (current !== previous) void load() })
+watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
+  expandedOrder.value = ''
+  paypalApproved.value = []
+  void load()
+})
 </script>
 <template>
-  <section id="payment-orders" class="credits-section" :aria-label="t(ordersOnly ? '充值订单' : '创作积分')">
-    <div class="credits-head">
-      <h2 v-if="ordersOnly">{{ t('充值订单') }}</h2>
-      <div v-else><span class="eyebrow">{{ t('为下一首歌准备') }}</span><h2>{{ t('创作积分') }}</h2><p>{{ t('购买积分，用于创作歌曲。') }}</p></div>
-      <button type="button" class="refresh" :disabled="loading || busy" @click="load">{{ t('刷新') }}</button>
+  <section :id="balanceOnly ? undefined : 'payment-orders'" :class="ordersOnly ? 'order-page' : ['credits-section', { 'balance-only': balanceOnly }]" :aria-label="t(ordersOnly ? '我的订单' : '创作积分')">
+    <header v-if="ordersOnly" class="order-heading">
+      <h1>{{ t('我的订单') }}</h1>
+      <button v-if="signedIn" type="button" class="order-refresh" :disabled="loading || busy" @click="load">
+        <NavIcon name="clock" />{{ t('已付款但状态未更新？请先刷新订单。') }}
+      </button>
+    </header>
+    <div v-else class="credits-head">
+      <NavIcon v-if="balanceOnly" name="coins" />
+      <div><span v-if="!balanceOnly" class="eyebrow">{{ t('为下一首歌准备') }}</span><h2>{{ t('创作积分') }}</h2><p>{{ t('购买积分，用于创作歌曲。') }}</p></div>
+      <button v-if="!balanceOnly || error || balanceUnavailable" type="button" class="refresh" :disabled="loading || busy" @click="load">{{ t('刷新') }}</button>
     </div>
-    <div v-if="!isPreview && !ordersOnly" class="recharge-entry">
+    <div v-if="!isPreview && !props.mode" class="recharge-entry">
       <RouterLink class="recharge-link" to="/recharge">{{ t('充值积分') }}</RouterLink>
+    </div>
+    <div v-if="ordersOnly && signedIn" class="order-filters" role="group" :aria-label="t('订单状态')">
+      <button v-for="filter in filters" :key="filter.id" type="button" :aria-pressed="filter.id === orderFilter"
+        @click="orderFilter = filter.id; expandedOrder = ''">{{ t(filter.label) }}</button>
     </div>
     <p v-if="loading" class="subtle" role="status">{{ t(ordersOnly ? '正在读取订单…' : '正在读取积分…') }}</p>
     <p v-else-if="error" class="error" role="alert">{{ t(error) }}</p>
+    <div v-else-if="ordersOnly && !signedIn" class="order-sign-in">
+      <p>{{ t('登录后查看你的订单。') }}</p>
+      <button type="button" class="recharge-link" @click="showLoginDialog">{{ t('登录/注册') }}</button>
+    </div>
     <template v-else>
-      <div v-if="credits && (signedIn || credits.enabled)" class="balance"><span>{{ t('可用积分') }}</span><strong>{{ credits.balance }}</strong><small v-if="credits.enabled">{{ t('每次歌曲生成消耗 {count} 积分', {count: credits.musicCost}) }}</small></div>
+      <div v-if="!ordersOnly && credits && (signedIn || credits.enabled)" class="balance"><span>{{ t('可用积分') }}</span><strong>{{ credits.balance }}</strong><small v-if="credits.enabled && !balanceOnly">{{ t('每次歌曲生成消耗 {count} 积分', {count: credits.musicCost}) }}</small></div>
       <p v-if="orderNotice" class="subtle" role="status">{{ t(orderNotice) }}</p>
       <p v-if="balanceUnavailable" class="subtle" role="status">{{ t('暂时无法读取积分信息，请稍后重试。') }}</p>
-      <component :is="ordersOnly ? 'div' : 'details'" v-if="signedIn" :class="ordersOnly ? 'order-history' : 'history'">
+      <component :is="ordersOnly ? 'div' : 'details'" v-if="signedIn && !balanceOnly" :class="{ history: !ordersOnly }">
         <summary v-if="!ordersOnly">{{ t('我的订单') }}</summary>
         <p v-if="!ordersOnly" class="history-help">{{ t('待付款订单可继续支付或申请取消；是否可取消由服务端核对付款状态。') }}</p>
-        <label v-if="recentOrders.length" class="order-period">
+        <label v-if="recentOrders.length && !ordersOnly" class="order-period">
           {{ t('下单时间') }}
           <select v-model="orderPeriod">
             <option :value="0">{{ t('全部时间') }}</option>
@@ -221,23 +273,43 @@ watch(signedIn, (current, previous) => { if (current !== previous) void load() }
           </select>
         </label>
         <p v-if="!recentOrders.length" class="subtle">{{ t(historyUnavailable ? '订单暂时无法读取，请稍后刷新。' : '暂无订单。') }}</p>
-        <p v-else-if="!visibleOrders.length" class="subtle" role="status">{{ t('这段时间内暂无订单。') }}</p>
-        <ul v-else class="orders"><li v-for="order in visibleOrders" :key="`${order.provider}:${order.orderId}`">
-          <div><strong>{{ t(orderStatus(order.status)) }}</strong> · {{ order.provider === 'paypal' ? 'PayPal' : order.provider === 'stripe' ? 'Stripe' : 'Airwallex' }}<template v-if="order.credits != null"> · {{ order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
-          <div v-if="orderAmount(order)" class="order-amount">{{ orderAmount(order) }}<span v-if="order.paymentMethod==='wechat_pay'"> · {{ locale==='en'?'WeChat Pay':'微信支付' }}</span></div>
-          <div class="order-number">{{ t('订单号') }}：<code>{{ order.orderId }}</code></div>
+        <p v-else-if="!visibleOrders.length" class="subtle" role="status">{{ t(ordersOnly ? '此状态下暂无订单。' : '这段时间内暂无订单。') }}</p>
+        <template v-else>
+        <div v-if="ordersOnly" class="order-columns" aria-hidden="true">
+          <span>{{ t('订单') }}</span><span>{{ t('金额') }}</span><span>{{ t('状态') }}</span><span>{{ t('操作') }}</span>
+        </div>
+        <ul class="orders"><li v-for="order in visibleOrders" :key="orderKey(order)">
+          <div v-if="ordersOnly" class="order-title"><strong>{{ t('积分充值') }}</strong><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
+          <div v-else><strong>{{ t(orderStatus(order.status)) }}</strong> · {{ providerName(order) }}<template v-if="order.credits != null"> · {{ order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
+          <div v-if="ordersOnly || orderAmount(order)" class="order-amount"><span v-if="ordersOnly" class="order-mobile-label">{{ t('金额') }}</span>{{ orderAmount(order) || '—' }}<span v-if="order.paymentMethod==='wechat_pay' && !ordersOnly"> · {{ t('微信支付') }}</span></div>
+          <div v-if="ordersOnly" class="order-badge" :data-tone="orderBadge(order).tone">{{ t(orderBadge(order).label) }}</div>
+          <div v-else class="order-number">{{ t('订单号') }}：<code>{{ order.orderId }}</code></div>
           <div v-if="isPendingOrder(order.status) && order.provider === 'paypal'" class="order-actions">
             <button v-if="paypalApproved.includes(order.orderId)" type="button" class="order-action primary" :disabled="busy" @click="retryPaypal(order)">{{ t('重新确认支付') }}</button>
             <button v-else-if="order.status === 'PENDING'" type="button" class="order-action primary" :disabled="busy" @click="resumePaypal(order)">{{ t('继续支付') }}</button>
             <button v-if="order.status === 'PENDING'" type="button" class="order-action cancel-order" :disabled="busy" @click="cancelPaypal(order)">{{ t('取消订单') }}</button>
-            <p v-else class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
+            <button v-else-if="ordersOnly && !paypalApproved.includes(order.orderId)" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+            <p v-else-if="!ordersOnly" class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
           </div>
           <div v-if="isPendingOrder(order.status) && order.provider === 'stripe'" class="order-actions">
-            <button type="button" class="order-action primary" :disabled="busy" @click="resumeStripe(order)">{{ t('继续核对 Stripe 订单') }}</button>
+            <button v-if="ordersOnly && order.status !== 'PENDING'" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+            <button v-else type="button" class="order-action primary" :disabled="busy" @click="resumeStripe(order)">{{ t(ordersOnly ? '继续支付' : '继续核对 Stripe 订单') }}</button>
             <button v-if="order.status === 'PENDING'" type="button" class="order-action cancel-order" :disabled="busy" @click="cancelStripe(order)">{{ t('取消订单') }}</button>
-            <p v-else class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
+            <p v-else-if="!ordersOnly" class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
           </div>
+          <div v-if="ordersOnly && (order.provider === 'airwallex' || !isPendingOrder(order.status))" class="order-actions">
+            <button v-if="isPendingOrder(order.status)" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+            <button v-else type="button" class="order-action plain" :aria-expanded="expandedOrder === orderKey(order)"
+              @click="expandedOrder = expandedOrder === orderKey(order) ? '' : orderKey(order)">{{ t(expandedOrder === orderKey(order) ? '收起详情' : '查看详情') }}</button>
+          </div>
+          <dl v-if="ordersOnly && expandedOrder === orderKey(order) && !isPendingOrder(order.status)" class="order-details">
+            <div><dt>{{ t('状态') }}</dt><dd>{{ t(orderStatus(order.status)) }}</dd></div>
+            <div><dt>{{ t('支付方式') }}</dt><dd>{{ order.paymentMethod === 'wechat_pay' ? t('微信支付') : providerName(order) }}</dd></div>
+            <div v-if="order.credits != null"><dt>{{ t('积分') }}</dt><dd>{{ order.credits }}</dd></div>
+            <div v-if="orderTime(order.createdAt)"><dt>{{ t('下单时间') }}</dt><dd>{{ orderTime(order.createdAt) }}</dd></div>
+          </dl>
         </li></ul>
+        </template>
       </component>
       <template v-if="isPreview">
         <div class="selection-head"><div><h3>{{ t('选择积分套餐') }}</h3><p>{{ t('选择适合你的创作计划。') }}</p></div><span class="currency-label">USD $</span></div>
@@ -255,10 +327,10 @@ watch(signedIn, (current, previous) => { if (current !== previous) void load() }
         <p class="subtle">{{ t('支付完成后，积分将在确认到账后发放。') }}</p>
       </template>
     </template>
+    <RouterLink v-if="balanceOnly" class="recharge-link" to="/recharge">{{ t('充值积分') }}</RouterLink>
   </section>
 </template>
 <style scoped>
-.order-history { margin-top: 18px; }
 .history summary { cursor: pointer; font-size: 21px; font-weight: 700; }
 .order-period { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
 .order-period select { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }
@@ -275,5 +347,60 @@ watch(signedIn, (current, previous) => { if (current !== previous) void load() }
 .selection-head p { margin:5px 0 0; color:var(--muted); font-size:12px; }
 .selection-head { display:flex; justify-content:space-between; align-items:center; gap:16px; margin:24px 0 16px; }.selection-head h3 { margin:0; font-size:15px; }
 .provider-label { margin:14px 0 9px; color:var(--muted); font-size:12px; font-weight:600; }.packages { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:18px; }.package { padding:18px; border:1px solid var(--line); border-radius:15px; background:var(--surface-raised); }.package-top { display:flex; justify-content:space-between; gap:8px; color:var(--accent-text); margin-bottom:14px; }.package-caption { font-size:12px; }.package strong { font-size:25px; }.package small { font-size:12px; font-weight:400; }.package-price { margin:8px 0 18px; color:var(--muted); font-size:14px; }.buy-button { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--surface); font-size:12px; font-weight:700; }.buy-button:disabled,.refresh:disabled { opacity:.5; cursor:not-allowed; }.error { color:var(--danger); font-size:12px; }
+.credits-section.balance-only { margin: 0; padding: 0; border: 0; background: transparent; }
+.balance-only .credits-head { justify-content: flex-start; align-items: flex-start; gap: 15px; }
+.balance-only .credits-head svg { width: 28px; height: 28px; margin-top: 3px; color: var(--accent-text); flex: none; }
+.balance-only .credits-head h2 { margin: 0; font-size: 24px; }
+.balance-only .credits-head p { margin: 3px 0 0; color: #4c4947; }
+.balance-only .balance { align-items: baseline; margin: 17px 0 14px; }
+.balance-only .balance span { font-size: 14px; color: #4c4947; }
+.balance-only .balance strong { color: #191715; font-size: clamp(34px, 4vw, 48px); line-height: 1.2; }
+.balance-only .recharge-link { width: min(100%, 180px); justify-content: center; background: #e72816; color: white; }
+.order-page { --order-line: #dedbd6; --order-ink: #171614; --order-muted: #514d49; color: var(--order-ink); }
+.order-heading { display: flex; justify-content: space-between; align-items: center; gap: 18px; margin-bottom: 26px; }
+.order-heading h1 { margin: 0; color: var(--order-ink); font-size: clamp(32px, 4vw, 48px); line-height: 1.15; letter-spacing: -.04em; }
+.order-refresh { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: #862f14; font-size: 15px; font-weight: 600; text-align: start; }
+.order-refresh svg { width: 20px; height: 20px; flex: none; }
+.order-refresh:hover:not(:disabled) { text-decoration: underline; }
+.order-refresh:disabled { opacity: .6; }
+.order-filters { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: #eae7e2; }
+.order-filters button { min-width: min(25%, 128px); min-height: 44px; padding: 5px 12px; border-radius: 10px; color: var(--order-ink); font-weight: 650; }
+.order-filters button[aria-pressed="true"] { background: white; color: #bb2617; }
+.order-columns, .order-page .orders li { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, .85fr) minmax(0, .7fr) minmax(142px, 1fr); align-items: center; gap: 16px; padding: 16px 22px; }
+.order-columns { margin-top: 16px; color: var(--order-muted); font-weight: 620; }
+.order-columns span:last-child { text-align: right; }
+.order-page .orders { margin: 0; }
+.order-page .orders li { margin: 0 0 14px; min-height: 96px; border-color: var(--order-line); border-radius: 13px; background: #fff; color: var(--order-ink); font-size: 14px; }
+.order-title { display: grid; gap: 2px; }
+.order-page .order-title strong, .order-page .order-amount { color: var(--order-ink); font-size: clamp(16px, 2vw, 21px); line-height: 1.2; font-weight: 720; }
+.order-title span { color: var(--order-muted); font-size: 13px; }
+.order-mobile-label { display: none; }
+.order-badge { justify-self: start; display: inline-flex; gap: 7px; align-items: center; padding: 4px 11px; border-radius: 999px; background: #eeece8; color: #4f4841; font-weight: 650; }
+.order-badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.order-badge[data-tone="due"] { background: #fce9e7; color: #b92617; }
+.order-badge[data-tone="checking"] { background: #fcf3dc; color: #835500; }
+.order-badge[data-tone="paid"] { background: #e6f3e9; color: #17653c; }
+.order-page .order-actions { justify-content: flex-end; column-gap: 8px; row-gap: 3px; margin: 0; }
+.order-page .order-action { padding: 7px 12px; border: 0; color: var(--order-ink); font-size: 14px; }
+.order-page .order-action:hover:not(.primary):not(:disabled) { background: #f5f2ed; }
+.order-page .order-action.primary { background: #252422; color: white; }
+.order-page .order-action.primary:hover:not(:disabled) { background: #3e3b37; }
+.order-page .order-action.cancel-order { color: #9b2e23; }
+.order-details { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 28px; border-top: 1px solid var(--order-line); margin: 0; padding: 14px 0 0; }
+.order-details dt { color: var(--order-muted); font-size: 12px; }
+.order-details dd { margin: 0; font-weight: 550; }
+.order-sign-in { padding: 24px; border: 1px solid var(--order-line); border-radius: 13px; background: #fff; }
+.order-page :is(button, a):focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+@media (max-width: 700px) {
+  .order-heading { align-items: flex-start; flex-direction: column; gap: 4px; margin-bottom: 16px; }
+  .order-filters button { flex: 1; min-width: 0; padding-inline: 4px; }
+  .order-page .order-columns { display: none; }
+  .order-page .orders { margin-top: 16px; }
+  .order-page .orders li { grid-template-columns: minmax(0, 1fr) auto; gap: 12px 8px; padding: 14px; }
+  .order-title { grid-column: 1 / -1; }
+  .order-mobile-label { display: block; margin-bottom: 4px; color: var(--order-muted); font-size: 12px; font-weight: 500; }
+  .order-badge { justify-self: end; }
+  .order-page .order-actions { grid-column: 1 / -1; }
+}
 @media(max-width:640px){.credits-section{padding:20px;margin-top:28px}.balance{flex-wrap:wrap}.balance small{width:100%}.selection-head{align-items:flex-start;flex-direction:column}.packages{grid-template-columns:1fr}.package{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 16px}.package-top{grid-column:1/-1;margin-bottom:2px}.package-price{margin:0}.buy-button{grid-column:1/-1;margin-top:8px}}
 </style>

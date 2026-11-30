@@ -80,7 +80,7 @@ describe('real Stripe recharge inside the Agent native dialog contract', () => {
     ;(accountState as unknown as { value: { authenticated: boolean } }).value.authenticated = false
     const { root, login, orders } = await mount(false)
     expect(root.querySelector('a.pay-button')?.getAttribute('href')).toBe('/account')
-    expect(root.querySelector('.footnote a')?.getAttribute('href')).toBe('/account')
+    expect(root.querySelector('.footnote a')?.getAttribute('href')).toBe('/account/orders')
     expect(login).not.toHaveBeenCalled(); expect(orders).not.toHaveBeenCalled()
   })
 })

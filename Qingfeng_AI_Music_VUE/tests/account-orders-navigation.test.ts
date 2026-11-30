@@ -26,11 +26,11 @@ it('opens my orders from the account menu and closes the menu after navigation',
   try {
     const trigger = wrapper.get('button[aria-controls="user-account-panel"]')
     await trigger.trigger('click')
-    const orders = wrapper.get('nav a[href="/account?view=orders"]')
+    const orders = wrapper.get('nav a[href="/account/orders"]')
     expect(orders.text()).toBe('我的订单')
     await orders.trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/account?view=orders')
+    expect(router.currentRoute.value.fullPath).toBe('/account/orders')
     expect(trigger.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('nav').exists()).toBe(false)
   } finally {

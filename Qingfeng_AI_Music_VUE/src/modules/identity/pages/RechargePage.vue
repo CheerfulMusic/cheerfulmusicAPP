@@ -235,11 +235,11 @@ onUnmounted(() => { if(quoteTimer !== undefined)clearInterval(quoteTimer) })
         <button v-if="props.embedded && available && !signedIn" type="button" class="pay-button" @click="emit('login')">{{ en?'Sign in to continue':'登录后继续' }}</button>
         <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
         <button v-else type="button" class="pay-button" :disabled="!available || !chosen || loading || busy || blocked" @click="checkout">{{ busy?(en?'Opening checkout…':'正在前往支付…'):!available?(en?'Payment coming soon':'支付暂未开通'):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Pay with Apple Pay':'使用Apple Pay支付'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Continue with Stripe':'使用银行卡支付') }}</button>
-        <p v-if="blocked" class="warning">{{ en?'An order needs checking. Visit your account before purchasing again.':'有订单需要核对，请先前往账号页查看。' }} <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account#payment-orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
+        <p v-if="blocked" class="warning">{{ en?'Check your pending orders before purchasing again.':'有订单需要核对，请先查看待处理订单。' }} <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
         <p v-if="error" class="warning" role="alert">{{ error }}</p>
       </aside>
     </div>
-    <div class="footnote">{{ en?'Questions about credits? Visit your account to check your balance and orders.':'想查看积分余额或订单？可随时前往账号页查看。' }} <button v-if="props.embedded" type="button" @click="emit('orders')">{{ en?'View my orders':'查看我的订单' }}</button><RouterLink v-else to="/account">{{ en?'My account →':'我的账号 →' }}</RouterLink></div>
+    <div class="footnote">{{ en?'Find recharge records and check payment status.':'查看充值记录和付款状态。' }} <button v-if="props.embedded" type="button" @click="emit('orders')">{{ en?'View my orders':'查看我的订单' }}</button><RouterLink v-else to="/account/orders">{{ en?'View my orders':'查看我的订单' }}</RouterLink></div>
   </div>
 </template>
 <style scoped>
