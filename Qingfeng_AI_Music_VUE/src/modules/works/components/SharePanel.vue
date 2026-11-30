@@ -9,7 +9,7 @@ import { ref, watch, nextTick, onBeforeUnmount, computed } from 'vue'
 import { createShare, getSongShareStatus, revokeSongShare, revokeShares, type Revision, type AudioAsset } from '../api/detail'
 import { platform } from '../../../platform'
 import { apiUrl } from '../../../shared/http/api-client'
-import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songShareUrl, wechatShareEntry, type SongShareStatus, type WechatDestination, type WechatShareFeedback } from '../model/song-sharing'
+import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songShareUrl, wechatShareEntry, type SongShareStatus, type WechatShareFeedback } from '../model/song-sharing'
 import { internationalShareChannels, internationalAppShareRoute, internationalShareClient, type InternationalShareChannel, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard, shareInternationalSong, webmailShareLinks } from '../model/international-song-sharing'
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
@@ -86,9 +86,13 @@ const channelRoutes = computed(() => internationalShareChannels.map(channel => (
   ...channel, ...internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent),
 })))
 const webFallback = computed(() => channelRoutes.value.find(channel => channel.id === fallbackChannel.value))
+const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') === 'client'
+  ? window.cheerfulWechat : undefined
+const desktopWechatClient = shareClient === 'desktop' && !insideWechat ? client : undefined
 function channelHref(channel: (typeof channelRoutes.value)[number]) {
   if (channel.id !== 'wechat') return channel.href
-  return insideWechat ? wechatShareEntry(shareLink.value, 'friend') : '#wechat-friend-guide'
+  if (insideWechat) return wechatShareEntry(shareLink.value, 'friend')
+  return desktopWechatClient?.clientUrl ?? '#wechat-friend-guide'
 }
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
@@ -97,9 +101,7 @@ const cardShareData = computed(() => {
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
   return availableSongCardShare(shareCard.value.image, song.value.title, payload)
 })
-const destination = ref<WechatDestination>(), qr = ref(''), qrError = ref(false)
-const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') === 'client'
-  ? window.cheerfulWechat : undefined
+const wechatAction = ref<'client' | 'qr'>(), qr = ref(''), qrError = ref(false)
 const shareData = computed(() => ({
   title: [song.value?.title, song.value?.creator].filter(Boolean).join(' · '),
   text: t('听听我创作的这首歌 · Cheerful Music'), url: shareLink.value,
@@ -168,7 +170,7 @@ function clearPoster() {
 function clearDestination() {
   closeEmailDialog(false)
   qrRequest++
-  destination.value = undefined
+  wechatAction.value = undefined
   qr.value = ''
   qrError.value = false
   handoffMessage.value = ''
@@ -499,10 +501,10 @@ async function showFeedback(result: WechatShareFeedback | undefined, request: nu
   }
 }
 async function copyShareDraft() {
-  if (!client || !destination.value || !checkLink()) return
+  if (!client || !wechatAction.value || !checkLink()) return
   const request = qrRequest
   try {
-    await showFeedback(await client.copyDraft(shareData.value, destination.value), request)
+    await showFeedback(await client.copyDraft(shareData.value, 'friend'), request)
   } catch {
     await showFeedback({ message: '请手动复制歌曲页地址。', clipboard: 'manual' }, request)
   }
@@ -511,8 +513,13 @@ async function chooseWechat(event: MouseEvent) {
   if (!checkLink()) { event.preventDefault(); return }
   // The public listening page registers its title, link and thumbnail with the WeChat JS-SDK.
   if (platform.kind === 'web' && insideWechat) return
+  if (sharing.value || !song.value) { event.preventDefault(); return }
+  if (desktopWechatClient) {
+    selectWechatAction('client')
+    void copyShareDraft()
+    return // Let the anchor open WeChat in this click, even if the clipboard is unavailable.
+  }
   event.preventDefault()
-  if (sharing.value || !song.value) return
   const turn = generation, id = song.value.songId
   const current = () => turn === generation && valid() && id === song.value?.songId
   if (platform.kind !== 'web') {
@@ -536,15 +543,18 @@ async function chooseWechat(event: MouseEvent) {
   }
   await showWechatGuide()
 }
-async function showWechatGuide() {
-  if (!checkLink()) return
+function selectWechatAction(action: 'client' | 'qr') {
   clearDestination()
-  const request = qrRequest
-  destination.value = 'friend'
+  wechatAction.value = action
   posterOpen.value = false
   videoMode.value = false
   videoTarget.value = undefined
   notice.value = ''
+}
+async function showWechatGuide() {
+  if (!checkLink()) return
+  selectWechatAction('qr')
+  const request = qrRequest
   void nextTick(() => {
     if (request === qrRequest) dialog.value?.querySelector<HTMLElement>('#wechat-friend-guide')?.focus()
   })
@@ -745,7 +755,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             </button>
             <a v-else :href="channelHref(channel)"
               :class="{ 'international-wechat': channel.id === 'wechat', 'share-channel-selected': videoMode && videoTarget === channel.id }"
-              :aria-current="(videoMode ? videoTarget === channel.id : channel.id === 'wechat' && destination === 'friend') || undefined"
+              :aria-current="(videoMode ? videoTarget === channel.id : channel.id === 'wechat' && !!wechatAction) || undefined"
               :target="shareClient === 'desktop' && /^https?:/.test(channelHref(channel)) && channel.id !== 'wechat' ? '_blank' : undefined"
               rel="noopener noreferrer" @click="chooseShareChannel($event, channel)">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
@@ -761,7 +771,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         <ShareVideoComposer v-if="videoMode && asset && track" id="share-video-composer"
           :key="song.songId" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat" />
-        <button v-if="canUseMobileShareSheet && !destination" class="wechat-qr-entry"
+        <button v-if="(canUseMobileShareSheet || desktopWechatClient) && wechatAction !== 'qr'" class="wechat-qr-entry"
           type="button" :disabled="sharing" @click="showWechatGuide">{{ t('微信扫码发送歌曲卡片') }}</button>
         <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">
           <div>
@@ -781,23 +791,23 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             </template>
           </div>
         </div>
-        <div v-if="destination" id="wechat-friend-guide" class="destination-guide" tabindex="-1" role="region" :aria-label="t('微信扫码发送歌曲卡片')">
+        <div v-if="wechatAction" id="wechat-friend-guide" class="destination-guide" tabindex="-1" role="region" :aria-label="t(wechatAction === 'qr' ? '微信扫码发送歌曲卡片' : '微信')">
           <img v-if="qr" :src="qr" width="144" height="144" :alt="t('在微信中打开歌曲的二维码')">
           <div>
-            <p>{{ t('用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。') }}</p>
+            <p v-if="wechatAction === 'qr'">{{ t('用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。') }}</p>
             <template v-if="client">
               <template v-if="!client.isWindows || manualAddressVisible">
                 <label for="creator-share-draft">{{ t(client.isWindows ? '歌曲页地址' : '待发送内容') }}</label>
-                <textarea id="creator-share-draft" ref="manualLink" readonly rows="3" :value="client.draft(shareData, destination)" @focus="manualLink?.select()"></textarea>
+                <textarea id="creator-share-draft" ref="manualLink" readonly rows="3" :value="client.draft(shareData, 'friend')" @focus="manualLink?.select()"></textarea>
               </template>
               <button type="button" class="wechat-open" @click="copyShareDraft">{{ t(client.isWindows ? '复制到电脑微信打开' : '复制发送内容') }}</button>
               <a class="wechat-open" :href="client.clientUrl">{{ t(client.isWindows ? '打开电脑微信' : '打开微信') }}</a>
             </template>
-            <p v-if="handoffMessage">{{ t(handoffMessage) }}</p>
+            <p v-if="handoffMessage" role="status">{{ t(handoffMessage) }}</p>
             <p v-if="client?.isWindows">{{ t(client.windowsInstruction) }}</p>
             <p v-if="qrError">{{ t('二维码暂时无法生成，可重新点选分享方式。') }}</p>
-            <p v-else-if="!qr" role="status">{{ t('正在生成二维码…') }}</p>
-            <p v-else-if="shareClient !== 'desktop'">{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
+            <p v-else-if="wechatAction === 'qr' && !qr" role="status">{{ t('正在生成二维码…') }}</p>
+            <p v-else-if="qr && shareClient !== 'desktop'">{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
           </div>
         </div>
       </template>

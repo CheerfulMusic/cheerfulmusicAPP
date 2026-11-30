@@ -61,6 +61,13 @@ function clickAnchor(anchor: HTMLAnchorElement) {
   anchor.click()
   return navigates
 }
+function loadWechatClient() {
+  const clientWindow = { location: { assign: vi.fn() }, cheerfulWechat: undefined }
+  runInNewContext(readFileSync('public/brand/wechat-handoff.js', 'utf8'), {
+    navigator, window: clientWindow, location: clientWindow.location, URL,
+  })
+  vi.stubGlobal('cheerfulWechat', clientWindow.cheerfulWechat)
+}
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
 const shareActions = () => document.querySelector('.international-share-actions')!
@@ -192,7 +199,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(composer.textContent).toContain('15 秒试听')
     expect(button('重试', composer)).toBeUndefined()
   })
-  it.each(['Macintosh; Intel Mac OS X', 'X11; Linux x86_64'])('offers the WeChat QR on %s and clears it when switching to YouTube', async userAgent => {
+  it.each(['Macintosh; Intel Mac OS X', 'X11; Linux x86_64'])('offers the WeChat QR on %s without the client helper and clears it when switching to YouTube', async userAgent => {
     const share = vi.fn().mockResolvedValue(undefined)
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { userAgent, share, clipboard: { writeText } })
@@ -232,32 +239,27 @@ describe('share panel state and poster lifecycle', () => {
     }))
     expect(document.querySelector('.international-share-card-image')?.getAttribute('src')).toBe('blob:share-card')
   })
-  it('offers the song QR and explicit Windows WeChat handoff even when system sharing is available', async () => {
-    const assign = vi.fn()
+  it('opens Windows WeChat in the click even while copying is pending, with manual copy and QR fallbacks', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     let deny!: (error: Error) => void
-    const writeText = vi.fn(() => new Promise<void>((_, reject) => { deny = reject }))
+    const writeText = vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => { deny = reject }))
+      .mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0', share, clipboard: { writeText } })
-    const clientWindow = { location: { assign }, cheerfulWechat: undefined }
-    runInNewContext(readFileSync('public/brand/wechat-handoff.js', 'utf8'), {
-      navigator, window: clientWindow, location: clientWindow.location, URL,
-    })
-    vi.stubGlobal('cheerfulWechat', clientWindow.cheerfulWechat)
+    loadWechatClient()
+    vi.stubEnv('VITE_SONG_SHARE_ORIGIN', 'https://cheerfulmusic.com')
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    expect(channel('wechat').textContent?.trim()).toBe('微信')
-    const url = new URL('/song/' + token + '#share-friend', location.origin).href
-    expect(clickChannel('wechat')).toBe(false)
+    const icon = channel('wechat')
+    const url = 'https://cheerfulmusic.com/song/' + token + '#share-friend'
+    expect(icon.textContent?.trim()).toBe('微信')
+    expect(icon.getAttribute('href')).toBe('weixin://')
+    expect(clickAnchor(icon)).toBe(true)
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
     await flush()
     expect(share).not.toHaveBeenCalled()
-    expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(shareLink()?.value, 'friend')
-    expect(assign).not.toHaveBeenCalled()
-    expect(writeText).not.toHaveBeenCalled()
+    expect(mocks.qr).not.toHaveBeenCalled()
     expect(mocks.createVideo).not.toHaveBeenCalled()
-    expect(document.querySelector('#wechat-friend-guide img')).not.toBeNull()
     expect(document.querySelector('#creator-share-draft')).toBeNull()
-    button('复制到电脑微信打开').click()
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
     deny(new Error('permission denied'))
     await flush()
     const input = document.querySelector<HTMLTextAreaElement>('#creator-share-draft')!
@@ -265,8 +267,29 @@ describe('share panel state and poster lifecycle', () => {
     expect(input.value).toBe(url)
     expect(input.selectionEnd - input.selectionStart).toBe(input.value.length)
     expect(document.querySelector('.destination-guide a[href="weixin://"]')).not.toBeNull()
-    expect(document.querySelector('.destination-guide')?.textContent).toContain('文件传输助手')
-    expect(assign).not.toHaveBeenCalled()
+    button('复制到电脑微信打开').click()
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(writeText).toHaveBeenLastCalledWith(url)
+    button('微信扫码发送歌曲卡片').click()
+    await flush()
+    expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(shareLink()?.value, 'friend')
+    expect(document.querySelector('#wechat-friend-guide img')).not.toBeNull()
+  })
+  it('opens macOS WeChat and copies the selected localized short link without requesting system sharing', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent: 'Macintosh; Intel Mac OS X', share, clipboard: { writeText } })
+    loadWechatClient()
+    vi.stubEnv('VITE_SONG_SHARE_ORIGIN', 'https://cheerfulmusic.com')
+    setLocale('en')
+    mocks.get.mockResolvedValue(active(token, 'My Song', shortCode))
+    mount(); await flush()
+    expect(channel('wechat').getAttribute('href')).toBe('weixin://')
+    expect(clickChannel('wechat')).toBe(true)
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('My Song · 公开艺名\nhttps://cheerfulmusic.com/s/' + shortCode + '?lang=en')
+    await flush()
+    expect(share).not.toHaveBeenCalled()
+    expect(mocks.qr).not.toHaveBeenCalled()
   })
   it('shares the playable song URL even when a PNG cover is ready to send separately', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
