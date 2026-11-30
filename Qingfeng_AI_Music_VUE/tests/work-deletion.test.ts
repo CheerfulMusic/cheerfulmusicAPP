@@ -225,7 +225,7 @@ it('opens the share dialog on the library and keeps the recording shown on the c
   [recording.id, 'GET'], ['shares', 'POST'], [recording.id, 'GET'],
  ])
  expect(JSON.parse(String(shares[1]?.[1]?.body))).toMatchObject({ assetId: recording.id, publicSong: true })
- document.querySelector<HTMLButtonElement>('.song-share-close')!.click()
+ document.querySelector<HTMLButtonElement>('.international-share-header button.international-round-control')!.click()
  await flush()
  expect(document.querySelector('.song-share-dialog')).toBeNull()
  expect(document.activeElement).toBe(opener)

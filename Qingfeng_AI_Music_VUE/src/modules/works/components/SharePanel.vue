@@ -660,9 +660,6 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
       </details>
     </header>
     <section class="song-share-content" :aria-busy="busy">
-      <button class="song-share-close" type="button" :aria-label="t('关闭分享')" @click="emit('close')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg>
-      </button>
       <h2 id="song-share-title" tabindex="-1">{{ t('分享歌曲') }}</h2>
       <p v-if="summary" class="save-info" role="status">
         {{ t(stateLabel[summary.status]) }}
@@ -900,7 +897,6 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 .song-share-dialog.dialog-fallback[open] { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1000; margin: auto; }
 .song-share-dialog::backdrop { background: #38272b66; backdrop-filter: blur(7px); }
 .song-share-content { position: relative; }
-.song-share-close { position: absolute; }
 .song-share-content p { font-size: 13px; line-height: 1.7; color: #78645d; }
 .song-share-content .button { display: inline-flex; align-items: center; justify-content: center; min-height: 50px; padding: 12px 20px; border: 1px solid #f93822; border-radius: 999px; background: #f93822; color: white; font-weight: 600; white-space: normal; text-align: center; }
 .song-share-manage { font-size: 12px; color: #8c7268; }

@@ -769,7 +769,9 @@ describe('share panel system actions', () => {
     expect(document.querySelector('.song-share-fallback-backdrop')).not.toBeNull()
     expect(document.activeElement).toBe(dialog.querySelector('#song-share-title'))
     const firstButton = dialog.querySelector<HTMLButtonElement>('.international-round-control')!
-    const lastButton = dialog.querySelector<HTMLButtonElement>('.song-share-close')!
+    const lastButton = [...dialog.querySelectorAll<HTMLElement>(
+      'a[href], button:enabled, input:enabled, select:enabled, textarea:enabled, summary',
+    )].at(-1)!
     const rect = new DOMRect()
     const visibleRects: DOMRectList = Object.assign([rect], { item: (index: number) => index === 0 ? rect : null })
     vi.spyOn(firstButton, 'getClientRects').mockReturnValue(visibleRects)
