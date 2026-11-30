@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.sharing;
 
 import com.qingfeng.music.cover.api.SharedCoverAccess;
+import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.media.api.MediaApi;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -23,7 +24,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 public final class SongShareVideos {
-    public record Song(String title, String artist, String cover) {}
+    public record Song(String title, String artist, String cover, String publicId) {}
     public record Status(String id, String state) {}
     private static final Duration RETAIN_JOB = Duration.ofMinutes(5);
     private static final int RECENT_JOBS_LIMIT = 96;
@@ -39,6 +40,7 @@ public final class SongShareVideos {
     private final SongShareVideoRenderer renderer;
     private final MediaApi media;
     private final SharedCoverAccess covers;
+    private final PublicSongRenderMedia publicMedia;
     private final Map<String, Job> jobs = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(4), task -> {
@@ -47,11 +49,13 @@ public final class SongShareVideos {
                 return thread;
             });
 
-    public SongShareVideos(SongShareVideoStore store, MediaApi media, SharedCoverAccess covers, String ffmpeg) {
+    public SongShareVideos(SongShareVideoStore store, MediaApi media, SharedCoverAccess covers,
+                           String ffmpeg, PublicSongRenderMedia publicMedia) {
         this.store = store;
         this.renderer = new SongShareVideoRenderer(ffmpeg);
         this.media = media;
         this.covers = covers;
+        this.publicMedia = publicMedia;
     }
 
     public synchronized Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis) {
@@ -69,7 +73,7 @@ public final class SongShareVideos {
         var job = new Job();
         jobs.put(key, job);
         try {
-            executor.execute(() -> render(job, key, owner, work, asset.id(), song.cover(), title, artist, startMillis));
+            executor.execute(() -> render(job, key, owner, work, asset.id(), song, title, artist, startMillis));
         } catch (RejectedExecutionException full) {
             jobs.remove(key, job);
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Share video queue is full");
@@ -88,14 +92,15 @@ public final class SongShareVideos {
         return store.file(key(owner, work, asset, id), audio);
     }
 
-    private void render(Job job, String key, String owner, String work, String asset, String cover,
+    private void render(Job job, String key, String owner, String work, String asset, Song song,
                         String title, String artist, int startMillis) {
         Path directory = null;
         try {
             if (!store.ready(key)) {
-                var audio = media.open(owner, work, asset);
-                var artwork = cover == null ? null : covers.content(work, cover);
                 directory = store.temporary();
+                // The local main-database profile does not mount the live media volume.
+                var audio = publicMedia == null ? media.open(owner, work, asset) : publicMedia.audio(song.publicId(), directory);
+                var artwork = artwork(work, song, directory);
                 renderer.render(directory, audio, artwork, title, artist, startMillis);
                 store.save(key, directory.resolve("video.mp4"), directory.resolve("audio.m4a"));
             }
@@ -105,9 +110,20 @@ public final class SongShareVideos {
             job.state = State.FAILED;
         } catch (IOException | RuntimeException failed) {
             job.state = State.FAILED;
-            LoggerFactory.getLogger(SongShareVideos.class).warn("song_share_video_failed ({})", failed.getClass().getSimpleName());
+            var reason = failed instanceof DomainException domain ? domain.code() : failed.getClass().getSimpleName();
+            LoggerFactory.getLogger(SongShareVideos.class).warn("song_share_video_failed ({})", reason);
         } finally {
             if (directory != null) clean(directory);
+        }
+    }
+
+    private MediaApi.Content artwork(String work, Song song, Path directory) {
+        if (song.cover() == null) return null;
+        if (publicMedia == null) return covers.content(work, song.cover());
+        try {
+            return publicMedia.cover(song.publicId(), directory);
+        } catch (IOException unavailable) {
+            return null;
         }
     }
 
