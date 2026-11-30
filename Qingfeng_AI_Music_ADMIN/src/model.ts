@@ -201,10 +201,12 @@ export function slotLabel(key: string): string {
 
 export const PUBLIC_EDITORIAL_ORIGIN = 'https://cheerfulmusic.com'
 
+const publishedSongMedia = /^\/api\/public\/artists\/[\w-]+\/songs\/[\w-]+\/\d+\/(?:cover|audio)(?:[?#]|$)/
+const publicSummitMedia = /^\/media\/recommendations\/nyc-summit-[a-z0-9-]+-[a-f0-9]{12}-(?:cover\.jpg|original\.mp3)(?:[?#]|$)/
+
 export function publicSongMediaUrl(path: string, hostname: string, origin = PUBLIC_EDITORIAL_ORIGIN) {
-  if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)
-      || !/^\/api\/public\/artists\/[\w-]+\/songs\/[\w-]+\/\d+\/(cover|audio)(?:[?#]|$)/.test(path)) return path
-  return new URL(path, origin).href
+  if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return path
+  return publishedSongMedia.test(path) || publicSummitMedia.test(path) ? new URL(path, origin).href : path
 }
 
 export const refKey = (ref: Ref) => `${ref.source}:${ref.id}:${ref.version}`
