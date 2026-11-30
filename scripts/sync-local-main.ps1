@@ -148,18 +148,31 @@ try {
     }
     $oldRoot = $state.frontendRoot
     $oldJar = if ($state.localJar) { $state.localJar } else { Join-Path $service 'app.jar' }
+    $baseConfig = Join-Path $service 'vite.production-main.config.mjs'
     $oldConfig = if ($state.hotWebConfig) { $state.hotWebConfig } elseif ($oldRoot -eq $manifest.frontendRoot) {
-        Join-Path $service 'vite.production-main.config.mjs'
+        $baseConfig
     } else { Join-Path $service 'vite.main-hmr.config.mjs' }
     $oldNode = $web.Path
     $choices = @('slot-a','slot-b') | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $cache "$_/Qingfeng_AI_Music_VUE")) }
+    $nextRoot = $plan.frontendRoot
+    $useHmr = $plan.hmr
     if ($plan.newFrontend) {
-        if ($plan.frontendRoot -notin $choices) { throw '前端路径不属于本机更新目录。' }
-        if ($plan.hmr) {
-            if ([IO.Path]::GetFullPath($oldRoot) -ne $plan.frontendRoot -or (git -C $oldRoot rev-parse HEAD) -ne $plan.previousWebCommit) { throw '实时前端来源已改变。' }
-        } else {
-            if ((git -C $plan.frontendRoot rev-parse HEAD) -ne $plan.commit) { throw '备用前端源码版本已变更。' }
-            $viteConfig = New-WebConfig $plan.frontendRoot
+        if ($nextRoot -notin $choices) { throw '前端路径不属于本机更新目录。' }
+        if ($useHmr) {
+            if ([IO.Path]::GetFullPath($oldRoot) -ne $nextRoot -or (git -C $oldRoot rev-parse HEAD) -ne $plan.previousWebCommit) { throw '实时前端来源已改变。' }
+            # The generated config lives outside Vite's watched frontend root. Start the tested standby slot to load edits to it.
+            if ((Get-Item -LiteralPath $baseConfig).LastWriteTimeUtc -gt $web.StartTime.ToUniversalTime()) {
+                $useHmr = $false
+                $nextRoot = $choices | Where-Object { $_ -ne $nextRoot }
+            }
+        }
+        if (!$useHmr) {
+            if ((git -C $nextRoot rev-parse HEAD) -ne $plan.commit) { throw '备用前端源码版本已变更。' }
+            $viteConfig = New-WebConfig $nextRoot
+            foreach ($configPath in $baseConfig, $viteConfig) {
+                & $plan.node --check $configPath
+                if ($LASTEXITCODE -ne 0) { throw '本机前端代理配置校验失败。' }
+            }
         }
     }
     if ($plan.newBackend) {
@@ -174,13 +187,13 @@ try {
             Stop-Owned $server; $apiStopped = $true
             $newServer = Start-Server $plan.jar $true
         }
-        if ($plan.newFrontend -and $plan.hmr) {
-            Set-WebCommit $plan.frontendRoot $plan.commit
+        if ($plan.newFrontend -and $useHmr) {
+            Set-WebCommit $nextRoot $plan.commit
             $hmrSwitched = $true
             if ((Invoke-WebRequest 'http://127.0.0.1:5173/@vite/client' -TimeoutSec 3).StatusCode -ne 200) { throw '前端 HMR 服务不可用。' }
         } elseif ($plan.newFrontend) {
             Stop-Owned $web; $webStopped = $true
-            $newWeb = Start-Web $plan.frontendRoot $viteConfig $plan.node
+            $newWeb = Start-Web $nextRoot $viteConfig $plan.node
         }
         if ($plan.newBackend) {
             $state.localJar = $plan.jar
@@ -188,8 +201,8 @@ try {
             $state.sourceCommit = $plan.commit
         }
         if ($plan.newFrontend) {
-            $state.frontendRoot = $plan.frontendRoot
-            if (!$plan.hmr) { $state.hotWebConfig = $viteConfig }
+            $state.frontendRoot = $nextRoot
+            if (!$useHmr) { $state.hotWebConfig = $viteConfig }
         }
         $state.hotMainCommit = $plan.commit
         Save-LocalState

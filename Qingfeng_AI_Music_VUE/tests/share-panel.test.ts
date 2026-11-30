@@ -90,6 +90,7 @@ beforeEach(() => {
   mocks.shareCard.mockResolvedValue(cardImage)
   mocks.qr.mockResolvedValue('data:image/png;base64,fixture')
   mocks.lyrics.mockResolvedValue({ status: 'UNAVAILABLE', text: '', lines: [] })
+  mocks.createVideo.mockRejectedValue(new Error('No video fixture'))
 })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 describe('share panel state and poster lifecycle', () => {
@@ -134,7 +135,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.create).not.toHaveBeenCalled()
     expect(shareLink()).toBeNull()
   })
-  it('prepares the timed chorus and hands an actual MP4 file to the WeChat share menu', async () => {
+  it('prepares the chorus without selection and sends the video and full song link to the share menu', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     const canShare = vi.fn(() => true)
     vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare })
@@ -155,8 +156,46 @@ describe('share panel state and poster lifecycle', () => {
     expect(share).not.toHaveBeenCalled()
     const composer = document.querySelector('#share-video-composer')!
     expect(composer.querySelector('video')?.getAttribute('src')).toBe('blob:poster')
+    expect(composer.querySelector('input[type=range], input[type=number]')).toBeNull()
+    expect(button('生成有声封面', composer)).toBeUndefined()
     button('分享到微信', composer).click()
-    expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })] })
+    expect(share).toHaveBeenCalledExactlyOnceWith({ title: '我的歌', url: shareLink()?.value,
+      files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })] })
+  })
+  it('automatically renders an opening preview for songs without a timed chorus', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
+      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+    }))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-preview', state: 'READY' })
+
+    mount(); await flush()
+    expect(clickChannel('wechat')).toBe(false)
+    await flush()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0)
+    expect(document.querySelector('#share-video-composer')?.textContent).toContain('15 秒试听')
+    expect(document.querySelector('#share-video-composer video')).not.toBeNull()
+  })
+  it('retries a failed chorus render at the opening once without showing a segment picker', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
+      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+    }))
+    mocks.get.mockResolvedValue(active())
+    mocks.lyrics.mockResolvedValue({ status: 'READY', text: '[Chorus]\nHold this moment\nSee it in the light', lines: [
+      { text: 'Hold this moment', start: 56.3, end: 58 }, { text: 'See it in the light', start: 58, end: 60 },
+    ] })
+    mocks.createVideo.mockResolvedValueOnce({ id: 'failed-chorus', state: 'FAILED' })
+      .mockResolvedValueOnce({ id: 'ready-opening', state: 'READY' })
+
+    mount(); await flush()
+    expect(clickChannel('wechat')).toBe(false)
+    await flush()
+    expect(mocks.createVideo.mock.calls).toEqual([['work-a', 'audio-a', 56300], ['work-a', 'audio-a', 0]])
+    const composer = document.querySelector('#share-video-composer')!
+    expect(composer.textContent).toContain('15 秒试听')
+    expect(button('重试', composer)).toBeUndefined()
   })
   it('offers the WeChat QR and clears it when switching to YouTube', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
