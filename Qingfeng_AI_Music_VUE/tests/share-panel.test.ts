@@ -8,8 +8,10 @@ import { setLocale } from '../src/shared/i18n'
 import type { PlayableTrack } from '../src/shared/player/store'
 import type { Revision, AudioAsset } from '../src/modules/works/api/detail'
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), shareCard: vi.fn(), qr: vi.fn() }))
-vi.mock('../src/modules/works/api/detail', () => ({ createShare: mocks.create, getSongShareStatus: mocks.get, revokeShares: mocks.revoke, revokeSongShare: mocks.revokeVersion }))
+const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), shareCard: vi.fn(), qr: vi.fn(), lyrics: vi.fn(), createVideo: vi.fn() }))
+vi.mock('../src/modules/works/api/detail', () => ({ createShare: mocks.create, getSongShareStatus: mocks.get,
+  revokeShares: mocks.revoke, revokeSongShare: mocks.revokeVersion, getPlaybackLyrics: mocks.lyrics,
+  createSongShareVideo: mocks.createVideo, songShareVideoFile: () => '/fake-video.mp4' }))
 vi.mock('../src/shared/http/api-client', () => ({ apiUrl: (s: string) => '/api/' + s }))
 const player = reactive({
   current: null as PlayableTrack | null,
@@ -48,7 +50,9 @@ function channel(target: string) {
   return document.querySelector<HTMLImageElement>('.international-share-channels a img[src*="/share-channels/' + target + '."]')!.closest('a')!
 }
 function clickChannel(target: string) {
-  const anchor = channel(target)
+  return clickAnchor(channel(target))
+}
+function clickAnchor(anchor: HTMLAnchorElement) {
   let navigates = false
   anchor.addEventListener('click', event => {
     navigates = !event.defaultPrevented
@@ -56,6 +60,11 @@ function clickChannel(target: string) {
   }, { once: true })
   anchor.click()
   return navigates
+}
+async function wechatLinkAlternative() {
+  expect(clickChannel('wechat')).toBe(false)
+  await nextTick()
+  return document.querySelector<HTMLAnchorElement>('.wechat-link-alternative')!
 }
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
@@ -80,6 +89,7 @@ beforeEach(() => {
   mocks.internationalPoster.mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
   mocks.shareCard.mockResolvedValue(cardImage)
   mocks.qr.mockResolvedValue('data:image/png;base64,fixture')
+  mocks.lyrics.mockResolvedValue({ status: 'UNAVAILABLE', text: '', lines: [] })
 })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 describe('share panel state and poster lifecycle', () => {
@@ -88,7 +98,7 @@ describe('share panel state and poster lifecycle', () => {
     const props = mount(); await flush()
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', undefined, undefined)
     expect(shareLink()?.value).toContain('/song/' + token)
-    expect(document.querySelectorAll('.international-share-channels a')).toHaveLength(8)
+    expect(document.querySelectorAll('.international-share-channels > :is(a, button)')).toHaveLength(8)
     expect(button('启用公开试听')).toBeUndefined()
     props.asset = { ...props.asset, id: 'audio-b' }; props.revision = null
     await flush()
@@ -124,6 +134,30 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.create).not.toHaveBeenCalled()
     expect(shareLink()).toBeNull()
   })
+  it('prepares the timed chorus and hands an actual MP4 file to the WeChat share menu', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    const canShare = vi.fn(() => true)
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
+      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+    }))
+    mocks.get.mockResolvedValue(active())
+    mocks.lyrics.mockResolvedValue({ status: 'READY', text: '[Chorus]\nHold this moment\nSee it in the light', lines: [
+      { text: 'Hold this moment', start: 7.8, end: 9 }, { text: 'See it in the light', start: 9, end: 10 },
+    ] })
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
+
+    mount(); await flush()
+    expect(clickChannel('wechat')).toBe(false)
+    await flush()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 7800)
+    expect(share).not.toHaveBeenCalled()
+    const composer = document.querySelector('#share-video-composer')!
+    expect(composer.querySelector('video')?.getAttribute('src')).toBe('blob:poster')
+    button('分享到微信', composer).click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })] })
+  })
   it('offers the WeChat QR and clears it when switching to YouTube', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
@@ -133,20 +167,20 @@ describe('share panel state and poster lifecycle', () => {
     expect(document.body.textContent).toContain('5 次访问')
     expect(shareTitle()).toBe('我的歌')
     expect(channel('wechat').textContent?.trim()).toBe('微信')
-    expect(channel('wechat').href).toBe('weixin://')
+    expect(channel('wechat').hash).toBe('#share-video-composer')
     expect(document.querySelector('.international-share-channels a[href$="#share-timeline"]')).toBeNull()
     const copy = button('复制本曲链接', shareActions())
     const url = new URL('/s/' + shortCode, location.origin).href
     expect(shareLink()?.value).toBe(url)
     let finish!: (data: string) => void
     mocks.qr.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve }))
-    expect(clickChannel('wechat')).toBe(true)
+    expect(clickAnchor(await wechatLinkAlternative())).toBe(true)
     await flush()
     expect(mocks.qr).toHaveBeenCalledWith(url, 'friend')
     expect(clickChannel('youtube')).toBe(true)
     await flush()
     expect(mocks.qr).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('.youtube-share-guide')?.textContent).toContain('打开 YouTube Studio')
+    expect(channel('youtube').getAttribute('aria-current')).toBe('true')
     finish('data:image/png;base64,stale'); await flush()
     expect(document.querySelector('.destination-guide img')).toBeNull()
     expect(writeText).not.toHaveBeenCalled()
@@ -176,11 +210,11 @@ describe('share panel state and poster lifecycle', () => {
     const listeners = vi.spyOn(HTMLAnchorElement.prototype, 'addEventListener')
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    const anchor = channel('wechat')
-    expect(anchor.textContent?.trim()).toBe('微信')
+    const anchor = await wechatLinkAlternative()
+    expect(channel('wechat').textContent?.trim()).toBe('微信')
     expect(anchor.href).toBe('weixin://')
     const url = new URL('/song/' + token + '#share-friend', location.origin).href
-    clickChannel('wechat')
+    clickAnchor(anchor)
     expect(assign).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
 
@@ -222,7 +256,7 @@ describe('share panel state and poster lifecycle', () => {
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
 
-    const anchor = channel('wechat')
+    const anchor = await wechatLinkAlternative()
     const index = listeners.mock.calls.findIndex(([type], index) => type === 'click' && listeners.mock.contexts[index] === anchor)
     const listener = listeners.mock.calls[index]?.[1] as EventListener
     listener.call(anchor, { isTrusted: true, preventDefault: vi.fn() } as unknown as MouseEvent)
@@ -238,7 +272,7 @@ describe('share panel state and poster lifecycle', () => {
     vi.stubGlobal('navigator', { userAgent, clipboard: { writeText } })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
-    const anchor = channel('wechat')
+    const anchor = await wechatLinkAlternative()
     expect(anchor.pathname).toBe('/s/' + shortCode)
     let navigates = false
     anchor.addEventListener('click', event => { navigates = !event.defaultPrevented; event.preventDefault() }, { once: true })
@@ -420,14 +454,15 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(mocks.shareCard).toHaveBeenCalledWith(expect.objectContaining({ cover: '/api/songs/' + token + '/cover' }))
     expect(panel.querySelectorAll('img[src="/brand/logo-symbol.svg"]')).toHaveLength(1)
     expect(panel.querySelector('header img[src="/brand/logo-symbol.svg"]')).not.toBeNull()
-    const channels = [...panel.querySelectorAll<HTMLAnchorElement>('.international-share-channels > *')]
-    expect(channels.map(item => item.textContent?.trim())).toEqual(english
+    const entries = [...panel.querySelectorAll<HTMLElement>('.international-share-channels > *')]
+    const channels = [...panel.querySelectorAll<HTMLAnchorElement>('.international-share-channels > a')]
+    expect(entries.map(item => item.textContent?.trim())).toEqual(english
       ? ['WeChat', 'YouTube', 'WhatsApp', 'Instagram', 'Facebook', 'Telegram', 'X', 'Email']
       : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '邮件'])
     const baseUrl = new URL('/s/' + shortCode, location.origin).href
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
-    expect(channels.every(entry => entry.tagName === 'A')).toBe(true)
-    expect(channels[0]?.href).toBe('weixin://')
+    expect(channels).toHaveLength(7)
+    expect(channel('wechat').hash).toBe('#share-video-composer')
     expect(channels[1]?.href).toBe('https://studio.youtube.com/')
     expect(channels[1]?.target).toBe('_blank')
     expect(channels[3]?.href).toBe('https://www.instagram.com/')
@@ -441,7 +476,8 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(channels[5]?.target).toBe('_blank')
     expect(new URL(channels[5]!.href).searchParams.get('url')).toBe(expectedUrl)
     expect(new URL(channels[6]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
-    expect(new URL(channels[7]!.href).searchParams.get('body')).toContain(expectedUrl)
+    expect(entries.at(-1)?.tagName).toBe('BUTTON')
+    expect(entries.at(-1)?.getAttribute('aria-haspopup')).toBe('dialog')
     const xPreview = panel.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!
     expect(xPreview.textContent?.trim()).toBe(english ? 'Preview X player' : '预览 X 播放器')
     expect(xPreview.href).toBe(new URL('/song/' + token + '/x-player' + (english ? '?lang=en' : ''), location.origin).href)
@@ -465,25 +501,36 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(player.toggle).toHaveBeenCalledTimes(2)
   })
 
-  it('offers direct webmail compose links after opening the default mail app', async () => {
+  it('opens a webmail chooser with two compose links and returns focus on close', async () => {
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
-    const emailOptions = () => document.querySelector('.international-email-fallback')
-    const mailto = new URL(channel('email').href)
+    const emailButton = button(language === 'en' ? 'Email' : '邮件')
+    const chooser = document.querySelector<HTMLDialogElement>('.share-email-dialog')!
     const expectedUrl = new URL('/s/' + shortCode + (language === 'en' ? '?lang=en' : ''), location.origin).href
-    expect(mailto.protocol).toBe('mailto:')
-    expect(mailto.searchParams.get('body')).toContain(expectedUrl)
-    expect(emailOptions()).toBeNull()
-    expect(clickChannel('email')).toBe(true)
+    const expectedMessage = language === 'en' ? 'Come listen to my song' : '来听听我创作的歌曲'
+    expect(chooser.open).toBe(false)
+    expect(document.querySelector('a[href^="mailto:"]')).toBeNull()
+    emailButton.click()
     await flush()
-    const links = [...emailOptions()!.querySelectorAll<HTMLAnchorElement>('a')]
+    expect(chooser.open).toBe(true)
+    expect(chooser.querySelector('h2')?.textContent).toBe(language === 'en' ? 'Choose an email service' : '选择邮箱')
+    expect(chooser.closest('.song-share-dialog')).toBeNull()
+    expect(document.querySelector<HTMLDialogElement>('.song-share-dialog')?.open).toBe(true)
+    const links = [...chooser.querySelectorAll<HTMLAnchorElement>('a')]
     expect(links.map(link => [link.textContent, link.target])).toEqual([['Gmail', '_blank'], ['Outlook', '_blank']])
+    expect(links.map(link => new URL(link.href).origin)).toEqual(['https://mail.google.com', 'https://outlook.live.com'])
     const subjects = links.map((link, index) => new URL(link.href).searchParams.get(index === 0 ? 'su' : 'subject'))
     expect(subjects).toEqual(['夜 & Day 🎵 · 公开艺名', '夜 & Day 🎵 · 公开艺名'])
-    expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual([mailto.searchParams.get('body'), mailto.searchParams.get('body')])
-    expect(clickChannel('telegram')).toBe(true)
+    expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual(Array(2).fill(`${expectedMessage}\r\n\r\n${expectedUrl}`))
+    expect(document.activeElement).toBe(links[0])
+    chooser.dispatchEvent(new Event('cancel', { cancelable: true }))
     await flush()
-    expect(emailOptions()).toBeNull()
+    expect(chooser.open).toBe(false)
+    expect(document.activeElement).toBe(emailButton)
+    emailButton.click(); await flush()
+    button(language === 'en' ? 'Back to sharing' : '返回分享', chooser).click(); await flush()
+    expect(chooser.open).toBe(false)
+    expect(document.activeElement).toBe(emailButton)
   })
 
   it.each(['REVOKED', 'EXPIRED'])('hides preview and sharing controls for %s status', async status => {
@@ -541,8 +588,9 @@ describe('share panel system actions', () => {
     mount(); await flush()
     const publicAddress = 'https://cheerfulmusic.com/s/' + shortCode
     expect(shareLink()?.value).toBe(publicAddress + '?lang=en')
-    expect(channel('wechat').href).toBe('weixin://')
-    expect(clickChannel('wechat')).toBe(true)
+    const wechat = await wechatLinkAlternative()
+    expect(wechat.href).toBe('weixin://')
+    expect(clickAnchor(wechat)).toBe(true)
     await flush()
     expect(mocks.qr).toHaveBeenCalledWith(publicAddress, 'friend')
     const listening = [...document.querySelectorAll<HTMLAnchorElement>('.international-brand-menu a')]
@@ -696,5 +744,26 @@ describe('share panel system actions', () => {
     expect(dialog.hasAttribute('open')).toBe(false)
     expect(document.querySelector('.song-share-fallback-backdrop')).toBeNull()
     expect(document.activeElement).toBe(opener)
+  })
+
+  it('returns from the email chooser to the active share dialog in legacy browsers', async () => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: undefined })
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: undefined })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    const shareDialog = document.querySelector<HTMLDialogElement>('.international-share-dialog')!
+    const emailDialog = document.querySelector<HTMLDialogElement>('.share-email-dialog')!
+    const emailButton = button('Email')
+    emailButton.click(); await flush()
+    expect(emailDialog.open).toBe(true)
+    expect(shareDialog.getAttribute('aria-hidden')).toBe('true')
+    expect(document.activeElement).toBe(emailDialog.querySelector('a'))
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(escape); await flush()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(emailDialog.open).toBe(false)
+    expect(shareDialog.open).toBe(true)
+    expect(shareDialog.hasAttribute('aria-hidden')).toBe(false)
+    expect(document.activeElement).toBe(emailButton)
   })
 })

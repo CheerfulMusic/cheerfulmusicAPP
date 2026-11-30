@@ -2889,6 +2889,10 @@ export const english: Record<string, string> = {
   "正在生成有声封面…": "Creating the music video…",
   "生成有声封面": "Create music video",
   "分享视频": "Share video",
+  '分享到微信': 'Share to WeChat',
+  '在系统分享菜单中选择微信，再选择要发送的聊天。': 'Choose WeChat in your device’s share menu, then choose a chat.',
+  '保存视频后，在微信聊天中发送，好友可直接播放。': 'Save the video and send it in a WeChat chat so the recipient can play it there.',
+  '分享歌曲链接到微信': 'Share the song link to WeChat',
   "保存视频": "Save video",
   "有声封面生成失败，请重试。": "Could not create the music video. Try again.",
   "请保存视频后在目标应用上传。": "Save the video and upload it in the destination app.",
@@ -2898,5 +2902,6 @@ export const english: Record<string, string> = {
   '保存试听音频': 'Save preview audio',
   '微信未显示保存入口时，请用系统浏览器打开后再保存视频。': 'If WeChat has no save option, open this page in your browser to save the video.',
   '应用未打开？在网页继续使用{platform}': 'App didn’t open? Continue in {platform} on the web',
-  '邮件应用未打开？可用网页版邮箱继续。': 'Mail app didn’t open? Use webmail to continue.',
+  '选择邮箱': 'Choose an email service',
+  '返回分享': 'Back to sharing',
 }

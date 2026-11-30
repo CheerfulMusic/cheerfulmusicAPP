@@ -218,7 +218,7 @@ it('opens the share dialog on the library and keeps the recording shown on the c
  expect(document.querySelector('.library-song-title')?.getAttribute('href')).toBe('/works/' + work.id)
  finishSelection(reply({ assetId: selectedElsewhere.id, version: 1, asset: selectedElsewhere }))
  await flush()
- expect(document.querySelectorAll('.international-share-channels a')).toHaveLength(8)
+ expect(document.querySelectorAll('.international-share-channels > :is(a, button)')).toHaveLength(8)
  expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === '启用公开试听')).toBe(false)
  const shares = vi.mocked(fetch).mock.calls.filter(([path]) => /\/shares(?:\/|$)/.test(String(path)))
  expect(shares.map(([path, init]) => [String(path).split('/').at(-1), init?.method])).toEqual([

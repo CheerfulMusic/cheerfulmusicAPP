@@ -22,6 +22,9 @@ const emit = defineEmits<{ created: []; revoked: []; close: []; retry: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const fallbackOpen = ref(false)
 let fallbackOpener: HTMLElement | undefined
+const emailDialog = ref<HTMLDialogElement>()
+const emailFallbackOpen = ref(false)
+let emailOpener: HTMLElement | undefined
 const english = computed(() => locale.value === 'en')
 const brandMenu = ref<HTMLDetailsElement>(), manage = ref<HTMLDetailsElement>()
 const posterSection = ref<HTMLElement>()
@@ -83,9 +86,10 @@ const channelRoutes = computed(() => internationalShareChannels.map(channel => (
   ...channel, ...internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent),
 })))
 const webFallback = computed(() => channelRoutes.value.find(channel => channel.id === fallbackChannel.value))
+const wechatLinkHref = computed(() => insideWechat ? wechatShareEntry(link.value, 'friend')
+  : channelRoutes.value.find(channel => channel.id === 'wechat')?.href)
 function channelHref(channel: (typeof channelRoutes.value)[number]) {
-  return channel.id === 'wechat' && insideWechat && !videoMode.value
-    ? wechatShareEntry(link.value, 'friend') : channel.href
+  return channel.id === 'wechat' && platform.kind === 'web' ? '#share-video-composer' : channel.href
 }
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const cardShareData = computed(() => {
@@ -162,6 +166,7 @@ function clearPoster() {
   posterUrl.value = ''; posterError.value = ''
 }
 function clearDestination() {
+  closeEmailDialog(false)
   qrRequest++
   destination.value = undefined
   qr.value = ''
@@ -287,8 +292,11 @@ function fallbackKeydown(event: KeyboardEvent) {
     emit('close')
     return
   }
+  trapDialogTab(event, dialog.value)
+}
+function trapDialogTab(event: KeyboardEvent, element: HTMLDialogElement) {
   if (event.key !== 'Tab') return
-  const focusable = [...dialog.value.querySelectorAll<HTMLElement>(
+  const focusable = [...element.querySelectorAll<HTMLElement>(
     'a[href], button:enabled, input:enabled, select:enabled, textarea:enabled, summary',
   )].filter(element => element.getClientRects().length > 0)
   const activeElement = document.activeElement
@@ -298,6 +306,37 @@ function fallbackKeydown(event: KeyboardEvent) {
     const nextFocus = event.shiftKey ? last : first
     nextFocus?.focus()
   }
+}
+function openEmailDialog(opener: EventTarget | null) {
+  const element = emailDialog.value
+  if (!element || element.open) return
+  emailOpener = opener instanceof HTMLElement ? opener : undefined
+  if (typeof element.showModal === 'function') element.showModal()
+  else {
+    emailFallbackOpen.value = true
+    element.open = true
+  }
+  element.querySelector<HTMLElement>('a[href]')?.focus({ preventScroll: true })
+}
+function closeEmailDialog(restoreFocus = true) {
+  const element = emailDialog.value
+  if (!element?.open) return
+  if (emailFallbackOpen.value) {
+    element.open = false
+    emailFallbackOpen.value = false
+  } else element.close()
+  const opener = emailOpener
+  emailOpener = undefined
+  if (restoreFocus) void nextTick(() => {
+    if (!element.open && opener?.isConnected) opener.focus({ preventScroll: true })
+  })
+}
+function emailFallbackKeydown(event: KeyboardEvent) {
+  if (!emailFallbackOpen.value || !emailDialog.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeEmailDialog()
+  } else trapDialogTab(event, emailDialog.value)
 }
 function checkLink() {
   if (valid()) return true
@@ -405,20 +444,32 @@ function showManagement() {
   heading?.focus()
   heading?.scrollIntoView?.({ block: 'nearest' })
 }
-function toggleVideoMode() {
-  if (!checkLink()) return
-  videoMode.value = !videoMode.value
-  videoTarget.value = undefined
-  if (!videoMode.value) return
+function openVideoMode(target?: InternationalShareChannel) {
   clearDestination()
   posterOpen.value = false
   cardMode.value = 'share'
+  videoTarget.value = target
+  videoMode.value = true
   void nextTick(() => videoComposer.value?.focusControls())
+}
+function toggleVideoMode() {
+  if (!checkLink()) return
+  if (videoMode.value) {
+    videoMode.value = false
+    videoTarget.value = undefined
+  } else openVideoMode()
 }
 function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.value)[number]) {
   if (!checkLink()) { event.preventDefault(); return }
-  if (channel.id === 'wechat' && !videoMode.value) {
-    void chooseWechat(event)
+  if (channel.id === 'wechat') {
+    if (platform.kind !== 'web') void chooseWechat(event)
+    else {
+      event.preventDefault()
+      if (videoComposer.value?.send('wechat')) {
+        clearDestination()
+        videoTarget.value = 'wechat'
+      } else openVideoMode('wechat')
+    }
     return
   }
   clearDestination()
@@ -430,7 +481,8 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
     if (cardMode.value === 'instagram') changeCardMode('share')
     youtubeOpen.value = channel.id === 'youtube'
   }
-  if ((channel.fallback || channel.id === 'email') && !youtubeOpen.value) {
+  if (channel.id === 'email') openEmailDialog(event.currentTarget)
+  else if (channel.fallback && !youtubeOpen.value) {
     fallbackChannel.value = channel.id
   }
 }
@@ -582,7 +634,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 <template>
   <div v-if="fallbackOpen && open" class="song-share-fallback-backdrop" aria-hidden="true" @wheel.prevent @touchmove.prevent></div>
   <dialog ref="dialog" class="song-share-dialog international-share-dialog" :class="{ 'dialog-fallback': fallbackOpen }"
-    aria-labelledby="song-share-title" aria-modal="true" role="dialog" @cancel.prevent="emit('close')"
+    aria-labelledby="song-share-title" aria-modal="true" role="dialog" :inert="emailFallbackOpen || undefined"
+    :aria-hidden="emailFallbackOpen || undefined" @cancel.prevent="emit('close')"
     @close="open && !dialog?.hasAttribute('open') && emit('close')" @keydown="fallbackKeydown">
     <header class="international-share-header">
       <button class="international-round-control" type="button" :aria-label="t('关闭分享')" @click="emit('close')">
@@ -685,30 +738,34 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           </button>
         </div>
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
-          <a v-for="channel in channelRoutes" :key="channel.id" :href="channelHref(channel)"
-            :class="{ 'international-wechat': channel.id === 'wechat', 'share-channel-selected': videoMode && videoTarget === channel.id }"
-            :aria-current="(videoMode ? videoTarget === channel.id : channel.id === 'wechat' && destination === 'friend') || undefined"
-            :target="shareClient === 'desktop' && /^https?:/.test(channelHref(channel)) && channel.id !== 'wechat' ? '_blank' : undefined"
-            rel="noopener noreferrer" @click="chooseShareChannel($event, channel)">
-            <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
-            {{ english ? channel.label : channel.chineseLabel }}
-          </a>
+          <template v-for="channel in channelRoutes" :key="channel.id">
+            <button v-if="channel.id === 'email'" type="button" aria-haspopup="dialog"
+              :class="{ 'share-channel-selected': videoMode && videoTarget === channel.id }"
+              :aria-current="(videoMode && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
+              <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
+              {{ english ? channel.label : channel.chineseLabel }}
+            </button>
+            <a v-else :href="channelHref(channel)"
+              :class="{ 'international-wechat': channel.id === 'wechat', 'share-channel-selected': videoMode && videoTarget === channel.id }"
+              :aria-current="(videoMode ? videoTarget === channel.id : channel.id === 'wechat' && destination === 'friend') || undefined"
+              :target="shareClient === 'desktop' && /^https?:/.test(channelHref(channel)) && channel.id !== 'wechat' ? '_blank' : undefined"
+              rel="noopener noreferrer" @click="chooseShareChannel($event, channel)">
+              <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
+              {{ english ? channel.label : channel.chineseLabel }}
+            </a>
+          </template>
         </div>
         <p v-if="webFallback?.fallback" class="international-story-guide">
           <a :href="webFallback.fallback" target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
           </a>
         </p>
-        <div v-else-if="fallbackChannel === 'email'" class="international-email-fallback">
-          <p role="status">{{ t('邮件应用未打开？可用网页版邮箱继续。') }}</p>
-          <div class="international-email-actions">
-            <a v-for="mail in webmailLinks" :key="mail.label" :href="mail.href" class="international-secondary"
-              target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ mail.label }}</a>
-          </div>
-        </div>
         <ShareVideoComposer v-if="videoMode && asset && track" id="share-video-composer"
           :key="song.songId" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat" />
+        <p v-if="videoMode && videoTarget === 'wechat' && wechatLinkHref" class="international-story-guide">
+          <a class="wechat-link-alternative" :href="wechatLinkHref" @click="chooseWechat">{{ t('分享歌曲链接到微信') }}</a>
+        </p>
         <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">
           <div>
             <p>{{ t('复制歌曲链接，再粘贴到 YouTube Studio 的视频简介里。') }}</p>
@@ -822,6 +879,16 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
       </details>
     </section>
   </dialog>
+  <div v-if="emailFallbackOpen" class="share-email-backdrop" aria-hidden="true" @wheel.prevent @touchmove.prevent></div>
+  <dialog ref="emailDialog" class="share-email-dialog" :class="{ 'share-email-fallback': emailFallbackOpen }"
+    aria-labelledby="share-email-title" aria-modal="true" role="dialog" @cancel.prevent="closeEmailDialog()" @keydown="emailFallbackKeydown">
+    <h2 id="share-email-title">{{ t('选择邮箱') }}</h2>
+    <div class="share-email-providers">
+      <a v-for="mail in webmailLinks" :key="mail.label" :href="mail.href" class="international-secondary"
+        target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ mail.label }}</a>
+    </div>
+    <button class="text-button share-email-back" type="button" @click="closeEmailDialog()">{{ t('返回分享') }}</button>
+  </dialog>
 </template>
 
 <style src="../../../../public/brand/share-destinations.css"></style>
@@ -840,7 +907,25 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 .song-share-manage summary { cursor: pointer; min-height: 44px; align-content: center; }
 .song-share-manage .text-button { min-height: 44px; }
 .destination-guide .wechat-open { display: inline-flex; align-items: center; min-height: 44px; }
-.youtube-share-actions, .international-email-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
+.youtube-share-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
+.share-email-dialog {
+  box-sizing: border-box;
+  width: min(400px, calc(100% - 32px));
+  margin: auto;
+  padding: 20px;
+  border: 1px solid #e4d5ca;
+  border-radius: 16px;
+  background: #fffaf4;
+  color: #30221a;
+  box-shadow: 0 16px 50px #38272b3d;
+}
+.share-email-dialog:not([open]) { display: none; }
+.share-email-dialog::backdrop { background: #38272b66; }
+.share-email-backdrop { position: fixed; inset: 0; z-index: 1001; background: #38272b66; }
+.share-email-dialog.share-email-fallback { position: fixed; inset: 0; height: fit-content; z-index: 1002; }
+.share-email-dialog h2 { margin: 0 0 14px; font-size: 20px; }
+.share-email-providers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.share-email-back { min-height: 44px; margin-top: 8px; }
 .youtube-share-guide input, .poster-customization input, .poster-customization select {
   box-sizing: border-box;
   display: block;

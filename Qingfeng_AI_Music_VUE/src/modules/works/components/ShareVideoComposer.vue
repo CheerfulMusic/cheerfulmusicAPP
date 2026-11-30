@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { locale, t } from '../../../shared/i18n/index'
 import { usePlayer, type PlayableTrack } from '../../../shared/player/store'
 import { platform } from '../../../platform'
@@ -45,11 +45,19 @@ onMounted(async () => {
     selected.value = true
   } catch { /* Manual selection remains available. */ }
 })
+watch([() => props.target, suggested], ([target, hasCue]) => {
+  if (target === 'wechat' && hasCue && !preview.value && !busy.value) void generate()
+})
+
 function audioLoaded(event: Event) {
   const total = (event.target as HTMLAudioElement).duration
   if (!Number.isFinite(total) || total <= 0) return
   duration.value = total
   if (start.value > maxStart.value) {
+    // Metadata can arrive after a suggested excerpt has started rendering.
+    ++turn
+    busy.value = false
+    clearVideo()
     start.value = maxStart.value
     suggested.value = false
     selected.value = false
@@ -116,16 +124,22 @@ async function generate() {
     if (current()) busy.value = false
   }
 }
-const canSend = computed(() => !props.insideWechat && !!videoShareData(video.value, props.track.title, props.link, props.target === 'instagram'))
+function shareData(target: Channel | undefined) {
+  // WeChat should receive a video attachment even on devices that also accept a link.
+  return videoShareData(video.value, props.track.title, props.link, target === 'wechat' || target === 'instagram')
+}
+const canSend = computed(() => !props.insideWechat && !!shareData(props.target))
 function send(target = props.target) {
   if (props.insideWechat || sending.value || !preview.value) return false
-  const data = videoShareData(video.value, props.track.title, props.link, target === 'instagram')
+  const data = shareData(target)
   if (!data) return false
   sending.value = true
   status.value = ''
   void shareInternationalCard(data).then(result => {
     if (!alive) return
-    if (result === 'unavailable') status.value = '请保存视频后在目标应用上传。'
+    if (result === 'unavailable') status.value = target === 'wechat'
+      ? '保存视频后，在微信聊天中发送，好友可直接播放。'
+      : '请保存视频后在目标应用上传。'
     sending.value = false
   })
   return true
@@ -143,7 +157,7 @@ function focusControls() {
   panel.value?.scrollIntoView?.({ block: 'nearest' })
   panel.value?.querySelector('h3')?.focus({ preventScroll: true })
 }
-defineExpose({ focusControls })
+defineExpose({ focusControls, send })
 onBeforeUnmount(() => {
   alive = false
   ++turn
@@ -164,7 +178,10 @@ onBeforeUnmount(() => {
       <div class="share-video-result-info">
         <strong>{{ track.title }}</strong>
         <span v-if="artist">{{ artist }}</span>
-        <p v-if="target === 'instagram'">{{ t('上传到 Instagram 快拍后，用链接贴纸添加歌曲短链。') }}</p>
+        <p v-if="target === 'wechat'">{{ t(canSend
+          ? '在系统分享菜单中选择微信，再选择要发送的聊天。'
+          : '保存视频后，在微信聊天中发送，好友可直接播放。') }}</p>
+        <p v-else-if="target === 'instagram'">{{ t('上传到 Instagram 快拍后，用链接贴纸添加歌曲短链。') }}</p>
         <p v-else-if="targetName">{{ t('保存视频后，在{platform}上传，并在支持的链接位置粘贴歌曲短链。', { platform: targetName }) }}</p>
         <p v-else>{{ t('保存视频后，在目标应用上传。') }}</p>
       </div>
@@ -182,8 +199,11 @@ onBeforeUnmount(() => {
       <button v-if="!preview" type="button" class="primary" :disabled="busy || !selected" @click="generate">
         {{ t(busy ? '正在生成有声封面…' : '生成有声封面') }}
       </button>
-      <button v-if="canSend" type="button" class="primary" :disabled="sending" @click="send()">{{ t('分享视频') }}</button>
+      <button v-if="canSend" type="button" class="primary" :disabled="sending" @click="send()">
+        {{ t(target === 'wechat' ? '分享到微信' : '分享视频') }}
+      </button>
       <a v-if="preview" :class="{ primary: !canSend }" :href="preview" :download="filename">{{ t('保存视频') }}</a>
+      <a v-if="preview && target === 'wechat' && !insideWechat" href="weixin://">{{ t('打开微信') }}</a>
       <a v-if="audioDownload" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       <button v-if="preview" type="button" @click="copy">{{ t('复制歌曲链接') }}</button>
     </div>
