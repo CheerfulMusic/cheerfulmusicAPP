@@ -51,6 +51,20 @@ function fitXText(text: string, limit: number): string {
   return result.trimEnd() + ellipsis
 }
 
+function emailDraft({ title, text, url }: SongSharePayload) {
+  const subject = title.replace(/[\x00-\x1f\x7f]/g, ' ').trim()
+  const description = text.replace(/\r\n|\r|\n/g, '\r\n')
+  return { subject: encodeShareValue(subject), body: encodeShareValue(`${description}\r\n\r\n${url}`) }
+}
+
+export function webmailShareLinks(payload: SongSharePayload) {
+  const { subject, body } = emailDraft(payload)
+  return [
+    { label: 'Gmail', href: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}` },
+    { label: 'Outlook', href: `https://outlook.live.com/mail/0/deeplink/compose?subject=${subject}&body=${body}` },
+  ]
+}
+
 export function internationalShareHref(channel: InternationalShareChannel, { title, text, url }: SongSharePayload): string | undefined {
   if (!url) return undefined
   const invitation = [title, text].filter(Boolean).join('\n')
@@ -72,9 +86,8 @@ export function internationalShareHref(channel: InternationalShareChannel, { tit
       return `https://twitter.com/intent/tweet?url=${encodeShareValue(playerCardUrl.href)}&text=${encodeShareValue([shortTitle, caption].filter(Boolean).join('\n'))}`
     }
     case 'email': {
-      const subject = title.replace(/[\x00-\x1f\x7f]/g, ' ').trim()
-      const description = text.replace(/\r\n|\r|\n/g, '\r\n')
-      return `mailto:?subject=${encodeShareValue(subject)}&body=${encodeShareValue(`${description}\r\n\r\n${url}`)}`
+      const { subject, body } = emailDraft({ title, text, url })
+      return `mailto:?subject=${subject}&body=${body}`
     }
   }
 }
@@ -98,6 +111,9 @@ export function internationalShareClient(userAgent: string, ipadDesktop = false)
 export function internationalAppShareRoute(channel: InternationalShareChannel, payload: SongSharePayload,
   client: ShareClient, androidIntent = false): AppShareRoute {
   const web = internationalShareHref(channel, payload) ?? appEntryPages[channel]
+  // Desktop systems may have no protocol handler. Use the official sharing page as the entry point.
+  if (channel === 'email') return { href: web ?? 'mailto:' }
+  if (client === 'desktop' && channel !== 'wechat') return { href: web ?? '' }
   const caption = [payload.title, payload.text].filter(Boolean).join('\n')
   const contactMessage = [caption, payload.url].filter(Boolean).join('\n')
   const native: Partial<Record<InternationalShareChannel, string>> = {
@@ -109,8 +125,6 @@ export function internationalAppShareRoute(channel: InternationalShareChannel, p
     telegram: 'tg://msg_url?url=' + encodeShareValue(payload.url) + '&text=' + encodeShareValue(caption),
   }
 
-  if (channel === 'email') return { href: web ?? 'mailto:' }
-  if (client === 'desktop' && ['youtube', 'instagram', 'facebook', 'x'].includes(channel)) return { href: web ?? '' }
   // X's canonical host associates the composer URL with the app.
   const app = channel === 'x' ? web?.replace('https://twitter.com/', 'https://x.com/') : native[channel]
   if (!app) return { href: web ?? '' }

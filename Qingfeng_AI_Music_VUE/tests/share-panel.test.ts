@@ -433,8 +433,12 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(channels[3]?.href).toBe('https://www.instagram.com/')
     expect(channels[3]?.target).toBe('_blank')
     expect(channels[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
+    expect(channels[2]?.href).toMatch(/^https:\/\/wa\.me\/\?text=/)
+    expect(channels[2]?.target).toBe('_blank')
     expect(new URL(channels[2]!.href).searchParams.get('text')).toContain(expectedUrl)
     expect(new URL(channels[4]!.href).searchParams.get('u')).toBe(expectedUrl)
+    expect(channels[5]?.href).toMatch(/^https:\/\/t\.me\/share\/url\?url=/)
+    expect(channels[5]?.target).toBe('_blank')
     expect(new URL(channels[5]!.href).searchParams.get('url')).toBe(expectedUrl)
     expect(new URL(channels[6]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
     expect(new URL(channels[7]!.href).searchParams.get('body')).toContain(expectedUrl)
@@ -459,6 +463,27 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(preview.textContent).toContain(english ? 'Pause preview' : '暂停试听')
     preview.click()
     expect(player.toggle).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers direct webmail compose links after opening the default mail app', async () => {
+    mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
+    mount(); await flush()
+    const emailOptions = () => document.querySelector('.international-email-fallback')
+    const mailto = new URL(channel('email').href)
+    const expectedUrl = new URL('/s/' + shortCode + (language === 'en' ? '?lang=en' : ''), location.origin).href
+    expect(mailto.protocol).toBe('mailto:')
+    expect(mailto.searchParams.get('body')).toContain(expectedUrl)
+    expect(emailOptions()).toBeNull()
+    expect(clickChannel('email')).toBe(true)
+    await flush()
+    const links = [...emailOptions()!.querySelectorAll<HTMLAnchorElement>('a')]
+    expect(links.map(link => [link.textContent, link.target])).toEqual([['Gmail', '_blank'], ['Outlook', '_blank']])
+    const subjects = links.map((link, index) => new URL(link.href).searchParams.get(index === 0 ? 'su' : 'subject'))
+    expect(subjects).toEqual(['夜 & Day 🎵 · 公开艺名', '夜 & Day 🎵 · 公开艺名'])
+    expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual([mailto.searchParams.get('body'), mailto.searchParams.get('body')])
+    expect(clickChannel('telegram')).toBe(true)
+    await flush()
+    expect(emailOptions()).toBeNull()
   })
 
   it.each(['REVOKED', 'EXPIRED'])('hides preview and sharing controls for %s status', async status => {
