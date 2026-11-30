@@ -141,6 +141,34 @@ class SharedLoginStateRedisTest {
         } finally { pool.shutdownNow(); }
     }
 
+    @Test void venueAndBrowserBudgetsRemainAtomicAcrossTwoNodes() throws Exception {
+        String key = freshKey(), ip = binding(), firstBrowser = binding(), newcomer = binding();
+        var a = new RedisLoginAdmission(connect(), key);
+        var b = new RedisLoginAdmission(connect(), key);
+        long remaining = 60_000 - System.currentTimeMillis() % 60_000;
+        if (remaining < 3_000) Thread.sleep(remaining + 10);
+        assertTrue(a.allowInvite(ip, 8, firstBrowser, 2, true));
+        assertTrue(b.allowInvite(ip, 8, firstBrowser, 2, true));
+        assertFalse(a.allowInvite(ip, 8, firstBrowser, 2, false));
+        assertTrue(b.allowInvite(ip, 8, newcomer, 2, false));
+
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            var calls = new ArrayList<java.util.concurrent.Callable<Boolean>>();
+            for (int i = 0; i < 20; i++) {
+                var node = i % 2 == 0 ? a : b;
+                calls.add(() -> node.allowInvite(ip, 8, binding(), 2, true));
+            }
+            int accepted = 0;
+            for (var result : pool.invokeAll(calls)) if (result.get()) accepted++;
+            assertEquals(6, accepted);
+            assertFalse(b.allowInvite(ip, 8, newcomer, 2, false));
+            assertFalse(a.allowInvite(ip, 8, false));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Test void smsReceiptSuppressesRedeliveryAcrossNodesAndRetainsUncertainResults() {
         String key=freshKey(),phone=binding(),receipt=binding(),ip=binding();
         var a=new RedisLoginAdmission(connect(),key);

@@ -20,11 +20,12 @@ public class InviteGateConfiguration {
             @Value("${qingfeng.invite-gate.signing-key:}") String signingKey,
             @Value("${qingfeng.invite-gate.session-ttl:7d}") Duration sessionTtl,
             @Value("${qingfeng.invite-gate.attempts-per-minute:10}") int attemptsPerMinute,
+            @Value("${qingfeng.invite-gate.ip-attempts-per-minute:${qingfeng.invite-gate.attempts-per-minute:10}}") int ipAttemptsPerMinute,
             @Value("${qingfeng.invite-gate.secure-cookie:false}") boolean secureCookie) {
         List<String> parsed = codes == null || codes.isBlank()
                 ? List.of()
                 : Arrays.stream(codes.split(",")).map(String::trim).filter(code -> !code.isEmpty()).toList();
-        return new InviteGateSettings(enabled, parsed, signingKey, sessionTtl, attemptsPerMinute, secureCookie);
+        return new InviteGateSettings(enabled, parsed, signingKey, sessionTtl, attemptsPerMinute, secureCookie, ipAttemptsPerMinute);
     }
 
     @Bean
