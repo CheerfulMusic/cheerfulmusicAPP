@@ -51,8 +51,8 @@ export async function loadEventPlaylist(recordings: readonly Recording[], pinned
       return { track: { id, title, audio, cover, ...(lyrics ? { lyrics } : {}) }, credit, durationSeconds }
     }
     const { id, version } = recording
-    const { release, durationSeconds } = await getDiscoverSong(id, version)
-    return { track: publicDiscoverTrack(release), credit: release.stageName, durationSeconds: durationSeconds ?? 0 }
+    const { release, durationSeconds, lyrics } = await getDiscoverSong(id, version)
+    return { track: { ...publicDiscoverTrack(release), lyrics }, credit: release.stageName, durationSeconds: durationSeconds ?? 0 }
   }))
   return {
     tracks: results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []),
