@@ -36,5 +36,8 @@ describe('order history', () => {
     expect(validResponse(path, 'POST', {orderId:'id',status:'CHECKOUT',checkoutUrl:'https://www.paypal.com/'})).toBe(true)
     expect(validResponse(path, 'POST', {orderId:'id',status:'APPROVED'})).toBe(true)
     expect(validResponse(path, 'POST', {orderId:'id',status:'FAILED'})).toBe(false)
+    expect(validResponse(path, 'POST', {orderId:'id',status:'PENDING',credits:300,paymentReviewRequired:true})).toBe(true)
+    expect(validResponse(path, 'POST', {orderId:'id',status:'PENDING',credits:300})).toBe(false)
+    expect(validResponse('app/paypal/orders/id/close', 'POST', {orderId:'id',status:'PENDING',credits:300,paymentReviewRequired:'true'})).toBe(false)
   })
 })

@@ -613,6 +613,8 @@ export const english: Record<string, string> = {
   '待处理': 'Pending',
   '已关闭': 'Closed',
   '确认中': 'Confirming',
+  '待核对': 'Needs verification',
+  'PayPal 订单待核对，请先查看付款记录。': 'This PayPal order needs verification. Check your payment history first.',
   '积分充值': 'Credit top-up',
   '登录后查看你的订单。': 'Sign in to view your orders.',
   '正在读取订单…': 'Loading orders…',

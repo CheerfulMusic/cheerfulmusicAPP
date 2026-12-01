@@ -132,7 +132,11 @@ async function refresh() {
         const config=await requestJson<PaypalSdkConfig>('app/paypal/sdk-config')
         sdk.value=await preparePaypalCheckout(config, {
           onApproved: async id => {
-            try { await requestJson(`app/paypal/orders/${encodeURIComponent(id)}/capture`,'POST',undefined,30000); announceCreditsChanged(); await refresh() }
+            try {
+              const result = await requestJson<{status:string}>(`app/paypal/orders/${encodeURIComponent(id)}/capture`,'POST',undefined,30000)
+              if (result.status !== 'PAID') throw new Error('PayPal payment needs review')
+              announceCreditsChanged(); await refresh()
+            }
             catch { blocked.value=true; error.value=en.value?'Payment is being checked. Visit your account before trying again.':'付款正在核对，请前往账号页查看，避免重复支付。' }
           },
           onCancel: async id => {
