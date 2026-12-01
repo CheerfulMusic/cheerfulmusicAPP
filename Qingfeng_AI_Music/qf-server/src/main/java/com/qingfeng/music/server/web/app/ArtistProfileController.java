@@ -6,6 +6,8 @@ import com.qingfeng.music.server.artist.ArtistProfileService.Release;
 import com.qingfeng.music.server.artist.ArtistProfileService.ReleaseSelection;
 import com.qingfeng.music.server.moderation.ImageModerationWorkflow;
 import com.qingfeng.music.server.security.CreatorPrincipal;
+import com.qingfeng.music.server.moderation.TextReviewWorkflow;
+import java.util.List;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -27,10 +29,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class ArtistProfileController {
     private final ArtistProfileService profiles;
     private final ImageModerationWorkflow images;
+    private final TextReviewWorkflow texts;
 
-    public ArtistProfileController(ArtistProfileService profiles, ImageModerationWorkflow images) {
+    public ArtistProfileController(ArtistProfileService profiles, ImageModerationWorkflow images, TextReviewWorkflow texts) {
         this.profiles = profiles;
         this.images = images;
+        this.texts = texts;
     }
 
     public record Visibility(@NotNull Boolean published) {}
@@ -43,6 +47,11 @@ public class ArtistProfileController {
     @GetMapping
     public ResponseEntity<MyProfile> mine(@AuthenticationPrincipal CreatorPrincipal principal) {
         return noStore(profiles.mine(account(principal)));
+    }
+
+    @GetMapping("/text-reviews")
+    public ResponseEntity<List<TextReviewWorkflow.OwnerReview>> reviews(@AuthenticationPrincipal CreatorPrincipal principal) {
+        return noStore(texts.profileStatus(account(principal)));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -88,7 +97,9 @@ public class ArtistProfileController {
     @PutMapping("/releases/{work}/publication")
     public ResponseEntity<ReleaseSelection> publishEverywhere(@AuthenticationPrincipal CreatorPrincipal principal,
             @PathVariable String work, @Valid @RequestBody PublicationRequest song) {
-        return noStore(profiles.publishEverywhere(account(principal), work, song.assetId(), song.coverId(),
+        String owner = account(principal);
+        profiles.reviewPublicationName(owner, work, song.assetId(), song.stageName());
+        return noStore(profiles.publishEverywhere(owner, work, song.assetId(), song.coverId(),
                 song.title(), song.stageName()));
     }
 

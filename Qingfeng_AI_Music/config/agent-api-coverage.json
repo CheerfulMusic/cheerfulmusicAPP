@@ -16,6 +16,19 @@
       ]
     },
     {
+      "controller": "TextReviewController",
+      "source": "com/qingfeng/music/server/operations/TextReviewController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/text-reviews\")",
+        "@GetMapping",
+        "@PutMapping(\"/{id}\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Authorized operations staff review artist names, bios and version-specific song descriptions"
+      ]
+    },
+    {
       "controller": "ImageModerationReviewController",
       "source": "com/qingfeng/music/server/operations/ImageModerationReviewController.java",
       "mappingDeclarations": [
@@ -441,6 +454,7 @@
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/artist-profile\")",
         "@GetMapping",
+        "@GetMapping(\"/text-reviews\")",
         "@PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)",
         "@PutMapping(\"/visibility\")",
         "@GetMapping(\"/avatar/{key}\")",

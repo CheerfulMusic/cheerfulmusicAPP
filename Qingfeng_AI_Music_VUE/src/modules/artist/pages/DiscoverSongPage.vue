@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { textReviewMessage } from '../../../shared/http/text-reviews'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { platform } from '../../../platform'
@@ -206,6 +207,7 @@ function saveDescription() {
     const result = await setDiscoverDescription(value.release.song, descriptionText.value)
     if (request !== epoch) return
     value.description = result.text
+    value.descriptionReview = result.review
     updateShareMetadata(value)
     editingDescription.value = false
   })
@@ -277,6 +279,9 @@ function saveDescription() {
             </form>
             <p v-else-if="detail.description" class="song-detail-words">{{ detail.description }}</p>
             <p v-else class="song-detail-muted">{{ t('暂无歌曲简介。') }}</p>
+            <p v-if="detail.canEditDescription && textReviewMessage(detail.descriptionReview)" class="song-detail-muted" role="status">
+              {{ t(textReviewMessage(detail.descriptionReview)) }}
+            </p>
             <p v-if="feedback && feedbackArea === 'description'" class="song-detail-feedback" role="alert">{{ t(feedback) }}</p>
           </section>
         </div>

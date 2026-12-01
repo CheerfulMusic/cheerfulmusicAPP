@@ -73,6 +73,7 @@ public class FinalizedSongPublication {
 
     public Result confirm(String owner, String work, String asset, int version, long workVersion,
             String title, Confirmation confirmation) {
+        artists.reviewPublicationName(owner, work, asset, confirmation.stageName());
         var finalized = tx.execute(status -> {
             lock(owner);
             if (!artists.hasAccount(owner)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请先登录音乐账号。");

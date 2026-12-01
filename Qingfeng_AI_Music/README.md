@@ -51,6 +51,12 @@ qingfeng.agent.legacy-pending.enabled=false
 
 此模式使用上面的三个入口开关与额度设置。共享 AI 队列与本机写词模式互斥。可通过 `qingfeng.providers.gemini.low-reasoning-enabled=true` 为三个入口的首选 Gemini 启用低推理档。
 
+## 艺名和简介审核
+
+应用文字审核所需的 V65 迁移后，可在后端配置 `qingfeng.text-review.enabled=true`。审核覆盖艺名、个人简介与广场歌曲的当前版本简介，待复审的文字在运营后台「文字审核」处理。已公开字段在新内容通过后更新。
+
+文本审核默认沿用现有图片审核的阿里云凭据和端点。也可通过 `qingfeng.text-review.aliyun.access-key-id`、`access-key-secret` 及 `endpoint` 单独配置。调用方须有 `yundun-greenweb:TextModeration` 权限。图片复审授权也用于文字复审。
+
 ## 业务入口
 
 - GET /actuator/health：进程健康。

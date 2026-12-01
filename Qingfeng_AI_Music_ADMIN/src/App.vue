@@ -12,6 +12,7 @@ import WorkbenchTodos from './WorkbenchTodos.vue'
 import FailedDeliveryView from './FailedDeliveryView.vue'
 import SongMetricsView from './SongMetricsView.vue'
 import ImageReviewView from './ImageReviewView.vue'
+import TextReviewView from './TextReviewView.vue'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
@@ -52,6 +53,7 @@ const groups = [
     { key: 'song-library', name: '歌曲素材库', icon: '♫' },
     { key: 'song-metrics', name: '歌曲数据', icon: '▥' },
     { key: 'image-reviews', name: '图片审核', icon: '▣' },
+    { key: 'text-reviews', name: '文字审核', icon: '文' },
     { key: 'history', name: '发布记录', icon: '▤' },
   ] },
   { label: '全球发行', links: [
@@ -75,12 +77,14 @@ const accessSections = new Map<string, 'employees' | 'roles' | 'audit'>([
 const accessSection = computed(() => accessSections.get(active.value.key))
 const canManageAccess = computed(() => !!(employee.value?.canManageStaff && client.value.access))
 const pageTitle = computed(() => active.value.key === 'staff' && !canManageAccess.value ? '我的权限' : active.value.name)
-const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews'].includes(active.value.key)
+const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews', 'text-reviews'].includes(active.value.key)
   && groups[1]!.links.some(link => link.key === active.value.key))
 const canAdjustMetrics = computed(() => !!(client.value.songMetrics && (employee.value?.canAdjustSongMetrics
   ?? (employee.value?.canEdit && employee.value.canPublish))))
 const canReviewImages = computed(() => !!(client.value.imageReviews && (employee.value?.canReviewImages
   ?? (employee.value?.canEdit && employee.value.canPublish))))
+
+const canReviewTexts = computed(() => canReviewImages.value && !!client.value.textReviews)
 
 async function load() {
   loading.value = true
@@ -125,8 +129,8 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
               && (link.key !== 'song-library' || client.songLibrary)
               && (!['roles', 'access-audit'].includes(link.key) || canManageAccess)
               && (link.key !== 'channels' || !employee.rbacManaged || employee.canManageChannels)
-              && (group.label !== '内容运营' || ['song-metrics', 'image-reviews'].includes(link.key) || employee.canViewContent !== false)
-              && (link.key !== 'image-reviews' || canReviewImages) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
+              && (group.label !== '内容运营' || ['song-metrics', 'image-reviews', 'text-reviews'].includes(link.key) || employee.canViewContent !== false)
+              && (link.key !== 'image-reviews' || canReviewImages) && (link.key !== 'text-reviews' || canReviewTexts) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
               :aria-current="active.key === link.key ? 'page' : undefined" :class="{ selected: active.key === link.key }">
               <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.key === 'staff' && !canManageAccess ? '我的权限' : link.name }}
             </a>
@@ -149,6 +153,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         :employee="employee" :client="client" @expired="sessionExpired" />
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
       <ImageReviewView v-else-if="active.key === 'image-reviews' && canReviewImages" :client="client" @expired="sessionExpired" />
+      <TextReviewView v-else-if="active.key === 'text-reviews' && canReviewTexts" :client="client" @expired="sessionExpired" />
       <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="hash"
         :client="client" :order-id="focusedOrder" :initial-issue="issue" :can-review="employee.canReviewDistribution"
         :distribution-acceptance="employee.distributionAcceptance" @expired="sessionExpired" />
@@ -165,9 +170,9 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
         <div v-if="active.key === 'workspace'" class="workbench">
           <section class="panel"><h2>内容运营</h2><div class="work-list">
             <template v-for="link in groups[1]!.links" :key="link.key">
-              <a v-if="(link.key !== 'song-metrics' || canAdjustMetrics) && (link.key !== 'image-reviews' || canReviewImages)
+              <a v-if="(link.key !== 'song-metrics' || canAdjustMetrics) && (link.key !== 'image-reviews' || canReviewImages) && (link.key !== 'text-reviews' || canReviewTexts)
                 && (link.key !== 'song-library' || client.songLibrary)
-                && (['song-metrics', 'image-reviews'].includes(link.key) || employee.canViewContent !== false)"
+                && (['song-metrics', 'image-reviews', 'text-reviews'].includes(link.key) || employee.canViewContent !== false)"
                 :href="'#' + link.key">{{ link.name }} <span>→</span></a>
             </template>
           </div></section>

@@ -138,6 +138,10 @@ export type Distribution = {
   history: DistributionAudit[]
 }
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
+export type PendingTextReview = {
+  id: string; owner: string; target: string; version: number; text: string; createdAt: string; labels?: string
+  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION'
+}
 export type PendingImageReview = {
   id: string; owner: string; target: string; createdAt: string; labels?: string
   kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
@@ -146,6 +150,8 @@ export interface OperationsClient {
   access?: AccessClient
   session(): Promise<Employee>
   logout(): Promise<void>
+  textReviews?(): Promise<PendingTextReview[]>
+  decideTextReview?(id: string, approve: boolean, note: string): Promise<void>
   imageReviews?(): Promise<PendingImageReview[]>
   imageReviewPreview?(id: string): string
   decideImageReview?(id: string, approve: boolean, note: string): Promise<void>

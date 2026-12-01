@@ -46,10 +46,11 @@ public class ImageModerationWorkflow {
     private final ImageModerationGateway gateway;
     private final FinalizedSongPublication publications;
     private final boolean enabled;
+    private final TextReviewWorkflow texts;
 
     public ImageModerationWorkflow(JdbcTemplate db, TransactionTemplate tx, ArtistProfileService profiles,
             CoverApi covers, ObjectProvider<DistributionService> distributions, ImageModerationGateway gateway,
-            FinalizedSongPublication publications, Environment env) {
+            FinalizedSongPublication publications, TextReviewWorkflow texts, Environment env) {
         this.db = db;
         this.tx = tx;
         this.profiles = profiles;
@@ -57,6 +58,7 @@ public class ImageModerationWorkflow {
         this.distributions = distributions;
         this.gateway = gateway;
         this.publications = publications;
+        this.texts = texts;
         enabled = env.getProperty("qingfeng.image-review.enabled", Boolean.class, false);
     }
 
@@ -70,17 +72,30 @@ public class ImageModerationWorkflow {
 
     public MyProfile saveProfile(String owner, String name, String tagline, MultipartFile avatarFile,
             boolean removeAvatar, MultipartFile coverFile, boolean removeCover, String featuredReleaseId) {
-        if (!enabled) return profiles.save(owner, name, tagline, avatarFile, removeAvatar, coverFile, removeCover, featuredReleaseId);
+        if (!enabled && !texts.enabled())
+            return profiles.save(owner, name, tagline, avatarFile, removeAvatar, coverFile, removeCover, featuredReleaseId);
+        var previous = texts.enabled() ? profiles.mine(owner) : null;
+        var nameCheck = previous == null ? null : texts.prepare(owner, owner, 0, TextReviewWorkflow.Kind.ARTIST_NAME,
+                previous.stageName(), ArtistProfileService.validStageName(name));
+        var bioCheck = previous == null ? null : texts.prepare(owner, owner, 0, TextReviewWorkflow.Kind.ARTIST_BIO,
+                previous.tagline(), ArtistProfileService.validTagline(tagline));
         if (avatarFile != null && removeAvatar || coverFile != null && removeCover)
             throw new DomainException("INVALID_ARTIST_IMAGE", "请重新选择图片后保存。");
-        var avatar = checkProfileImage(Kind.PROFILE_AVATAR, profiles.prepareAvatar(avatarFile));
-        var cover = checkProfileImage(Kind.PROFILE_COVER, profiles.prepareCover(coverFile));
+        byte[] avatarBytes = profiles.prepareAvatar(avatarFile), coverBytes = profiles.prepareCover(coverFile);
+        var avatar = enabled ? checkProfileImage(Kind.PROFILE_AVATAR, avatarBytes) : null;
+        var cover = enabled ? checkProfileImage(Kind.PROFILE_COVER, coverBytes) : null;
         return tx.execute(status -> {
             lockOwner(owner);
-            var profile = profiles.savePrepared(owner, name, tagline, avatar == null ? null : avatar.approved(),
-                    removeAvatar, cover == null ? null : cover.approved(), removeCover, featuredReleaseId);
-            recordProfileImage(owner, Kind.PROFILE_AVATAR, avatar, removeAvatar);
-            recordProfileImage(owner, Kind.PROFILE_COVER, cover, removeCover);
+            var current = previous == null ? null : profiles.mine(owner);
+            var profile = profiles.savePrepared(owner,
+                    current == null ? name : texts.accept(nameCheck, current.stageName()),
+                    current == null ? tagline : texts.accept(bioCheck, current.tagline()),
+                    enabled ? avatar == null ? null : avatar.approved() : avatarBytes, removeAvatar,
+                    enabled ? cover == null ? null : cover.approved() : coverBytes, removeCover, featuredReleaseId);
+            if (enabled) {
+                recordProfileImage(owner, Kind.PROFILE_AVATAR, avatar, removeAvatar);
+                recordProfileImage(owner, Kind.PROFILE_COVER, cover, removeCover);
+            }
             return profile;
         });
     }

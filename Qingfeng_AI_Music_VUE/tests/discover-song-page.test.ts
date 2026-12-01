@@ -7,10 +7,11 @@ import DiscoverSongPage from '../src/modules/artist/pages/DiscoverSongPage.vue'
 import type { DiscoverSongDetail } from '../src/modules/artist/api/discover-song'
 import { setLocale } from '../src/shared/i18n'
 
-const mocks = vi.hoisted(() => ({ detail: vi.fn(), like: vi.fn(), comment: vi.fn(), login: vi.fn(), qr: vi.fn() }))
+const mocks = vi.hoisted(() => ({ detail: vi.fn(), like: vi.fn(), comment: vi.fn(), description: vi.fn(), login: vi.fn(), qr: vi.fn() }))
 vi.mock('../src/modules/artist/api/discover-song', async original => ({
   ...await original<typeof import('../src/modules/artist/api/discover-song')>(),
   getDiscoverSong: mocks.detail, setDiscoverLike: mocks.like, postDiscoverComment: mocks.comment,
+  setDiscoverDescription: mocks.description,
 }))
 vi.mock('../src/shared/identity/login-dialog', () => ({ showLoginDialog: mocks.login }))
 vi.mock('../src/modules/works/model/song-poster', () => ({ wechatShareQr: mocks.qr }))
@@ -62,6 +63,22 @@ describe('Discover song detail', () => {
     const view = await open()
     expect(view.get('.song-detail-meta dt').text()).toBe('播放量')
     expect(view.get('.song-detail-meta dd').text()).toBe(String(plays))
+  })
+
+  it('keeps the published song description visible while a replacement is under review', async () => {
+    const original = detail().description
+    mocks.detail.mockResolvedValue({ ...detail(), canEditDescription: true })
+    mocks.description.mockResolvedValue({ text: original, review: { kind: 'SONG_DESCRIPTION', status: 'PENDING' } })
+    const view = await open()
+    await view.get('.song-detail-about .song-detail-text-action').trigger('click')
+    await view.get('.song-detail-description-form textarea').setValue('待审核的歌曲简介')
+    await view.get('.song-detail-description-form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.description).toHaveBeenCalledWith(song, '待审核的歌曲简介')
+    expect(view.get('.song-detail-about .song-detail-words').text()).toBe(original)
+    expect(view.get('.song-detail-about [role="status"]').text()).toContain('新内容正在审核')
+    expect(view.get('.song-detail-about').text()).not.toContain('待审核的歌曲简介')
   })
 
   it('omits the play count when the detail response has no count', async () => {

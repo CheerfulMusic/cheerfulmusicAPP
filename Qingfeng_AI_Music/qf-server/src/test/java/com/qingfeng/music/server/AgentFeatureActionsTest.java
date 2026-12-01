@@ -22,7 +22,7 @@ class AgentFeatureActionsTest {
  ArtistProfileService profiles=mock(ArtistProfileService.class);SharedDownloadGrants downloads=mock(SharedDownloadGrants.class);
  @SuppressWarnings("unchecked") ObjectProvider<QuickCreationService> quick=mock(ObjectProvider.class);
   CreditsPricing pricing=mock(CreditsPricing.class);
-  AgentFeatureActions actions=new AgentFeatureActions(works,lyrics,conversations,profiles,quick,mock(LyricSelectionRewriteService.class),mock(LyricLineRewriteService.class),mock(LyricsCompositionService.class),mock(MusicSettings.class),downloads,pricing);
+  AgentFeatureActions actions=new AgentFeatureActions(works,lyrics,conversations,profiles,mock(com.qingfeng.music.server.moderation.ImageModerationWorkflow.class),quick,mock(LyricSelectionRewriteService.class),mock(LyricLineRewriteService.class),mock(LyricsCompositionService.class),mock(MusicSettings.class),downloads,pricing);
  WorkApi.Work work(long version){return new WorkApi.Work("w","","","故事","","民谣","歌曲",version,Instant.now(),Instant.now(),"AUTO");}
  ArtistProfileService.ReleaseSelection selection(long version){return new ArtistProfileService.ReleaseSelection(true,true,"public","艺名",new ArtistProfileService.Release("r",version,"歌曲","w","asset",null,false),false,false);}
  @Test void quickCreationConfirmationShowsBothConfiguredPricesAndTheOwnedSongTitle(){

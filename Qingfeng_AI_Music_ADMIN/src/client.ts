@@ -1,7 +1,7 @@
 import { publicSongMediaUrl } from './model'
 import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
 import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
-import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, SongUploadProgress, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, PendingTextReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, SongUploadProgress, Track, Version } from './model'
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string, readonly hasServerMessage = false) { super(message) }
@@ -108,6 +108,8 @@ export function serverClient(): OperationsClient {
         value.id ? 'PUT' : 'POST', { name: value.name, revision: value.revision, permissions: value.permissions }),
       audit: page => call<AuditPage>('/access/audit?page=' + page),
     },
+    textReviews: () => call<PendingTextReview[]>('/text-reviews'),
+    decideTextReview: (id, approve, note) => call<void>('/text-reviews/' + encodeURIComponent(id), 'PUT', { approve, note }),
     imageReviews: () => call<PendingImageReview[]>('/image-reviews'),
     imageReviewPreview: id => '/api/admin' + review(id) + '/preview',
     decideImageReview: (id, approve, note) => call<void>(review(id), 'PUT', { approve, note }),

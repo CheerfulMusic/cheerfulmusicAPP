@@ -200,8 +200,8 @@ public class ArtistProfileService {
     @Transactional
     public MyProfile savePrepared(String creator, String name, String tagline, byte[] avatar, boolean removeAvatar,
                                   byte[] cover, boolean removeCover, String featuredReleaseId) {
-        String stageName = text(name, 30, "INVALID_ARTIST_NAME", "艺名最多 30 个字符。", false);
-        String signature = text(tagline, 120, "INVALID_ARTIST_TAGLINE", "个性签名最多 120 个字符。", true);
+        String stageName = validStageName(name);
+        String signature = validTagline(tagline);
         if (avatar != null && removeAvatar) throw AVATAR.invalid("请重新选择头像后保存。");
         if (cover != null && removeCover) throw COVER.invalid("请重新选择封面后保存。");
         lockCreator(creator);
@@ -345,10 +345,21 @@ public class ArtistProfileService {
         publishToDiscover(creator, work, release.version(), manual);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.qingfeng.music.server.moderation.TextReviewWorkflow textReviews;
+
+    public void reviewPublicationName(String creator, String work, String asset, String name) {
+        if (!textReviews.enabled() || name == null || name.isBlank()) return;
+        if (!hasAccount(creator)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请先登录音乐账号。");
+        media.get(creator, work, asset);
+        textReviews.reviewInitialName(creator, validStageName(name));
+    }
+
     private void prepareStageName(String creator, String name) {
         var profile = findOwner(creator, true);
         if (profile.filter(row -> !row.stageName().isBlank()).isPresent()) return;
-        String stageName = text(name, 30, "INVALID_ARTIST_NAME", "艺名最多 30 个字符。", false);
+        if (textReviews != null && textReviews.enabled()) throw new DomainException("TEXT_REVIEW_PENDING", "请先保存艺名并通过审核，再发布歌曲。");
+        String stageName = validStageName(name);
         requireStageName(stageName);
         if (profile.isEmpty()) {
             db.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES(?,?,?,'',FALSE)",
@@ -864,6 +875,14 @@ public class ArtistProfileService {
             throw new DomainException(code, message);
         }
         return trimmed;
+    }
+
+    public static String validStageName(String value) {
+        return text(value, 30, "INVALID_ARTIST_NAME", "艺名最多 30 个字符。", false);
+    }
+
+    public static String validTagline(String value) {
+        return text(value, 120, "INVALID_ARTIST_TAGLINE", "个人简介最多 120 个字符。", true);
     }
 
     private static void requireStageName(String name) {
