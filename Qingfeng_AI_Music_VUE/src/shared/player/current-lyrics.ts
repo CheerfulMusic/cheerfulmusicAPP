@@ -6,7 +6,7 @@ import recordingLyrics from './recording-lyrics.json'
 import { lyricPosition, plainLyricLines } from './lyric-timeline'
 import { usePlayer } from './store'
 
-type RecordingLyrics = { text: string; transcribed?: boolean } | { instrumental: true }
+type RecordingLyrics = { text: string; transcribed?: boolean } | { instrumental: boolean }
 const recordings: Readonly<Partial<Record<string, RecordingLyrics>>> = recordingLyrics
 
 /** Parse only our known playback routes; a cover, download, or arbitrary external URL is not a lyrics source. */
@@ -14,7 +14,7 @@ export function lyricsSource(audio: string) {
   let path: string
   try { path = new URL(audio, location.href).pathname } catch { return undefined }
   const recording = recordings[path]
-  if (recording) return { kind: 'recording' as const, recording }
+  if (recording && ('text' in recording || recording.instrumental)) return { kind: 'recording' as const, recording }
   const discoverTrack = Object.values(discoverMedia).find(track => 'audio' in track && track.audio === path)
   if (discoverTrack && !('synchronizedLyrics' in discoverTrack && discoverTrack.synchronizedLyrics)) return undefined
   const own = path.match(/\/app\/works\/([^/]+)\/audio\/([^/]+)$/)
