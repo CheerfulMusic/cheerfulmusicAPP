@@ -146,7 +146,7 @@ public class DistributionController {
 
     @PostMapping("/orders/{id}/cancel-payment")
     public DistributionOrder cancel(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String id) {
-        return service.cancelPayment(creator.id(), id);
+        return payments.isPresent() ? payments.get().cancelOrder(creator.id(), id) : service.cancelPayment(creator.id(), id);
     }
 
     @PutMapping("/orders/{id}/draft")

@@ -547,6 +547,20 @@ function cancel() {
     if (current()) await router.replace(detailRoute(result.id))
   })
 }
+function cancelRelease(item: Order) {
+  if (busy.value || item.payment !== 'PENDING' || !window.confirm(c(
+    '确定取消这笔发行申请吗？取消后需要重新创建订单。',
+    'Cancel this release application? You will need to create a new order.',
+  ))) return
+  return run(async current => {
+    const result = await distributionPageApi.value.cancel(item.id)
+    if (!current()) return
+    orders.value = orders.value.map(row => row.id === result.id ? result : row)
+    feedback.value = result.payment === 'CANCELLED'
+      ? c('发行申请已取消。', 'Release application canceled.')
+      : c('付款状态已变化，列表已更新。', 'The payment status changed. The list has been updated.')
+  })
+}
 function save(next: boolean) {
   return run(async current => {
     if (!order.value || !draft.value) return
@@ -910,9 +924,11 @@ function eventName(type: string) {
           <RouterLink class="distribution-list-entry" :to="detailRoute(item.id)">
             <img :src="cover(item.recording, item)" alt="" @error="coverFallback">
             <span><strong>{{ item.draft.title || item.recording.title }}</strong><small>{{ formatDate(item.createdAt) }} · {{ item.platforms.length }} {{ c('个平台', 'platforms') }}</small></span>
-            <span class="distribution-status">{{ reviewLabel(item) }}</span>
+            <span class="distribution-status">{{ item.payment === 'CANCELLED' ? c('发行已取消', 'Release canceled') : reviewLabel(item) }}</span>
             <strong>{{ distributionFormal ? c('发行报价 ', 'Release quote ') : '' }}{{ checkoutMoney(item.totalMinor, item.currency) }}</strong>
           </RouterLink>
+          <button v-if="item.payment === 'PENDING'" type="button" class="distribution-button distribution-list-cancel"
+            :disabled="busy" @click="cancelRelease(item)">{{ c('取消发行', 'Cancel release') }}</button>
         </li>
       </ul>
       <button v-if="more" type="button" class="distribution-button" :disabled="busy" @click="loadMore">{{ c('加载更多', 'Load more') }}</button>

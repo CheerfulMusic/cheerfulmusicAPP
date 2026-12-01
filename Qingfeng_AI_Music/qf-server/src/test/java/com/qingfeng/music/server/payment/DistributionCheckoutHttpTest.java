@@ -191,6 +191,42 @@ class DistributionCheckoutHttpTest {
         }
     }
 
+    @Test void cancelsOnlyTheOwnersUnpaidOrderAndPreservesItsHistory() throws Exception {
+        var owner = creator();
+        String path = create(owner);
+        assertEquals(404, post(creator(), path + "/cancel-payment", null).statusCode());
+        var canceled = ok(post(owner, path + "/cancel-payment", null));
+        assertEquals("CANCELLED", canceled.path("payment").asString());
+        assertEquals(canceled, ok(post(owner, path + "/cancel-payment", null)));
+        assertEquals("CANCELLED", ok(get(owner.client(), path)).path("payment").asString());
+        var checkout = ok(post(owner, path + "/checkout", choice("CARD", 1700)));
+        assertEquals("CANCELLED", checkout.path("order").path("payment").asString());
+        assertTrue(checkout.path("checkoutUrl").isNull());
+        assertTrue(checkout.path("attempt").isNull());
+    }
+
+    @Test void closesOpenProviderCheckoutAndRetainsVerifiedOrProcessingPayments() throws Exception {
+        var owner = creator();
+        String open = create(owner);
+        ok(post(owner, open + "/checkout", choice("CARD", 1700)));
+        assertEquals("CANCELLED", ok(post(owner, open + "/cancel-payment", null)).path("payment").asString());
+        assertEquals("EXPIRED", ok(get(owner.client(), open + "/payment")).path("attempt").path("status").asString());
+
+        String paypalOrder = create(owner);
+        ok(post(owner, paypalOrder + "/checkout", choice("PAYPAL", 1700)));
+        assertEquals("CANCELLED", ok(post(owner, paypalOrder + "/cancel-payment", null)).path("payment").asString());
+        assertEquals("CLOSED", ok(get(owner.client(), paypalOrder + "/payment")).path("attempt").path("status").asString());
+
+        String processing = create(owner);
+        String attempt = ok(post(owner, processing + "/checkout", choice("WECHAT_PAY", 12500)))
+                .path("attempt").path("id").asString();
+        stripe.attemptState(attempt, "complete", "unpaid", false);
+        assertEquals(409, post(owner, processing + "/cancel-payment", null).statusCode());
+        assertEquals("PENDING", ok(get(owner.client(), processing)).path("payment").asString());
+        stripe.attemptState(attempt, "complete", "paid", false);
+        assertEquals("PAID", ok(post(owner, processing + "/cancel-payment", null)).path("payment").asString());
+    }
+
     private static Map<String, Object> pilotOrder(Creator creator) {
         return Map.of("workId", creator.work(), "assetId", creator.asset(), "platforms", List.of("qq"),
                 "requestKey", UUID.randomUUID().toString(), "termsVersion", DistributionService.SERVICE_AGREEMENT);

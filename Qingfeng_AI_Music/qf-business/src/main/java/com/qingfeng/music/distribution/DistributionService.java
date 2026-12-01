@@ -195,6 +195,10 @@ public final class DistributionService {
 
     public DistributionOrder cancelPayment(String owner, String id) {
         if (!simulation) conflict();
+        return cancelUnpaidOrder(owner, id);
+    }
+
+    public DistributionOrder cancelUnpaidOrder(String owner, String id) {
         return transitionPayment(owner, id, Payment.CANCELLED, "CANCELLED");
     }
 

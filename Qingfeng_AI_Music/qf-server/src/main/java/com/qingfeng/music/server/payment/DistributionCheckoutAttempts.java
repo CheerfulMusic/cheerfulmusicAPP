@@ -63,7 +63,7 @@ public final class DistributionCheckoutAttempts {
     private record Row(String id, String orderId, String owner, Method method, Scope scope, String currency, long amount,
                        String status, String remote, String transaction, Instant created, Instant captureStarted,
                        String actualMethod, String platformAmounts) {}
-    private record Parent(String status, String legacySession, String activeId) {}
+    private record Parent(String status, String legacySession, String activeId, String failure) {}
 
     DistributionCheckoutAttempts(JdbcTemplate db, TransactionTemplate tx, DistributionService releases,
                                  DistributionPayments payments, StripeCheckoutGateway stripe, PayPalPaymentService paypal,
@@ -170,7 +170,11 @@ public final class DistributionCheckoutAttempts {
     private Row reserve(String owner, String id, Method method, long expectedAmount) {
         var parent = lock(owner, id);
         if (!"PENDING".equals(parent.status())) return null;
-        if (parent.activeId() == null && parent.legacySession() != null) return null;
+        if (parent.activeId() == null) {
+            if (parent.legacySession() != null) return null;
+            if (DistributionPayments.CHECKOUT_RESULT_UNKNOWN.equals(parent.failure()))
+                throw conflict("支付创建结果待核对，请联系支持。");
+        }
         var current = active(owner, id);
         if (current != null && !SWITCHABLE.contains(current.status())) {
             if (current.method() != method || current.amount() != expectedAmount)
@@ -269,6 +273,16 @@ public final class DistributionCheckoutAttempts {
             markUncertain(reserved);
             throw unavailable("PayPal 扣款结果待核对，请刷新原订单。");
         }
+    }
+
+    void closeForCancellation(String owner, String id) {
+        var row = active(owner, id);
+        if (row != null && !SWITCHABLE.contains(row.status()) && !"PAID".equals(row.status())) close(owner, id, row.id());
+    }
+
+    boolean hasUnclosedAttempt(String owner, String id) {
+        var row = active(owner, id);
+        return row != null && !SWITCHABLE.contains(row.status());
     }
 
     public Checkout close(String owner, String id, String attemptId) {
@@ -531,8 +545,8 @@ public final class DistributionCheckoutAttempts {
     private Parent lock(String owner, String id) {
         payments.lockCreator(owner);
         return db.query("""
-                SELECT status,session_id,active_attempt_id FROM distribution_payment WHERE order_id=? AND creator_id=? FOR UPDATE
-                """, (rs, n) -> new Parent(rs.getString(1), rs.getString(2), rs.getString(3)), id, owner)
+                SELECT status,session_id,active_attempt_id,failure_code FROM distribution_payment WHERE order_id=? AND creator_id=? FOR UPDATE
+                """, (rs, n) -> new Parent(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)), id, owner)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
