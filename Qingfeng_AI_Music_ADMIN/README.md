@@ -86,6 +86,8 @@
 
 部署时，后台入口转发 `POST /api/admin/catalog/uploads` 的 Nginx 位置需允许至少 `client_max_body_size 81m`。如果服务私有配置覆盖了 Spring multipart 默认值，需确认单文件为 80 MB、请求体为 81 MB，给歌词和表单字段留出空间。
 
+如果深圳 Nginx 的错误日志显示该接口在等 Java 响应头时超时，将 `Qingfeng_AI_Music/deploy/nginx/sz-admin-upload-location.conf` 中的 `proxy_read_timeout 180s;` 加到已有的 `location = /api/admin/catalog/uploads` 内。该位置若已有同名指令，修改其值即可。Java 会完成音频处理、OSS 写入和曲库登记后才响应。发布前备份后台站点配置并通过 `nginx -t`，发布后核对该路径的响应状态和耗时。
+
 启用前在目标数据库应用 `db/operations/V3__uploaded_tracks.sql`，并设置 `qingfeng.operations.uploads.enabled=true`。音频以私有对象写入已有的 OSS 音频目录，试听和前台播放复用签名 CDN。上传需要已配置的 OSS、CDN，MP4 还需要 `qingfeng.video.ffmpeg` 指向可用的 FFmpeg。前台播放地址在稿件发布且栏目可见后才返回 CDN 跳转。
 
 ## 广场轮播横幅
