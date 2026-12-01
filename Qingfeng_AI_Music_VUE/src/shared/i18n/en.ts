@@ -294,6 +294,7 @@ export const english: Record<string, string> = {
   '歌词加载中…': 'Loading lyrics…',
   '歌词准备中…': 'Preparing lyrics…',
   '歌词暂时加载失败': 'Lyrics are temporarily unavailable',
+  '歌词同步已取消': 'Lyric syncing was cancelled',
   '歌词时间轴待校验': 'Lyric timing is awaiting review',
   '歌词准备结果待确认': 'Lyrics preparation is awaiting confirmation',
   '歌词暂未准备成功': 'Lyrics preparation failed',

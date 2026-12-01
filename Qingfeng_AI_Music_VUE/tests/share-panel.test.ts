@@ -590,7 +590,9 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     const preview = panel.querySelector<HTMLButtonElement>('.international-preview')!
     expect(preview.textContent).toContain(english ? 'Preview song' : '播放试听')
     preview.click()
-    expect(player.toggle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ audio: '/api/songs/' + token + '/audio' }))
+    expect(player.toggle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      audio: '/api/songs/' + token + '/audio', lyrics: active().card.lyrics,
+    }))
     player.current = player.toggle.mock.calls[0]![0]
     player.starting = true
     await nextTick()

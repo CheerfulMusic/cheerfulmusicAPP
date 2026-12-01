@@ -14,6 +14,19 @@ const snapshot=(status:PlaybackLyrics['status']='NOT_REQUESTED',canSync=true):Pl
 async function flush(){for(let i=0;i<12;i++)await nextTick()}
 function mount(editable=false){const props=reactive({workId:'work-a',assetId:'audio-a',lyrics:'离线歌词',editable});app=createApp({setup:()=>()=>h(SyncedLyrics,{...props,onSeek:seek,onEdit:edit})});app.mount(document.body.appendChild(document.createElement('div')));return props}
 function deferred<T>(){let resolve!:(value:T)=>void;return{promise:new Promise<T>(r=>resolve=r),resolve}}
+it('shows an explicit instrumental state even when the work also supplied lyrics', async () => {
+ api.get.mockResolvedValue({ status: 'INSTRUMENTAL', text: '', lines: [], canSync: false })
+ mount(); await flush()
+ expect(document.querySelector('.lyric-empty')?.textContent).toBe('纯音乐（无歌词）')
+ expect(document.querySelector('.plain-lyric-lines')).toBeNull()
+})
+it('does not describe a read failure as a song with no lyrics', async () => {
+ api.get.mockRejectedValue(new Error('暂时无法读取歌词'))
+ const props=mount(); props.lyrics=''; await flush()
+ expect(document.querySelector('.lyric-empty')).toBeNull()
+ expect(document.querySelector('.lyric-feedback')?.textContent).toContain('暂时无法读取歌词')
+ expect(document.querySelector('.lyric-fetch')?.textContent).toContain('刷新歌词')
+})
 beforeEach(()=>{
  vi.useFakeTimers();vi.clearAllMocks();sessionStorage.clear();player=reactive({current:null,playing:false,time:0,seekVersion:0})
  api.get.mockResolvedValue(snapshot());api.sync.mockResolvedValue(snapshot('READY'))

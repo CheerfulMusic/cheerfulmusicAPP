@@ -5,16 +5,15 @@ import AgentSimilarSongs from './AgentSimilarSongs.vue'
 import InspirationGalaxy from './InspirationGalaxy.vue'
 import { computed, ref, watch } from 'vue'
 import { usePlayer } from '../../../shared/player/store'
-import { lyricsSource } from '../../../shared/player/current-lyrics'
-import { locale } from '../../../shared/i18n'
+import { lyricsSource, usePlaybackLyrics } from '../../../shared/player/current-lyrics'
+import { locale, t } from '../../../shared/i18n'
 import { usePreviewTracks } from '../../home/model/tracks'
 import { sortByHeat, hotStat, isLiked, toggleReaction, recordPlay, hotLoginHint } from '../../home/model/hot-songs'
 import SyncedLyrics from '../../works/components/SyncedLyrics.vue'
 import { loadWork } from '../../studio/api/works'
 import { downloadSong } from '../../works/api/download'
-import { getJson } from '../../../shared/http/api-client'
 import { songShareUrl } from '../../works/model/song-sharing'
-import { createShare, audioUrl, type PlaybackLyrics } from '../../works/api/detail'
+import { createShare, audioUrl } from '../../works/api/detail'
 
 const emit=defineEmits<{remix:[title:string];work:[id:string]}>()
 const requested=new URLSearchParams(location.search).get('listen')
@@ -26,10 +25,13 @@ const sample=computed(()=>catalog.value.find(item=>item.audio===track.value?.aud
 const source=computed(()=>lyricsSource(track.value?.audio??''))
 const owner=computed(()=>source.value?.kind==='owner'?source.value:undefined)
 const playing=computed(()=>!!player.current&&(player.playing||player.starting))
-const tab=ref<'lyrics'|'story'|'similar'|'queue'>('lyrics'), story=ref(''), publicLyrics=ref(''), notice=ref('')
-const loadedLines=ref<PlaybackLyrics['lines']>([])
+const tab=ref<'lyrics'|'story'|'similar'|'queue'>('lyrics'), story=ref(''), notice=ref('')
 const recommendationStyle=ref('')
-const timedLines=computed(()=>track.value?.lyricLines?.length?track.value.lyricLines:loadedLines.value)
+const { timedLines, fullLyrics, line, transcribed, canRefresh, retryRead } = usePlaybackLyrics(() => {
+  const song = track.value
+  if (tab.value !== 'lyrics' || !song || owner.value) return undefined
+  return !song.lyrics?.trim() && sample.value?.lyrics ? { ...song, lyrics: sample.value.lyrics } : song
+})
 const lyricRows=ref<HTMLElement>()
 const lineIndex=computed(()=>timedLines.value.findIndex(line=>player.time>=line.start && player.time<line.end)??-1)
 watch([lineIndex,follow],([index,enabled])=>{
@@ -45,20 +47,10 @@ async function toggle(){
   await player.toggle(selected)
   if(starting && player.playing && player.current?.id===selected.id && sample.value)recordPlay(selected.id)
 }
-watch([track,tab],async ([song,view],_,cleanup)=>{
-  let live=true;cleanup(()=>{live=false});notice.value='';story.value='';publicLyrics.value='';loadedLines.value=[];recommendationStyle.value=''
+watch([track,tab],async ([,view],_,cleanup)=>{
+  let live=true;cleanup(()=>{live=false});notice.value='';story.value='';recommendationStyle.value=''
   try{
     if((view==='story'||view==='similar')&&owner.value){const work=await loadWork(owner.value.work);if(live){story.value=work.story??'';recommendationStyle.value=work.style??''}}
-    if(view==='lyrics' && source.value?.kind==='recording'){
-      const recording = source.value.recording
-      publicLyrics.value = 'text' in recording
-        ? (recording.transcribed ? tr('自动识别歌词','Transcribed lyrics') + '\n\n' : '') + recording.text
-        : tr('纯音乐（无歌词）','Instrumental')
-    }
-    if(view==='lyrics'&&source.value?.kind==='public'&&!song?.lyricLines?.length){
-      const data=await getJson<PlaybackLyrics>(source.value.path)
-      if(live){publicLyrics.value=data.status==='INSTRUMENTAL'?tr('纯音乐（无歌词）','Instrumental'):data.text;loadedLines.value=data.lines??[]}
-    }
   }catch{if(live)notice.value=tr('暂时无法读取歌曲详情','Song details are unavailable')}
 },{immediate:true})
 watch(track,()=>{shareLink.value=''})
@@ -104,8 +96,20 @@ async function download(){
     <input v-if="shareLink" readonly :value="shareLink" :aria-label="tr('分享链接','Share link')"/>
     <div class="agent-preview-tabs" role="tablist"><button v-for="view in (['lyrics','story','similar'] as const)" :key="view" role="tab" :aria-selected="tab===view" @click="tab=view">{{ view==='lyrics'?tr('歌词','Lyrics'):view==='story'?tr('作品资料','Song info'):tr('相似推荐','Similar songs') }}</button></div>
     <div ref="lyricRows" class="listen-details" role="tabpanel">
-      <template v-if="tab==='lyrics'"><label v-if="owner || timedLines.length" class="producer-lyric-switch">{{ tr('歌词滚动播放','Follow lyrics') }}<input v-model="follow" type="checkbox"/></label><SyncedLyrics show-times :follow-enabled="follow" v-if="owner" :key="track.id" :work-id="owner.work" :asset-id="owner.asset" :player-track-id="track.id" :auto-sync-enabled="false" @seek="player.seek($event)"/><template v-else-if="timedLines.length"><button class="timed-line" v-for="line in timedLines" :key="line.start" :aria-current="player.time>=line.start&&player.time<line.end" @click="player.seek(line.start)"><time>{{ clock(line.start) }}</time> {{ line.text }}</button></template><p v-else-if="publicLyrics || track.lyrics || sample?.lyrics">{{ publicLyrics || track.lyrics || sample?.lyrics }}</p>
-        <div v-else class="listen-lyrics-empty"><NavIcon name="music"/><span>{{ tr('这首歌暂无歌词', 'No lyrics available for this track') }}</span><button type="button" @click="tab = 'story'">{{ tr('查看作品资料', 'View song info') }} ›</button></div>
+      <template v-if="tab==='lyrics'">
+        <label v-if="owner || timedLines.length" class="producer-lyric-switch">{{ tr('歌词滚动播放','Follow lyrics') }}<input v-model="follow" type="checkbox"/></label>
+        <SyncedLyrics v-if="owner" :key="owner.asset" show-times :follow-enabled="follow" :work-id="owner.work" :asset-id="owner.asset" :player-track-id="track.id" :lyrics="track.lyrics" :auto-sync-enabled="false" @seek="player.seek($event)"/>
+        <template v-else-if="timedLines.length">
+          <button v-for="row in timedLines" :key="row.start" class="timed-line" :aria-current="player.time>=row.start&&player.time<row.end" @click="player.seek(row.start)"><time>{{ clock(row.start) }}</time> {{ row.text }}</button>
+        </template>
+        <template v-else-if="fullLyrics">
+          <small v-if="transcribed">{{ t('自动识别歌词') }}</small><p>{{ fullLyrics }}</p>
+          <button v-if="canRefresh" type="button" @click="retryRead">{{ t('刷新歌词') }}</button>
+        </template>
+        <div v-else class="listen-lyrics-empty"><NavIcon name="music"/><span role="status">{{ t(line.text) }}</span>
+          <button v-if="canRefresh" type="button" @click="retryRead">{{ t('刷新歌词') }}</button>
+          <button v-else-if="line.text==='暂无歌词'" type="button" @click="tab = 'story'">{{ tr('查看作品资料', 'View song info') }} ›</button>
+        </div>
       </template>
       <p v-else-if="tab==='story'">{{ story||sample?.description||tr('暂无作品故事','No story available') }}</p>
       <AgentSimilarSongs v-else-if="tab==='similar'" :current="track" :current-genre="recommendationStyle"/>
