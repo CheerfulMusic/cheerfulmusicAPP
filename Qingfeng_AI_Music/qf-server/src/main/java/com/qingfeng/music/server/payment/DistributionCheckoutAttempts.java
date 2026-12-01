@@ -125,7 +125,7 @@ public final class DistributionCheckoutAttempts {
 
     private boolean available(String owner, Method method) {
         return enabledMethods.contains(method)
-                && (payments.pilotActive() ? method == Method.WECHAT_PAY && payments.pilotAccepting(owner) : payments.acceptingNewOrders())
+                && (payments.pilotActive() ? payments.pilotAccepting(owner, method) : payments.acceptingNewOrders())
                 && (method == Method.PAYPAL ? paypal.distributionPurchasingReady() : payments.stripePurchasingReady());
     }
 
@@ -140,8 +140,8 @@ public final class DistributionCheckoutAttempts {
     public Checkout checkout(String owner, String id, String methodName, long expectedAmount) {
         var method = method(methodName);
         payments.requirePilotOwner(owner);
-        if (payments.pilotActive() && (method != Method.WECHAT_PAY || !payments.pilotOrder(owner, id)))
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请使用本次验收单的微信付款方式。");
+        if (payments.pilotActive() && (!payments.pilotMethod(method) || !payments.pilotOrder(owner, id)))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请使用本次验收单指定的付款方式。");
         payments.requireVerifiedIdentity(owner);
         var current = releases.get(owner, id);
         if (current.payment() != DistributionOrder.Payment.PENDING) return view(owner, id, null, false);

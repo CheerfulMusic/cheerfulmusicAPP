@@ -24,6 +24,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -78,9 +80,9 @@ class DistributionCheckoutHttpTest {
         var normalOrder = create(owner);
         String pilotKey = UUID.randomUUID().toString();
         String expiresAt = Instant.now().plusSeconds(120).toString();
-        assertThrows(IllegalStateException.class, () -> payments.configurePilot(owner.id(), pilotKey, expiresAt, true));
+        assertThrows(IllegalStateException.class, () -> payments.configurePilot(owner.id(), pilotKey, expiresAt, "WECHAT_PAY", true));
         org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", false);
-        payments.configurePilot(owner.id(), pilotKey, expiresAt, false);
+        payments.configurePilot(owner.id(), pilotKey, expiresAt, "WECHAT_PAY", false);
         try {
             assertEquals(403, get(other.client(), "/api/app/distribution/catalog").statusCode());
             assertEquals(403, post(other, ORDERS, pilotOrder(other)).statusCode());
@@ -107,6 +109,40 @@ class DistributionCheckoutHttpTest {
             stripe.attemptState(attempt, "complete", "paid", false);
             notifyStripe(attempt);
             assertEquals("PAID", ok(get(owner.client(), path + "/payment")).path("order").path("payment").asString());
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(payments, "pilot", null);
+            org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", true);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CARD", "APPLE_PAY", "PAYPAL"})
+    void eachUsdPilotOffersOnlyItsSelectedMethodForOneAuthorizedOrder(String method) throws Exception {
+        var owner = creator();
+        var other = creator();
+        var normalOrder = create(owner);
+        org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", false);
+        payments.configurePilot(owner.id(), UUID.randomUUID().toString(), Instant.now().plusSeconds(120).toString(), method, false);
+        try {
+            assertEquals(403, post(other, ORDERS, pilotOrder(other)).statusCode());
+            var options = ok(get(owner.client(), "/api/app/distribution/payment-options?platforms=qq")).path("options");
+            assertEquals(1, options.size());
+            assertEquals(method, options.get(0).path("method").asString());
+            assertEquals("USD", options.get(0).path("currency").asString());
+            assertEquals(447, options.get(0).path("amountMinor").asInt());
+            assertEquals(403, post(owner, normalOrder + "/checkout", choice(method, 447)).statusCode());
+
+            var order = ok(post(owner, ORDERS, pilotOrder(owner)));
+            String id = order.path("id").asString();
+            String path = ORDERS + "/" + id + "/checkout";
+            assertEquals(id, ok(post(owner, ORDERS, pilotOrder(owner))).path("id").asString());
+            assertEquals(403, post(owner, path, choice("WECHAT_PAY", 500)).statusCode());
+            assertEquals(409, post(owner, path, choice(method, 1)).statusCode());
+            var checkout = ok(post(owner, path, choice(method, 447)));
+            assertEquals(method, checkout.path("attempt").path("method").asString());
+            assertEquals(447, checkout.path("attempt").path("amountMinor").asInt());
+            if ("PAYPAL".equals(method))
+                assertEquals("4.47", paypal.checkoutAmounts.get(checkout.path("attempt").path("id").asString()));
         } finally {
             org.springframework.test.util.ReflectionTestUtils.setField(payments, "pilot", null);
             org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", true);
@@ -161,6 +197,7 @@ class DistributionCheckoutHttpTest {
         var opened = ok(post(creator, order + "/checkout", choice("PAYPAL", 1700)));
         String attempt = opened.path("attempt").path("id").asString();
         assertNotEquals(previous, attempt);
+        assertEquals("17.00", paypal.checkoutAmounts.get(attempt));
         assertTrue(opened.path("checkoutUrl").asString().startsWith("https://www.sandbox.paypal.com/"));
         assertEquals(404, post(creator, order + "/checkout/capture", Map.of("attemptId", previous)).statusCode());
         assertEquals(404, post(creator(), order + "/checkout/capture", Map.of("attemptId", attempt)).statusCode());
@@ -268,6 +305,7 @@ class DistributionCheckoutHttpTest {
     }
 
     private final class PayPalFixture {
+        final Map<String, String> checkoutAmounts = new ConcurrentHashMap<>();
         final CountDownLatch captureStarted = new CountDownLatch(1);
         final CountDownLatch captureFinish = new CountDownLatch(1);
         final Map<String, String> captureKeys = new ConcurrentHashMap<>();
@@ -288,8 +326,8 @@ class DistributionCheckoutHttpTest {
                 String reference = purchase.path("custom_id").asString();
                 assertEquals(reference, headers.get("PayPal-Request-Id"));
                 assertEquals("USD", purchase.path("amount").path("currency_code").asString());
-                assertEquals("17.00", purchase.path("amount").path("value").asString());
                 String attempt = reference.substring(2);
+                checkoutAmounts.putIfAbsent(attempt, purchase.path("amount").path("value").asString());
                 assertTrue(payload.path("payment_source").path("paypal").path("experience_context")
                         .path("return_url").asString().endsWith("?checkout=paypal-return&attempt=" + attempt));
                 state.putIfAbsent(attempt, "CREATED");
@@ -308,7 +346,7 @@ class DistributionCheckoutHttpTest {
 
         private JsonNode snapshot(String attempt) {
             String status = state.get(attempt);
-            var amount = Map.of("value", "17.00", "currency_code", "USD");
+            var amount = Map.of("value", checkoutAmounts.get(attempt), "currency_code", "USD");
             List<?> captures = "COMPLETED".equals(status)
                     ? List.of(Map.of("id", captureId(attempt), "status", "COMPLETED", "amount", amount)) : List.of();
             return json.valueToTree(Map.of("id", orderId(attempt), "status", status,

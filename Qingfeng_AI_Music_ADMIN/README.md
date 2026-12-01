@@ -60,6 +60,8 @@
 
 多渠道收款复用现有 Stripe 和 PayPal 商户及回调。核对渠道就绪后，通过 `qingfeng.distribution.multichannel.enabled` 开启多渠道收款，`qingfeng.distribution.multichannel.methods` 配置 `WECHAT_PAY,CARD,APPLE_PAY,PAYPAL` 中已就绪的方式，最后开启 `qingfeng.distribution.accepting-new-payments`。
 
+深圳指定账号验收可通过 `qingfeng.distribution.pilot.method` 每次开放一种付款方式。微信沿用 ¥5 报价，美元方式使用 QQ 音乐当前的美元报价。每种方式使用独立请求键，并让全站新付款开关保持关闭。
+
 本地验证使用 `DistributionPaymentHttpTest`，在独立 H2 库执行发行 DDL，以离线 Stripe HTTP 响应和测试签名跑正式下单、回调处理和员工查询。测试复用现有的商户级收件箱 H2 迁移。生产的 MySQL 账本就绪检查继续由该环境的金融测试覆盖。
 
 ## 内容运营首次接管
