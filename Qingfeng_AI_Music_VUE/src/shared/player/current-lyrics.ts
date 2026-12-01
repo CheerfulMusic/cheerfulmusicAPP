@@ -2,13 +2,19 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { requestJson } from '../http/api-client'
 import { getPlaybackLyrics, syncPlaybackLyrics, type PlaybackLyrics } from '../../modules/works/api/detail'
 import discoverMedia from '../../modules/artist/model/discover-media.json'
-import { lyricPosition } from './lyric-timeline'
+import recordingLyrics from './recording-lyrics.json'
+import { lyricPosition, plainLyricLines } from './lyric-timeline'
 import { usePlayer } from './store'
+
+type RecordingLyrics = { text: string; transcribed?: boolean } | { instrumental: true }
+const recordings: Readonly<Partial<Record<string, RecordingLyrics>>> = recordingLyrics
 
 /** Parse only our known playback routes; a cover, download, or arbitrary external URL is not a lyrics source. */
 export function lyricsSource(audio: string) {
   let path: string
   try { path = new URL(audio, location.href).pathname } catch { return undefined }
+  const recording = recordings[path]
+  if (recording) return { kind: 'recording' as const, recording }
   const discoverTrack = Object.values(discoverMedia).find(track => 'audio' in track && track.audio === path)
   if (discoverTrack && !('synchronizedLyrics' in discoverTrack && discoverTrack.synchronizedLyrics)) return undefined
   const own = path.match(/\/app\/works\/([^/]+)\/audio\/([^/]+)$/)
@@ -28,14 +34,16 @@ export function lyricsSource(audio: string) {
 
 export function useCurrentLyrics() {
   const player = usePlayer(), data = ref<PlaybackLyrics>(), loading = ref(false), readFailed = ref(false)
+  const currentSource = computed(() => player.current && lyricsSource(player.current.audio))
+  const recording = computed(() => currentSource.value?.kind === 'recording' ? currentSource.value.recording : undefined)
   let generation = 0, timer: ReturnType<typeof setTimeout> | undefined, disposed = false
   let attempted = false, deadline = 0, failures = 0
   function clear() { clearTimeout(timer); timer = undefined }
   async function load(turn: number, sync = false): Promise<void> {
     const track = player.current
     if (!track || turn !== generation || disposed) return
-    const source = lyricsSource(track.audio)
-    if (!source) return
+    const source = currentSource.value
+    if (!source || source.kind === 'recording') return
     loading.value = true
     try {
       let value: PlaybackLyrics
@@ -65,8 +73,8 @@ export function useCurrentLyrics() {
   function follow(turn: number) {
     clear()
     if (disposed || turn !== generation || Date.now() > deadline || failures >= 3) return
-    const source = player.current && lyricsSource(player.current.audio)
-    if (source?.kind === 'owner' && data.value?.status === 'NOT_REQUESTED' && data.value.canSync && player.playing && !attempted) {
+    const source = currentSource.value
+    if (source?.kind === 'owner' && !player.current?.lyrics?.trim() && data.value?.status === 'NOT_REQUESTED' && data.value.canSync && player.playing && !attempted) {
       attempted = true; void load(turn, true); return
     }
     if (data.value?.status === 'PREPARING' || data.value?.status === 'FETCHING' || data.value?.status === 'UNKNOWN' || !data.value && failures)
@@ -76,25 +84,44 @@ export function useCurrentLyrics() {
     const turn = ++generation
     clear(); data.value = undefined; loading.value = false; readFailed.value = false; attempted = false; failures = 0; deadline = Date.now() + 180000
     const lines = player.current?.lyricLines
-    const text = player.current?.lyrics
-    if (lines?.length || text) { data.value = { status: 'READY', text: text ?? '', lines: [...(lines ?? [])], canSync: false }; return }
+    if (lines?.length) {
+      data.value = { status: 'READY', text: '', lines: [...lines], canSync: false }
+      return
+    }
     void load(turn)
   }, { immediate: true })
   watch(() => player.playing, () => { if (!loading.value) follow(generation) })
   onBeforeUnmount(() => { disposed = true; generation++; clear() })
+  const timedLines = computed(() => data.value?.status === 'READY' ? data.value.lines : [])
+  const transcribed = computed(() => !player.current?.lyrics?.trim() && !timedLines.value.length
+    && recording.value && 'text' in recording.value && recording.value.transcribed)
+  const fullLyrics = computed(() => {
+    if (data.value?.status === 'INSTRUMENTAL') return ''
+    if (timedLines.value.length) return timedLines.value.map(row => row.text).join('\n')
+    return data.value?.text.trim() || player.current?.lyrics?.trim()
+      || (recording.value && 'text' in recording.value ? recording.value.text : '')
+  })
+  const preview = computed(() => plainLyricLines(fullLyrics.value)
+    .find(row => !/^\[.*\]$|^\(?(?:verse|pre[- ]?chorus|chorus|bridge|intro|outro)\s*\d*\)?$/i.test(row)))
   const line = computed(() => {
-    const lines = data.value?.status === 'READY' ? data.value.lines : []
+    const lines = timedLines.value
     const position = lyricPosition(lines, player.time)
     if (position.active >= 0) return { text: lines[position.active]!.text, literal: true }
     if (lines.length) return { text: player.time < lines[0]!.start ? '前奏…' : player.time >= lines[lines.length - 1]!.end ? '尾奏…' : '间奏…', literal: false }
+    if (preview.value) return { text: preview.value, literal: true }
     if (data.value?.status === 'PREPARING') return { text: '歌词准备中…', literal: false }
     if (loading.value || data.value?.status === 'FETCHING') return { text: '歌词加载中…', literal: false }
-    if (data.value?.status === 'INSTRUMENTAL') return { text: '纯音乐（无歌词）', literal: false }
+    if (data.value?.status === 'INSTRUMENTAL' || recording.value && 'instrumental' in recording.value) return { text: '纯音乐（无歌词）', literal: false }
     if (readFailed.value) return { text: '歌词暂时加载失败', literal: false }
     if (data.value?.status === 'REVIEW') return { text: '歌词时间轴待校验', literal: false }
     if (data.value?.status === 'UNKNOWN') return { text: '歌词准备结果待确认', literal: false }
     if (data.value?.status === 'FAILED') return { text: '歌词暂未准备成功', literal: false }
-    return { text: data.value?.text ? '暂无同步歌词' : '暂无歌词', literal: false }
+    return { text: '暂无歌词', literal: false }
   })
-  return { line }
+  function retryRead() {
+    if (loading.value) return
+    clear(); failures = 0; deadline = Date.now() + 180000
+    void load(generation)
+  }
+  return { line, fullLyrics, transcribed, readFailed, retryRead }
 }

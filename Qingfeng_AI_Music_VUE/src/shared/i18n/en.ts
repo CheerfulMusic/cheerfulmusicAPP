@@ -287,6 +287,7 @@ export const english: Record<string, string> = {
   '静音': 'Mute',
   '音量': 'Volume',
   '暂无歌词': 'No lyrics available',
+  '自动识别歌词': 'Transcribed lyrics',
   '前奏…': 'Intro…',
   '间奏…': 'Interlude…',
   '尾奏…': 'Outro…',

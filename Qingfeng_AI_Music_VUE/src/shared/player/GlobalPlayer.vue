@@ -4,13 +4,10 @@ import PlaybackModeButton from './PlaybackModeButton.vue'
 import { t, localizedCover } from '../i18n/index'
 import { usePlayer } from './store'
 import { useCurrentLyrics } from './current-lyrics'
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { ref, watch, onBeforeUnmount } from 'vue'
 defineProps<{ showSubtitle?: boolean }>()
 const player = usePlayer()
-const { line } = useCurrentLyrics()
-const fullLyrics = computed(() => player.current?.lyricLines?.length ? '' : player.current?.lyrics?.trim() ?? '')
-const lyricPreview = computed(() => fullLyrics.value.split('\n')
-  .map(line => line.trim()).find(line => line && !/^\[.*\]$/.test(line)))
+const { line, fullLyrics, transcribed, readFailed, retryRead } = useCurrentLyrics()
 const lyricsOpen = ref(false)
 const lyricsButton = ref<HTMLButtonElement>()
 const lyricsBody = ref<HTMLElement>()
@@ -37,7 +34,6 @@ function status(){
   if(player.error)return t(player.error)
   if(player.starting)return t('正在连接音频，马上开始…')
   if(player.buffering)return t('正在缓冲…')
-  if(lyricPreview.value)return lyricPreview.value
   return line.value.literal ? line.value.text : t(line.value.text)
 }
 </script>
@@ -49,8 +45,11 @@ function status(){
       <span :title="status()">{{ status() }}</span>
       <button ref="lyricsButton" type="button" :aria-expanded="lyricsOpen"
         :aria-controls="lyricsOpen ? 'q-player-lyrics' : undefined" @click="lyricsOpen = !lyricsOpen">
-        {{ t('歌词全文') }}
+        {{ t(transcribed ? '自动识别歌词' : '歌词全文') }}
       </button>
+    </div>
+    <div v-else-if="readFailed && !player.error" class="q-player-lyric q-player-lyric-summary">
+      <span>{{ status() }}</span><button type="button" @click="retryRead">{{ t('刷新歌词') }}</button>
     </div>
     <span v-else class="q-player-lyric" :title="status()">{{ status() }}</span>
     <section v-if="fullLyrics && lyricsOpen" id="q-player-lyrics" class="q-player-lyrics-sheet"

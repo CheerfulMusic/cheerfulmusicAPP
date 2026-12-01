@@ -3,6 +3,14 @@ import {requestJson,uploadForm,resetCreatorSession} from '../src/shared/http/api
 afterEach(()=>{vi.unstubAllGlobals();resetCreatorSession()})
 const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
 describe('R1 响应读取与业务结果校验',()=>{
+ it.each(['public/discover/songs/song/2/lyrics','public/artists/artist/songs/song/2/profile-lyrics'])(
+  '%s 接受播放歌词并拒绝编辑历史',async path=>{
+   const body={status:'READY',text:'原词',lines:[{text:'原词',start:40,end:45}],canSync:false}
+   vi.stubGlobal('fetch',vi.fn(async()=>reply(body)))
+   await expect(requestJson(path)).resolves.toEqual(body)
+   vi.stubGlobal('fetch',vi.fn(async()=>reply([])))
+   await expect(requestJson(path)).rejects.toThrow()
+ })
  it('公开歌曲接受可选封面标识，并校验新字段类型', async () => {
   const profile = { stageName: '歌手', tagline: '', avatarKey: null, coverKey: null, featuredReleaseId: null }
   const song = { id: 'song', version: 1, title: '歌名', hasCover: true }

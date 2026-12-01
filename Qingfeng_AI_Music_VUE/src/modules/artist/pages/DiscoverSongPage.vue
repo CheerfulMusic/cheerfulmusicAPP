@@ -28,7 +28,7 @@ const feedbackArea = ref<'hero' | 'comments' | 'description'>('hero')
 let epoch = 0
 let commentRequest: { id: string; text: string } | undefined
 
-const track = computed(() => detail.value ? publicDiscoverTrack(detail.value.release) : undefined)
+const track = computed(() => detail.value ? { ...publicDiscoverTrack(detail.value.release), lyrics: detail.value.lyrics } : undefined)
 const isCurrent = computed(() => Boolean(track.value && player.current?.audio === track.value.audio))
 const playing = computed(() => isCurrent.value && (player.playing || player.starting))
 const duration = computed(() => {

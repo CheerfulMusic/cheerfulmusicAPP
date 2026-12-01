@@ -49,9 +49,15 @@ watch([track,tab],async ([song,view],_,cleanup)=>{
   let live=true;cleanup(()=>{live=false});notice.value='';story.value='';publicLyrics.value='';loadedLines.value=[];recommendationStyle.value=''
   try{
     if((view==='story'||view==='similar')&&owner.value){const work=await loadWork(owner.value.work);if(live){story.value=work.story??'';recommendationStyle.value=work.style??''}}
+    if(view==='lyrics' && source.value?.kind==='recording'){
+      const recording = source.value.recording
+      publicLyrics.value = 'text' in recording
+        ? (recording.transcribed ? tr('自动识别歌词','Transcribed lyrics') + '\n\n' : '') + recording.text
+        : tr('纯音乐（无歌词）','Instrumental')
+    }
     if(view==='lyrics'&&source.value?.kind==='public'&&!song?.lyricLines?.length){
       const data=await getJson<PlaybackLyrics>(source.value.path)
-      if(live){publicLyrics.value=data.text;loadedLines.value=data.lines??[]}
+      if(live){publicLyrics.value=data.status==='INSTRUMENTAL'?tr('纯音乐（无歌词）','Instrumental'):data.text;loadedLines.value=data.lines??[]}
     }
   }catch{if(live)notice.value=tr('暂时无法读取歌曲详情','Song details are unavailable')}
 },{immediate:true})
