@@ -1,3 +1,14 @@
+function Get-LocalMainDatabaseHost($database) {
+    if ($database.sshHost -isnot [string] -or
+        $database.sshHost -cnotin @('120.77.19.199', '8.221.105.131', '47.252.13.157') -or
+        $database.remoteHost -isnot [string] -or $database.remoteHost -cne '127.0.0.1' -or
+        [string]$database.remotePort -cne '3306' -or [string]$database.localPort -cne '13306' -or
+        $database.name -isnot [string] -or $database.name -cne 'qingfeng_music') {
+        throw '主库清单须指定已批准的音乐站 SSH 主机、本机转发端口和生产库名。'
+    }
+    return $database.sshHost
+}
+
 function Get-LocalMainServerArguments([string]$runtimeJar, [string]$privateUri, [switch]$Development) {
     @(
         '-Xms64m', '-Xmx512m'

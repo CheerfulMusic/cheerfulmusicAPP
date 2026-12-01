@@ -29,8 +29,10 @@ $gatePython = (Get-Command python -CommandType Application -ErrorAction Stop | S
 # Gate runs before lock/state creation, secret configuration loading, gateway, SSH or Start-Process.
 & $gatePython (Join-Path $PSScriptRoot 'release_gate.py') startup --workspace $gateRoot --manifest (Join-Path $gateRoot '.secrets/production-main.manifest.json') --jar (Join-Path $gateRoot '.cache/runtime/production-main/app.jar')
 if ($LASTEXITCODE -ne 0) { throw '启动门禁未通过：没有建立生产连接或启动进程。' }
-$featureWithdrawal = Get-VerifiedFeatureWithdrawal (Get-Content -LiteralPath (Join-Path $gateRoot '.secrets/production-main.manifest.json') -Raw | ConvertFrom-Json)
-$developmentFeatures = (Get-Content -LiteralPath (Join-Path $gateRoot '.secrets/production-main.manifest.json') -Raw | ConvertFrom-Json).localDevelopmentFeatures -eq $true
+$gateManifest = Get-Content -LiteralPath (Join-Path $gateRoot '.secrets/production-main.manifest.json') -Raw | ConvertFrom-Json
+$gateDatabaseHost = Get-LocalMainDatabaseHost $gateManifest.database
+$featureWithdrawal = Get-VerifiedFeatureWithdrawal $gateManifest
+$developmentFeatures = $gateManifest.localDevelopmentFeatures -eq $true
 if ($developmentFeatures) { $featureWithdrawal = $null }
 if ($CheckOnly) { return }
 if (-not $AllowProductionConnection) { throw '此入口会连接生产主库和线上API；实际启动须显式指定 -AllowProductionConnection。' }
@@ -45,7 +47,11 @@ $privatePath = Join-Path $workspaceRoot '.secrets\production-main.local.properti
 $manifestPath = Join-Path $workspaceRoot '.secrets\production-main.manifest.json'
 $gatewayPath = Join-Path $workspaceRoot '.secrets\production-main.gateway.json'
 $runtimeJar = Join-Path $runtimeRoot 'app.jar'
-$sshKey = if ($env:QF_SSH_KEY_PATH) { $env:QF_SSH_KEY_PATH } else { Join-Path $workspaceRoot '.cache\deploy-ssh\id_shenzhen_db' }
+$sshKey = $env:QF_SSH_KEY_PATH
+if (-not $sshKey) {
+    if ($gateDatabaseHost -ne '120.77.19.199') { throw '美东主库需要通过 QF_SSH_KEY_PATH 指定已配置的数据库转发专用密钥。' }
+    $sshKey = Join-Path $workspaceRoot '.cache\deploy-ssh\id_shenzhen_db'
+}
 $knownHosts = Join-Path $workspaceRoot '.cache\deploy-ssh\known_hosts'
 $runId = [Guid]::NewGuid().ToString('N')
 $processes = @()
@@ -139,8 +145,8 @@ try {
     $developmentFeatures = $manifest.localDevelopmentFeatures -eq $true
     if ($developmentFeatures) { $featureWithdrawal = $null }
     if ($manifest.jarSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $manifest.sourceCommit -notmatch '^[a-fA-F0-9]{40}$') { throw '主库清单缺少有效的 JAR 哈希或源码提交。' }
-    $db = $manifest.database
-    if ($db.sshHost -ne '120.77.19.199' -or $db.remoteHost -ne '127.0.0.1' -or [int]$db.remotePort -ne 3306 -or [int]$db.localPort -ne 13306 -or $db.name -ne 'qingfeng_music') { throw '清单中的主库目标与已确认的深圳生产主库不一致。' }
+    $dbHost = Get-LocalMainDatabaseHost $manifest.database
+    if ($dbHost -cne $gateDatabaseHost) { throw '核验期间主库目标发生变化，请重新确认当前清单。' }
     if ((Get-FileHash -LiteralPath $runtimeJar -Algorithm SHA256).Hash -ine $manifest.jarSha256) { throw 'JAR 与清单中的线上版本哈希不一致，未启动。' }
     if (-not [IO.Path]::IsPathFullyQualified([string]$manifest.frontendRoot)) { throw '清单中的前端路径必须为绝对路径。' }
     $frontendRoot = (Resolve-Path -LiteralPath $manifest.frontendRoot).Path
@@ -191,9 +197,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $javaVersion -notmatch '(?:version\s+"|openjdk\s+|java\s+)17(?:[.\s"]|$)') { throw '此入口要求 Java 17，请先核对 PATH 指向的 Java。' }
     $gatewayReady=$false
     if(Test-Path -LiteralPath $gatewayPath){$gateway=Get-Content -LiteralPath $gatewayPath -Raw|ConvertFrom-Json;$gatewayReady=$gateway.upstream -eq 'https://cheerfulmusic.com' -and [long]$gateway.expiresAt -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+300}
-    if(-not $gatewayReady){$python=(Get-Command python -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source;& $python (Join-Path $workspaceRoot 'scripts/prepare-main-gateway.py');if($LASTEXITCODE -ne 0){throw '线上业务接口通行配置未准备完成。'}}
+    if (-not $gatewayReady) {
+        if ($dbHost -ne '120.77.19.199') { throw '请通过正式音乐站邀请流程准备有效的本地网关配置，再启动美东主库入口。' }
+        & $gatePython (Join-Path $workspaceRoot 'scripts/prepare-main-gateway.py')
+        if ($LASTEXITCODE -ne 0) { throw '线上业务接口通行配置未准备完成。' }
+    }
 
-    $tunnel = Start-Tracked $ssh @('-N', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$knownHosts", '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', '127.0.0.1:13306:127.0.0.1:3306', '-i', $sshKey, 'qf-local-db@120.77.19.199') $runtimeRoot 'ssh'
+    $tunnel = Start-Tracked $ssh @('-F', 'none', '-N', '-T', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$knownHosts", '-o', 'GlobalKnownHostsFile=none', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', '127.0.0.1:13306:127.0.0.1:3306', '-i', $sshKey, "qf-local-db@$dbHost") $runtimeRoot 'ssh'
     Wait-Ready $tunnel { Test-TunnelPort } 20 '主库 SSH 隧道启动失败，请查看 .cache/runtime/production-main/ssh.err.log。'
     $privateUri = ([Uri]$privatePath).AbsoluteUri
     $serverArguments = Get-LocalMainServerArguments $runtimeJar $privateUri
