@@ -26,6 +26,12 @@ class OpenAiLyricsWriterTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final WorkApi.Work WORK = new WorkApi.Work("offline-work", "妈妈", "生日",
         "妈妈把剥好的橘子放在门口的小碗", "想让她少操心", "温暖民谣", "门口的小碗", 0, Instant.now(), Instant.now());
+    @SuppressWarnings("unchecked")
+    private static HttpResponse<String> responseWithHeaders() {
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.headers()).thenReturn(HttpHeaders.of(Map.of(), (name, value) -> true));
+        return response;
+    }
     private static Map<String, Object> result() {
         return new LinkedHashMap<>(Map.of("title", "门口的小碗", "lyrics", "[Verse 1]\n谢谢你陪着我\n[Chorus]\nYou are my home",
             "plan", Map.of("requirements", "", "suggestedArrangement", "Acoustic guitar", "negativeTags", "",
@@ -229,10 +235,10 @@ class OpenAiLyricsWriterTest {
 
     @Test void retriesOnceIfConnectionFailsBeforeTheRequestBodyIsUsed() throws Exception {
         var client = mock(HttpClient.class);
-        @SuppressWarnings("unchecked") HttpResponse<String> response = mock(HttpResponse.class);
+        var response = responseWithHeaders();
         when(response.statusCode()).thenReturn(200);
         when(response.body()).thenReturn(JSON.writeValueAsString(completed(result())));
-        @SuppressWarnings("unchecked") HttpResponse<String> editorial = mock(HttpResponse.class);
+        var editorial = responseWithHeaders();
         when(editorial.statusCode()).thenReturn(200);
         when(editorial.body()).thenReturn(JSON.writeValueAsString(completed(result().get("lyrics"))));
         when(client.<String>send(any(), any())).thenThrow(new ConnectException()).thenReturn(response, editorial);
@@ -305,7 +311,7 @@ class OpenAiLyricsWriterTest {
         for (Exception failure : List.of(new HttpTimeoutException("private transport detail"),
                 new java.io.IOException("private network detail"), new InterruptedException("private interrupt"))) {
             var client = mock(HttpClient.class);
-            @SuppressWarnings("unchecked") HttpResponse<String> first = mock(HttpResponse.class);
+            var first = responseWithHeaders();
             when(first.statusCode()).thenReturn(200); when(first.body()).thenReturn(JSON.writeValueAsString(completed(result())));
             when(client.<String>send(any(), any())).thenReturn(first).thenThrow(failure);
             var writer = new OpenAiLyricsWriter("offline-key", "gpt-6.1-sol", URI.create("https://example.invalid"), client);
@@ -322,7 +328,7 @@ class OpenAiLyricsWriterTest {
 
     @Test void editorialConnectionFailureCannotMasqueradeAsRejectedGenerationAndStartQwen() throws Exception {
         var client = mock(HttpClient.class);
-        @SuppressWarnings("unchecked") HttpResponse<String> first = mock(HttpResponse.class);
+        var first = responseWithHeaders();
         when(first.statusCode()).thenReturn(200); when(first.body()).thenReturn(JSON.writeValueAsString(completed(result())));
         when(client.<String>send(any(), any())).thenReturn(first).thenThrow(new ConnectException());
         var primary = new OpenAiLyricsWriter("offline-key", "gpt-6.1-sol", URI.create("https://example.invalid"), client);
@@ -339,7 +345,7 @@ class OpenAiLyricsWriterTest {
         var sent = new ArrayList<HttpRequest>();
         when(client.<String>send(any(), any())).thenAnswer(call -> {
             sent.add(call.getArgument(0));
-            @SuppressWarnings("unchecked") HttpResponse<String> response = mock(HttpResponse.class);
+            var response = responseWithHeaders();
             when(response.statusCode()).thenReturn(200);
             when(response.body()).thenReturn(JSON.writeValueAsString(completed(sent.size() == 1 ? result() : result().get("lyrics"))));
             return response;
@@ -357,7 +363,7 @@ class OpenAiLyricsWriterTest {
         var sent = new ArrayList<HttpRequest>();
         when(client.<String>send(any(), any())).thenAnswer(call -> {
             HttpRequest request = call.getArgument(0); sent.add(request);
-            @SuppressWarnings("unchecked") HttpResponse<String> response = mock(HttpResponse.class);
+            var response = responseWithHeaders();
             when(response.statusCode()).thenReturn(200);
             when(response.body()).thenReturn(JSON.writeValueAsString(completed(sent.size() == 1 ? result() : result().get("lyrics"))));
             return response;
@@ -386,7 +392,7 @@ class OpenAiLyricsWriterTest {
         try (var scope = new AgentRequestScope(Duration.ofSeconds(5), 65536).enter()) {
             when(client.<String>send(any(), any())).thenAnswer(call -> {
                 scope.cancel();
-                @SuppressWarnings("unchecked") HttpResponse<String> response = mock(HttpResponse.class);
+                var response = responseWithHeaders();
                 when(response.statusCode()).thenReturn(200); when(response.body()).thenReturn(JSON.writeValueAsString(completed(result())));
                 return response;
             });
@@ -416,8 +422,8 @@ class OpenAiLyricsWriterTest {
 
     private com.qingfeng.music.lyrics.application.LyricsWriter.Draft writeWithReview(int status, String body) throws Exception {
         var client = mock(HttpClient.class);
-        @SuppressWarnings("unchecked") HttpResponse<String> first = mock(HttpResponse.class);
-        @SuppressWarnings("unchecked") HttpResponse<String> second = mock(HttpResponse.class);
+        var first = responseWithHeaders();
+        var second = responseWithHeaders();
         when(first.statusCode()).thenReturn(200); when(first.body()).thenReturn(JSON.writeValueAsString(completed(result())));
         when(second.statusCode()).thenReturn(status); when(second.body()).thenReturn(body);
         when(client.<String>send(any(), any())).thenReturn(first, second);

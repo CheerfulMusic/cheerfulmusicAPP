@@ -44,6 +44,7 @@ export const router = createRouter({
     ] : []),
     { path: '/gift/:token', name: 'gift', component: () => import('../../modules/gift/pages/PublicGiftPage.vue') },
     { path: '/account', name: 'identity', component: () => import('../../modules/identity/pages/IdentityPage.vue') },
+    { path: '/account/orders', name: 'account-orders', component: () => import('../../modules/identity/components/CreditsPanel.vue'), props: { mode: 'orders' } },
     { path: '/profile', name: 'artist-profile', component: () => import('../../modules/artist/pages/MyArtistProfilePage.vue') },
     { path: '/artist/:id', name: 'artist-home', component: () => import('../../modules/artist/pages/PublicArtistPage.vue') },
     { path: '/artist/:id/albums/:album', name: 'artist-album', component: () => import('../../modules/artist/pages/PublicAlbumPage.vue') },
@@ -58,6 +59,11 @@ export const router = createRouter({
   ],
 })
 
+router.beforeEach(to => {
+  if (to.name === 'identity' && (to.hash === '#payment-orders' || to.query.paypal_order !== undefined || to.query.paypal_cancel !== undefined)) {
+    return { name: 'account-orders', query: to.query, replace: true }
+  }
+})
 installCreationLoginGate(router)
 
 if (platform.kind !== 'web') {

@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { discoverHref, locale, t } from '../../../shared/i18n'
-import LanguageSwitcher from '../../../shared/i18n/LanguageSwitcher.vue'
+import { locale, t } from '../../../shared/i18n'
 import { discoverSeo } from '../../../shared/i18n/site-seo'
-import { homePaths } from '../../../shared/i18n/home-seo'
 import { usePlayer, type PlayableTrack } from '../../../shared/player/store'
-import BrandLogo from '../../../shared/ui/BrandLogo.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 import { discoverAudioUrl, discoverCoverUrl, discoverSongHref } from '../api/discover-song'
@@ -30,8 +27,6 @@ import { captureRef, editorialCapture, editorialPublicationReporter } from '../.
 import { apiUrl } from '../../../shared/http/api-client'
 import { loadEditorialPage, type EditorialPage, type EditorialTrack } from '../../../shared/http/editorial'
 import { usePreviewTracks, type PreviewTrack } from '../../home/model/tracks'
-import { accountState } from '../../../shared/identity/account-state'
-import { logtoState } from '../../../shared/identity/logto-state'
 import {
   getDiscoverShelves, getPublicArtist, listDiscoverSongs, publicAvatarUrl, publicTrack,
   type DiscoverArtist, type DiscoverShelves, type DiscoverSong,
@@ -58,7 +53,7 @@ const genres = [
   { id: 'jazz-soul', label: '爵士与灵魂乐' }, { id: 'other', label: '其他风格' },
 ]
 const compactShelfSize = 32
-const heroRotationMs = 10_000
+const heroRotationMs = 4_000
 const streetlightSongId = '0f831f4b-1f3f-4d14-b6cf-b33534863622'
 const replacedHeroSongId = 'acfaa9d5-ce74-477f-9db8-d3700311a26c'
 const invincibleSongId = '57bb7310-c64c-4873-b239-f2a268a7dedd'
@@ -125,7 +120,6 @@ let heroTimer: ReturnType<typeof setInterval> | undefined
 let motionQuery: MediaQueryList | undefined
 
 const count = computed(() => new Intl.NumberFormat(locale.value))
-const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 function withTracks(items: DiscoverSong[]): PublishedShelfTrack[] {
   return items.map(item => ({ ...item, track: publicDiscoverTrack(item) }))
 }
@@ -649,29 +643,18 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="discover">
-    <header class="discover-header">
-      <div class="discover-width discover-header-inner">
-        <RouterLink class="discover-brand" :to="homePaths[locale]" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo /></RouterLink>
-        <nav class="discover-nav" :aria-label="t('主导航')">
-          <RouterLink :to="homePaths[locale]">{{ t('首页') }}</RouterLink>
-          <RouterLink :to="discoverHref" aria-current="page">{{ t('广场') }}</RouterLink>
+    <div class="discover-width discover-body">
+      <div class="discover-tools">
+        <div class="discover-section-links">
           <a href="#discover-artists">{{ t('歌手') }}</a>
           <a v-if="editorialAccess" href="#discover-playlists">{{ t('歌单') }}</a>
-        </nav>
+        </div>
         <form class="discover-search" role="search" @submit.prevent="submitSearch">
           <button type="submit" class="discover-search-submit" :aria-label="t('搜索')"><NavIcon name="search" /></button>
           <input v-model="search" type="search" maxlength="100" :placeholder="t('搜索歌曲、歌手或歌单')"
             :aria-label="t('搜索歌曲、歌手或歌单')" @search="!search && query && submitSearch">
         </form>
-        <div class="discover-header-actions">
-          <LanguageSwitcher />
-          <RouterLink class="discover-create" to="/create">{{ t('开始创作') }}</RouterLink>
-          <RouterLink class="discover-login" :to="signedIn ? '/profile' : '/account'">{{ t(signedIn ? '我的资料' : '登录/注册') }}</RouterLink>
-        </div>
       </div>
-    </header>
-
-    <div class="discover-width discover-body">
       <h1 class="discover-page-heading">{{ discoverSeo[locale].heading }}</h1>
       <section v-if="!browseOpen && (!waitingForEntry || isSummitSlide) && activeHero" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
         @mouseenter="heroHovered = true" @mouseleave="heroHovered = false" @focusin="heroFocused = true" @focusout="heroFocusOut">

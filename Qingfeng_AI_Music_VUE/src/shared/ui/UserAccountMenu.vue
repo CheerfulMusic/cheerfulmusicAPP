@@ -21,6 +21,7 @@ async function refreshAnalyticsAccess() {
   catch { analyticsAllowed.value = false }
 }
 const authenticated = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
+const accountPage = computed(() => route.name === 'identity' || route.name === 'account-orders')
 const contact = computed(() => logtoState.value.authenticated
   ? logtoState.value.email || maskedPhoneLabel(logtoState.value.phoneMasked)
   : accountState.value.email)
@@ -89,16 +90,17 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
       <span class="account-login-label">{{ t('登录/注册') }}</span>
     </button>
     <template v-else>
-      <button ref="trigger" type="button" class="account-trigger" :class="{ 'is-active': route.name === 'identity' || route.name === 'artist-profile' }" :aria-label="t('账号与登录')" :aria-expanded="open" aria-controls="user-account-panel" @click="toggle" @keydown.down.prevent="!open && toggle()">
-        <span class="account-trigger-avatar" aria-hidden="true">{{ initials }}</span><span class="account-trigger-name">{{ displayName }}</span><svg class="account-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <button ref="trigger" type="button" class="account-trigger" :class="{ 'is-active': accountPage || route.name === 'artist-profile', 'is-account-page': accountPage }" :aria-label="t('账号菜单')" :aria-expanded="open" aria-controls="user-account-panel" @click="toggle" @keydown.down.prevent="!open && toggle()">
+        <NavIcon v-if="accountPage" name="account" class="account-trigger-icon" /><span v-else class="account-trigger-avatar" aria-hidden="true">{{ initials }}</span><span class="account-trigger-name">{{ displayName }}</span><svg class="account-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <div v-if="open" id="user-account-panel" ref="panel" class="account-popover">
         <div class="account-popover-identity"><strong>{{ displayName }}</strong><div v-if="contact" class="account-contact"><span ref="contactText">{{ contact }}</span><button type="button" class="account-copy" :aria-label="t('复制账号信息')" @click.stop="copyContact">{{ t('复制') }}</button></div><small v-if="copyStatus" role="status" aria-live="polite">{{ t(copyStatus) }}</small><small>{{ t(logtoState.authenticated ? '音乐账号' : 'Google 账号') }}</small></div>
         <nav :aria-label="t('账号菜单')">
           <RouterLink to="/profile"><NavIcon name="account" />{{ t('我的资料') }}</RouterLink>
-          <RouterLink to="/account"><NavIcon name="account" />{{ t('账号与登录') }}</RouterLink>
+          <RouterLink to="/account"><NavIcon name="account-settings" />{{ t('账号管理') }}</RouterLink>
+          <RouterLink to="/account/orders"><NavIcon name="orders" />{{ t('我的订单') }}</RouterLink>
           <RouterLink to="/works"><NavIcon name="music" />{{ t('我的音乐') }}</RouterLink>
-          <RouterLink v-if="analyticsAllowed" to="/analytics"><NavIcon name="account" />数据看板</RouterLink>
+          <RouterLink v-if="analyticsAllowed" to="/analytics"><NavIcon name="dashboard" />{{ t('数据看板') }}</RouterLink>
           <button type="button" class="account-sign-out" :disabled="accountLoggingOut" @click="signOut"><NavIcon name="logout" />{{ accountLoggingOut ? t('正在处理…') : t('退出登录') }}</button>
         </nav>
         <p v-if="error" class="account-menu-error" role="alert">{{ t(error) }}</p>
@@ -115,8 +117,10 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
 .account-login:focus-visible { outline:2px solid var(--accent-text); outline-offset:3px; }
 .account-login-icon { display:none; }
 .account-trigger { padding: 4px 9px 4px 4px; }
+.account-trigger-icon { width: 21px; height: 21px; margin: 0 2px; color: var(--accent-text); }
 .account-trigger-avatar { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto; border: 1px solid #f294784f; border-radius: 50%; background: linear-gradient(145deg, #ff987b, #b7352b); color: #fff3e9; font-size: 11px; font-weight: 650; }
 .account-trigger-name { max-width: 95px; overflow: hidden; text-overflow: ellipsis; }
+.is-account-page .account-trigger-name { max-width: 155px; }
 .account-chevron { width: 13px; height: 13px; flex: 0 0 auto; color: #99a4b3; }
 .account-popover { position: absolute; z-index: 100; right: 0; top: calc(100% + 12px); width: 260px; max-width: calc(100vw - 32px); max-height: min(420px, calc(100svh - 100px)); overflow-y: auto; padding: 9px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); box-shadow: 0 16px 45px #71444f20; }
 .account-popover-identity { display: grid; gap: 4px; padding: 10px 12px 13px; margin-bottom: 6px; border-bottom: 1px solid var(--line); min-width: 0; }
@@ -132,6 +136,8 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
 .account-popover nav a, .account-popover nav button { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 42px; padding: 10px 12px; border-radius: 8px; color: var(--ink); font-size: 12px; text-align: left; }
 .account-popover nav a:hover, .account-popover nav button:hover { background: var(--accent-soft); color: var(--accent-text); }
 .account-popover nav svg { width: 17px; height: 17px; flex: 0 0 auto; color: var(--muted); }
+.account-popover nav a[aria-current="page"], .account-popover nav a[aria-current="page"] svg { color: var(--accent-text); }
+.account-popover nav a[aria-current="page"] { font-weight: 700; }
 .account-popover nav .account-sign-out { margin-top: 4px; color: var(--accent-text); }
 .account-sign-out:disabled { opacity: .5; }
 .account-menu-error { margin: 6px 10px; color: var(--danger); font-size: 11px; line-height: 1.7; }

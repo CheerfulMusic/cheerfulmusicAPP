@@ -82,7 +82,9 @@
 
 ## 运营歌曲上传
 
-在任一运营栏目打开「添加歌曲」，选择「上传歌曲」，填写歌名与艺人，上传不超过 20 MB 的 MP3、MP4 或 WAV。MP4 由后端的 FFmpeg 提取音轨。可以粘贴歌词或导入 UTF-8 编码的 TXT、LRC。上传后曲目进入共享曲库并加入当前草稿，保存草稿和发布仍按原流程操作。
+在任一运营栏目打开「添加歌曲」，选择「上传歌曲」，填写歌名与艺人，上传不超过 80 MB 的 MP3、MP4 或 WAV。MP4 由后端的 FFmpeg 提取音轨。可以粘贴歌词或导入 UTF-8 编码的 TXT、LRC。上传后曲目进入共享曲库并加入当前草稿，保存草稿和发布仍按原流程操作。
+
+部署时，后台入口转发 `POST /api/admin/catalog/uploads` 的 Nginx 位置需允许至少 `client_max_body_size 81m`。如果服务私有配置覆盖了 Spring multipart 默认值，需确认单文件为 80 MB、请求体为 81 MB，给歌词和表单字段留出空间。
 
 启用前在目标数据库应用 `db/operations/V3__uploaded_tracks.sql`，并设置 `qingfeng.operations.uploads.enabled=true`。音频以私有对象写入已有的 OSS 音频目录，试听和前台播放复用签名 CDN。上传需要已配置的 OSS、CDN，MP4 还需要 `qingfeng.video.ffmpeg` 指向可用的 FFmpeg。前台播放地址在稿件发布且栏目可见后才返回 CDN 跳转。
 

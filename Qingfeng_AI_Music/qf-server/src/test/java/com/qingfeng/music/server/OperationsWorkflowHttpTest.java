@@ -86,6 +86,27 @@ class OperationsWorkflowHttpTest {
         registry.add("qingfeng.video.ffmpeg", () -> System.getenv().getOrDefault("QF_EDITORIAL_TEST_FFMPEG", "ffmpeg"));
     }
 
+    @Test void employeeSampleCoversUseTheSignedMediaPath() throws Exception {
+        var staff = loginStaff();
+        var csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        String coverPath = "/api/admin/catalog/samples/into-the-sun/cover";
+        var search = ok(get(staff, "/api/admin/catalog/tracks?q=into-the-sun"));
+        assertEquals(coverPath, search.get(0).path("cover").asText());
+        var resolved = ok(send(staff, "POST", "/api/admin/catalog/resolve", List.of(
+                Map.of("source", "SAMPLE", "id", "into-the-sun", "version", 0),
+                Map.of("source", "SAMPLE", "id", "rain-disco", "version", 0)), "X-CSRF-TOKEN", csrf));
+        assertEquals(coverPath, resolved.get(0).path("cover").asText());
+        String original = resolved.get(1).path("cover").asText();
+        assertEquals("/api/admin/catalog/samples/rain-disco/cover", original);
+        var cover = get(staff, coverPath);
+        assertEquals(302, cover.statusCode(), cover.body());
+        assertTrue(location(cover).contains("/into-the-sun-297c430b1904-cover.jpg?auth_key="));
+        assertEquals("no-store", cover.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(location(get(staff, original)).contains("/explore-disco-v1.jpg?auth_key="));
+        assertEquals(404, get(staff, "/api/admin/catalog/samples/not-a-song/cover").statusCode());
+        assertEquals(401, get(browser(), coverPath).statusCode());
+    }
+
     @Test
     @Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql",
             "classpath:db/migration/V56__discover_song_community.sql", "classpath:db/optional/public_song_listening.sql"})
@@ -167,18 +188,21 @@ class OperationsWorkflowHttpTest {
     })
     void uploadedSongsUsePrivateOssAndOnlyPublishedTracksRedirectPublicly(@TempDir Path temporary) throws Exception {
         var client = mock(OSS.class);
-        var actualObjects = new java.util.concurrent.ConcurrentHashMap<String, byte[]>();
+        var actualObjects = new java.util.concurrent.ConcurrentHashMap<String, Long>();
         when(client.putObject(any(PutObjectRequest.class))).thenAnswer(invocation -> {
             PutObjectRequest request = invocation.getArgument(0);
             assertEquals("private", request.getMetadata().getRawMetadata().get("x-oss-object-acl"));
-            actualObjects.put(request.getKey(), request.getInputStream().readAllBytes());
+            long uploadedBytes = request.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
+            assertEquals(uploadedBytes, request.getMetadata().getContentLength());
+            actualObjects.put(request.getKey(), uploadedBytes);
             return new PutObjectResult();
         });
         var local = new LocalMediaFileStore(temporary.resolve("local"));
         var cloud = new OssMediaFileStore(client, "qingfeng-test", "qingfeng/audio/", new LocalMediaFileStore(temporary.resolve("staging")));
         var routing = new RoutingMediaFileStore(local, cloud, false);
         doReturn(true).when(mediaFiles).ossAvailable();
-        doAnswer(invocation -> routing.saveToOss(invocation.getArgument(0))).when(mediaFiles).saveToOss(any());
+        doAnswer(invocation -> routing.saveToOss(invocation.getArgument(0), invocation.getArgument(1)))
+                .when(mediaFiles).saveToOss(any(), anyLong());
         when(client.doesObjectExist(eq("qingfeng-test"), anyString())).thenAnswer(invocation -> actualObjects.containsKey(invocation.getArgument(1)));
         doAnswer(invocation -> routing.exists(invocation.getArgument(0))).when(mediaFiles).exists(anyString());
 
@@ -210,11 +234,24 @@ class OperationsWorkflowHttpTest {
         assertEquals(403, uploadTrack(employee, uploadId, "probe.wav", wav, null).statusCode());
         assertEquals(422, uploadTrack(employee, uploadId, "probe.wav", new byte[]{1, 2}, csrf).statusCode());
         assertTrue(actualObjects.isEmpty());
-        var track = ok(uploadTrack(employee, uploadId, "probe.wav", wav, csrf));
+        int maxAudioBytes = 80 * 1024 * 1024;
+        var largeWav = new byte[maxAudioBytes];
+        var header = java.nio.ByteBuffer.wrap(largeWav).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        header.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(maxAudioBytes - 8)
+                .put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16)
+                .putShort((short) 1).putShort((short) 1).putInt(44_100).putInt(88_200)
+                .putShort((short) 2).putShort((short) 16)
+                .put("data".getBytes(StandardCharsets.US_ASCII)).putInt(maxAudioBytes - 44);
+        var track = ok(uploadTrack(employee, uploadId, "probe.wav", largeWav, csrf));
         assertEquals("UPLOADED", track.path("ref").path("source").asText());
         assertEquals("first line\nsecond line", track.path("lyrics").asText());
         assertEquals(uploadId.toString(), track.path("ref").path("id").asText());
         ok(uploadTrack(employee, uploadId, "probe.wav", wav, csrf));
+        assertEquals(1, actualObjects.size());
+        assertEquals((long) maxAudioBytes, actualObjects.values().iterator().next());
+        var oversized = uploadTrack(employee, UUID.randomUUID(), "probe.wav",
+                java.util.Arrays.copyOf(largeWav, maxAudioBytes + 1), csrf);
+        assertEquals(413, oversized.statusCode(), oversized.body());
         assertEquals(1, actualObjects.size());
         try (var localFiles = Files.list(temporary.resolve("local"))) {
             assertTrue(localFiles.findAny().isEmpty());
@@ -428,12 +465,13 @@ class OperationsWorkflowHttpTest {
                         .getBytes(StandardCharsets.UTF_8)));
         body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + fileField + "\"; filename=\"" + filename
                 + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        body.writeBytes(bytes);
-        body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        var finish = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
         var request = HttpRequest.newBuilder(uri(path))
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary);
         if (csrf != null) request.header("X-CSRF-TOKEN", csrf);
-        return account.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
+        var payload = HttpRequest.BodyPublishers.concat(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()),
+                HttpRequest.BodyPublishers.ofByteArray(bytes), HttpRequest.BodyPublishers.ofByteArray(finish));
+        return account.send(request.POST(payload).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test void localPasswordLoginUsesCsrfAndTheStaffPermissionsFromTheDatabase() throws Exception {
@@ -509,7 +547,7 @@ class OperationsWorkflowHttpTest {
         ImageIO.write(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", bytes);
         String bannerUpload = "/api/admin/carousel/banner-images";
         String coverUpload = bannerUpload + "?trackCover=true";
-        int coverLimit = 15 * 1024 * 1024;
+        int coverLimit = 20 * 1024 * 1024;
         // Padding keeps the PNG readable while exercising the multipart size boundary.
         byte[] atLimit = java.util.Arrays.copyOf(bytes.toByteArray(), coverLimit);
         assertEquals(422, uploadBanner(staff, bannerUpload, atLimit, csrf).statusCode());

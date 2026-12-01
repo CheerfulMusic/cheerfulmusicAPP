@@ -12,13 +12,16 @@ import org.springframework.stereotype.Component;
 final class SongPublicationWorker {
     private static final System.Logger LOG = System.getLogger(SongPublicationWorker.class.getName());
     private final ArtistProfileService profiles;
+    private final FinalizedSongPublication finalized;
 
-    SongPublicationWorker(ArtistProfileService profiles) {
+    SongPublicationWorker(ArtistProfileService profiles, FinalizedSongPublication finalized) {
         this.profiles = profiles;
+        this.finalized = finalized;
     }
 
     @Scheduled(fixedDelayString = "${qingfeng.generation.publication-scan-ms:2000}")
     void publishReadySongs() {
+        finalized.processReady();
         for (var job : profiles.readyPublications()) {
             try {
                 profiles.finishPublication(job);

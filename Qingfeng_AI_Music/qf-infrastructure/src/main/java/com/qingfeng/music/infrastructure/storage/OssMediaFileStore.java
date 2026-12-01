@@ -39,7 +39,12 @@ public final class OssMediaFileStore implements MediaFileStore {
     }
     public Saved save(InputStream input)throws IOException{return save(input,(stage,elapsed)->{});}
     public Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
-        var saved=staging.save(input,observe);
+        return uploadStaged(staging.save(input, observe), observe);
+    }
+    @Override public Saved saveToOss(InputStream input, long maxBytes)throws IOException{
+        return uploadStaged(staging.saveOriginal(input, maxBytes), (stage, elapsed) -> {});
+    }
+    private Saved uploadStaged(Saved saved, java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
         try{
             try{return upload(saved,observe);}
             catch(UploadFailure first){
@@ -128,6 +133,14 @@ public final class OssMediaFileStore implements MediaFileStore {
         catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
     public boolean exists(String value){try{return client.doesObjectExist(bucket,key(value));}catch(RuntimeException e){throw new DomainException("MEDIA_STORAGE_UNAVAILABLE","云端音频暂不可用");}}
+    public java.util.Optional<String> temporaryReadUrl(String value,java.time.Instant expires){
+        if(expires==null||expires.isBefore(java.time.Instant.now().plusSeconds(60))||expires.isAfter(java.time.Instant.now().plusSeconds(21600)))throw new IllegalArgumentException("临时链接有效期不合法");
+        try {
+            var url=client.generatePresignedUrl(bucket,key(value),java.util.Date.from(expires),com.aliyun.oss.HttpMethod.GET).toURI();
+            if(!"https".equalsIgnoreCase(url.getScheme())||url.getHost()==null||!url.getHost().matches("[a-z0-9-]+\\.oss-[a-z0-9-]+\\.aliyuncs\\.com")||url.getHost().contains("-internal."))throw new IllegalStateException("需要公网 HTTPS 音频地址");
+            return java.util.Optional.of(url.toString());
+        }catch(java.net.URISyntaxException error){throw new IllegalStateException("音频临时链接生成失败");}
+    }
     public void discard(String value)throws IOException{try{client.deleteObject(bucket,key(value));}catch(RuntimeException e){throw new IOException("云端音频清理失败");}}
     private String key(String value){if(value==null||!value.matches("[0-9a-f-]{36}\\.(wav|mp3)"))throw new IllegalArgumentException("非法存储标识");return prefix+value;}
 }

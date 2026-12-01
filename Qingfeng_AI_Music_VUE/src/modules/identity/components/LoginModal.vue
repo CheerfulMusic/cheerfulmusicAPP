@@ -49,7 +49,9 @@ const channelReady = computed(() => method.value === 'phone' ? nativeStatus.valu
   : emailMode.value === 'reset' ? nativeStatus.value?.passwordResetEnabled === true && nativeStatus.value.emailCodeEnabled
   : emailUsesCode.value || emailMode.value !== 'sign-in' ? nativeStatus.value?.emailCodeEnabled === true : passwordAvailable.value)
 const submitLabel = computed(() => method.value === 'phone' || emailUsesCode.value ? '登录 / 注册' : emailMode.value === 'register' ? '注册并开始创作' : emailMode.value === 'reset' ? '重设密码' : '登录')
-const title = computed(() => emailMode.value === 'reset' && needsPassword.value ? '重设密码' : '欢迎来到 Cheerful Music')
+const summitLogin = computed(() => route.name === 'music-event')
+const title = computed(() => emailMode.value === 'reset' && needsPassword.value ? '重设密码'
+  : summitLogin.value ? '登录纽约 AI 峰会' : '欢迎来到 Cheerful Music')
 
 watch(codeKey, () => { code.value = ''; sentCodeKey.value = '' })
 watch(loginDialogOpen, async open => {
@@ -195,7 +197,7 @@ async function continueWithGoogle() {
       <button ref="closeButton" class="close-button" type="button" :aria-label="t('关闭登录弹窗')" @click="close"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
       <div class="login-content">
         <h2 id="login-title">{{ t(title) }}</h2>
-        <p id="login-description" class="login-description">{{ t('登录账号，开启你的音乐之旅') }}</p>
+        <p id="login-description" class="login-description">{{ t(summitLogin ? '登录后自动签到，解锁峰会创作。' : '登录账号，开启你的音乐之旅') }}</p>
         <p id="login-bonus" class="login-bonus"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 11h16v10H4zM2 7h20v4H2zM12 7v14M12 7H8.5A2.5 2.5 0 1 1 11 4.5L12 7Zm0 0h3.5A2.5 2.5 0 1 0 13 4.5L12 7Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ t('新用户首次注册赠送19积分，每个账号限领一次。') }}</span></p>
 
         <div class="social-options" :aria-label="t('社交账号登录')">

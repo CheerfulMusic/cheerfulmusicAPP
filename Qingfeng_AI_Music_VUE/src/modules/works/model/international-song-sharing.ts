@@ -102,7 +102,7 @@ export function internationalShareHref(channel: InternationalShareChannel, { tit
   }
 }
 
-type ShareClient = 'android' | 'ios' | 'desktop'
+type ShareClient = 'android' | 'ios' | 'harmony' | 'desktop'
 interface AppShareRoute { href: string; fallback?: string }
 export const youtubeUploadUrl = 'https://www.youtube.com/upload'
 const appEntryPages: Partial<Record<InternationalShareChannel, string>> = {
@@ -115,6 +115,11 @@ const androidAppIds: Partial<Record<InternationalShareChannel, string>> = {
 }
 
 export function internationalShareClient(userAgent: string, ipadDesktop = false): ShareClient {
+  // HarmonyOS browsers can also advertise Android for compatibility.
+  if (/\b(?:OpenHarmony|HarmonyOS|ArkWeb)\b/i.test(userAgent)) {
+    if (/\bPC\b/i.test(userAgent)) return 'desktop'
+    if (/\b(?:Phone|Tablet|Mobile)\b/i.test(userAgent)) return 'harmony'
+  }
   if (/Android/i.test(userAgent)) return 'android'
   return ipadDesktop || /iPhone|iPad|iPod/i.test(userAgent) ? 'ios' : 'desktop'
 }

@@ -26,6 +26,31 @@ MySQL 模式启动执行 Flyway V1—V23，包含身份、作品、歌词、媒�
 
 订单、文件副本、支付回调和审核申请只保存在同一 Java 进程内，停止后清空。发行验收会走现有的回调核对和记账代码，支付服务商由本机模拟。关闭本机开关后重新运行 **MusicApplication** 即可结束验收。
 
+## 歌词模型分入口切换
+
+在服务端私有属性中配置 `GEMINI_API_KEY`（也可使用 `qingfeng.providers.gemini.api-key`）、`qingfeng.ai.capacity.enabled=true`，并按 Google 项目实际额度设置 `qingfeng.ai.capacity.text.gemini.rpm`、`tpm` 和 `daily-requests`。启用该配置的写词任务由现有队列处理，记录每次供应商请求的额度。Gemini 首选模型默认是 `gemini-4-hydrogen`，可通过 `qingfeng.providers.gemini.primary-model` 覆盖。JAVA 需要经代理连接 Google 时，可单独配置 `qingfeng.providers.gemini.proxy-url`，格式为 `http://host:port`。
+
+| 创作入口 | 独立开关 | 启用后的调用顺序 |
+| --- | --- | --- |
+| 快速生成 | `qingfeng.lyrics.quick.gemini-primary-enabled` | Gemini → GPT → 千问 |
+| 自定义创作 | `qingfeng.lyrics.custom.gemini-primary-enabled` | Gemini → GPT → 千问 |
+| 用照片写一首歌 | `qingfeng.lyrics.photo.gemini-primary-enabled` | Gemini → 豆包 → 千问 |
+
+开关默认为 `false`，单独设为 `true` 并重启对应后端即可切换。快速生成和自定义创作验证后，再用样例验证照片写歌的识图、歌词段落和粤语口语后开启照片入口。照片入口还需启用 `qingfeng.lyrics.photo.enabled`。明确未受理的失败或额度不足时，同一次写词请求会尝试已配置的备选模型。请求结果未知时按原任务状态处理。
+
+本机 8080 可在私有配置中使用以下选项直接执行本机收到的写词请求。写词仍保留请求状态和模型额度记录，快速生成由现有本机执行器处理。
+
+```properties
+server.address=127.0.0.1
+qingfeng.lyrics.local-execution-enabled=true
+qingfeng.ai.capacity.enabled=false
+qingfeng.quick.scheduler-enabled=false
+qingfeng.quick.local-execution-enabled=true
+qingfeng.agent.legacy-pending.enabled=false
+```
+
+此模式使用上面的三个入口开关与额度设置。共享 AI 队列与本机写词模式互斥。可通过 `qingfeng.providers.gemini.low-reasoning-enabled=true` 为三个入口的首选 Gemini 启用低推理档。
+
 ## 业务入口
 
 - GET /actuator/health：进程健康。

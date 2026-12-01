@@ -24,6 +24,14 @@ public final class InviteGateFilter extends OncePerRequestFilter {
     private static final Set<String> ANALYTICS = Set.of(
             "/api/public/events", "/api/app/analytics/access", "/api/app/analytics/summary");
     private static final String GOOGLE_CALLBACK = "/api/public/auth/google/callback";
+    private static final Set<String> SUMMIT_LOGIN_GET = Set.of(
+            "/api/public/csrf", "/api/public/auth/native/status", "/api/public/auth/google/status", GOOGLE_CALLBACK,
+            "/api/public/auth/logto/status", "/api/public/auth/logto/callback");
+    private static final Set<String> SUMMIT_LOGIN_POST = Set.of(
+            "/api/public/session", "/api/public/auth/google/start", "/api/public/auth/logto/start",
+            "/api/public/auth/native/code", "/api/public/auth/native/register", "/api/public/auth/native/password/sign-in",
+            "/api/public/auth/native/password/reset", "/api/public/auth/native/phone/sign-in",
+            "/api/public/auth/native/email/sign-in", "/api/app/summit/check-in");
     private static final String PUBLIC_ID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
     private static final Pattern ARTIST_READ = Pattern.compile("/api/public/artists/" + PUBLIC_ID
             + "(?:/(?:avatar|cover)/" + PUBLIC_ID + "|/songs/" + PUBLIC_ID + "/[1-9][0-9]{0,18}/(?:audio|cover|lyrics|profile-(?:audio|cover|lyrics))|/albums(?:/" + PUBLIC_ID + "(?:/cover/" + PUBLIC_ID + ")?)?)?");
@@ -39,11 +47,15 @@ public final class InviteGateFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String path = request.getServletPath();
         boolean apiLike = path.startsWith("/api/") || path.startsWith("/media/");
-        boolean webhook = "POST".equals(request.getMethod()) && WEBHOOKS.contains(path);
+        boolean post = "POST".equals(request.getMethod());
+        boolean webhook = post && WEBHOOKS.contains(path);
         // Expired invitation access must never prevent revoking an existing login.
         // The logout POST still passes through Spring Security's CSRF protection.
         boolean logout = ("GET".equals(request.getMethod()) && "/api/public/csrf".equals(path))
-                || ("POST".equals(request.getMethod()) && "/api/public/session/logout".equals(path));
+                || (post && "/api/public/session/logout".equals(path));
+        boolean summitScan = post && "/api/public/summit/scan".equals(path);
+        boolean summitLogin = ("GET".equals(request.getMethod()) && SUMMIT_LOGIN_GET.contains(path))
+                || (post && SUMMIT_LOGIN_POST.contains(path));
         boolean read = "GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod());
         boolean publicGift = read && path.matches("/api/public/gifts/[A-Za-z0-9_-]{43}(?:/audio|/cover)?")
                 && !CreatorSessionFilter.isGiftDownload(request);
@@ -62,8 +74,9 @@ public final class InviteGateFilter extends OncePerRequestFilter {
                 || ("GET".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[a-z0-9-]{1,64}/(?:lyrics|creation-reference)"))
                 || ("POST".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[A-Za-z0-9_-]{1,64}/play"));
         boolean summitMedia = read && RecommendationOssRedirect.isSummitMediaPath(path);
-        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook || logout
-                || gate.expiresAt(request) > 0) {
+        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist
+                || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
+                || logout || summitScan || (summitLogin && gate.hasPendingSummitScan(request)) || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response);
             return;
         }

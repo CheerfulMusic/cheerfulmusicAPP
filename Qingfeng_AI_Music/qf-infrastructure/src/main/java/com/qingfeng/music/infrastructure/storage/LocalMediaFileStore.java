@@ -26,6 +26,13 @@ public final class LocalMediaFileStore implements MediaFileStore {
         return save(content, (stage, elapsed) -> {});
     }
     public Saved save(InputStream content, java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
+        return save(content, observe, wavEncoder, LIMIT, wavEncoder == null ? LIMIT : WAV_LIMIT);
+    }
+    Saved saveOriginal(InputStream content, long maxBytes)throws IOException{
+        return save(content, (stage, elapsed) -> {}, null, maxBytes, maxBytes);
+    }
+    private Saved save(InputStream content, java.util.function.BiConsumer<Stage,Long> observe,
+                       String encoder, long mp3Limit, long wavLimit)throws IOException{
         long started = System.nanoTime();
         Path temporary=Files.createTempFile(root,"upload-",".part");
         Path converted = null;
@@ -40,15 +47,15 @@ public final class LocalMediaFileStore implements MediaFileStore {
             }finally{observe.accept(Stage.VALIDATE,System.nanoTime()-validationStarted);}
             MessageDigest digest;try{digest=MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
             long size=header.length;
-            long limit = wavEncoder != null && type.equals("audio/wav") ? WAV_LIMIT : LIMIT;
+            long limit = type.equals("audio/wav") ? wavLimit : mp3Limit;
             try(var output=Files.newOutputStream(temporary)){output.write(header);digest.update(header);byte[] buffer=new byte[8192];int n;
                 while((n=input.read(buffer))!=-1){size+=n;if(size>limit)throw new DomainException("INVALID_AUDIO","音频文件超过归档大小限制");output.write(buffer,0,n);digest.update(buffer,0,n);}
             }
             if(type.equals("audio/wav")&&size<44)throw new DomainException("INVALID_AUDIO","WAV文件不完整");
             Path archived = temporary;
-            if (wavEncoder != null && type.equals("audio/mpeg")) {
+            if (encoder != null && type.equals("audio/mpeg")) {
                 converted = Files.createTempFile(root, "wav-", ".part");
-                encodeWav(temporary, converted);
+                encodeWav(encoder, temporary, converted);
                 archived = converted;
                 size = Files.size(archived);
                 type = "audio/wav";
@@ -67,9 +74,9 @@ public final class LocalMediaFileStore implements MediaFileStore {
         }
     }
 
-    private void encodeWav(Path source, Path target) throws IOException {
+    private void encodeWav(String encoder, Path source, Path target) throws IOException {
         long stopAt = WAV_LIMIT + 1024 * 1024;
-        var process = new ProcessBuilder(wavEncoder, "-nostdin", "-v", "error", "-xerror", "-y", "-f", "mp3",
+        var process = new ProcessBuilder(encoder, "-nostdin", "-v", "error", "-xerror", "-y", "-f", "mp3",
                 "-i", source.toString(), "-map", "0:a:0", "-c:a", "pcm_s16le", "-fs",
                 Long.toString(stopAt), "-f", "wav", target.toString())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)

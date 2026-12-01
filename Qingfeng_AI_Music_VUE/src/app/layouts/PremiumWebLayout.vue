@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { t, locale, discoverHref } from '../../shared/i18n/index'
+import { english } from '../../shared/i18n/en'
+import { readInviteStatus } from '../../modules/beta-access/api'
 import { homePaths } from '../../shared/i18n/home-seo'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -16,12 +18,13 @@ import { logtoState, refreshLogtoState } from '../../shared/identity/logto-state
 import { creditBalance, refreshCreditBalance } from '../../shared/identity/credit-balance'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { distributionPublicEntry } from '../../modules/distribution/api'
-import { newYorkSummit } from '../../modules/music-events/event'
 
 const route = useRoute(), player = usePlayer()
 const screen = window.matchMedia('(max-width: 1200px)')
 const mobile = ref(screen.matches), menuOpen = ref(false)
 const menuButton = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
+const desktopNavigation = ref<HTMLElement>(), moreButton = ref<HTMLButtonElement>()
+const visibleNavigationCount = ref(Infinity), moreOpen = ref(false)
 const isDiscoverSong = computed(() => route.name === 'discover-song')
 const isMusicEvent = computed(() => route.name === 'music-event')
 const publicListening = computed(() => route.name === 'gift' || route.name === 'artist-home' || route.name === 'discover' || isDiscoverSong.value || isMusicEvent.value)
@@ -29,29 +32,87 @@ const isHome = computed(() => route.name === 'home')
 const homePath = computed(() => homePaths[locale.value])
 const isAgent = computed(() => route.name === 'agent')
 const isDiscover = computed(() => route.name === 'discover' || isDiscoverSong.value)
+const hasFullNavigation = computed(() => !publicListening.value || route.name === 'discover')
 const isPhotoStudio = computed(() => route.name === 'photo-studio')
 const authenticated = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const navigation = computed(() => [
-  { to: '/', label: '首页', icon: 'home', agent: false },
-  { to: '/create', label: '开始创作', icon: 'home', agent: false },
-  { to: '/agent', label: '智能助手', icon: 'agent', agent: true },
-  { to: '/#inspiration', label: '推荐', icon: 'music', agent: false },
-  { to: discoverHref.value, label: '广场', icon: 'music', agent: false },
-  ...(isHome.value ? [{ to: newYorkSummit.path, label: newYorkSummit.copy[locale.value].name, icon: 'music', agent: false }] : []),
-  ...(distributionPublicEntry ? [{ to: '/distribution', label: '全球发行', icon: 'music', agent: false }] : []),
-  { to: '/#how', label: '如何制作', icon: 'guide', agent: false },
+  { to: '/', label: '首页', icon: 'home' },
+  { to: '/create', label: '开始创作', icon: 'home' },
+  ...(import.meta.env.DEV ? [{ to: '/agent', label: '智能助手', icon: 'agent' }] : []),
+  { to: '/#inspiration', label: '推荐', icon: 'music' },
+  { to: discoverHref.value, label: '广场', icon: 'music' },
+  ...(distributionPublicEntry ? [{ to: '/distribution', label: '全球发行', icon: 'music' }] : []),
+  { to: '/#how', label: '如何制作', icon: 'guide' },
 ])
+const overflowNavigation = computed(() => navigation.value.slice(visibleNavigationCount.value))
+
+function fitNavigation() {
+  const nav = desktopNavigation.value
+  const button = moreButton.value
+  if (!nav?.clientWidth || !button) return
+  const widths = Array.from(nav.querySelectorAll(':scope > a'), link => link.getBoundingClientRect().width)
+  const gap = parseFloat(getComputedStyle(nav).columnGap) || 0
+  const available = nav.clientWidth
+  if (widths.reduce((total, width) => total + width, 0) + gap * Math.max(0, widths.length - 1) <= available) {
+    visibleNavigationCount.value = widths.length
+    moreOpen.value = false
+    return
+  }
+  let used = button.getBoundingClientRect().width
+  let count = 0
+  for (const width of widths) {
+    used += width + gap
+    if (used > available) break
+    count++
+  }
+  visibleNavigationCount.value = count
+}
+
+watch([desktopNavigation, navigation, locale], ([nav], _previous, cleanup) => {
+  if (!nav) {
+    visibleNavigationCount.value = Infinity
+    moreOpen.value = false
+    return
+  }
+  fitNavigation()
+  if (typeof ResizeObserver === 'undefined') {
+    window.addEventListener('resize', fitNavigation)
+    cleanup(() => window.removeEventListener('resize', fitNavigation))
+    return
+  }
+  const observer = new ResizeObserver(fitNavigation)
+  observer.observe(nav)
+  nav.querySelectorAll(':scope > a, .site-nav-more-button').forEach(element => observer.observe(element))
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const isActive = (to: string) => {
   if (to.startsWith('/#')) return route.name === 'home' && route.hash === to.slice(1)
   if (to === '/') return isHome.value && !route.hash
   if (to === '/distribution') return route.path === to || route.path.startsWith(to + '/')
-  return (to === '/create' && isPhotoStudio.value) || (route.path === to && !route.hash)
+  if (to === '/create') return route.path === to || isPhotoStudio.value
+  if (to === discoverHref.value) return route.name === 'discover'
+  return route.path === to
 }
 const navigationTarget = (to: string) =>
   to === '/' || to.startsWith('/#') ? homePath.value + to.slice(1) : to
-function resize() { mobile.value = screen.matches; if (!mobile.value) menuOpen.value = false }
+function resize() {
+  mobile.value = screen.matches
+  if (mobile.value) moreOpen.value = false
+  else menuOpen.value = false
+}
 async function closeMenu() { menuOpen.value = false; await nextTick(); menuButton.value?.focus() }
+function dismissMore(event: PointerEvent) {
+  if (moreOpen.value && event.target instanceof Node && !moreButton.value?.parentElement?.contains(event.target)) {
+    moreOpen.value = false
+  }
+}
 function onKey(event: KeyboardEvent) {
+  if (event.key === 'Escape' && moreOpen.value) {
+    event.preventDefault()
+    moreOpen.value = false
+    moreButton.value?.focus()
+    return
+  }
   if (!menuOpen.value) return
   if (event.key === 'Escape') { event.preventDefault(); void closeMenu(); return }
   if (event.key !== 'Tab') return
@@ -64,71 +125,92 @@ watch(menuOpen, async value => {
   document.body.classList.toggle('navigation-open', value)
   if (value) { await nextTick(); menu.value?.querySelector<HTMLElement>('nav a')?.focus() }
 })
-watch(() => route.fullPath, () => { menuOpen.value = false })
+watch(() => route.fullPath, () => { menuOpen.value = false; moreOpen.value = false })
 watch(() => !!player.current, value => document.body.classList.toggle('has-preview', value), { immediate: true })
-// 登录态一变化就重读余额；初始 immediate 只清空，等身份读取完成后再发请求。
-watch(authenticated, value => { void refreshCreditBalance(value) }, { immediate: true })
+async function refreshHeaderCredits() {
+  if (!hasFullNavigation.value) return
+  if (!authenticated.value) { await refreshCreditBalance(false); return }
+  if (route.name === 'discover') {
+    // Public Discover also accepts visitors who have signed in without an invite.
+    const access = await readInviteStatus().catch(() => undefined)
+    if (!access?.admitted || route.name !== 'discover' || !authenticated.value) return
+  }
+  await refreshCreditBalance(true)
+}
+watch([authenticated, hasFullNavigation, () => route.name === 'discover'], () => { void refreshHeaderCredits() }, { immediate: true })
 function refreshAccount() {
-  if (publicListening.value) return
+  if (!hasFullNavigation.value) return
   void Promise.all([
     refreshAccountState().catch(() => undefined),
     refreshLogtoState().catch(() => undefined),
-  ]).then(() => refreshCreditBalance(authenticated.value))
+  ]).then(refreshHeaderCredits)
 }
 function visibleAccount() { if (document.visibilityState === 'visible') refreshAccount() }
 onMounted(() => {
   screen.addEventListener('change', resize); document.addEventListener('keydown', onKey)
+  document.addEventListener('pointerdown', dismissMore)
   // The account page owns its initial read after ensuring the creator session.
-  if (route.name !== 'identity' && !publicListening.value) { void ensureAccountState().catch(() => undefined); void refreshLogtoState().catch(() => undefined) }
+  if (route.name !== 'identity' && hasFullNavigation.value) { void ensureAccountState().catch(() => undefined); void refreshLogtoState().catch(() => undefined) }
   window.addEventListener('qingfeng:identity-changed', refreshAccount)
   document.addEventListener('visibilitychange', visibleAccount)
 })
 onBeforeUnmount(() => {
   screen.removeEventListener('change', resize); document.removeEventListener('keydown', onKey)
+  document.removeEventListener('pointerdown', dismissMore)
   window.removeEventListener('qingfeng:identity-changed', refreshAccount)
   document.removeEventListener('visibilitychange', visibleAccount)
   document.body.classList.remove('navigation-open', 'has-preview')
 })
 </script>
 <template>
-  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening, 'home-light-shell':isHome, 'signed-in-home':isHome && authenticated, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent}">
+  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening && !hasFullNavigation, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent, 'account-shell':route.name === 'identity', 'orders-shell':route.name === 'account-orders'}">
     <a class="skip-link" href="#main-content">{{ t('跳到主要内容') }}</a>
-    <header v-if="!isDiscover && !isMusicEvent" class="consumer-header">
+    <header v-if="!isDiscoverSong && !isMusicEvent" class="consumer-header" :class="{ 'site-navigation-header':hasFullNavigation }">
       <div class="consumer-header-inner">
-        <RouterLink class="consumer-brand" :to="homePath" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo :compact="mobile || publicListening"/></RouterLink>
-        <nav v-if="!publicListening" class="consumer-navigation" :aria-label="t('主导航')">
-          <template v-for="item in navigation" :key="item.to">
-            <RouterLink v-if="item.agent" to="/agent" class="agent-nav-link" :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16h5"/></svg>
-              <span>{{ t(item.label) }}</span><span class="agent-nav-new">New</span>
-            </RouterLink>
-            <RouterLink v-else :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'summit-nav-link':item.to === newYorkSummit.path}" :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
-          </template>
+        <RouterLink class="consumer-brand" :to="homePath" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo :compact="mobile || !hasFullNavigation"/></RouterLink>
+        <nav v-if="hasFullNavigation" ref="desktopNavigation" class="consumer-navigation" :aria-label="t('主导航')">
+          <RouterLink v-for="(item, index) in navigation" :key="item.to" :to="navigationTarget(item.to)"
+            :class="{'is-active':isActive(item.to), 'site-nav-hidden':index >= visibleNavigationCount}"
+            :aria-current="isActive(item.to)?'page':undefined">{{ t(item.label) }}</RouterLink>
+          <div class="site-nav-more" :class="{'site-nav-hidden':!overflowNavigation.length}">
+            <button ref="moreButton" type="button" class="site-nav-more-button" :class="{ 'is-active':overflowNavigation.some(item => isActive(item.to)) }" :aria-expanded="moreOpen" aria-controls="site-nav-overflow" @click="moreOpen=!moreOpen">{{ t('更多') }}<span class="site-nav-chevron" aria-hidden="true"/></button>
+            <div v-show="moreOpen" id="site-nav-overflow" class="site-nav-menu">
+              <RouterLink v-for="item in overflowNavigation" :key="item.to" :to="navigationTarget(item.to)"
+                :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined" @click="moreOpen=false">{{ t(item.label) }}</RouterLink>
+            </div>
+          </div>
         </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
           <LanguageSwitcher/>
-          <RouterLink v-if="!publicListening" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works"><NavIcon name="music"/><span>{{ t('我的音乐') }}</span></RouterLink>
-          <RouterLink v-if="!publicListening" class="consumer-recharge" to="/recharge">{{ locale === 'en' ? 'Credits' : '充值' }}</RouterLink>
-          <RewardsMenu v-if="!publicListening"/>
-          <UserAccountMenu v-if="!publicListening" :navigation-open="menuOpen" @opened="menuOpen=false" />
-          <RouterLink v-if="!publicListening && creditBalance !== null" class="consumer-credits" to="/recharge" :aria-label="`${t('可用积分')} ${creditBalance}`">
+          <RouterLink v-if="hasFullNavigation" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/><span class="navigation-label" data-zh="我的音乐" :data-en="english['我的音乐']"><span>{{ t('我的音乐') }}</span></span></RouterLink>
+          <RouterLink v-if="hasFullNavigation" class="consumer-recharge" :class="{'is-active':isActive('/recharge')}" :aria-current="isActive('/recharge') ? 'page' : undefined" to="/recharge"><span class="navigation-label" data-zh="充值" data-en="Credits"><span>{{ locale === 'en' ? 'Credits' : '充值' }}</span></span></RouterLink>
+          <RewardsMenu v-if="hasFullNavigation"/>
+          <UserAccountMenu v-if="hasFullNavigation" :navigation-open="menuOpen" @opened="menuOpen=false" />
+          <RouterLink v-if="hasFullNavigation && authenticated && creditBalance !== null" class="consumer-credits" to="/recharge" :aria-label="`${t('可用积分')} ${creditBalance}`">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 14.2 8.8 20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3Z"/></svg>
-            <strong>{{ creditBalance }}</strong><span>{{ t('积分') }}</span>
+            <strong>{{ creditBalance }}</strong><span class="navigation-label" data-zh="积分" :data-en="english['积分']"><span>{{ t('积分') }}</span></span>
           </RouterLink>
-          <button v-if="!publicListening" ref="menuButton" class="mobile-menu-toggle" :aria-expanded="menuOpen" aria-controls="consumer-navigation" :aria-label="menuOpen?t('关闭导航'):t('打开导航')" @click="menuOpen=!menuOpen"><NavIcon name="menu"/></button>
+          <button v-if="hasFullNavigation" ref="menuButton" class="mobile-menu-toggle" :aria-expanded="menuOpen" aria-controls="consumer-navigation" :aria-label="menuOpen?t('关闭导航'):t('更多')" @click="menuOpen=!menuOpen"><NavIcon name="menu"/><span class="navigation-label" data-zh="更多" data-en="More"><span>{{ t('更多') }}</span></span></button>
         </div>
       </div>
     </header>
-    <template v-if="menuOpen && !publicListening">
+    <template v-if="menuOpen && hasFullNavigation">
       <button class="navigation-backdrop" :aria-label="t('关闭导航')" @click="closeMenu"></button>
       <section id="consumer-navigation" ref="menu" class="consumer-mobile-menu" role="dialog" :aria-label="t('音乐网站导航')" aria-modal="true">
         <div class="consumer-menu-heading"><strong>{{ t('想从哪里开始？') }}</strong><button class="consumer-menu-close" :aria-label="t('关闭导航')" @click="closeMenu"><NavIcon name="close"/></button></div>
-        <nav :aria-label="t('手机导航')"><RouterLink v-for="item in navigation" :key="item.to" :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to), 'agent-menu-link':item.agent}"><NavIcon :name="item.icon"/>{{ t(item.label) }}<span v-if="item.agent" class="agent-nav-new">New</span></RouterLink><RouterLink to="/works"><NavIcon name="music"/>{{ t('我的音乐') }}</RouterLink><RouterLink v-if="accountState.authenticated || logtoState.authenticated" to="/account" :class="{'is-active':route.name==='identity'}"><NavIcon name="account"/>{{ t('账号与登录') }}</RouterLink><button v-else type="button" class="mobile-login-link" @click="menuOpen=false; showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button></nav>
+        <nav :aria-label="t('手机导航')">
+          <RouterLink v-for="item in navigation" :key="item.to" :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined"><NavIcon :name="item.icon"/>{{ t(item.label) }}</RouterLink>
+          <RouterLink to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/>{{ t('我的音乐') }}</RouterLink>
+          <template v-if="authenticated">
+            <RouterLink to="/account" :class="{'is-active':route.name==='identity'}"><NavIcon name="account-settings"/>{{ t('账号管理') }}</RouterLink>
+            <RouterLink to="/account/orders" :class="{'is-active':route.name==='account-orders'}"><NavIcon name="orders"/>{{ t('我的订单') }}</RouterLink>
+          </template>
+          <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
+        </nav>
         <RouterLink class="consumer-menu-create" to="/create">{{ t('去制作一首歌') }} <NavIcon name="arrow"/></RouterLink>
         <p v-if="creditBalance !== null" class="consumer-menu-credits">{{ t('可用积分') }}：{{ creditBalance }}</p>
-        <RouterLink class="consumer-recovery-link" to="/recharge">{{ locale === 'en' ? 'Recharge credits' : '充值创作积分' }}</RouterLink>
-        <RouterLink class="consumer-recovery-link" to="/account">{{ t('找回之前的音乐') }}</RouterLink>
+        <RouterLink class="consumer-recovery-link" to="/recharge" :aria-current="isActive('/recharge') ? 'page' : undefined">{{ locale === 'en' ? 'Recharge credits' : '充值创作积分' }}</RouterLink>
       </section>
     </template>
     <div class="music-shell-body">
@@ -140,10 +222,39 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* Keep the account controls steady when switching languages. */
+.navigation-label { display:inline-grid; white-space:nowrap; }
+.navigation-label::before, .navigation-label::after, .navigation-label > span { grid-area:1 / 1; }
+.navigation-label::before { content:attr(data-zh); visibility:hidden; }
+.navigation-label::after { content:attr(data-en); visibility:hidden; }
+.site-navigation-header { background:#fffaf8ed; border-bottom:1px solid var(--line); }
+.site-navigation-header .consumer-header-actions { flex:none; gap:clamp(7px, .8vw, 12px); }
+.site-navigation-header .consumer-navigation > a { position:relative; color:var(--ink); font-size:15px; }
+.site-navigation-header .consumer-navigation > a.is-active,
+.site-navigation-header .consumer-header-actions > a.is-active,
+.site-nav-more-button.is-active { color:var(--accent-text); }
+.site-navigation-header .consumer-navigation > a.is-active::after,
+.site-navigation-header .consumer-header-actions > a.is-active::after {
+  position:absolute; content:""; inset-inline:50% auto; bottom:-6px;
+  width:24px; height:2px; transform:translateX(-50%); border-radius:2px; background:var(--accent);
+}
+.site-navigation-header .consumer-header-actions > a.is-active { position:relative; }
+.site-navigation-header :deep(.language-switch) { flex:none; }
+.site-navigation-header :deep(.language-switch button),
+.site-navigation-header :deep(.language-switch a) { min-inline-size:24px; text-align:center; }
+@media(min-width:1201px) {
+  .site-navigation-header .consumer-brand :deep(.brand-logo) { --brand-icon-size:48px; }
+  .site-navigation-header :deep(.account-trigger) { inline-size:154px; justify-content:space-between; }
+  .site-navigation-header :deep(.account-trigger-name) { min-inline-size:0; }
+  .site-navigation-header :deep(.account-login) { inline-size:140px; padding-inline:8px; }
+}
+@media(max-width:1200px) {
+  .site-navigation-header .consumer-header-inner { width:calc(100% - 32px); }
+}
+@media(max-width:360px) {
+  .site-navigation-header .mobile-menu-toggle .navigation-label { display:none; }
+}
 .consumer-discover-link { color: var(--accent-text); font-size: .85rem; white-space: nowrap; }
-.home-light-shell .consumer-navigation .summit-nav-link { position:relative; color:var(--accent-text); font-weight:700; }
-.summit-nav-link::after { content:''; position:absolute; bottom:1px; left:50%; width:26px; height:2px; border-radius:4px; background:#ed9c8e; transform:translateX(-50%); }
-.summit-nav-link:hover::after { background:var(--accent); }
 .music-event-shell, .music-event-shell .music-shell-body { background:#fff; }
 .music-event-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #eadede; border-radius:0; background:#fff9f8; color:#202027; padding:10px max(16px,calc((100vw - 1260px)/2)); }
 .music-event-shell :deep(.q-player-toggle) { background:#c91f27; color:#fff; }
@@ -155,38 +266,87 @@ onBeforeUnmount(() => {
   .music-event-shell :deep(.q-player .q-player-info) { flex:1; max-width:none; }
 }
 @media(min-width:1201px) {
-  .home-light-shell .consumer-header-inner {
-    display:var(--home-header-layout, flex);
+  .site-navigation-header .consumer-header-inner {
     width:calc(100% - 32px);
-    gap:0 12px;
-    grid-template-columns:auto minmax(0,1fr) auto;
-    grid-template-rows:calc(var(--home-header-height) - 50px) 50px;
+    max-width:1640px;
+    column-gap:clamp(12px, 1.4vw, 24px);
   }
-  .signed-in-home .consumer-header-inner { max-width:1400px; }
-  .home-light-shell .consumer-brand { grid-column:1; }
-  .home-light-shell .consumer-header-actions { grid-column:3; justify-self:end; flex-shrink:0; gap:10px; }
-  .home-light-shell .consumer-navigation {
-    grid-column:1 / -1;
-    grid-row:2;
+  .site-navigation-header .consumer-navigation {
+    position:relative;
+    flex:1;
+    min-width:0;
     justify-content:center;
-    gap:clamp(9px,calc(2vw - 15px),16px);
+    gap:24px;
+  }
+  .site-navigation-header .consumer-navigation > a { flex:none; white-space:nowrap; }
+  .site-navigation-header .consumer-navigation > .site-nav-hidden {
+    position:absolute;
+    inset-inline-end:0;
+    visibility:hidden;
+    pointer-events:none;
   }
 }
-@media(min-width:1440px) {
-  .home-light-shell .consumer-navigation { min-width:0; gap:8px; }
-  .home-light-shell .consumer-navigation a { font-size:15px; white-space:normal; text-align:center; line-height:1.3; }
+.site-nav-more { position:relative; flex:none; }
+.site-nav-more-button {
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  min-height:36px;
+  padding:0 12px;
+  border:1px solid var(--line);
+  border-radius:20px;
+  color:var(--ink);
+  white-space:nowrap;
+  font-size:14px;
 }
-@media(min-width:1201px) and (max-width:1439px) {
-  .home-light-shell { --home-header-layout:grid; --home-header-height:116px; }
+.site-nav-more-button:hover, .site-nav-more-button[aria-expanded="true"] { background:var(--accent-soft); }
+.site-nav-chevron {
+  width:6px;
+  height:6px;
+  border:solid currentColor;
+  border-width:0 1px 1px 0;
+  transform:translateY(-2px) rotate(45deg);
+}
+.site-nav-menu {
+  position:absolute;
+  top:calc(100% + 8px);
+  inset-inline-end:0;
+  min-width:180px;
+  padding:6px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:#fffaf8;
+  box-shadow:0 12px 28px #44221119;
+}
+.site-nav-menu a { display:block; padding:9px 12px; border-radius:7px; font-size:14px; }
+.site-nav-menu a:hover, .site-nav-menu a.is-active { background:var(--accent-soft); }
+
+@media(max-width:1200px) {
+  .site-navigation-header .mobile-menu-toggle {
+    display:inline-flex;
+    align-items:center;
+    gap:5px;
+    width:auto;
+    padding-inline:9px;
+    border-radius:20px;
+    flex:none;
+    white-space:nowrap;
+    font-size:12px;
+  }
 }
 @media(max-width:480px) {
-  .home-light-shell .consumer-header-inner,
-  .home-light-shell .consumer-header-actions { gap:5px; }
-  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login) { width:38px; padding:0; }
-  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login-icon) { display:block; width:17px; height:17px; }
-  html[lang="en"] .home-light-shell .consumer-header-actions :deep(.account-login-label) { display:none; }
+  .site-navigation-header .consumer-header-inner,
+  .site-navigation-header .consumer-header-actions { gap:5px; }
+  .site-navigation-header .consumer-header-actions :deep(.account-login) { width:38px; padding:0; }
+  .site-navigation-header .consumer-header-actions :deep(.account-login-icon) { display:block; width:17px; height:17px; }
+  .site-navigation-header .consumer-header-actions :deep(.account-login-label) { display:none; }
 }
 .consumer-shell .workspace.photo-workspace { max-width:none; padding:0; }
+.consumer-shell.account-shell { background: #fff; }
+.consumer-shell.orders-shell { background: #f5f3ef; }
+.consumer-shell:is(.account-shell, .orders-shell) .consumer-header { background: #fff; }
+.consumer-shell.account-shell .workspace { max-width: 1280px; }
+.consumer-shell.orders-shell .workspace { max-width: 1320px; }
 .discover-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #e8e8ed; border-radius:0; padding:12px max(24px, calc((100vw - 1600px) / 2)); gap:16px; background:#fffffff7; color:#252529; box-shadow:0 -4px 20px #00000005; }
 .discover-shell :deep(.q-player-info) { flex:initial; width:210px; max-width:210px; }
 .discover-shell :deep(.q-player-info > strong) { font-weight:600; }

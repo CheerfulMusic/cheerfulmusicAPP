@@ -3,8 +3,10 @@ package com.qingfeng.music.server.operations;
 import com.qingfeng.music.operations.EditorialCatalog;
 import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.server.web.AudioResponse;
+import com.qingfeng.music.server.web.RecommendationOssRedirect;
 import java.time.Instant;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -15,6 +17,8 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MultipartFile;
@@ -40,6 +44,7 @@ public class OperationsController {
     private final OperationsCatalog catalog;
     private final PaymentOperationsView payments;
     private final Optional<EditorialUploads> uploads;
+    private final RecommendationOssRedirect sampleMedia;
 
     private final Optional<DistributionPayments> distributionPayments;
     private final ObjectProvider<DistributionOperationsBackend> acceptance;
@@ -47,7 +52,7 @@ public class OperationsController {
     OperationsController(OpsStaff staff, EditorialService editorial, OperationsCatalog catalog,
                          PaymentOperationsView payments, Optional<DistributionPayments> distributionPayments,
                          ObjectProvider<DistributionOperationsBackend> acceptance,
-                         Optional<EditorialUploads> uploads) {
+                         Optional<EditorialUploads> uploads, RecommendationOssRedirect sampleMedia) {
         this.distributionPayments = distributionPayments;
         this.acceptance = acceptance;
         this.staff = staff;
@@ -55,6 +60,7 @@ public class OperationsController {
         this.catalog = catalog;
         this.payments = payments;
         this.uploads = uploads;
+        this.sampleMedia = sampleMedia;
     }
 
     record Session(OpsStaff.Profile employee, String csrfToken, boolean distributionAcceptance) {}
@@ -92,7 +98,7 @@ public class OperationsController {
             @RequestParam(defaultValue = "") @Size(max = 100) String q,
             @RequestParam(defaultValue = "") @Size(max = 80) String placement) {
         if (!staff.require(authentication).canViewContent()) throw forbidden();
-        return catalog.search(q, placement).stream().map(EditorialUploads::forAdmin).toList();
+        return catalog.search(q, placement).stream().map(OperationsCatalog::forAdmin).toList();
     }
 
     @PostMapping("/catalog/resolve")
@@ -100,7 +106,20 @@ public class OperationsController {
             @RequestBody @Size(max = 64) List<com.qingfeng.music.operations.EditorialCatalog.TrackRef> refs) {
         if (!staff.require(authentication).canViewContent()) throw forbidden();
         return refs.stream().filter(ref -> ref != null && ref.source() != null && ref.id() != null && ref.id().length() <= 64)
-                .flatMap(ref -> catalog.find(ref).stream()).map(EditorialUploads::forAdmin).toList();
+                .flatMap(ref -> catalog.find(ref).stream()).map(OperationsCatalog::forAdmin).toList();
+    }
+
+    @GetMapping("/catalog/samples/{id}/cover")
+    ResponseEntity<?> previewSampleCover(Authentication authentication, HttpServletRequest request,
+                                         @PathVariable @Pattern(regexp = "[a-z0-9-]{1,64}") String id) {
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
+        String path = catalog.sampleCoverPath(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var destination = sampleMedia.destination(path, request.getMethod(), false);
+        if (destination.isPresent()) return AudioResponse.redirect(destination.get());
+        var file = new ClassPathResource("static" + path);
+        return file.isReadable() ? ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(file)
+                : ResponseEntity.notFound().build();
     }
 
     @PostMapping(value = "/catalog/uploads", consumes = "multipart/form-data")
@@ -190,7 +209,17 @@ public class OperationsController {
             @RequestParam @Min(0) long expectedDraftRevision, @RequestParam @Min(0) long expectedPublishedVersion,
             @RequestParam(required = false) @Min(0) Long targetVersion) {
         if (!staff.require(authentication).canPublish()) throw forbidden();
-        return editorial.checkPublication(key, expectedDraftRevision, expectedPublishedVersion, targetVersion);
+        var review = editorial.checkPublication(key, expectedDraftRevision, expectedPublishedVersion, targetVersion);
+        return new EditorialService.PublicationReview(review.publishedVersion(), review.targetVersion(), review.enabled(),
+                review.checkedAt(), adminReview(review.invited()), adminReview(review.guest()), review.error());
+    }
+
+    private static EditorialService.AudienceReview adminReview(EditorialService.AudienceReview audience) {
+        if (audience == null) return null;
+        var entries = audience.entries().stream().map(entry -> new EditorialService.ReviewEntry(entry.ref(),
+                entry.title(), entry.audio(), OperationsCatalog.adminCover(entry.ref(), entry.cover()), entry.jump(),
+                entry.visible())).toList();
+        return new EditorialService.AudienceReview(entries, audience.fallback(), audience.empty());
     }
 
     @PostMapping({"/placements/{key}/publish", "/placements/{key}/restore"})

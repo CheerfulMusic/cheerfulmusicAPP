@@ -23,7 +23,8 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.web.multipart.MultipartFile;
 
 final class EditorialUploads {
-    static final long MAX_AUDIO_BYTES = 20L * 1024 * 1024;
+    private static final int MAX_AUDIO_MB = 80;
+    private static final long MAX_AUDIO_BYTES = MAX_AUDIO_MB * 1024L * 1024;
     private static final int PAGE_SIZE = 30;
     private static final String COLUMNS = "id,title,artist,lyrics,storage_key,uploaded_by,uploaded_at,";
     private static final RowMapper<Song> MAPPER = (result, row) -> new Song(
@@ -229,7 +230,7 @@ final class EditorialUploads {
         String name = file.getOriginalFilename();
         String extension = name == null || !name.contains(".") ? "" : name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         if (!List.of("mp3", "mp4", "wav").contains(extension) || file.isEmpty() || file.getSize() > MAX_AUDIO_BYTES)
-            throw Failure.bad("请选择 20 MB 以内的 MP3、MP4 或 WAV 文件");
+            throw Failure.bad("请选择 " + MAX_AUDIO_MB + " MB 以内的 MP3、MP4 或 WAV 文件");
         if (!files.ossAvailable() || !cdn.enabled())
             throw Failure.unavailable("歌曲上传需要配置 OSS 和媒体 CDN");
         var existing = find(id.toString());
@@ -258,7 +259,7 @@ final class EditorialUploads {
     private MediaFileStore.Saved store(MultipartFile file, String extension) throws IOException {
         try {
             if (!extension.equals("mp4")) {
-                try (var input = file.getInputStream()) { return files.saveToOss(input); }
+                try (var input = file.getInputStream()) { return files.saveToOss(input, MAX_AUDIO_BYTES); }
             }
             Files.createDirectories(staging);
             Path source = Files.createTempFile(staging, "editorial-", ".mp4");
@@ -267,7 +268,7 @@ final class EditorialUploads {
                 try {
                     file.transferTo(source);
                     extractAudio(source, output);
-                    try (var input = Files.newInputStream(output)) { return files.saveToOss(input); }
+                    try (var input = Files.newInputStream(output)) { return files.saveToOss(input, MAX_AUDIO_BYTES); }
                 } finally { Files.deleteIfExists(output); }
             } finally { Files.deleteIfExists(source); }
         } catch (DomainException invalid) {
@@ -284,7 +285,7 @@ final class EditorialUploads {
             process = new ProcessBuilder(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y",
                     "-protocol_whitelist", "file", "-f", "mov", "-i", source.toString(),
                     "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", "libmp3lame", "-q:a", "2",
-                    "-fs", Long.toString(MAX_AUDIO_BYTES), "-f", "mp3", output.toString())
+                    "-fs", Long.toString(MAX_AUDIO_BYTES + 1), "-f", "mp3", output.toString())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         } catch (IOException missing) {
             throw Failure.unavailable("MP4 音轨提取暂不可用，请确认已配置 FFmpeg");
@@ -292,7 +293,7 @@ final class EditorialUploads {
         try {
             if (!process.waitFor(90, TimeUnit.SECONDS) || process.exitValue() != 0 || Files.size(output) <= 128)
                 throw Failure.bad("MP4 没有可用音轨或文件已损坏");
-            if (Files.size(output) >= MAX_AUDIO_BYTES) throw Failure.bad("提取后的音频超过 20 MB");
+            if (Files.size(output) > MAX_AUDIO_BYTES) throw Failure.bad("提取后的音频超过 " + MAX_AUDIO_MB + " MB");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IOException("MP4 audio extraction interrupted", interrupted);

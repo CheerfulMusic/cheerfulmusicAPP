@@ -280,7 +280,18 @@ export default {
   server: { host: '127.0.0.1', port: 5173, strictPort: true, cors: false,
     allowedHosts: ['127.0.0.1', 'localhost'], fs: { strict: true, allow: [frontendRoot] },
     proxy: {
-      ...(developmentFeatures ? { '^/api/app/(?:agent|music-videos|works/[^/?]+/shares/[^/?]+/video)(?:/|[?]|$)': { target, changeOrigin: true } } : {}),
+      ...(developmentFeatures ? {
+        '^/api/app/(?:agent|music-videos|works/[^/?]+/shares/[^/?]+/video)(?:/|[?]|$)': { target, changeOrigin: true },
+        // The loopback Java process does not have the published songs' media files.
+        '^/api/songs/[A-Za-z0-9_-]{43}/(?:audio|cover|thumbnail[.]png)(?:[?]|$)': {
+          target: gateway.upstream, changeOrigin: true, secure: true,
+          configure(proxy) {
+            proxy.on('proxyReq', outgoing => {
+              for (const name of ['cookie', 'authorization', 'origin', 'referer']) outgoing.removeHeader(name);
+            });
+          }
+        }
+      } : {}),
       '^/api/public/auth/native(?:/|[?]|$)': production,
       '^/api/app(?:/|[?]|$)': production,
       '^/api/public/(?!(?:auth|session|csrf|invite)(?:/|[?]|$))': production,

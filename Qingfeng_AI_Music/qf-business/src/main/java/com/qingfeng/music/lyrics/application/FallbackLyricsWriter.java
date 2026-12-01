@@ -13,6 +13,8 @@ public final class FallbackLyricsWriter implements LyricsWriter {
     private static final System.Logger LOG = System.getLogger(FallbackLyricsWriter.class.getName());
     private static final Set<String> SAFE_FAILURES = Set.of("LYRICS_PROVIDER_CONNECT_FAILED", "LYRICS_PROVIDER_REJECTED",
         "LYRICS_RESPONSE_INVALID", "LYRICS_RESPONSE_FORMAT", "LYRICS_RESPONSE_TRUNCATED", "LYRICS_STRUCTURE_MISMATCH");
+    private static final Set<String> BEFORE_ACCEPTANCE_FAILURES = Set.of(
+        "AI_PROVIDER_RATE_LIMITED", "LYRICS_PROVIDER_REJECTED", "LYRICS_PROVIDER_CONNECT_FAILED");
     private static final Duration MINIMUM_BACKUP_TIME = Duration.ofSeconds(30);
     private final LyricsWriter primary;
     private final LyricsWriter backup;
@@ -67,7 +69,9 @@ public final class FallbackLyricsWriter implements LyricsWriter {
     }
 
     @Override public Map<Integer, String> repairSections(SectionRepair request) {
-        if (backup.source().equals(request.draft().source())) return backup.repairSections(request);
+        if (java.util.Objects.equals(backup.source(), request.draft().source())
+                || backup instanceof FallbackLyricsWriter && !java.util.Objects.equals(primary.source(), request.draft().source()))
+            return backup.repairSections(request);
         return primary.repairSections(request);
     }
 
@@ -82,7 +86,7 @@ public final class FallbackLyricsWriter implements LyricsWriter {
                 return writeWithSource(primary, write);
             } catch (DomainException error) {
                 boolean eligible = beforeAcceptanceOnly
-                    ? Set.of("AI_PROVIDER_RATE_LIMITED","LYRICS_PROVIDER_REJECTED","LYRICS_PROVIDER_CONNECT_FAILED").contains(error.code())
+                    ? beforeAcceptanceFailure(error)
                     : SAFE_FAILURES.contains(error.code());
                 if (!eligible || !canSwitch.getAsBoolean() || !backup.isConfigured()
                         || !LyricsRequestBudget.hasRemaining(MINIMUM_BACKUP_TIME)) throw error;
@@ -91,6 +95,10 @@ public final class FallbackLyricsWriter implements LyricsWriter {
                 return writeWithSource(backup, write);
             }
         }
+    }
+
+    static boolean beforeAcceptanceFailure(DomainException error) {
+        return BEFORE_ACCEPTANCE_FAILURES.contains(error.code());
     }
 
     private Draft writeWithSource(LyricsWriter writer, Function<LyricsWriter, Draft> write) {

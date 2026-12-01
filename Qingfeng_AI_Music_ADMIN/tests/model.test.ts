@@ -14,6 +14,16 @@ test('uses the public site for published song artwork and audio on the hosted ad
   assert.equal(publicSongMediaUrl(cdnCover, 'admin.cheerfulmusic.com'), cdnCover)
 })
 
+test('uses the public media origin for summit sample covers and audio without moving other samples', () => {
+  const cover = '/media/recommendations/nyc-summit-avenue-at-4-am-artwork-07a702c75de4-cover.jpg'
+  const audio = '/media/recommendations/nyc-summit-avenue-at-4-am-e7d2c4adf8bc-original.mp3'
+  assert.equal(publicSongMediaUrl(cover, 'admin.cheerfulmusic.com'), 'https://cheerfulmusic.com' + cover)
+  assert.equal(publicSongMediaUrl(audio + '?v=1', 'admin.cheerfulmusic.com'), 'https://cheerfulmusic.com' + audio + '?v=1')
+  assert.equal(publicSongMediaUrl(cover, 'localhost'), cover)
+  const other = '/media/recommendations/summer-on-repeat-d8a226ab9537-cover.jpg'
+  assert.equal(publicSongMediaUrl(other, 'admin.cheerfulmusic.com'), other)
+})
+
 test('moves a row without changing the original and ignores invalid moves', () => {
   const items = ['a', 'b', 'c']
   assert.deepEqual(move(items, 0, 2), ['b', 'c', 'a'])

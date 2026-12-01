@@ -5,8 +5,6 @@ import com.qingfeng.music.lyrics.application.LyricsWriter;
 import com.qingfeng.music.settings.CreativePlan;
 import com.qingfeng.music.work.api.WorkApi;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
@@ -34,26 +32,7 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
     static HttpClient newClient(String proxyUrl) {
         var builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NEVER);
-        if (!proxyUrl.isBlank()) {
-            var proxy = parseProxy(proxyUrl);
-            builder.proxy(ProxySelector.of(new InetSocketAddress(proxy.getHost(), proxy.getPort())));
-        }
-        return builder.build();
-    }
-
-    private static URI parseProxy(String proxyUrl) {
-        final URI proxy;
-        try { proxy = URI.create(proxyUrl.trim()); }
-        catch (IllegalArgumentException invalid) { throw invalidProxy(); }
-        if (!"http".equalsIgnoreCase(proxy.getScheme()) || proxy.getHost() == null ||
-            proxy.getPort() < 1 || proxy.getPort() > 65535 || proxy.getUserInfo() != null ||
-            !proxy.getPath().isEmpty() || proxy.getQuery() != null || proxy.getFragment() != null)
-            throw invalidProxy();
-        return proxy;
-    }
-
-    private static IllegalArgumentException invalidProxy() {
-        return new IllegalArgumentException("OpenAI lyrics proxy must be http://host:port");
+        return LyricsHttpTransport.configureProxy(builder, proxyUrl, "OpenAI").build();
     }
 
     // 可注入传输用于离线协议验证，应用配置不接受任意第三方端点。

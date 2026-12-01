@@ -2,6 +2,7 @@ package com.qingfeng.music.server.lyrics;
 
 import com.qingfeng.music.lyrics.playback.*;
 import com.qingfeng.music.common.exception.DomainException;
+import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.hotsong.RecommendationSamples;
 import com.qingfeng.music.usage.UsageBudget;
 import java.sql.Timestamp;
@@ -25,6 +26,12 @@ public final class LyricsPreparation {
     private final int dailyLimit;
     private final boolean transcriptionFallback;
     private volatile Boolean schemaReady;
+    private volatile Boolean candidateSchemaReady;
+    private final Map<String,AudioTranscriptionProvider> fallbackProviders=new HashMap<>();
+    private java.util.function.BiFunction<String,String,MediaApi.Content> archivedAudio;
+    private java.util.function.BiFunction<String,String,String> archivedAudioUrl;
+    private boolean modelTimestampsApproved;
+    private double dailySeconds=7200;
     public LyricsPreparation(JdbcTemplate db,TransactionTemplate tx,PlaybackLyricsRepository timelines,
             LyricsTimingProvider original,AudioTranscriptionProvider transcription,int dailyLimit) {
         this(db,tx,timelines,original,transcription,dailyLimit,true);
@@ -35,19 +42,39 @@ public final class LyricsPreparation {
         this.dailyLimit=Math.max(0,Math.min(dailyLimit,200));
         this.transcriptionFallback=transcriptionFallback;
     }
+    public LyricsPreparation withFallbackProviders(Collection<AudioTranscriptionProvider> providers) {
+        for(var provider:providers)if(provider.isConfigured())fallbackProviders.put(provider.providerId(),provider);
+        return this;
+    }
+    public LyricsPreparation withArchivedAudio(java.util.function.BiFunction<String,String,MediaApi.Content> reader) {
+        archivedAudio=reader;return this;
+    }
+    public LyricsPreparation withArchivedAudioUrl(java.util.function.BiFunction<String,String,String> reader) {
+        archivedAudioUrl=reader;return this;
+    }
+    public LyricsPreparation withDailySeconds(double limit) { dailySeconds=Math.max(0,Math.min(limit,86400));return this; }
+    public LyricsPreparation withModelTimestampsApproved(boolean approved) { modelTimestampsApproved=approved;return this; }
+    private AudioTranscriptionProvider fallback(Job job) {
+        return transcription.providerId().equals(job.fallback())?transcription:fallbackProviders.get(job.fallback());
+    }
     public boolean schemaAvailable() {
-        if(schemaReady==null) {
-            schemaReady=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection->{
-                var metadata=connection.getMetaData();
-                for(String table:List.of("lyrics_preparation_job","lyrics_preparation_control")) {
-                    try(var tables=metadata.getTables(connection.getCatalog(),connection.getSchema(),table,new String[]{"TABLE"})) {
-                        if(!tables.next())return false;
-                    }
+        if(schemaReady==null) schemaReady=hasTables("lyrics_preparation_job","lyrics_preparation_control");
+        return schemaReady && ("kie".equals(transcription.providerId()) || hasCandidateSchema());
+    }
+    private boolean hasCandidateSchema() {
+        if(candidateSchemaReady==null) candidateSchemaReady=hasTables("lyrics_preparation_candidate");
+        return candidateSchemaReady;
+    }
+    private boolean hasTables(String... names) {
+        return Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection->{
+            var metadata=connection.getMetaData();
+            for(String table:names) {
+                try(var tables=metadata.getTables(connection.getCatalog(),connection.getSchema(),table,new String[]{"TABLE"})) {
+                    if(!tables.next())return false;
                 }
-                return true;
-            }));
-        }
-        return schemaReady;
+            }
+            return true;
+        }));
     }
     public boolean enqueueInteractive(String owner,PlaybackLyricsRepository.Source source,String request,UsageBudget budget) {
         if(!schemaAvailable())return false;
@@ -69,12 +96,15 @@ public final class LyricsPreparation {
             budget.reserve(owner,work,reservation,UsageBudget.Kind.TIMING);
             stageTimeline(asset,work,request,timeline.isPresent());
             if(jobs.isEmpty())insertJob(key(asset),asset,work,null,source.audioUrl(),source.providerTaskId(),request);
-            else db.update("""
-                    UPDATE lyrics_preparation_job SET state='PENDING',mode='ORIGINAL',request_key=?,
+            else {
+                db.update("""
+                    UPDATE lyrics_preparation_job SET state='PENDING',mode=?,request_key=?,
                         audio_url=?,original_task_id=?,external_task_id=NULL,poll_failures=0,result_json=NULL,
                         lease_token=NULL,lease_until=NULL,error_code=NULL,next_attempt_at=CURRENT_TIMESTAMP,
                         updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND state='FAILED'
-                    """,request,source.audioUrl(),source.providerTaskId(),key(asset));
+                    """,source.providerTaskId()==null?"TRANSCRIBE":"ORIGINAL",request,source.audioUrl(),source.providerTaskId(),key(asset));
+                enrichJob(key(asset),asset,source.providerTaskId());
+            }
         });
         return true;
     }
@@ -86,6 +116,18 @@ public final class LyricsPreparation {
     }
     /** A bounded scan covers old public songs and new audio versions after successful archive. */
     public int enqueueArchived(int limit) { return enqueueArchived(limit,null); }
+    /** Archive callbacks share admission and visibility checks with the recovery scan. */
+    public void enqueueTask(String task) {
+        if(!schemaAvailable())return;
+        var rows=db.queryForList("""
+                SELECT m.id,m.work_id,g.provider_task_id,COALESCE(m.source_audio_url,g.audio_url) AS audio
+                FROM media_asset m JOIN generation_task g ON g.id=m.generation_task_id
+                WHERE g.id=? AND g.status='SUCCEEDED' AND m.origin='GENERATED'
+                  AND COALESCE(m.source_audio_url,g.audio_url) IS NOT NULL
+                """,task);
+        for(var row:rows)enqueue(key((String)row.get("id")),(String)row.get("id"),(String)row.get("work_id"),null,
+                (String)row.get("audio"),(String)row.get("provider_task_id"));
+    }
     public int enqueueNewAndPublished(int limit) {
         return enqueueNew(limit,true);
     }
@@ -157,6 +199,19 @@ public final class LyricsPreparation {
                 INSERT INTO lyrics_preparation_job(source_key,asset_id,work_id,sample_id,audio_url,original_task_id,mode,state,request_key,next_attempt_at)
                 VALUES(?,?,?,?,?,?,?,'PENDING',?,CURRENT_TIMESTAMP)
                 """,source,asset,work,sample,audio,task,task==null?"TRANSCRIBE":"ORIGINAL",request);
+        enrichJob(source,asset,task);
+    }
+    private void enrichJob(String source,String asset,String task) {
+        if(!hasCandidateSchema())return;
+        db.update("""
+                UPDATE lyrics_preparation_job SET
+                    frozen_lyrics=(SELECT g.lyrics FROM generation_task g JOIN media_asset m ON m.generation_task_id=g.id WHERE m.id=?),
+                    source_provider=(SELECT g.provider FROM generation_task g JOIN media_asset m ON m.generation_task_id=g.id WHERE m.id=?),
+                    duration_s=(SELECT m.duration_s FROM media_asset m WHERE m.id=?),
+                    fallback_provider=?,alignment_text=NULL,alignment_attempts=0,recognition_attempts=0
+                WHERE source_key=?
+                """,asset,asset,asset,transcription.providerId(),source);
+        if(task==null&&transcription.supportsAlignment())db.update("UPDATE lyrics_preparation_job SET mode='ALIGN' WHERE source_key=? AND frozen_lyrics IS NOT NULL AND frozen_lyrics<>''",source);
     }
     private void lock(){db.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='TIMING' FOR UPDATE",String.class);}
     private boolean visible(String work,String asset){return !db.queryForList("""
@@ -165,18 +220,29 @@ public final class LyricsPreparation {
             WHERE m.id=? AND m.work_id=? AND w.deleted_at IS NULL AND a.deleted_at IS NULL
             """,asset,work).isEmpty();}
     record Job(String source,String asset,String work,String sample,String audio,String task,String mode,String state,
-               String request,String external,int attempts,String token) {}
+               String request,String external,int attempts,String token,String lyrics,String alignment,String fallback,
+               double duration,int alignAttempts,int recognitionAttempts) {}
     private Optional<Job> claim() {
         return tx.execute(status->{
             lock();
+            boolean candidates=hasCandidateSchema();
             // A lost submission cannot be retried. Known external tasks can safely resume polling.
-            db.update("UPDATE lyrics_preparation_job SET state='UNKNOWN',error_code='SUBMISSION_UNKNOWN',lease_token=NULL,lease_until=NULL WHERE state='SUBMITTING' AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)");
+            db.update("""
+                    UPDATE lyrics_preparation_job SET state=CASE WHEN external_task_id IS NULL THEN 'UNKNOWN' ELSE 'POLLING' END,
+                    error_code=CASE WHEN external_task_id IS NULL THEN 'SUBMISSION_UNKNOWN' ELSE NULL END,
+                    lease_token=NULL,lease_until=NULL WHERE state='SUBMITTING' AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
+                    """);
             db.update("""
                     UPDATE lyrics_preparation_job SET state=CASE WHEN external_task_id IS NULL THEN 'UNKNOWN' ELSE 'POLLING' END,
                         error_code=CASE WHEN external_task_id IS NULL THEN 'MISSING_EXTERNAL_TASK' ELSE error_code END,
                         lease_token=NULL,lease_until=NULL WHERE state='READING' AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
                     """);
-            db.update("UPDATE lyrics_preparation_job SET state='UNKNOWN',error_code='PROVIDER_WAIT_EXPIRED' WHERE state='POLLING' AND last_submit_at<?",Timestamp.from(Instant.now().minusSeconds(1800)));
+            if(candidates) {
+                var routes=new HashMap<>(fallbackProviders);
+                routes.put(transcription.providerId(),transcription);
+                routes.forEach((id,provider)->db.update("UPDATE lyrics_preparation_job SET state='UNKNOWN',error_code='PROVIDER_WAIT_EXPIRED' WHERE state='POLLING' AND fallback_provider=? AND last_submit_at<?",
+                        id,Timestamp.from(Instant.now().minusSeconds(Math.max(300,Math.min(21600,provider.resultWaitSeconds()))))));
+            } else db.update("UPDATE lyrics_preparation_job SET state='UNKNOWN',error_code='PROVIDER_WAIT_EXPIRED' WHERE state='POLLING' AND last_submit_at<?",Timestamp.from(Instant.now().minusSeconds(1800)));
             db.update("""
                     UPDATE media_lyrics_timeline SET state='UNKNOWN',updated_at=CURRENT_TIMESTAMP
                     WHERE state IN ('PREPARING','FETCHING') AND asset_id IN
@@ -185,49 +251,96 @@ public final class LyricsPreparation {
             // Waiting for a known result does not hold a worker slot between polls.
             if(db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_job WHERE state IN ('SUBMITTING','READING')",Integer.class)>0)return Optional.empty();
             boolean canTranscribe=transcription.isConfigured();
+            boolean anyTranscription=canTranscribe||candidates&&!fallbackProviders.isEmpty();
+            String fields=candidates?"frozen_lyrics,alignment_text,fallback_provider,duration_s,alignment_attempts,recognition_attempts"
+                    :"NULL,NULL,'kie',0,0,0";
             var rows=db.query("""
-                    SELECT source_key,asset_id,work_id,sample_id,audio_url,original_task_id,mode,state,request_key,external_task_id,attempts
+                    SELECT source_key,asset_id,work_id,sample_id,audio_url,original_task_id,mode,state,request_key,external_task_id,attempts,%s
                     FROM lyrics_preparation_job WHERE next_attempt_at<=CURRENT_TIMESTAMP AND
                         ((state='POLLING' AND ?=TRUE)
-                         OR (state='PENDING' AND ((mode='ORIGINAL' AND ?=TRUE) OR (mode='TRANSCRIBE' AND ?=TRUE))))
+                         OR (state='PENDING' AND ((mode='ORIGINAL' AND ?=TRUE) OR (mode IN ('TRANSCRIBE','ALIGN','ALIGN_REPAIR') AND ?=TRUE))))
                     ORDER BY CASE WHEN state='POLLING' THEN 0 ELSE 1 END,created_at,source_key LIMIT 1 FOR UPDATE
-                    """,(r,n)->new Job(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getInt(11),UUID.randomUUID().toString()),
-                    canTranscribe,original.isConfigured(),canTranscribe);
+                    """.formatted(fields),(r,n)->new Job(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getInt(11),UUID.randomUUID().toString(),
+                    r.getString(12),r.getString(13),r.getString(14),r.getDouble(15),r.getInt(16),r.getInt(17)),
+                    anyTranscription,original.isConfigured()||(candidates&&transcriptionFallback&&canTranscribe),anyTranscription);
             if(rows.isEmpty())return Optional.empty();var job=rows.get(0);
             if(job.asset()!=null&&(!visible(job.work(),job.asset())||!timelines.find(job.asset()).map(s->job.request().equals(s.requestKey())).orElse(false))) {
                 db.update("UPDATE lyrics_preparation_job SET state='CANCELLED',error_code='AUDIO_UNAVAILABLE' WHERE source_key=?",job.source());return Optional.empty();
             }
             boolean poll=job.state().equals("POLLING");
+            var provider=fallback(job);
+            if(!job.mode().equals("ORIGINAL")&&(provider==null||!provider.isConfigured())) {
+                rescheduleUnclaimed(job,"UNKNOWN","FALLBACK_PROVIDER_CHANGED");
+                return Optional.empty();
+            }
             if(!poll) {
-                int used=db.queryForObject("SELECT COALESCE(SUM(attempts),0) FROM lyrics_preparation_job WHERE last_submit_at>=?",Integer.class,Timestamp.from(LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant()));
+                var today=Timestamp.from(LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant());
+                int used=candidates?db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_candidate WHERE created_at>=?",Integer.class,today)
+                        :db.queryForObject("SELECT COALESCE(SUM(attempts),0) FROM lyrics_preparation_job WHERE last_submit_at>=?",Integer.class,today);
                 if(used>=dailyLimit)return Optional.empty();
+                if(candidates&&!job.mode().equals("ORIGINAL")) {
+                    double spent=db.queryForObject("SELECT COALESCE(SUM(audio_seconds),0) FROM lyrics_preparation_candidate WHERE created_at>=?",Double.class,today);
+                    if(spent+job.duration()>dailySeconds)return Optional.empty();
+                }
             }
             db.update("""
                     UPDATE lyrics_preparation_job SET state=?,lease_token=?,lease_until=?,updated_at=CURRENT_TIMESTAMP,
                       attempts=attempts+?,last_submit_at=CASE WHEN ?=1 THEN CURRENT_TIMESTAMP ELSE last_submit_at END WHERE source_key=?
                     """,poll?"READING":"SUBMITTING",job.token(),Timestamp.from(Instant.now().plusSeconds(CLAIM_SECONDS)),poll?0:1,poll?0:1,job.source());
+            if(candidates&&!poll) {
+                boolean nativeTiming=job.mode().equals("ORIGINAL");
+                db.update("INSERT INTO lyrics_preparation_candidate(source_key,attempt,stage,provider,state,audio_seconds) VALUES(?,?,?,?,'SUBMITTING',?)",
+                        job.source(),job.attempts()+1,job.mode(),nativeTiming?"native":job.fallback(),nativeTiming?0:job.duration());
+                if(job.mode().startsWith("ALIGN"))db.update("UPDATE lyrics_preparation_job SET alignment_attempts=alignment_attempts+1 WHERE source_key=?",job.source());
+                if(job.mode().equals("TRANSCRIBE"))db.update("UPDATE lyrics_preparation_job SET recognition_attempts=recognition_attempts+1 WHERE source_key=?",job.source());
+            }
             return Optional.of(job);
         });
     }
+    private void rescheduleUnclaimed(Job job,String state,String error) {
+        db.update("UPDATE lyrics_preparation_job SET state=?,error_code=?,updated_at=CURRENT_TIMESTAMP WHERE source_key=?",state,error,job.source());
+        if(job.asset()!=null)db.update("UPDATE media_lyrics_timeline SET state=?,updated_at=CURRENT_TIMESTAMP WHERE asset_id=? AND request_key=? AND state IN ('PREPARING','FETCHING')",state,job.asset(),job.request());
+    }
     public void processOnce() {
         var next=claim();if(next.isEmpty())return;var job=next.get();
+        var provider=fallback(job);
         try {
             if(job.state().equals("POLLING")) {
-                var result=transcription.poll(job.external());
+                var result=provider.poll(job.external());
                 db.update("UPDATE lyrics_preparation_job SET poll_failures=0 WHERE source_key=? AND lease_token=?",job.source(),job.token());
-                if(result.state().equals("PENDING"))reschedule(job,"POLLING",null,10);
-                else if(result.state().equals("FAILED"))rejected(job,"TRANSCRIPTION_FAILED");
-                else if(result.state().equals("REVIEW"))finish(job,"REVIEW",List.of());
-                else finish(job,result.state(),result.words());
+                acceptResult(job,provider,result);
             } else if(job.mode().equals("ORIGINAL")) {
                 String sourceQueue=db.queryForObject("""
                     SELECT g.provider FROM media_asset m JOIN generation_task g ON g.id=m.generation_task_id
                     WHERE m.id=? AND m.work_id=? AND g.provider_task_id=?
                     """,String.class,job.asset(),job.work(),job.task());
-                var words=original.fetch(sourceQueue,job.task(),job.audio());finish(job,PlaybackLyrics.lines(words).isEmpty()?"EMPTY":"READY",words);
+                if(hasCandidateSchema() && (!original.isConfigured() || !original.supportsQueue(sourceQueue))) {
+                    rejected(job,"NATIVE_PROVIDER_UNAVAILABLE");
+                    return;
+                }
+                var words=original.fetch(sourceQueue,job.task(),job.audio());
+                saveCandidate(job,new AudioTranscriptionProvider.Result("READY",words));
+                if(hasCandidateSchema()&&transcriptionFallback&&provider!=null&&provider.isConfigured()
+                        &&(PlaybackLyrics.lines(words).isEmpty()||job.duration()>0&&!LyricsTimingQuality.validTimes(words,job.duration()))) {
+                    rejected(job,"NATIVE_TIMING_UNAVAILABLE");
+                } else finish(job,PlaybackLyrics.lines(words).isEmpty()?"EMPTY":"READY",words);
             } else {
-                String external=transcription.submit(job.audio());
-                db.update("UPDATE lyrics_preparation_job SET external_task_id=?,state='POLLING',lease_token=NULL,lease_until=NULL,next_attempt_at=?,updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND lease_token=?",external,Timestamp.from(Instant.now().plusSeconds(10)),job.source(),job.token());
+                String url=job.audio();
+                if(provider.usesTranscriptMatching()) {
+                    if(archivedAudioUrl==null||job.asset()==null)throw new AudioTranscriptionProvider.Rejected("ARCHIVED_AUDIO_URL_REQUIRED");
+                    url=archivedAudioUrl.apply(job.work(),job.asset());
+                }
+                var content=archivedAudio==null||job.asset()==null||!provider.supportsAlignment()?null:archivedAudio.apply(job.work(),job.asset());
+                String lyrics=job.mode().startsWith("ALIGN")?Objects.toString(job.alignment(),Objects.toString(job.lyrics(),""))
+                        :provider.usesTranscriptMatching()?Objects.toString(job.lyrics(),""):"";
+                var audio=new AudioTranscriptionProvider.Audio(url,lyrics,job.duration(),content==null?"audio/mpeg":content.contentType(),
+                        content==null?null:content.source()::open,AudioTranscriptionProvider.Audio.languageFor(job.lyrics()));
+                var result=provider.start(audio,id->{
+                    if(db.update("UPDATE lyrics_preparation_job SET external_task_id=? WHERE source_key=? AND lease_token=?",id,job.source(),job.token())!=1)
+                        throw new IllegalStateException("歌词任务租约已失效");
+                    if(hasCandidateSchema())db.update("UPDATE lyrics_preparation_candidate SET external_task_id=?,updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND attempt=?",id,job.source(),attempt(job));
+                });
+                acceptResult(job,provider,result);
             }
         }catch(AudioTranscriptionProvider.Rejected error){rejected(job,error.code);}
         catch(LyricsTimingProvider.Rejected error){rejected(job,"ORIGINAL_UNAVAILABLE");}
@@ -236,14 +349,66 @@ public final class LyricsPreparation {
                 int failures=db.queryForObject("SELECT poll_failures FROM lyrics_preparation_job WHERE source_key=?",Integer.class,job.source());
                 db.update("UPDATE lyrics_preparation_job SET poll_failures=poll_failures+1 WHERE source_key=? AND lease_token=?",job.source(),job.token());
                 reschedule(job,failures<4?"POLLING":"UNKNOWN","RESULT_READ_FAILED",30);
-            } else reschedule(job,"UNKNOWN","SUBMISSION_UNKNOWN",0);
+            } else {
+                boolean known=!db.queryForList("SELECT external_task_id FROM lyrics_preparation_job WHERE source_key=? AND lease_token=? AND external_task_id IS NOT NULL",job.source(),job.token()).isEmpty();
+                reschedule(job,known?"POLLING":"UNKNOWN",known?"RESULT_READ_FAILED":"SUBMISSION_UNKNOWN",known?30:0);
+            }
         }
+    }
+    private static int attempt(Job job) { return job.state().equals("POLLING")?job.attempts():job.attempts()+1; }
+    private void saveCandidate(Job job,AudioTranscriptionProvider.Result result) {
+        if(hasCandidateSchema())db.update("""
+                UPDATE lyrics_preparation_candidate SET state=?,candidate_json=?,words_json=?,updated_at=CURRENT_TIMESTAMP
+                WHERE source_key=? AND attempt=? AND EXISTS (SELECT 1 FROM lyrics_preparation_job WHERE source_key=? AND lease_token=?)
+                """,result.state(),result.candidate(),json.writeValueAsString(result.words()),job.source(),attempt(job),job.source(),job.token());
+    }
+    private void acceptResult(Job job,AudioTranscriptionProvider provider,AudioTranscriptionProvider.Result result) {
+        saveCandidate(job,result);
+        if(result.state().equals("PENDING")){reschedule(job,"POLLING",null,10);return;}
+        if(result.state().equals("FAILED")){rejected(job,"TRANSCRIPTION_FAILED");return;}
+        if(provider.usesTranscriptMatching()) {
+            if(!result.state().equals("READY")){finish(job,"REVIEW",List.of());return;}
+            if(result.durationSeconds()>0&&Math.abs(result.durationSeconds()-job.duration())>Math.max(1,job.duration()*.01)) {
+                finish(job,"REVIEW",List.of(),"AUDIO_DURATION_MISMATCH");return;
+            }
+            var matched=AsrLyricsMatcher.match(job.lyrics(),result.words(),job.duration());
+            finish(job,matched.ready()?"READY":"REVIEW",matched.ready()?matched.lines():List.of(),matched.ready()?null:matched.reason());
+            return;
+        }
+        if(!provider.supportsAlignment()) {
+            finish(job,result.state(),result.state().equals("REVIEW")?List.of():result.words());return;
+        }
+        if(provider.providerId().startsWith("ark:")&&!modelTimestampsApproved){finish(job,"REVIEW",List.of());return;}
+        boolean valid=result.state().equals("READY")&&LyricsTimingQuality.validTimes(result.words(),job.duration());
+        if(job.mode().equals("TRANSCRIBE")&&valid&&job.alignAttempts()<2) {
+            var ordered=LyricsTimingQuality.recognizedOrder(result.words(),job.lyrics());
+            if(ordered.isPresent()){changeStage(job,"ALIGN_REPAIR",ordered.get(),null,1);return;}
+        }
+        String expected=Objects.toString(job.alignment(),Objects.toString(job.lyrics(),""));
+        if(job.mode().startsWith("ALIGN")&&valid&&LyricsTimingQuality.coversOriginal(result.words(),expected)) {
+            finish(job,"READY",LyricsTimingQuality.mapToOriginal(result.words(),expected));return;
+        }
+        if(job.mode().equals("ALIGN")&&job.recognitionAttempts()<1) {
+            changeStage(job,"TRANSCRIBE",null,"ALIGNMENT_NEEDS_RECOGNITION",1);return;
+        }
+        finish(job,"REVIEW",List.of());
+    }
+    private void changeStage(Job job,String mode,String lyrics,String code,int seconds) {
+        db.update("""
+                UPDATE lyrics_preparation_job SET mode=?,alignment_text=?,state='PENDING',external_task_id=NULL,poll_failures=0,
+                    lease_token=NULL,lease_until=NULL,next_attempt_at=?,error_code=?,updated_at=CURRENT_TIMESTAMP
+                WHERE source_key=? AND lease_token=?
+                """,mode,lyrics,Timestamp.from(Instant.now().plusSeconds(seconds)),code,job.source(),job.token());
     }
     private void rejected(Job job,String code) {
         // Only a definite rejection can lead to a new bounded attempt. Model authorization is terminal.
-        if(job.mode().equals("ORIGINAL")&&job.attempts()<1&&transcriptionFallback&&transcription.isConfigured()) {
-            db.update("UPDATE lyrics_preparation_job SET mode='TRANSCRIBE',state='PENDING',lease_token=NULL,lease_until=NULL,next_attempt_at=?,error_code=?,updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND lease_token=?",Timestamp.from(Instant.now().plusSeconds(30)),code,job.source(),job.token());
-        }else if(!job.mode().equals("ORIGINAL")&&job.attempts()<1&&!code.equals("PROVIDER_401")&&!code.equals("PROVIDER_402"))
+        boolean candidates=hasCandidateSchema();
+        if(candidates)db.update("UPDATE lyrics_preparation_candidate SET state='FAILED',updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND attempt=? AND EXISTS (SELECT 1 FROM lyrics_preparation_job WHERE source_key=? AND lease_token=?)",job.source(),attempt(job),job.source(),job.token());
+        var provider=fallback(job);
+        if(job.mode().equals("ORIGINAL")&&job.attempts()<1&&transcriptionFallback&&provider!=null&&provider.isConfigured()) {
+            if(candidates)changeStage(job,provider.supportsAlignment()&&!LyricsTimingQuality.originalLines(job.lyrics()).isEmpty()?"ALIGN":"TRANSCRIBE",null,code,30);
+            else db.update("UPDATE lyrics_preparation_job SET mode='TRANSCRIBE',state='PENDING',lease_token=NULL,lease_until=NULL,next_attempt_at=?,error_code=?,updated_at=CURRENT_TIMESTAMP WHERE source_key=? AND lease_token=?",Timestamp.from(Instant.now().plusSeconds(30)),code,job.source(),job.token());
+        }else if(job.mode().equals("TRANSCRIBE")&&provider!=null&&!provider.supportsAlignment()&&!provider.usesTranscriptMatching()&&job.attempts()<1&&!Set.of("PROVIDER_401","PROVIDER_402","PROVIDER_403").contains(code))
             reschedule(job,"PENDING",code,60);
         else finish(job,"FAILED",List.of(),code);
     }

@@ -3,6 +3,9 @@ import com.qingfeng.music.lyrics.application.*;
 import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.work.api.WorkApi;
 import com.qingfeng.music.infrastructure.provider.QwenLyricsWriter;
+import com.qingfeng.music.infrastructure.provider.GeminiLyricsWriter;
+import com.qingfeng.music.infrastructure.provider.AiModelUsage;
+import com.qingfeng.music.server.ai.AiTextQuota;
 import com.qingfeng.music.infrastructure.provider.OpenAiLyricsWriter;
 import com.qingfeng.music.infrastructure.provider.ChatPhotoLyricsWriter;
 import com.qingfeng.music.infrastructure.persistence.lyrics.*;
@@ -48,7 +51,13 @@ public class LyricsCompositionConfiguration {
         };
     }
     @Bean(defaultCandidate=false)
+    LyricsWriter quickLyricsWriter(Environment env, LyricsWriter lyricsWriter) {
+        return geminiPrimaryEnabled(env, "quick") ? geminiPrimaryWriter(env) : lyricsWriter;
+    }
+
+    @Bean(defaultCandidate=false)
     LyricsWriter customLyricsWriter(Environment env){
+        if (geminiPrimaryEnabled(env, "custom")) return geminiPrimaryWriter(env);
         if (geminiEnabled(env)) return FallbackLyricsWriter.beforeAcceptance(openAiWriter(env),gemini(env));
         var backup = qwenLyricsWriter(env);
         return new FallbackLyricsWriter(openAiWriter(env),backup,backup.hasTimeoutFallback());
@@ -84,17 +93,56 @@ public class LyricsCompositionConfiguration {
             env.getProperty(prefix+"review-reserve",Long.class,20000L));
     }
 
+    private static boolean geminiPrimaryEnabled(Environment env, String entry) {
+        return env.getProperty("qingfeng.lyrics." + entry + ".gemini-primary-enabled", Boolean.class, false);
+    }
+
+    private static LyricsWriter geminiPrimaryWriter(Environment env) {
+        var backup = new QwenLyricsWriter(RewriteProviderSettings.key(env), RewriteProviderSettings.model(env),
+            URI.create(RewriteProviderSettings.endpoint(env)));
+        var textBackups = FallbackLyricsWriter.beforeAcceptance(openAiWriter(env), backup);
+        return FallbackLyricsWriter.beforeAcceptance(
+            new GeminiLyricsWriter(geminiKey(env), geminiPrimaryModel(env), geminiProxy(env), geminiLowReasoning(env)), textBackups);
+    }
+
+    private static boolean geminiLowReasoning(Environment env) {
+        return env.getProperty("qingfeng.providers.gemini.low-reasoning-enabled", Boolean.class, false);
+    }
+
+    private static String geminiPrimaryModel(Environment env) {
+        return env.getProperty("qingfeng.providers.gemini.primary-model", GeminiLyricsWriter.PRIMARY_MODEL).trim();
+    }
+
     private static LyricsWriter gemini(Environment env) {
-        if (!env.getProperty("qingfeng.ai.capacity.enabled",Boolean.class,false))
-            throw new IllegalArgumentException("Gemini fallback requires durable lyrics admission and quota accounting");
+        return new GeminiLyricsWriter(geminiKey(env),
+            env.getProperty("qingfeng.providers.gemini.model","gemini-3.8-flash"), geminiProxy(env));
+    }
+
+    private static String geminiProxy(Environment env) {
+        return env.getProperty("qingfeng.providers.gemini.proxy-url", "");
+    }
+
+    private static boolean localLyricsExecution(Environment env) {
+        if (!env.getProperty("qingfeng.lyrics.local-execution-enabled", Boolean.class, false)) return false;
+        if (!"127.0.0.1".equals(env.getProperty("server.address")))
+            throw new IllegalArgumentException("Local lyrics execution requires 127.0.0.1");
+        if (env.getProperty("qingfeng.ai.capacity.enabled", Boolean.class, false)
+                || QuickCreationConfiguration.schedulerEnabled(env)
+                || env.getProperty("qingfeng.agent.legacy-pending.enabled", Boolean.class, false))
+            throw new IllegalArgumentException("Local lyrics execution requires shared AI capacity and shared creation workers to be disabled");
+        return true;
+    }
+
+    private static String geminiKey(Environment env) {
+        if (!localLyricsExecution(env) && !env.getProperty("qingfeng.ai.capacity.enabled", Boolean.class, false))
+            throw new IllegalArgumentException("Gemini requires shared AI capacity or local lyrics execution with quota accounting");
         for (String dimension:java.util.List.of("rpm","tpm","daily-requests")) {
             if (env.getProperty("qingfeng.ai.capacity.text.gemini."+dimension,Long.class,0L)<1)
                 throw new IllegalArgumentException("Missing project-specific Gemini quota: "+dimension);
         }
-        String key=env.getProperty("qingfeng.providers.gemini.api-key",env.getProperty("GEMINI_API_KEY",""));
-        if(key.isBlank())throw new IllegalArgumentException("Gemini fallback needs a configured API key");
-        return new com.qingfeng.music.infrastructure.provider.GeminiLyricsWriter(key,
-            env.getProperty("qingfeng.providers.gemini.model","gemini-3.8-flash"));
+        String key=env.getProperty("qingfeng.providers.gemini.api-key",env.getProperty("GEMINI_API_KEY","")).trim();
+        if(key.isBlank())throw new IllegalArgumentException("Gemini needs a configured API key");
+        return key;
     }
 
     private static String openAiKey(Environment env){
@@ -107,7 +155,7 @@ public class LyricsCompositionConfiguration {
     }
     public static boolean photoLyricsConfigured(Environment env){
         return env.getProperty("qingfeng.lyrics.photo.enabled",Boolean.class,false)
-            && (!arkPhotoKey(env).isBlank() || !qwenPhotoKey(env).isBlank());
+            && (geminiPrimaryEnabled(env, "photo") || !arkPhotoKey(env).isBlank() || !qwenPhotoKey(env).isBlank());
     }
     @Bean @Profile({"mysql","test"})
     @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="qingfeng.lyrics.photo.enabled",havingValue="true")
@@ -119,6 +167,11 @@ public class LyricsCompositionConfiguration {
         String qwenEndpoint = env.getProperty("qingfeng.lyrics.photo.qwen-endpoint", RewriteProviderSettings.endpoint(env));
         var qwen = qwenKey.isBlank() ? null : ChatPhotoLyricsWriter.qwen(qwenKey,
             env.getProperty("qingfeng.lyrics.photo.qwen-model", ChatPhotoLyricsWriter.QWEN_MODEL), URI.create(qwenEndpoint));
+        if (geminiPrimaryEnabled(env, "photo")) {
+            var gemini = ChatPhotoLyricsWriter.gemini(geminiKey(env), geminiPrimaryModel(env), geminiProxy(env), geminiLowReasoning(env));
+            var backup = doubao == null ? qwen : qwen == null ? doubao : FallbackPhotoLyricsWriter.beforeAcceptance(doubao, qwen);
+            return backup == null ? gemini : FallbackPhotoLyricsWriter.beforeAcceptance(gemini, backup);
+        }
         if (doubao == null) return qwen;
         return qwen == null ? doubao : new FallbackPhotoLyricsWriter(doubao, qwen);
     }
@@ -141,13 +194,24 @@ public class LyricsCompositionConfiguration {
     }
     @Bean @Profile({"mysql","test"}) CompositionRequests compositionRequests(JdbcTemplate jdbc,com.qingfeng.music.usage.UsageBudget budget,org.springframework.transaction.PlatformTransactionManager manager,com.qingfeng.music.credits.CreditsLedger credits,com.qingfeng.music.credits.CreditConsumptions consumptions,com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance){return new JdbcCompositionRequests(jdbc,budget,new org.springframework.transaction.support.TransactionTemplate(manager),credits,consumptions,lyricFreeAllowance);}
     @Bean @Profile({"mysql","test"}) LyricsCompositionService lyricsCompositionService(WorkApi works,LyricsApi lyrics,LyricsMapper mapper,LyricsWriter writer,
-            @Qualifier("customLyricsWriter") LyricsWriter customWriter,CompositionRequests requests,Environment env,
+            @Qualifier("customLyricsWriter") LyricsWriter customWriter, @Qualifier("quickLyricsWriter") LyricsWriter quickWriter,
+            CompositionRequests requests,Environment env, JdbcTemplate jdbc,
+            org.springframework.transaction.PlatformTransactionManager manager,
             com.qingfeng.music.settings.MusicSettings settings,com.qingfeng.music.settings.CreativePlan.Repository plans,
             org.springframework.beans.factory.ObjectProvider<PhotoLyricsWriter> photos,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.ai.LyricsCapacityHandler> queue){
         var service = new LyricsCompositionService(works,lyrics,new MyBatisLyricsRepository(mapper),writer,customWriter,requests,env.getProperty("qingfeng.lyrics.enabled",Boolean.class,false))
-            .withCreativePlans(settings,plans).withPhotoWriter(photos.getIfAvailable());
-        if (env.getProperty("qingfeng.ai.capacity.enabled", Boolean.class, false)) {
+            .withQuickWriter(quickWriter).withCreativePlans(settings,plans).withPhotoWriter(photos.getIfAvailable());
+        if (localLyricsExecution(env)) {
+            var quota = new AiTextQuota(jdbc, new org.springframework.transaction.support.TransactionTemplate(manager), env);
+            service.withDirectExecution(execute -> {
+                try (var ignored = AiModelUsage.open(quota)) {
+                    return execute.get();
+                }
+            });
+            System.getLogger(LyricsCompositionConfiguration.class.getName()).log(
+                System.Logger.Level.INFO, "Local lyrics execution is active on loopback");
+        } else if (env.getProperty("qingfeng.ai.capacity.enabled", Boolean.class, false)) {
             service.withQueue((owner, work, key, command, images) -> queue.getObject().compose(owner, work, key, command, images));
             service.withWorkflowSubmission((owner, work, key, command) -> queue.getObject().submit(owner, work, key, command, java.util.List.of()));
         }

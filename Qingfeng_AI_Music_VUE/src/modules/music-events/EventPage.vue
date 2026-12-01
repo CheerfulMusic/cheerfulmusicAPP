@@ -140,7 +140,7 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
         <p class="event-hero-date"><time :datetime="event.date">{{ event.copy[locale].date }}</time></p>
         <div class="event-hero-actions">
           <button v-if="canCreate" type="button" class="event-main-action" :disabled="starting" @click="start">
-            {{ t(starting ? '正在开启创作…' : '创作我的纽约歌曲') }} <span aria-hidden="true">↗</span>
+            {{ t(starting ? '正在开启创作…' : '立即创作我的纽约歌曲') }} <span aria-hidden="true">↗</span>
           </button>
           <button v-else-if="awaitingLogin" type="button" class="event-main-action" @click="login">
             {{ t('登录并解锁创作') }}

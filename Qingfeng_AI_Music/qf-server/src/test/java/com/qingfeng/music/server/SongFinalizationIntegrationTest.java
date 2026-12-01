@@ -132,6 +132,17 @@ class SongFinalizationIntegrationTest {
         try (var stream=sharing.audio(token).source().open()) {
             assertArrayEquals(new GiftWorkflowIntegrationTest().wav(),stream.readAllBytes());
         }
+        var previous = artists.selection(owner,work.id()).song();
+        var response = post(session.token(),root+"/audio/"+second+"/finalize-publication",Map.of(
+            "version",2,"workVersion",work.version(),"title","The tide","requestId",UUID.randomUUID().toString(),
+            "previousAssetId",previous.assetId(),"previousReleaseVersion",previous.version()));
+        assertEquals(200,response.statusCode(),response.body());
+        var published = json.readTree(response.body());
+        assertEquals("The tide",published.path("asset").path("finalizedTitle").asText());
+        assertEquals(second,published.path("publication").path("song").path("assetId").asText());
+        assertTrue(published.path("publication").path("song").path("onDiscover").asBoolean());
+        assertTrue(published.path("intent").isNull());
+        assertEquals("[Verse]\nThe first tide", sharing.get(token).lyrics());
     }
 
     private String archive(GenerationApi.Task task) throws Exception {

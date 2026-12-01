@@ -1,5 +1,7 @@
 package com.qingfeng.music.server.invite;
 
+import com.qingfeng.music.server.security.RedisLoginAdmission;
+import com.qingfeng.music.server.summit.SummitGateAccess;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -17,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /** 校验邀请码并签发带 HMAC 签名的临时通行证 Cookie；明文邀请码不写入浏览器。 */
 public final class InviteGateService {
@@ -29,6 +32,8 @@ public final class InviteGateService {
 
     private final InviteGateSettings settings;
     private final Clock clock;
+    private final RedisLoginAdmission shared;
+    private final Supplier<SummitGateAccess> summitAccess;
     private final List<String> tags;
     private final SecureRandom random = new SecureRandom();
     private final Map<String,Integer> failedAttempts = new HashMap<>();
@@ -38,13 +43,16 @@ public final class InviteGateService {
 
     public InviteGateService(InviteGateSettings settings) { this(settings, Clock.systemUTC()); }
 
-    private final com.qingfeng.music.server.security.RedisLoginAdmission shared;
-    public InviteGateService(InviteGateSettings settings, Clock clock) { this(settings,clock,null); }
-    public InviteGateService(InviteGateSettings settings, Clock clock,
-                             com.qingfeng.music.server.security.RedisLoginAdmission shared) {
-        this.shared=shared;
+    public InviteGateService(InviteGateSettings settings, Clock clock) {
+        this(settings, clock, null, () -> null);
+    }
+
+    InviteGateService(InviteGateSettings settings, Clock clock, RedisLoginAdmission shared,
+            Supplier<SummitGateAccess> summitAccess) {
         this.settings = settings;
         this.clock = clock;
+        this.shared = shared;
+        this.summitAccess = summitAccess;
         this.tags = settings.enabled() ? settings.codes().stream().map(this::tag).toList() : List.of();
     }
 
@@ -130,17 +138,26 @@ public final class InviteGateService {
         }
     }
 
-    /** 返回通行证到期的 epoch 秒；签名无效、已过期或门禁关闭时返回 0。 */
+    /** 返回门禁客户端的状态重查时间。峰会账号的登录和签到状态仍在每次请求时验证。 */
     public long expiresAt(HttpServletRequest request) {
         Cookie[] cookies = request.getCookies();
         if (cookies == null || !settings.enabled()) return 0;
-        long now = clock.instant().getEpochSecond();
-        return Arrays.stream(cookies)
+        var now = clock.instant();
+        long invitationExpiry = Arrays.stream(cookies)
                 .filter(cookie -> COOKIE.equals(cookie.getName()))
                 .mapToLong(cookie -> validUntil(cookie.getValue()))
-                .filter(expiry -> expiry > now)
+                .filter(expiry -> expiry > now.getEpochSecond())
                 .findFirst()
                 .orElse(0L);
+        if (invitationExpiry > 0) return invitationExpiry;
+        var summit = summitAccess.get();
+        return summit != null && summit.hasSignedInParticipant(request)
+                ? now.plus(settings.sessionTtl()).getEpochSecond() : 0;
+    }
+
+    boolean hasPendingSummitScan(HttpServletRequest request) {
+        var summit = summitAccess.get();
+        return summit != null && summit.hasPendingScan(request);
     }
 
     /** 校验成功返回待写入的 Cookie 值，失败返回 null。比较过程不提前退出。 */

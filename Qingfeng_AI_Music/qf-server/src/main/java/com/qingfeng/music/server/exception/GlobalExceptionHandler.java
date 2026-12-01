@@ -5,6 +5,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -15,9 +16,11 @@ public class GlobalExceptionHandler {
         globalBusy = registry == null ? null : registry.counter("qingfeng.generation.rejections", "reason", "global_busy");
     }
 
-    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
-    public ResponseEntity<ErrorResponse> uploadTooLarge() {
-        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(new ErrorResponse("INVALID_AUDIO_SIZE", "音频不能超过20MB"));
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ErrorResponse> uploadTooLarge(MaxUploadSizeExceededException error) {
+        long maxBytes = error.getMaxUploadSize();
+        String message = maxBytes > 0 ? "上传文件不能超过 " + maxBytes / (1024 * 1024) + " MB" : "上传文件或请求体超过大小限制";
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(new ErrorResponse("INVALID_AUDIO_SIZE", message));
     }
     @ExceptionHandler(com.qingfeng.music.server.web.app.CreationQuotes.Required.class)
     public ResponseEntity<?> quoteRequired(com.qingfeng.music.server.web.app.CreationQuotes.Required required) {

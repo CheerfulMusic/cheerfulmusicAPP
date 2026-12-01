@@ -29,8 +29,16 @@ class ChatLyricsWriter implements LyricsWriter {
     private final Duration qwenTimeout;
     private final ObjectMapper json=new ObjectMapper();
     private final String providerSource;
+    private final boolean lowReasoning;
+
     ChatLyricsWriter(String key, String model, URI endpoint, HttpClient client, ArkTextFallback fallback, Duration qwenTimeout, String providerSource) {
+        this(key, model, endpoint, client, fallback, qwenTimeout, providerSource, false);
+    }
+
+    ChatLyricsWriter(String key, String model, URI endpoint, HttpClient client, ArkTextFallback fallback,
+                     Duration qwenTimeout, String providerSource, boolean lowReasoning) {
         this.providerSource = providerSource;
+        this.lowReasoning = lowReasoning;
         if (qwenTimeout.isZero() || qwenTimeout.isNegative() || qwenTimeout.compareTo(Duration.ofSeconds(90)) > 0)
             throw new IllegalArgumentException("Invalid Qwen lyric response deadline");
         this.key=key==null?"":key.trim();this.model=Objects.requireNonNull(model).trim();this.endpoint=endpoint;this.client=client;
@@ -131,6 +139,7 @@ class ChatLyricsWriter implements LyricsWriter {
         var body = new LinkedHashMap<String, Object>(Map.of("model", model, "messages", List.of(
             Map.of("role", "system", "content", system), Map.of("role", "user", "content", context)),
             "max_tokens", maxTokens, "stream", false));
+        if (lowReasoning) body.put("reasoning_effort", "low");
         if ("QWEN".equals(providerSource)) body.put("enable_thinking",false);
         if (structured) body.put("response_format", Map.of("type", "json_object"));
         return body;
@@ -145,6 +154,8 @@ class ChatLyricsWriter implements LyricsWriter {
             var response = LyricsHttpTransport.post(client, endpoint, key, body, LyricsQualityReview.remaining(deadline, maximum));
             int status = response.statusCode();
             if (status == 408 || status == 504) throw new HttpTimeoutException("Lyrics response timed out");
+            if ("GEMINI".equals(providerSource) && GeminiLyricsWriter.refusedForHighDemand(status, response.body()))
+                throw new DomainException("LYRICS_PROVIDER_REJECTED", "歌词服务当前繁忙，请稍后再试。");
             if (status != 200) throw new TextModelTransport.HttpFailure(status);
             return new Completion(response.body(), false);
         }
@@ -180,7 +191,7 @@ class ChatLyricsWriter implements LyricsWriter {
     private DomainException providerFailure(int status) {
         if ("GEMINI".equals(providerSource)) {
             if (status == 408 || status >= 500) return LyricsSectionRepair.unknownConnection();
-            return new DomainException("LYRICS_PROVIDER_REJECTED","备用歌词服务暂时无法接受请求。");
+            return new DomainException("LYRICS_PROVIDER_REJECTED","歌词服务暂时无法接受请求。");
         }
         return switch (status) {
             case 502 -> LyricsSectionRepair.unknownConnection();

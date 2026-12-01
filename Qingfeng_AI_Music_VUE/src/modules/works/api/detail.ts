@@ -1,5 +1,6 @@
 import type { SongShareStatus } from '../model/song-sharing'
 import type { GenerationPublication } from '../model/generation-recovery'
+import type { ReleaseSelection } from '../../artist/api/artist'
 import type {LyricsStructure, LyricsTemplateId} from '../model/lyrics-structure'
 import { lyricFailureMessage, lyricOutcomeUnknownMessage } from '../model/lyric-recovery'
 import { ApiError, currentCreatorId, ensureCreator, requestJson, apiUrl, uploadForm } from '../../../shared/http/api-client'
@@ -99,6 +100,21 @@ export const saveAudioNote = (work:string,asset:string,note:string,version:numbe
 export const deleteAudioVersion = (work:string,asset:string) => call<{deleted:true;assetId:string}>(`app/works/${encodeURIComponent(work)}/audio/${encodeURIComponent(asset)}`,'DELETE')
 export const finalizeAudioVersion = (work: string, asset: string, version: number, workVersion: number, title: string) =>
   call<AudioAsset>(`app/works/${encodeURIComponent(work)}/audio/${encodeURIComponent(asset)}/finalize`, 'POST', { version, workVersion, title })
+export interface FinalizationPublication {
+  requestId: string
+  assetId: string
+  state: 'WAITING_COVER' | 'PUBLISH_QUEUED' | 'COVER_REJECTED' | 'COVER_CHANGED' | 'RELEASE_CHANGED' | 'PUBLISH_FAILED'
+}
+const finalizationPublicationPath = (work: string) => `app/works/${encodeURIComponent(work)}/audio/finalize-publication`
+export const getFinalizationPublication = (work: string) =>
+  call<{ intent: FinalizationPublication | null }>(finalizationPublicationPath(work)).then(result => result.intent)
+export const cancelFinalizationPublication = (work: string, requestId: string) =>
+  call<{ intent: FinalizationPublication | null }>(`${finalizationPublicationPath(work)}/${encodeURIComponent(requestId)}`, 'DELETE').then(result => result.intent)
+export const finalizeAndPublishAudio = (work: string, asset: string, request: {
+  version: number; workVersion: number; title: string; requestId: string
+  previousAssetId: string | null; previousReleaseVersion: number | null; stageName?: string
+}) => call<{ asset: AudioAsset; publication: ReleaseSelection; intent: FinalizationPublication | null }>(
+  `app/works/${encodeURIComponent(work)}/audio/${encodeURIComponent(asset)}/finalize-publication`, 'POST', request)
 export const listAudio = (work: string) => call<AudioAsset[]>(`app/works/${work}/audio`)
 export const listTasks = (work: string) => call<GenerationTask[]>(`app/works/${work}/generations`)
 export const submitTask = (work: string, revisionId: string, requestKey: string, publication?: GenerationPublication, useAudioReference?: boolean) => call<GenerationTask>(`app/works/${work}/generations`, 'POST', { revisionId, requestKey, ...(publication?.scope === 'public' ? { publishToDiscover: true, stageName: publication.stageName } : {}), ...(useAudioReference ? { useAudioReference: true } : {}) })

@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 64, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 65, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -584,7 +584,13 @@ public final class CreditHistoricalCutover {
                 }
                 if (version == 64) {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-                    require("V64__summit_model_calls.sql".equals(name) && (int) crc.getValue() == 453297063
+                    require("V64__lyrics_fallback_candidates.sql".equals(name) && (int) crc.getValue() == -1145691598
+                            && "1d26f149dfa789a14eec512cb1bd2cce6d2edf5dd06659933a30e266fecdf2cc".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 65) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V65__summit_model_calls.sql".equals(name) && (int) crc.getValue() == 453297063
                             && "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }

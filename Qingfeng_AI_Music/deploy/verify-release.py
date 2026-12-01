@@ -143,12 +143,19 @@ def verify(release, policy, *, require_image_review=False):
         index = z.read('BOOT-INF/classes/static/index.html').decode()
         entry = re.search(r'<script[^>]+src="([^"]+\.js)"', index).group(1)
         entry_js = z.read('BOOT-INF/classes/static/' + entry.lstrip('/')).decode()
-        for page in ('IdentityPage', 'RechargePage', 'AnalyticsPage'):
+        separate_orders = '/account/orders' in entry_js
+        pages = {
+            'IdentityPage': () if separate_orders else ('cancel-order', 'payment-orders'),
+            'RechargePage': ('/account/orders' if separate_orders else '/account#payment-orders',),
+            'AnalyticsPage': (),
+        }
+        if separate_orders:
+            pages['CreditsPanel'] = ('cancel-order', 'payment-orders')
+        for page, required in pages.items():
             match = re.search(page + r'-[A-Za-z0-9_-]+\.js', entry_js)
             if not match:
                 raise ValueError('Missing reachable page: ' + page)
             body = z.read('BOOT-INF/classes/static/assets/' + match.group()).decode()
-            required = {'IdentityPage': ('cancel-order', 'payment-orders'), 'RechargePage': ('/account#payment-orders',), 'AnalyticsPage': ()}[page]
             if any(marker not in body for marker in required):
                 raise ValueError('Missing order actions in ' + page)
         for cls in ('web/app/AnalyticsViewController', 'web/publicapi/SiteEventController', 'payment/PayPalPaymentController'):

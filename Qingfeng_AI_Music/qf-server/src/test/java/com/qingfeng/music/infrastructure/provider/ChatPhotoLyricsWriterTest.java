@@ -32,7 +32,7 @@ class ChatPhotoLyricsWriterTest {
         "plan", Map.of("requirements", "", "suggestedArrangement", "Warm folk", "negativeTags", "",
             "summaryZh", "民谣", "summaryEn", "Folk", "vocalGender", "AUTO"))));
 
-    @ParameterizedTest @ValueSource(strings = {"DOUBAO", "QWEN"})
+    @ParameterizedTest @ValueSource(strings = {"DOUBAO", "QWEN", "GEMINI"})
     void refinesPhotoLyricsSeparatelyAndKeepsTheirMetadataAndRepairInput(String provider) throws Exception {
         try (var model = new PhotoModel(SONG, new Reply(200, REFINED_LYRICS), new Reply(200, "{\"6\":\"海风吹过沙滩\"}"))) {
             var writer = model.writer(provider);
@@ -49,6 +49,10 @@ class ChatPhotoLyricsWriterTest {
             assertTrue(prompt.contains("[Verse] → [Pre-Chorus] → [Chorus] → [Interlude] → [Pre-Chorus] → [Chorus] → [Bridge] → [Chorus]"));
             assertEquals("image_url", initial.at("/messages/1/content/1/type").asText());
             assertEquals("json_object", initial.at("/response_format/type").asText());
+            if ("GEMINI".equals(provider)) {
+                assertFalse(initial.has("enable_thinking"));
+                assertFalse(initial.has("thinking"));
+            }
 
             var review = model.calls.get(1);
             assertEquals(initial.path("model"), review.path("model"));
@@ -103,6 +107,49 @@ class ChatPhotoLyricsWriterTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(ints = {429, 502, 503, 504})
+    void geminiPhotoSwitchesOnlyAfterAnExplicitRejection(int status) throws Exception {
+        try (var model = new PhotoModel(new Reply(status, ""))) {
+            var backup = new LyricsWriter.Draft("海边", FIRST_LYRICS);
+            var route = FallbackPhotoLyricsWriter.beforeAcceptance(model.writer("GEMINI"),
+                (work, language, photos, direction) -> {
+                    assertEquals(429, status);
+                    return backup;
+                });
+            if (status == 429) {
+                assertSame(backup, route.write(WORK, "zh-CN", PHOTOS, DIRECTION));
+            } else {
+                var failure = assertThrows(DomainException.class, () -> route.write(WORK, "zh-CN", PHOTOS, DIRECTION));
+                assertEquals(status == 504 ? "LYRICS_PROVIDER_TIMEOUT" : "LYRICS_PROVIDER_NETWORK_ERROR", failure.code());
+            }
+            assertEquals(1, model.calls.size());
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void detectsExplicitGeminiOverloadInBothErrorEnvelopes(boolean wrapped) {
+        var error = """
+            {"error":{"code":503,"status":"UNAVAILABLE","message":"This model is currently experiencing high demand."}}
+            """;
+        assertTrue(GeminiLyricsWriter.refusedForHighDemand(503, wrapped ? "[" + error + "]" : error));
+        assertFalse(GeminiLyricsWriter.refusedForHighDemand(503, error.replace("high demand", "an error")));
+    }
+
+    @org.junit.jupiter.api.Test
+    void geminiLowReasoningAppliesToDraftAndReviewForTextAndPhotos() throws Exception {
+        try (var model = new PhotoModel(SONG, new Reply(200, REFINED_LYRICS), SONG, new Reply(200, REFINED_LYRICS))) {
+            var endpoint = model.endpoint();
+            var text = new ChatLyricsWriter("offline", "gemini-4-hydrogen", endpoint, HttpClient.newHttpClient(),
+                null, java.time.Duration.ofSeconds(30), "GEMINI", true);
+            var photo = new ChatPhotoLyricsWriter("GEMINI", "offline", "gemini-4-hydrogen", endpoint,
+                HttpClient.newHttpClient(), true);
+            assertEquals(REFINED_LYRICS, text.write(WORK, "zh-CN").lyrics());
+            assertEquals(REFINED_LYRICS, photo.write(WORK, "zh-CN", PHOTOS, DIRECTION).lyrics());
+            assertEquals(4, model.calls.size());
+            model.calls.forEach(request -> assertEquals("low", request.path("reasoning_effort").asText()));
+        }
+    }
+
     private record Reply(int status, String content) {}
 
     private static final class PhotoModel implements AutoCloseable {
@@ -128,9 +175,12 @@ class ChatPhotoLyricsWriterTest {
             server.start();
         }
 
+        URI endpoint() {
+            return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+        }
+
         ChatPhotoLyricsWriter writer(String source) {
-            var endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
-            return new ChatPhotoLyricsWriter(source, "offline", "offline-model", endpoint, HttpClient.newHttpClient());
+            return new ChatPhotoLyricsWriter(source, "offline", "offline-model", endpoint(), HttpClient.newHttpClient());
         }
 
         @Override public void close() { server.stop(0); }

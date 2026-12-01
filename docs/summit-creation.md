@@ -1,6 +1,6 @@
 # 峰会创作的账号、进程与验收
 
-本次候选新增 V64 模型调用记录（校验和 453297063）。持久队列沿用 V59。当前发布链依次为 V60 定稿（校验和 318142657）、V61 图片审核（581648522）、V62 峰会签到（-781792966）和 V63 创作报价（1006055991）。V63 会沿用旧表字段的排序规则。曾以 V62 登记报价的实验库保留作历史复现。验收新版本须在独立恢复库运行原始迁移，并补齐目标环境已单独发布的音频备注表 db/optional/audio_version_annotations.sql。2026 年 11 月 29 日复验时，缺少该表会使新建一键创作在读取关联任务时返回 500。主库变更走单独发布授权。参见[迁移核对与回滚说明](releases/2026-11-29-observability.md)。
+本次候选新增 V65 模型调用记录（校验和 453297063）。持久队列沿用 V59。当前发布链依次为 V60 定稿（校验和 318142657）、V61 图片审核（581648522）、V62 峰会签到（-781792966）、V63 创作报价（1006055991）和 V64 歌词回退候选（-1145691598）。V63 会沿用旧表字段的排序规则。曾以 V62 登记报价的实验库保留作历史复现。验收新版本须在独立恢复库运行原始迁移，并补齐目标环境已单独发布的音频备注表 db/optional/audio_version_annotations.sql。2026 年 11 月 29 日复验时，缺少该表会使新建一键创作在读取关联任务时返回 500。主库变更走单独发布授权。参见[迁移核对与回滚说明](releases/2026-11-29-observability.md)。
 
 ## 配置四个账号
 
@@ -67,7 +67,7 @@ MySQL 归档领取使用已有 `idx_task_scan` 按到期时间跳过被锁住的
 
 ## 活动写词和封面 Worker
 
-基础配置之后加载 `Qingfeng_AI_Music/deploy/summit-model-workers.properties.example`，可以独立于 KIE 四账号配置使用。V64 新增五张表，积分继续用原账本结算。部署前在独立恢复库验证迁移与工作进程，生产切换另行审批。
+基础配置之后加载 `Qingfeng_AI_Music/deploy/summit-model-workers.properties.example`，可以独立于 KIE 四账号配置使用。V65 新增五张表，积分继续用原账本结算。部署前在独立恢复库验证迁移与工作进程，生产切换另行审批。
 
 两台服务器都可运行 API 和独立 Worker 进程。API 进程只接单和查询。写词 Worker 启用 `LYRICS` lane，初稿和复核分别由 `SUMMIT_LYRICS_DRAFT_THREADS`、`SUMMIT_LYRICS_REVIEW_THREADS` 配置。全体 Worker 共用主库和同一组账户额度，总执行数受 `SUMMIT_LYRICS_RUNNING` 限制。封面模型提交和归档分别用 `SUMMIT_COVER_THREADS`、`SUMMIT_COVER_ARCHIVE_THREADS` 配置，每个进程的各阶段可设 0–256 个位置，至少启用一个阶段。没有方舟凭据的纯归档进程只领取已取得现代纯画面结果的任务。旧版艺术字结果需要保留一个配置了视觉核对凭据的归档进程。集群模型在途数由 `SUMMIT_COVER_MAX_IN_FLIGHT` 控制。按单机故障后剩余的 HTTP 连接、CPU、内存、数据库占用和实测速率选择线程数。
 
@@ -79,4 +79,4 @@ MySQL 归档领取使用已有 `idx_task_scan` 按到期时间跳过被锁住的
 
 监控每 15 秒读取主库。`qingfeng.summit.provider.calls.last.minute` 按供应商、阶段、尝试状态统计。`qingfeng.summit.lyrics.finished.last.minute` 的 SUCCEEDED、`qingfeng.summit.covers.finished.last.minute` 的 COVER_DONE 对应已落库的成品。多个实例共享数据库时按标签取最大值。实际用量与差错从 `summit_lyric_call.actual_tokens`、`ai_capacity_model_usage` 和 `summit_cover_attempt` 核对。首次可播使用上文客户端口径。
 
-回退前暂停入口接收新的活动订单，保留 V64 Worker 处理已领取的工作。单独关闭 `SUMMIT_LYRICS_ACCEPT_NEW` 会让新订单走常规路径。先升级所有读写队列的进程，再启用照片和改写分池。回退时先关闭 `separate-variants`，保留分阶段写词 Worker 直到活动的 `VARIANT` 行归零。待两阶段任务、封面重试及归档队列排空，导出 UNKNOWN 的工作 ID、尝试 ID 与供应商回执，再回退进程。成功或已确认失败的订单会清除模型回复正文，UNKNOWN 保留对账凭据。
+回退前暂停入口接收新的活动订单，保留 V65 Worker 处理已领取的工作。单独关闭 `SUMMIT_LYRICS_ACCEPT_NEW` 会让新订单走常规路径。先升级所有读写队列的进程，再启用照片和改写分池。回退时先关闭 `separate-variants`，保留分阶段写词 Worker 直到活动的 `VARIANT` 行归零。待两阶段任务、封面重试及归档队列排空，导出 UNKNOWN 的工作 ID、尝试 ID 与供应商回执，再回退进程。成功或已确认失败的订单会清除模型回复正文，UNKNOWN 保留对账凭据。

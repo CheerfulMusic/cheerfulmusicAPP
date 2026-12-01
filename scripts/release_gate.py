@@ -93,7 +93,9 @@ FEATURE_MIGRATION_SHA256 = {
     "V60__song_finalization.sql": "424009ddd4dc1f4e69e5780bf14dc600d8f638350e351cb63dda7bc6adcc0bcd",
     "V61__image_moderation.sql": "e0563aed166ae97a66b25e0b794354952e3ae94ad1d22452b51c0aaccb9f670a",
     "V62__summit_check_in.sql": "5c5fec8b939cf02a8f73a058331d4f2ddb4ed21dc84770f287aad5a035ed5a65",
+    "V64__lyrics_fallback_candidates.sql": "1d26f149dfa789a14eec512cb1bd2cce6d2edf5dd06659933a30e266fecdf2cc",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
+    "V65__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
 
 # These resources are applied separately from the canonical Flyway history.
@@ -224,6 +226,8 @@ def verify_migration_set(normalized):
         ("V61__image_moderation.sql", "imageModerationVersion"),
         ("V62__summit_check_in.sql", "summitCheckInVersion"),
         ("V63__creation_quotes.sql", "creationQuoteVersion"),
+        ("V64__lyrics_fallback_candidates.sql", "lyricsFallbackVersion"),
+        ("V65__summit_model_calls.sql", "summitModelCallsVersion"),
     ):
         if name not in normalized:
             break

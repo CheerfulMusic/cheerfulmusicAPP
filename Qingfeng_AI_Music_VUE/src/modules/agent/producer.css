@@ -1,6 +1,6 @@
 /* The assistant owns its viewport and its player on this route. */
 .consumer-shell.agent-shell {
-  --studio-nav: 60px;
+  --studio-nav: calc(var(--site-header-height) + 1px);
   --studio-frame-width: clamp(90%, 1428px, calc(100% - 40px));
   --studio-ink: #242039;
   --studio-muted: #625e7c;
@@ -11,13 +11,6 @@
   background: #cfbff2 url('./assets/studio-landscape.png') center / cover fixed;
 }
 .agent-shell .music-shell-body { background: transparent; }
-.agent-shell .consumer-header { background: linear-gradient(100deg, #f4ebffcf, #fcfaffeb 48%, #eee8ffc9); border-color: #ffffff7d; }
-.agent-shell .consumer-header-inner { height: var(--studio-nav); width: var(--studio-frame-width); gap: clamp(10px, 1.5vw, 24px); }
-.agent-shell .consumer-navigation { gap: clamp(14px, 1.7vw, 28px); }
-.agent-shell .consumer-navigation a { font-size: 14px; color: #332c49; }
-.agent-shell .consumer-navigation .agent-nav-link { color: #5831af; }
-.agent-shell .consumer-mobile-menu { top: calc(var(--studio-nav) + 4px); }
-.agent-shell .consumer-brand .brand-logo { --brand-icon-size: 35px; --brand-wordmark-height: 32px; --brand-gap: 5px; }
 .agent-producer.agent-studio {
   box-sizing: border-box; display: grid;
   grid-template-columns: clamp(128px, 10.65%, 224px) minmax(0, 584fr) minmax(194px, 263fr) minmax(270px, 393fr);
@@ -321,18 +314,6 @@
   .agent-producer .inspiration-galaxy { width: min(100%, max(15rem, calc(100dvh - 26rem))); align-self: center; }
 }
 
-@media (min-width: 1201px) {
-  html[lang="en"] .agent-shell .consumer-navigation { gap: 16px; }
-  html[lang="en"] .agent-shell .consumer-header-actions { gap: 11px; }
-}
-@media (min-width: 1201px) and (max-width: 1399px) {
-  html[lang="en"] .agent-shell .consumer-header-inner { width: calc(100% - 28px); gap: 8px; }
-  html[lang="en"] .agent-shell .consumer-navigation { gap: 10px; }
-  html[lang="en"] .agent-shell .consumer-navigation a { font-size: 13px; }
-  html[lang="en"] .agent-shell .consumer-header-actions { gap: 7px; }
-  html[lang="en"] .agent-shell .brand-logo { --brand-wordmark-height: 26px; }
-  html[lang="en"] .agent-shell .account-login { min-width: 0; min-height: 35px; padding-inline: 12px; }
-}
 @media (min-width: 1181px) and (max-height: 770px) {
   .agent-producer.agent-studio { padding-block: 9px 12px; }
   .producer-welcome { height: 105px; }
@@ -358,10 +339,6 @@
 }
 @media (max-width: 860px) {
   .hot-carousel-controls button { width: 36px; height: 36px; }
-  .consumer-shell.agent-shell { --studio-nav: 54px; }
-  .agent-shell .consumer-header-inner { width: calc(100% - 22px); gap: 6px; }
-  .agent-shell .consumer-brand { min-width: 0; flex-shrink: 1; }
-  .agent-shell .consumer-brand .brand-logo { --brand-icon-size: 29px; --brand-wordmark-height: 25px; max-width: 100%; }
   .agent-producer.agent-studio { width: min(650px, calc(100% - 20px)); gap: 9px; padding: 9px 0 18px; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto auto; grid-template-areas: "tools" "chat" "player" "collection"; }
   .agent-producer .producer-tools { scrollbar-width: thin; }
   .producer-tools > button { flex: none; padding-inline: 6px; }

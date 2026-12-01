@@ -8,6 +8,7 @@ import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.infrastructure.storage.CoverImageStore;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.artist.ArtistProfileService.MyProfile;
+import com.qingfeng.music.server.artist.FinalizedSongPublication;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Kind;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Result;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Status;
@@ -43,16 +44,19 @@ public class ImageModerationWorkflow {
     private final CoverApi covers;
     private final ObjectProvider<DistributionService> distributions;
     private final ImageModerationGateway gateway;
+    private final FinalizedSongPublication publications;
     private final boolean enabled;
 
     public ImageModerationWorkflow(JdbcTemplate db, TransactionTemplate tx, ArtistProfileService profiles,
-            CoverApi covers, ObjectProvider<DistributionService> distributions, ImageModerationGateway gateway, Environment env) {
+            CoverApi covers, ObjectProvider<DistributionService> distributions, ImageModerationGateway gateway,
+            FinalizedSongPublication publications, Environment env) {
         this.db = db;
         this.tx = tx;
         this.profiles = profiles;
         this.covers = covers;
         this.distributions = distributions;
         this.gateway = gateway;
+        this.publications = publications;
         enabled = env.getProperty("qingfeng.image-review.enabled", Boolean.class, false);
     }
 
@@ -103,6 +107,7 @@ public class ImageModerationWorkflow {
         var asset = tx.execute(status -> {
             lockOwner(owner);
             covers.state(owner, work);
+            publications.coverSuperseded(owner, work);
             record(owner, work, Kind.SONG_COVER, version, checked);
             return checked.approved() == null ? null : covers.uploadReviewed(owner, work, checked.approved());
         });
@@ -200,15 +205,39 @@ public class ImageModerationWorkflow {
         if (!enabled) throw missing();
         var owner = db.query("SELECT creator_id FROM image_moderation WHERE id=? AND status='PENDING'",
                 (rs, index) -> rs.getString(1), id).stream().findFirst().orElseThrow(ImageModerationWorkflow::missing);
-        tx.executeWithoutResult(status -> {
+        var publication = tx.execute(status -> {
             lockOwner(owner);
             var candidate = candidate(id);
-            var decision = approve ? apply(candidate) : Status.REJECTED;
+            var review = candidate.review();
+            var song = review.kind() == Kind.SONG_COVER;
+            String event = null;
+            Status decision = Status.REJECTED;
+            if (song) {
+                var cover = approve ? covers.uploadReviewed(owner, review.target(), candidate.image().bytes()) : null;
+                event = publications.resolveCover(owner, review.target(), id, cover == null ? null : cover.id()).orElse(null);
+                if (cover != null && event == null) selectSongCover(candidate, cover.id());
+                if (approve) decision = Status.APPROVED;
+            } else if (approve) {
+                decision = apply(candidate);
+            }
             db.update("""
                     UPDATE image_moderation SET status=?,image_bytes=NULL,reviewed_by=?,review_note=?,reviewed_at=CURRENT_TIMESTAMP
                     WHERE id=? AND status='PENDING'
                     """, decision.name(), actor, note, id);
+            return approve && event != null ? new ApprovedPublication(review.target(), event) : null;
         });
+        if (publication != null) publications.afterCoverApproval(owner, publication.work(), publication.event());
+    }
+
+    private record ApprovedPublication(String work, String event) {}
+
+    private void selectSongCover(Candidate candidate, String cover) {
+        var review = candidate.review();
+        try {
+            covers.select(review.owner(), review.target(), cover, candidate.targetVersion());
+        } catch (DomainException error) {
+            if (!"COVER_VERSION_CONFLICT".equals(error.code())) throw error;
+        }
     }
 
     private Status apply(Candidate candidate) {
@@ -216,14 +245,7 @@ public class ImageModerationWorkflow {
         switch (review.kind()) {
             case PROFILE_AVATAR, PROFILE_COVER -> profiles.applyReviewedImage(review.owner(), review.kind() == Kind.PROFILE_AVATAR,
                     candidate.image().bytes());
-            case SONG_COVER -> {
-                var asset = covers.uploadReviewed(review.owner(), review.target(), candidate.image().bytes());
-                try {
-                    covers.select(review.owner(), review.target(), asset.id(), candidate.targetVersion());
-                } catch (DomainException error) {
-                    if (!"COVER_VERSION_CONFLICT".equals(error.code())) throw error;
-                }
-            }
+            case SONG_COVER -> throw new IllegalStateException("Song cover review requires publication coordination");
             case DISTRIBUTION_COVER -> {
                 var service = distributions.getObject();
                 var order = service.get(review.owner(), review.target());

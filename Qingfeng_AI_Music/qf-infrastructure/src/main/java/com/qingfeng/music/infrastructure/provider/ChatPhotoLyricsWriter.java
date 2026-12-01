@@ -64,10 +64,21 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
     private final String model;
     private final URI endpoint;
     private final HttpClient client;
+    private final boolean lowReasoning;
     private final ObjectMapper json = new ObjectMapper();
 
     public static ChatPhotoLyricsWriter doubao(String key, String model) {
         return new ChatPhotoLyricsWriter("DOUBAO", key, model, ARK_CHAT, client());
+    }
+
+    public static ChatPhotoLyricsWriter gemini(String key, String model, String proxyUrl) {
+        return gemini(key, model, proxyUrl, false);
+    }
+
+    public static ChatPhotoLyricsWriter gemini(String key, String model, String proxyUrl, boolean lowReasoning) {
+        if (model.isBlank()) throw new IllegalArgumentException("Gemini model is required");
+        return new ChatPhotoLyricsWriter("GEMINI", key, model, GeminiLyricsWriter.CHAT_ENDPOINT,
+            GeminiLyricsWriter.client(proxyUrl), lowReasoning);
     }
 
     public static ChatPhotoLyricsWriter qwen(String key, String model, URI endpoint) {
@@ -82,7 +93,12 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
     }
 
     ChatPhotoLyricsWriter(String source, String key, String model, URI endpoint, HttpClient client) {
+        this(source, key, model, endpoint, client, false);
+    }
+
+    ChatPhotoLyricsWriter(String source, String key, String model, URI endpoint, HttpClient client, boolean lowReasoning) {
         this.source = source;
+        this.lowReasoning = lowReasoning;
         this.key = key;
         this.model = model;
         this.endpoint = endpoint;
@@ -112,7 +128,10 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             if (status != 200) {
                 LOG.log(System.Logger.Level.WARNING, "Photo lyrics HTTP failure: provider={0}, status={1}", source, status);
                 if (status == 408 || status == 504) throw new DomainException("LYRICS_PROVIDER_TIMEOUT", "等待照片歌词结果超时，请先查看原请求进度。");
-                if (status == 502) throw new DomainException("LYRICS_PROVIDER_NETWORK_ERROR", "照片歌词服务连接中断，请先查看原请求进度。");
+                if ("GEMINI".equals(source) && GeminiLyricsWriter.refusedForHighDemand(status, response.body()))
+                    throw new DomainException("LYRICS_PROVIDER_REJECTED", "照片歌词服务当前繁忙，请稍后再试。");
+                if (status == 502 || ("GEMINI".equals(source) && status >= 500))
+                    throw new DomainException("LYRICS_PROVIDER_NETWORK_ERROR", "照片歌词服务连接中断，请先查看原请求进度。");
                 if (REJECTED.contains(status) || status == 500 || status == 503)
                     throw new DomainException("LYRICS_PROVIDER_REJECTED", "照片歌词服务暂时无法接受请求，请稍后再试。");
                 throw new DomainException("LYRICS_PROVIDER_UNAVAILABLE", "照片歌词服务无法处理这次请求，请调整素材后再试。");
@@ -171,8 +190,9 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             Map.of("role", "system", "content", prompt), Map.of("role", "user", "content", content)),
             "max_tokens", maxTokens, "stream", false));
         if (structured) input.put("response_format", Map.of("type", "json_object"));
+        if (lowReasoning) input.put("reasoning_effort", "low");
         if ("DOUBAO".equals(source)) input.put("thinking", Map.of("type", "disabled"));
-        else input.put("enable_thinking", false);
+        else if ("QWEN".equals(source)) input.put("enable_thinking", false);
         return json.writeValueAsString(input);
     }
 

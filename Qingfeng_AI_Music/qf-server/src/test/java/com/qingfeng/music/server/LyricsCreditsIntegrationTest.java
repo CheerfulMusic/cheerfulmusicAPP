@@ -13,6 +13,7 @@ import com.qingfeng.music.lyrics.application.LyricsWriter;
 import com.qingfeng.music.work.api.WorkApi;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -335,6 +336,7 @@ class LyricsCreditsIntegrationTest {
                 default -> throw new AssertionError("Unexpected additional model request");
             };
             @SuppressWarnings("unchecked") HttpResponse<String> response=org.mockito.Mockito.mock(HttpResponse.class);
+            org.mockito.Mockito.when(response.headers()).thenReturn(HttpHeaders.of(Map.of(), (key, value) -> true));
             org.mockito.Mockito.when(response.statusCode()).thenReturn(200);
             org.mockito.Mockito.when(response.body()).thenReturn(json.writeValueAsString(Map.of("choices",List.of(
                 Map.of("finish_reason","stop","message",Map.of("content",output))))));
@@ -365,6 +367,7 @@ class LyricsCreditsIntegrationTest {
             "hookQuote","留一口热的等你回来","progressionQuote","两双筷子碰着锅沿","rhythmQuote","留一口热的等你回来","reason","根据做饭素材具体化表达"));
         String body=json.writeValueAsString(java.util.Map.of("status","completed","output",List.of(java.util.Map.of("type","message","role","assistant","status","completed","content",List.of(java.util.Map.of("type","output_text","text",json.writeValueAsString(candidate)))))));
         @SuppressWarnings("unchecked") java.net.http.HttpResponse<String> response=org.mockito.Mockito.mock(java.net.http.HttpResponse.class);
+        org.mockito.Mockito.when(response.headers()).thenReturn(HttpHeaders.of(Map.of(), (key, value) -> true));
         org.mockito.Mockito.when(response.statusCode()).thenReturn(200);org.mockito.Mockito.when(response.body()).thenReturn(body);return response;
     }
 

@@ -15,9 +15,9 @@ public final class RoutingMediaFileStore implements MediaFileStore {
         return store(saved.key()).confirmsFreshUpload(saved.withKey(value(saved.key())));
     }
     @Override public boolean ossAvailable() { return oss != null; }
-    @Override public Saved saveToOss(InputStream input) throws IOException {
+    @Override public Saved saveToOss(InputStream input, long maxBytes) throws IOException {
         if (!ossAvailable()) throw new UploadFailure(null);
-        var saved = oss.save(input);
+        var saved = oss.saveToOss(input, maxBytes);
         return new Saved("oss:" + saved.key(), saved.size(), saved.contentType(), saved.sha256());
     }
     private MediaFileStore store(String key){if(key.startsWith("oss:")){if(oss==null)throw new DomainException("MEDIA_STORAGE_UNAVAILABLE","此音频需要已配置的OSS存储");return oss;}return local;}
@@ -46,5 +46,6 @@ public final class RoutingMediaFileStore implements MediaFileStore {
     public InputStream open(String key,long offset)throws IOException{return store(key).open(value(key),offset);}
     public boolean readable(String key)throws IOException{return store(key).readable(value(key));}
     public boolean exists(String key){return store(key).exists(value(key));}
+    public java.util.Optional<String> temporaryReadUrl(String key,java.time.Instant expires){return store(key).temporaryReadUrl(value(key),expires);}
     public void discard(String key)throws IOException{store(key).discard(value(key));}
 }

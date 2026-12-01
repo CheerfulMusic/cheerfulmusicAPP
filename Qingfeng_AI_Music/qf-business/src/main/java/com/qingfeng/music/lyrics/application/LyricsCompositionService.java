@@ -31,7 +31,8 @@ public final class LyricsCompositionService {
     private com.qingfeng.music.settings.MusicSettings settings;
     private com.qingfeng.music.settings.CreativePlan.Repository plans;
     private PhotoLyricsWriter photoWriter;
-    public enum Mode { STANDARD, CUSTOM, PHOTO }
+    private LyricsWriter quickWriter;
+    public enum Mode { STANDARD, CUSTOM, PHOTO, QUICK }
     public record Command(long version, String language, String instructions, String baseRevisionId,
                           LyricsStructure structure, Mode mode, String rewriteSource) {}
     public interface QueuedExecution {
@@ -48,6 +49,14 @@ public final class LyricsCompositionService {
     }
     private QueuedComposition queuedComposition;
     private QueueSubmission workflowSubmission;
+    private java.util.function.Function<java.util.function.Supplier<LyricsApi.Revision>, LyricsApi.Revision> directExecution
+        = java.util.function.Supplier::get;
+
+    public LyricsCompositionService withDirectExecution(
+            java.util.function.Function<java.util.function.Supplier<LyricsApi.Revision>, LyricsApi.Revision> execution) {
+        directExecution = java.util.Objects.requireNonNull(execution);
+        return this;
+    }
 
     public LyricsCompositionService withWorkflowSubmission(QueueSubmission submission) {
         workflowSubmission = java.util.Objects.requireNonNull(submission);
@@ -56,8 +65,8 @@ public final class LyricsCompositionService {
 
     /** A queued workflow resumes from its durable lyrics request on the next scan. */
     public String startWorkflowLyrics(String owner, String work, long version, String key, String language) {
-        if (workflowSubmission == null) return compose(owner, work, version, key, language).id();
-        var command = new Command(version, language, "", null, new LyricsStructure(null, false), Mode.STANDARD, null);
+        var command = new Command(version, language, "", null, new LyricsStructure(null, false), Mode.QUICK, null);
+        if (workflowSubmission == null) return compose(owner, work, key, command, List.of()).id();
         workflowSubmission.submit(owner, work, key, command);
         return null;
     }
@@ -84,6 +93,10 @@ public final class LyricsCompositionService {
         return new Command(version, language, "", null, PhotoLyricsWriter.DEFAULT_STRUCTURE, Mode.PHOTO, null);
     }
 
+    public LyricsCompositionService withQuickWriter(LyricsWriter value) {
+        quickWriter = java.util.Objects.requireNonNull(value);
+        return this;
+    }
     public LyricsCompositionService withPhotoWriter(PhotoLyricsWriter value){photoWriter=value;return this;}
     public LyricsCompositionService withCreativePlans(com.qingfeng.music.settings.MusicSettings settings,com.qingfeng.music.settings.CreativePlan.Repository plans){this.settings=settings;this.plans=plans;return this;}
     public LyricsCompositionService(WorkApi works,LyricsApi lyrics,LyricsRepository revisions,LyricsWriter writer,CompositionRequests requests,boolean enabled){
@@ -91,7 +104,7 @@ public final class LyricsCompositionService {
     }
     public LyricsCompositionService(WorkApi works,LyricsApi lyrics,LyricsRepository revisions,LyricsWriter writer,
                                    LyricsWriter customWriter,CompositionRequests requests,boolean enabled){
-        this.works=works;this.lyrics=lyrics;this.revisions=revisions;this.writer=writer;this.customWriter=customWriter;this.requests=requests;this.enabled=enabled;
+        this.works=works;this.lyrics=lyrics;this.revisions=revisions;this.writer=writer;this.quickWriter=writer;this.customWriter=customWriter;this.requests=requests;this.enabled=enabled;
     }
     public LyricsApi.Revision compose(String owner,String work,long expectedVersion,String key,String language){
         return compose(owner,work,expectedVersion,key,language,"",null);
@@ -129,7 +142,7 @@ public final class LyricsCompositionService {
 
     private LyricsApi.Revision compose(String owner, String work, String key, Command command, List<byte[]> photos) {
         if (queuedComposition != null) return queuedComposition.compose(owner, work, key, command, photos);
-        return run(owner, work, key, command, photos, false, false);
+        return directExecution.apply(() -> run(owner, work, key, command, photos, false, false));
     }
 
     public void reserveQueued(String owner, String work, String key, Command command, List<byte[]> photos) {
@@ -143,7 +156,7 @@ public final class LyricsCompositionService {
     public LyricsApi.Revision executeVariant(String owner,String work,String key,Command command,List<byte[]> photos,
                                              java.util.function.Consumer<Runnable> leaseGuard) {
         QueuedExecution execution=new QueuedExecution() {
-            public LyricsWriter writer() { return command.mode()==Mode.CUSTOM ? customWriter : LyricsCompositionService.this.writer; }
+            public LyricsWriter writer() { return writerFor(command.mode()); }
             public void guarded(Runnable mutation) { leaseGuard.accept(mutation); }
         };
         return run(owner,work,key,command,photos,false,true,execution);
@@ -151,6 +164,12 @@ public final class LyricsCompositionService {
 
     public LyricsApi.Revision executeStaged(String owner,String work,String key,Command command,QueuedExecution execution) {
         return run(owner,work,key,command,List.of(),false,true,execution);
+    }
+
+    private LyricsWriter writerFor(Mode mode) {
+        if (mode == Mode.QUICK) return quickWriter;
+        if (mode == Mode.CUSTOM) return customWriter;
+        return writer;
     }
 
     private LyricsApi.Revision run(String owner, String work, String key, Command command, List<byte[]> photos,
@@ -166,7 +185,7 @@ public final class LyricsCompositionService {
         String baseRevisionId = command.baseRevisionId();
         String rewriteSource = command.rewriteSource();
         LyricsStructure structure = command.structure();
-        LyricsWriter selectedWriter = execution != null ? execution.writer() : command.mode() == Mode.CUSTOM ? customWriter : writer;
+        LyricsWriter selectedWriter = execution != null ? execution.writer() : writerFor(command.mode());
         if ((command.mode() == Mode.PHOTO) != !photos.isEmpty())
             throw new DomainException("INVALID_LYRICS_REQUEST", "请选择 1–5 张照片。");
         var snapshot=works.get(owner,work);

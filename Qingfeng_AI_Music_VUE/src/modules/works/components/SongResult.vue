@@ -38,6 +38,8 @@ watch(() => props.asset.id, () => {
 })
 const versionTitle = computed(() => songVersionTitle(props.title, props.version))
 const draft = computed(() => awaitingFinalization(props.asset))
+// The production edge injects this script while MV creation is withdrawn.
+const canCreateMusicVideo = typeof document === 'undefined' || !document.head.querySelector('script[src="/feature-withdrawal.js"]')
 async function download() {
   const extension = props.asset.contentType === 'audio/wav' ? '.wav' : '.mp3'
   const title = versionTitle.value
@@ -136,10 +138,10 @@ async function saveTitle() {
         <div class="song-secondary-actions">
           <button class="button secondary" type="button" :disabled="busy" @click="$emit('regenerate')">{{ t(pending ? '查看生成进度' : checking ? '核对生成进度' : asset.finalizedTitle ? (hasContinuation ? '打开新版草稿' : '基于此版本新建草稿') : asset.origin==='GENERATED' ? '调整音乐' : '重新制作一首') }}</button>
           <button class="button secondary" type="button" @click="download">{{ t('下载') }}</button>
-          <details ref="moreActions" class="song-more-actions" @focusout="leaveActions" @keydown.esc.stop.prevent="closeMore(true)">
+          <details v-if="!draft || canCreateMusicVideo" ref="moreActions" class="song-more-actions" @focusout="leaveActions" @keydown.esc.stop.prevent="closeMore(true)">
             <summary class="button secondary">{{ t('更多') }} <span aria-hidden="true">⌄</span></summary>
             <div class="song-more-panel" @click="closeMore(true)">
-              <button type="button" aria-haspopup="dialog" @click="mvOpen=true">{{ t('制作 MV') }}</button>
+              <button v-if="canCreateMusicVideo" type="button" aria-haspopup="dialog" @click="mvOpen=true">{{ t('制作 MV') }}</button>
               <button v-if="!draft" type="button" :disabled="publicationBusy" @click="$emit('publish')">{{ t(publicationAction) }}</button>
               <button v-if="!draft && canReplacePublication" type="button" :disabled="publicationBusy" @click="$emit('replacePublication')">{{ t('发布当前版本') }}</button>
             </div>

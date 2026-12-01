@@ -154,3 +154,13 @@ it('preparing public songs update automatically when the background timeline is 
   await vi.advanceTimersByTimeAsync(3000); await flush();player.time=20;await flush()
   expect(document.body.textContent).toContain('第二句唱词');expect(api.sync).not.toHaveBeenCalled()
 })
+it('a failed lyrics request is never presented as absent lyrics and a track change clears it', async () => {
+  api.public.mockRejectedValueOnce(new Error('403'))
+  player.current={...track(),audio:'/api/public/artists/a/songs/b/2/audio'}
+  mount(); await flush(); expect(document.body.textContent).toContain('歌词暂时加载失败');expect(document.body.textContent).not.toContain('暂无歌词')
+  player.current=track('other');await flush();player.time=12;await flush();expect(document.body.textContent).toContain('第一句唱词');expect(document.body.textContent).not.toContain('加载失败')
+})
+it.each([['REVIEW','歌词时间轴待校验'],['FAILED','歌词暂未准备成功'],['UNKNOWN','歌词准备结果待确认']] as const)('explains %s without exposing a candidate or reposting',async(status,label)=>{
+  api.public.mockResolvedValue({...snapshot(status),text:''});player.current={...track(),audio:'/api/public/artists/a/songs/b/2/audio'}
+  mount();await flush();expect(document.body.textContent).toContain(label);expect(api.sync).not.toHaveBeenCalled()
+})

@@ -126,6 +126,14 @@ public class SummitParticipation {
         return work;
     }
 
+    boolean hasParticipant(String creator) {
+        return storage.ready() && qualified(creator);
+    }
+
+    boolean hasPendingScan(String ticket) {
+        return validToken(ticket) && storage.ready() && pending(ticket);
+    }
+
     private boolean qualified(String creator) {
         return creator != null && !db.queryForList("SELECT creator_id FROM summit_participant WHERE creator_id=?",
                 String.class, creator).isEmpty();

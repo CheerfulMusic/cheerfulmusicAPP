@@ -42,6 +42,21 @@
       ]
     },
     {
+      "controller": "FinalizedSongPublicationController",
+      "source": "com/qingfeng/music/server/web/app/FinalizedSongPublicationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/works/{work}/audio\")",
+        "@PostMapping(\"/{asset}/finalize-publication\")",
+        "@GetMapping(\"/finalize-publication\")",
+        "@DeleteMapping(\"/finalize-publication/{requestId}\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Confirm the exact song version and public scope on the work result page",
+        "Read or cancel the owner's publication while its cover is under review"
+      ]
+    },
+    {
       "controller": "SongMetricsController",
       "source": "com/qingfeng/music/server/operations/SongMetricsController.java",
       "mappingDeclarations": [
@@ -139,6 +154,7 @@
         "@GetMapping(\"/placements\")",
         "@GetMapping(\"/catalog/tracks\")",
         "@PostMapping(\"/catalog/resolve\")",
+        "@GetMapping(\"/catalog/samples/{id}/cover\")",
         "@PostMapping(value = \"/catalog/uploads\", consumes = \"multipart/form-data\")",
         "@GetMapping(\"/catalog/uploads/{id}/audio\")",
         "@GetMapping(\"/catalog/uploads/{id}/cover\")",
@@ -1039,7 +1055,7 @@
         "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
-        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
+        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/account/orders\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
         "@GetMapping(\"/zh/\")",
         "@GetMapping({\"/zh\", \"/zh/index.html\", \"/zh-CN\", \"/zh-CN/\", \"/zh-CN/index.html\"})",
         "@GetMapping({\"/en\", \"/en/\", \"/en/index.html\"})",

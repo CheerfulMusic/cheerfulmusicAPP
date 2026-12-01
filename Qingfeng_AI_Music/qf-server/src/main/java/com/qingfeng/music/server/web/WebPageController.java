@@ -72,7 +72,7 @@ public class WebPageController {
                 .header("X-Robots-Tag", "noindex").body(body);
     }
 
-    @GetMapping({"/create","/create/photo","/works","/works/{id}","/account","/profile","/recharge","/analytics","/agent",
+    @GetMapping({"/create","/create/photo","/works","/works/{id}","/account","/account/orders","/profile","/recharge","/analytics","/agent",
             "/distribution","/distribution/mine","/distribution/orders/{order}","/distribution/orders/{order}/apply"})
     public String privateAppPage(HttpServletResponse response) {
         response.setHeader("X-Robots-Tag", "noindex");

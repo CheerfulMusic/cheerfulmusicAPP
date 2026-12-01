@@ -44,6 +44,26 @@ class FallbackLyricsQualityTest {
         verify(backup, times(1)).write(WORK, "zh-CN");
     }
 
+    @Test void switchesFromGeminiThroughGptToQwenOnConfirmedRejections() {
+        var gemini = mock(LyricsWriter.class);
+        var gpt = mock(LyricsWriter.class);
+        var qwen = mock(LyricsWriter.class);
+        for (var provider : new LyricsWriter[]{gemini, gpt, qwen}) when(provider.isConfigured()).thenReturn(true);
+        when(gemini.source()).thenReturn("GEMINI");
+        when(gpt.source()).thenReturn("OPENAI");
+        when(qwen.source()).thenReturn("QWEN");
+        when(gemini.write(WORK, "zh-CN")).thenThrow(new DomainException("AI_PROVIDER_RATE_LIMITED", "额度已满"));
+        when(gpt.write(WORK, "zh-CN")).thenThrow(new DomainException("LYRICS_PROVIDER_REJECTED", "上游明确拒绝"));
+        when(qwen.write(WORK, "zh-CN")).thenReturn(new LyricsWriter.Draft("小碗", "[Chorus]\n妈，也留一瓣给自己"));
+
+        var route = FallbackLyricsWriter.beforeAcceptance(gemini, FallbackLyricsWriter.beforeAcceptance(gpt, qwen));
+        assertEquals("QWEN", route.write(WORK, "zh-CN").source());
+        var calls = inOrder(gemini, gpt, qwen);
+        calls.verify(gemini).write(WORK, "zh-CN");
+        calls.verify(gpt).write(WORK, "zh-CN");
+        calls.verify(qwen).write(WORK, "zh-CN");
+    }
+
     @Test void aDraftWrittenByTheBackupIsRepairedByTheSameProviderOnly() {
         var primary = mock(LyricsWriter.class);
         var backup = mock(LyricsWriter.class);

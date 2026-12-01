@@ -35,6 +35,16 @@ describe('international share destinations', () => {
     expect(internationalAppShareRoute('youtube', payload, 'desktop').href).toBe('https://www.youtube.com/upload')
   })
 
+  it('distinguishes HarmonyOS phones and tablets from PCs and Android-compatible browsers', () => {
+    const phone = internationalShareClient('Mozilla/5.0 (Phone; OpenHarmony 5.0) Chrome/114.0 ArkWeb/4.1 Mobile')
+    expect(phone).toBe('harmony')
+    expect(internationalShareClient('Mozilla/5.0 (Tablet; OpenHarmony 5.0) ArkWeb/4.1')).toBe('harmony')
+    expect(internationalShareClient('Mozilla/5.0 (Phone; OpenHarmony 5.0; Android 12) ArkWeb/4.1 Mobile')).toBe('harmony')
+    expect(internationalShareClient('Mozilla/5.0 (PC; OpenHarmony 5.0; Android 12) ArkWeb/4.1 Mobile')).toBe('desktop')
+    expect(internationalShareClient('Mozilla/5.0 (Linux; Android 12; HUAWEI) HuaweiBrowser/15 Mobile')).toBe('android')
+    expect(internationalAppShareRoute('whatsapp', payload, phone, true).href).toMatch(/^whatsapp:/)
+  })
+
   it('targets Android apps with explicit web fallbacks where available', () => {
     expect(internationalShareClient('Mozilla (Android 15) Chrome/140.0')).toBe('android')
     expect(internationalShareClient('Mozilla (Macintosh) Safari/605.1', true)).toBe('ios')

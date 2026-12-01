@@ -37,7 +37,7 @@ const publicPreview = computed(() => platform.kind === 'web' && route.name === '
         <KeepAlive :include="route.name === 'discover' || discoverSong ? 'DiscoverPage' : []"><component :is="Component" /></KeepAlive>
       </RouterView>
     </component>
-    <LoginModal v-if="!community || discoverSong || musicEvent" />
+    <LoginModal v-if="!community || route.name === 'discover' || discoverSong || musicEvent" />
     <template v-if="!community"><WelcomeModal /><QuickCompletionNotice /></template>
   </BetaAccessGate>
   <AnalyticsConsentBanner />
