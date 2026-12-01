@@ -554,9 +554,15 @@ const coverTimer = window.setInterval(() => {
       covers.value?.edits.some(edit => ['QUEUED','SUBMITTING','RUNNING','SAVING'].includes(edit.status))))
     void refreshCover(id, sequence)
 }, 5000)
-const pollTimer = window.setInterval(() => { if (work.value&&(!tasksReady.value||taskReadIssue.value||needsGenerationRefresh(tasks.value,submissionUnknown.value))) void refreshTasks() }, 8000)
+watch(() => tasks.value.some(task => task.status==='SAVING' && task.id!==quickFlow.value?.taskId) ? 2000 : 8000,
+  (delay, _, onCleanup) => {
+    const timer = window.setInterval(() => {
+      if (work.value&&(!tasksReady.value||taskReadIssue.value||needsGenerationRefresh(tasks.value,submissionUnknown.value))) void refreshTasks()
+    }, delay)
+    onCleanup(() => window.clearInterval(timer))
+  }, { immediate: true })
 document.addEventListener('visibilitychange', refreshTasks)
-onBeforeUnmount(() => { window.clearInterval(pollTimer);window.clearInterval(coverTimer); document.removeEventListener('visibilitychange', refreshTasks); sequence++ })
+onBeforeUnmount(() => { window.clearInterval(coverTimer); document.removeEventListener('visibilitychange', refreshTasks); sequence++ })
 async function retryArchive(task: GenerationTask) {
   if(!work.value||submitting.value||task.status!=='FAILED'||task.errorCode!=='AUDIO_ARCHIVE_FAILED')return
   const workId=work.value.id,turn=sequence

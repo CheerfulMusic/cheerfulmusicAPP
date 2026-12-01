@@ -16,6 +16,7 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -170,6 +171,73 @@ class GenerationWorkerIntegrationTest {
         assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->f.api().retryArchive(identity.create().creatorId(),f.work(),f.id()));
         f.api().retryArchive(f.owner(),f.work(),f.id());assertTrue(worker(f,url->new ByteArrayInputStream(wav())).runOnce());assertEquals(GenerationStatus.SUCCEEDED,status(f));assertEquals(1,f.provider().submissions.get());
     }
+    @Test void prefetchStartsAfterPrimaryDownloadAndDoesNotDelayPrimaryRegistration(@TempDir java.nio.file.Path spool) throws Exception {
+        var f=fixture();
+        byte[] audio=wav();
+        String secondUrl="https://audio.test/second.wav";
+        f.provider().tracks=java.util.List.of(
+            new MusicProvider.AudioInfo("first",1,f.provider().audioUrl),
+            new MusicProvider.AudioInfo("second",1,secondUrl));
+        var primaryEof=new CountDownLatch(1);
+        var prefetchStarted=new CountDownLatch(1);
+        var primaryRegistered=new CountDownLatch(1);
+        var releaseSecond=new CountDownLatch(1);
+        var secondaryDownloads=new AtomicInteger();
+        AudioDownloader downloader=url->{
+            if(url.equals(secondUrl)){
+                assertEquals(0,primaryEof.getCount(),"首版必须先读完");
+                secondaryDownloads.incrementAndGet();
+                prefetchStarted.countDown();
+                try{
+                    if(!releaseSecond.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS))throw new IOException("第二版未释放");
+                }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+                return new ByteArrayInputStream(audio);
+            }
+            return new ByteArrayInputStream(audio){
+                @Override public synchronized int read(byte[] bytes,int offset,int length){
+                    int count=super.read(bytes,offset,length);
+                    if(count==-1)primaryEof.countDown();
+                    return count;
+                }
+            };
+        };
+        GeneratedAudioArchive archive=new GeneratedAudioArchive(){
+            @Override public String store(String task,String work,InputStream input){throw new AssertionError("expected a candidate");}
+            @Override public String storeCandidate(String task,String work,String candidate,MusicProvider.AudioInfo source,InputStream input){
+                if(!candidate.equals("primary"))return media.storeCandidate(task,work,candidate,source,input);
+                try{
+                    byte[] received=input.readAllBytes();
+                    assertTrue(prefetchStarted.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS),"第二版下载应与首版上传重叠");
+                    var saved=media.storeCandidate(task,work,candidate,source,new ByteArrayInputStream(received));
+                    primaryRegistered.countDown();
+                    return saved;
+                }catch(InterruptedException interrupted){
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }catch(IOException failure){throw new UncheckedIOException(failure);}
+            }
+        };
+        var executor=Executors.newSingleThreadExecutor();
+        try(var w=new GenerationWorker(repository,f.provider(),downloader,archive,f.time(),Duration.ofMinutes(2),2)
+                .withCandidates(candidates).withArchiveReadAhead(new ArchiveReadAhead(spool,1))){
+            assertTrue(w.runOnce(ExecutionRepository.Phase.SUBMIT));
+            f.time().advance(11);
+            assertTrue(w.runOnce(ExecutionRepository.Phase.QUERY));
+            var completion=executor.submit(()->w.runOnce(ExecutionRepository.Phase.ARCHIVE));
+            try{
+                assertTrue(primaryRegistered.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS),"第二版尚未下载完时应能试听首版");
+                var current=f.api().list(f.owner(),f.work()).get(0);
+                assertEquals(GenerationStatus.SAVING,current.status());
+                assertNotNull(current.previewAssetId());
+                assertFalse(completion.isDone());
+            }finally{releaseSecond.countDown();}
+            assertTrue(completion.get(TEST_WAIT_SECONDS,TimeUnit.SECONDS));
+            assertEquals(GenerationStatus.SUCCEEDED,status(f));
+            assertEquals(2,media.list(f.owner(),f.work()).size());
+            assertEquals(1,secondaryDownloads.get());
+        }finally{releaseSecond.countDown();executor.shutdownNow();}
+    }
+
     @Test void firstCandidateIsPlayableWhileTheOtherIsSavingAndSurvivesTerminalFailure()throws IOException{
         var f=fixture();
         String secondUrl="https://audio.test/other.wav";

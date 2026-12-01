@@ -2286,6 +2286,7 @@ export const english: Record<string, string> = {
   '查看作品': 'View song',
   '首版可试听，正在恢复保存其余版本。': 'The first version is ready. Retrying the remaining versions.',
   '音频保存遇到问题，正在后台自动重试。': 'Saving the audio hit a problem. We’re retrying in the background.',
+  '首版已可试听': 'Your first version is ready to play',
   '首版可试听，其余版本正在保存。': 'The first version is ready. The remaining versions are still saving.',
   '首版可试听，其余版本未保存。可以仅重试保存音频。': 'The first version is ready. Retry saving the remaining versions.',
   "正在核对歌曲结果": "Checking your song result",

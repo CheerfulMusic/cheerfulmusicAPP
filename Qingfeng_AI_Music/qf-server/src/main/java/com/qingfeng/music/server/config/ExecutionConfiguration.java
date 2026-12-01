@@ -58,7 +58,7 @@ public class ExecutionConfiguration {
             @Value("${qingfeng.generation.max-query-failures:6}") int queryFailures,
             @Value("${qingfeng.generation.max-in-flight:100}") int maxInFlight,
             @Value("${qingfeng.generation.poll-seconds:10}") long pollSeconds,
-            @Value("${qingfeng.generation.archive-prefetch-workers:0}") int prefetchWorkers,
+            @Value("${qingfeng.generation.archive-prefetch-workers:1}") int prefetchWorkers,
             @Value("${qingfeng.media.staging-directory:./data/staging}") String stagingDirectory) throws java.io.IOException {
         var worker = new GenerationWorker(repository, provider, downloader, archive, Clock.systemUTC(), Duration.ofMinutes(2), 5)
                 .withSectionEdits(edits).withSettings(settings).withCandidates(candidates).withAudioReferences(audioReferences)
