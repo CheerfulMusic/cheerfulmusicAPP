@@ -86,6 +86,27 @@ class OperationsWorkflowHttpTest {
         registry.add("qingfeng.video.ffmpeg", () -> System.getenv().getOrDefault("QF_EDITORIAL_TEST_FFMPEG", "ffmpeg"));
     }
 
+    @Test void employeeSampleAudioUsesTheSignedMediaPath() throws Exception {
+        var staff = loginStaff();
+        var csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        for (String id : List.of("family", "vocal-zou-le-na-me-yuan", "prayer-beneath-the-stars", "nyc-summit-avenue-at-4-am")) {
+            String path = "/api/admin/catalog/samples/" + id + "/audio";
+            var resolved = ok(send(staff, "POST", "/api/admin/catalog/resolve",
+                    List.of(Map.of("source", "SAMPLE", "id", id, "version", 0)), "X-CSRF-TOKEN", csrf));
+            assertEquals(path, resolved.get(0).path("audio").asText());
+            var search = ok(get(staff, "/api/admin/catalog/tracks?q=" + id
+                    + (id.startsWith("nyc-summit-") ? "&placement=summit.new-york" : "")));
+            assertEquals(path, search.get(0).path("audio").asText());
+            var response = get(staff, path);
+            assertEquals(302, response.statusCode(), response.body());
+            assertTrue(location(response).startsWith("https://cdn.example.test/qingfeng/recommendation-samples/"));
+            assertTrue(location(response).contains("?auth_key="));
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+            assertEquals(401, get(browser(), path).statusCode());
+        }
+        assertEquals(404, get(staff, "/api/admin/catalog/samples/not-a-song/audio").statusCode());
+    }
+
     @Test void employeeSampleCoversUseTheSignedMediaPath() throws Exception {
         var staff = loginStaff();
         var csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
@@ -604,6 +625,11 @@ class OperationsWorkflowHttpTest {
         var last = Map.of("source", "SAMPLE", "id", "prayer-beneath-the-stars", "version", 0, "artwork", "prayer");
         var baseline = Map.of("enabled", true, "items", List.of(first, middle, last));
         ok(send(staff, "POST", key + "/import", Map.of("expectedDraftRevision", 0, "layout", baseline), "X-CSRF-TOKEN", csrf));
+        var preview = ok(get(staff, key + "/publication-check?expectedDraftRevision=1&expectedPublishedVersion=0"));
+        assertEquals("/api/admin/catalog/samples/vocal-zou-le-na-me-yuan/audio",
+                preview.path("invited").path("entries").get(0).path("audio").asText());
+        assertEquals("/api/admin/catalog/samples/prayer-beneath-the-stars/audio",
+                preview.path("invited").path("entries").get(2).path("audio").asText());
         assertTrue(ok(get(visitor, PUBLIC)).path("discover.carousel").isMissingNode());
         String upload = "/api/admin/carousel/banner-images";
         String publicImage = "/api/public/editorial/banner-images/";

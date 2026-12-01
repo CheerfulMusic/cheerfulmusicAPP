@@ -154,6 +154,7 @@
         "@GetMapping(\"/placements\")",
         "@GetMapping(\"/catalog/tracks\")",
         "@PostMapping(\"/catalog/resolve\")",
+        "@GetMapping(\"/catalog/samples/{id}/audio\")",
         "@GetMapping(\"/catalog/samples/{id}/cover\")",
         "@PostMapping(value = \"/catalog/uploads\", consumes = \"multipart/form-data\")",
         "@GetMapping(\"/catalog/uploads/{id}/audio\")",
