@@ -109,6 +109,21 @@ public class OperationsController {
                 .flatMap(ref -> catalog.find(ref).stream()).map(OperationsCatalog::forAdmin).toList();
     }
 
+    @GetMapping("/catalog/samples/{id}/audio")
+    ResponseEntity<?> previewSampleAudio(Authentication authentication, HttpServletRequest request,
+                                         @PathVariable @Pattern(regexp = "[a-z0-9-]{1,64}") String id,
+                                         @RequestHeader(value = "Range", required = false) String range) throws java.io.IOException {
+        if (!staff.require(authentication).canViewContent()) throw forbidden();
+        String path = catalog.sampleAudioPath(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var destination = sampleMedia.destination(path, request.getMethod(), false);
+        if (destination.isPresent()) return AudioResponse.redirect(destination.get());
+        var file = new ClassPathResource("static" + path);
+        if (!file.isReadable()) return ResponseEntity.notFound().build();
+        return AudioResponse.from(new com.qingfeng.music.media.api.MediaApi.Content(
+                file.contentLength(), "audio/mpeg", file.getFilename(), file::getInputStream), false, range);
+    }
+
     @GetMapping("/catalog/samples/{id}/cover")
     ResponseEntity<?> previewSampleCover(Authentication authentication, HttpServletRequest request,
                                          @PathVariable @Pattern(regexp = "[a-z0-9-]{1,64}") String id) {
@@ -217,7 +232,8 @@ public class OperationsController {
     private static EditorialService.AudienceReview adminReview(EditorialService.AudienceReview audience) {
         if (audience == null) return null;
         var entries = audience.entries().stream().map(entry -> new EditorialService.ReviewEntry(entry.ref(),
-                entry.title(), entry.audio(), OperationsCatalog.adminCover(entry.ref(), entry.cover()), entry.jump(),
+                entry.title(), OperationsCatalog.adminAudio(entry.ref(), entry.audio()),
+                OperationsCatalog.adminCover(entry.ref(), entry.cover()), entry.jump(),
                 entry.visible())).toList();
         return new EditorialService.AudienceReview(entries, audience.fallback(), audience.empty());
     }
