@@ -198,7 +198,6 @@ onBeforeUnmount(() => {
   .discover-shell :deep(.q-player) { gap:10px; padding:10px 16px; }
   .discover-shell :deep(.q-player-info) { flex:1; width:auto; max-width:none; }
   .discover-song-shell :deep(.q-player) { min-height:0; gap:5px 10px; padding:8px 16px; }
-  .discover-song-shell :deep(.q-player > .q-player-lyric),
   .discover-song-shell :deep(.q-player .q-player-volume) { display:none; }
   .discover-song-shell :deep(.q-player-navigation) { order:2; }
 }

@@ -5,12 +5,14 @@ import GlobalPlayer from '../src/shared/player/GlobalPlayer.vue'
 import type { PlaybackLyrics } from '../src/modules/works/api/detail'
 import { lyricsSource } from '../src/shared/player/current-lyrics'
 import discoverMedia from '../src/modules/artist/model/discover-media.json'
+import summitRecordings from '../src/modules/music-events/new-york-recordings.json'
+import summitLyrics from '../src/modules/music-events/new-york-lyrics.json'
 import { tracks } from '../src/modules/home/model/tracks'
 import { vocalPerformanceRows } from '../src/modules/artist/model/vocal-performances'
 import { discoverJazzRows, discoverRockRows } from '../src/modules/artist/model/discover-genre-tracks'
 const api = vi.hoisted(() => ({ get: vi.fn(), sync: vi.fn(), public: vi.fn() }))
 vi.mock('../src/modules/works/api/detail', () => ({ getPlaybackLyrics: api.get, syncPlaybackLyrics: api.sync }))
-vi.mock('../src/shared/http/api-client', () => ({ requestJson: api.public }))
+vi.mock('../src/shared/http/api-client', () => ({ requestJson: api.public, apiUrl: (path: string) => '/api/' + path }))
 vi.mock('../src/shared/player/store', () => ({ usePlayer: () => player }))
 let player: any, app: App | undefined
 const lines = [{ text: '第一句唱词', start: 10, end: 15 }, { text: '第二句唱词', start: 18, end: 24 }]
@@ -148,6 +150,52 @@ it('resolves every built-in preview to its own recording or a catalog lyrics end
     expect(source, track.audio).toBeDefined()
     if (source?.kind === 'recording' && 'text' in source.recording) expect(source.recording.text.trim(), track.audio).not.toBe('')
   }
+})
+it('keeps event lyrics with the same audio even outside the event playlist', () => {
+  const texts: Record<string, string> = summitLyrics
+  for (const { id, audio } of summitRecordings) {
+    expect(lyricsSource(audio)).toEqual({ kind: 'recording', recording: { text: texts[id] } })
+    expect(lyricsSource(audio.replace(/-[a-f0-9]{12}-original/, '-000000000000-original'))).toBeUndefined()
+  }
+})
+it('recognizes only the configured API and media locations', () => {
+  expect(lyricsSource(new URL(track().audio, location.href).href + '?v=2')).toMatchObject({ kind: 'owner', asset: 'one' })
+  for (const audio of [track().audio, discoverMedia['zui-hua-jazz'].audio]) {
+    expect(lyricsSource('https://elsewhere.example' + audio)).toBeUndefined()
+  }
+  expect(lyricsSource('/other' + track().audio)).toBeUndefined()
+})
+it('keeps an open timeline on a cover update without issuing another lyrics request', async () => {
+  mount(); await flush()
+  document.querySelector<HTMLButtonElement>('.q-player-lyric-summary button')!.click()
+  player.current = { ...player.current, cover: '/updated-cover.jpg' }; await flush()
+  expect(api.get).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('.q-player-lyrics-body')?.textContent).toContain('第二句唱词')
+})
+it('lets keyboard users read the sheet and return to its trigger with Escape', async () => {
+  mount(); await flush()
+  const trigger = document.querySelector<HTMLButtonElement>('.q-player-lyric-summary button')!
+  trigger.click(); await flush()
+  const body = document.querySelector('.q-player-lyrics-body')!
+  expect(document.activeElement).toBe(body)
+  body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await flush()
+  expect(document.querySelector('.q-player-lyrics-body')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+it('can read pending lyrics again after automatic updates stop', async () => {
+  player.current = { ...track(), audio: '/api/public/discover/songs/one/2/audio' }
+  api.public.mockResolvedValue({ ...snapshot('PREPARING'), text: '' })
+  mount(); await flush(); await vi.advanceTimersByTimeAsync(184000)
+  const refresh = document.querySelector<HTMLButtonElement>('.q-player-lyric button')!
+  expect(refresh.textContent).toBe('刷新歌词')
+  api.public.mockResolvedValue(snapshot()); refresh.click(); await flush()
+  expect(document.querySelector('.q-player-lyric')?.textContent).toContain('歌词全文')
+  expect(api.sync).not.toHaveBeenCalled()
+})
+it('does not show inline words for a confirmed instrumental recording', async () => {
+  player.current = { ...track(), audio: '/media/sample-river-instrumental-v1-preview-128.mp3', lyrics: '旧资料', lyricLines: lines }
+  mount(); await flush()
+  expect(document.querySelector('.q-player-lyric')?.textContent).toBe('纯音乐（无歌词）')
 })
 it('shows the recording transcript or instrumental label for legacy previews without requesting hot-song lyrics', async () => {
   player.current = { ...track(), audio: discoverMedia['zui-hua-jazz'].audio }

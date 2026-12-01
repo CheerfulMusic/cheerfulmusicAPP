@@ -117,7 +117,7 @@ const publicCover = computed(() => song.value?.hasCover
 const cover = computed(() => artworkFailed.value ? defaultCover() : publicCover.value)
 const track = computed(() => song.value ? {
   id: `song:${song.value.songId}`, title: song.value.title, cover: cover.value,
-  audio: apiUrl(`songs/${song.value.songId}/audio`), provenance: props.asset?.origin,
+  audio: apiUrl(`songs/${song.value.songId}/audio`), provenance: props.asset?.origin, lyrics: song.value.lyrics,
 } : undefined)
 const currentPlaying = computed(() => player.current?.id === track.value?.id && (player.playing || player.starting))
 const previewStarting = computed(() => player.current?.id === track.value?.id && player.starting)

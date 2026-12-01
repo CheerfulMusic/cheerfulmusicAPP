@@ -287,6 +287,7 @@ export const english: Record<string, string> = {
   '暂无歌词': 'No lyrics available',
   '自动识别歌词': 'Transcribed lyrics',
   '歌词暂时加载失败': 'Lyrics are temporarily unavailable',
+  '歌词同步已取消': 'Lyric syncing was cancelled',
   '歌词时间轴待校验': 'Lyric timing is awaiting review',
   '歌词准备结果待确认': 'Lyrics preparation is awaiting confirmation',
   '歌词暂未准备成功': 'Lyrics preparation failed',

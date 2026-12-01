@@ -3,11 +3,11 @@ import PlaybackIcon from '../ui/PlaybackIcon.vue'
 import PlaybackModeButton from './PlaybackModeButton.vue'
 import { t, localizedCover } from '../i18n/index'
 import { usePlayer } from './store'
-import { useCurrentLyrics } from './current-lyrics'
-import { ref, watch, onBeforeUnmount } from 'vue'
+import { usePlaybackLyrics } from './current-lyrics'
+import { nextTick, ref, watch, onBeforeUnmount } from 'vue'
 defineProps<{ showSubtitle?: boolean }>()
 const player = usePlayer()
-const { line, fullLyrics, transcribed, readFailed, retryRead } = useCurrentLyrics()
+const { line, fullLyrics, transcribed, canRefresh, retryRead } = usePlaybackLyrics(() => player.current)
 const lyricsOpen = ref(false)
 const lyricsButton = ref<HTMLButtonElement>()
 const lyricsBody = ref<HTMLElement>()
@@ -18,6 +18,12 @@ watch([() => player.current?.audio, fullLyrics], () => {
 function closeLyrics() {
   lyricsOpen.value = false
   lyricsButton.value?.focus()
+}
+async function toggleLyrics() {
+  if (lyricsOpen.value) { closeLyrics(); return }
+  lyricsOpen.value = true
+  await nextTick()
+  lyricsBody.value?.focus({ preventScroll: true })
 }
 
 const element=ref<HTMLElement>()
@@ -44,11 +50,12 @@ function status(){
     <div v-if="fullLyrics" class="q-player-lyric q-player-lyric-summary">
       <span :title="status()">{{ status() }}</span>
       <button ref="lyricsButton" type="button" :aria-expanded="lyricsOpen"
-        :aria-controls="lyricsOpen ? 'q-player-lyrics' : undefined" @click="lyricsOpen = !lyricsOpen">
+        :aria-controls="lyricsOpen ? 'q-player-lyrics' : undefined" @click="toggleLyrics">
         {{ t(transcribed ? '自动识别歌词' : '歌词全文') }}
       </button>
+      <button v-if="canRefresh" type="button" @click="retryRead">{{ t('刷新歌词') }}</button>
     </div>
-    <div v-else-if="readFailed && !player.error" class="q-player-lyric q-player-lyric-summary">
+    <div v-else-if="canRefresh && !player.error" class="q-player-lyric q-player-lyric-summary">
       <span>{{ status() }}</span><button type="button" @click="retryRead">{{ t('刷新歌词') }}</button>
     </div>
     <span v-else class="q-player-lyric" :title="status()">{{ status() }}</span>
