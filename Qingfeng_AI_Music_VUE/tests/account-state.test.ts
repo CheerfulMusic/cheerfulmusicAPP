@@ -49,8 +49,40 @@ describe('shared account state', () => {
       method: 'POST', credentials: 'same-origin', body: '{}', headers: expect.objectContaining({ 'X-XSRF-TOKEN': 'test-csrf' }),
     }))
     expect(statusReads).toBe(1)
+    expect(fetch.mock.calls.some(([url]) => url === '/api/public/session')).toBe(false)
     expect(accountState.value).toEqual(signedOut)
     expect(resetPlayer).toHaveBeenCalledTimes(1)
+  })
+
+  it('can log out even when creator initialization fails', async () => {
+    const fetch = vi.fn(async (url: string) => url.endsWith('/csrf') ? reply({ token: 'fresh-csrf' })
+      : url.endsWith('/session') ? reply({ code: 'INVITE_REQUIRED' }, 403)
+      : url.endsWith('/logout') ? reply({ loggedOut: true }) : reply(connected))
+    vi.stubGlobal('fetch', fetch)
+    const { ensureCreator } = await import('../src/shared/http/api-client')
+    const { refreshAccountState, logoutAccount, accountState } = await import('../src/shared/identity/account-state')
+    await refreshAccountState()
+    await expect(ensureCreator()).rejects.toMatchObject({ code: 'INVITE_REQUIRED' })
+    await logoutAccount()
+    expect(accountState.value).toEqual(signedOut)
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/public/session')).toHaveLength(1)
+  })
+
+  it('refreshes the CSRF token for logout after a creator session was cached', async () => {
+    let csrfReads = 0
+    const fetch = vi.fn(async (url: string) => url.endsWith('/csrf') ? reply({ token: ++csrfReads === 1 ? 'old-token' : 'fresh-token' })
+      : url.endsWith('/session') ? reply({ creatorId: 'current-creator' })
+      : url.endsWith('/logout') ? reply({ loggedOut: true }) : reply(connected))
+    vi.stubGlobal('fetch', fetch)
+    const { ensureCreator } = await import('../src/shared/http/api-client')
+    const { logoutAccount } = await import('../src/shared/identity/account-state')
+    await ensureCreator()
+    await logoutAccount()
+    expect(csrfReads).toBe(2)
+    expect(fetch).toHaveBeenCalledWith('/api/public/session/logout', expect.objectContaining({
+      headers: expect.objectContaining({ 'X-XSRF-TOKEN': 'fresh-token' }),
+    }))
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/public/session')).toHaveLength(1)
   })
 
   it('does not restore an old account when a pre-logout status read finishes late', async () => {

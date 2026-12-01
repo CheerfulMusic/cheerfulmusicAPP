@@ -1,6 +1,6 @@
 import { readonly, ref } from 'vue'
 import type { GoogleIdentityStatus } from '../../modules/identity/api/google-login'
-import { ensureCreator, requestJson, resetCreatorSession } from '../http/api-client'
+import { refreshCsrfToken, requestJson, resetCreatorSession } from '../http/api-client'
 import { usePlayer } from '../player/store'
 import { resetLogtoState } from './logto-state'
 
@@ -45,7 +45,7 @@ export function logoutAccount(): Promise<void> {
   const player = usePlayer()
   loggingOut.value = true
   const request = (async () => {
-    await ensureCreator()
+    await refreshCsrfToken()
     await requestJson<{ loggedOut: true }>('public/session/logout', 'POST', {})
     generation++
     pending = undefined

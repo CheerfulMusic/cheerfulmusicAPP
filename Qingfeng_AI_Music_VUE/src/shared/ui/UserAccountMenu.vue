@@ -55,7 +55,12 @@ async function toggle() {
   await nextTick(); panel.value?.querySelector<HTMLElement>('a')?.focus()
 }
 function outside(event: PointerEvent) { if (!root.value?.contains(event.target as Node)) void close() }
-function focusOut(event: FocusEvent) { if (!root.value?.contains(event.relatedTarget as Node | null)) void close() }
+function focusOut(event: FocusEvent) {
+  // A pointer press can blur the focused link without focusing its button (Safari).
+  // Keep the panel mounted until click; outside presses and window blur close it.
+  if (event.relatedTarget instanceof Node && !root.value?.contains(event.relatedTarget)) void close()
+}
+function windowBlur() { void close() }
 function keyboard(event: KeyboardEvent) {
   if (!open.value) return
   if (event.key === 'Escape') { event.preventDefault(); void close(true); return }
@@ -75,8 +80,8 @@ async function signOut() {
 watch(() => route.fullPath, () => { void close() })
 watch(() => props.navigationOpen, value => { if (value) void close() })
 watch(authenticated, value => { if (!value) { analyticsAllowed.value = false; void close() } else void refreshAnalyticsAccess() })
-onMounted(() => { document.addEventListener('pointerdown', outside); if (authenticated.value) void refreshAnalyticsAccess() })
-onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
+onMounted(() => { document.addEventListener('pointerdown', outside); window.addEventListener('blur', windowBlur); if (authenticated.value) void refreshAnalyticsAccess() })
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); window.removeEventListener('blur', windowBlur) })
 </script>
 <template>
   <div ref="root" class="user-account" @focusout="focusOut" @keydown="keyboard">

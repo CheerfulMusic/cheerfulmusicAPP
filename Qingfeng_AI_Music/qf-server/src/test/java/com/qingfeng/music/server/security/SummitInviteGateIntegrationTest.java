@@ -63,16 +63,16 @@ class SummitInviteGateIntegrationTest {
         String csrf = initial.path("csrfToken").asText();
         assertTrue(initial.path("enabled").asBoolean());
         assertFalse(initial.path("admitted").asBoolean());
-        requiresInvite(get(client, base, "/api/public/csrf"));
+        logoutPreparationKeepsLoginGated(client, base);
         assertEquals(403, post(client, base, SCAN, Map.of("key", QR_KEY), null).statusCode());
         var rejected = post(client, base, SCAN, Map.of("key", "wrong"), csrf);
         assertEquals("SUMMIT_INVALID_QR", JSON.readTree(rejected.body()).path("code").asText());
-        requiresInvite(get(client, base, "/api/public/csrf"));
+        logoutPreparationKeepsLoginGated(client, base);
 
         var fakeTicket = new HttpCookie("QF_SUMMIT_SCAN", "a".repeat(43));
         fakeTicket.setPath("/api");
         jar.getCookieStore().add(base, fakeTicket);
-        requiresInvite(get(client, base, "/api/public/csrf"));
+        logoutPreparationKeepsLoginGated(client, base);
         jar.getCookieStore().remove(base, fakeTicket);
 
         assertTrue(ok(post(client, base, SCAN, Map.of("key", QR_KEY), csrf)).path("accepted").asBoolean());
@@ -102,6 +102,14 @@ class SummitInviteGateIntegrationTest {
         assertEquals(200, post(client, base, "/api/public/session/logout", Map.of(), csrf).statusCode());
         assertFalse(ok(get(client, base, INVITE_STATUS)).path("admitted").asBoolean());
         requiresInvite(get(client, base, "/api/app/works/" + work));
+    }
+
+    private void logoutPreparationKeepsLoginGated(HttpClient client, URI base) throws Exception {
+        String token = ok(get(client, base, "/api/public/csrf")).path("token").asText();
+        assertFalse(token.isBlank());
+        requiresInvite(get(client, base, NATIVE_AUTH + "/status"));
+        requiresInvite(post(client, base, "/api/public/session", Map.of(), token));
+        requiresInvite(get(client, base, "/api/app/works"));
     }
 
     private HttpResponse<String> get(HttpClient client, URI base, String path) throws Exception {

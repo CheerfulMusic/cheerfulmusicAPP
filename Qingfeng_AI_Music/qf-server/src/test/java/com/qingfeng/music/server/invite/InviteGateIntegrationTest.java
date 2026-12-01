@@ -64,7 +64,7 @@ class InviteGateIntegrationTest {
 
     @Test void noInvitationBlocksAccountGoogleAndDirectMediaRequests() throws Exception {
         var browser = browser();
-        for (String path : List.of("/api/public/system/info", "/api/public/csrf", "/api/public/auth/google/status", "/api/app/works", "/api/public/gifts/some-token", "/media/sample-love-v2.mp3")) {
+        for (String path : List.of("/api/public/system/info", "/api/public/auth/google/status", "/api/app/works", "/api/public/gifts/some-token", "/media/sample-love-v2.mp3")) {
             var response = send(browser.http(), "GET", path, null, null);
             assertEquals(403, response.statusCode(), path); assertTrue(response.body().contains("INVITE_REQUIRED"), response.body());
             assertNotEquals(302, response.statusCode(), path + " 门禁下不得签发 302");
@@ -92,6 +92,41 @@ class InviteGateIntegrationTest {
         assertEquals(200, send(browser.http(), "GET", "/actuator/health", null, null).statusCode());
         var callback = send(browser.http(), "GET", "/api/public/auth/google/callback?code=not-real&state=not-real", null, null);
         assertEquals(302, callback.statusCode()); assertEquals("/account", callback.headers().firstValue("location").orElseThrow());
+    }
+    @Test void logoutStillRevokesOnlyTheCurrentSessionAfterInvitationExpires() throws Exception {
+        var browser = browser();
+        assertEquals(200, enter(browser).statusCode());
+        var session = send(browser.http(), "POST", "/api/public/session", "{}", browser.csrf());
+        assertEquals(200, session.statusCode(), session.body());
+        String original = browser.cookies().getCookieStore().getCookies().stream()
+                .filter(cookie -> "QF_SESSION".equals(cookie.getName())).findFirst().orElseThrow().getValue();
+        var otherDevice = identity.create();
+        long creatorsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM creator", Long.class);
+        browser.cookies().getCookieStore().getCookies().stream()
+                .filter(cookie -> InviteGateService.COOKIE.equals(cookie.getName())).forEach(cookie -> cookie.setValue("expired"));
+
+        var csrfResponse = send(browser.http(), "GET", "/api/public/csrf", null, null);
+        assertEquals(200, csrfResponse.statusCode(), csrfResponse.body());
+        String csrf = field(csrfResponse.body(), "token");
+        var noCsrf = send(browser.http(), "POST", "/api/public/session/logout", "{}", null);
+        assertEquals(403, noCsrf.statusCode());
+        assertTrue(identity.resolve(original).isPresent());
+        for (String path : List.of("/api/public/session", "/api/public/session/logout/other")) {
+            var blocked = send(browser.http(), "POST", path, "{}", csrf);
+            assertEquals(403, blocked.statusCode());
+            assertTrue(blocked.body().contains("INVITE_REQUIRED"));
+        }
+        assertEquals(403, send(browser.http(), "GET", "/api/public/session/logout", null, null).statusCode());
+
+        var loggedOut = send(browser.http(), "POST", "/api/public/session/logout", "{}", csrf);
+        assertEquals(200, loggedOut.statusCode(), loggedOut.body());
+        assertEquals("{\"loggedOut\":true}", loggedOut.body());
+        assertEquals("no-store", loggedOut.headers().firstValue("cache-control").orElseThrow());
+        assertTrue(loggedOut.headers().allValues("set-cookie").stream().anyMatch(cookie ->
+                cookie.startsWith("QF_SESSION=") && cookie.contains("Max-Age=0") && cookie.contains("Path=/api")));
+        assertTrue(identity.resolve(original).isEmpty());
+        assertTrue(identity.resolve(otherDevice.token()).isPresent());
+        assertEquals(creatorsBefore, jdbc.queryForObject("SELECT COUNT(*) FROM creator", Long.class));
     }
     @Test void retiredWorkRecoveryRoutesAreUnavailableAfterAdmission() throws Exception {
         var browser = browser();

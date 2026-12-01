@@ -239,9 +239,13 @@ function saveDescription() {
           <div class="song-detail-identity">
             <h1 id="discover-song-title">{{ track.title }}</h1>
             <RouterLink class="song-detail-artist" :to="{name:'artist-home', params:{id:detail.release.artistId}}"><NavIcon name="account" />{{ detail.release.stageName }}</RouterLink>
-            <dl v-if="genre || duration" class="song-detail-meta">
+            <dl v-if="genre || duration || detail.release.plays !== undefined" class="song-detail-meta">
               <div v-if="genre"><dt>{{ t('曲风') }}</dt><dd>{{ t(genre) }}</dd></div>
               <div v-if="duration"><dt>{{ t('时长') }}</dt><dd>{{ duration }}</dd></div>
+              <div v-if="detail.release.plays !== undefined">
+                <dt>{{ t('播放量') }}</dt>
+                <dd>{{ numberFormat.format(detail.release.plays) }}</dd>
+              </div>
             </dl>
             <div class="song-detail-actions">
               <button type="button" class="song-detail-primary" :aria-pressed="playing" @click="play"><PlaybackIcon :playing="playing" />{{ t(playing ? '暂停' : '播放') }}</button>
