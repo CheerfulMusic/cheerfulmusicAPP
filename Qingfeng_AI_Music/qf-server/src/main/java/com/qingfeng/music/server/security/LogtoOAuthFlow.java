@@ -49,13 +49,17 @@ public final class LogtoOAuthFlow {
     private final String appleIdpName;
 
     public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,String redirectUri,String appleIdpName){
-        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri),appleIdpName);
+        this(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,null);
     }
-    private static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri){
+    public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,String redirectUri,String appleIdpName,LogtoSubjectBridge bridge){
+        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri,bridge),appleIdpName);
+    }
+    private static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri,LogtoSubjectBridge bridge){
         URI url=URI.create(issuer);
         boolean localIssuer="http".equals(url.getScheme())&&Set.of("localhost","127.0.0.1").contains(url.getHost())&&url.getPort()==3001;
         boolean productionIssuer="https".equals(url.getScheme())&&"auth.cheerfulmusic.com".equals(url.getHost())&&url.getPort()==-1;
-        if(!(localIssuer||productionIssuer)||!"/oidc".equals(url.getPath())||url.getQuery()!=null||url.getFragment()!=null||url.getUserInfo()!=null)
+        boolean migrationIssuer=bridge!=null && bridge.explicitlyTrusts(issuer);
+        if(!(localIssuer||productionIssuer||migrationIssuer)||!"/oidc".equals(url.getPath())||url.getQuery()!=null||url.getFragment()!=null||url.getUserInfo()!=null)
             throw new IllegalStateException("Invalid Logto issuer");
         URI redirect=URI.create(redirectUri);
         boolean production="https".equals(redirect.getScheme())&&"cheerfulmusic.com".equals(redirect.getHost())&&redirect.getPort()==-1;

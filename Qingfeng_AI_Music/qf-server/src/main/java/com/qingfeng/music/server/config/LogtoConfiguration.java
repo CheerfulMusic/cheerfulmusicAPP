@@ -23,12 +23,12 @@ public class LogtoConfiguration {
         factory.setJwsAlgorithmResolver(client->"logto".equals(client.getRegistrationId())?SignatureAlgorithm.ES384:SignatureAlgorithm.RS256);
         return factory;
     }
-    @Bean LogtoOAuthFlow logtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,
+    @Bean LogtoOAuthFlow logtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,LogtoSubjectBridge bridge,
         @Value("${qingfeng.auth.logto.issuer:}")String issuer,
         @Value("${qingfeng.auth.logto.client-id:}")String clientId,
         @Value("${qingfeng.auth.logto.client-secret:}")String clientSecret,
         @Value("${qingfeng.auth.logto.redirect-uri:https://cheerfulmusic.com/api/public/auth/logto/callback}")String redirectUri,
         @Value("${qingfeng.auth.logto.apple-idp-name:}")String appleIdpName){
-        return new LogtoOAuthFlow(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName);
+        return new LogtoOAuthFlow(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,bridge);
     }
 }

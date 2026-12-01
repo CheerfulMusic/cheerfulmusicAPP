@@ -563,6 +563,7 @@ def load_isolated_backend_cohort(cache_root, manifest_path):
                 identity = cursor.fetchone()
                 if not matches_cohort_instance(identity, compatibility, 57346):
                     raise GateError("Compatibility MySQL identity changed")
+                backend["QF_EXECUTION_MYSQL_TEST_UUID"] = compatibility[0]
                 cursor.execute("SHOW DATABASES")
                 visible = {row[0] for row in cursor.fetchall()}
                 if not visible <= {"information_schema", "mysql", "performance_schema", "sys", "qf_execution_concurrency_test", "qf_quick_creation_test"} or "qingfeng_music" in visible:

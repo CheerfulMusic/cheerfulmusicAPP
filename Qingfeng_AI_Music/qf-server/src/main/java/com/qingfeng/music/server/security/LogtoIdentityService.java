@@ -23,14 +23,17 @@ public class LogtoIdentityService {
     private final JdbcTemplate db;
     private final IdentityApi identity;
     private final FirstLoginCredits firstLoginCredits;
+    private final LogtoSubjectBridge subjectBridge;
     @org.springframework.beans.factory.annotation.Autowired
     private com.qingfeng.music.credits.CreditsLedger credits;
     private final SecureRandom random = new SecureRandom();
 
-    public LogtoIdentityService(JdbcTemplate db, IdentityApi identity, FirstLoginCredits firstLoginCredits) {
+    public LogtoIdentityService(JdbcTemplate db, IdentityApi identity, FirstLoginCredits firstLoginCredits,
+                                LogtoSubjectBridge subjectBridge) {
         this.db = db;
         this.identity = identity;
         this.firstLoginCredits = firstLoginCredits;
+        this.subjectBridge = subjectBridge;
     }
 
     public record Profile(String email, String phoneMasked, String name) {}
@@ -46,15 +49,17 @@ public class LogtoIdentityService {
                                       String subject, String verifiedEmail, String verifiedPhone, String name) {
         if (issuer == null || issuer.isBlank() || subject == null || subject.isBlank() || subject.length() > 255)
             throw failure("LOGTO_LOGIN_FAILED");
+        var keys = subjectBridge.resolve(db, issuer, hash(issuer + "\0" + subject), expectedCreator, false);
         // Bind only to the browser creator that initiated this verified OIDC flow.
         var locked = db.query("SELECT id FROM creator WHERE id=? FOR UPDATE", (rs, n) -> rs.getString(1), expectedCreator);
         if (locked.isEmpty() || identity.resolve(currentToken).filter(expectedCreator::equals).isEmpty())
             throw failure("LOGTO_SESSION_CHANGED");
 
-        String subjectHash = hash(issuer + "\0" + subject);
-        var owner = db.query("SELECT creator_id FROM creator_oidc_identity WHERE subject_hash=?",
+        String subjectHash = keys.identity();
+        var owner = Optional.ofNullable(keys.owner());
+        if (owner.isEmpty()) owner = db.query("SELECT creator_id FROM creator_oidc_identity WHERE subject_hash=?",
             (rs, n) -> rs.getString(1), subjectHash).stream().findFirst();
-        if(owner.isEmpty()) owner=db.query("SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",(rs,n)->rs.getString(1),subjectHash).stream().findFirst();
+        if(owner.isEmpty()) owner=db.query("SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",(rs,n)->rs.getString(1),keys.phone()).stream().findFirst();
         String target = owner.orElse(expectedCreator);
         if (owner.isPresent() && !target.equals(expectedCreator)) {
             if (!identity.claimGuestWorks(currentToken,expectedCreator,target)) throw failure("LOGTO_ACCOUNT_CONFLICT");
@@ -72,11 +77,11 @@ public class LogtoIdentityService {
 
         // Both SMS login and binding reserve the same subject key, closing concurrent claim races.
         if (verifiedPhone != null && !verifiedPhone.isBlank()) {
-            var phoneOwner=db.query("SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",(rs,n)->rs.getString(1),subjectHash);
+            var phoneOwner=db.query("SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",(rs,n)->rs.getString(1),keys.phone());
             if(phoneOwner.isEmpty()) {
                 var bound=db.query("SELECT subject_hash FROM creator_phone_binding WHERE creator_id=?",(rs,n)->rs.getString(1),target);
                 if(bound.isEmpty()) {
-                    try {db.update("INSERT INTO creator_phone_binding(subject_hash,creator_id,phone_masked) VALUES(?,?,?)",subjectHash,target,maskedPhone(verifiedPhone));}
+                    try {db.update("INSERT INTO creator_phone_binding(subject_hash,creator_id,phone_masked) VALUES(?,?,?)",keys.phone(),target,maskedPhone(verifiedPhone));}
                     catch(org.springframework.dao.DuplicateKeyException conflict){throw failure("LOGTO_ACCOUNT_CONFLICT");}
                 }
             } else if(!phoneOwner.get(0).equals(target)) throw failure("LOGTO_ACCOUNT_CONFLICT");
@@ -95,10 +100,13 @@ public class LogtoIdentityService {
 
     @Transactional
     public void bindPhone(String token,String creator,String issuer,String subject,String phone) {
+        if (issuer == null || issuer.isBlank() || subject == null || subject.isBlank() || subject.length() > 255
+            || phone == null || phone.isBlank()) throw failure("LOGTO_LOGIN_FAILED");
+        var keys = subjectBridge.resolve(db, issuer, hash(issuer + "\0" + subject), creator, true);
         db.query("SELECT id FROM creator WHERE id=? FOR UPDATE",(rs,n)->rs.getString(1),creator);
         if(identity.resolve(token).filter(creator::equals).isEmpty()||!canBindPhone(creator))throw failure("LOGTO_SESSION_CHANGED");
-        String key=hash(issuer+"\0"+subject);
-        var owners=db.query("SELECT creator_id FROM creator_oidc_identity WHERE subject_hash=? UNION SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",(rs,n)->rs.getString(1),key,key);
+        String key=keys.phone();
+        var owners=db.query("SELECT creator_id FROM creator_oidc_identity WHERE subject_hash=? UNION SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",(rs,n)->rs.getString(1),keys.identity(),key);
         if(owners.stream().anyMatch(owner->!owner.equals(creator)))throw failure("LOGTO_ACCOUNT_CONFLICT");
         var existing=db.query("SELECT subject_hash FROM creator_phone_binding WHERE creator_id=?",(rs,n)->rs.getString(1),creator);
         if(!existing.isEmpty()){if(!existing.get(0).equals(key))throw failure("LOGTO_ACCOUNT_CONFLICT");return;}

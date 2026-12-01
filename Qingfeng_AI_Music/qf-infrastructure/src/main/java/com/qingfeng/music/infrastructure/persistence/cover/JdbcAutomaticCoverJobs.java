@@ -94,7 +94,7 @@ public final class JdbcAutomaticCoverJobs {
     public void reconcileSubmissions() {
         tx.executeWithoutResult(status -> {
             lockBudget();
-            reconcile(databaseTime());
+            reconcile();
         });
     }
 
@@ -102,7 +102,9 @@ public final class JdbcAutomaticCoverJobs {
         db.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='COVER' FOR UPDATE", String.class);
     }
 
-    private void reconcile(Instant now) {
+    private void reconcile() {
+        // The database issues the lease. Use its clock for both expiry updates.
+        Instant now = databaseTime();
         if (inFlightLimit > 0) {
             var expired=db.queryForList("""
                 SELECT lease_token FROM task_event_outbox WHERE topic=? AND state IN ('COVER_SUBMIT','COVER_FIXING')
@@ -181,7 +183,7 @@ public final class JdbcAutomaticCoverJobs {
         return tx.execute(status -> {
             lockBudget();
             Instant now = inFlightLimit > 0 ? databaseTime() : requestedTime;
-            if (!submitOnly) reconcile(now);
+            if (!submitOnly) reconcile();
             String states = submitOnly ? "'COVER_QUEUED','COVER_REPAIR'" :
                     "'COVER_QUEUED','COVER_SAVING','COVER_REPAIR','COVER_RESAVE','COVER_ART_SAVING'";
             var jobs = db.query(JOB_SELECT + """
