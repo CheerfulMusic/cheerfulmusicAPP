@@ -101,7 +101,7 @@ const selectionEstimate = computed(() => {
     byCurrency.set(currency, (byCurrency.get(currency) ?? 0) + minor)
   }
   return byCurrency.size ? [...byCurrency].map(([minorCurrency, minor]) => checkoutMoney(minor, minorCurrency)).join(' + ')
-    : checkoutMoney(0, quoteCurrency.value)
+    : checkoutMoney(0, catalog.value?.platforms.some(offer => offer.usdPriceMinor != null) ? 'USD' : quoteCurrency.value)
 })
 const availableSongs = computed(() => songs.value.filter(song => song.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 const allPlatforms = computed(() => !!catalog.value?.platforms.length && platforms.value.length === catalog.value.platforms.length)
@@ -180,7 +180,7 @@ function confirmPlatforms() {
   })
 }
 function listedPrice(offer: Offer): [number, 'CNY' | 'USD'] {
-  if (quoteCurrency.value === 'CNY' && overseasPlatforms.includes(offer.id) && offer.usdPriceMinor != null)
+  if (quoteCurrency.value === 'CNY' && offer.usdPriceMinor != null)
     return [offer.usdPriceMinor, 'USD']
   return [offer.priceMinor, quoteCurrency.value]
 }
