@@ -44,20 +44,21 @@ public final class DistributionPayments {
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts;
     private Pilot pilot;
 
-    private record Pilot(String owner, String requestKey, Instant expiresAt) {}
+    private record Pilot(String owner, String requestKey, Instant expiresAt, DistributionCheckoutAttempts.Method method) {}
 
     @org.springframework.beans.factory.annotation.Autowired
     void configurePilot(@Value("${qingfeng.distribution.pilot.owner-id:}") String owner,
                         @Value("${qingfeng.distribution.pilot.request-key:}") String key,
                         @Value("${qingfeng.distribution.pilot.expires-at:}") String expiry,
+                        @Value("${qingfeng.distribution.pilot.method:WECHAT_PAY}") String method,
                         @Value("${qingfeng.distribution.accepting-new-payments:false}") boolean publicPayments) {
         if (owner.isBlank() && key.isBlank() && expiry.isBlank()) return;
         try {
             if (publicPayments || !UUID.fromString(owner).toString().equals(owner) || !UUID.fromString(key).toString().equals(key))
                 throw new IllegalArgumentException();
-            pilot = new Pilot(owner, key, Instant.parse(expiry));
+            pilot = new Pilot(owner, key, Instant.parse(expiry), DistributionCheckoutAttempts.Method.valueOf(method));
         } catch (IllegalArgumentException | DateTimeParseException ex) {
-            throw new IllegalStateException("Configure a single distribution pilot owner, order key and expiration with public purchases closed.");
+            throw new IllegalStateException("Configure a single distribution pilot owner, order key, expiry and payment method with public purchases closed.");
         }
     }
 
@@ -68,8 +69,12 @@ public final class DistributionPayments {
 
     boolean pilotActive() { return pilot != null; }
 
-    boolean pilotAccepting(String owner) {
-        return pilot != null && pilot.owner().equals(owner) && Instant.now().isBefore(pilot.expiresAt());
+    boolean pilotAccepting(String owner, DistributionCheckoutAttempts.Method method) {
+        return pilotMethod(method) && pilot.owner().equals(owner) && Instant.now().isBefore(pilot.expiresAt());
+    }
+
+    boolean pilotMethod(DistributionCheckoutAttempts.Method method) {
+        return pilot != null && pilot.method() == method;
     }
 
     boolean pilotOrder(String owner, String orderId) {
@@ -82,7 +87,8 @@ public final class DistributionPayments {
         var catalog = distribution.catalog();
         if (pilot == null) return catalog;
         var offers = catalog.platforms().stream().filter(offer -> "qq".equals(offer.id()))
-                .map(offer -> new DistributionService.Offer(offer.id(), 500, null)).toList();
+                .map(offer -> pilot.method() == DistributionCheckoutAttempts.Method.WECHAT_PAY
+                        ? new DistributionService.Offer(offer.id(), 500, null) : offer).toList();
         return new DistributionService.Catalog(catalog.currency(), offers, catalog.paymentTermsVersion(),
                 catalog.authorizationVersion(), catalog.paymentTermsUrl(), catalog.authorizationUrl(), catalog.revision());
     }
