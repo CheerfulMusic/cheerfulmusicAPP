@@ -54,6 +54,21 @@ afterEach(() => {
 describe('Discover song detail', () => {
   const url = 'https://cheerfulmusic.com/discover/songs/' + song.id + '/' + song.version
 
+  it.each([202, 0])('shows the public play count %i without other song metadata', async plays => {
+    const response = detail(false)
+    mocks.detail.mockResolvedValue({
+      ...response, durationSeconds: null, release: { ...response.release, genre: undefined, plays },
+    })
+    const view = await open()
+    expect(view.get('.song-detail-meta dt').text()).toBe('播放量')
+    expect(view.get('.song-detail-meta dd').text()).toBe(String(plays))
+  })
+
+  it('omits the play count when the detail response has no count', async () => {
+    const view = await open()
+    expect(view.get('.song-detail-meta').text()).not.toContain('播放量')
+  })
+
   it('lets guests scan the song for WeChat friends or Moments', async () => {
     mocks.detail.mockResolvedValue(detail(false))
     mocks.qr.mockResolvedValue('data:image/png;base64,dGVzdA==')
