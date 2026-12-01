@@ -56,7 +56,8 @@ public final class DistributionPayments {
         try {
             if (publicPayments || !UUID.fromString(owner).toString().equals(owner) || !UUID.fromString(key).toString().equals(key))
                 throw new IllegalArgumentException();
-            pilot = new Pilot(owner, key, Instant.parse(expiry), DistributionCheckoutAttempts.Method.valueOf(method));
+            var singleMethod = "ALL".equals(method) ? null : DistributionCheckoutAttempts.Method.valueOf(method);
+            pilot = new Pilot(owner, key, Instant.parse(expiry), singleMethod);
         } catch (IllegalArgumentException | DateTimeParseException ex) {
             throw new IllegalStateException("Configure a single distribution pilot owner, order key, expiry and payment method with public purchases closed.");
         }
@@ -69,12 +70,14 @@ public final class DistributionPayments {
 
     boolean pilotActive() { return pilot != null; }
 
+    boolean singleOrderPilot() { return pilot != null && pilot.method() != null; }
+
     boolean pilotAccepting(String owner, DistributionCheckoutAttempts.Method method) {
         return pilotMethod(method) && pilot.owner().equals(owner) && Instant.now().isBefore(pilot.expiresAt());
     }
 
     boolean pilotMethod(DistributionCheckoutAttempts.Method method) {
-        return pilot != null && pilot.method() == method;
+        return pilot != null && (pilot.method() == null || pilot.method() == method);
     }
 
     boolean pilotOrder(String owner, String orderId) {
@@ -85,7 +88,7 @@ public final class DistributionPayments {
 
     public DistributionService.Catalog catalog() {
         var catalog = distribution.catalog();
-        if (pilot == null) return catalog;
+        if (!singleOrderPilot()) return catalog;
         var offers = catalog.platforms().stream().filter(offer -> "qq".equals(offer.id()))
                 .map(offer -> pilot.method() == DistributionCheckoutAttempts.Method.WECHAT_PAY
                         ? new DistributionService.Offer(offer.id(), 500, null) : offer).toList();
@@ -143,8 +146,9 @@ public final class DistributionPayments {
         return tx.execute(transaction -> {
             lockCreator(owner);
             requireVerifiedIdentity(owner);
-            var order = pilot == null ? distribution.create(owner, key, work, asset, platforms, terms, catalogRevision)
-                    : distribution.create(owner, pilot.requestKey(), work, asset, platforms, terms, catalogRevision, catalog());
+            var order = singleOrderPilot()
+                    ? distribution.create(owner, pilot.requestKey(), work, asset, platforms, terms, catalogRevision, catalog())
+                    : distribution.create(owner, key, work, asset, platforms, terms, catalogRevision);
             if (db.queryForList("SELECT order_id FROM distribution_payment WHERE order_id=?", order.id()).isEmpty()) {
                 db.update("""
                         INSERT INTO distribution_payment

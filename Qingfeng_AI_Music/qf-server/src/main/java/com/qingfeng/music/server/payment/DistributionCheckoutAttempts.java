@@ -140,7 +140,7 @@ public final class DistributionCheckoutAttempts {
     public Checkout checkout(String owner, String id, String methodName, long expectedAmount) {
         var method = method(methodName);
         payments.requirePilotOwner(owner);
-        if (payments.pilotActive() && (!payments.pilotMethod(method) || !payments.pilotOrder(owner, id)))
+        if (payments.singleOrderPilot() && (!payments.pilotMethod(method) || !payments.pilotOrder(owner, id)))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请使用本次验收单指定的付款方式。");
         payments.requireVerifiedIdentity(owner);
         var current = releases.get(owner, id);
@@ -182,7 +182,7 @@ public final class DistributionCheckoutAttempts {
                 throw unavailable("新支付暂未开放，已有支付仍可刷新核对。");
             return current;
         }
-        if (payments.pilotActive() && current != null) throw conflict("本次仅验收一笔微信付款，请核对原付款记录。");
+        if (payments.singleOrderPilot() && current != null) throw conflict("本次仅验收一笔付款，请核对原付款记录。");
         if (!available(owner, method)) throw unavailable("此支付方式暂未开放。");
         var order = releases.get(owner, id);
         var quote = quote(order.platforms(), method);

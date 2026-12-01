@@ -149,6 +149,48 @@ class DistributionCheckoutHttpTest {
         }
     }
 
+    @Test void fullPilotUsesTheCurrentCatalogAndAllMethodsWhilePreservingAccountAndExpiryLimits() throws Exception {
+        var owner = creator();
+        var other = creator();
+        String pilotKey = UUID.randomUUID().toString();
+        String expiry = Instant.now().plusSeconds(120).toString();
+        assertThrows(IllegalStateException.class, () -> payments.configurePilot(owner.id(), pilotKey, expiry, "ALL", true));
+        org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", false);
+        payments.configurePilot(owner.id(), pilotKey, expiry, "ALL", false);
+        try {
+            String catalogPath = "/api/app/distribution/catalog";
+            String optionsPath = "/api/app/distribution/payment-options?platforms=spotify,apple";
+            assertEquals(403, get(other.client(), catalogPath).statusCode());
+            assertEquals(403, get(other.client(), optionsPath).statusCode());
+            assertEquals(403, post(other, ORDERS, pilotOrder(other)).statusCode());
+
+            var catalog = ok(get(owner.client(), catalogPath)).path("platforms");
+            var prices = new java.util.HashMap<String, Integer>();
+            catalog.forEach(platform -> prices.put(platform.path("id").asString(), platform.path("priceMinor").asInt()));
+            assertEquals(Map.of("spotify", 5000, "apple", 7500, "qq", 3000), prices);
+
+            var options = ok(get(owner.client(), optionsPath)).path("options");
+            var amounts = new java.util.HashMap<String, Integer>();
+            options.forEach(option -> amounts.put(option.path("method").asString(), option.path("amountMinor").asInt()));
+            assertEquals(Map.of("WECHAT_PAY", 12500, "CARD", 1700, "APPLE_PAY", 1700, "PAYPAL", 1700), amounts);
+
+            var request = pilotOrder(owner);
+            String first = ok(post(owner, ORDERS, request)).path("id").asString();
+            assertEquals(first, ok(post(owner, ORDERS, request)).path("id").asString());
+            String next = create(owner);
+            assertNotEquals(ORDERS + "/" + first, next);
+            assertEquals("CARD", ok(post(owner, next + "/checkout", choice("CARD", 1700)))
+                    .path("attempt").path("method").asString());
+
+            payments.configurePilot(owner.id(), pilotKey, Instant.now().minusSeconds(1).toString(), "ALL", false);
+            assertTrue(ok(get(owner.client(), optionsPath)).path("options").isEmpty());
+            assertEquals(503, post(owner, ORDERS, pilotOrder(owner)).statusCode());
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(payments, "pilot", null);
+            org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", true);
+        }
+    }
+
     private static Map<String, Object> pilotOrder(Creator creator) {
         return Map.of("workId", creator.work(), "assetId", creator.asset(), "platforms", List.of("qq"),
                 "requestKey", UUID.randomUUID().toString(), "termsVersion", DistributionService.SERVICE_AGREEMENT);
