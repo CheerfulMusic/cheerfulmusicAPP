@@ -50,7 +50,7 @@ public class DownloadEntitlements {
             throw unavailable();
         }
         // The ledger serializes an owner and uniquely constrains type/reference.
-        ledger.debit(owner, PRICE, reference(owner, work));
+        ledger.debitDownload(owner, PRICE, reference(owner, work));
     }
 
     static String reference(String owner, String work) {

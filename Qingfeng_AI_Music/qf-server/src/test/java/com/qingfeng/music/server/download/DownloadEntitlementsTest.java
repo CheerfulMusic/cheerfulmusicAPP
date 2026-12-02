@@ -26,7 +26,7 @@ class DownloadEntitlementsTest {
         when(db.queryForObject(anyString(), eq(Integer.class), any(), any(), any(), any())).thenReturn(0);
         var content = new MediaApi.Content(1, "audio/mpeg", "a.mp3", () -> new ByteArrayInputStream(new byte[]{1}));
         service.unlock("user", "work", content);
-        verify(ledger).debit("user", 15, DownloadEntitlements.reference("user", "work"));
+        verify(ledger).debitDownload("user", 15, DownloadEntitlements.reference("user", "work"));
     }
 
     @Test void inaccessibleAudioDoesNotCharge() {
@@ -43,7 +43,7 @@ class DownloadEntitlementsTest {
             public boolean readable() { return true; }
         };
         service.unlock("user", "work", new MediaApi.Content(6_730_414, "audio/mpeg", "a.mp3", source));
-        verify(ledger).debit("user", 15, DownloadEntitlements.reference("user", "work"));
+        verify(ledger).debitDownload("user", 15, DownloadEntitlements.reference("user", "work"));
     }
 
     @Test void emptyOrFailedProbeNeverDebitsCredits() {
