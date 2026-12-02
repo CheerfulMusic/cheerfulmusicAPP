@@ -21,6 +21,12 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         (b.status <> 'ACTIVE' OR b.held > 0 OR
          (p.invoice_ref IS NOT NULL AND (CURRENT_TIMESTAMP(6)<p.starts_at OR CURRENT_TIMESTAMP(6)>=p.ends_at)))
         """;
+    private static final String DEBIT_BATCHES_BY_EXPIRY = "SELECT b.*, CASE WHEN " + EXCLUDED + """
+        OR (? AND b.source_type='CREATION_GIFT') THEN 1 ELSE 0 END excluded
+        FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
+        WHERE b.owner_id=? ORDER BY CASE WHEN p.ends_at IS NULL THEN 1 ELSE 0 END,
+        p.ends_at,b.created_at,b.reference
+        """;
     private final JdbcCreditNativeIdentity nativeIdentity;
     public JdbcFencedCreditsLedger(CreditsLedger delegate,JdbcTemplate db,TransactionTemplate tx){
         if(!(delegate instanceof JdbcCreditsLedger actual))throw new IllegalArgumentException("stored-balance JDBC delegate required");
@@ -88,16 +94,11 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         long book=delegate.lockedBalance(owner);
         // Insert-first is the replay guard; a rejected allocation rolls this and the cache back.
         if(!delegate.debitTracked(owner,amount,reference).inserted())return;
-        // The owner lock serializes membership changes. Keep a current, shared read
-        // of period boundaries without requiring UPDATE on the read-only period table.
         var batches = periods == null
             ? db.queryForList("SELECT * FROM p0_credit_batch WHERE owner_id=? ORDER BY created_at,reference FOR UPDATE",owner)
-            : db.queryForList("SELECT b.*, CASE WHEN " + EXCLUDED + """
-                OR (? AND b.source_type='CREATION_GIFT') THEN 1 ELSE 0 END excluded
-                FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
-                WHERE b.owner_id=? ORDER BY CASE WHEN p.ends_at IS NULL THEN 1 ELSE 0 END,
-                p.ends_at,b.created_at,b.reference
-                """ + (mysql ? " FOR UPDATE OF b FOR SHARE OF p" : " FOR UPDATE"), download,owner);
+            // Debits update batch balances. Period dates only need to stay stable until commit.
+            : db.queryForList(mysql ? DEBIT_BATCHES_BY_EXPIRY + "FOR UPDATE OF b FOR SHARE OF p"
+                                    : DEBIT_BATCHES_BY_EXPIRY + "FOR UPDATE", download,owner);
         long held=0;
         for(var batch:batches) {
             long unavailable = ((Number)batch.get("held")).longValue();
