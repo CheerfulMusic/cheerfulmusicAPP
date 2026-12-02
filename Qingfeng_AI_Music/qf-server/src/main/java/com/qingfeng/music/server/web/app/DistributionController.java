@@ -165,9 +165,23 @@ public class DistributionController {
     @PostMapping(path = "/orders/{id}/files/{kind}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public DistributionOrder upload(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String id,
                                     @PathVariable FileKind kind, @RequestParam @Min(0) long revision,
-                                    @RequestParam MultipartFile file) throws IOException {
-        if (kind == FileKind.COVER && images.isPresent())
-            return images.get().uploadDistributionCover(service, creator.id(), id, revision, file);
+                                    @RequestParam MultipartFile file,
+                                    @RequestParam(required = false) Integer cropX,
+                                    @RequestParam(required = false) Integer cropY,
+                                    @RequestParam(required = false) Integer cropSize) throws IOException {
+        if (kind == FileKind.COVER) {
+            if (file.getSize() > com.qingfeng.music.distribution.DistributionArtwork.MAX_BYTES)
+                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "发行封面最大 20 MB");
+            boolean hasCrop = cropX != null || cropY != null || cropSize != null;
+            if (hasCrop && (cropX == null || cropY == null || cropSize == null))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供完整的裁剪范围");
+            var crop = hasCrop ? new com.qingfeng.music.distribution.DistributionArtwork.Crop(cropX, cropY, cropSize) : null;
+            try (var input = file.getInputStream()) {
+                var prepared = service.prepareCoverUpload(creator.id(), id, revision, input, crop);
+                if (images.isPresent()) return images.get().uploadPreparedDistributionCover(service, creator.id(), id, revision, prepared);
+                return service.uploadPreparedCover(creator.id(), id, revision, new ByteArrayInputStream(prepared.bytes()));
+            }
+        }
         try (var stream = file.getInputStream()) { return service.upload(creator.id(), id, revision, kind, stream); }
     }
 

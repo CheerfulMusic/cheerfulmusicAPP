@@ -159,14 +159,14 @@ class ImageModerationIntegrationTest {
         var order = distribution.create(track.owner(), UUID.randomUUID().toString(), track.work(), track.audio(),
                 List.of("spotify"), DistributionService.TERMS, null);
         var paid = distribution.simulatePayment(track.owner(), order.id());
-        var old = images.uploadDistributionCover(distribution, track.owner(), order.id(), paid.revision(), picture(Color.BLUE));
+        var old = images.uploadDistributionCover(distribution, track.owner(), order.id(), paid.revision(), releasePicture(Color.BLUE));
         byte[] oldCover = distribution.file(track.owner(), order.id(), FileKind.COVER).bytes();
         var draft = new DistributionOrder.Draft("歌曲", "艺人", "zh", "pop", "作词", "作曲", false,
                 "", "填写人", "artist@example.com", "CN", "owned", "owned", "权利人", "权利人",
                 List.of("production"), DistributionService.AUTHORIZATION, "undisclosed", false, Map.of());
         var saved = distribution.save(track.owner(), order.id(), old.revision(), draft);
         when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenReturn(result(Status.PENDING));
-        var replacement = picture(Color.RED);
+        var replacement = releasePicture(Color.RED);
         assertCode("IMAGE_REVIEW_PENDING", () -> images.uploadDistributionCover(
                 distribution, track.owner(), order.id(), saved.revision(), replacement));
         assertArrayEquals(oldCover, distribution.file(track.owner(), order.id(), FileKind.COVER).bytes());
@@ -216,6 +216,13 @@ class ImageModerationIntegrationTest {
         var bytes = new ByteArrayOutputStream();
         ImageIO.write(image, "png", bytes);
         return new MockMultipartFile("file", "image.png", "image/png", bytes.toByteArray());
+    }
+
+    private static MockMultipartFile releasePicture(Color color) throws IOException {
+        var image = new BufferedImage(3000, 3000, BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics(); graphics.setColor(color); graphics.fillRect(0, 0, 3000, 3000); graphics.dispose();
+        var bytes = new ByteArrayOutputStream(); ImageIO.write(image, "png", bytes); image.flush();
+        return new MockMultipartFile("file", "cover.png", "image/png", bytes.toByteArray());
     }
 
     private static void assertCode(String code, org.junit.jupiter.api.function.Executable action) {

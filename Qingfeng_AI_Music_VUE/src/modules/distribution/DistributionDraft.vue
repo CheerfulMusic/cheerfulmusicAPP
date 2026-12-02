@@ -4,10 +4,14 @@ import { applicantGenders, copy as c, platformLabel, type Draft, type Order } fr
 import { artistProfileLink, MAX_ARTIST_PROFILE_URL_LENGTH } from './artist-profiles'
 import DistributionAgreement from './DistributionAgreement.vue'
 import { embedsServiceAuthorization } from './service-agreement'
+import DistributionCoverCrop from './DistributionCoverCrop.vue'
+import type { CoverCrop } from './cover-crop'
 
 const draft = defineModel<Draft>({ required: true })
 const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean; coverReviewMessage?: string; coverPending?: boolean }>()
-const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File]; refreshCover: [] }>()
+const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File, crop?: CoverCrop]; refreshCover: [] }>()
+const coverSource = ref<File>()
+function applyCover(file: File, crop: CoverCrop) { coverSource.value = undefined; emit('upload', 'COVER', file, crop) }
 const sections = computed(() => [c('歌曲信息', 'Song details'), c('申请人信息', 'Applicant'), c('版权与发行授权', 'Rights and authorization')])
 const section = ref(0)
 const error = ref('')
@@ -49,6 +53,12 @@ function select(index: number) { section.value = index; error.value = '' }
 function next() {
   if (!form.value?.reportValidity()) return
   if (section.value === 0 && profileError.value) { error.value = profileError.value; return }
+  if (section.value === 0 && (!props.order.cover || (props.order.cover.width != null
+      && (props.order.cover.width !== 3000 || props.order.cover.height !== 3000)))) {
+    error.value = c('提交发行需要 3000 × 3000 封面，请选择高清原图并确认裁剪。当前资料仍可保存草稿。',
+      'Submission needs 3000 × 3000 artwork. Choose a high-resolution original and confirm its crop. You can still save a draft.')
+    return
+  }
   if (section.value < 2) { select(section.value + 1); return }
   if (targetSection.value >= 0) {
     section.value = targetSection.value
@@ -61,7 +71,8 @@ function next() {
 function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (file) emit('upload', kind, file)
+  if (file && kind === 'COVER') coverSource.value = file
+  else if (file) emit('upload', kind, file)
   input.value = ''
 }
 </script>
@@ -122,6 +133,7 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
       </fieldset>
       <label class="distribution-wide">{{ c('发行封面', 'Release artwork') }}
         <small>{{ order.cover ? order.cover.name : c('可上传 JPG 或 PNG', 'Upload a JPG or PNG') }}</small>
+        <small>{{ c('最大 20 MB。上传后确认方形裁剪；提交发行需为 3000 × 3000，较小图片可留作草稿。', 'Up to 20 MB. Confirm a square crop after uploading. Submission requires 3000 × 3000; smaller images can be kept as drafts.') }}</small>
         <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="choose('COVER', $event)">
       </label>
       <div v-if="coverReviewMessage" class="distribution-wide" role="status">
@@ -188,4 +200,5 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
       </button>
     </div>
   </form>
+  <DistributionCoverCrop v-if="coverSource" :file="coverSource" @close="coverSource = undefined" @apply="applyCover" />
 </template>

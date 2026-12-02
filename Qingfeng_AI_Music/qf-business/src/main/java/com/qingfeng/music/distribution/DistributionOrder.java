@@ -53,7 +53,9 @@ public record DistributionOrder(String id, long revision, Recording recording, L
             return new Platform(id, priceMinor, progress, note, url, usdPriceMinor, value);
         }
     }
-    public record Attachment(String name, String contentType) {}
+    public record Attachment(String name, String contentType, Integer width, Integer height) {
+        public Attachment(String name, String contentType) { this(name, contentType, null, null); }
+    }
     public record Event(String type, Instant at) {}
     public record Draft(String title, String artist, String language, String genre, String lyricist, String composer,
                         Boolean explicit, String requestedDate, String applicant, String email, String country,

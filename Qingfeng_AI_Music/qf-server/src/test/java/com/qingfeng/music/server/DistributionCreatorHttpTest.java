@@ -78,6 +78,7 @@ class DistributionCreatorHttpTest {
         assertEquals(paid.revision(), paidB.get().revision());
         assertEquals(DistributionOrder.Payment.SIMULATED_PAID, paid.payment());
         assertEquals(409, send(owner, "POST", path + "/cancel-payment", null).statusCode());
+        paid = uploadArtwork(owner, path, paid.revision());
 
         var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", false,
                 "", "Applicant", "artist@example.com", "CN", "licensed", "owned", "Applicant", "Applicant",
@@ -202,6 +203,17 @@ class DistributionCreatorHttpTest {
         var request = HttpRequest.newBuilder(uri(path)).header("X-XSRF-TOKEN", browser.csrf())
                 .header("Content-Type", "multipart/form-data; boundary=proof").POST(HttpRequest.BodyPublishers.ofString(body)).build();
         return order(browser.client().send(request, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    private DistributionOrder uploadArtwork(Browser browser, String path, long revision) throws Exception {
+        var image = new java.awt.image.BufferedImage(3000, 3000, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var png = new java.io.ByteArrayOutputStream(); javax.imageio.ImageIO.write(image, "png", png); image.flush();
+        var body = new java.io.ByteArrayOutputStream();
+        body.writeBytes("--art\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cover.png\"\r\nContent-Type: image/png\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+        body.writeBytes(png.toByteArray()); body.writeBytes("\r\n--art--\r\n".getBytes(StandardCharsets.UTF_8));
+        return order(browser.client().send(HttpRequest.newBuilder(uri(path + "/files/COVER?revision=" + revision))
+                .header("X-XSRF-TOKEN", browser.csrf()).header("Content-Type", "multipart/form-data; boundary=art")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString()));
     }
 
     private DistributionOrder postOrder(Browser browser, String path, Object body) {

@@ -126,7 +126,7 @@ public final class DistributionService {
         String coverId = covers.state(owner, workId).currentCoverId();
         var files = new EnumMap<FileKind, Binary>(FileKind.class);
         files.put(FileKind.AUDIO, snapshot(media.openForSnapshot(owner, workId, assetId), MAX_AUDIO));
-        if (coverId != null) files.put(FileKind.COVER, snapshot(covers.open(owner, workId, coverId), MAX_ATTACHMENT));
+        if (coverId != null) files.put(FileKind.COVER, DistributionArtwork.prepare(snapshot(covers.open(owner, workId, coverId), DistributionArtwork.MAX_BYTES).bytes(), null));
         var recording = recording(work, asset, coverId, titleFallbackTasks(owner, work, List.of(asset)));
         return insertOrder(owner, requestKey, recording, platforms, acceptedTerms, selected, files);
     }
@@ -145,8 +145,8 @@ public final class DistributionService {
         files.put(FileKind.AUDIO, new Binary(previewAudioAttachment(audioBytes), audioBytes));
         if ((cover == null) != (recording.coverId() == null)) invalid("封面与所选录音资料不一致。");
         if (cover != null) {
-            byte[] coverBytes = bounded(cover, MAX_ATTACHMENT);
-            files.put(FileKind.COVER, new Binary(attachment(FileKind.COVER, coverBytes), coverBytes));
+            byte[] coverBytes = bounded(cover, DistributionArtwork.MAX_BYTES);
+            files.put(FileKind.COVER, DistributionArtwork.prepare(coverBytes, null));
         }
         return insertOrder(owner, requestKey, recording, platforms, acceptedTerms, selected, files);
     }
@@ -251,7 +251,12 @@ public final class DistributionService {
         var before = get(owner, id);
         checkEditable(before, revision);
         if (kind == FileKind.AUDIO) invalid("录音版本已锁定。");
-        byte[] bytes = bounded(input, MAX_ATTACHMENT);
+        byte[] bytes = bounded(input, kind == FileKind.COVER ? DistributionArtwork.MAX_BYTES : MAX_ATTACHMENT);
+        if (kind == FileKind.COVER) {
+            var prepared = DistributionArtwork.prepare(bytes, null);
+            return saveChange(owner, changed(before, before.payment(), before.review(), before.draft(), prepared.attachment(),
+                    before.evidence(), null), kind, prepared);
+        }
         var attachment = attachment(kind, bytes);
         return saveChange(owner, changed(before, before.payment(), before.review(), before.draft(),
                 kind == FileKind.COVER ? attachment : before.cover(),
@@ -264,11 +269,32 @@ public final class DistributionService {
         return order;
     }
 
+    /** Prepare before moderation, retaining the source without replacing the approved cover. */
+    public Binary prepareCoverUpload(String owner, String id, long revision, InputStream input, DistributionArtwork.Crop crop) throws IOException {
+        requireEditable(owner, id, revision);
+        var prepared = DistributionArtwork.prepare(bounded(input, DistributionArtwork.MAX_BYTES), crop);
+        repository.rememberCoverSource(owner, id, prepared);
+        return prepared;
+    }
+
+    public DistributionOrder uploadPreparedCover(String owner, String id, long revision, InputStream input) throws IOException {
+        var before = requireEditable(owner, id, revision);
+        byte[] bytes = bounded(input, DistributionArtwork.MAX_BYTES);
+        var info = DistributionArtwork.inspect(bytes);
+        var attachment = new Attachment("cover-" + info.width() + "x" + info.height() + (info.type().equals("image/jpeg") ? ".jpg" : ".png"),
+                info.type(), info.width(), info.height());
+        return saveChange(owner, changed(before, before.payment(), before.review(), before.draft(), attachment, before.evidence(), null),
+                FileKind.COVER, new Binary(attachment, bytes));
+    }
+
     public DistributionOrder submit(String owner, String id, long revision) {
         var before = get(owner, id);
         if (before.review() == Review.SUBMITTED && before.revision() == revision + 1) return before;
         checkEditable(before, revision);
         var draft = before.draft();
+        var cover = repository.file(owner, id, FileKind.COVER).orElseThrow(() -> new DomainException("INVALID_DISTRIBUTION_COVER", "请上传 3000 × 3000 的发行封面。"));
+        if (!DistributionArtwork.inspect(cover.bytes()).ready())
+            throw new DomainException("INVALID_DISTRIBUTION_COVER", "发行封面须为 3000 × 3000，请上传高清原图并确认方形裁剪。小图可保存草稿，但不能提交发行。");
         validate(draft, before.platforms());
         if (Boolean.TRUE.equals(draft.hasArtistProfiles()) && draft.artistProfileUrls().values().stream().allMatch(String::isBlank))
             invalid("请选择至少一个已选发行平台并填写艺人主页链接。");

@@ -123,6 +123,8 @@ class DistributionPaymentHttpTest {
         assertEquals(200, signedCallback(event).statusCode());
         assertFalse(settlement.processNextEvent());
         assertEquals(revision, ok(get(creator.http(), order)).path("revision").asLong());
+        revision = ok(com.qingfeng.music.server.DistributionArtworkFixture.upload(creator.http(),
+                URI.create("http://127.0.0.1:" + port + order), revision, creator.csrf())).path("revision").asLong();
         var draft = Map.ofEntries(Map.entry("title", "测试发行"), Map.entry("artist", "演示艺人"),
                 Map.entry("language", "zh"), Map.entry("genre", "pop"), Map.entry("explicit", false),
                 Map.entry("applicant", "演示申请人"), Map.entry("email", "artist@example.test"), Map.entry("country", "CN"),
@@ -364,7 +366,8 @@ class DistributionPaymentHttpTest {
                         new ClassPathResource("db/distribution/V3__channel_management.sql"),
                         new ClassPathResource("db/distribution/V4__checkout_attempts.sql"),
                         new ClassPathResource("db/distribution/V5__review_and_delivery_details.sql"),
-                        new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql")).execute(source);
+                        new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql"),
+                        new ClassPathResource("db/distribution/V7__cover_sources.sql")).execute(source);
             };
         }
     }

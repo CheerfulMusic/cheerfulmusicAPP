@@ -191,6 +191,7 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                         cover == null ? null : cover.bytes(), order.recording().title());
                 jdbc.batchUpdate("INSERT INTO distribution_order_channel (order_id, platform_id, progress) VALUES (?, ?, ?)",
                         order.platforms().stream().map(channel -> new Object[]{order.id(), channel.id(), channel.progress().name()}).toList());
+                if (cover != null && cover.original() != null) rememberCoverSource(owner, order.id(), cover);
                 return order;
             });
         } catch (DuplicateKeyException error) {
@@ -221,6 +222,7 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                         WHERE creator_id = ? AND id = ? AND revision = ?
                         """.formatted(column(kind)), order.revision(), payload, binary.bytes(), owner, order.id(), expected);
             }
+            if (changed == 1 && kind == FileKind.COVER && binary.original() != null) rememberCoverSource(owner, order.id(), binary);
             if (changed == 1 && kind == null) {
                 jdbc.batchUpdate("UPDATE distribution_order_channel SET progress=?, refunded=? WHERE order_id=? AND platform_id=?",
                         order.platforms().stream().map(channel -> new Object[]{channel.progress().name(), channel.refunded(), order.id(), channel.id()}).toList());
@@ -242,6 +244,18 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                 SELECT %s, payload, audio_type FROM distribution_order WHERE creator_id = ? AND id = ?
                 """.formatted(column(kind)), (org.springframework.jdbc.core.ResultSetExtractor<Optional<Binary>>)
                 row -> readBinary(row, kind), owner, id);
+    }
+
+    @Override
+    public void rememberCoverSource(String owner, String id, Binary cover) {
+        if (cover.original() == null) return;
+        var info = com.qingfeng.music.distribution.DistributionArtwork.inspect(cover.original());
+        jdbc.update("""
+                INSERT INTO distribution_cover_source(order_id,delivery_digest,original_digest,original_type,original_data)
+                SELECT id,?,?,?,? FROM distribution_order WHERE id=? AND creator_id=?
+                ON DUPLICATE KEY UPDATE delivery_digest=delivery_digest
+                """, com.qingfeng.music.distribution.DistributionArtwork.digest(cover.bytes()),
+                com.qingfeng.music.distribution.DistributionArtwork.digest(cover.original()), info.type(), cover.original(), id, owner);
     }
 
     private Optional<Binary> readBinary(java.sql.ResultSet row, FileKind kind) throws java.sql.SQLException {
