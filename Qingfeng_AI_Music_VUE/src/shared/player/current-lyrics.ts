@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { apiUrl, requestJson } from '../http/api-client'
+import { memberMusicLocked } from '../identity/music-membership'
 import { getPlaybackLyrics, syncPlaybackLyrics, type PlaybackLyrics } from '../../modules/works/api/detail'
 import discoverMedia from '../../modules/artist/model/discover-media.json'
 import { eventLyricsByAudio } from '../../modules/music-events/recording-lyrics'
@@ -89,7 +90,7 @@ export function usePlaybackLyrics(getTrack: () => PlayableTrack | undefined | nu
     const pending = data.value?.status === 'PREPARING' || data.value?.status === 'FETCHING' || data.value?.status === 'UNKNOWN'
     if (Date.now() >= deadline || failures >= 3) { pollingStopped.value = pending; return }
     const source = currentSource.value
-    if (source?.kind === 'owner' && track.value?.audio === player.current?.audio && !inlineText.value && data.value?.status === 'NOT_REQUESTED' && data.value.canSync && player.playing && !attempted) {
+    if (source?.kind === 'owner' && !memberMusicLocked.value && track.value?.audio === player.current?.audio && !inlineText.value && data.value?.status === 'NOT_REQUESTED' && data.value.canSync && player.playing && !attempted) {
       attempted = true; void load(turn, true); return
     }
     if (pending || !data.value && failures)

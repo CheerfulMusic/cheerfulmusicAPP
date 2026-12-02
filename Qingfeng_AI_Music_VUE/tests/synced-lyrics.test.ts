@@ -2,6 +2,7 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {createApp,h,nextTick,reactive,type App} from 'vue'
 import SyncedLyrics from '../src/modules/works/components/SyncedLyrics.vue'
+import { updateMusicMembership } from '../src/shared/identity/music-membership'
 import type {PlaybackLyrics} from '../src/modules/works/api/detail'
 const api=vi.hoisted(()=>({get:vi.fn(),sync:vi.fn(),rewrite:vi.fn(),rhyme:vi.fn()}))
 let player:ReturnType<typeof reactive<{current:{id:string}|null;playing:boolean;time:number;seekVersion:number}>>
@@ -37,7 +38,14 @@ beforeEach(()=>{
  Object.defineProperty(HTMLElement.prototype,'clientHeight',{configurable:true,get(){return 200}})
  Object.defineProperty(HTMLElement.prototype,'offsetHeight',{configurable:true,get(){return 40}})
 })
-afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';vi.restoreAllMocks();vi.useRealTimers()})
+afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';updateMusicMembership(false);vi.restoreAllMocks();vi.useRealTimers()})
+it('shows the lyrics during free preview without submitting a sync job after expiry',async()=>{
+ mount();await flush()
+ updateMusicMembership(true,null)
+ player.current={id:'audio-a'};player.playing=true;await flush()
+ expect(document.querySelector('.plain-lyric-lines')?.textContent).toContain('第一句')
+ expect(api.sync).not.toHaveBeenCalled()
+})
 it('does not spend timing quota just by opening the page or playing another song',async()=>{
  mount();await flush();expect(api.sync).not.toHaveBeenCalled();player.current={id:'other'};player.playing=true;await flush();expect(api.sync).not.toHaveBeenCalled();expect(document.body.textContent).toContain('第一句');expect(document.body.textContent).not.toContain('局部改词')
 })

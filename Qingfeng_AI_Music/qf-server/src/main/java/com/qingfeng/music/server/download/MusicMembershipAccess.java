@@ -21,9 +21,10 @@ public final class MusicMembershipAccess {
 
     public boolean enabled() { return enabled; }
 
+    public boolean allowsMemberActions(String owner) { return !enabled || paidUntil(owner)!=null; }
+
     public void requireMember(String owner) {
-        if (!enabled) return;
-        if (paidUntil(owner)==null) throw required();
+        if (!allowsMemberActions(owner)) throw required();
     }
 
     public java.time.Instant paidUntil(String owner) {
@@ -46,6 +47,6 @@ public final class MusicMembershipAccess {
     }
 
     private static DomainException required() {
-        return new DomainException("MEMBERSHIP_REQUIRED","请先开通或续订月会员，再试听、调整或下载歌曲。");
+        return new DomainException("MEMBERSHIP_REQUIRED","请先开通或续订月会员，再调整或下载歌曲。");
     }
 }

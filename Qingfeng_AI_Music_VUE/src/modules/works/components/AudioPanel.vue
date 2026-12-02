@@ -5,6 +5,8 @@ import type { Work } from '../../studio'
 import AudioVersionNote from './AudioVersionNote.vue'
 import { deleteAudioVersion, listAudio, audioUrl, type AudioAsset, type GenerationTask } from '../api/detail'
 import { usePlayer } from '../../../shared/player/store'
+import { ApiError } from '../../../shared/http/api-client'
+import { memberMusicLocked } from '../../../shared/identity/music-membership'
 import {getAudioSelection,selectAudio} from '../api/section-edits'
 import { songSettings } from '../model/song-settings'
 import { songBaseTitle, songVersionTitle } from '../model/song-title'
@@ -88,7 +90,7 @@ function show(asset:AudioAsset){selected.value=asset.id;emit('selected',asset)}
 watch(() => props.finalizedAsset, updated => {
  if (updated) assets.value = assets.value.map(item => item.id === updated.id ? updated : item)
 })
-async function select(asset: AudioAsset) {
+async function select(asset: AudioAsset, forPlayback = false) {
  if(deleting.value)return
  const turn=epoch
  try {
@@ -97,6 +99,7 @@ async function select(asset: AudioAsset) {
   selectionVersion=saved.version
   show(saved.asset ?? asset)
  } catch(e) {
+  if(forPlayback && e instanceof ApiError && e.code==='MEMBERSHIP_REQUIRED')return
   if(alive&&turn===epoch)error.value=e instanceof Error?e.message:'当前歌曲版本已改变，请刷新后再选择。'
  }
 }
@@ -142,14 +145,12 @@ async function remove(asset:AudioAsset){
 }
 onMounted(load)
 onBeforeUnmount(()=>{alive=false;epoch++})
-async function play(asset: AudioAsset) {
+function play(asset: AudioAsset) {
  if(asset.sectionEdit&&asset.id!==selected.value){emit('compare',asset.id);return}
- const turn=epoch
- await select(asset)
- if(!alive||turn!==epoch)return
  const track=(item:AudioAsset)=>({id:item.id,title:recordingTitle(item),cover:props.cover||defaultCover(),audio:audioUrl(props.work.id,item.id),provenance:item.origin})
  player.setQueue(assets.value.filter(item=>!item.sectionEdit||item.id===selected.value).map(track),false)
  void player.toggle(track(asset))
+ if(!memberMusicLocked.value && asset.id!==selected.value)void select(asset,true)
 }
 </script>
 <template>

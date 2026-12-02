@@ -1,6 +1,7 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {createPinia,setActivePinia} from 'pinia'
 import {usePlayer,type PlayableTrack} from '../src/shared/player/store'
+import { updateMusicMembership } from '../src/shared/identity/music-membership'
 import { recordDiscoverPlay } from '../src/modules/artist/api/artist'
 
 vi.mock('../src/modules/artist/api/artist', () => ({ recordDiscoverPlay: vi.fn(async () => {}) }))
@@ -20,6 +21,29 @@ const track=(id:string):PlayableTrack=>({id,title:id,cover:'/cover.svg',audio:'/
 beforeEach(()=>{setActivePinia(createPinia());FakeAudio.instances=[];FakeAudio.nextPlay=undefined;vi.stubGlobal('Audio',FakeAudio);vi.stubGlobal('fetch',vi.fn(()=>new Promise(()=>{})))})
 afterEach(()=>{usePlayer().reset();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals()})
 describe('分段起播与重复试听',()=>{
+ it('plays the owner recording without membership and continues seeking across expiry', async () => {
+  vi.useFakeTimers()
+  const player = usePlayer()
+  const song = { ...track('version-a'), audio: '/api/app/works/work-a/audio/version-a' }
+  updateMusicMembership(true, null)
+  try {
+   await player.toggle(song)
+   expect(player.playing).toBe(true)
+   updateMusicMembership(true, new Date(Date.now() + 1000).toISOString())
+   await vi.advanceTimersByTimeAsync(1000)
+   player.seek(8)
+   FakeAudio.current.dispatchEvent(new Event('timeupdate'))
+   expect(player.time).toBe(8)
+   expect(player.playing).toBe(true)
+   await player.toggle(song)
+   expect(player.playing).toBe(false)
+   await player.toggle(song)
+   expect(player.playing).toBe(true)
+   expect(player.error).toBe('')
+  } finally {
+   updateMusicMembership(false)
+  }
+ })
  it('counts each public version on confirmed playback, including a queued next song', async () => {
   vi.mocked(recordDiscoverPlay).mockClear()
   const player = usePlayer()
