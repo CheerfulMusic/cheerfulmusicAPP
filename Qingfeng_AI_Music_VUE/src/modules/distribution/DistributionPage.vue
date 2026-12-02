@@ -21,6 +21,7 @@ import {
 } from './api'
 import { trustedCheckoutUrl } from '../identity/model/order-history'
 import { artistProfileLink } from './artist-profiles'
+import { releaseCountryLabel, releaseGenreLabel } from './application-fields'
 import './distribution.css'
 
 const route = useRoute()
@@ -623,16 +624,15 @@ const reviewFields = computed(() => {
   const option = (key: string, values: Record<string, string>) => values[key] ?? key
   return [
     [c('发行歌名', 'Release title'), d.title],
-    [c('主要艺人', 'Main artist'), d.artist],
+    [c('个人艺人名称', 'Artist name'), d.artist],
     [c('歌词语言', 'Lyrics language'), option(d.language, { zh: c('中文', 'Chinese'), en: c('英文', 'English'), instrumental: c('纯音乐', 'Instrumental'), other: c('其他 / 多语言', 'Other / multilingual') })],
-    [c('曲风', 'Genre'), option(d.genre, { pop: c('流行', 'Pop'), rock: c('摇滚', 'Rock'), electronic: c('电子', 'Electronic'), 'hip-hop': c('嘻哈', 'Hip-hop'), other: c('其他', 'Other') })],
+    [c('曲风', 'Genre'), releaseGenreLabel(d.genre)],
     [c('作词署名', 'Lyricist'), d.lyricist], [c('作曲署名', 'Composer'), d.composer],
     [c('显式内容', 'Explicit content'), d.explicit ? c('有', 'Yes') : c('无', 'No')],
-    [c('期望发行日', 'Desired release date'), d.requestedDate],
     [c('是否已有平台艺人主页', 'Existing artist profiles'), d.hasArtistProfiles === true ? c('是', 'Yes')
       : d.hasArtistProfiles === false ? c('否', 'No') : ''],
-    [c('申请人', 'Applicant'), d.applicant], [c('性别', 'Gender'), applicantGenderLabel(d.applicantGender)],
-    [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), d.country],
+    [c('申请人真实姓名', 'Applicant’s legal name'), d.applicant], [c('性别', 'Gender'), applicantGenderLabel(d.applicantGender)],
+    [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), releaseCountryLabel(d.country)],
     [c('录音权利人', 'Recording rights holder'), d.recordingOwner], [c('词曲权利人', 'Composition rights holder'), d.compositionOwner],
     [c('权利来源', 'Rights source'), option(d.rights, { owned: c('自有 / 满足发行授权', 'Owned or cleared'), licensed: c('第三方授权', 'Third-party license'), cover: c('翻唱或改编', 'Cover or adaptation') })],
     [c('封面权利来源', 'Artwork rights'), d.coverRights === 'licensed' ? c('第三方授权', 'Third-party license') : c('自有或无需单独授权', 'Owned or separately cleared')],

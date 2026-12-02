@@ -1,0 +1,74 @@
+// @vitest-environment happy-dom
+import { createApp, h, nextTick, reactive, type App } from 'vue'
+import { afterEach, expect, test } from 'vitest'
+import DistributionDraft from '../src/modules/distribution/DistributionDraft.vue'
+import { releaseCountryLabel, releaseGenreLabel } from '../src/modules/distribution/application-fields'
+import type { Draft, Order } from '../src/modules/distribution/api'
+import { setLocale } from '../src/shared/i18n'
+
+const initial: Draft = {
+  title: '测试录音', artist: '', language: '', genre: '', lyricist: '', composer: '', explicit: null,
+  requestedDate: '', applicant: '', email: '', country: '', applicantGender: '',
+  hasArtistProfiles: null, artistProfileUrls: {}, rights: '', coverRights: '', recordingOwner: '',
+  compositionOwner: '', aiUses: [], authorizationVersion: '',
+}
+let app: App | undefined
+afterEach(() => {
+  app?.unmount()
+  document.body.innerHTML = ''
+})
+
+function mount(values: Partial<Draft> = {}) {
+  setLocale('zh-CN')
+  const draft = reactive({ ...initial, ...values })
+  const order: Order = {
+    id: 'application', revision: 0, recording: { workId: 'work', assetId: 'song', title: draft.title, version: 1, coverId: null },
+    platforms: [], currency: 'CNY', totalMinor: 0, payment: 'PAID', review: 'DRAFT', draft,
+    cover: null, evidence: null, reviewNote: null, events: [], createdAt: '',
+  }
+  app = createApp({ render: () => h(DistributionDraft, { modelValue: draft, order, authorizationVersion: 'test', busy: false }) })
+  app.mount(document.body.appendChild(document.createElement('div')))
+  return draft
+}
+
+const genre = () => document.querySelector<HTMLSelectElement>('[aria-label="曲风"]')!
+const country = () => document.querySelector<HTMLSelectElement>('[aria-label="国家或地区"]')!
+async function openApplicant() {
+  const tab = [...document.querySelectorAll<HTMLButtonElement>('.distribution-tabs button')].find(button => button.textContent === '申请人信息')
+  tab!.click()
+  await nextTick()
+}
+function select(input: HTMLSelectElement, value: string) {
+  input.value = value
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+test('presents the requested form fields and captures the selected genre and country', async () => {
+  const draft = mount()
+  expect(document.body.textContent).toContain('个人艺人名称')
+  expect(document.querySelector('input[type="date"]')).toBeNull()
+  expect(genre().textContent).toContain('华语流行')
+  expect(genre().textContent).toContain('欧美流行')
+  expect(genre().textContent).toContain('爵士')
+  expect([...genre().options].some(option => option.value === 'pop')).toBe(false)
+  select(genre(), 'global-pop')
+  expect(draft.genre).toBe('global-pop')
+  expect(releaseGenreLabel(draft.genre)).toBe('欧美流行')
+
+  await openApplicant()
+  expect(document.body.textContent).toContain('申请人真实姓名')
+  expect(document.body.textContent).not.toContain('主体名称')
+  expect(country().required).toBe(true)
+  select(country(), 'CN')
+  expect(draft.country).toBe('CN')
+  expect(releaseCountryLabel(draft.country)).toBe('中国')
+})
+
+test('retains an existing draft’s original genre, country, and stored date', async () => {
+  const draft = mount({ genre: 'pop', country: '中国', requestedDate: '2026-10-17' })
+  expect(genre().selectedOptions[0]?.textContent).toBe('流行（原分类）')
+  expect(document.querySelector('input[type="date"]')).toBeNull()
+  await openApplicant()
+  expect(country().value).toBe('中国')
+  expect(draft.requestedDate).toBe('2026-10-17')
+})

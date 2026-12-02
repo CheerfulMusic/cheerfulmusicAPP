@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { locale } from '../../shared/i18n'
+import { countryOptions } from '../identity/model/international-phone'
+import { releaseCountryLabel, releaseGenreLabel, releaseGenreOptions } from './application-fields'
 import { applicantGenders, copy as c, platformLabel, type Draft, type Order } from './api'
 import { artistProfileLink, MAX_ARTIST_PROFILE_URL_LENGTH } from './artist-profiles'
 import DistributionAgreement from './DistributionAgreement.vue'
@@ -15,6 +18,16 @@ function applyCover(file: File, crop: CoverCrop) { coverSource.value = undefined
 const sections = computed(() => [c('歌曲信息', 'Song details'), c('申请人信息', 'Applicant'), c('版权与发行授权', 'Rights and authorization')])
 const section = ref(0)
 const error = ref('')
+const genres = computed(releaseGenreOptions)
+const countries = computed(() => countryOptions(locale.value))
+const legacyGenre = computed(() => {
+  const value = draft.value.genre
+  return value && !genres.value.some(option => option.value === value) ? value : ''
+})
+const legacyCountry = computed(() => {
+  const value = draft.value.country
+  return value && !countries.value.some(option => option.country === value) ? value : ''
+})
 const form = ref<HTMLFormElement>()
 const aiOptions = computed(() => ([
   ['writing', c('词曲', 'Writing')], ['voice', c('人声', 'Vocals')],
@@ -85,7 +98,7 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
     </nav>
     <div v-if="section === 0" class="distribution-fields">
       <label>{{ c('发行歌名', 'Release title') }}<input v-model.trim="draft.title" maxlength="100" required></label>
-      <label>{{ c('主要艺人', 'Main artist') }}<input v-model.trim="draft.artist" maxlength="100" required></label>
+      <label>{{ c('个人艺人名称', 'Artist name') }}<input v-model.trim="draft.artist" maxlength="100" required></label>
       <label>{{ c('歌词语言', 'Lyrics language') }}
         <select v-model="draft.language" :aria-label="c('歌词语言', 'Lyrics language')" required>
           <option disabled value="">{{ c('选择语言', 'Select language') }}</option>
@@ -96,7 +109,8 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
       <label>{{ c('曲风', 'Genre') }}
         <select v-model="draft.genre" :aria-label="c('曲风', 'Genre')" required>
           <option disabled value="">{{ c('选择曲风', 'Select genre') }}</option>
-          <option v-for="[value, label] in [['pop', c('流行', 'Pop')], ['rock', c('摇滚', 'Rock')], ['electronic', c('电子', 'Electronic')], ['hip-hop', c('嘻哈', 'Hip-hop')], ['other', c('其他', 'Other')]]" :key="value" :value="value">{{ label }}</option>
+          <option v-if="legacyGenre" :value="legacyGenre">{{ releaseGenreLabel(legacyGenre) }}</option>
+          <option v-for="genre in genres" :key="genre.value" :value="genre.value">{{ genre.label }}</option>
         </select>
       </label>
       <label>{{ c('作词署名', 'Lyricist') }}<input v-model.trim="draft.lyricist" maxlength="100" :placeholder="c('按实际贡献填写', 'Credit actual contributions')"></label>
@@ -107,7 +121,6 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
           <option :value="false">{{ c('无', 'No') }}</option><option :value="true">{{ c('有', 'Yes') }}</option>
         </select>
       </label>
-      <label>{{ c('期望发行日（选填）', 'Desired release date (optional)') }}<input v-model="draft.requestedDate" type="date"></label>
       <fieldset class="distribution-wide distribution-artist-profiles" aria-describedby="distribution-profile-instructions">
         <legend>{{ c('是否已有平台艺人主页？', 'Do you already have artist profiles on music platforms?') }}</legend>
         <div class="distribution-profile-choices">
@@ -119,7 +132,7 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         </div>
         <div id="distribution-profile-instructions" class="distribution-profile-instructions">
           <strong>{{ c('在哪里找链接？', 'Where do I find the link?') }}</strong>
-          <p>{{ c('在音乐平台打开主要艺人的个人主页，点击「分享」并复制主页链接。填写已有主页可帮助运营核对艺人，避免同名作品归错。', 'Open the main artist’s profile on the music platform, choose Share, and copy the profile link. This helps our team match the release to the correct artist.') }}</p>
+          <p>{{ c('在音乐平台打开你的艺人主页，点击「分享」并复制主页链接。填写已有主页可帮助运营核对艺人，避免同名作品归错。', 'Open your artist profile on the music platform, choose Share, and copy the profile link. This helps our team match the release to the correct artist.') }}</p>
         </div>
         <div v-if="draft.hasArtistProfiles" class="distribution-fields distribution-profile-fields">
           <p id="distribution-profile-minimum" class="distribution-wide">{{ c('至少填写一个已选发行平台的艺人主页。没有主页的平台可以留空。', 'Enter a profile link for at least one selected platform. Leave the others blank if you don’t have a profile there.') }}</p>
@@ -144,7 +157,9 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
       </div>
     </div>
     <div v-else-if="section === 1" class="distribution-fields">
-      <label class="distribution-wide">{{ c('申请人姓名 / 主体名称', 'Applicant or entity name') }}<input v-model.trim="draft.applicant" maxlength="100" required></label>
+      <label class="distribution-wide">{{ c('申请人真实姓名', 'Applicant’s legal name') }}
+        <input v-model.trim="draft.applicant" maxlength="100" autocomplete="name" required>
+      </label>
       <label>{{ c('性别（选填）', 'Gender (optional)') }}
         <select v-model="draft.applicantGender">
           <option value="">{{ c('请选择', 'Select') }}</option>
@@ -152,7 +167,13 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         </select>
       </label>
       <label>{{ c('联系邮箱', 'Contact email') }}<input v-model.trim="draft.email" type="email" maxlength="200" autocomplete="email" required></label>
-      <label>{{ c('国家或地区', 'Country or region') }}<input v-model.trim="draft.country" maxlength="80" autocomplete="country-name" required></label>
+      <label>{{ c('国家或地区', 'Country or region') }}
+        <select v-model="draft.country" autocomplete="country" :aria-label="c('国家或地区', 'Country or region')" required>
+          <option disabled value="">{{ c('请选择国家或地区', 'Select a country or region') }}</option>
+          <option v-if="legacyCountry" :value="legacyCountry">{{ releaseCountryLabel(legacyCountry) }}</option>
+          <option v-for="item in countries" :key="item.country" :value="item.country">{{ item.name }}</option>
+        </select>
+      </label>
     </div>
     <div v-else class="distribution-fields">
       <label>{{ c('权利来源', 'Rights source') }}
