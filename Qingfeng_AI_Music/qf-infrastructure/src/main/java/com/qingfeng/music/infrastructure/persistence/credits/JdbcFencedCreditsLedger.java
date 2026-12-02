@@ -88,14 +88,16 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         long book=delegate.lockedBalance(owner);
         // Insert-first is the replay guard; a rejected allocation rolls this and the cache back.
         if(!delegate.debitTracked(owner,amount,reference).inserted())return;
+        // The owner lock serializes membership changes. Keep a current, shared read
+        // of period boundaries without requiring UPDATE on the read-only period table.
         var batches = periods == null
             ? db.queryForList("SELECT * FROM p0_credit_batch WHERE owner_id=? ORDER BY created_at,reference FOR UPDATE",owner)
             : db.queryForList("SELECT b.*, CASE WHEN " + EXCLUDED + """
                 OR (? AND b.source_type='CREATION_GIFT') THEN 1 ELSE 0 END excluded
                 FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
                 WHERE b.owner_id=? ORDER BY CASE WHEN p.ends_at IS NULL THEN 1 ELSE 0 END,
-                p.ends_at,b.created_at,b.reference FOR UPDATE
-                """, download,owner);
+                p.ends_at,b.created_at,b.reference
+                """ + (mysql ? " FOR UPDATE OF b FOR SHARE OF p" : " FOR UPDATE"), download,owner);
         long held=0;
         for(var batch:batches) {
             long unavailable = ((Number)batch.get("held")).longValue();

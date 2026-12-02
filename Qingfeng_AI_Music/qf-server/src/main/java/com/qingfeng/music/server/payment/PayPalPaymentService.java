@@ -221,6 +221,18 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             try { snapshot=gateway().retrieve(remote); }
             catch (RuntimeException ex) {
                 if(scanWarnings!=null)reconciliationWarning(scanWarnings,"ORDER_LOOKUP",ex);
+                if (scanWarnings != null && ex instanceof PayPalCheckoutGateway.ProviderHttpException http
+                        && http.status == 404) {
+                    // Missing historical provider resources cannot prove non-payment.
+                    // Retain their status/review and retry daily; recent checkouts keep
+                    // the normal five-minute cadence for provider propagation delays.
+                    db.update("""
+                        UPDATE payment_order SET reconcile_after=TIMESTAMPADD(HOUR,24,CURRENT_TIMESTAMP)
+                        WHERE id=? AND provider=? AND provider_link_id=?
+                          AND status IN ('PENDING','CANCELLED') AND provider_capture_id IS NULL
+                          AND created_at<TIMESTAMPADD(HOUR,-24,CURRENT_TIMESTAMP)
+                        """, id, provider(), remote);
+                }
                 if (ex instanceof PayPalCheckoutGateway.ProviderHttpException http
                         && Set.of(401, 403, 404).contains(http.status)) {
                     return requireOrderReview(owner, id, remote);
@@ -880,6 +892,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private static void reconciliationWarning(Map<String,Integer> warnings,String stage,RuntimeException failure){
         String type=failure.getClass().getSimpleName();
         if(!type.matches("[A-Za-z0-9_$]{1,80}"))type="RuntimeException";
+        if(failure instanceof PayPalCheckoutGateway.ProviderHttpException http)
+            type += "/HTTP_" + (http.status >= 100 && http.status <= 599 ? http.status : "UNKNOWN");
         warnings.merge(stage+"/"+type,1,Integer::sum);
     }
 }
