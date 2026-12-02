@@ -3,6 +3,7 @@ package com.qingfeng.music.server.operations;
 import com.qingfeng.music.distribution.DistributionOrder.Attachment;
 import com.qingfeng.music.distribution.DistributionRepository.Binary;
 import com.qingfeng.music.media.api.MediaApi.Content;
+import com.qingfeng.music.common.exception.DomainException;
 import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -54,8 +55,8 @@ class DistributionAudioDownloadsTest {
         assertEquals(503, assertThrows(ResponseStatusException.class,
                 () -> downloads.convert(binary(new byte[128], "audio/mpeg"), "wav")).getStatusCode().value());
         var missing = new DistributionAudioDownloads(staging, staging.resolve("no-ffmpeg").toString());
-        assertEquals(503, assertThrows(ResponseStatusException.class,
-                () -> missing.convert(binary(wav(), "audio/wav"), "mp3")).getStatusCode().value());
+        assertEquals("AUDIO_ENCODER_UNAVAILABLE", assertThrows(DomainException.class,
+                () -> missing.convert(binary(wav(), "audio/wav"), "mp3")).code());
         assertEquals(400, assertThrows(ResponseStatusException.class,
                 () -> downloads.convert(binary(wav(), "audio/wav"), "flac")).getStatusCode().value());
         assertEmptyStaging();

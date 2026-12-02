@@ -2,6 +2,7 @@ package com.qingfeng.music.server.operations;
 
 import com.qingfeng.music.distribution.DistributionRepository.Binary;
 import com.qingfeng.music.media.api.MediaApi.Content;
+import com.qingfeng.music.common.exception.DomainException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -53,8 +54,14 @@ final class DistributionAudioDownloads {
             if (format.equals("wav")) command.addAll(List.of("-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"));
             else command.addAll(List.of("-c:a", "libmp3lame", "-b:a", "320k", "-ar", "44100", "-ac", "2"));
             command.addAll(List.of("-fs", Long.toString(MAX_BYTES + 1024 * 1024), output.toString()));
-            var process = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            final Process process;
+            try {
+                process = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            } catch (IOException unavailable) {
+                LOG.log(System.Logger.Level.WARNING, "Distribution audio encoder unavailable", unavailable);
+                throw new DomainException("AUDIO_ENCODER_UNAVAILABLE", "服务器音频转换服务尚未就绪，请联系管理员。原格式下载仍可使用。");
+            }
             try {
                 if (!process.waitFor(40, TimeUnit.SECONDS)) throw new IOException("Audio conversion timed out");
                 long size = Files.exists(output) ? Files.size(output) : 0;
