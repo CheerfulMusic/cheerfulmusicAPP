@@ -1,5 +1,14 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '鼓点力度': 'Drum intensity',
+  '速度': 'Tempo',
+  '主唱声音': 'Lead vocals',
+  '更多曲风': 'More genres',
+  '已选情绪': 'Selected mood',
+  '情绪、乐器、唱法与编曲': 'Mood, instruments, vocals and arrangement',
+  '无鼓与架子鼓冲突，请取消其中一项。': 'No drums conflicts with the drum kit. Deselect one to continue.',
+  '重鼓冲击与不要重鼓冲突，请取消其中一项。': 'Hard-hitting drums conflicts with Avoid heavy drums. Deselect one to continue.',
+  '速度要求有冲突，请在慢速与急速之间确定主要方向。': 'Your tempo directions conflict. Choose a slow or fast direction.',
   '继续编辑': 'Continue editing',
   '纪念勋章暂时无法读取，请重试。': 'Could not load your summit badge. Please try again.',
   '领取码暂时无法读取，请重试。': 'Could not load your pickup code. Please try again.',

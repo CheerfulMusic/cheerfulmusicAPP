@@ -80,7 +80,7 @@ it('displays the source lyrics and music preferences, retaining edits across mob
   expect(lyrics.element.value).toBe(revision.lyrics)
   expect(controls.get<HTMLSelectElement>('select').element.value).toBe('FEMALE')
   expect(controls.findAll('button[aria-pressed="true"]').map(button => button.text())).toEqual([
-    '民谣主', '舒缓', '木吉他主', '钢琴', '平稳', '不要说唱',
+    '民谣主', '自动', '慢速', '木吉他主', '钢琴', '平稳', '不要说唱',
   ])
   const more = controls.get('details.music-settings-more')
   expect(more.attributes('open')).toBeUndefined()
@@ -104,6 +104,27 @@ it('displays the source lyrics and music preferences, retaining edits across mob
     preferences: { ...preferences, recipeId: null, choices: { ...preferences.choices, instruments: ['guitar'] } },
     lyrics: '灯依然在等你',
   }]])
+})
+
+it('keeps the drum and tempo controls independent and restores automatic drums on remake', async () => {
+  api.snapshot.mockResolvedValue({ preferences: { ...preferences, choices: {
+    ...preferences.choices, emotion: ['happy'], drumIntensity: ['heavy'], tempo: ['slow'],
+  } } })
+  const panel = mountAdjustment()
+  await flushPromises()
+  const controls = panel.get('.music-settings-controls')
+  const groups = controls.findAll('.music-preferences > fieldset')
+  expect(groups.map(group => group.get('legend').text().split(' ')[0])).toEqual(['曲风', '鼓点力度', '速度'])
+  expect(groups[1].get('[aria-pressed="true"]').text()).toBe('重鼓冲击')
+  expect(controls.get('summary').text()).toContain('已选情绪 · 欢快')
+  const avoid = controls.findAll('button').find(button => button.text() === '不要重鼓')!
+  await avoid.trigger('click')
+  expect(avoid.attributes('aria-pressed')).toBe('false')
+  expect(panel.get('[role="status"]').text()).toContain('重鼓冲击与不要重鼓冲突')
+  await groups[1].get('button').trigger('click')
+  await avoid.trigger('click')
+  expect(avoid.attributes('aria-pressed')).toBe('true')
+  expect(groups[2].get('[aria-pressed="true"]').text()).toBe('慢速')
 })
 
 it('uses the audio task’s recorded genre and voice when the legacy snapshot has no structured choices', async () => {
