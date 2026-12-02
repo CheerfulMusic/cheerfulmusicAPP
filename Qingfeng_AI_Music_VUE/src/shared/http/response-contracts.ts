@@ -15,7 +15,10 @@ const logtoAuthorizationUrl=(v:unknown)=>{
  try{const url=new URL(v as string);return ['http://localhost:3001','https://auth.cheerfulmusic.com'].includes(url.origin)&&url.pathname==='/oidc/auth'&&!url.username&&!url.password&&!url.hash}catch{return false}
 }
 const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)
-const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_UNKNOWN','PENDING','PAID','CANCELLED','FAILED','UNKNOWN'].includes(String(v.status))&&num(v.credits)&&(v.paymentReviewRequired===undefined||typeof v.paymentReviewRequired==='boolean')
+const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_UNKNOWN','PENDING','PAID','CANCELLED','FAILED','UNKNOWN'].includes(String(v.status))&&num(v.credits)
+ && (v.paymentReviewRequired===undefined||typeof v.paymentReviewRequired==='boolean')
+ && (v.cancellationRequested===undefined||typeof v.cancellationRequested==='boolean')
+ && (v.legacyReadOnly===undefined||typeof v.legacyReadOnly==='boolean')
  &&(v.amount===undefined&&v.currency===undefined||num(v.amount)&&Number(v.amount)>0&&text(v.currency))
  &&(v.packageId===undefined||text(v.packageId))&&(v.paymentMethod===undefined||isStripeMethod(v.paymentMethod))
 const list=(v:unknown,check:(v:unknown)=>boolean)=>Array.isArray(v)&&v.every(check)

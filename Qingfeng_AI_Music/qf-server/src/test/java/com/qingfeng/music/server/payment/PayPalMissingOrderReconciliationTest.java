@@ -56,6 +56,12 @@ class PayPalMissingOrderReconciliationTest {
             doReturn(new PayPalCheckoutGateway.Snapshot("old-pending","old-pending","CREATED","MERCHANT","","",new BigDecimal("9.90"),"USD")).when(gateway).retrieve("old-pending");
             assertEquals(false,service.order("owner","old-pending").get("paymentReviewRequired"));
             assertEquals("PENDING",db.queryForObject("SELECT status FROM payment_order WHERE id='old-pending'",String.class));
+            // A scheduled retry also honors an explicit cancellation after PayPal becomes reachable.
+            assertEquals(true,service.close("owner","auth").get("cancellationRequested"));
+            doReturn(new PayPalCheckoutGateway.Snapshot("auth","auth","CREATED","MERCHANT","","",new BigDecimal("9.90"),"USD")).when(gateway).retrieve("auth");
+            db.update("UPDATE payment_order SET reconcile_after=NULL WHERE id='auth'");
+            service.reconcileOrders();
+            assertEquals("CANCELLED",db.queryForObject("SELECT status FROM payment_order WHERE id='auth'",String.class));
             verifyNoInteractions(ledger);verify(gateway,never()).capture(anyString(),anyString());
         } finally {logger.detachAppender(logs);logs.stop();db.execute("SHUTDOWN");}
     }

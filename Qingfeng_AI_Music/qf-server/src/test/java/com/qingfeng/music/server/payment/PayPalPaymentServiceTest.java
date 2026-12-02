@@ -46,19 +46,23 @@ class PayPalPaymentServiceTest {
         String other = pendingOrder(owner, "OTHER123");
         when(gateway.retrieve("REVIEW404")).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(404),
                 new PayPalCheckoutGateway.ProviderHttpException(403));
-        when(gateway.retrieveCheckout("REVIEW404")).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(404));
-
-        assertEquals(true, payments.close(owner,id).get("paymentReviewRequired"));
-        assertEquals(true, payments.resume(owner,id).get("paymentReviewRequired"));
         assertEquals(true, payments.order(owner,id).get("paymentReviewRequired"));
+        assertThrows(ResponseStatusException.class, () -> payments.close(identity.create().creatorId(),id));
+        assertEquals(true, payments.close(owner,id).get("cancellationRequested"));
+        assertEquals(true, payments.close(owner,id).get("cancellationRequested"));
+        assertEquals(true, payments.resume(owner,id).get("cancellationRequested"));
+        assertEquals(true, payments.capture(owner,id).get("cancellationRequested"));
         List<?> history = (List<?>) payments.orders(owner).get("orders");
-        assertTrue(history.stream().map(Map.class::cast).anyMatch(row -> id.equals(row.get("orderId")) && Boolean.TRUE.equals(row.get("paymentReviewRequired"))));
+        var reviewed = history.stream().map(Map.class::cast).filter(row -> id.equals(row.get("orderId"))).findFirst().orElseThrow();
+        assertEquals(true, reviewed.get("paymentReviewRequired"));
+        assertEquals(true, reviewed.get("cancellationRequested"));
+        assertEquals(new BigDecimal("9.90"), reviewed.get("amount"));
+        assertEquals("USD", reviewed.get("currency"));
         assertTrue(history.stream().map(Map.class::cast).anyMatch(row -> other.equals(row.get("orderId")) && row.get("paymentReviewRequired")==null));
         assertEquals("PENDING", db.queryForObject("SELECT status FROM payment_order WHERE id=?",String.class,id));
         assertEquals(0, ledger.balance(owner));
         verify(gateway,never()).capture(anyString(),anyString());
-        assertThrows(ResponseStatusException.class, () -> payments.close(identity.create().creatorId(),id));
-        verify(gateway,times(2)).retrieve("REVIEW404");
+        verify(gateway,never()).retrieveCheckout(anyString());
     }
 
     @Test void reviewClosesOnlyOnAConfirmedVoidedAndUncapturedOrder() {
@@ -85,8 +89,43 @@ class PayPalPaymentServiceTest {
         when(gateway.retrieve("REVIEWOPEN")).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(404))
                 .thenReturn(snapshot("REVIEWOPEN",id,"CREATED","",""));
         assertEquals(true, payments.order(owner,id).get("paymentReviewRequired"));
-        assertEquals(Map.of("orderId",id,"status","PENDING","credits",100L,"paymentReviewRequired",false), payments.order(owner,id));
+        var reopened = payments.order(owner,id);
+        assertEquals("PENDING", reopened.get("status"));
+        assertEquals(false, reopened.get("paymentReviewRequired"));
+        assertEquals(false, reopened.get("cancellationRequested"));
         assertEquals(0, ledger.balance(owner));
+    }
+
+    @Test void laterVerifiedUnpaidCheckoutHonorsAnEarlierRequestToCancel() {
+        var gateway = mock(PayPalCheckoutGateway.class);
+        var payments = withGateway(gateway);
+        String owner = identity.create().creatorId(), id = pendingOrder(owner,"CANCELWAIT");
+        when(gateway.retrieve("CANCELWAIT")).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(404))
+                .thenReturn(snapshot("CANCELWAIT",id,"APPROVED","",""),
+                        snapshot("CANCELWAIT",id,"COMPLETED","CAPINFLIGHT","PENDING"),
+                        snapshot("CANCELWAIT",id,"PAYER_ACTION_REQUIRED","",""));
+        assertEquals(true, payments.close(owner,id).get("cancellationRequested"));
+        assertEquals(true, payments.capture(owner,id).get("cancellationRequested"));
+        assertEquals(true, payments.resume(owner,id).get("cancellationRequested"));
+        var closed = payments.order(owner,id);
+        assertEquals("CANCELLED", closed.get("status"));
+        assertEquals(false, closed.get("cancellationRequested"));
+        assertEquals(0, ledger.balance(owner));
+        verify(gateway,never()).capture(anyString(),anyString());
+    }
+
+    @Test void completedReceiptDuringCancellationIsCreditedExactlyOnce() {
+        var gateway = mock(PayPalCheckoutGateway.class);
+        var payments = withGateway(gateway);
+        String owner = identity.create().creatorId(), id = pendingOrder(owner,"CANCELPAID");
+        when(gateway.retrieve("CANCELPAID")).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(404))
+                .thenReturn(snapshot("CANCELPAID",id,"COMPLETED","REALRECEIPT","COMPLETED"));
+        assertEquals(true, payments.close(owner,id).get("cancellationRequested"));
+        assertEquals("PAID", payments.order(owner,id).get("status"));
+        assertEquals(false, payments.close(owner,id).get("cancellationRequested"));
+        assertNull(db.queryForObject("SELECT failure_code FROM payment_order WHERE id=?",String.class,id));
+        assertEquals(100, ledger.balance(owner));
+        verify(gateway,never()).capture(anyString(),anyString());
     }
 
     @Test void settlementWinningTheRaceCannotBeOverwrittenByClose() {
