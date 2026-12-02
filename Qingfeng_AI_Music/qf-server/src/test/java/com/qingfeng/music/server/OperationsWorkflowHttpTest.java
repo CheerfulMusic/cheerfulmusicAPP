@@ -739,6 +739,36 @@ class OperationsWorkflowHttpTest {
         }
         assertEquals(400, get(staff, firstAudio + "&download=true&format=flac").statusCode());
         assertEquals(400, get(staff, firstAudio + "&format=mp3").statusCode());
+        String lyricsUrl = staffOrder + "/lyrics?submission=" + detail.path("submissionRevision").asLong();
+        var missingLyrics = ok(get(staff, lyricsUrl));
+        assertEquals("NOT_REQUESTED", missingLyrics.path("status").asText());
+        assertFalse(missingLyrics.path("canPrepare").asBoolean());
+        assertTrue(missingLyrics.path("downloadUrl").isNull());
+        assertEquals(409, get(staff, lyricsUrl + "&download=true").statusCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM media_lyrics_timeline WHERE asset_id=?", Integer.class, asset.id()));
+        assertEquals(403, staff.send(HttpRequest.newBuilder(uri(staffOrder + "/lyrics/prepare?submission=" + first))
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(409, send(staff, "POST", staffOrder + "/lyrics/prepare?submission=" + first, null,
+                "X-CSRF-TOKEN", staffCsrf).statusCode());
+        jdbc.update("INSERT INTO media_lyrics_timeline(asset_id,work_id,state,words_json,updated_at) VALUES(?,?,'READY',?,CURRENT_TIMESTAMP)",
+                asset.id(), work.id(), json.writeValueAsString(List.of(
+                        new com.qingfeng.music.lyrics.playback.PlaybackLyrics.Word("送审歌词第一句\n", 12.350, 16),
+                        new com.qingfeng.music.lyrics.playback.PlaybackLyrics.Word("English chorus\n", 18.720, 22))));
+        var lyricsState = ok(get(staff, lyricsUrl));
+        assertEquals("READY", lyricsState.path("status").asText());
+        String lyricsDownload = lyricsState.path("downloadUrl").asText();
+        assertEquals(lyricsUrl + "&download=true", lyricsDownload);
+        var timedText = staff.send(HttpRequest.newBuilder(uri(lyricsDownload)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, timedText.statusCode());
+        assertEquals("text/plain;charset=UTF-8", timedText.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("[00:12.350] 送审歌词第一句\r\n[00:18.720] English chorus\r\n", new String(timedText.body(), StandardCharsets.UTF_8));
+        assertEquals("no-store", timedText.headers().firstValue("Cache-Control").orElseThrow());
+        var lyricsDisposition = org.springframework.http.ContentDisposition.parse(timedText.headers().firstValue("Content-Disposition").orElseThrow());
+        assertEquals("第一次送审-v" + detail.path("recording").path("version").asInt() + "-时间轴歌词.txt", lyricsDisposition.getFilename());
+        assertEquals(401, get(creator, lyricsDownload).statusCode());
+        jdbc.update("UPDATE ops_staff SET can_review_distribution=FALSE");
+        try { assertEquals(403, get(staff, lyricsDownload).statusCode()); }
+        finally { jdbc.update("UPDATE ops_staff SET can_review_distribution=TRUE"); }
         assertEquals(401, get(creator, firstAudio).statusCode());
 
         var returned = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "NEEDS_CHANGES",
@@ -754,6 +784,9 @@ class OperationsWorkflowHttpTest {
                 "X-XSRF-TOKEN", creatorCsrf)).path("revision").asLong();
         assertEquals(409, get(staff, firstAudio).statusCode());
         assertEquals(409, get(staff, firstAudio + "&download=true&format=mp3").statusCode());
+        assertEquals(409, get(staff, lyricsUrl + "&download=true").statusCode());
+        assertEquals(409, send(staff, "POST", staffOrder + "/lyrics/prepare?submission=" + first, null,
+                "X-CSRF-TOKEN", staffCsrf).statusCode());
         assertEquals(409, send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "APPROVED"),
                 "X-CSRF-TOKEN", staffCsrf).statusCode());
         var approved = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", second, "review", "APPROVED", "checks", REVIEW_CHECKS),

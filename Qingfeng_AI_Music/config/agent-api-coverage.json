@@ -141,6 +141,8 @@
         "@GetMapping(\"/orders/{id}/platforms/{platform}/mail-draft\")",
         "@GetMapping(\"/orders/{id}/platforms/{platform}/package\")",
         "@GetMapping(\"/orders/{id}/files/{kind}\")",
+        "@GetMapping(\"/orders/{id}/lyrics\")",
+        "@PostMapping(\"/orders/{id}/lyrics/prepare\")",
         "@GetMapping(\"/orders/{id}/comparison/files/{kind}\")"
       ],
       "mode": "native",

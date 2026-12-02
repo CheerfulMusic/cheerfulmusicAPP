@@ -224,6 +224,10 @@ export function serverClient(): OperationsClient {
       return call<DistributionPage>('/distribution/queue?' + query)
     },
     distributionOrder: (id) => call<Distribution>(order(id)),
+    distributionLyrics: (id, submission) => call<import('./model').DistributionLyrics>(
+      order(id) + '/lyrics?submission=' + submission),
+    prepareDistributionLyrics: (id, submission) => call<import('./model').DistributionLyrics>(
+      order(id) + '/lyrics/prepare?submission=' + submission, 'POST'),
     reviewDistribution: (id, revision, decision) => call<Distribution>(order(id) + '/review', 'PUT', { revision, ...decision }),
     updateDelivery: (id, revision, platform, update) => call<Distribution>(
       delivery(id, platform), 'PUT', { revision, ...update }),

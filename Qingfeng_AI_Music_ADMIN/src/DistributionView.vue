@@ -7,6 +7,7 @@ import { RequestError } from './client'
 import { channelName as channel, channelNames } from './model'
 import DistributionSubmission from './DistributionSubmission.vue'
 import DistributionSubmissionDiff from './DistributionSubmissionDiff.vue'
+import DistributionLyricsDownload from './DistributionLyricsDownload.vue'
 
 const props = defineProps<{ client: OperationsClient; orderId?: string; initialStage?: DistributionStage | ''; initialPlatform?: string; canViewPayments: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -290,6 +291,8 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
         <div v-if="current.audio" class="actions">
           <a class="button" :href="downloadAudio(current.audio, 'wav')" download>下载 WAV</a>
           <a class="button" :href="downloadAudio(current.audio, 'mp3')" download>下载 MP3</a>
+          <DistributionLyricsDownload v-if="current.submissionRevision" :client="client" :order-id="current.id"
+            :submission="current.submissionRevision" @expired="emit('expired')" />
         </div>
       </section>
       <section v-if="!current.draft" class="panel empty">创作者尚未提交发行资料。</section>

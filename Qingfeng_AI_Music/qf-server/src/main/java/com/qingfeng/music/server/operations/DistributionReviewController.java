@@ -52,9 +52,12 @@ public class DistributionReviewController {
     private final Environment environment;
     private final ObjectMapper json;
     private final DistributionAudioDownloads audioDownloads;
+    private final DistributionTimedLyrics timedLyrics;
 
     DistributionReviewController(OpsStaff staff, Optional<DistributionService> distributions,
-                                 Optional<DistributionOperationsBackend> acceptance, Environment environment, ObjectMapper json) {
+                                 Optional<DistributionOperationsBackend> acceptance, Environment environment, ObjectMapper json,
+                                 com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository timelines,
+                                 com.qingfeng.music.server.lyrics.LyricsPreparation preparation) {
         this.staff = staff;
         this.acceptance = acceptance;
         this.distributions = acceptance.map(DistributionOperationsBackend::distribution).or(() -> distributions)
@@ -64,6 +67,11 @@ public class DistributionReviewController {
         this.audioDownloads = new DistributionAudioDownloads(
                 java.nio.file.Path.of(environment.getProperty("qingfeng.media.staging-directory", "./data/staging")),
                 environment.getProperty("qingfeng.video.ffmpeg", "ffmpeg"));
+        boolean prepareEnabled = !environment.acceptsProfiles(org.springframework.core.env.Profiles.of("sg-reader"))
+                && environment.getProperty("qingfeng.lyrics.timing.enabled", Boolean.class, true)
+                && environment.getProperty("qingfeng.lyrics.preparation.enabled", Boolean.class, false)
+                && environment.getProperty("qingfeng.lyrics.preparation.scheduler-enabled", Boolean.class, false);
+        this.timedLyrics = new DistributionTimedLyrics(timelines, preparation, prepareEnabled);
     }
 
     record ChannelEdit(@NotBlank String id, @NotNull Boolean enabled,
@@ -237,6 +245,49 @@ public class DistributionReviewController {
             return AudioResponse.from(converted, true, range, converted.filename());
         }
         return fileResponse(kind, file, download, range);
+    }
+
+    record LyricsDetail(String status, boolean canPrepare, String downloadUrl) {}
+
+    @GetMapping("/orders/{id}/lyrics")
+    ResponseEntity<?> lyrics(Authentication authentication, @PathVariable String id,
+                             @RequestParam @Positive long submission,
+                             @RequestParam(defaultValue = "false") boolean download) {
+        requireReviewer(authentication);
+        var submitted = lyricsSubmission(id, submission);
+        if (download) {
+            byte[] text = timedLyrics.text(submitted.recording());
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .contentType(new MediaType("text", "plain", java.nio.charset.StandardCharsets.UTF_8))
+                    .contentLength(text.length).header("X-Content-Type-Options", "nosniff")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                            .filename(DistributionTimedLyrics.filename(submitted), java.nio.charset.StandardCharsets.UTF_8).build().toString())
+                    .body(text);
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(lyricsDetail(id, submission, timedLyrics.get(submitted.recording())));
+    }
+
+    @PostMapping("/orders/{id}/lyrics/prepare")
+    ResponseEntity<LyricsDetail> prepareLyrics(Authentication authentication, @PathVariable String id,
+                                               @RequestParam @Positive long submission) {
+        requireReviewer(authentication);
+        var submitted = lyricsSubmission(id, submission);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(lyricsDetail(id, submission, timedLyrics.prepare(submitted.recording())));
+    }
+
+    private com.qingfeng.music.distribution.DistributionOrder lyricsSubmission(String id, long revision) {
+        var submission = distributions.previewReviewDetail(id).submission();
+        if (submission == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "发行资料尚未提交");
+        if (submission.revision() != revision) throw new ResponseStatusException(HttpStatus.CONFLICT, "送审版本已更新，请重新加载申请");
+        return submission;
+    }
+
+    private static LyricsDetail lyricsDetail(String id, long revision, DistributionTimedLyrics.Snapshot snapshot) {
+        String url = snapshot.status().equals("READY") ? "/api/admin/distribution/orders/" + id
+                + "/lyrics?submission=" + revision + "&download=true" : null;
+        return new LyricsDetail(snapshot.status(), snapshot.canPrepare(), url);
     }
 
     @GetMapping("/orders/{id}/comparison/files/{kind}")
