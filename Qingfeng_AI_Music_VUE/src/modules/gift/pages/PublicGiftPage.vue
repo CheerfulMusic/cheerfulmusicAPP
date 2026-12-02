@@ -18,7 +18,7 @@ const path = () => `public/gifts/${encodeURIComponent(token.value)}`
 const audio = () => apiUrl(path() + '/audio')
 const artwork = computed(() => gift.value?.hasCover ? apiUrl(path() + '/cover') : '/brand/share-default-cover.png')
 const track = computed(() => gift.value ? {
-  id: `gift:${token.value}`, title: gift.value.title, cover: artwork.value, audio: audio(), provenance: gift.value.audioOrigin,
+  id: `gift:${token.value}`, title: gift.value.title, cover: artwork.value, audio: audio(), provenance: gift.value.audioOrigin, lyrics: gift.value.lyrics,
 } : undefined)
 
 const unlocked = ref(false)

@@ -6,13 +6,13 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.*;
 
-/** Single active backend: atomically reserve every dimension before starting a paid/provider operation. */
+/** atomically reserve every dimension before starting a paid/provider operation. */
 public final class NativeLoginRateLimiter {
     private static final int MAX_BUCKETS = 32_768;
     private final LoginTrafficPolicy policy;
     private final Clock clock;
     private final Map<String, Bucket> buckets = new HashMap<>();
-    private record Rule(String key, int maximum, long duration) {}
+    record Rule(String key, int maximum, long duration) {}
     private static final class Bucket {
         final long until;
         int count;
@@ -24,13 +24,16 @@ public final class NativeLoginRateLimiter {
         public long retryAfter() { return retryAfter; }
     }
 
-    public NativeLoginRateLimiter(LoginTrafficPolicy policy, Clock clock) {
-        this.policy = Objects.requireNonNull(policy); this.clock = Objects.requireNonNull(clock);
+    private final RedisNativeLoginBudget shared;
+    public NativeLoginRateLimiter(LoginTrafficPolicy policy, Clock clock) { this(policy,clock,null); }
+    private NativeLoginRateLimiter(LoginTrafficPolicy policy, Clock clock, RedisNativeLoginBudget shared) {
+        this.policy = Objects.requireNonNull(policy); this.clock = Objects.requireNonNull(clock); this.shared=shared;
+    }
+    public static NativeLoginRateLimiter shared(LoginTrafficPolicy policy,org.springframework.data.redis.core.StringRedisTemplate redis) {
+        return new NativeLoginRateLimiter(policy,Clock.systemUTC(),new RedisNativeLoginBudget(redis));
     }
 
-    public synchronized void acquire(String ip, String identifier, boolean sending) {
-        long now = clock.millis();
-        buckets.entrySet().removeIf(e -> e.getValue().until <= now);
+    public void acquire(String ip, String identifier, boolean sending) {
         String person = hash(identifier.toLowerCase(Locale.ROOT));
         List<Rule> rules = new ArrayList<>();
         rules.add(new Rule((sending ? "send-ip:" : "verify-ip:") + hash(ip),
@@ -41,6 +44,16 @@ public final class NativeLoginRateLimiter {
             rules.add(new Rule("global-minute", policy.sendGlobalPerMinute(), 60_000));
             rules.add(new Rule("global-hour", policy.sendGlobalPerHour(), 3_600_000));
         }
+        if(shared!=null){
+            long retry=shared.reserve(rules,MAX_BUCKETS);
+            if(retry>0)throw new Limited(retry);
+            return;
+        }
+        acquireLocal(rules);
+    }
+    private synchronized void acquireLocal(List<Rule> rules) {
+        long now = clock.millis();
+        buckets.entrySet().removeIf(e -> e.getValue().until <= now);
         long retry = 0;
         int missing = 0;
         for (Rule rule : rules) {

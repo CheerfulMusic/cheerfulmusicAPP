@@ -49,17 +49,17 @@ public final class InviteGateFilter extends OncePerRequestFilter {
         boolean apiLike = path.startsWith("/api/") || path.startsWith("/media/");
         boolean post = "POST".equals(request.getMethod());
         boolean webhook = post && WEBHOOKS.contains(path);
-        boolean summitScan = post && "/api/public/summit/scan".equals(path);
-        boolean summitLogin = ("GET".equals(request.getMethod()) && SUMMIT_LOGIN_GET.contains(path))
-                || (post && SUMMIT_LOGIN_POST.contains(path));
         // Expired invitation access must never prevent revoking an existing login.
         // The logout POST still passes through Spring Security's CSRF protection.
         boolean logout = ("GET".equals(request.getMethod()) && "/api/public/csrf".equals(path))
                 || (post && "/api/public/session/logout".equals(path));
+        boolean summitScan = post && "/api/public/summit/scan".equals(path);
+        boolean summitLogin = ("GET".equals(request.getMethod()) && SUMMIT_LOGIN_GET.contains(path))
+                || (post && SUMMIT_LOGIN_POST.contains(path));
         boolean read = "GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod());
         boolean publicGift = read && path.matches("/api/public/gifts/[A-Za-z0-9_-]{43}(?:/audio|/cover)?")
                 && !CreatorSessionFilter.isGiftDownload(request);
-        boolean publicSong = read && (path.matches("/api/songs/[A-Za-z0-9_-]{43}/(?:public|community|audio|cover|thumbnail[.]png)")
+        boolean publicSong = read && (path.matches("/api/songs/[A-Za-z0-9_-]{43}/(?:public|community|audio|cover|thumbnail[.]png|whatsapp-cover[.]jpg)")
                 || path.equals("/api/wechat/jssdk-config") || path.equals(WechatSelfCardController.AVAILABILITY)
                 || path.equals(WechatSelfCardController.CALLBACK));
         boolean songPlay = "POST".equals(request.getMethod()) && path.matches("/api/songs/[A-Za-z0-9_-]{43}/play");
@@ -74,8 +74,9 @@ public final class InviteGateFilter extends OncePerRequestFilter {
                 || ("GET".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[a-z0-9-]{1,64}/(?:lyrics|creation-reference)"))
                 || ("POST".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[A-Za-z0-9_-]{1,64}/play"));
         boolean summitMedia = read && RecommendationOssRedirect.isSummitMediaPath(path);
-        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook || logout
-                || summitScan || (summitLogin && gate.hasPendingSummitScan(request)) || gate.expiresAt(request) > 0) {
+        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist
+                || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
+                || logout || summitScan || (summitLogin && gate.hasPendingSummitScan(request)) || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response);
             return;
         }

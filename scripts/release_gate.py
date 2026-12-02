@@ -96,9 +96,10 @@ FEATURE_MIGRATION_SHA256 = {
     "V64__lyrics_fallback_candidates.sql": "1d26f149dfa789a14eec512cb1bd2cce6d2edf5dd06659933a30e266fecdf2cc",
     "V65__text_moderation.sql": "e5a491c37af7d1d990d732f3fb61811f42367abe4fd9fdacf157e9e2aae00b3d",
     "V66__summit_panda_rewards.sql": "dbed8c9d8b72447f41f9ab49f50255305f15e8f70715d1fa2dbfdd0022e1fac2",
-    "V67__membership_credit_periods.sql": "782e87f250a467159b5d765fcb96db64a26c34db48d9c7726ea5b720f286fe81",
-    "V68__stripe_membership_checkout.sql": "81b835a47753f3881cbb0996f3c4a8f0d4665197e1946df4ba6ed58eb971f36d",
+    "V68__membership_credit_periods.sql": "782e87f250a467159b5d765fcb96db64a26c34db48d9c7726ea5b720f286fe81",
+    "V69__stripe_membership_checkout.sql": "81b835a47753f3881cbb0996f3c4a8f0d4665197e1946df4ba6ed58eb971f36d",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
+    "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
 
 # These resources are applied separately from the canonical Flyway history.
@@ -240,8 +241,9 @@ def verify_migration_set(normalized):
         ("V64__lyrics_fallback_candidates.sql", "lyricsFallbackVersion"),
         ("V65__text_moderation.sql", "textModerationVersion"),
         ("V66__summit_panda_rewards.sql", "summitRewardsVersion"),
-        ("V67__membership_credit_periods.sql", "membershipCreditPeriodVersion"),
-        ("V68__stripe_membership_checkout.sql", "stripeMembershipCheckoutVersion"),
+        ("V67__summit_model_calls.sql", "summitModelCallsVersion"),
+        ("V68__membership_credit_periods.sql", "membershipCreditPeriodVersion"),
+        ("V69__stripe_membership_checkout.sql", "stripeMembershipCheckoutVersion"),
     ):
         if name not in normalized:
             break
@@ -577,6 +579,7 @@ def load_isolated_backend_cohort(cache_root, manifest_path):
                 identity = cursor.fetchone()
                 if not matches_cohort_instance(identity, compatibility, 57346):
                     raise GateError("Compatibility MySQL identity changed")
+                backend["QF_EXECUTION_MYSQL_TEST_UUID"] = compatibility[0]
                 cursor.execute("SHOW DATABASES")
                 visible = {row[0] for row in cursor.fetchall()}
                 if not visible <= {"information_schema", "mysql", "performance_schema", "sys", "qf_execution_concurrency_test", "qf_quick_creation_test"} or "qingfeng_music" in visible:

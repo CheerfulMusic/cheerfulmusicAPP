@@ -60,9 +60,10 @@ class SummitInviteGateIntegrationTest {
         var jar = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
         var client = HttpClient.newBuilder().cookieHandler(jar).build();
         var initial = ok(get(client, base, INVITE_STATUS));
-        String csrf = initial.path("csrfToken").asText();
         assertTrue(initial.path("enabled").asBoolean());
         assertFalse(initial.path("admitted").asBoolean());
+        String csrf = ok(get(client, base, "/api/public/csrf")).path("token").asText();
+        assertFalse(csrf.isBlank());
         logoutPreparationKeepsLoginGated(client, base);
         assertEquals(403, post(client, base, SCAN, Map.of("key", QR_KEY), null).statusCode());
         var rejected = post(client, base, SCAN, Map.of("key", "wrong"), csrf);

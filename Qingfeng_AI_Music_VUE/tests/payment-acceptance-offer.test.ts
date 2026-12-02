@@ -63,6 +63,7 @@ describe('private minimum offer in actual recharge component',()=>{
   it('uses the one-cent PayPal snapshot without posting amount or currency',async()=>{
     paypal=[offer('paypal')]
     const root=await mount()
+    root.querySelector<HTMLButtonElement>('[data-method="paypal"]')!.click();await drain()
     expect(root.querySelector('.summary-total')?.textContent).toContain('$0.01')
     root.querySelector<HTMLButtonElement>('.pay-button')!.click();await drain()
     expect(submissions).toEqual([{path:'app/paypal/orders',body:{packageId:offer('paypal').id}}])
@@ -70,6 +71,7 @@ describe('private minimum offer in actual recharge component',()=>{
   it('displays an expired quote but disables buying and never invents a normal fallback',async()=>{
     catalog.paymentMethods![0]!.packages=[offer('card','2020-01-01T00:00:00Z')]
     const root=await mount()
+    root.querySelector<HTMLButtonElement>('[data-method="card"]')!.click();await nextTick()
     expect(root.querySelector('[data-testid="select-acceptance-offer"]')?.textContent).toContain('报价已过期')
     expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
     expect(root.querySelector('.summary-total')?.textContent).toContain('—')

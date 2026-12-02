@@ -20,6 +20,11 @@ public final class SectionEditingService {
     private com.qingfeng.music.settings.MusicSettings settings;
     public SectionEditingService withSettings(com.qingfeng.music.settings.MusicSettings value){settings=value;return this;}
     private boolean vocalAdjustmentEnabled;
+    private com.qingfeng.music.events.WorkflowEvents events = com.qingfeng.music.events.WorkflowEvents.NONE;
+    public SectionEditingService withWorkflowEvents(com.qingfeng.music.events.WorkflowEvents events) {
+        this.events = events;
+        return this;
+    }
     public SectionEditingService withVocalAdjustment(boolean enabled){vocalAdjustmentEnabled=enabled;return this;}
     private com.qingfeng.music.lyrics.playback.PlaybackLyricsService playback;
     public SectionEditingService withPlayback(com.qingfeng.music.lyrics.playback.PlaybackLyricsService value){playback=value;return this;}
@@ -119,6 +124,7 @@ public final class SectionEditingService {
                 if(direction!=null)settings.snapshot(id,direction.withVocalAdjustment(adjustment));
             }
             media.keepOriginal(owner,work,request.sourceAssetId());
+            events.schedule(com.qingfeng.music.events.WorkflowEvents.Stage.SUBMIT, id, "created", task.nextAttemptAt());
             return task;
         });
     }

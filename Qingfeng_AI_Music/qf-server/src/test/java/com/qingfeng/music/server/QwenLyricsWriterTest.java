@@ -6,6 +6,7 @@ import com.qingfeng.music.common.exception.DomainException;
 import com.sun.net.httpserver.HttpServer;
 import java.net.*;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -92,6 +93,7 @@ class QwenLyricsWriterTest {
     var input=JSON.readTree(body.path("messages").path(1).path("content").asText());
     assertEquals("门口的小碗",input.path("originalMaterial").path("story").asText());assertTrue(input.has("candidate"));}
    @SuppressWarnings("unchecked") HttpResponse<String> response=org.mockito.Mockito.mock(HttpResponse.class);
+   org.mockito.Mockito.when(response.headers()).thenReturn(HttpHeaders.of(Map.of(), (key, value) -> true));
    org.mockito.Mockito.when(response.statusCode()).thenReturn(200);
    org.mockito.Mockito.when(response.body()).thenReturn(completion(n==1?song("小碗","[Verse]\n小碗在门口"):lyrics));return response;
   });

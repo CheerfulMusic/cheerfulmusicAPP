@@ -93,3 +93,22 @@ sha256sum "$BACKUP_DIR/logto.dump" "$BACKUP_DIR/.env" > "$BACKUP_DIR/SHA256SUMS"
 Rehearse a real restore into a disposable database or isolated staging instance, then verify its `tenants` and `users` tables before relying on the backup. For an application-only rollback, restore the previous Spring JAR and disable `qingfeng.auth.logto.enabled` if necessary; leave the Logto volume intact. For a Logto image or schema rollback, stop the service and restore a matching **database dump, image version, and `.env` including the KEK** together. Do not run `docker compose down -v`. Follow Logto's version-specific alteration instructions before upgrading the pinned image.
 
 Official references: [Logto OSS setup](https://docs.logto.io/logto-oss/get-started-with-oss), [deployment and reverse proxy](https://docs.logto.io/logto-oss/deployment-and-configuration), [Apple connector](https://docs.logto.io/integrations/apple), [upgrading](https://docs.logto.io/logto-oss/upgrading-oss-version).
+
+### Preserve existing creator accounts when changing OIDC issuers
+
+The optional subject bridge is a closed migration window for known accounts. A person with a valid target-issuer login can enter the music application only after their verified subject has an approved row. General registrations at the new issuer cannot enter during this window. The application still uses one configured OIDC issuer per process.
+
+Build a UTF-8 CSV with the exact header `new_subject_hash,old_subject_hash,creator_id`. Each hash is the lowercase hexadecimal SHA-256 of the exact issuer URL, one zero byte, and the actual OIDC subject, all encoded in UTF-8. Obtain the old hash and creator UUID from the OIDC or phone binding in the verified business snapshot. Verify the new subject independently against the IdP import. Email, display name and masked phone number are insufficient to establish the mapping. Each old hash and each new hash appears once. Separately registered phone and OIDC subjects can have different rows for one creator.
+
+Mount the approved file read-only outside the repository, restrict it to the application service, and supply the same settings and SHA-256 digest on both API nodes. The following property names use the prefix `qingfeng.auth.logto.subject-bridge.`
+
+| Property | Value |
+| --- | --- |
+| `enabled` | `true` for the closed migration window. Defaults to `false`. |
+| `source-issuer` and `target-issuer` | Two distinct, exact HTTPS issuer URLs ending in `/oidc`. |
+| `mapping-file` | Absolute path to the approved CSV. |
+| `mapping-sha256` | Lowercase SHA-256 of the exact file bytes, including its line endings. |
+
+Load the entire matching file on each node before admitting target traffic. An empty file with the correct header and digest blocks all target identities. A checksum mismatch, duplicate key, overlapping key spaces or unknown configured issuer stops startup. The application checks both identity tables in the login transaction. An absent old binding, owner mismatch or competing new binding blocks the request. Sign-in and phone binding keep using the existing canonical identities. Changing the URL without a verified subject mapping does not establish ownership.
+
+For rollback, return traffic to the old issuer and its matching application configuration. Existing canonical keys remain valid. Keep the bridge enabled for as long as the target issuer depends on these aliases. Disabling it while continuing to accept target-issuer traffic would use ordinary first-login behavior and could create a separate creator. Opening general registration or removing the bridge needs a separately verified durable identity cutover.

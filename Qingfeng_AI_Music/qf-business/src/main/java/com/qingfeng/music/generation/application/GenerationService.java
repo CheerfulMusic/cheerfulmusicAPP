@@ -89,7 +89,7 @@ public class GenerationService implements GenerationApi {
    if(settings!=null)settings.snapshot(id,direction);
    automaticCover.accept(id);
    onCreated.accept(task);
-   events.publish("music.ready",id,id);
+   events.musicReady(id,task.nextAttemptAt());
   }
   return checkedReference(task,useReference);
  }

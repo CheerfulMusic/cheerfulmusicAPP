@@ -256,6 +256,53 @@ class GenerationWorkerIntegrationTest {
         }finally{releaseSecond.countDown();executor.shutdownNow();}
     }
 
+    @Test void failedPrefetchRetriesOnlyTheSecondaryWithTheRetryDownloadPolicy(@TempDir java.nio.file.Path spool) throws Exception {
+        var f=fixture();
+        String secondUrl="https://audio.test/retry-second.wav";
+        f.provider().tracks=java.util.List.of(
+            new MusicProvider.AudioInfo("first",1,f.provider().audioUrl),
+            new MusicProvider.AudioInfo("second",1,secondUrl));
+        var primaryDownloads=new AtomicInteger();
+        var secondaryDownloads=new AtomicInteger();
+        var retryDownloads=new AtomicInteger();
+        AudioDownloader downloader=new AudioDownloader(){
+            @Override public InputStream open(String url)throws IOException{
+                if(url.equals(secondUrl)){
+                    secondaryDownloads.incrementAndGet();
+                    throw new DownloadFailure(Problem.READ_TIMEOUT);
+                }
+                primaryDownloads.incrementAndGet();
+                return new ByteArrayInputStream(wav());
+            }
+            @Override public InputStream openForRetry(String url){
+                assertEquals(secondUrl,url,"已保存的首版不应重新下载");
+                retryDownloads.incrementAndGet();
+                return new ByteArrayInputStream(wav());
+            }
+        };
+        try(var w=worker(f,downloader).withCandidates(candidates).withArchiveReadAhead(new ArchiveReadAhead(spool,1))){
+            assertTrue(w.runOnce(ExecutionRepository.Phase.SUBMIT));
+            f.time().advance(11);
+            assertTrue(w.runOnce(ExecutionRepository.Phase.QUERY));
+            assertTrue(w.runOnce(ExecutionRepository.Phase.ARCHIVE));
+            assertEquals(GenerationStatus.SAVING,status(f));
+            var primaryAsset=f.api().list(f.owner(),f.work()).get(0).previewAssetId();
+            assertNotNull(primaryAsset);
+            assertEquals(1,primaryDownloads.get());
+            assertEquals(1,secondaryDownloads.get());
+            assertEquals(0,retryDownloads.get());
+            f.time().advance(31);
+            assertTrue(w.runOnce(ExecutionRepository.Phase.ARCHIVE));
+            assertEquals(GenerationStatus.SUCCEEDED,status(f));
+            assertEquals(primaryAsset,f.api().list(f.owner(),f.work()).get(0).assetId());
+            assertEquals(1,primaryDownloads.get());
+            assertEquals(1,secondaryDownloads.get());
+            assertEquals(1,retryDownloads.get());
+            assertEquals(2,media.list(f.owner(),f.work()).size());
+            assertEquals(1,f.provider().submissions.get());
+        }
+    }
+
     @Test void firstCandidateIsPlayableWhileTheOtherIsSavingAndSurvivesTerminalFailure()throws IOException{
         var f=fixture();
         String secondUrl="https://audio.test/other.wav";

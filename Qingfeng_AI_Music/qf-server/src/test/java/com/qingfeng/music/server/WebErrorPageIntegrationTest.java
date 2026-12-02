@@ -88,7 +88,7 @@ class WebErrorPageIntegrationTest {
             if ("/robots.txt".equals(document.getKey())) {
                 assertTrue(response.body().lines().anyMatch("Disallow: /api/"::equals));
                 assertEquals(List.of("Allow: /api/songs/*/thumbnail.png$", "Allow: /api/songs/*/thumbnail.png?card=x$",
-                        "Allow: /api/songs/*/thumbnail.png?card=rich$"), response.body().lines()
+                        "Allow: /api/songs/*/thumbnail.png?card=rich$", "Allow: /api/songs/*/whatsapp-cover.jpg$"), response.body().lines()
                         .filter(line -> line.startsWith("Allow: /api/songs")).toList());
             }
             assertEquals(200, request(document.getKey(), "*/*", "HEAD").statusCode(), document.getKey());

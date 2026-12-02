@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.invite;
 
+import com.qingfeng.music.server.security.RedisLoginAdmission;
 import com.qingfeng.music.server.summit.SummitGateAccess;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
@@ -11,63 +12,130 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /** 校验邀请码并签发带 HMAC 签名的临时通行证 Cookie；明文邀请码不写入浏览器。 */
 public final class InviteGateService {
     public static final String COOKIE = "QF_BETA_ACCESS";
+    static final String BROWSER_COOKIE = "QF_INVITE_BROWSER";
+    static final Duration BROWSER_TTL = Duration.ofHours(1);
+    private static final long MAX_SIGNER_CLOCK_SKEW_SECONDS = 5;
     private static final String VERSION = "v1";
     private static final String ALGORITHM = "HmacSHA256";
 
     private final InviteGateSettings settings;
     private final Clock clock;
+    private final RedisLoginAdmission shared;
     private final Supplier<SummitGateAccess> summitAccess;
     private final List<String> tags;
     private final SecureRandom random = new SecureRandom();
-    private final java.util.Map<String,Integer> failedAttempts = new java.util.HashMap<>();
+    private final Map<String,Integer> failedAttempts = new HashMap<>();
+    private final Map<String,Integer> failedBrowsers = new HashMap<>();
     private long failedWindow = Long.MIN_VALUE;
     public static final class RateLimited extends RuntimeException {}
 
     public InviteGateService(InviteGateSettings settings) { this(settings, Clock.systemUTC()); }
 
     public InviteGateService(InviteGateSettings settings, Clock clock) {
-        this(settings, clock, () -> null);
+        this(settings, clock, null, () -> null);
     }
 
-    InviteGateService(InviteGateSettings settings, Clock clock, Supplier<SummitGateAccess> summitAccess) {
+    InviteGateService(InviteGateSettings settings, Clock clock, RedisLoginAdmission shared,
+            Supplier<SummitGateAccess> summitAccess) {
         this.settings = settings;
         this.clock = clock;
+        this.shared = shared;
         this.summitAccess = summitAccess;
         this.tags = settings.enabled() ? settings.codes().stream().map(this::tag).toList() : List.of();
     }
 
     public InviteGateSettings settings() { return settings; }
 
-    public synchronized String admit(String remoteAddress, String code) {
-        if (!hasAttempt(remoteAddress)) throw new RateLimited();
+    public String admit(String remoteAddress, String code) {
+        return admit(remoteAddress, null, code);
+    }
+
+    String admit(String remoteAddress, String browser, String code) {
+        String bucket = browserBucket(remoteAddress, browser);
+        if (!withinBudget(remoteAddress, bucket, false)) throw new RateLimited();
         String cookie = admit(code);
-        if (cookie == null) failedAttempts.merge(remoteAddress, 1, Integer::sum);
+        if (!withinBudget(remoteAddress, bucket, cookie == null)) throw new RateLimited();
         return cookie;
     }
 
-    public synchronized boolean allowAttempt(String remoteAddress) {
-        if (!hasAttempt(remoteAddress)) return false;
-        failedAttempts.merge(remoteAddress, 1, Integer::sum);
+    private String browserBucket(String remoteAddress, String browser) {
+        if (!settings.separateBrowserBudget()) return null;
+        return browser == null ? "unbound:" + remoteAddress : "browser:" + browser;
+    }
+
+    public boolean allowAttempt(String remoteAddress) {
+        return withinBudget(remoteAddress, browserBucket(remoteAddress, null), true);
+    }
+
+    private boolean withinBudget(String ip, String browser, boolean recordFailure) {
+        if (shared != null) {
+            return shared.allowInvite(ip, settings.ipAttemptsPerMinute(), browser, settings.attemptsPerMinute(), recordFailure);
+        }
+        return withinLocalBudget(ip, browser, recordFailure);
+    }
+
+    private synchronized boolean withinLocalBudget(String ip, String browser, boolean recordFailure) {
+        long window = clock.millis() / 60_000;
+        if (window > failedWindow) {
+            failedAttempts.clear();
+            failedBrowsers.clear();
+            failedWindow = window;
+        }
+        if (exhausted(failedAttempts, ip, settings.ipAttemptsPerMinute())
+                || (browser != null && exhausted(failedBrowsers, browser, settings.attemptsPerMinute()))) return false;
+        if (recordFailure) {
+            failedAttempts.merge(ip, 1, Integer::sum);
+            if (browser != null) failedBrowsers.merge(browser, 1, Integer::sum);
+        }
         return true;
     }
 
-    private boolean hasAttempt(String remoteAddress) {
-        long window = clock.millis() / 60_000;
-        if (window > failedWindow) { failedAttempts.clear(); failedWindow = window; }
-        int failures = failedAttempts.getOrDefault(remoteAddress, 0);
-        // Check before testing the candidate: guesses beyond the budget must never be evaluated.
-        if (failures >= settings.attemptsPerMinute()
-                || (!failedAttempts.containsKey(remoteAddress) && failedAttempts.size() >= 32_768)) return false;
-        return true;
+    private static boolean exhausted(Map<String,Integer> counts, String key, int limit) {
+        Integer count = counts.get(key);
+        return count == null ? counts.size() >= 32_768 : count >= limit;
+    }
+
+    String issueBrowserTicket() {
+        byte[] nonce = new byte[16];
+        random.nextBytes(nonce);
+        String payload = "b1." + clock.instant().plus(BROWSER_TTL).getEpochSecond() + "."
+                + Base64.getUrlEncoder().withoutPadding().encodeToString(nonce);
+        return payload + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(mac(payload));
+    }
+
+    String browserId(HttpServletRequest request) {
+        if (!settings.separateBrowserBudget() || request.getCookies() == null) return null;
+        for (Cookie cookie : request.getCookies()) {
+            if (BROWSER_COOKIE.equals(cookie.getName())) return browserId(cookie.getValue());
+        }
+        return null;
+    }
+
+    String browserId(String ticket) {
+        if (ticket == null || ticket.length() > 120) return null;
+        String[] parts = ticket.split("\\.", -1);
+        if (parts.length != 4 || !"b1".equals(parts[0]) || parts[2].length() != 22) return null;
+        try {
+            long now = clock.instant().getEpochSecond();
+            long expiry = Long.parseLong(parts[1]);
+            if (!validExpiry(expiry, now, BROWSER_TTL)) return null;
+            String payload = ticket.substring(0, ticket.lastIndexOf('.'));
+            return MessageDigest.isEqual(mac(payload), Base64.getUrlDecoder().decode(parts[3])) ? parts[2] : null;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     /** 返回门禁客户端的状态重查时间。峰会账号的登录和签到状态仍在每次请求时验证。 */
@@ -127,13 +195,18 @@ public final class InviteGateService {
             long expiry = Long.parseLong(parts[2]), now = clock.instant().getEpochSecond();
             boolean configured = false;
             for (String tag : tags) configured |= MessageDigest.isEqual(tag.getBytes(StandardCharsets.UTF_8), parts[1].getBytes(StandardCharsets.UTF_8));
-            return configured && expiry > now && expiry <= now + settings.sessionTtl().getSeconds() ? expiry : 0;
+            return configured && validExpiry(expiry, now, settings.sessionTtl()) ? expiry : 0;
         } catch (NumberFormatException invalid) {
             return 0;
         }
     }
 
     long expiresAt(String token) { return validUntil(token); }
+
+    private static boolean validExpiry(long expiry, long now, Duration lifetime) {
+        // Two API clocks may differ at issuance. Expiration itself is always strict.
+        return expiry > now && expiry <= now + lifetime.toSeconds() + MAX_SIGNER_CLOCK_SKEW_SECONDS;
+    }
 
     private String tag(String code) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(mac("code:" + code));

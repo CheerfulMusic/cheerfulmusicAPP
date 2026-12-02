@@ -37,19 +37,32 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
     private final CompositionRequests requests;
     private final AiPhotoInputs storage;
     private final AiTextQuota quota;
+    private final SummitLyrics staged;
+    private final AiModelUsage.Gate variantQuota;
     private final ObjectMapper json = new ObjectMapper();
 
     public LyricsCapacityHandler(JdbcAiWorkQueue queue, AiCapacity capacity, LyricsCompositionService composer,
-                                 CompositionRequests requests, AiPhotoInputs storage, AiTextQuota quota) {
+                                 CompositionRequests requests, AiPhotoInputs storage, AiTextQuota quota,
+                                 java.util.Optional<SummitLyrics> staged) {
         this.queue = queue;
         this.capacity = capacity;
         this.composer = composer;
         this.requests = requests;
         this.storage = storage;
         this.quota = quota;
+        this.staged = staged.orElse(null);
+        this.variantQuota = this.staged == null ? quota : this.staged.variantQuota();
     }
 
     @Override public Lane lane() { return Lane.LYRICS; }
+
+    @Override public java.util.Set<Stage> stages() {
+        var stages = java.util.EnumSet.of(Stage.START);
+        if (staged != null) stages.add(Stage.POLL);
+        // A staged worker keeps draining old variant jobs while producers revert to START.
+        if (staged != null || capacity.separateLyricVariants()) stages.add(Stage.VARIANT);
+        return stages;
+    }
 
     public Submission submit(String owner, String work, String key, Command command, List<byte[]> photos) {
         // Verify ownership before creating any private input objects.
@@ -60,6 +73,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
         try {
             String payload = json.writeValueAsString(new Input(command, keys));
             var result = queue.submit(lane(), owner, work, key, payload, identity, capacity.limits(lane()),
+                capacity.separateLyricVariants() && SummitLyrics.usesVariantWriter(command) ? Stage.VARIANT : Stage.START,
                 job -> composer.reserveQueued(owner, work, key, command, photos));
             attached = payload.equals(result.payload());
             return new Submission(result, composer.requestState(owner, work, key));
@@ -108,17 +122,24 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
 
     @Override public AiCapacityWorker.Completion run(Job job) {
         Input input = json.readValue(job.payload(), Input.class);
-        try (var usage = AiModelUsage.open(quota)) {
+        if (job.stage()==Stage.START && capacity.separateLyricVariants() && SummitLyrics.usesVariantWriter(input.command()))
+            return AiCapacityWorker.Completion.requeue(Stage.VARIANT, Duration.ZERO);
+        if (staged!=null && staged.handles(job,input.command())) return runStaged(job,input.command());
+        try (var usage = AiModelUsage.open(job.stage()==Stage.VARIANT ? variantQuota : quota)) {
             var prior = requests.find(job.scope(), job.requestKey()).orElseThrow();
             if ("QUEUED".equals(prior.status())) {
                 var photos = storage.read(input.photos());
-                composer.executeQueued(job.owner(), job.scope(), job.requestKey(), input.command(), photos);
+                if(job.stage()==Stage.VARIANT)
+                    composer.executeVariant(job.owner(),job.scope(),job.requestKey(),input.command(),photos,
+                            mutation -> guardVariant(job,mutation));
+                else composer.executeQueued(job.owner(), job.scope(), job.requestKey(), input.command(), photos);
             }
         } catch (DomainException failure) {
-            requests.failQueued(job.scope(), job.requestKey(), failure.code());
+            if(job.stage()==Stage.VARIANT) guardVariant(job,()->requests.failQueued(job.scope(),job.requestKey(),failure.code()));
+            else requests.failQueued(job.scope(), job.requestKey(), failure.code());
         }
         var saved = requests.find(job.scope(), job.requestKey()).orElseThrow();
-        if ("QUEUED".equals(saved.status())) return AiCapacityWorker.Completion.waitFor(Stage.START, Duration.ofSeconds(2));
+        if ("QUEUED".equals(saved.status())) return AiCapacityWorker.Completion.waitFor(job.stage(), Duration.ofSeconds(2));
         if ("PENDING".equals(saved.status())) return AiCapacityWorker.Completion.unknown("LYRICS_REQUEST_PENDING");
         storage.discard(input.photos());
         return switch (saved.status()) {
@@ -128,14 +149,72 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
         };
     }
 
+    private void guardVariant(Job job,Runnable mutation) {
+        if(!queue.mutateIfLeased(job,mutation))throw new com.qingfeng.music.lyrics.application.LyricsDispatchSignal(
+                com.qingfeng.music.lyrics.application.LyricsDispatchSignal.Reason.STALE,Duration.ZERO);
+    }
+
+    private AiCapacityWorker.Completion runStaged(Job job,Command command) {
+        try {
+            var prior=requests.find(job.scope(),job.requestKey()).orElseThrow();
+            if ("QUEUED".equals(prior.status())) {
+                var exchange=staged.open(job);
+                try (var usage=AiModelUsage.open(exchange)) {
+                    composer.executeStaged(job.owner(),job.scope(),job.requestKey(),command,exchange);
+                }
+            }
+        } catch (com.qingfeng.music.lyrics.application.LyricsDispatchSignal signal) {
+            switch (signal.reason()) {
+                case STALE -> throw signal;
+                case UNKNOWN -> staged.guarded(job,()->requests.unknown(job.scope(),job.requestKey(),"LYRICS_PROVIDER_NETWORK_ERROR"));
+                case RETRY, REVIEW -> {
+                    staged.guarded(job,()->staged.restoreQueued(job));
+                    Stage next=staged.drafted(job) ? Stage.POLL : Stage.START;
+                    if (signal.reason()==com.qingfeng.music.lyrics.application.LyricsDispatchSignal.Reason.REVIEW)
+                        return AiCapacityWorker.Completion.waitFor(next,signal.delay());
+                    return AiCapacityWorker.Completion.requeue(next,signal.delay());
+                }
+            }
+        } catch (DomainException failure) {
+            staged.guarded(job,()->requests.failQueued(job.scope(),job.requestKey(),failure.code()));
+        }
+        var saved=requests.find(job.scope(),job.requestKey()).orElseThrow();
+        if ("PENDING".equals(saved.status()))
+            staged.guarded(job,()->requests.unknown(job.scope(),job.requestKey(),"LYRICS_REQUEST_INTERRUPTED"));
+        staged.guarded(job,()->staged.closeHold(job));
+        return switch (saved.status()) {
+            case "SUCCEEDED" -> AiCapacityWorker.Completion.success();
+            case "FAILED" -> AiCapacityWorker.Completion.failed(saved.errorCode());
+            default -> AiCapacityWorker.Completion.unknown("LYRICS_SUBMISSION_UNKNOWN");
+        };
+    }
+
     @Override public void expired(Job job) {
         requests.failQueued(job.scope(), job.requestKey(), "AI_QUEUE_EXPIRED");
+        if (staged!=null && staged.exists(job)) staged.closeHold(job);
         discardAfterCommit(job);
     }
 
     @Override public Recovery interrupted(Job job) {
         var existing = requests.find(job.scope(), job.requestKey()).orElseThrow();
-        if ("QUEUED".equals(existing.status())) return Recovery.resume(Stage.START);
+        if (staged!=null && staged.exists(job)) {
+            if (java.util.Set.of("PENDING","QUEUED").contains(existing.status()) && !staged.unresolved(job)) {
+                staged.restoreQueued(job);
+                if (job.queueUntil().isAfter(java.time.Instant.now()))
+                    return Recovery.resume(staged.drafted(job) ? Stage.POLL : Stage.START);
+                requests.failQueued(job.scope(),job.requestKey(),"AI_QUEUE_EXPIRED");
+                staged.closeHold(job);
+                return new Recovery(State.FAILED,null,"AI_QUEUE_EXPIRED");
+            }
+            if (staged.unresolved(job) && java.util.Set.of("PENDING","QUEUED").contains(existing.status())) {
+                if ("QUEUED".equals(existing.status())) requests.startQueued(job.scope(),job.requestKey());
+                requests.unknown(job.scope(),job.requestKey(),"LYRICS_REQUEST_INTERRUPTED");
+                staged.closeHold(job);
+                return Recovery.unknown();
+            }
+            staged.closeHold(job);
+        }
+        if ("QUEUED".equals(existing.status())) return Recovery.resume(job.stage());
         discardAfterCommit(job);
         return switch (existing.status()) {
             case "SUCCEEDED" -> Recovery.success();

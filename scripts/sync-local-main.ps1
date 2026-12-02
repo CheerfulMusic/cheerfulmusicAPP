@@ -122,6 +122,9 @@ $lock = [IO.File]::Open((Join-Path $runtime 'local.lifecycle.lock'), 'OpenOrCrea
 try {
     $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json -AsHashtable
     if ($state.mode -ne 'production-main' -or !$state.mainDatabase) { throw '需要已经启动的日常本机实例。' }
+    if ((Get-LocalMainDatabaseHost $state.database) -cne (Get-LocalMainDatabaseHost $manifest.database)) {
+        throw '运行中的隧道与已选主库不同。请先通过日常停机与显式启动流程切换主库。'
+    }
     $server = Get-RecordedProcess 'server' 8080
     $web = Get-RecordedProcess 'web' 5173
     [void](Get-RecordedProcess 'ssh' 13306)

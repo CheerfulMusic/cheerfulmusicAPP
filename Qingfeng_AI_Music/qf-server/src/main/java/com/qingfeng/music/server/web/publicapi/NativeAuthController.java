@@ -29,15 +29,38 @@ public class NativeAuthController {
     private final boolean emailEnabled,phoneEnabled,phoneInternationalEnabled;
     private final String issuer;
     private final NativeLoginRateLimiter rateLimiter;
+    private SharedLoginState shared;
+    private static final tools.jackson.databind.ObjectMapper FLOW_JSON = new tools.jackson.databind.ObjectMapper();
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useSharedState(SharedLoginState shared) { this.shared=shared; }
+
+    private record SavedPending(String creator,String tokenHash,String channel,String value,String purpose,String verification,
+                                long started,int attempts,boolean codeVerified,boolean identified,LogtoNativeClient.Interaction.Snapshot flow) {
+        @Override public String toString(){return "Pending native login";}
+    }
+    private static final class Slot {
+        Pending pending;
+        SharedLoginState.Claim claim;
+        void ensureOwned(){if(claim!=null)claim.ensureOwned();}
+    }
     private static final class Pending {
         final String creator,tokenHash,channel,value,purpose,verification;
-        final long started=System.currentTimeMillis();
+        final long started;
         final LogtoNativeClient.Interaction flow;
         int attempts;
         boolean codeVerified, identified;
         Pending(String creator,String token,String channel,String value,String purpose,String verification,LogtoNativeClient.Interaction flow){
-            this.creator=creator;this.tokenHash=hash(token);this.channel=channel;this.value=value;this.purpose=purpose;this.verification=verification;this.flow=flow;
+            this.started=System.currentTimeMillis();this.creator=creator;this.tokenHash=hash(token);this.channel=channel;this.value=value;this.purpose=purpose;this.verification=verification;this.flow=flow;
         }
+        Pending(SavedPending p,String issuer){
+            creator=p.creator();tokenHash=p.tokenHash();channel=p.channel();value=p.value();purpose=p.purpose();verification=p.verification();
+            started=p.started();attempts=p.attempts();codeVerified=p.codeVerified();identified=p.identified();
+            flow=LogtoNativeClient.Interaction.restore(p.flow(),issuer);
+        }
+    }
+    private static SavedPending snapshot(Pending p){
+        return new SavedPending(p.creator,p.tokenHash,p.channel,p.value,p.purpose,p.verification,p.started,p.attempts,p.codeVerified,p.identified,p.flow.snapshot());
     }
     // Deliberately ordinary classes: generated record toString() must never expose submitted passwords or codes.
     public static final class Credentials { public String email,password,code,phone; }
@@ -71,15 +94,14 @@ public class NativeAuthController {
     @PostMapping("/password/sign-in") public ResponseEntity<Map<String,Object>> password(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
         String email=email(input.email);password(input.password,false);boundCreator(request);rate(request,email,false);
         var client=client();if(!emailEnabled||!client.capabilities().emailPassword())throw unavailable();
-        HttpSession browser=request.getSession(true);
-        synchronized(browser){
-            browser.removeAttribute(PENDING);
+        return withFlow(request,true,slot -> {
+            slot.pending=null;
             var flow=client.begin("SignIn");
             try{
                 client.identify(flow,client.password(flow,email,input.password));
-                return finish(request,response,client,flow,"email",email);
+                return finish(request,response,slot,client,flow,"email",email);
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,false);}
-        }
+        });
     }
 
     @PostMapping("/code") public ResponseEntity<Map<String,Object>> sendCode(@RequestBody CodeRequest input,HttpServletRequest request){
@@ -102,23 +124,21 @@ public class NativeAuthController {
         rate(request,value,true);
         var client=client();var caps=client.capabilities();
         if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();
-        HttpSession browser=request.getSession(true);browser.setMaxInactiveInterval(600);
-        synchronized(browser){
+        return withFlow(request,true,slot -> {
             String event="register".equals(purpose)?"Register":"reset".equals(purpose)?"ForgotPassword":"SignIn";
             try{
                 var flow=client.begin(event);
                 String verification=client.sendCode(flow,channel,value,event);
-                browser.setAttribute(PENDING,new Pending(creator,CreatorSessionFilter.token(request),channel,value,purpose,verification,flow));
+                slot.pending=new Pending(creator,CreatorSessionFilter.token(request),channel,value,purpose,verification,flow);
                 return ok(Map.of("sent",true,"resendAfter",60));
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
-        }
+        });
     }
 
     @PostMapping("/register") public ResponseEntity<Map<String,Object>> register(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
         String value=email(input.email);password(input.password,true);code(input.code);rate(request,value,false);
-        HttpSession browser=session(request);
-        synchronized(browser){
-            Pending pending=pending(request,"email",value,"register");var client=client();
+        return withFlow(request,false,slot -> {
+            Pending pending=pending(request,slot,"email",value,"register");var client=client();
             try{
                 if (!pending.codeVerified) {
                     client.verifyCode(pending.flow,"email",value,pending.verification,input.code);
@@ -126,16 +146,15 @@ public class NativeAuthController {
                 }
                 client.registrationPassword(pending.flow,input.password);
                 client.identify(pending.flow,pending.verification);
-                return finish(request,response,client,pending.flow,"email",value);
+                return finish(request,response,slot,client,pending.flow,"email",value);
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
-        }
+        });
     }
 
     @PostMapping("/password/reset") public ResponseEntity<Map<String,Object>> reset(@RequestBody Credentials input,HttpServletRequest request){
         String value=email(input.email);password(input.password,true);code(input.code);rate(request,value,false);
-        HttpSession browser=session(request);
-        synchronized(browser){
-            Pending pending=pending(request,"email",value,"reset");var client=client();
+        return withFlow(request,false,slot -> {
+            Pending pending=pending(request,slot,"email",value,"reset");var client=client();
             try{
                 if (!pending.codeVerified) {
                     client.verifyCode(pending.flow,"email",value,pending.verification,input.code);
@@ -145,12 +164,13 @@ public class NativeAuthController {
                     client.identify(pending.flow,pending.verification);
                     pending.identified = true;
                 }
+                slot.ensureOwned();
                 client.resetPassword(pending.flow,input.password);
                 identities.revokeSessionsForVerifiedEmail(value);
-                browser.removeAttribute(PENDING);
+                slot.pending=null;
                 return ok(Map.of("reset",true));
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
-        }
+        });
     }
 
     @PostMapping("/phone/sign-in") public ResponseEntity<Map<String,Object>> phoneSignIn(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
@@ -158,28 +178,28 @@ public class NativeAuthController {
     }
     @PostMapping("/phone/bind") public ResponseEntity<Map<String,Object>> bindPhone(@RequestBody Credentials input,HttpServletRequest request){
         String value=phone(input.phone);code(input.code);rate(request,value,false);
-        HttpSession browser=session(request);
-        synchronized(browser){
-            Pending pending=pending(request,"phone",value,"bind");var client=client();
+        return withFlow(request,false,slot -> {
+            Pending pending=pending(request,slot,"phone",value,"bind");var client=client();
             try{
                 client.verifyCode(pending.flow,"phone",value,pending.verification,input.code);
                 try{client.identify(pending.flow,pending.verification);}
                 catch(LogtoNativeClient.ProviderFailure missing){if(!"user.user_not_exist".equals(missing.code()))throw missing;client.switchToRegister(pending.flow);client.identify(pending.flow,pending.verification);}
                 var verified=client.complete(pending.flow);
                 if(verified.phone()==null||!value.equals("+"+verified.phone().replaceFirst("^\\+","")))throw invalid();
+                slot.ensureOwned();
                 try{identities.bindPhone(CreatorSessionFilter.token(request),pending.creator,issuer,verified.subject(),verified.phone());}
                 catch(DomainException conflict){throw new Failure(409,"LOGIN_ACCOUNT_CONFLICT","该手机号或当前账号已绑定");}
-                browser.removeAttribute(PENDING);return ok(Map.of("bound",true));
+                slot.pending=null;return ok(Map.of("bound",true));
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
-        }
+        });
     }
     @PostMapping("/email/sign-in") public ResponseEntity<Map<String,Object>> emailSignIn(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
         return codeSignIn("email",email(input.email),input.code,request,response);
     }
     private ResponseEntity<Map<String,Object>> codeSignIn(String channel,String value,String code,HttpServletRequest request,HttpServletResponse response){
-        code(code);rate(request,value,false);HttpSession browser=session(request);
-        synchronized(browser){
-            Pending pending=pending(request,channel,value,"sign-in");var client=client();
+        code(code);rate(request,value,false);
+        return withFlow(request,false,slot -> {
+            Pending pending=pending(request,slot,channel,value,"sign-in");var client=client();
             try{
                 client.verifyCode(pending.flow,channel,value,pending.verification,code);
                 try{client.identify(pending.flow,pending.verification);}
@@ -188,28 +208,63 @@ public class NativeAuthController {
                     // SignIn -> Register preserves the already verified identifier; no unverified profile is accepted.
                     client.switchToRegister(pending.flow);client.identify(pending.flow,pending.verification);
                 }
-                return finish(request,response,client,pending.flow,channel,value);
+                return finish(request,response,slot,client,pending.flow,channel,value);
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
-        }
+        });
     }
 
-    private ResponseEntity<Map<String,Object>> finish(HttpServletRequest request,HttpServletResponse response,LogtoNativeClient client,LogtoNativeClient.Interaction flow,String channel,String value){
+    private ResponseEntity<Map<String,Object>> finish(HttpServletRequest request,HttpServletResponse response,Slot slot,LogtoNativeClient client,LogtoNativeClient.Interaction flow,String channel,String value){
         String creator=boundCreator(request);var verified=client.complete(flow);
         // The verified token/userinfo must prove the exact identifier entered in this browser flow.
         if("email".equals(channel)?verified.email()==null||!value.equalsIgnoreCase(verified.email()):verified.phone()==null||!value.equals("+"+verified.phone().replaceFirst("^\\+","")))throw new Failure(401,"LOGIN_INVALID_CREDENTIALS","身份验证未通过，请重试");
         IdentityApi.Session signed;
+        slot.ensureOwned();
         try{signed=identities.signIn(CreatorSessionFilter.token(request),creator,issuer,verified.subject(),verified.email(),verified.phone(),verified.name());}
         catch(DomainException conflict){throw new Failure(409,"LOGIN_ACCOUNT_CONFLICT","当前账号无法合并，请退出后重新登录");}
-        GuestDraftAssociation.prepare(request,creator,signed.creatorId());
+        slot.pending=null;
+        GuestDraftAssociation.prepare(request,creator,signed.creatorId(),signed.token(),shared);
         GuestDraftAssociation.rotate(request);
         response.addHeader(HttpHeaders.SET_COOKIE,ResponseCookie.from("QF_SESSION",signed.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build().toString());
         return ok(Map.of("authenticated",true));
     }
-    private Pending pending(HttpServletRequest request,String channel,String value,String purpose){
-        String creator=boundCreator(request);var browser=session(request);Object saved=browser.getAttribute(PENDING);
-        if(!(saved instanceof Pending p)||System.currentTimeMillis()-p.started>600000||!p.creator.equals(creator)||!p.tokenHash.equals(hash(CreatorSessionFilter.token(request)))
-            ||!p.channel.equals(channel)||!p.value.equals(value)||!p.purpose.equals(purpose)||p.attempts++>=5){browser.removeAttribute(PENDING);throw expired();}
+    private Pending pending(HttpServletRequest request,Slot slot,String channel,String value,String purpose){
+        String creator=boundCreator(request);
+        Pending p=slot.pending;
+        if(p==null||System.currentTimeMillis()-p.started>600000||!p.creator.equals(creator)||!p.tokenHash.equals(hash(CreatorSessionFilter.token(request)))
+            ||!p.channel.equals(channel)||!p.value.equals(value)||!p.purpose.equals(purpose)||p.attempts++>=5){slot.pending=null;throw expired();}
         return p;
+    }
+    private <T> T withFlow(HttpServletRequest request,boolean create,java.util.function.Function<Slot,T> operation){
+        Slot slot=new Slot();
+        if(shared!=null){
+            String token=CreatorSessionFilter.token(request);
+            if(token==null || token.isBlank())throw expired();
+            var claim=shared.take(hash(issuer+"|"+token));
+            slot.claim=claim;
+            try{
+                if(claim.original()!=null){
+                    var saved=FLOW_JSON.readValue(claim.original(),SavedPending.class);
+                    if(System.currentTimeMillis()-saved.started()<=600_000)slot.pending=new Pending(saved,issuer);
+                }
+                return operation.apply(slot);
+            }finally{
+                var p=slot.pending;
+                claim.finish(p==null?null:FLOW_JSON.writeValueAsBytes(snapshot(p)),p==null?0:p.started+600_000);
+            }
+        }
+        HttpSession browser=create?request.getSession(true):session(request);
+        synchronized(browser){
+            if(create)browser.setMaxInactiveInterval(600);
+            slot.pending=(Pending)browser.getAttribute(PENDING);
+            try{return operation.apply(slot);}
+            finally{
+                // A successful login rotates the session. Never write pending state into its successor.
+                if(request.getSession(false)==browser){
+                    if(slot.pending==null)browser.removeAttribute(PENDING);
+                    else browser.setAttribute(PENDING,slot.pending);
+                }
+            }
+        }
     }
     private String boundCreator(HttpServletRequest request){return identity.resolve(CreatorSessionFilter.token(request)).orElseThrow(NativeAuthController::expired);}
     private static HttpSession session(HttpServletRequest request){var session=request.getSession(false);if(session==null)throw expired();return session;}
@@ -241,6 +296,11 @@ public class NativeAuthController {
         var builder=ResponseEntity.status(error.status).cacheControl(CacheControl.noStore());if(error.status==429)builder.header("Retry-After",Long.toString(error.retryAfter));
         return builder.body(Map.of("code",error.code,"message",error.getMessage()));
     }
+    @ExceptionHandler(SharedLoginState.Busy.class) ResponseEntity<Map<String,Object>> busyFlow(){
+        return ResponseEntity.status(409).cacheControl(CacheControl.noStore()).header("Retry-After","1")
+                .body(Map.of("code","LOGIN_FLOW_BUSY","message","上一步登录操作仍在处理，请稍后重试"));
+    }
+    @ExceptionHandler(SharedLoginState.Unavailable.class) ResponseEntity<Map<String,Object>> sharedUnavailable(){return failure(unavailable());}
     @ExceptionHandler(LogtoNativeClient.ProviderFailure.class) ResponseEntity<Map<String,Object>> providerFailure(LogtoNativeClient.ProviderFailure error){return failure(failure(error,false));}
     private static ResponseEntity<Map<String,Object>> ok(Map<String,Object> body){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);}
 }

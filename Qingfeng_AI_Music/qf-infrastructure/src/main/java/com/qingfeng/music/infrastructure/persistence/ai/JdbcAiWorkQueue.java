@@ -8,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
+import com.qingfeng.music.events.WorkflowEvents;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -26,7 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** The job and both permits live on the primary. No provider calls run inside these transactions. */
 public final class JdbcAiWorkQueue {
     public enum Lane { LYRICS, COVER, AGENT }
-    public enum Stage { START, POLL, ARCHIVE }
+    public enum Stage { START, POLL, ARCHIVE, VARIANT }
     public enum State {
         QUEUED, RUNNING, WAITING, SUSPENDED, SUCCEEDED, FAILED, UNKNOWN;
         public boolean terminal() { return this == SUCCEEDED || this == FAILED || this == UNKNOWN; }
@@ -52,12 +53,37 @@ public final class JdbcAiWorkQueue {
     private final Duration lease;
     private static final String COLUMNS = "id,lane,scope_id,request_key,owner_id,fingerprint,payload,state,stage,error_code,lease_token,queue_until";
 
+    private final WorkflowEvents events;
+
     public JdbcAiWorkQueue(JdbcTemplate db, TransactionTemplate transactions, Duration lease) {
+        this(db, transactions, lease, WorkflowEvents.NONE);
+    }
+
+    public JdbcAiWorkQueue(JdbcTemplate db, TransactionTemplate transactions, Duration lease, WorkflowEvents events) {
+        this.events = events;
         this.db = db;
         this.tx = new TransactionTemplate(transactions.getTransactionManager());
         this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.tx.setTimeout(8);
         this.lease = lease;
+    }
+
+    private void signalLyrics(Job job, String occurrence, Instant due) {
+        if (job.lane() == Lane.LYRICS) events.schedule(WorkflowEvents.Stage.LYRICS, job.id(), occurrence, due);
+    }
+
+    private void wakeQuickAfterLyrics(Job job) {
+        if (events == WorkflowEvents.NONE || job.lane() != Lane.LYRICS) return;
+        var workflows = db.queryForList("""
+            SELECT id FROM quick_creation WHERE work_id=? AND lyrics_key=? AND status='WRITING'
+            """, String.class, job.scope(), job.requestKey());
+        for (String id : workflows) {
+            int changed = db.update("""
+                UPDATE quick_creation SET next_attempt_at=CURRENT_TIMESTAMP(6)
+                WHERE id=? AND lyrics_key=? AND status='WRITING'
+                """, id, job.requestKey());
+            if (changed == 1) events.schedule(WorkflowEvents.Stage.QUICK, id, "lyrics-" + job.id(), null);
+        }
     }
 
     public void requireSchema() {
@@ -90,6 +116,13 @@ public final class JdbcAiWorkQueue {
 
     public Job submit(Lane lane, String owner, String scope, String requestKey, String payload, String fingerprintMaterial,
                       Limits limits, Consumer<Job> onAccept) {
+        return submit(lane, owner, scope, requestKey, payload, fingerprintMaterial, limits, Stage.START, onAccept);
+    }
+
+    public Job submit(Lane lane, String owner, String scope, String requestKey, String payload, String fingerprintMaterial,
+                      Limits limits, Stage initialStage, Consumer<Job> onAccept) {
+        if (initialStage != Stage.START && !(lane == Lane.LYRICS && initialStage == Stage.VARIANT))
+            throw new IllegalArgumentException("Invalid initial AI stage");
         Objects.requireNonNull(payload);
         if (payload.length() > 100_000) throw new DomainException("INVALID_AI_REQUEST", "创作请求内容过长。");
         String fingerprint = hash(fingerprintMaterial);
@@ -112,11 +145,12 @@ public final class JdbcAiWorkQueue {
             db.update("""
                 INSERT INTO ai_capacity_job(id,lane,scope_id,request_key,owner_id,active_owner,fingerprint,payload,
                     state,stage,created_at,updated_at,queue_until,next_attempt_at)
-                VALUES(?,?,?,?,?,?,?,?,'QUEUED','START',?,?,?,?)
-                """, id, lane.name(), scope, requestKey, owner, owner, fingerprint, payload,
+                VALUES(?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?,?)
+                """, id, lane.name(), scope, requestKey, owner, owner, fingerprint, payload, initialStage.name(),
                 at(now), at(now), at(queueUntil), at(now));
-            var job = new Job(id, lane, scope, requestKey, owner, fingerprint, payload, State.QUEUED, Stage.START, null, null, queueUntil);
+            var job = new Job(id, lane, scope, requestKey, owner, fingerprint, payload, State.QUEUED, initialStage, null, null, queueUntil);
             onAccept.accept(job);
+            signalLyrics(job, "created", now);
             return job;
         });
     }
@@ -157,11 +191,26 @@ public final class JdbcAiWorkQueue {
 
     /** Polling and archive work give up the local thread and retain the global execution permit. */
     public void waitFor(Job job, Stage stage, Duration delay) {
-        tx.executeWithoutResult(status -> db.update("""
-            UPDATE ai_capacity_job SET state='WAITING',stage=?,next_attempt_at=?,updated_at=CURRENT_TIMESTAMP,
-                lease_token=NULL,lease_until=NULL
-            WHERE id=? AND state='RUNNING' AND lease_token=? AND lease_until>CURRENT_TIMESTAMP(6)
-            """, stage.name(), at(now().plus(delay)), job.id(), job.token()));
+        park(job,stage,delay,false);
+    }
+
+    public void requeue(Job job, Stage stage, Duration delay) {
+        park(job,stage,delay,true);
+    }
+
+    private void park(Job job, Stage stage, Duration delay, boolean releaseSlot) {
+        tx.executeWithoutResult(status -> {
+            Instant due = now().plus(delay);
+            int changed = db.update("""
+                UPDATE ai_capacity_job SET state=?,stage=?,next_attempt_at=?,updated_at=CURRENT_TIMESTAMP,
+                    lease_token=NULL,lease_until=NULL
+                WHERE id=? AND state='RUNNING' AND lease_token=? AND lease_until>CURRENT_TIMESTAMP(6)
+                """, releaseSlot ? "QUEUED" : "WAITING", stage.name(), at(due), job.id(), job.token());
+            if (changed == 1) {
+                if (releaseSlot) releaseExecution(job);
+                signalLyrics(job, job.token(), due);
+            }
+        });
     }
 
     public boolean suspendForLyrics(Job agent, String work, String requestKey) {
@@ -190,6 +239,19 @@ public final class JdbcAiWorkQueue {
         }));
     }
 
+    /** Use the same owner-then-job order as recovery and settlement. Never run I/O inside this callback. */
+    public boolean mutateIfLeased(Job job,Runnable mutation) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            lockOwner(job.owner());
+            if(db.queryForList("""
+                SELECT id FROM ai_capacity_job WHERE id=? AND state='RUNNING' AND lease_token=?
+                  AND lease_until>CURRENT_TIMESTAMP(6) FOR UPDATE
+                """, String.class,job.id(),job.token()).isEmpty()) return false;
+            mutation.run();
+            return true;
+        }));
+    }
+
     public boolean renew(Job job) {
         return renewAll(List.of(job)) == 1;
     }
@@ -211,11 +273,14 @@ public final class JdbcAiWorkQueue {
             throw new IllegalArgumentException("A terminal job state is required");
         tx.executeWithoutResult(status -> {
             int changed = db.update("""
-                UPDATE ai_capacity_job SET state=?,error_code=?,active_owner=NULL,payload=NULL,
+                UPDATE ai_capacity_job SET state=?,error_code=?,stage=CASE WHEN stage='VARIANT' THEN 'START' ELSE stage END,active_owner=NULL,payload=NULL,
                     updated_at=CURRENT_TIMESTAMP(6),lease_token=NULL,lease_until=NULL
                 WHERE id=? AND state IN ('RUNNING','SUSPENDED') AND lease_token=? AND lease_until>CURRENT_TIMESTAMP(6)
                 """, state.name(), errorCode, job.id(), job.token());
-            if (changed == 1) release(job);
+            if (changed == 1) {
+                release(job);
+                wakeQuickAfterLyrics(job);
+            }
         });
     }
 
@@ -240,7 +305,7 @@ public final class JdbcAiWorkQueue {
             if (job.state() == State.QUEUED) {
                 onExpire.accept(job);
                 resolution = new Recovery(State.FAILED, null, "AI_QUEUE_EXPIRED");
-            } else if (job.stage() == Stage.START) {
+            } else if (job.stage() == Stage.START || lane == Lane.LYRICS) {
                 resolution = onInterrupted.apply(job);
             } else {
                 resolution = Recovery.resume(job.stage());
@@ -250,12 +315,14 @@ public final class JdbcAiWorkQueue {
                     UPDATE ai_capacity_job SET state='WAITING',stage=?,lease_token=NULL,lease_until=NULL,next_attempt_at=?
                     WHERE id=?
                     """, resolution.next().name(), at(now), job.id());
+                signalLyrics(job, job.token(), now);
             } else {
                 db.update("""
-                    UPDATE ai_capacity_job SET state=?,error_code=?,active_owner=NULL,payload=NULL,
+                    UPDATE ai_capacity_job SET state=?,error_code=?,stage=CASE WHEN stage='VARIANT' THEN 'START' ELSE stage END,active_owner=NULL,payload=NULL,
                         updated_at=?,lease_token=NULL,lease_until=NULL WHERE id=?
                     """, resolution.state().name(), resolution.error(), at(now), job.id());
                 release(job);
+                wakeQuickAfterLyrics(job);
             }
             return true;
         }));

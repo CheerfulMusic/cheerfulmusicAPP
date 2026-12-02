@@ -30,6 +30,10 @@ public final class AiModelUsage implements AutoCloseable {
         return GATE.get() != null;
     }
 
+    static LyricsWireJournal lyricsJournal() {
+        return GATE.get() instanceof LyricsWireJournal journal ? journal : null;
+    }
+
     static LongConsumer before(URI endpoint, String body) {
         if (GATE.get() == null) return NONE;
         String host = endpoint.getHost().toLowerCase(Locale.ROOT);
@@ -41,10 +45,14 @@ public final class AiModelUsage implements AutoCloseable {
     static LongConsumer before(String provider, URI endpoint, String body) {
         Gate gate = GATE.get();
         if (gate == null) return NONE;
+        return gate.reserve(provider, endpoint, estimate(body));
+    }
+
+    public static long estimate(String body) {
         JsonNode request = JSON.readTree(body);
         long output = request.path("max_tokens").asLong(request.path("max_output_tokens").asLong(4000));
         long estimatedInput = withoutEncodedImages(request);
-        return gate.reserve(provider, endpoint, Math.addExact(estimatedInput, output));
+        return Math.addExact(estimatedInput, output);
     }
 
     private static long withoutEncodedImages(JsonNode value) {

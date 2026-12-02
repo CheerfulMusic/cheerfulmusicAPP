@@ -3,6 +3,9 @@ from pathlib import Path
 import csv,http.cookiejar,json,os,re,subprocess,time,urllib.request
 ROOT=Path(__file__).resolve().parent.parent
 DEST=ROOT/'.secrets/production-main.gateway.json'
+manifest = json.loads((ROOT / '.secrets/production-main.manifest.json').read_text(encoding='utf-8-sig'))
+if manifest.get('database', {}).get('sshHost') != '120.77.19.199':
+    raise SystemExit('This legacy gateway helper is only configured for the Shenzhen deployment.')
 SSH=['ssh','-i',str(ROOT/'.cache/deploy-ssh/id_shenzhen_gateway'),'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(ROOT/'.cache/deploy-ssh/known_hosts'),'-o','ConnectTimeout=15','qf-main-gateway@120.77.19.199']
 cookies=http.cookiejar.CookieJar()
 client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies))

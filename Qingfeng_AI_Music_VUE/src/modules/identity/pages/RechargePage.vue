@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import MonthlyMembership from './MonthlyMembership.vue'
 import { locale } from '../../../shared/i18n'
 import { currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
@@ -8,13 +8,13 @@ import { announceCreditsChanged } from '../../../shared/identity/credit-balance'
 import { logtoState, refreshLogtoState } from '../../../shared/identity/logto-state'
 import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { preparePaypalCheckout, type PaypalCheckout, type PaypalSdkConfig } from '../api/paypal-sdk'
-import { isPendingOrder, trustedCheckoutUrl, type OrderStatus } from '../model/order-history'
-import { paymentCurrencySymbol, preferredCurrency, selectableCreditPack, stripeMethods, stripeOrderRequest, type CreditPack, type PaymentCatalog, type PaymentCurrency, type StripeCatalog, type StripePaymentMethodId } from '../model/stripe-payment-methods'
+import { isPendingOrder, orderAmount, trustedCheckoutUrl, type Order, type OrderStatus } from '../model/order-history'
+import { paymentCurrencySymbol, preferredCurrency, selectableCreditPack, stripeMethods, stripeOrderRequest, type CreditPack, type PaymentCatalog, type PaymentCurrency, type StripeCatalog } from '../model/stripe-payment-methods'
+import { applePayGuidance, currentPaymentEnvironment, readRechargePreference, recommendedPayment, saveRechargePreference, type PaymentChoice } from '../model/recharge-experience'
 
 const props = defineProps<{ embedded?: boolean }>()
 const emit = defineEmits<{ login: []; orders: [] }>()
 
-type PaymentChoice = 'paypal' | StripePaymentMethodId
 const en = computed(() => locale.value === 'en')
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const currency = ref<PaymentCurrency>('USD'), selected = ref(300), busy = ref(false), error = ref(''), paymentChoice = ref<PaymentChoice>('paypal')
@@ -22,7 +22,21 @@ const loading = ref(true), paypalAvailable = ref(false), paypalCatalog = ref<Cre
 const perAudioDownload = ref(false)
 const lyricsRewriteCost = ref<number|null>(null), descriptionRewriteCost = ref<number|null>(null), downloadCost = ref<number|null>(null)
 const sdk = shallowRef<PaypalCheckout|null>(null)
+const paypalPreparing = ref(false)
+let paypalSdkOwner = '', paypalAttemptOwner = '', paypalAttempt = 0
+const environment = ref(currentPaymentEnvironment())
+const loadedOwner = ref(''), recoveryMessage = ref('')
+const pendingStripeOrders = ref<Order[]>([])
+let initializedOwner = '', manualMethod = false
+let refreshRun = 0
 const methods = computed(() => stripeMethods(stripeCatalog.value))
+const recommendation = computed(() => recommendedPayment(environment.value, methods.value, paypalAvailable.value, paypalCatalog.value))
+const paymentOptions = computed(() => [
+  { id: 'paypal' as PaymentChoice, enabled: paypalAvailable.value },
+  ...methods.value.map(method => ({ id: method.id as PaymentChoice, enabled: method.enabled })),
+].sort((left, right) => Number(right.id === recommendation.value) - Number(left.id === recommendation.value)))
+const appleGuide = computed(() => applePayGuidance(environment.value, en.value))
+const alternatives = computed(() => methods.value.filter(method => method.id !== 'apple_pay' && method.enabled && method.packages.some(pack => selectableCreditPack(pack))))
 const currentMethod = computed(() => methods.value.find(method => method.id === paymentChoice.value))
 const provider = computed(() => paymentChoice.value === 'paypal' ? 'paypal' : 'stripe')
 const available = computed(() => provider.value === 'paypal' ? paypalAvailable.value : !!currentMethod.value?.enabled)
@@ -56,8 +70,9 @@ function updateSelectedTier() {
   if (acceptancePack.value) selected.value = 1
   else if (selected.value === 1 || (selected.value === miniTier.credits && !miniAvailable.value)) selected.value = 300
 }
-function selectPayment(choice: PaymentChoice) {
+function selectPayment(choice: PaymentChoice, manual = true) {
   if (busy.value) return
+  if (manual) manualMethod = true
   paymentChoice.value = choice
   currency.value = choice === 'paypal' ? 'USD' : preferredCurrency(methods.value.find(method => method.id === choice), currency.value)
   updateSelectedTier()
@@ -68,11 +83,12 @@ function selectCurrency(value: PaymentCurrency) {
     updateSelectedTier()
   }
 }
-function methodName(id: StripePaymentMethodId) {
-  return id === 'apple_pay' ? 'Apple Pay' : id === 'wechat_pay' ? (en.value ? 'WeChat Pay' : '微信支付') : (en.value ? 'International credit / debit card' : '国际信用卡 / 借记卡')
+function methodName(id: PaymentChoice) {
+  return id === 'paypal' ? 'PayPal' : id === 'apple_pay' ? 'Apple Pay' : id === 'wechat_pay' ? (en.value ? 'WeChat Pay' : '微信支付') : (en.value ? 'International credit / debit card' : '国际信用卡 / 借记卡')
 }
-function methodDescription(id: StripePaymentMethodId) {
-  if (id === 'apple_pay') return en.value ? 'Shown by Stripe on compatible devices; card payment remains available.' : '在 Stripe 收银台按兼容设备显示，也可选择银行卡付款。'
+function methodDescription(id: PaymentChoice) {
+  if (id === 'paypal') return en.value ? 'Pay securely with your PayPal account' : '使用 PayPal 账户安全支付'
+  if (id === 'apple_pay') return appleGuide.value.title
   if (id === 'wechat_pay') return en.value ? 'Scan or authorize in WeChat. The displayed currency is the order currency.' : '在微信扫码或授权付款，以下价格为实际订单币种报价。'
   return en.value ? 'Secure card checkout powered by Stripe' : '使用 Stripe 安全处理银行卡付款'
 }
@@ -89,21 +105,60 @@ async function refreshMembershipBalance() {
     if (credits.enabled) balance.value = credits.balance
   } catch { balance.value = null }
 }
+function applyInitialSelection(owner: string) {
+  if (initializedOwner === owner) return
+  if (initializedOwner) { manualMethod = false; selected.value = 300 }
+  initializedOwner = owner
+  if (manualMethod) return
+  let preference
+  try { preference = readRechargePreference(sessionStorage, owner) } catch { /* Storage is optional. */ }
+  const usable = preference && (preference.method === 'paypal'
+    ? paypalAvailable.value && preference.currency === 'USD' && paypalCatalog.value.some(pack => pack.credits === preference.credits && selectableCreditPack(pack))
+    : methods.value.some(method => method.id === preference.method && method.enabled && method.packages.some(pack => pack.currency === preference.currency && pack.credits === preference.credits && selectableCreditPack(pack))))
+  const choice = usable ? preference!.method : recommendation.value
+  if (choice) selectPayment(choice, false)
+  if (usable && preference) {
+    selectCurrency(preference.currency)
+    selected.value = preference.credits
+  }
+}
+watch([paymentChoice, currency, selected], () => {
+  const owner = currentCreatorId()
+  if (loading.value || !owner || owner !== loadedOwner.value) return
+  try { saveRechargePreference(sessionStorage, owner, { method: paymentChoice.value, currency: currency.value, credits: selected.value }) } catch { /* Keep checkout usable without storage. */ }
+})
+function assertOwner(owner: string | null | undefined) {
+  if (!owner || currentCreatorId() !== owner) throw new Error('Payment identity changed')
+}
+function rememberOrder(owner: string, orderId: string, provider: 'stripe' | 'paypal', finished = false) {
+  try {
+    const ids=readPendingOrders(localStorage,owner,provider)
+    savePendingOrders(localStorage,owner,finished?ids.filter(id=>id!==orderId):[...ids,orderId],provider)
+  } catch { /* Server order history remains authoritative when browser storage is unavailable. */ }
+}
 async function refresh() {
+  const run=++refreshRun
   loading.value=true; error.value=''; blocked.value=false
+  pendingStripeOrders.value=[]; balance.value=null
   musicCost.value=null; lyricsRewriteCost.value=null; descriptionRewriteCost.value=null; downloadCost.value=null
   try {
     await ensureCreator(); await Promise.all([refreshAccountState().catch(() => undefined), refreshLogtoState().catch(() => undefined)])
+    const owner = currentCreatorId()
     const [p,s,b] = await Promise.allSettled([
       requestJson<PaymentCatalog>('app/paypal/catalog'),requestJson<StripeCatalog>('app/stripe/catalog'),requestJson<{enabled:boolean;balance:number;musicCost:number;lyricsCost?:number;rewriteCost?:number;downloadCost?:number;perAudioDownload?:boolean}>('app/credits')
     ])
+    if(run!==refreshRun) return
+    assertOwner(owner)
+    if (loadedOwner.value!==owner) sdk.value=null
+    loadedOwner.value=owner!
     paypalAvailable.value=p.status==='fulfilled'&&p.value.enabled
     paypalCatalog.value=p.status==='fulfilled'?p.value.packages.filter(pack=>pack.currency==='USD'):[]
     stripeCatalog.value=s.status==='fulfilled'?s.value:{enabled:false,packages:[]}
     quoteNow.value=Date.now()
-    if(!paypalAvailable.value && paymentChoice.value==='paypal') {
+    applyInitialSelection(owner!)
+    if(!paypalAvailable.value && paymentChoice.value==='paypal' && !manualMethod) {
       const first = methods.value.find(method => method.enabled) ?? methods.value.find(method => method.id==='card')
-      if(first)selectPayment(first.id)
+      if(first)selectPayment(first.id, false)
     }
     updateSelectedTier()
     if(b.status==='fulfilled') {
@@ -116,8 +171,11 @@ async function refresh() {
     }
     if(signedIn.value && (paypalAvailable.value||methods.value.some(method => method.enabled))) {
       const endpoints=['app/paypal/orders','app/stripe/orders','app/payments/orders']
-      const histories=await Promise.allSettled(endpoints.map(url=>requestJson<{orders:{orderId:string;status:string;legacyReadOnly?:boolean}[]}>(url)))
+      const histories=await Promise.allSettled(endpoints.map(url=>requestJson<{orders:(Omit<Order,'provider'> & {legacyReadOnly?:boolean})[]}>(url)))
+      if(run!==refreshRun) return
+      assertOwner(owner)
       let hasUnresolved=false, stripePaid=false
+      const unresolvedStripe: Order[] = []
       for(let i=0;i<histories.length;i++) {
         const history=histories[i]
         if(history.status==='rejected'){hasUnresolved=true;continue}
@@ -127,55 +185,108 @@ async function refresh() {
           if(endpoints[i]!=='app/stripe/orders' && order.legacyReadOnly===true)continue
           if(endpoints[i]==='app/stripe/orders') {
             try {
-              const current=await requestJson<{orderId:string;status:string}>(`app/stripe/orders/${encodeURIComponent(order.orderId)}`)
+              const current=await requestJson<Omit<Order,'provider'>>(`app/stripe/orders/${encodeURIComponent(order.orderId)}`)
+              if(run!==refreshRun) return
+              assertOwner(owner)
+              if(current.orderId!==order.orderId) throw new Error('Payment order changed')
               if(current.status==='PAID') stripePaid=true
-              else hasUnresolved=true
-            } catch { hasUnresolved=true }
+              else if(isPendingOrder(current.status)) { hasUnresolved=true; unresolvedStripe.push({...order,...current,provider:'stripe'}) }
+            } catch { hasUnresolved=true; unresolvedStripe.push({...order,status:'UNKNOWN',provider:'stripe'}) }
           } else hasUnresolved=true
         }
       }
+      assertOwner(owner)
+      pendingStripeOrders.value=unresolvedStripe
       blocked.value=hasUnresolved
-      if(stripePaid){announceCreditsChanged();try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(fresh.enabled)balance.value=fresh.balance}catch{}}
+      if(stripePaid){announceCreditsChanged();try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}}
     }
-    if (paypalAvailable.value) {
-      try {
-        const config=await requestJson<PaypalSdkConfig>('app/paypal/sdk-config')
-        sdk.value=await preparePaypalCheckout(config, {
+  } catch { if(run===refreshRun){blocked.value=true; pendingStripeOrders.value=[]; balance.value=null} }
+  finally {
+    if(run===refreshRun){
+      loading.value=false
+      if(paymentChoice.value==='paypal' && paypalAvailable.value && !blocked.value) void prepareSelectedPaypal()
+    }
+  }
+}
+async function prepareSelectedPaypal() {
+  const owner=loadedOwner.value
+  if(!owner || currentCreatorId()!==owner || !paypalAvailable.value || paymentChoice.value!=='paypal' || blocked.value) return
+  if((sdk.value && paypalSdkOwner===owner) || (paypalPreparing.value && paypalAttemptOwner===owner)) return
+  const attempt=++paypalAttempt
+  paypalAttemptOwner=owner; paypalPreparing.value=true
+  try {
+    const config=await requestJson<PaypalSdkConfig>('app/paypal/sdk-config')
+    assertOwner(owner)
+    const checkout=await preparePaypalCheckout(config, {
           onApproved: async id => {
             try {
+              assertOwner(owner)
               const result = await requestJson<{status:string}>(`app/paypal/orders/${encodeURIComponent(id)}/capture`,'POST',undefined,30000)
+              assertOwner(owner)
               if (result.status !== 'PAID') throw new Error('PayPal payment needs review')
               announceCreditsChanged(); await refresh()
             }
             catch { blocked.value=true; error.value=en.value?'Payment is being checked. Visit your account before trying again.':'付款正在核对，请前往账号页查看，避免重复支付。' }
           },
           onCancel: async id => {
-            try { await requestJson(`app/paypal/orders/${encodeURIComponent(id)}/close`,'POST',undefined,30000); await refresh() }
+            try { assertOwner(owner); await requestJson(`app/paypal/orders/${encodeURIComponent(id)}/close`,'POST',undefined,30000); assertOwner(owner); await refresh() }
             catch { blocked.value=true; error.value=en.value?'The order needs checking. Visit your account before trying again.':'订单仍待核对，请先前往账号页查看。' }
           },
           onError: () => { blocked.value=true; error.value=en.value?'The payment status needs checking. Visit your account.':'支付状态需要核对，请前往账号页查看。' },
-        })
-      } catch { sdk.value=null }
+    })
+    if(attempt===paypalAttempt && currentCreatorId()===owner) { sdk.value=checkout; paypalSdkOwner=owner }
+  } catch { if(attempt===paypalAttempt) sdk.value=null }
+  finally { if(attempt===paypalAttempt) paypalPreparing.value=false }
+}
+watch(paymentChoice, choice => { if(choice==='paypal' && !loading.value) void prepareSelectedPaypal() })
+async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check') {
+  if (busy.value || loading.value) return
+  const owner=currentCreatorId()
+  if (!owner || owner!==loadedOwner.value) { blocked.value=true; pendingStripeOrders.value=[]; balance.value=null; error.value=en.value?'Your account changed. Refresh order status to continue.':'账号已变更，请刷新订单状态后继续。'; return }
+  busy.value=true; error.value=''; recoveryMessage.value=''
+  try {
+    const path=`app/stripe/orders/${encodeURIComponent(order.orderId)}`
+    const result=await requestJson<{orderId:string;status?:OrderStatus;checkoutUrl?:string}>(action==='check'?path:`${path}/${action}`,action==='check'?'GET':'POST',undefined,30000)
+    assertOwner(owner)
+    if (result.orderId!==order.orderId) throw new Error('Payment order changed')
+    const terminal=result.status==='PAID' || result.status==='CANCELLED' || result.status==='FAILED'
+    if (action==='resume' && result.checkoutUrl && !terminal) {
+      const url=trustedCheckoutUrl(result.checkoutUrl,'stripe')
+      rememberOrder(owner,order.orderId,'stripe')
+      window.location.assign(url)
+      return
     }
-  } catch { blocked.value=true }
-  finally { loading.value=false }
+    if (terminal) {
+      rememberOrder(owner,order.orderId,'stripe',true)
+      if (result.status==='PAID') announceCreditsChanged()
+    }
+    await refresh()
+    assertOwner(owner)
+    recoveryMessage.value=result.status==='PAID'
+      ? (en.value?'Payment confirmed. Check your current credit balance above.':'已确认付款，可查看上方当前积分余额。')
+      : result.status==='CANCELLED'
+        ? (en.value?'This unpaid order is closed. Review your selection below.':'此未付款订单已关闭，套餐选择已保留，请核对后继续。')
+        : (en.value?'Order status refreshed.':'订单状态已刷新。')
+  } catch { blocked.value=true; error.value=en.value?'The order still needs checking. Refresh its status before paying again.':'订单仍需核对，请刷新状态后再继续付款。' }
+  finally { busy.value=false }
 }
 async function checkout() {
-  if(busy.value || !available.value || !selectableCreditPack(chosen.value) || blocked.value || !signedIn.value) return
+  if(loading.value || busy.value || (provider.value==='paypal' && paypalPreparing.value) || !available.value || !selectableCreditPack(chosen.value) || blocked.value || !signedIn.value) return
   busy.value=true; error.value=''
   try {
     const owner=currentCreatorId(), pack=chosen.value
+    assertOwner(loadedOwner.value)
     if(provider.value==='stripe') {
       const order=await requestJson<{orderId:string;checkoutUrl:string}>('app/stripe/orders','POST',stripeOrderRequest(currentMethod.value,pack,currency.value),30000)
       if(!owner || owner!==currentCreatorId()) throw new Error('identity changed')
-      savePendingOrders(localStorage,owner,[...readPendingOrders(localStorage,owner,'stripe'),order.orderId],'stripe')
+      rememberOrder(owner,order.orderId,'stripe')
       window.location.assign(trustedCheckoutUrl(order.checkoutUrl,'stripe'))
       return
     }
     const createOrder=async () => {
       const order=await requestJson<{orderId:string;checkoutUrl:string;paypalOrderId:string}>('app/paypal/orders','POST',{packageId:pack.id},30000)
       if(!owner || owner!==currentCreatorId()) throw new Error('identity changed')
-      savePendingOrders(localStorage,owner,[...readPendingOrders(localStorage,owner,'paypal'),order.orderId],'paypal')
+      rememberOrder(owner,order.orderId,'paypal')
       return order
     }
     // Do not allow another order while the PayPal session is awaiting approval.
@@ -187,8 +298,9 @@ async function checkout() {
   } catch { blocked.value=true; error.value=en.value?'We could not confirm the order. Check your account before trying again.':'订单状态暂时无法确认，请先到账号页核对，避免重复付款。' }
   finally { busy.value=false }
 }
-onMounted(() => { quoteTimer=setInterval(() => {quoteNow.value=Date.now()},1000); void refresh() })
-onUnmounted(() => { if(quoteTimer !== undefined)clearInterval(quoteTimer) })
+function restoredPage(event: PageTransitionEvent) { if(event.persisted && !busy.value && !loading.value) void refresh() }
+onMounted(() => { quoteTimer=setInterval(() => {quoteNow.value=Date.now()},1000); window.addEventListener('pageshow',restoredPage); void refresh() })
+onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)clearInterval(quoteTimer); window.removeEventListener('pageshow',restoredPage) })
 </script>
 <template>
   <div class="recharge">
@@ -201,12 +313,9 @@ onUnmounted(() => { if(quoteTimer !== undefined)clearInterval(quoteTimer) })
       <div class="main-column">
         <section class="section methods">
           <div class="section-head"><div><span class="step">01</span><h2>{{ en?'Payment method':'支付方式' }}</h2><p>{{ en?'Choose a method to view its available currencies and prices.':'先选择支付方式，查看对应币种与报价。' }}</p></div></div>
-          <button type="button" class="method" data-method="paypal" :class="{selected:paymentChoice==='paypal',muted:!paypalAvailable}" :aria-pressed="paymentChoice==='paypal'" :disabled="busy" @click="selectPayment('paypal')">
-            <span class="method-logo paypal">P</span><div><strong>PayPal</strong><small>{{ en?'Pay securely with your PayPal account':'使用 PayPal 账户安全支付' }}</small></div><span class="method-status">{{ paypalAvailable?(en?'Available':'可用'):(en?'Not available yet':'暂未开通') }}</span>
-          </button>
-          <button v-for="method in methods" :key="method.id" type="button" class="method" :data-method="method.id" :class="{selected:paymentChoice===method.id,muted:!method.enabled}" :aria-pressed="paymentChoice===method.id" :disabled="busy" @click="selectPayment(method.id)">
-            <span class="method-logo" :class="method.id==='wechat_pay'?'wechat':method.id==='apple_pay'?'apple':'card'">{{ method.id==='wechat_pay'?'●':method.id==='apple_pay'?'Pay':'▤' }}</span>
-            <div><strong>{{ methodName(method.id) }}</strong><small>{{ methodDescription(method.id) }}</small></div><span class="method-status">{{ method.enabled?(en?'Available':'可用'):(en?'Not available yet':'暂未开通') }}</span>
+          <button v-for="method in paymentOptions" :key="method.id" type="button" class="method" :data-method="method.id" :class="{selected:paymentChoice===method.id,muted:!method.enabled}" :aria-pressed="paymentChoice===method.id" :disabled="busy" @click="selectPayment(method.id)">
+            <span class="method-logo" :class="method.id==='paypal'?'paypal':method.id==='wechat_pay'?'wechat':method.id==='apple_pay'?'apple':'card'">{{ method.id==='paypal'?'P':method.id==='wechat_pay'?'●':method.id==='apple_pay'?'Pay':'▤' }}</span>
+            <div><strong>{{ methodName(method.id) }}</strong><small>{{ methodDescription(method.id) }}</small></div><span class="method-status"><span v-if="recommendation===method.id" class="recommendation" data-testid="payment-recommendation">{{ en?'Recommended':'推荐' }}</span>{{ method.enabled?(en?'Available':'可用'):(en?'Not available yet':'暂未开通') }}</span>
           </button>
         </section>
         <section class="section">
@@ -247,11 +356,26 @@ onUnmounted(() => { if(quoteTimer !== undefined)clearInterval(quoteTimer) })
         <p class="explain"><RouterLink to="/legal/terms" target="_blank" rel="noopener">积分充值、使用与退款规则</RouterLink></p><p class="summary-label">{{ en?'ORDER SUMMARY':'订单概览' }}</p><h2>{{ en?'Your selection':'你的选择' }}</h2>
         <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ selected }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
         <div class="summary-total"><span>{{ en?'Total':'合计' }}</span><strong>{{ chosen?symbol+price:'—' }}</strong></div><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
-        <p v-if="paymentChoice==='apple_pay'" class="explain" data-testid="apple-pay-compatibility">{{ en?'Apple Pay appears only on supported devices with an eligible wallet; you can also pay by card.':'Apple Pay 仅在兼容设备且钱包可用时显示，也可使用银行卡付款。' }}</p>
+        <section v-if="paymentChoice==='apple_pay'" class="apple-guidance" data-testid="apple-pay-compatibility" role="note" :aria-label="en?'Apple Pay instructions':'Apple Pay 付款说明'">
+          <h3>{{ appleGuide.title }}</h3><p>{{ appleGuide.detail }}</p>
+          <p v-if="appleGuide.scan" class="apple-region">{{ en?'This cross-device flow is unavailable in China mainland. Choose another available payment method there.':'中国大陆不支持此跨设备扫码流程，请选择其他已开通的支付方式。' }}</p>
+          <p class="explain">{{ en?'Apple Pay appears only on supported devices with an eligible wallet; you can also pay by card.':'Apple Pay 仅在兼容设备且钱包可用时显示，也可使用银行卡付款。' }}</p>
+          <div v-if="alternatives.length" class="payment-alternatives"><button v-for="method in alternatives" :key="method.id" type="button" :data-alternative="method.id" :disabled="busy" @click="selectPayment(method.id)">{{ en?'Use '+methodName(method.id):'改用'+methodName(method.id) }}</button></div>
+        </section>
+        <section v-if="pendingStripeOrders.length" class="pending-payments" data-testid="recharge-pending-orders" :aria-label="en?'Unfinished payments':'未完成的付款'">
+          <h3>{{ en?'Continue your unfinished payment':'继续未完成的付款' }}</h3>
+          <p>{{ en?'Continue the original order or close it before choosing another payment method.':'可继续原订单；如需更换支付方式，请先关闭未付款订单。' }}</p>
+          <div v-for="order in pendingStripeOrders" :key="order.orderId" class="pending-payment">
+            <strong>{{ en?'Original order':'原订单' }}<template v-if="order.credits"> · {{ order.credits }} {{ en?'credits':'积分' }}</template></strong><span v-if="orderAmount(order)" class="pending-amount">{{ orderAmount(order) }}</span>
+            <div v-if="order.status==='PENDING'" class="pending-actions"><button type="button" class="resume-payment" :disabled="busy||loading" @click="recoverOrder(order,'resume')">{{ en?'Continue original payment':'继续原订单付款' }}</button><button type="button" class="close-payment" :disabled="busy||loading" @click="recoverOrder(order,'cancel')">{{ en?'Close this unpaid order':'关闭此未付款订单' }}</button></div>
+            <button v-else type="button" class="check-payment" :disabled="busy||loading" @click="recoverOrder(order,'check')">{{ en?'Check payment status':'核对付款状态' }}</button>
+          </div>
+        </section>
+        <p v-if="recoveryMessage" class="recovery-message" role="status">{{ recoveryMessage }}</p>
         <button v-if="props.embedded && available && !signedIn" type="button" class="pay-button" @click="emit('login')">{{ en?'Sign in to continue':'登录后继续' }}</button>
         <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
-        <button v-else type="button" class="pay-button" :disabled="!available || !chosen || loading || busy || blocked" @click="checkout">{{ busy?(en?'Opening checkout…':'正在前往支付…'):!available?(en?'Payment coming soon':'支付暂未开通'):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Pay with Apple Pay':'使用Apple Pay支付'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Continue with Stripe':'使用银行卡支付') }}</button>
-        <p v-if="blocked" class="warning">{{ en?'Check your pending orders before purchasing again.':'有订单需要核对，请先查看待处理订单。' }} <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
+        <button v-else type="button" class="pay-button" :disabled="!available || !chosen || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?(en?'Payment coming soon':'支付暂未开通'):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Continue with Stripe':'使用银行卡支付') }}</button>
+        <p v-if="blocked" class="warning">{{ en?'An order needs checking. Resolve it before purchasing again.':'有订单需要核对，处理完成后可继续付款。' }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
         <p v-if="error" class="warning" role="alert">{{ error }}</p>
       </aside>
     </div>
@@ -259,6 +383,7 @@ onUnmounted(() => { if(quoteTimer !== undefined)clearInterval(quoteTimer) })
   </div>
 </template>
 <style scoped>
+.method-status{display:grid;justify-items:end;gap:5px;max-width:94px}.recommendation{color:#ad4b36;background:#fff0e7;padding:3px 7px;border-radius:6px;font-weight:700}.apple-guidance,.pending-payments{padding:15px;margin:16px 0;border:1px solid #f0d7c8;border-radius:12px;background:#fff8f2}.apple-guidance h3,.pending-payments h3{font-size:14px;margin:0 0 8px}.apple-guidance p,.pending-payments p{font-size:12px;line-height:1.7;margin:7px 0;color:#786354}.apple-region{font-weight:600}.payment-alternatives,.pending-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.payment-alternatives button,.pending-actions button,.check-payment,.refresh-payment{border:1px solid #dbc4b5;border-radius:8px;background:#fff;padding:10px 12px;min-height:44px;color:#74513d;cursor:pointer;font-size:12px}.pending-actions button:first-child{background:#f2634d;color:white;border-color:#f2634d}.pending-payment{display:grid;gap:6px;padding:12px 0;border-top:1px solid #eddfd5;font-size:13px}.pending-amount{font-variant-numeric:tabular-nums;color:#74513d}.recovery-message{color:#327454;font-size:12px;line-height:1.7}.payment-alternatives button:disabled,.pending-actions button:disabled,.check-payment:disabled,.refresh-payment:disabled{opacity:.55;cursor:not-allowed}.refresh-payment{margin-top:10px}
 .currency-switch{display:flex;gap:4px;padding:4px;border-radius:20px;background:#f8f3f0}.currency-switch button{border:0;background:transparent;border-radius:16px;padding:7px 11px;cursor:pointer;color:#897c73}.currency-switch button[aria-pressed=true]{background:#fff;color:#d8755c}.currency-switch button:disabled{opacity:.45;cursor:not-allowed}.currency-note{font-size:12px;line-height:1.7;color:#897c73}.apple{background:#f0eeed;color:#292420}.plan:disabled{cursor:not-allowed}.method{border:0}.plan-price{font-variant-numeric:tabular-nums}
 .order-entry{display:inline-flex;align-items:center;min-height:44px;padding:10px 16px;margin-top:10px;background:#f2634d;border-radius:10px;color:white!important;font-weight:700;text-decoration:none}
 .credit-usage{margin-bottom:22px;padding:17px 20px;border:1px solid #f4dfd5;border-radius:14px;background:#fff9f5}.credit-usage h3{margin:0 0 11px;font-size:15px;color:#594438}.credit-usage ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 22px;margin:0;padding-left:18px}.credit-usage li{font-size:12px;line-height:1.65;color:#78675d}.credit-usage li:first-child{grid-column:1/-1}

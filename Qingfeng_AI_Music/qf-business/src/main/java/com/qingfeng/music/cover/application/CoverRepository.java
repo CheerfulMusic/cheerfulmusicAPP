@@ -10,6 +10,7 @@ public interface CoverRepository {
  Optional<Stored> find(String work,String id);
  Optional<Stored> findGenerated(String work,String job);
  boolean automaticPending(String work);
+ Stored registerGenerated(String owner,String work,String candidate,String outbox,String token,CoverFileStore.Stored file,long limit);
  Stored insert(String work,CoverFileStore.Stored file,String origin,String edit);
  Selection selection(String work);
  boolean select(String work,String id,long version);

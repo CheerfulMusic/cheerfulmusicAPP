@@ -245,6 +245,17 @@ class SummitSchedulingMySqlTest {
         assertTrue(covers.claim(1,400,true,Instant.now()).isEmpty());
         assertEquals("COVER_QUEUED/DAILY_LIMIT",db.queryForObject(
             "SELECT CONCAT(state,'/',last_error) FROM task_event_outbox WHERE event_key=? AND topic='music.cover'",String.class,waiting));
+        String first=insertTask(work(),"kie-suno"),second=insertTask(work(),"kie-suno");
+        covers.enqueue(first);
+        covers.enqueue(second);
+        assertTrue(covers.claim(100,1,true,Instant.now()).isEmpty());
+        assertEquals(2,db.queryForObject("""
+                SELECT COUNT(*) FROM task_event_outbox WHERE event_key IN (?,?) AND topic='music.cover'
+                  AND state='COVER_QUEUED' AND last_error='IMAGE_MINUTE_LIMIT'
+                  AND next_attempt_at>CURRENT_TIMESTAMP AND next_attempt_at<=TIMESTAMPADD(SECOND,61,CURRENT_TIMESTAMP)
+                """,Integer.class,first,second));
+        covers.accepted(claimed,"https://example.org/completed-cover");
+        assertEquals(claimed.task(),covers.claim(1,1,true,Instant.now()).orElseThrow().task());
     }
 
     @Test void archiveWorkerChecksExactStoredAddressAndTask(){
@@ -328,6 +339,72 @@ class SummitSchedulingMySqlTest {
         props.put("qingfeng.ai.capacity.lyrics.backlog","1000");
         var settings=new com.qingfeng.music.server.ai.AiCapacity(env);
         assertEquals(1000,settings.limits(com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Lane.LYRICS).backlog());
+    }
+
+    @Test void archiveSkipsLockedHeadEvenWhenItSpansTheOldCandidateWindow() throws Exception {
+        String queue = "kie-suno:locked-head", work = work();
+        var locked = new ArrayList<String>();
+        for (int i = 0; i < 24; i++) locked.add(insertTask(work,queue));
+        String free = insertTask(work,queue);
+        db.update("UPDATE generation_task SET status='SAVING', next_attempt_at=TIMESTAMPADD(SECOND,-30,NOW(6)) WHERE provider=?",queue);
+        db.update("UPDATE generation_task SET next_attempt_at=NOW(6) WHERE id=?",free);
+        var repo = repository();
+        var now = Instant.now().plusSeconds(1);
+        String old = id();
+        assertTrue(repo.lockProvider(queue,old,now,now.plusSeconds(60)));
+        assertTrue(repo.claim(queue,id(),now,now.plusSeconds(60),ExecutionRepository.Phase.ARCHIVE,0).isEmpty());
+        repo.unlockProvider(queue,old);
+        var executor = Executors.newSingleThreadExecutor();
+        try (var connection = pool.getConnection()) {
+            connection.setAutoCommit(false);
+            try (var stmt = connection.prepareStatement("SELECT id FROM generation_task WHERE id=? FOR UPDATE")) {
+                for (String id : locked) {
+                    stmt.setString(1,id);
+                    try (var row = stmt.executeQuery()) { assertTrue(row.next()); }
+                }
+                var claim = executor.submit(() -> repo.claim(queue,id(),now,now.plusSeconds(60),ExecutionRepository.Phase.ARCHIVE,0));
+                assertEquals(free,claim.get(5,TimeUnit.SECONDS).orElseThrow().task().id());
+            } finally { connection.rollback(); }
+        } finally { executor.shutdownNow(); }
+        assertTrue(locked.contains(repo.claim(queue,id(),now,now.plusSeconds(60),ExecutionRepository.Phase.ARCHIVE,0)
+                .orElseThrow().task().id()));
+    }
+
+    @Test void fortyEightArchiveWorkersReserveOneThousandDistinctTasksExactlyOnce() throws Exception {
+        String queue = "kie-suno:archive-peak", work = work();
+        var rows = new ArrayList<Object[]>();
+        for (int i = 0; i < 1000; i++) rows.add(new Object[]{id(),work,work,id(),queue});
+        db.batchUpdate("""
+            INSERT INTO generation_task(id,work_id,revision_id,work_version,request_key,title,lyrics,style,provider,status,
+                created_at,updated_at,next_attempt_at) VALUES(?,?,?,1,?,'title','text','pop',?,'SAVING',NOW(6),NOW(6),NOW(6))
+            """,rows);
+        mapper.ensureProvider(queue);
+        var repo = repository();
+        var remaining = new CountDownLatch(rows.size());
+        var seen = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+        var duplicates = new java.util.concurrent.atomic.AtomicInteger();
+        var now = Instant.now().plusSeconds(1);
+        long start = System.nanoTime();
+        try (var dispatcher = new com.qingfeng.music.generation.application.GenerationDispatcher(
+                Duration.ofMillis(5),0,0,48, phase -> {
+                    var next = repo.claim(queue,id(),now,now.plusSeconds(600),phase,0);
+                    next.ifPresent(claim -> {
+                        if (!seen.add(claim.task().id())) duplicates.incrementAndGet();
+                        remaining.countDown();
+                    });
+                    return next.isPresent();
+                })) {
+            dispatcher.start();
+            assertTrue(remaining.await(90,TimeUnit.SECONDS), "remaining archive leases: " + remaining.getCount());
+        }
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
+        assertEquals(0,duplicates.get());
+        assertEquals(rows.size(),seen.size());
+        assertEquals(rows.size(),db.queryForObject("""
+            SELECT COUNT(*) FROM generation_task g JOIN generation_attempt a ON a.id=g.lease_token AND a.task_id=g.id
+            WHERE g.provider=? AND a.phase='ARCHIVE' AND a.outcome='STARTED' AND g.status='SAVING'
+            """,Integer.class,queue));
+        System.out.printf("archiveLeaseBenchmark tasks=%d workers=48 elapsedMs=%d duplicateLeases=%d%n", seen.size(),elapsedMs,duplicates.get());
     }
 
     private MyBatisExecutionRepository repository(){

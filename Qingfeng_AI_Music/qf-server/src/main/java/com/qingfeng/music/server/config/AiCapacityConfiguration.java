@@ -27,8 +27,8 @@ public class AiCapacityConfiguration {
         return new AiCapacity(environment);
     }
 
-    @Bean JdbcAiWorkQueue aiWorkQueue(JdbcTemplate db, PlatformTransactionManager manager) {
-        return new JdbcAiWorkQueue(db, new TransactionTemplate(manager), Duration.ofSeconds(180));
+    @Bean JdbcAiWorkQueue aiWorkQueue(JdbcTemplate db, PlatformTransactionManager manager, java.util.Optional<com.qingfeng.music.events.WorkflowEvents> events) {
+        return new JdbcAiWorkQueue(db, new TransactionTemplate(manager), Duration.ofSeconds(180), events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
     }
 
     @Bean AiTextQuota aiTextQuota(JdbcTemplate db, PlatformTransactionManager manager, Environment environment) {
@@ -38,6 +38,12 @@ public class AiCapacityConfiguration {
     @Bean(destroyMethod = "close") AiCapacityWorker aiCapacityWorker(JdbcAiWorkQueue queue, AiCapacity settings,
             List<AiCapacityWorker.Handler> handlers, MeterRegistry meters) {
         return new AiCapacityWorker(queue, settings, handlers, meters);
+    }
+
+    @Bean com.qingfeng.music.server.ai.SummitModelMetrics summitModelMetrics(JdbcTemplate db, MeterRegistry meters, Environment env) {
+        return new com.qingfeng.music.server.ai.SummitModelMetrics(db,meters,
+            env.getProperty("qingfeng.ai.capacity.text.staged-enabled",Boolean.class,false),
+            env.getProperty("qingfeng.cover.automatic.provider-recovery",Boolean.class,false));
     }
 
     @Bean AiCapacityMetrics aiCapacityMetrics(JdbcAiWorkQueue queue, MeterRegistry meters) {

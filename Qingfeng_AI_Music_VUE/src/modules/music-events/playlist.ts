@@ -4,9 +4,7 @@ import type { PlayableTrack } from '../../shared/player/store'
 import type { EditorialSlot, EditorialTrack } from '../../shared/http/editorial'
 import { editorialPreviewTrack } from '../home/model/editorial-tracks'
 import type { EventMediaRecording, EventRecording } from './event'
-import newYorkLyrics from './new-york-lyrics.json'
-
-const eventLyrics: Readonly<Partial<Record<string, string>>> = newYorkLyrics
+import { eventLyricsByAudio } from './recording-lyrics'
 
 export interface EventTrack {
   track: PlayableTrack
@@ -47,12 +45,12 @@ export async function loadEventPlaylist(recordings: readonly Recording[], pinned
   const results = await Promise.allSettled(ordered.map(async (recording): Promise<EventTrack> => {
     if ('audio' in recording) {
       const { id, title, credit, audio, cover, durationSeconds } = recording
-      const lyrics = eventLyrics[id]
+      const lyrics = eventLyricsByAudio.get(audio)
       return { track: { id, title, audio, cover, ...(lyrics ? { lyrics } : {}) }, credit, durationSeconds }
     }
     const { id, version } = recording
-    const { release, durationSeconds } = await getDiscoverSong(id, version)
-    return { track: publicDiscoverTrack(release), credit: release.stageName, durationSeconds: durationSeconds ?? 0 }
+    const { release, durationSeconds, lyrics } = await getDiscoverSong(id, version)
+    return { track: { ...publicDiscoverTrack(release), lyrics }, credit: release.stageName, durationSeconds: durationSeconds ?? 0 }
   }))
   return {
     tracks: results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []),

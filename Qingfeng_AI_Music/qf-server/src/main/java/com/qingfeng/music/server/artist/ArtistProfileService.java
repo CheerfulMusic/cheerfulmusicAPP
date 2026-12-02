@@ -6,6 +6,9 @@ import static com.qingfeng.music.server.artist.ArtistImage.Kind.COVER;
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.cover.api.SharedCoverAccess;
 import com.qingfeng.music.identity.api.IdentityApi;
+import com.qingfeng.music.lyrics.application.LyricsFormatting;
+import com.qingfeng.music.lyrics.playback.PlaybackLyrics;
+import com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository;
 import com.qingfeng.music.generation.api.GenerationApi;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -663,14 +666,7 @@ public class ArtistProfileService {
     }
 
     String discoverLyrics(DiscoverRecording recording) {
-        var lines = playbackLyrics.find(recording.asset()).filter(s -> "READY".equals(s.status()))
-                .map(s -> com.qingfeng.music.lyrics.playback.PlaybackLyrics.lines(s.words())).orElse(List.of());
-        if (!lines.isEmpty()) {
-            return lines.stream().map(com.qingfeng.music.lyrics.playback.PlaybackLyrics.Line::text)
-                    .collect(java.util.stream.Collectors.joining("\n"));
-        }
-        return recording.generatedLyrics() == null ? ""
-                : com.qingfeng.music.lyrics.application.LyricsFormatting.unwrap(recording.generatedLyrics());
+        return playbackSnapshot(recording.asset(), recording::generatedLyrics).text();
     }
 
     @Transactional
@@ -721,24 +717,36 @@ public class ArtistProfileService {
         return audio.ref(release.workId(), release.assetId());
     }
 
-    /** Only archived timing for the exact visible release; never expose editable drafts or create provider jobs. */
+    /** Read the timeline or frozen generation lyrics for the exact visible recording. */
     @Transactional(readOnly = true)
-    public com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot publicPlaybackLyrics(String publicId, String song, long version) {
-        return playbackSnapshot(publicRelease(publicId, song, version).assetId());
+    public PlaybackLyrics.Snapshot publicPlaybackLyrics(String publicId, String song, long version) {
+        var release = publicRelease(publicId, song, version);
+        return playbackSnapshot(release.workId(), release.assetId());
     }
 
-    public com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot discoverPlaybackLyrics(String song, long version) {
-        return playbackSnapshot(discoverMedia(song, version).asset());
+    public PlaybackLyrics.Snapshot discoverPlaybackLyrics(String song, long version) {
+        var release = discoverMedia(song, version);
+        return playbackSnapshot(release.work(), release.asset());
     }
 
-    private com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot playbackSnapshot(String asset) {
+    private PlaybackLyrics.Snapshot playbackSnapshot(String work, String asset) {
+        return playbackSnapshot(asset, () -> playbackLyrics.source(work, asset)
+                .map(PlaybackLyricsRepository.Source::lyrics).orElse(""));
+    }
+
+    private PlaybackLyrics.Snapshot playbackSnapshot(String asset, java.util.function.Supplier<String> archivedText) {
         var stored = playbackLyrics.find(asset);
         var lines = stored.filter(s -> "READY".equals(s.status()))
-                .map(s -> com.qingfeng.music.lyrics.playback.PlaybackLyrics.lines(s.words())).orElse(List.of());
-        String text = lines.stream().map(com.qingfeng.music.lyrics.playback.PlaybackLyrics.Line::text)
+                .map(s -> PlaybackLyrics.lines(s.words())).orElse(List.of());
+        if (!lines.isEmpty()) {
+            String text = lines.stream().map(PlaybackLyrics.Line::text)
                 .collect(java.util.stream.Collectors.joining("\n"));
-        return new com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot(
-                lines.isEmpty() ? stored.map(s -> java.util.Set.of("PREPARING","FETCHING","UNKNOWN").contains(s.status()) ? s.status() : "EMPTY").orElse("EMPTY") : "READY", text, lines, false);
+            return new PlaybackLyrics.Snapshot("READY", text, lines, false);
+        }
+        String state = stored.map(PlaybackLyricsRepository.Stored::status)
+                .filter(java.util.Set.of("PREPARING", "FETCHING", "UNKNOWN", "INSTRUMENTAL")::contains).orElse("EMPTY");
+        String text = "INSTRUMENTAL".equals(state) ? "" : LyricsFormatting.unwrap(Objects.toString(archivedText.get(), ""));
+        return new PlaybackLyrics.Snapshot(state, text, lines, false);
     }
 
     public MediaApi.Content publicAudio(String publicId, String song, long version) {
@@ -763,8 +771,9 @@ public class ArtistProfileService {
         return songCover(release.workId(), release.coverId());
     }
 
-    public com.qingfeng.music.lyrics.playback.PlaybackLyrics.Snapshot legacyPlaybackLyrics(String artist, String song, long version) {
-        return playbackSnapshot(legacyRelease(artist, song, version).assetId());
+    public PlaybackLyrics.Snapshot legacyPlaybackLyrics(String artist, String song, long version) {
+        var release = legacyRelease(artist, song, version);
+        return playbackSnapshot(release.workId(), release.assetId());
     }
 
     public MediaApi.Content discoverAudio(String song, long version) {

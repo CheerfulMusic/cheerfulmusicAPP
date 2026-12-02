@@ -39,21 +39,29 @@ final class LyricsHttpTransport {
         return builder.proxy(ProxySelector.of(new InetSocketAddress(proxy.getHost(), proxy.getPort())));
     }
 
-    static HttpResponse<String> post(HttpClient client, URI endpoint, String key, String json)
+    static LyricsWireJournal.Reply post(HttpClient client, URI endpoint, String key, String json)
             throws IOException, InterruptedException {
         return post(client, endpoint, key, json, Duration.ofSeconds(90));
     }
 
-    static HttpResponse<String> post(HttpClient client, URI endpoint, String key, String json, Duration maximum)
+    static LyricsWireJournal.Reply post(HttpClient client, URI endpoint, String key, String json, Duration maximum)
             throws IOException, InterruptedException {
         return post(client, endpoint, key, json, maximum, null);
     }
 
-    static HttpResponse<String> post(HttpClient client, URI endpoint, String key, String json, Duration maximum, String userAgent)
+    static LyricsWireJournal.Reply post(HttpClient client, URI endpoint, String key, String json, Duration maximum, String userAgent)
             throws IOException, InterruptedException {
         if (maximum.isZero() || maximum.isNegative()) throw new java.net.http.HttpTimeoutException("Lyrics transport budget exhausted");
         long deadline = LyricsRequestBudget.deadline(
             com.qingfeng.music.common.concurrent.AgentRequestScope.timeout(maximum));
+        var journal = AiModelUsage.lyricsJournal();
+        if (journal != null) return journal.exchange(endpoint,json,()->transmit(client,endpoint,key,json,deadline,userAgent,true));
+        return transmit(client,endpoint,key,json,deadline,userAgent,false);
+    }
+
+    private static LyricsWireJournal.Reply transmit(HttpClient client, URI endpoint, String key, String json,
+                                                    long deadline, String userAgent, boolean journaled)
+            throws IOException, InterruptedException {
         for (int attempt = 0; ; attempt++) {
             com.qingfeng.music.common.concurrent.AgentRequestScope.check();
             if (System.nanoTime() >= deadline) throw new java.net.http.HttpTimeoutException("Lyrics transport budget exhausted");
@@ -72,7 +80,7 @@ final class LyricsHttpTransport {
                 .POST(body);
             if (userAgent != null) request.header("User-Agent", userAgent);
             try {
-                var tokens = AiModelUsage.before(endpoint, json);
+                var tokens = journaled ? null : AiModelUsage.before(endpoint, json);
                 var outgoing = request.build();
                 long observation = com.qingfeng.music.common.observability.ProviderObservation.start();
                 boolean observedSuccess = false;
@@ -84,13 +92,15 @@ final class LyricsHttpTransport {
                 } finally {
                     com.qingfeng.music.common.observability.ProviderObservation.finish(com.qingfeng.music.common.observability.ProviderObservation.Operation.LYRICS_HTTP, observation, observedSuccess);
                 }
-                if (response.statusCode() / 100 == 2) AiModelUsage.reported(tokens, response.body());
-                return response;
+                if (tokens != null && response.statusCode() / 100 == 2) AiModelUsage.reported(tokens, response.body());
+                return new LyricsWireJournal.Reply(response.statusCode(),response.body(),
+                    response.headers().firstValue("x-request-id").orElse(""),
+                    RetryAfter.parse(response.headers().firstValue("Retry-After").orElse(""),java.time.Instant.now()));
             } catch (ConnectException | HttpConnectTimeoutException | UnknownHostException connectionFailure) {
                 logFailure(endpoint, attempt, bodyStarted.get(), connectionFailure);
                 // Once the transport has requested the body, acceptance is uncertain even if reconnecting failed.
                 if (bodyStarted.get()) throw connectionFailure;
-                if (attempt != 0) throw connectFailed();
+                if (journaled || attempt != 0) throw connectFailed();
                 pauseBeforeRetry(deadline);
             } catch (IOException transportFailure) {
                 logFailure(endpoint, attempt, bodyStarted.get(), transportFailure);

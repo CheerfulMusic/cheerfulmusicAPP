@@ -1,0 +1,21 @@
+# Load after summit-creation.properties only on an approved deployment with V67.
+# Each process shares the database, account scopes and budgets. Roles remain per process.
+qingfeng.ai.capacity.text.staged-enabled=true
+qingfeng.lyrics.gemini-fallback-enabled=true
+qingfeng.ai.capacity.text.gemini-share-percent=${SUMMIT_GEMINI_SHARE_PERCENT}
+qingfeng.ai.capacity.text.gemini.rpm=${GEMINI_PROJECT_RPM}
+qingfeng.ai.capacity.text.gemini.tpm=${GEMINI_PROJECT_TPM}
+qingfeng.ai.capacity.text.gemini.daily-requests=${GEMINI_PROJECT_RPD}
+qingfeng.providers.gemini.model=${SUMMIT_VERIFIED_GEMINI_MODEL}
+qingfeng.ai.capacity.lyrics.separate-variants=true
+qingfeng.ai.capacity.lyrics.variant-threads=${SUMMIT_LYRICS_VARIANT_THREADS:8}
+qingfeng.ai.capacity.lyrics.running=${SUMMIT_LYRICS_RUNNING}
+qingfeng.ai.capacity.lyrics.start-threads=${SUMMIT_LYRICS_DRAFT_THREADS}
+qingfeng.ai.capacity.lyrics.poll-threads=${SUMMIT_LYRICS_REVIEW_THREADS}
+qingfeng.cover.automatic.provider-recovery=true
+qingfeng.cover.automatic.images-per-minute=${SUMMIT_COVER_IPM:400}
+qingfeng.cover.automatic.daily-limit=${SUMMIT_COVER_APPROVED_ATTEMPTS}
+qingfeng.cover.automatic.workers=${SUMMIT_COVER_THREADS}
+# Per process. A zero value dedicates this process to the other stage.
+qingfeng.cover.automatic.archive-workers=${SUMMIT_COVER_ARCHIVE_THREADS:12}
+qingfeng.cover.automatic.max-in-flight=${SUMMIT_COVER_MAX_IN_FLIGHT}

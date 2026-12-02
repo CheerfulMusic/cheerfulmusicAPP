@@ -24,7 +24,7 @@ describe('international share destinations', () => {
     expect(ios.wechat).toBe('weixin://')
     expect(ios.youtube).toBe('https://www.youtube.com/upload')
     expect(ios.whatsapp).toMatch(/^whatsapp:\/\/send\?/)
-    expect(new URL(ios.whatsapp).searchParams.get('text')).toBe(payload.title + '\n' + payload.text + '\n' + payload.url)
+    expect([...new URL(ios.whatsapp).searchParams]).toEqual([['text', payload.url + '&card=whatsapp']])
     expect(ios.instagram).toBe('https://www.instagram.com/')
     expect(new URL(ios.facebook).searchParams.get('u')).toBe(payload.url)
     expect(ios.telegram).toMatch(/^tg:\/\/msg_url\?/)
@@ -32,7 +32,7 @@ describe('international share destinations', () => {
     expect(new URL(ios.x).origin).toBe('https://x.com')
     expect(new URL(new URL(ios.x).searchParams.get('url')!).searchParams.get('card')).toBe('x')
     expect(new URL(ios.email).searchParams.get('body')).toContain(payload.url)
-    expect(internationalAppShareRoute('youtube', payload, 'desktop').href).toBe('https://studio.youtube.com/')
+    expect(internationalAppShareRoute('youtube', payload, 'desktop').href).toBe('https://www.youtube.com/upload')
   })
 
   it('distinguishes HarmonyOS phones and tablets from PCs and Android-compatible browsers', () => {
@@ -48,6 +48,10 @@ describe('international share destinations', () => {
   it('targets Android apps with explicit web fallbacks where available', () => {
     expect(internationalShareClient('Mozilla (Android 15) Chrome/140.0')).toBe('android')
     expect(internationalShareClient('Mozilla (Macintosh) Safari/605.1', true)).toBe('ios')
+    const youtube = internationalAppShareRoute('youtube', payload, 'android', true)
+    expect(youtube.href).toContain('intent://www.youtube.com/upload#Intent;')
+    expect(youtube.href).toContain('S.browser_fallback_url=https%3A%2F%2Fwww.youtube.com%2Fupload;')
+    expect(youtube.fallback).toBe('https://www.youtube.com/upload')
     const instagram = internationalAppShareRoute('instagram', payload, 'android', true)
     expect(instagram.href).toBe('intent://www.instagram.com/#Intent;scheme=https;package=com.instagram.android;S.browser_fallback_url=https%3A%2F%2Fwww.instagram.com%2F;end')
     const x = internationalAppShareRoute('x', payload, 'android', true)
@@ -57,15 +61,23 @@ describe('international share destinations', () => {
     expect(whatsapp.href).toContain('scheme=whatsapp;')
     expect(whatsapp.href).not.toContain('package=com.whatsapp;') // Either WhatsApp client can handle its scheme.
     expect(whatsapp.href).toContain(`S.browser_fallback_url=${encodeURIComponent(whatsapp.fallback!)};`)
+    expect([...new URL(whatsapp.href).searchParams]).toEqual([['text', payload.url + '&card=whatsapp']])
+    expect(whatsapp.fallback).toBe(internationalShareHref('whatsapp', payload))
     const telegram = internationalAppShareRoute('telegram', payload, 'android', true)
     expect(telegram.href).toContain('scheme=tg;')
     expect(telegram.href).toContain(`S.browser_fallback_url=${encodeURIComponent(telegram.fallback!)};`)
   })
 
-  it('passes the current link and Unicode invitation to the corresponding platform endpoints', () => {
-    const whatsapp = new URL(internationalAppShareRoute('whatsapp', payload, 'desktop').href)
+  it('prefills WhatsApp with only the preview link, preserving the language for the receiver', () => {
+    const url = payload.url + '&card=x#lyrics'
+    const whatsapp = new URL(internationalAppShareRoute('whatsapp', { ...payload, url }, 'desktop').href)
     expect(whatsapp.origin).toBe('https://wa.me')
-    expect(whatsapp.searchParams.get('text')).toBe(`${payload.title}\n${payload.text}\n${payload.url}`)
+    expect([...whatsapp.searchParams]).toEqual([['text', payload.url + '&card=whatsapp']])
+    expect(internationalShareHref('whatsapp', { ...payload, url: '' })).toBeUndefined()
+    expect(internationalShareHref('whatsapp', { ...payload, url: 'mailto:invalid@example.test' })).toBeUndefined()
+  })
+
+  it('passes the current link and Unicode invitation to the corresponding platform endpoints', () => {
 
     const facebook = new URL(internationalShareHref('facebook', payload)!)
     expect(facebook.origin + facebook.pathname).toBe('https://www.facebook.com/sharer/sharer.php')
@@ -86,7 +98,6 @@ describe('international share destinations', () => {
     expect([...email.searchParams]).toEqual([
       ['subject', `${payload.title}  Bcc:test`], ['body', `${payload.text}\r\n\r\n${payload.url}`],
     ])
-    expect(internationalShareHref('whatsapp', { ...payload, url: '' })).toBeUndefined()
   })
 
   it('prefills the same subject and body for the default email client and both webmail options', () => {

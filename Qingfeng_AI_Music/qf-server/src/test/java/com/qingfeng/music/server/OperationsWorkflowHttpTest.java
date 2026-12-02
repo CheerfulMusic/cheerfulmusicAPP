@@ -411,7 +411,7 @@ class OperationsWorkflowHttpTest {
             if (!trackId.startsWith("nyc-summit-")) break;
             assertFalse(song.path("artist").asText().isBlank());
             String prefix = "/media/recommendations/" + trackId;
-            assertTrue(song.path("audio").asText().matches(prefix + "-[a-f0-9]{12}-original\\.mp3"));
+            assertEquals("/api/admin/catalog/samples/" + trackId + "/audio", song.path("audio").asText());
             assertTrue(song.path("cover").asText().matches(prefix + "(?:-artwork)?-[a-f0-9]{12}-cover\\.jpg"));
             originalRefs.add(song.path("ref"));
         }

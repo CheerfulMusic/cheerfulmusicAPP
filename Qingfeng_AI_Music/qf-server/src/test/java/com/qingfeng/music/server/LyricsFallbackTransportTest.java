@@ -108,6 +108,7 @@ class LyricsFallbackTransportTest {
     }
     @SuppressWarnings("unchecked") private static HttpResponse<String> response(int status, String body) {
         HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.headers()).thenReturn(HttpHeaders.of(Map.of(), (key, value) -> true));
         when(response.statusCode()).thenReturn(status); when(response.body()).thenReturn(body);
         return response;
     }

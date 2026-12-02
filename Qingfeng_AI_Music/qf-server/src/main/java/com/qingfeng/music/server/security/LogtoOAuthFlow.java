@@ -35,19 +35,31 @@ public final class LogtoOAuthFlow {
     private final IdentityApi identity;
     private final LogtoIdentityService identities;
     private final ClientRegistrationRepository clients;
+    private AuthorizationRequestRepository<OAuth2AuthorizationRequest> delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
+    private SharedLoginState shared;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useSharedState(SharedLoginState store) {
+        var registration=clients.findByRegistrationId("logto");
+        delegate=new RedisOAuthAuthorizationRequests(store,issuer,registration.getClientId(),CREATED);
+        shared=store;
+    }
     private final DefaultOAuth2AuthorizationRequestResolver resolver;
     private final AuthorizationRequestRepository<OAuth2AuthorizationRequest> requests=new BoundRequests();
     private final String issuer;
     private final String appleIdpName;
 
     public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,String redirectUri,String appleIdpName){
-        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri),appleIdpName);
+        this(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,null);
     }
-    private static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri){
+    public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,String redirectUri,String appleIdpName,LogtoSubjectBridge bridge){
+        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri,bridge),appleIdpName);
+    }
+    private static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri,LogtoSubjectBridge bridge){
         URI url=URI.create(issuer);
         boolean localIssuer="http".equals(url.getScheme())&&Set.of("localhost","127.0.0.1").contains(url.getHost())&&url.getPort()==3001;
         boolean productionIssuer="https".equals(url.getScheme())&&"auth.cheerfulmusic.com".equals(url.getHost())&&url.getPort()==-1;
-        if(!(localIssuer||productionIssuer)||!"/oidc".equals(url.getPath())||url.getQuery()!=null||url.getFragment()!=null||url.getUserInfo()!=null)
+        boolean migrationIssuer=bridge!=null && bridge.explicitlyTrusts(issuer);
+        if(!(localIssuer||productionIssuer||migrationIssuer)||!"/oidc".equals(url.getPath())||url.getQuery()!=null||url.getFragment()!=null||url.getUserInfo()!=null)
             throw new IllegalStateException("Invalid Logto issuer");
         URI redirect=URI.create(redirectUri);
         boolean production="https".equals(redirect.getScheme())&&"cheerfulmusic.com".equals(redirect.getHost())&&redirect.getPort()==-1;
@@ -79,7 +91,7 @@ public final class LogtoOAuthFlow {
         var target=LoginTarget.parse(method,loginHint,appleIdpName);
         String token=CreatorSessionFilter.token(request);
         String creator=identity.resolve(token).orElseThrow(()->new DomainException("LOGTO_SESSION_REQUIRED","请刷新页面后重新开始登录"));
-        request.getSession(true).setMaxInactiveInterval(600);
+        if(shared==null)request.getSession(true).setMaxInactiveInterval(600);
         var authorization=resolver.resolve(request,"logto");
         String baseAuthorizationUri=authorization.getAuthorizationRequestUri();
         authorization=OAuth2AuthorizationRequest.from(authorization)
@@ -160,7 +172,7 @@ public final class LogtoOAuthFlow {
             String email=Boolean.TRUE.equals(user.getClaim("email_verified"))?user.getEmail():null;
             String phone=Boolean.TRUE.equals(user.getClaim("phone_number_verified"))?user.getClaimAsString("phone_number"):null;
             var session=identities.signIn(token,saved.getAttribute(CREATOR),issuer,user.getSubject(),email,phone,user.getFullName());
-            GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId());
+            GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);
             var cookie=ResponseCookie.from("QF_SESSION",session.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build();
             response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome="success";
         }catch(com.qingfeng.music.common.exception.DomainException error){log.warn("Logto identity binding rejected: {}",error.code());if("LOGTO_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";}
@@ -180,7 +192,7 @@ public final class LogtoOAuthFlow {
         catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
     private final class BoundRequests implements AuthorizationRequestRepository<OAuth2AuthorizationRequest>{
-        private final HttpSessionOAuth2AuthorizationRequestRepository delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
+
         public OAuth2AuthorizationRequest loadAuthorizationRequest(HttpServletRequest request){return delegate.loadAuthorizationRequest(request);}
         public void saveAuthorizationRequest(OAuth2AuthorizationRequest authorization,HttpServletRequest request,HttpServletResponse response){delegate.saveAuthorizationRequest(authorization,request,response);}
         public OAuth2AuthorizationRequest removeAuthorizationRequest(HttpServletRequest request,HttpServletResponse response){

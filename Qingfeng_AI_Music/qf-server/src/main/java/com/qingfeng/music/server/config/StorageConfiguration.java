@@ -38,7 +38,9 @@ public class StorageConfiguration {
             var staging = new LocalMediaFileStore(
                     Path.of(env.getProperty("qingfeng.media.staging-directory", "./data/staging")), encoder);
             oss = new OssMediaFileStore(client, required(env,"qingfeng.oss.bucket"),
-                    env.getProperty("qingfeng.oss.prefix","qingfeng/audio/"), staging);
+                    env.getProperty("qingfeng.oss.prefix","qingfeng/audio/"), staging,
+                    env.getProperty("qingfeng.oss.audio-multipart-bytes",Integer.class,0),
+                    env.getProperty("qingfeng.oss.audio-verify-upload-crc",Boolean.class,false));
         }
         return new RoutingMediaFileStore(local,oss,mode.equals("oss"));
     }

@@ -46,8 +46,8 @@ class MembershipCreditPeriodsTest {
         db.execute("INSERT INTO p0_credit_writer_policy VALUES(1,3,'isolated')");
         db.execute("CREATE TABLE p0_credit_cutover_state(id INT PRIMARY KEY,status VARCHAR(16))");
         db.execute("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V67__membership_credit_periods.sql")).execute(ds);
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__stripe_membership_checkout.sql"),
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),
             new ClassPathResource("db/migration/V14__google_identity.sql")).execute(ds);
         db.execute("CREATE TABLE creator_oidc_identity(creator_id VARCHAR(36))");
         db.execute("CREATE TABLE creator_authing_identity(creator_id VARCHAR(36))");

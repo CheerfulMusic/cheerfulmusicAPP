@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.invite;
 
+import com.qingfeng.music.server.security.RedisLoginAdmission;
 import com.qingfeng.music.server.summit.SummitGateAccess;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,16 +24,18 @@ public class InviteGateConfiguration {
             @Value("${qingfeng.invite-gate.signing-key:}") String signingKey,
             @Value("${qingfeng.invite-gate.session-ttl:7d}") Duration sessionTtl,
             @Value("${qingfeng.invite-gate.attempts-per-minute:10}") int attemptsPerMinute,
+            @Value("${qingfeng.invite-gate.ip-attempts-per-minute:${qingfeng.invite-gate.attempts-per-minute:10}}") int ipAttemptsPerMinute,
             @Value("${qingfeng.invite-gate.secure-cookie:false}") boolean secureCookie) {
         List<String> parsed = codes == null || codes.isBlank()
                 ? List.of()
                 : Arrays.stream(codes.split(",")).map(String::trim).filter(code -> !code.isEmpty()).toList();
-        return new InviteGateSettings(enabled, parsed, signingKey, sessionTtl, attemptsPerMinute, secureCookie);
+        return new InviteGateSettings(enabled, parsed, signingKey, sessionTtl, attemptsPerMinute, secureCookie, ipAttemptsPerMinute);
     }
 
     @Bean
-    InviteGateService inviteGateService(InviteGateSettings settings, ObjectProvider<SummitGateAccess> summitAccess) {
-        return new InviteGateService(settings, Clock.systemUTC(), summitAccess::getIfAvailable);
+    InviteGateService inviteGateService(InviteGateSettings settings, ObjectProvider<RedisLoginAdmission> shared,
+            ObjectProvider<SummitGateAccess> summitAccess) {
+        return new InviteGateService(settings, Clock.systemUTC(), shared.getIfAvailable(), summitAccess::getIfAvailable);
     }
 
     @Bean

@@ -227,7 +227,9 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/\/lyrics\/rewrite-line$/.test(path))return method==='POST'&&obj(value)&&text(value.text)&&String(value.text).length<=160&&!/[\r\n\u2028\u2029]/.test(String(value.text))
  if(/^app\/works\/[^/]+\/lyrics\/rhyme-line$/.test(path))return method==='POST'&&lyricRhyme(value)
  if(/\/lyrics\/rewrite-selection$/.test(path))return method==='POST'&&obj(value)&&text(value.lyrics)&&String(value.lyrics).length<=12000
- if(/^public\/hot-songs\/[a-z0-9-]+\/lyrics$/.test(path)||/\/audio\/[^/]+\/lyrics(?:\/sync)?$/.test(path)||/^public\/artists\/[^/]+\/songs\/[^/]+\/\d+\/lyrics$/.test(path))return obj(value)&&text(value.status)&&str(value.text)&&list(value.lines,v=>obj(v)&&str(v.text)&&num(v.start)&&num(v.end))&&typeof value.canSync==='boolean'
+ if(/^public\/hot-songs\/[a-z0-9-]+\/lyrics$/.test(path)||/\/audio\/[^/]+\/lyrics(?:\/sync)?$/.test(path)
+   ||/^public\/discover\/songs\/[^/]+\/\d+\/lyrics$/.test(path)||/^public\/artists\/[^/]+\/songs\/[^/]+\/\d+\/(?:profile-)?lyrics$/.test(path))
+   return obj(value)&&text(value.status)&&str(value.text)&&list(value.lines,v=>obj(v)&&str(v.text)&&num(v.start)&&num(v.end))&&typeof value.canSync==='boolean'
  if(/\/lyrics\/generate(?:-photo)?$/.test(path)&&method==='POST')return httpStatus===202?lyricReceipt(value):revision(value)
  if(/\/lyrics(?:\/[^/]+(?:\/confirm)?)?$/.test(path)||/\/lyrics\/generate$/.test(path))return method==='GET'&&path.endsWith('/lyrics')?list(value,revision):revision(value)
  if(/\/audio\/[^/]+\/note$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&str(value.note)&&num(value.noteVersion)&&value.id===path.split('/').at(-2)

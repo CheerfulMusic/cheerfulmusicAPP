@@ -43,7 +43,7 @@ onMounted(() => {
             </svg>
             {{ t('手机号') }}
           </dt>
-          <dd>{{ phone }} <button v-if="!phone && (logtoState.authenticated || accountState.authenticated)" type="button" @click="binding = !binding">{{ t('绑定手机号，赠送50积分') }}</button><span v-else-if="!phone">{{ t('未提供') }}</span></dd>
+          <dd>{{ phone }} <button v-if="!phone && (logtoState.authenticated || accountState.authenticated)" type="button" @click="binding = !binding">{{ t('绑定手机号，赠送19积分') }}</button><span v-else-if="!phone">{{ t('未提供') }}</span></dd>
         </div>
         <div class="profile-account-row">
           <dt>

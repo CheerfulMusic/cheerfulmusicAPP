@@ -17,6 +17,7 @@ public class ExecutionConfiguration {
     @Bean ExecutionRepository executionRepository(ExecutionMapper mapper, org.springframework.jdbc.core.JdbcTemplate jdbc,
             org.springframework.transaction.PlatformTransactionManager manager, com.qingfeng.music.credits.CreditsLedger credits,
             com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance,
+            Optional<com.qingfeng.music.events.WorkflowEvents> events,
             com.qingfeng.music.infrastructure.persistence.usage.JdbcUsageBudget budget,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.lyrics.LyricsPreparation> lyrics,
@@ -25,7 +26,7 @@ public class ExecutionConfiguration {
             @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts){
         var repository = new MyBatisExecutionRepository(mapper).shareVocalAccountLimits(!extraAccounts.isBlank())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
-                .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits);
+                .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits).withWorkflowEvents(events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
         coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
         repository.withCompletedMusic(task -> summitRewards.getObject().musicCompleted(task));
         if(env.getProperty("qingfeng.lyrics.preparation.enabled",Boolean.class,false)
@@ -51,7 +52,13 @@ public class ExecutionConfiguration {
             }).register(registry);
         };
     }
-    @Bean AudioDownloader audioDownloader(@Value("${qingfeng.generation.audio-hosts:}")String hosts,ProviderAudioUrls audioUrls,JdbcAudioCandidates candidates){return new AllowlistedAudioDownloader(Arrays.stream(hosts.split(",")).map(String::trim).map(String::toLowerCase).filter(s->!s.isEmpty()).collect(Collectors.toSet()),audioUrls).withRecordedSources(candidates::matchesRecordedUrl);}
+    @Bean AudioDownloader audioDownloader(@Value("${qingfeng.generation.audio-hosts:}") String hosts,
+            @Value("${qingfeng.generation.audio-range-bytes:0}") int rangeBytes,
+            ProviderAudioUrls audioUrls, JdbcAudioCandidates candidates) {
+        var approved = Arrays.stream(hosts.split(",")).map(String::trim).map(s -> s.toLowerCase(Locale.ROOT))
+                .filter(s -> !s.isEmpty()).collect(Collectors.toSet());
+        return new AllowlistedAudioDownloader(approved, audioUrls, rangeBytes).withRecordedSources(candidates::matchesRecordedUrl);
+    }
     @Bean JdbcAudioCandidates audioCandidates(org.springframework.jdbc.core.JdbcTemplate jdbc){return new JdbcAudioCandidates(jdbc);}
     @Bean GenerationWorker generationWorker(ExecutionRepository repository, MusicProvider provider,
             AudioDownloader downloader, GeneratedAudioArchive archive, SectionEditRepository edits,

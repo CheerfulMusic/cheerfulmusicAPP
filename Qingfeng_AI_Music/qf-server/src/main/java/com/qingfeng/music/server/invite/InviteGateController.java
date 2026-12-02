@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.invite;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
@@ -27,14 +28,20 @@ public class InviteGateController {
     public InviteGateController(InviteGateService gate) { this.gate = gate; }
 
     @GetMapping("/status")
-    public ResponseEntity<Status> status(HttpServletRequest request, CsrfToken csrf) {
+    public ResponseEntity<Status> status(HttpServletRequest request, HttpServletResponse response, CsrfToken csrf) {
         long expiry = gate.expiresAt(request);
         boolean enabled = gate.settings().enabled();
         boolean admitted = !enabled || expiry > 0;
         String token = csrf == null ? "" : csrf.getToken();
         String expiresAt = expiry > 0 ? Instant.ofEpochSecond(expiry).toString() : "";
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new Status(enabled, admitted, token, expiresAt));
+        if (enabled && !admitted && gate.settings().separateBrowserBudget() && gate.browserId(request) == null) {
+            var browser = ResponseCookie.from(InviteGateService.BROWSER_COOKIE, gate.issueBrowserTicket())
+                    .httpOnly(true).secure(gate.settings().secureCookie() || request.isSecure())
+                    .sameSite("Lax").path("/api/public/invite").maxAge(InviteGateService.BROWSER_TTL).build();
+            // Spring Security may already have set the CSRF cookie on this first visit.
+            response.addHeader(HttpHeaders.SET_COOKIE, browser.toString());
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Status(enabled, admitted, token, expiresAt));
     }
 
     @PostMapping("/enter")
@@ -46,11 +53,15 @@ public class InviteGateController {
         // A shared venue IP must not spend its guessing allowance on valid invitations.
         // Overall HTTP admission remains bounded by ApiRateLimitFilter.
         String cookie;
-        try { cookie = gate.admit(request.getRemoteAddr(), invitation == null ? null : invitation.code()); }
+        try { cookie = gate.admit(request.getRemoteAddr(), gate.browserId(request), invitation == null ? null : invitation.code()); }
         catch (InviteGateService.RateLimited limited) {
             return ResponseEntity.status(429).cacheControl(CacheControl.noStore())
                     .header("Retry-After", "60")
                     .body(Map.of("code", "INVITE_RATE_LIMITED", "message", "尝试次数较多，请一分钟后再试。"));
+        }
+        catch (com.qingfeng.music.server.security.SharedLoginState.Unavailable unavailable) {
+            return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).header("Retry-After","2")
+                    .body(Map.of("code","INVITE_TEMPORARILY_UNAVAILABLE","message","邀请码校验暂时不可用，请稍后再试。"));
         }
         if (cookie == null) {
             return ResponseEntity.status(403).cacheControl(CacheControl.noStore())

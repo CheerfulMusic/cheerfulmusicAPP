@@ -32,6 +32,10 @@ public final class AiCapacity {
             Duration.ofSeconds(value(lane, "queue-timeout-seconds", lane == Lane.AGENT ? 35 : 120)));
     }
 
+    boolean separateLyricVariants() {
+        return environment.getProperty("qingfeng.ai.capacity.lyrics.separate-variants", Boolean.class, false);
+    }
+
     int threads(Lane lane, Stage stage) {
         int count = value(lane, stage.name().toLowerCase(Locale.ROOT) + "-threads", stage == Stage.START ? 32 : 8);
         if (count < 1 || count > 256) throw new IllegalArgumentException("Invalid AI worker thread count");

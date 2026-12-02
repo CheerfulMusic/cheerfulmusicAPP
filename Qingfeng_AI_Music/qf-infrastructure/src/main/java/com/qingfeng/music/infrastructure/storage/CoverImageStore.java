@@ -25,6 +25,47 @@ public final class CoverImageStore implements CoverFileStore {
  private Stored save(InputStream source,String title)throws IOException{
   return write(prepare(source,title));
  }
+ @Override public Stored stageGenerated(String work,String candidate,Source source)throws IOException {
+  String name=UUID.nameUUIDFromBytes(("qingfeng:auto-cover:"+work+":"+candidate)
+      .getBytes(java.nio.charset.StandardCharsets.UTF_8))+".jpg";
+  String key=(cloud?"oss:"+prefix:"local:")+name;
+  if(cloud && oss.doesObjectExist(bucket,prefix+name))return existingCloud(key);
+  Path target=root.resolve(name);
+  if(!cloud && Files.isRegularFile(target,LinkOption.NOFOLLOW_LINKS))return new Stored(key,Files.size(target));
+  byte[] jpeg;
+  try(var input=source.open()){jpeg=prepare(input,null);}
+  if(cloud){
+   var metadata=new ObjectMetadata();
+   metadata.setContentType("image/jpeg");
+   metadata.setContentLength(jpeg.length);
+   metadata.setObjectAcl(com.aliyun.oss.model.CannedAccessControlList.Private);
+   var put=new com.aliyun.oss.model.PutObjectRequest(bucket,prefix+name,new ByteArrayInputStream(jpeg),metadata);
+   put.addHeader("x-oss-forbid-overwrite","true");
+   try{oss.putObject(put);}
+   catch(OSSException conflict){
+    if(!"FileAlreadyExists".equals(conflict.getErrorCode()))throw conflict;
+    return existingCloud(key);
+   }
+  } else {
+   // Publish only a complete JPEG. Concurrent workers link to the same private immutable file.
+   Path tmp=Files.createTempFile(root,"cover-",".part");
+   try{
+    Files.write(tmp,jpeg);
+    try{Files.createLink(target,tmp);}
+    catch(UnsupportedOperationException unavailable){Files.move(tmp,target);}
+   }catch(FileAlreadyExistsException duplicate){
+    if(!Files.isRegularFile(target,LinkOption.NOFOLLOW_LINKS))throw duplicate;
+    return new Stored(key,Files.size(target));
+   }finally{Files.deleteIfExists(tmp);}
+  }
+  return new Stored(key,jpeg.length);
+ }
+ private Stored existingCloud(String key)throws IOException {
+  var metadata=oss.getObjectMetadata(bucket,key.substring(4));
+  if(metadata.getContentLength()<=0 || metadata.getContentLength()>5L*1024*1024 || !"image/jpeg".equals(metadata.getContentType()))
+   throw new IOException("Stored generated cover metadata mismatch");
+  return new Stored(key,metadata.getContentLength());
+ }
  @Override public Stored saveReviewed(byte[] jpeg)throws IOException{return write(jpeg);}
  @Override public Stored saveToOss(InputStream source)throws IOException{
   if(oss==null)throw new IOException("OSS cover storage is unavailable");

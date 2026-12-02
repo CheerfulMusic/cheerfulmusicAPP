@@ -48,6 +48,14 @@ public interface ExecutionMapper {
         "</script>"})
     List<String> candidates(@Param("provider")String provider,@Param("now")Instant now,
                             @Param("phase")String phase,@Param("allowSubmission")boolean allowSubmission);
+    // idx_task_scan ends with the InnoDB primary key. Stop at the first due, unlocked row.
+    @Select({"<script>",
+        "SELECT id FROM generation_task FORCE INDEX (idx_task_scan)",
+        "WHERE provider=#{provider} AND status='SAVING' AND next_attempt_at &lt;= #{now}",
+        "AND (lease_until IS NULL OR lease_until &lt;= #{now})",
+        "ORDER BY next_attempt_at,lease_until,id LIMIT 1",
+        "<if test='lockRow'>FOR UPDATE SKIP LOCKED</if>", "</script>"})
+    String nextArchive(@Param("provider") String provider, @Param("now") Instant now, @Param("lockRow") boolean lockRow);
     @Update({"<script>","UPDATE generation_task SET lease_token=#{token},lease_until=#{until} WHERE id=#{id} AND provider=#{provider}",
         PHASE_CONDITION,
         "AND next_attempt_at &lt;= #{now} AND (lease_until IS NULL OR lease_until &lt;= #{now})",
@@ -77,11 +85,11 @@ public interface ExecutionMapper {
     @Update("UPDATE generation_attempt SET outcome='UNKNOWN',error_code='WORKER_INTERRUPTED',ended_at=#{now} WHERE task_id=#{id} AND ended_at IS NULL")
     void interrupted(@Param("id")String id,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='RUNNING',query_failures=#{failures},last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
-    void running(@Param("id")String id,@Param("token")String token,@Param("failures")int failures,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
+    int running(@Param("id")String id,@Param("token")String token,@Param("failures")int failures,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
     @Update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL")
-    void review(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
+    int review(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
     @Update("UPDATE generation_task SET status='SAVING',audio_url=#{url},last_error_code=NULL,updated_at=#{now},next_attempt_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
-    void saving(@Param("id")String id,@Param("token")String token,@Param("url")String url,@Param("now")Instant now);
+    int saving(@Param("id")String id,@Param("token")String token,@Param("url")String url,@Param("now")Instant now);
     @Update("UPDATE generation_task SET audio_url=#{url} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")
     void refreshUrl(@Param("id")String id,@Param("token")String token,@Param("url")String url);
     @Update("UPDATE generation_task SET status='SUCCEEDED',last_error_code=NULL,updated_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING' AND asset_id=#{asset}")

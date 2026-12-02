@@ -11,7 +11,17 @@ public record InviteGateSettings(
         String signingKey,
         Duration sessionTtl,
         int attemptsPerMinute,
-        boolean secureCookie) {
+        boolean secureCookie,
+        int ipAttemptsPerMinute) {
+
+    public InviteGateSettings(boolean enabled, List<String> codes, String signingKey, Duration sessionTtl,
+                              int attemptsPerMinute, boolean secureCookie) {
+        this(enabled, codes, signingKey, sessionTtl, attemptsPerMinute, secureCookie, attemptsPerMinute);
+    }
+
+    public boolean separateBrowserBudget() {
+        return ipAttemptsPerMinute > attemptsPerMinute;
+    }
 
     public InviteGateSettings {
         codes = codes == null ? List.of() : codes.stream()
@@ -22,7 +32,8 @@ public record InviteGateSettings(
         if (sessionTtl == null) sessionTtl = Duration.ofDays(7);
         if (sessionTtl.compareTo(Duration.ofMinutes(1)) < 0
                 || sessionTtl.compareTo(Duration.ofDays(30)) > 0
-                || attemptsPerMinute < 1 || attemptsPerMinute > 100) {
+                || attemptsPerMinute < 1 || attemptsPerMinute > 100
+                || ipAttemptsPerMinute < attemptsPerMinute || ipAttemptsPerMinute > 1000) {
             throw new IllegalArgumentException("Invalid beta access lifetime or attempt limit");
         }
         if (enabled && (codes.isEmpty() || codes.stream().anyMatch(code -> code.length() < 12 || code.length() > 128) || signingKey == null || signingKey.length() < 32)) {

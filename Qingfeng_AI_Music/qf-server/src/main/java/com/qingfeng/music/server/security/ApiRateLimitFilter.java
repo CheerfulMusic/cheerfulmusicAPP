@@ -18,7 +18,7 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
     private final SharedGate shared;
     private final int webhookLimit;
     private final LoginTrafficPolicy login;
-    private static final Set<String> LOGIN_READS = Set.of("/api/public/invite/status", "/api/public/hot-songs", "/api/public/discover",
+    private static final Set<String> LOGIN_READS = Set.of("/api/public/invite/status", "/api/public/summit/status", "/api/public/hot-songs", "/api/public/discover",
         "/api/public/auth/google/status", "/api/public/auth/google/callback",
         "/api/public/auth/logto/status", "/api/public/auth/logto/callback", "/api/public/auth/native/status");
     private static final Set<String> LOGIN_WRITES = Set.of("/api/public/session", "/api/public/session/logout",

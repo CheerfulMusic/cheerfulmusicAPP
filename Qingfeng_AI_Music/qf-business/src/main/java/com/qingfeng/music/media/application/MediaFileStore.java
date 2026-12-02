@@ -6,7 +6,9 @@ public interface MediaFileStore {
     default boolean ossAvailable() { return false; }
     default Saved saveToOss(InputStream input, long maxBytes) throws IOException { throw new UploadFailure(null); }
     default Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{return save(input);}
-    enum Stage { VALIDATE, STAGE_FILE, OSS_UPLOAD, REGISTER }
+    enum Stage { VALIDATE, STAGE_FILE, OSS_UPLOAD, REGISTER, VERIFY_UPLOAD, VERIFY_READBACK }
+    /** Confirms this individual upload against a checksum independently computed by the store. */
+    default boolean confirmsFreshUpload(Saved saved) { return false; }
     final class UploadFailure extends IOException {
         public UploadFailure(Throwable cause){super("云端音频保存失败",cause);}
     }
@@ -21,5 +23,10 @@ public interface MediaFileStore {
         throw new IOException("存储器不支持恢复已登记音频");
     }
     void discard(String key)throws IOException;
-    record Saved(String key,long size,String contentType,String sha256) {}
+    record Saved(String key,long size,String contentType,String sha256, Long uploadCrc64) {
+        public Saved(String key,long size,String contentType,String sha256) {
+            this(key,size,contentType,sha256,null);
+        }
+        public Saved withKey(String value) { return new Saved(value,size,contentType,sha256,uploadCrc64); }
+    }
 }

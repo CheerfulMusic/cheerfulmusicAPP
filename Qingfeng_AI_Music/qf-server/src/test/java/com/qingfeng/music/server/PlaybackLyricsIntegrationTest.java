@@ -80,7 +80,8 @@ class PlaybackLyricsIntegrationTest {
     }
     @Test void publicTimelineUsesOnlyArchivedAudioAndNeverStartsOrChargesAJob(){
         var f=fixture();var pub=publish(f);
-        var empty=profiles.publicPlaybackLyrics(pub[0],pub[1],1);assertEquals("EMPTY",empty.status());assertFalse(empty.canSync());assertEquals("",empty.text());assertEquals(0,timing.calls.get());
+        lyrics.save(f.owner,f.work,0,"草稿","未发布的改词");
+        var empty=profiles.publicPlaybackLyrics(pub[0],pub[1],1);assertEquals("EMPTY",empty.status());assertFalse(empty.canSync());assertEquals("原始已确认歌词",empty.text());assertTrue(empty.lines().isEmpty());assertEquals(0,timing.calls.get());
         service.sync(f.owner,f.work,f.asset,UUID.randomUUID().toString());
         lyrics.save(f.owner,f.work,0,"私人草稿标题","这句私人草稿不能公开");
         var value=profiles.publicPlaybackLyrics(pub[0],pub[1],1);assertEquals("READY",value.status());assertEquals("实际唱出的歌词",value.text());assertEquals(8,value.lines().get(0).start());assertFalse(value.canSync());assertEquals(1,timing.calls.get());

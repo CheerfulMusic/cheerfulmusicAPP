@@ -1146,13 +1146,15 @@
         "@GetMapping(\"/api/songs/{id}/audio\")",
         "@PostMapping(\"/api/songs/{id}/play\")",
         "@GetMapping(\"/api/songs/{id}/cover\")",
-        "@GetMapping(value=\"/api/songs/{id}/thumbnail.png\",produces=\"image/png\")"
+        "@GetMapping(value=\"/api/songs/{id}/thumbnail.png\",produces=\"image/png\")",
+        "@GetMapping(value=\"/api/songs/{id}\" + WHATSAPP_COVER_SUFFIX, produces=MediaType.IMAGE_JPEG_VALUE)"
       ],
       "mode": "native",
       "flows": [
         "open_feature:gift",
         "X Player Card public preview (GiftWorkflowIntegrationTest.xCardUsesAnExplicitPlayerVariantAndTheExistingPublicGrant)",
-        "Short public song URL (GiftWorkflowIntegrationTest.shortSongLinksRenderTheExistingAuthorizedSong)"
+        "Short public song URL (GiftWorkflowIntegrationTest.shortSongLinksRenderTheExistingAuthorizedSong)",
+        "Full-size WhatsApp cover for an active share (GiftWorkflowIntegrationTest.uploadedCoverRemainsPrivateUntilSharedAndGiftRevocationClosesItsRoute)"
       ]
     },
     {

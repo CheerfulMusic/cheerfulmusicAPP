@@ -65,7 +65,7 @@ class MemberMusicEntitlementsIntegrationTest {
         return token;
     }
     @Test void recordedWorksAndSharedFilesFollowThePaidPeriod() throws Exception {
-        // This profile uses the V44 base schema. The fenced-ledger suite also runs the V68 chain on MySQL.
+        // This profile uses the V44 base schema. The fenced-ledger suite also runs the V69 chain on MySQL.
         db.execute("CREATE TABLE membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))");
         String owner=account(),buyer=account();
         var principal=new CreatorPrincipal(owner);

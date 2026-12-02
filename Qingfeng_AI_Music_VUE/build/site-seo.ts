@@ -108,6 +108,7 @@ const crawlFiles = {
       'Allow: /api/songs/*/thumbnail.png$',
       'Allow: /api/songs/*/thumbnail.png?card=x$',
       'Allow: /api/songs/*/thumbnail.png?card=rich$',
+      'Allow: /api/songs/*/whatsapp-cover.jpg$',
       'Allow: /api/public/artists/',
       'Allow: /api/public/invite/status',
       'Disallow: /actuator/',

@@ -41,8 +41,7 @@
 .international-brand strong { font-size: clamp(17px, 4vw, 23px); font-weight: 750; line-height: 1.12; letter-spacing: -.035em; }
 .international-brand span { margin-top: 3px; color: var(--share-muted); font-size: clamp(12px, 3vw, 16px); line-height: 1.1; }
 
-.international-round-control,
-.international-share-dialog .song-share-close {
+.international-round-control {
   display: grid;
   place-items: center;
   width: 44px;
@@ -55,8 +54,7 @@
   cursor: pointer;
 }
 
-.international-round-control svg,
-.international-share-dialog .song-share-close svg { width: 24px; height: 24px; }
+.international-round-control svg { width: 24px; height: 24px; }
 .international-brand-menu > summary { list-style: none; }
 .international-brand-menu > summary::-webkit-details-marker { display: none; }
 .international-brand-menu > summary::marker { content: ""; }
@@ -101,9 +99,8 @@
   box-shadow: 0 5px 24px #8267590a;
 }
 
-.international-share-dialog .song-share-close { top: 15px; right: 22px; }
 .international-share-dialog .song-share-content h2 {
-  margin: 0 48px 4px 0;
+  margin: 0 0 4px;
   color: var(--share-ink);
   font-size: 26px;
   font-size: clamp(26px, 5.7vw, 39px);
@@ -548,14 +545,14 @@
 .international-share-dialog button:disabled { opacity: .6; cursor: wait; }
 
 @media (hover: hover) {
-  .international-share-dialog :is(.international-round-control, .song-share-close):hover,
+  .international-share-dialog .international-round-control:hover,
   .international-brand-menu-items > :is(a, button):hover,
   .international-share-channels > :is(a, button):hover,
   .international-share-actions button:hover, .international-share-link button:hover { background-color: #f1e7de; }
   .international-preview:hover { background: #d6ebda; }
 }
 .international-share-channels > :is(a, button):active .international-channel-icon { transform: scale(.94); }
-.international-share-dialog :is(.international-round-control, .song-share-close, .international-preview):active,
+.international-share-dialog :is(.international-round-control, .international-preview):active,
 .international-share-actions button:active, .international-share-link button:active { opacity: .76; }
 
 @media (min-width: 561px) {
@@ -587,8 +584,6 @@
   .international-brand img { width: 29px; }
   .international-brand-menu-items { top: 48px; }
   .international-share-dialog .song-share-content { padding: 16px 17px 10px; border-radius: 19px; }
-  .international-share-dialog .song-share-close { top: 7px; right: 6px; }
-  .international-share-dialog .song-share-close svg { width: 20px; height: 20px; }
   .international-share-link input { font-size: 16px; }
 }
 

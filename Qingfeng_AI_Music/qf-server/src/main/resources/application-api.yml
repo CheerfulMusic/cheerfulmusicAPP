@@ -2,13 +2,24 @@
 qingfeng:
   quick:
     accept-enabled: true
+    local-execution-enabled: false
     scheduler-enabled: false
   generation:
     scheduler-enabled: false
+    vocal-adjustment-worker-enabled: false
+  ai:
+    capacity:
+      enabled: true
+      worker-lanes: ""
+  avatar:
+    ai:
+      scheduler-enabled: false
   lyrics:
     preparation:
       scheduler-enabled: false
   cover:
+    automatic:
+      scheduler-enabled: false
     ai:
       scheduler-enabled: false
   payment:
@@ -20,6 +31,7 @@ qingfeng:
     retrieval:
       scheduler-enabled: false
   events:
+    workflow-queues-enabled: true
     dispatcher-enabled: true
     rabbit:
       enabled: true

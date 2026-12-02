@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../../shared/i18n'
 import { usePlayer } from '../../../shared/player/store'
 import { ApiError } from '../../../shared/http/api-client'
-import { lyricPosition, plainLyricLines } from '../../../shared/player/lyric-timeline'
+import { lyricPosition, plainLyricLines, playbackLyricStatus } from '../../../shared/player/lyric-timeline'
 import { getPlaybackLyrics, rewriteLyricLine, syncPlaybackLyrics, type LyricRewriteAction, type PlaybackLyrics } from '../api/detail'
 import { comparableLyric, hintedLine, lyricSlices, type EditHint } from '../model/section-edit'
 import { rhymeSectionAt, type LyricRhymeSection } from '../model/lyric-rhyme'
@@ -13,7 +13,7 @@ const props=withDefaults(defineProps<{workId:string;assetId:string;lyrics?:strin
 const emit=defineEmits<{seek:[time:number];edit:[hint?:EditHint];unsaved:[dirty:boolean]}>()
 const player=usePlayer(),data=ref<PlaybackLyrics>(),loading=ref(false),syncing=ref(false),error=ref(''),following=ref(true),viewport=ref<HTMLElement>()
 const rows=computed(()=>data.value?.lines||[])
-const plain=computed(()=>plainLyricLines(data.value?.text||props.lyrics||''))
+const plain=computed(()=>data.value?.status==='INSTRUMENTAL'?[]:plainLyricLines(data.value?.text||props.lyrics||''))
 const isCurrent=computed(()=>player.current?.id===(props.playerTrackId||props.assetId))
 const position=computed(()=>lyricPosition(rows.value,isCurrent.value?player.time:0))
 const active=computed(()=>isCurrent.value?position.value.active:-1)
@@ -168,10 +168,10 @@ onMounted(()=>document.addEventListener('visibilitychange',visible))
 onBeforeUnmount(()=>{disposed=true;sequence++;rewriteTurn++;clearTimeout(followTimer);clearTimeout(pollTimer);document.removeEventListener('visibilitychange',visible)})
 </script>
 <template><section class="synced-lyrics" :aria-label="t('歌曲歌词')" :aria-busy="loading||syncing"><div class="synced-lyrics-heading"><h3>{{ t('歌词') }}</h3><span v-if="timed" class="lyric-sync-badge">{{ t('歌词已同步') }}</span><span v-else-if="syncing||data?.status==='FETCHING'" class="lyric-sync-badge">{{ t('正在同步歌词…') }}</span><button v-if="editable&&(timed||plain.length)" type="button" class="lyric-edit-entry" @click="emit('edit')">{{ t('局部改词') }}</button></div>
-  <p v-if="timed" class="lyric-phase">{{ t(phase) }}</p><p v-else class="lyric-phase">{{ loading?t('正在载入歌词…'):t('歌词全文') }}</p>
+  <p v-if="timed" class="lyric-phase">{{ t(phase) }}</p><p v-else-if="plain.length" class="lyric-phase">{{ t('歌词全文') }}</p>
   <div ref="viewport" class="lyric-viewport" tabindex="0" :aria-label="t('滚动查看歌词')" @wheel.passive="manualScroll" @touchstart.passive="manualScroll" @pointerdown="manualScroll" @keydown.page-down="manualScroll" @keydown.page-up="manualScroll" @keydown.down="manualScroll" @keydown.up="manualScroll">
     <ol v-if="timed" class="lyric-lines"><li v-for="(line,index) in rows" :key="index" :data-line="index" :class="{active:active===index,past:isCurrent&&index<position.anchor,editing:lineDraft?.index===index}"><button :aria-current="active===index?'true':undefined" :aria-label="t('从这句开始播放：{line}',{line:line.text})" @click="jump(line.start)"><time v-if="showTimes">{{ Math.floor(line.start/60) }}:{{ String(Math.floor(line.start%60)).padStart(2,'0') }}</time>{{ line.text }}</button><button v-if="editable" type="button" class="lyric-edit-line" :aria-expanded="lineDraft?.index===index" :aria-label="t('改这句：{line}',{line:line.text})" @click="editLine(index)">{{ t('改这句') }}</button></li></ol>
-    <div v-else-if="plain.length" class="plain-lyric-lines"><p v-for="(line,index) in plain" :key="index">{{ line }}</p></div><p v-else class="lyric-empty">{{ loading?t('正在载入歌词…'):t('这首歌暂时没有可展示的歌词。') }}</p>
+    <div v-else-if="plain.length" class="plain-lyric-lines"><p v-for="(line,index) in plain" :key="index">{{ line }}</p></div><p v-else-if="!error" class="lyric-empty">{{ loading?t('正在载入歌词…'):t(playbackLyricStatus(data?.status, data?.canSync)) }}</p>
   </div>
   <form v-if="lineDraft" class="playback-line-draft" @submit.prevent="confirmLine">
     <label class="field">{{ t('修改这一句') }}<textarea ref="lineInput" v-model="lineDraft.text" rows="2" maxlength="5000" @input="suggestion='';rhymeOpen=false" /></label>
@@ -189,5 +189,5 @@ onBeforeUnmount(()=>{disposed=true;sequence++;rewriteTurn++;clearTimeout(followT
     </div>
   </form>
   <div class="lyric-controls"><button v-if="timed&&!following&&isCurrent" class="lyric-follow" @click="resume()">{{ t('回到正在唱的歌词') }}</button><span v-else-if="timed" class="lyric-help">{{ t('点一句歌词，从这里开始听') }}</span><template v-else><button v-if="canSync&&(error||data?.status==='FAILED'||automaticAttempted&&!syncing)" class="lyric-fetch" :disabled="syncing||loading" @click="sync">{{ t('重试同步歌词') }}</button><button v-else-if="data?.status==='UNKNOWN'||error" class="lyric-fetch" :disabled="syncing||loading" @click="load">{{ t('刷新歌词') }}</button></template></div>
-  <p v-if="error" class="lyric-feedback" role="status">{{ t(error) }}</p><p v-else-if="data?.status==='UNKNOWN'" class="lyric-feedback">{{ t('同步结果仍待确认，暂不重复请求。') }}</p><p v-else-if="data?.status==='FAILED'" class="lyric-feedback">{{ t('同步服务暂未返回时间轴，仍可查看歌词全文。') }}</p><p v-else-if="data?.status==='EMPTY'" class="lyric-feedback">{{ t('这首音频未返回可用的歌词时间轴。') }}</p><p v-else-if="canSync&&!timed" class="lyric-feedback">{{ t('播放歌曲，歌词会随歌声滚动。') }}</p>
+  <p v-if="error" class="lyric-feedback" role="status">{{ t(error) }}</p><p v-else-if="data?.status==='UNKNOWN'" class="lyric-feedback">{{ t('同步结果仍待确认，暂不重复请求。') }}</p><p v-else-if="data?.status==='FAILED' && plain.length" class="lyric-feedback">{{ t('同步服务暂未返回时间轴，仍可查看歌词全文。') }}</p><p v-else-if="data?.status==='EMPTY' && plain.length" class="lyric-feedback">{{ t('这首音频未返回可用的歌词时间轴。') }}</p><p v-else-if="data?.status==='NOT_REQUESTED' && canSync && plain.length" class="lyric-feedback">{{ t('播放歌曲，歌词会随歌声滚动。') }}</p>
 </section></template>

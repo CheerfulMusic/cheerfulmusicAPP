@@ -10,7 +10,7 @@ import { createShare, getSongShareStatus, revokeSongShare, revokeShares, type Re
 import { platform } from '../../../platform'
 import { apiUrl } from '../../../shared/http/api-client'
 import { isWechatBrowser, lyricQuotes, localShareAddress, posterFilename, songShareUrl, wechatShareEntry, type SongShareStatus, type WechatShareFeedback } from '../model/song-sharing'
-import { internationalShareChannels, internationalAppShareRoute, internationalShareClient, type InternationalShareChannel, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard, shareInternationalSong, webmailShareLinks } from '../model/international-song-sharing'
+import { internationalShareChannels, internationalAppShareRoute, internationalShareClient, type InternationalShareChannel, copyInternationalShareLink, shareInternationalPoster, availableSongCardShare, shareCardFilename, shareInternationalCard, shareInternationalSong, webmailShareLinks, youtubeUploadUrl } from '../model/international-song-sharing'
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
 import ShareVideoComposer from './ShareVideoComposer.vue'
@@ -69,7 +69,7 @@ const cardMode = ref<'share' | 'instagram'>('share')
 const videoMode = ref(false), videoTarget = ref<InternationalShareChannel>()
 const fallbackChannel = ref<InternationalShareChannel>()
 const videoComposer = ref<InstanceType<typeof ShareVideoComposer>>()
-const cardCopyStatus = ref<'copied' | 'manual'>()
+const cardCopyStatus = ref<'copied' | 'instagram' | 'manual'>()
 let cardGeneration = 0
 type PosterPurpose = 'download' | 'customize'
 const posterPurpose = ref<PosterPurpose>('download')
@@ -86,6 +86,7 @@ const channelRoutes = computed(() => internationalShareChannels.map(channel => (
   ...channel, ...internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent),
 })))
 const webFallback = computed(() => channelRoutes.value.find(channel => channel.id === fallbackChannel.value))
+const instagramHref = computed(() => channelRoutes.value.find(channel => channel.id === 'instagram')?.href)
 const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') === 'client'
   ? window.cheerfulWechat : undefined
 const desktopWechatClient = shareClient === 'desktop' && !insideWechat ? client : undefined
@@ -118,7 +119,7 @@ const publicCover = computed(() => song.value?.hasCover
 const cover = computed(() => artworkFailed.value ? defaultCover() : publicCover.value)
 const track = computed(() => song.value ? {
   id: `song:${song.value.songId}`, title: song.value.title, cover: cover.value,
-  audio: apiUrl(`songs/${song.value.songId}/audio`), provenance: props.asset?.origin,
+  audio: apiUrl(`songs/${song.value.songId}/audio`), provenance: props.asset?.origin, lyrics: song.value.lyrics,
 } : undefined)
 const currentPlaying = computed(() => player.current?.id === track.value?.id && (player.playing || player.starting))
 const previewStarting = computed(() => player.current?.id === track.value?.id && player.starting)
@@ -386,11 +387,6 @@ function changeCardMode(mode: 'share' | 'instagram') {
   cardMode.value = mode
   cardHandoffUnavailable.value = false
   cardCopyStatus.value = undefined
-  if (mode === 'instagram') {
-    clearDestination()
-    posterOpen.value = false
-    focusCardControls()
-  }
 }
 function focusCardControls() {
   const turn = generation, mode = cardMode.value
@@ -400,13 +396,13 @@ function focusCardControls() {
     shareCardHeading.value?.focus({ preventScroll: true })
   })
 }
-async function copyForShareCard() {
+async function copyForShareCard(success: 'copied' | 'instagram' = 'copied') {
   if (!checkLink()) return
   const address = shareLink.value, card = cardGeneration, mode = cardMode.value
   const current = () => card === cardGeneration && cardMode.value === mode && shareLink.value === address && valid()
   const copied = await copyInternationalShareLink(address, cardCopyInput.value ?? linkInput.value, current)
   if (!current()) return
-  cardCopyStatus.value = copied ? 'copied' : 'manual'
+  cardCopyStatus.value = copied ? success : 'manual'
   if (!copied) {
     await nextTick()
     if (current()) { cardCopyInput.value?.focus(); cardCopyInput.value?.select() }
@@ -421,6 +417,7 @@ async function sendShareCard() {
     const result = await shareInternationalCard(data)
     if (result === 'unavailable' && turn === generation && card === cardGeneration && mode === cardMode.value && valid()) {
       cardHandoffUnavailable.value = true
+      if (mode === 'instagram') focusCardControls()
     }
   } finally {
     if (turn === generation) sharing.value = false
@@ -470,12 +467,20 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
   clearDestination()
   posterOpen.value = false
   notice.value = ''
-  if (videoMode.value) videoTarget.value = channel.id
-  else if (channel.id === 'instagram') changeCardMode('instagram')
-  else {
-    if (cardMode.value === 'instagram') changeCardMode('share')
-    youtubeOpen.value = channel.id === 'youtube'
+  if (channel.id === 'instagram') {
+    if (videoMode.value) {
+      videoTarget.value = 'instagram'
+      if (!videoComposer.value?.send('instagram')) videoComposer.value?.focusControls()
+    } else {
+      changeCardMode('instagram')
+      if (cardShareData.value) void sendShareCard()
+      else focusCardControls()
+    }
+    return
   }
+  if (videoMode.value) videoTarget.value = channel.id
+  else if (cardMode.value === 'instagram') changeCardMode('share')
+  youtubeOpen.value = channel.id === 'youtube'
   if (channel.id === 'email') openEmailDialog(event.currentTarget)
   else if (channel.fallback && !youtubeOpen.value) {
     fallbackChannel.value = channel.id
@@ -668,9 +673,6 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
       </details>
     </header>
     <section class="song-share-content" :aria-busy="busy">
-      <button class="song-share-close" type="button" :aria-label="t('关闭分享')" @click="emit('close')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg>
-      </button>
       <h2 id="song-share-title" tabindex="-1">{{ t('分享歌曲') }}</h2>
       <p v-if="summary" class="save-info" role="status">
         {{ t(stateLabel[summary.status]) }}
@@ -708,7 +710,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             </div>
             <h3 v-else id="rich-share-heading" ref="shareCardHeading" tabindex="-1">{{ t('分享图卡预览') }}</h3>
             <p v-if="cardMode === 'instagram'" class="international-story-guide">{{ t(cardShareData
-              ? '通过系统分享发送图片，或将图片保存后上传。用链接贴纸添加歌曲链接。'
+              ? '在系统分享菜单选择 Instagram 快拍。进入编辑界面后，可以用链接贴纸添加歌曲链接。'
               : '保存图片后上传到 Instagram 快拍，再用链接贴纸添加歌曲链接。') }}</p>
             <p v-if="cardBusy" role="status">{{ t('正在准备分享图卡…') }}</p>
             <p v-if="cardFailed" class="notice error" role="alert">{{ t('分享图卡生成失败。') }}</p>
@@ -721,10 +723,18 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
                 :href="shareCard.url" :download="shareCardFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('下载图片') }}</a>
               <button v-if="shareCard" type="button" class="international-secondary"
-                @click="copyForShareCard">{{ t('复制歌曲链接') }}</button>
+                @click="copyForShareCard()">{{ t('复制歌曲链接') }}</button>
+              <a class="international-secondary" href="https://www.instagram.com/direct/new/"
+                target="_blank" rel="noopener noreferrer"
+                @click="checkLink() ? copyForShareCard('instagram') : $event.preventDefault()">{{ t('发给 IG 好友') }}</a>
             </div>
             <p v-if="shareCard && (cardMode === 'instagram' || insideWechat)" class="international-story-guide">{{ t('也可以长按图片保存。') }}</p>
+            <p v-if="cardMode === 'instagram' && shareCard && !cardShareData && instagramHref" class="international-story-guide">
+              <a :href="instagramHref" :target="shareClient === 'desktop' ? '_blank' : undefined"
+                rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('打开 Instagram') }}</a>
+            </p>
             <p v-if="cardCopyStatus === 'copied'" role="status">{{ t('复制成功') }}</p>
+            <p v-else-if="cardCopyStatus === 'instagram'" role="status">{{ t('歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。') }}</p>
             <template v-else-if="cardCopyStatus === 'manual'">
               <p role="status">{{ t('请选中链接手动复制。') }}</p>
               <input ref="cardCopyInput" :value="shareLink" :aria-label="t('歌曲分享链接')"
@@ -747,7 +757,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         </div>
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
-            <button v-if="channel.id === 'email'" type="button" aria-haspopup="dialog"
+            <button v-if="channel.id === 'email' || channel.id === 'instagram'" type="button"
+              :aria-haspopup="channel.id === 'email' ? 'dialog' : undefined"
               :class="{ 'share-channel-selected': videoMode && videoTarget === channel.id }"
               :aria-current="(videoMode && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
@@ -775,13 +786,13 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           type="button" :disabled="sharing" @click="showWechatGuide">{{ t('微信扫码发送歌曲卡片') }}</button>
         <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">
           <div>
-            <p>{{ t('复制歌曲链接，再粘贴到 YouTube Studio 的视频简介里。') }}</p>
+            <p>{{ t('选择要上传的视频，再把歌曲链接粘贴到视频简介里。') }}</p>
             <div class="youtube-share-actions">
               <button type="button" class="international-secondary" @click="copyForYoutube">
                 {{ t('复制歌曲链接') }}
               </button>
-              <a class="international-secondary" href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer"
-                @click="!checkLink() && $event.preventDefault()">{{ t('打开 YouTube Studio') }}</a>
+              <a class="international-secondary" :href="youtubeUploadUrl" target="_blank" rel="noopener noreferrer"
+                @click="!checkLink() && $event.preventDefault()">{{ t('打开 YouTube 上传页面') }}</a>
             </div>
             <p v-if="youtubeCopyStatus === 'copied'" role="status">{{ t('复制成功') }}</p>
             <template v-if="youtubeCopyStatus === 'manual'">
@@ -907,7 +918,6 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 .song-share-dialog.dialog-fallback[open] { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1000; margin: auto; }
 .song-share-dialog::backdrop { background: #38272b66; backdrop-filter: blur(7px); }
 .song-share-content { position: relative; }
-.song-share-close { position: absolute; }
 .song-share-content p { font-size: 13px; line-height: 1.7; color: #78645d; }
 .song-share-content .button { display: inline-flex; align-items: center; justify-content: center; min-height: 50px; padding: 12px 20px; border: 1px solid #f93822; border-radius: 999px; background: #f93822; color: white; font-weight: 600; white-space: normal; text-align: center; }
 .song-share-manage { font-size: 12px; color: #8c7268; }

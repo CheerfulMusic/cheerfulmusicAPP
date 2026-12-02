@@ -7,6 +7,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 /** Redis TIME + atomic increment; unavailable Redis is propagated for fail-closed HTTP 503. */
 public final class RedisApiRateGate implements ApiRateLimitFilter.SharedGate {
     private static final DefaultRedisScript<Long> SCRIPT=new DefaultRedisScript<>("""
+        if redis.replicate_commands then redis.replicate_commands() end
         local t=redis.call('TIME');local bucket=KEYS[1]..':'..math.floor(t[1]/60)
         local count=redis.call('INCR',bucket);if count==1 then redis.call('EXPIRE',bucket,120) end
         if count>tonumber(ARGV[1]) then return 0 end return 1
