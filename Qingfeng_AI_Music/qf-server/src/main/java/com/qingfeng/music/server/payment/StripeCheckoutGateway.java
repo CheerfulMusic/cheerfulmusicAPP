@@ -129,6 +129,51 @@ public final class StripeCheckoutGateway {
         return post("/checkout/sessions", fields, "checkout-session:" + orderId);
     }
 
+    JsonNode membershipPrice(String price) {
+        verifyNewPurchase("card", "USD");
+        return get("/prices/" + safeId(price), null);
+    }
+
+    JsonNode membershipCheckout(String attempt, String price, long expiresAt) {
+        verifyNewPurchase("card", "USD");
+        String page = URI.create(returnUrl(true).replace("{CHECKOUT_SESSION_ID}", "session"))
+                .resolve("/recharge").toString();
+        return post("/checkout/sessions", Map.ofEntries(
+                Map.entry("mode", "subscription"), Map.entry("payment_method_types[0]", "card"),
+                Map.entry("line_items[0][price]", price), Map.entry("line_items[0][quantity]", "1"),
+                Map.entry("client_reference_id", attempt), Map.entry("expires_at", Long.toString(expiresAt)),
+                Map.entry("metadata[qf_membership]", attempt),
+                Map.entry("subscription_data[metadata][qf_membership]", attempt),
+                Map.entry("success_url", page + "?membership=return"),
+                Map.entry("cancel_url", page + "?membership=cancel")), "membership-checkout:" + attempt);
+    }
+
+    JsonNode subscription(String id) {
+        verifyAccount();
+        return get("/subscriptions/" + safeId(id), null);
+    }
+
+    JsonNode stopRenewal(String id) {
+        verifyAccount();
+        return post("/subscriptions/" + safeId(id), Map.of("cancel_at_period_end", "true"), "membership-stop:" + id);
+    }
+
+    JsonNode membershipInvoices(String subscription, String after) {
+        verifyAccount();
+        return get("/invoices", "limit=10&status=paid&subscription=" + safeId(subscription)
+                + (after == null ? "" : "&starting_after=" + safeId(after)));
+    }
+
+    JsonNode paidMembershipPayments(String id) {
+        verifyAccount();
+        return get("/invoice_payments", "invoice=" + safeId(id) + "&status=paid&limit=2");
+    }
+
+    JsonNode membershipInvoice(String id) {
+        verifyAccount();
+        return get("/invoices/" + safeId(id), "expand%5B%5D=payments");
+    }
+
     JsonNode createDistributionSession(String orderId, long amountMinor, String currency) {
         return createDistributionAttempt(orderId, DistributionPayments.REFERENCE_PREFIX + orderId,
                 amountMinor, currency, "wechat_pay");

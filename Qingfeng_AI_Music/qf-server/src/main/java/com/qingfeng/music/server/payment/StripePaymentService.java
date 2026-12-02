@@ -39,6 +39,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private final PaymentInbox inbox;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DistributionPayments distributionPayments;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private StripeMemberships memberships;
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -153,6 +155,11 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     /** Internal first-payment verification uses authenticated principals, never a request owner field. */
+    boolean membershipSalesAllowed(CreatorPrincipal creator) {
+        return creator!=null && purchaseAllowed(creator)
+                && !acceptanceOffers.exclusiveFor(creator.id(),acceptingNewOrders) && schemaReady();
+    }
+
     private boolean purchaseAllowed(CreatorPrincipal creator) {
         if(acceptingNewOrders)return true;
         if(creator==null||creator.id()==null||canaryOwnerIds==null||canaryOwnerIds.isBlank())return false;
@@ -324,6 +331,13 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         String resource=text(object.path("id"));
         if (EVENTS.contains(type)&&resource.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Stripe event resource id missing");
         if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Stripe webhook settlement is not ready");
+        if (memberships != null && StripeMemberships.isMembershipEvent(type, object)) {
+            if ("invoice.paid".equals(type)) recordPointer(text(event.path("id")), type, resource);
+            else memberships.signal(type, object);
+            return Map.of("received",true);
+        }
+        if (type.startsWith("checkout.session.") && "subscription".equals(text(object.path("mode"))))
+            return Map.of("received",true,"ignored",true);
         if (!EVENTS.contains(type)) return Map.of("received",true,"ignored",true);
         String eventId=text(event.path("id"));
         recordPointer(eventId,type,resource);
@@ -331,7 +345,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     void recordPointer(String eventId,String type,String resource) {
-        if(!EVENTS.contains(type) || !resource.matches("[A-Za-z0-9_]{1,128}"))throw new IllegalArgumentException("Invalid Stripe event pointer");
+        if(!(EVENTS.contains(type) || "invoice.paid".equals(type)) || !resource.matches("[A-Za-z0-9_]{1,128}"))throw new IllegalArgumentException("Invalid Stripe event pointer");
         // Stable ordering keeps duplicate event fingerprints identical across JVM restarts.
         Map<String,String> pointer=new TreeMap<>(Map.of("event",eventId,"resource",resource,"provider","STRIPE",
             "merchant",gateway.merchantId(),"environment",gateway.environment()));
@@ -357,9 +371,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
                 || !delivery.eventId().equals(text(pointer.path("event"))))
                 throw new IllegalStateException("Stripe merchant or environment changed");
             String resource=text(pointer.path("resource")),kind=delivery.type();
-            if(resource.isBlank()||!(EVENTS.contains(kind)||ORDER_RECONCILE.equals(kind)))throw new IllegalStateException("Unsupported Stripe event");
+            if(resource.isBlank()||!(EVENTS.contains(kind)||"invoice.paid".equals(kind)||ORDER_RECONCILE.equals(kind)))throw new IllegalStateException("Unsupported Stripe event");
             Resolution result;
             if(ORDER_RECONCILE.equals(kind))result=reconcileOrder(pointer);
+            else if ("invoice.paid".equals(kind) && memberships != null) result=memberships.verifyInvoice(resource);
             else if (kind.startsWith("checkout.session.")) result=reconcileSession(kind,resource,delivery.eventId());
             else if (kind.startsWith("refund.")) result=reconcileRefund(resource);
             else if (kind.startsWith("charge.dispute.")) result=reconcileDispute(resource);
@@ -395,6 +410,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             // explicit evidence review rather than manufacture that missing snapshot.
             enqueueOrderReconciliation(row,false);
         }
+        if (memberships != null) memberships.reconcileDue(invoice -> recordPointer("membership-invoice-"+UUID.nameUUIDFromBytes(invoice.getBytes(java.nio.charset.StandardCharsets.UTF_8)),"invoice.paid",invoice));
     }
     private static String orderReconcileId(String order){return "reconcile-order-"+order;}
     private void enqueueOrderReconciliation(Map<String,Object> row,boolean originalScope){

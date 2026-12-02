@@ -53,6 +53,25 @@ class StripeInboxProcessingTest {
         assertEquals(json.writeValueAsString(new TreeMap<>(Map.of("provider","STRIPE","merchant",MERCHANT,"environment",ENV,"event",EVENT,"resource",RESOURCE))),payload.getValue());
         verifyNoInteractions(ledger);verify(gateway,never()).retrieveRefund(anyString());
     }
+    @Test void membershipInvoiceGoesThroughDurableOwnerFirstSettlement() {
+        var memberships=mock(StripeMemberships.class);
+        ReflectionTestUtils.setField(service,"memberships",memberships);
+        byte[] body={1};
+        var meta=Map.of("metadata",Map.of("qf_membership","attempt"));
+        var object=Map.of("id",RESOURCE,"parent",Map.of("subscription_details",meta));
+        when(gateway.verifyWebhook(body,"signed")).thenReturn(json.valueToTree(Map.of(
+                "id",EVENT,"type","invoice.paid","data",Map.of("object",object))));
+        assertEquals(true,service.webhook("signed",body).get("received"));
+        verify(inbox).acceptVerified(eq(PROVIDER),eq(MERCHANT),eq(ENV),eq(EVENT),eq("invoice.paid"),anyString());
+        verifyNoInteractions(memberships);
+        var delivery=due("invoice.paid");
+        Runnable grant=mock(Runnable.class);
+        when(memberships.verifyInvoice(RESOURCE)).thenReturn(new StripePaymentService.Resolution(true,"invoice-proof",grant,OWNER));
+        assertTrue(service.processNextEvent());
+        verify(inbox).completeOwned(delivery,OWNER,grant,"invoice-proof");
+        verifyNoInteractions(grant);
+    }
+
     @Test void successfulRefundUsesOwnerFirstCompletionAndMutationIsDeferredUntilLeaseTransaction(){
         var d=due("refund.updated");refund("succeeded");assertTrue(service.processNextEvent());
         var mutation=ArgumentCaptor.forClass(Runnable.class);verify(inbox).completeOwned(eq(d),eq(OWNER),mutation.capture(),eq("stripe-refund:"+RESOURCE));

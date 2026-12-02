@@ -47,6 +47,10 @@ class MembershipCreditPeriodsTest {
         db.execute("CREATE TABLE p0_credit_cutover_state(id INT PRIMARY KEY,status VARCHAR(16))");
         db.execute("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V67__membership_credit_periods.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__stripe_membership_checkout.sql"),
+            new ClassPathResource("db/migration/V14__google_identity.sql")).execute(ds);
+        db.execute("CREATE TABLE creator_oidc_identity(creator_id VARCHAR(36))");
+        db.execute("CREATE TABLE creator_authing_identity(creator_id VARCHAR(36))");
         var tx = new TransactionTemplate(new JdbcTransactionManager(ds));
         ledger = new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
         periods = ledger.membershipPeriods();
@@ -56,6 +60,10 @@ class MembershipCreditPeriodsTest {
 
     private void expire() {
         db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",period.invoice());
+    }
+
+    @Test void stripeSubscriptionLifecycle() {
+        new StripeMembershipScenario(db,ledger).exercise();
     }
 
     @Test void expiryAppliesToAllSourcesEvenWithoutWorker() {

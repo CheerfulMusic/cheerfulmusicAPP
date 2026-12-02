@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import MonthlyMembership from './MonthlyMembership.vue'
 import { locale } from '../../../shared/i18n'
 import { currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
 import { accountState, refreshAccountState } from '../../../shared/identity/account-state'
@@ -79,6 +80,13 @@ function availabilityMessage(reason?: string) {
   if (reason === 'ACCOUNT_COUNTRY_UNSUPPORTED') return en.value ? 'This payment method is not supported for the merchant account location.' : '当前商户账户地区暂不支持此支付方式。'
   if (reason === 'METHOD_METADATA_UNAVAILABLE') return en.value ? 'This payment method has not been confirmed available.' : '服务端尚未确认此支付方式可用。'
   return en.value ? 'Payments are not open yet. Server prices are shown for reference.' : '支付暂未开通，以下显示服务端报价。'
+}
+async function refreshMembershipBalance() {
+  announceCreditsChanged()
+  try {
+    const credits = await requestJson<{ enabled: boolean; balance: number }>('app/credits')
+    if (credits.enabled) balance.value = credits.balance
+  } catch { balance.value = null }
 }
 async function refresh() {
   loading.value=true; error.value=''; blocked.value=false
@@ -186,6 +194,7 @@ onUnmounted(() => { if(quoteTimer !== undefined)clearInterval(quoteTimer) })
       <div><p class="eyebrow">{{ en ? 'CREDITS FOR YOUR CREATIVITY' : '为每一个灵感，留一首歌' }}</p><h1>{{ en ? 'Recharge credits' : '充值创作积分' }}</h1><p>{{ en ? 'Choose a credit pack and turn your stories into songs.' : '选择适合你的积分套餐，让每个故事都有自己的旋律。' }}</p></div>
       <div class="balance"><span>{{ en ? 'Available credits' : '当前可用积分' }}</span><strong>{{ balance === null ? '—' : balance }}</strong><small v-if="musicCost !== null">{{ en ? `${musicCost} credits per song generation` : `每次生成歌曲消耗 ${musicCost} 积分` }}</small></div>
     </div>
+    <MonthlyMembership v-if="signedIn" :key="currentCreatorId() ?? undefined" @paid="refreshMembershipBalance" />
     <div class="recharge-body">
       <div class="main-column">
         <section class="section methods">
