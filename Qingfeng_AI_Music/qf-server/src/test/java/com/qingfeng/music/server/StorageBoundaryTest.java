@@ -10,6 +10,8 @@ import com.aliyun.oss.model.*;
 import com.qingfeng.music.infrastructure.storage.*;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.media.application.MediaRepository;
+import com.qingfeng.music.media.application.ImportedAudioKey;
+import com.qingfeng.music.media.application.MediaFileStore;
 import com.qingfeng.music.media.application.MediaService;
 import com.qingfeng.music.work.api.WorkApi;
 import com.qingfeng.music.credits.CreditsLedger;
@@ -93,6 +95,119 @@ class StorageBoundaryTest {
         assertTrue(route.exists(saved.key()));route.discard(saved.key());assertFalse(route.exists(saved.key()));try(var files=Files.list(root.resolve("staging"))){assertEquals(0,files.count());}
     }
     @Test void downloaderRejectsPrivateUnapprovedAndNonHttpsLocations(){var downloader=new AllowlistedAudioDownloader(Set.of("localhost"));for(String value:List.of("http://localhost/a","https://localhost/a","https://unapproved.example/a","https://name:password@localhost/a","file:///tmp/a"))assertThrows(IOException.class,()->downloader.validate(URI.create(value)));}
+
+    @Test void disablingSeparateWritesPreservesImportedReadsAndLegacyDestinations() throws Exception {
+        String bucket = "qingfeng-test";
+        String prefix = "qingfeng/audio/";
+        var objects = new HashMap<String, byte[]>();
+        var client = mock(OSS.class);
+        when(client.putObject(any(PutObjectRequest.class))).thenAnswer(invocation -> {
+            PutObjectRequest request = invocation.getArgument(0);
+            assertNull(objects.putIfAbsent(request.getKey(), request.getInputStream().readAllBytes()));
+            return new PutObjectResult();
+        });
+        when(client.doesObjectExist(eq(bucket), anyString())).thenAnswer(invocation -> objects.containsKey(invocation.getArgument(1)));
+        when(client.getObject(any(GetObjectRequest.class))).thenAnswer(invocation -> {
+            GetObjectRequest request = invocation.getArgument(0);
+            var bytes = objects.get(request.getKey());
+            var result = new OSSObject();
+            int offset = Math.toIntExact(request.getRange()[0]);
+            result.setObjectContent(new ByteArrayInputStream(bytes, offset, bytes.length - offset));
+            return result;
+        });
+        when(client.generatePresignedUrl(eq(bucket), anyString(), any(Date.class), eq(com.aliyun.oss.HttpMethod.GET)))
+                .thenAnswer(invocation -> new URI("https://qingfeng-test.oss-us-east-1.aliyuncs.com/" + invocation.getArgument(1)).toURL());
+        var local = new LocalMediaFileStore(root);
+        var cloud = new OssMediaFileStore(client, bucket, prefix, local);
+        var enabled = new RoutingMediaFileStore(local, cloud, true, true);
+        var disabled = new RoutingMediaFileStore(local, cloud, true);
+        var imported = enabled.saveImported(new ByteArrayInputStream(wav()));
+        String relative = imported.key().substring(4);
+        assertTrue(ImportedAudioKey.matches(relative));
+        assertTrue(disabled.exists(imported.key()));
+        try (var part = disabled.open(imported.key(), 44)) {
+            assertArrayEquals(Arrays.copyOfRange(wav(), 44, 48), part.readAllBytes());
+        }
+        assertEquals("/" + prefix + relative, URI.create(disabled.temporaryReadUrl(imported.key(),
+                java.time.Instant.now().plusSeconds(300)).orElseThrow()).getPath());
+        var worker = enabled.save(new ByteArrayInputStream(wav()));
+        var oldImport = disabled.saveImported(new ByteArrayInputStream(wav()));
+        assertThrows(IOException.class, () -> enabled.restore(imported.key(), worker));
+        for (var saved : List.of(worker, oldImport)) {
+            assertTrue(saved.key().matches("oss:[0-9a-f-]{36}\\.wav"));
+            assertTrue(enabled.exists(saved.key()));
+        }
+        assertTrue(new RoutingMediaFileStore(local, cloud, false, true).saveImported(new ByteArrayInputStream(wav())).key().startsWith("local:"));
+        disabled.discard(imported.key());
+        verify(client).deleteObject(bucket, prefix + relative);
+        verify(client, times(1)).deleteObject(anyString(), anyString());
+    }
+
+    @Test void lostConditionalPutAcceptsOnlyItsOwnStoredAttempt() throws Exception {
+        for (boolean sameAttempt : List.of(true, false)) {
+            var metadata = new ObjectMetadata[1];
+            var attemptedKeys = new ArrayList<String>();
+            var client = mock(OSS.class);
+            when(client.putObject(any(PutObjectRequest.class))).thenAnswer(invocation -> {
+                PutObjectRequest request = invocation.getArgument(0);
+                assertEquals("true", request.getHeaders().get("x-oss-forbid-overwrite"));
+                assertArrayEquals(wav(), request.getInputStream().readAllBytes());
+                attemptedKeys.add(request.getKey());
+                if (metadata[0] == null) {
+                    metadata[0] = request.getMetadata();
+                    if (!sameAttempt) metadata[0].addUserMetadata("qf-import-attempt", UUID.randomUUID().toString());
+                    throw new ClientException("fixture timeout", "SocketTimeout", "fixture");
+                }
+                throw new OSSException("fixture conflict", "FileAlreadyExists", "fixture", "fixture", null, null, null);
+            });
+            when(client.getObjectMetadata(eq("qingfeng-test"), anyString())).thenAnswer(invocation -> metadata[0]);
+            var cloud = new OssMediaFileStore(client, "qingfeng-test", "qingfeng/audio/", new LocalMediaFileStore(root));
+            if (sameAttempt) assertTrue(ImportedAudioKey.matches(cloud.saveImported(new ByteArrayInputStream(wav())).key()));
+            else assertThrows(MediaFileStore.UploadFailure.class, () -> cloud.saveImported(new ByteArrayInputStream(wav())));
+            assertEquals(2, attemptedKeys.size());
+            assertEquals(attemptedKeys.get(0), attemptedKeys.get(1));
+            verify(client, never()).deleteObject(anyString(), anyString());
+        }
+    }
+
+    @Test void importUsesOnePrivateConditionalPutWithTheRealSdk() throws Exception {
+        var received = new java.util.concurrent.ArrayBlockingQueue<Map<String, String>>(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            var request = exchange.getRequestHeaders();
+            received.add(Map.of("method", exchange.getRequestMethod(), "path", exchange.getRequestURI().getPath(),
+                    "acl", String.valueOf(request.getFirst("x-oss-object-acl")),
+                    "conditional", String.valueOf(request.getFirst("x-oss-forbid-overwrite")),
+                    "attempt", String.valueOf(request.getFirst("x-oss-meta-qf-import-attempt")),
+                    "digest", String.valueOf(request.getFirst("x-oss-meta-qf-sha256")),
+                    "body", HexFormat.of().formatHex(exchange.getRequestBody().readAllBytes())));
+            exchange.getResponseHeaders().add("ETag", "\"synthetic\"");
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        var config = new ClientBuilderConfiguration();
+        config.setMaxErrorRetry(0);
+        config.setSocketTimeout(2000);
+        var client = new OSSClientBuilder().build("http://127.0.0.1:" + server.getAddress().getPort(),
+                "local-access", "local-secret", config);
+        try {
+            var cloud = new OssMediaFileStore(client, "qingfeng-test", "qingfeng/audio/", new LocalMediaFileStore(root));
+            var saved = cloud.saveImportedToOss(new ByteArrayInputStream(wav()), 4096);
+            var record = received.remove();
+            assertTrue(ImportedAudioKey.matches(saved.key()));
+            assertEquals("PUT", record.get("method"));
+            assertEquals("/qingfeng-test/qingfeng/audio/" + saved.key(), record.get("path"));
+            assertEquals("private", record.get("acl"));
+            assertEquals("true", record.get("conditional"));
+            assertDoesNotThrow(() -> UUID.fromString(record.get("attempt")));
+            assertEquals(saved.sha256(), record.get("digest"));
+            assertEquals(HexFormat.of().formatHex(wav()), record.get("body"));
+        } finally {
+            client.shutdown();
+            server.stop(0);
+        }
+    }
     @Test void transientCloudUploadReusesTheStagedFileAndObjectKey()throws Exception{
         List<String> attempts=new ArrayList<>();
         OSS client=(OSS)Proxy.newProxyInstance(OSS.class.getClassLoader(),new Class[]{OSS.class},(proxy,method,args)->{

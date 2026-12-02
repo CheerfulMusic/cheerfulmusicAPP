@@ -75,6 +75,7 @@ qingfeng.agent.retrieval.scheduler-enabled=false
 # 与存储侧保持一致；音频对象名不含 prefix，封面对象名已含 cover-prefix。
 # qingfeng.oss.prefix=qingfeng/audio/
 # Enable only after all readers support imports/v1 and API roles can write and clean that prefix.
+# Verify bucket versioning has never been enabled and a second conditional PutObject returns 409.
 # Turning it off resumes flat writes. Previously imported objects remain readable.
 # qingfeng.oss.separate-import-writes=false
 # Set wav after installing FFmpeg to store new OSS songs as WAV.

@@ -43,6 +43,23 @@ class MediaCdnSignerTest {
         assertTrue(signer().audio("oss:qingfeng/covers/"+ID+".jpg").isEmpty());
     }
 
+    @Test void importedAudioSignsOnlyTheExactCanonicalSubdirectory() {
+        var signer = signer();
+        for (String extension : java.util.List.of(".mp3", ".wav")) {
+            String key = "imports/v1/" + ID + extension;
+            var location = signer.audio("oss:" + key).orElseThrow();
+            String path = "/qingfeng/audio/" + key;
+            assertEquals(path, location.getRawPath());
+            var parts = authKey(location).split("-");
+            assertEquals(MediaCdnSigner.hash(path, Long.parseLong(parts[0]), parts[1], "0", "primary-key"), parts[3]);
+        }
+        for (String invalid : java.util.List.of("imports/v1/../", "imports/v2/", "imports/v1/%2e%2e/", "imports/v1/sub/", "share-videos/")) {
+            assertTrue(signer.audio("oss:" + invalid + ID + ".mp3").isEmpty());
+        }
+        assertTrue(signer.audio("oss:imports/v1/" + ID.toUpperCase(java.util.Locale.ROOT) + ".wav").isEmpty());
+        assertTrue(signer.audio("oss:imports/v1/" + ID + ".exe").isEmpty());
+    }
+
     @Test void authKeyMatchesTypeAFormula(){
         URI location=signer().audio("oss:"+ID+".mp3").orElseThrow();
         String[] parts=authKey(location).split("-");
