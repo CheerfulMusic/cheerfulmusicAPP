@@ -249,13 +249,14 @@ export function progressLabel(order: Order, row: Platform) {
 
 export function applicantGenders() {
   return {
-    male: copy('男', 'Male'), female: copy('女', 'Female'), other: copy('其他', 'Other'),
-    undisclosed: copy('不便透露', 'Prefer not to say'),
+    male: copy('男', 'Male'), female: copy('女', 'Female'),
   }
 }
 
 export function applicantGenderLabel(value?: string | null) {
-  const choices: Record<string, string> = applicantGenders()
+  const choices: Record<string, string> = {
+    ...applicantGenders(), other: copy('其他', 'Other'), undisclosed: copy('不便透露', 'Prefer not to say'),
+  }
   return value && Object.hasOwn(choices, value) ? choices[value] : ''
 }
 

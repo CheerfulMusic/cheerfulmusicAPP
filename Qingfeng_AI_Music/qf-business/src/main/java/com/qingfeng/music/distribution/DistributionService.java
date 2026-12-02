@@ -296,6 +296,8 @@ public final class DistributionService {
         if (!DistributionArtwork.inspect(cover.bytes()).ready())
             throw new DomainException("INVALID_DISTRIBUTION_COVER", "发行封面须为 3000 × 3000，请上传高清原图并确认方形裁剪。小图可保存草稿，但不能提交发行。");
         validate(draft, before.platforms());
+        if (!"male".equals(draft.applicantGender()) && !"female".equals(draft.applicantGender()))
+            invalid("请选择申请人性别。");
         if (Boolean.TRUE.equals(draft.hasArtistProfiles()) && draft.artistProfileUrls().values().stream().allMatch(String::isBlank))
             invalid("请选择至少一个已选发行平台并填写艺人主页链接。");
         if (blank(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.applicant(), draft.email(),

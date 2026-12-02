@@ -82,7 +82,7 @@ class DistributionCreatorHttpTest {
 
         var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", false,
                 "", "Applicant", "artist@example.com", "CN", "licensed", "owned", "Applicant", "Applicant",
-                List.of("production"), DistributionService.AUTHORIZATION, "undisclosed", true,
+                List.of("production"), DistributionService.AUTHORIZATION, "female", true,
                 Map.of("spotify", "https://open.spotify.com/artist/test-artist"));
         var invalidProfile = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
         invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of("kugou", "https://www.kugou.com/singer/test")));
@@ -101,7 +101,18 @@ class DistributionCreatorHttpTest {
         assertEquals(404, send(other, "GET", path + "/files/EVIDENCE", null).statusCode());
         assertEquals("attachment; filename=\"authorization.pdf\"", send(owner, "GET", path + "/files/EVIDENCE", null)
                 .headers().firstValue("Content-Disposition").orElseThrow());
-        var submit = Map.of("revision", proof.revision());
+        long revision = proof.revision();
+        for (String gender : List.of("", "other", "undisclosed")) {
+            var draftWithGender = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
+            draftWithGender.put("applicantGender", gender);
+            var editable = order(send(owner, "PUT", path + "/draft", Map.of("revision", revision, "draft", draftWithGender)));
+            revision = editable.revision();
+            var rejected = send(owner, "POST", path + "/submit", Map.of("revision", revision));
+            assertEquals(400, rejected.statusCode());
+            assertTrue(rejected.body().contains("请选择申请人性别"));
+        }
+        var ready = order(send(owner, "PUT", path + "/draft", Map.of("revision", revision, "draft", draft)));
+        var submit = Map.of("revision", ready.revision());
         var submitA = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/submit", submit));
         var submitB = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/submit", submit));
         var submitted = submitA.get();

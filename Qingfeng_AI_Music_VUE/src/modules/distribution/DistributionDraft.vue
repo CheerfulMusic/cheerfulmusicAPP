@@ -18,6 +18,11 @@ function applyCover(file: File, crop: CoverCrop) { coverSource.value = undefined
 const sections = computed(() => [c('歌曲信息', 'Song details'), c('申请人信息', 'Applicant'), c('版权与发行授权', 'Rights and authorization')])
 const section = ref(0)
 const error = ref('')
+const genders = computed(applicantGenders)
+const applicantGender = computed({
+  get: () => Object.hasOwn(genders.value, draft.value.applicantGender) ? draft.value.applicantGender : '',
+  set: value => { draft.value.applicantGender = value },
+})
 const genres = computed(releaseGenreOptions)
 const countries = computed(() => countryOptions(locale.value))
 const legacyGenre = computed(() => {
@@ -57,7 +62,8 @@ const needsEvidence = computed(() => ['licensed', 'cover'].includes(draft.value.
 const targetSection = computed(() => {
   const d = draft.value
   if (![d.title, d.artist, d.language, d.genre].every(value => value?.trim()) || d.explicit === null || profileError.value) return 0
-  if (![d.applicant, d.email, d.country].every(value => value?.trim()) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return 1
+  if (!applicantGender.value || ![d.applicant, d.email, d.country].every(value => value?.trim())
+      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return 1
   if (![d.rights, d.coverRights, d.recordingOwner, d.compositionOwner].every(value => value?.trim())
       || d.authorizationVersion !== props.authorizationVersion || (needsEvidence.value && !props.order.evidence)) return 2
   return -1
@@ -160,10 +166,10 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
       <label class="distribution-wide">{{ c('申请人真实姓名', 'Applicant’s legal name') }}
         <input v-model.trim="draft.applicant" maxlength="100" autocomplete="name" required>
       </label>
-      <label>{{ c('性别（选填）', 'Gender (optional)') }}
-        <select v-model="draft.applicantGender">
-          <option value="">{{ c('请选择', 'Select') }}</option>
-          <option v-for="(label, value) in applicantGenders()" :key="value" :value="value">{{ label }}</option>
+      <label>{{ c('性别（必填）', 'Gender (required)') }}
+        <select v-model="applicantGender" :aria-label="c('性别', 'Gender')" required>
+          <option disabled value="">{{ c('请选择性别', 'Select gender') }}</option>
+          <option v-for="(label, value) in genders" :key="value" :value="value">{{ label }}</option>
         </select>
       </label>
       <label>{{ c('联系邮箱', 'Contact email') }}<input v-model.trim="draft.email" type="email" maxlength="200" autocomplete="email" required></label>

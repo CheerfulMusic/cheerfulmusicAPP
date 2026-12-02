@@ -163,7 +163,7 @@ class ImageModerationIntegrationTest {
         byte[] oldCover = distribution.file(track.owner(), order.id(), FileKind.COVER).bytes();
         var draft = new DistributionOrder.Draft("歌曲", "艺人", "zh", "pop", "作词", "作曲", false,
                 "", "填写人", "artist@example.com", "CN", "owned", "owned", "权利人", "权利人",
-                List.of("production"), DistributionService.AUTHORIZATION, "undisclosed", false, Map.of());
+                List.of("production"), DistributionService.AUTHORIZATION, "female", false, Map.of());
         var saved = distribution.save(track.owner(), order.id(), old.revision(), draft);
         when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenReturn(result(Status.PENDING));
         var replacement = releasePicture(Color.RED);

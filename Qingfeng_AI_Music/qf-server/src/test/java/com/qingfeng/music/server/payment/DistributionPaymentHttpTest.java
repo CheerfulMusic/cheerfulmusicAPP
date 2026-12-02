@@ -130,7 +130,7 @@ class DistributionPaymentHttpTest {
                 Map.entry("applicant", "演示申请人"), Map.entry("email", "artist@example.test"), Map.entry("country", "CN"),
                 Map.entry("rights", "owned"), Map.entry("coverRights", "owned"), Map.entry("recordingOwner", "演示权利人"),
                 Map.entry("compositionOwner", "演示权利人"), Map.entry("authorizationVersion", "release-rights-v1"),
-                Map.entry("aiUses", List.of("production")));
+                Map.entry("aiUses", List.of("production")), Map.entry("applicantGender", "female"));
         var saved = ok(send(creator.http(), "PUT", order + "/draft", Map.of("revision", revision, "draft", draft),
                 "X-XSRF-TOKEN", creator.csrf()));
         ok(post(creator, order + "/submit", Map.of("revision", saved.path("revision").asLong())));

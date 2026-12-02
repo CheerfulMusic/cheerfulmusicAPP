@@ -33,6 +33,7 @@ function mount(values: Partial<Draft> = {}) {
 
 const genre = () => document.querySelector<HTMLSelectElement>('[aria-label="曲风"]')!
 const country = () => document.querySelector<HTMLSelectElement>('[aria-label="国家或地区"]')!
+const gender = () => document.querySelector<HTMLSelectElement>('[aria-label="性别"]')!
 async function openApplicant() {
   const tab = [...document.querySelectorAll<HTMLButtonElement>('.distribution-tabs button')].find(button => button.textContent === '申请人信息')
   tab!.click()
@@ -58,6 +59,11 @@ test('presents the requested form fields and captures the selected genre and cou
   await openApplicant()
   expect(document.body.textContent).toContain('申请人真实姓名')
   expect(document.body.textContent).not.toContain('主体名称')
+  expect(gender().required).toBe(true)
+  expect([...gender().options].filter(option => !option.disabled).map(option => option.textContent)).toEqual(['男', '女'])
+  expect(gender().checkValidity()).toBe(false)
+  select(gender(), 'female')
+  expect(draft.applicantGender).toBe('female')
   expect(country().required).toBe(true)
   select(country(), 'CN')
   expect(draft.country).toBe('CN')
@@ -65,10 +71,13 @@ test('presents the requested form fields and captures the selected genre and cou
 })
 
 test('retains an existing draft’s original genre, country, and stored date', async () => {
-  const draft = mount({ genre: 'pop', country: '中国', requestedDate: '2026-10-17' })
+  const draft = mount({ genre: 'pop', country: '中国', requestedDate: '2026-10-17', applicantGender: 'undisclosed' })
   expect(genre().selectedOptions[0]?.textContent).toBe('流行（原分类）')
   expect(document.querySelector('input[type="date"]')).toBeNull()
   await openApplicant()
   expect(country().value).toBe('中国')
+  expect(gender().value).toBe('')
+  expect(gender().checkValidity()).toBe(false)
+  expect(draft.applicantGender).toBe('undisclosed')
   expect(draft.requestedDate).toBe('2026-10-17')
 })

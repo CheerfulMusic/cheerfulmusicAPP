@@ -1030,7 +1030,7 @@ class OperationsWorkflowHttpTest {
     private static DistributionOrder.Draft draft(String title) {
         return new DistributionOrder.Draft(title, "演示艺人", "zh", "pop", "词作者", "作曲者", false,
                 "", "演示申请人", "creator@example.test", "CN", "owned", "owned", "演示权利人", "演示权利人",
-                List.of("production"), DistributionService.AUTHORIZATION, "", null, Map.of());
+                List.of("production"), DistributionService.AUTHORIZATION, "male", null, Map.of());
     }
 
     private static Map<String, Object> publish(long revision, long version, Long target) {

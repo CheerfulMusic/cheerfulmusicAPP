@@ -177,6 +177,8 @@ export const browserDistributionApi = {
     if (order.review === 'SUBMITTED' && order.revision === revision + 1) return
     editable(order, revision)
     const draft = order.draft
+    if (draft.applicantGender !== 'male' && draft.applicantGender !== 'female')
+      throw error('请选择申请人性别。', 'Select the applicant’s gender.')
     const required = [draft.title, draft.artist, draft.language, draft.genre, draft.applicant, draft.email, draft.country,
       draft.rights, draft.coverRights, draft.recordingOwner, draft.compositionOwner]
     if (required.some(value => !value.trim()) || draft.explicit === null || draft.authorizationVersion !== catalog.authorizationVersion)
