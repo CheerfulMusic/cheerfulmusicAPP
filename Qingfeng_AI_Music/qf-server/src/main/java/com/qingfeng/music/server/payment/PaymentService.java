@@ -34,11 +34,12 @@ public class PaymentService {
     }
     private boolean configured() { return gateway.configured(); }
     public Map<String,Object> catalog() {
-        return Map.of("enabled",ready(),"packages",ready()?catalog.packages().stream().map(PaymentCatalog.Package::asMap).toList():List.of());
+        boolean selling = ready() && !catalog.memberPacksEnabled();
+        return Map.of("enabled",selling,"packages",selling?catalog.packages().stream().map(PaymentCatalog.Package::asMap).toList():List.of());
     }
     public record OrderRequest(String packageId) {}
     public Map<String,Object> create(CreatorPrincipal creator, OrderRequest req) {
-        if(!ready()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"支付尚未开放");
+        if(!ready() || catalog.memberPacksEnabled()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"支付尚未开放");
         var selected=catalog.find(req.packageId()).orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"套餐不存在"));
         String id=UUID.randomUUID().toString();
         reserve(creator.id(),id,selected.id(),selected.amount(),selected.currency(),selected.credits());

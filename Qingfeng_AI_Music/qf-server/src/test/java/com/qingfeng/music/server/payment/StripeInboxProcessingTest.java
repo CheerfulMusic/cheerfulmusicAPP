@@ -118,7 +118,7 @@ class StripeInboxProcessingTest {
         when(db.queryForObject("SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?) + (SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)",Integer.class,OWNER,OWNER)).thenReturn(1);
         when(db.queryForObject("SELECT COUNT(*) FROM payment_order WHERE creator_id=? AND status IN ('CREATING','CREATION_UNKNOWN','PENDING')",Integer.class,OWNER)).thenReturn(1);
         var pack=new PaymentCatalog(new MockEnvironment()).find("starter-USD").orElseThrow();
-        var denied=assertThrows(org.springframework.web.server.ResponseStatusException.class,()->ReflectionTestUtils.invokeMethod(service,"reserve",OWNER,"new-order",pack));
+        var denied=assertThrows(org.springframework.web.server.ResponseStatusException.class,()->ReflectionTestUtils.invokeMethod(service,"reserve",OWNER,"new-order",pack,(String)null));
         assertEquals(409,denied.getStatusCode().value());verify(db,never()).update(startsWith("INSERT INTO payment_order"),any(Object[].class));
         verify(gateway,never()).createSession(anyString(),anyString(),any(),anyString());verifyNoInteractions(ledger,inbox);
     }

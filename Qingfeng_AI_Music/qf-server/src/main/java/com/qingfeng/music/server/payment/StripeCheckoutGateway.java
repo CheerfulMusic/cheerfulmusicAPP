@@ -121,8 +121,18 @@ public final class StripeCheckoutGateway {
     }
 
     public JsonNode createSession(String orderId, String title, BigDecimal amount, String currency, String checkoutMethod) {
+        return createPackSession(orderId,title,amount,currency,checkoutMethod,null,0);
+    }
+
+    JsonNode createPackSession(String orderId,String title,BigDecimal amount,String currency,String checkoutMethod,
+                              String period,long deadline) {
         requireConfigured();
         Map<String,String> fields=sessionFields(orderId,title,amount,currency,checkoutMethod);
+        if (period != null) {
+            fields.put("expires_at", Long.toString(deadline));
+            fields.put("metadata[member_pack_period]",period);
+            fields.put("payment_intent_data[metadata][member_pack_period]",period);
+        }
         fields.put("success_url",returnUrl(true));
         fields.put("cancel_url",returnUrl(false));
         verifyNewPurchase(checkoutMethod,currency);

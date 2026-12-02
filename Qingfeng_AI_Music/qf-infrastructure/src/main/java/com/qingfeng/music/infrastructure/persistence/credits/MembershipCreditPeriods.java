@@ -99,6 +99,29 @@ public final class MembershipCreditPeriods {
         });
     }
 
+    public void creditPaidPack(String owner, String invoice, String order, long amount) {
+        checkKey(order, 36);
+        checkKey(invoice, 120);
+        if (amount <= 0) throw new IllegalArgumentException("Invalid member pack credits");
+        String reference = "payment:" + order;
+        ledger.write(owner, () -> {
+            if (db.queryForList("""
+                SELECT id FROM payment_order WHERE id=? AND creator_id=? AND topup_period_ref=? AND credits=?
+                FOR UPDATE
+                """, order, owner, invoice, amount).size() != 1)
+                throw new IllegalStateException("Member pack payment snapshot mismatch");
+            var existing = db.queryForList("SELECT owner_id,membership_period_ref,source_type,original FROM p0_credit_batch WHERE reference=? FOR UPDATE", reference);
+            if (existing.isEmpty()) {
+                ledger.insertPeriodCredit(owner, invoice, "TOPUP", order, amount, reference);
+                return;
+            }
+            var row = existing.get(0);
+            if (!owner.equals(row.get("owner_id")) || !invoice.equals(row.get("membership_period_ref"))
+                || !"TOPUP".equals(row.get("source_type")) || amount != ((Number)row.get("original")).longValue())
+                throw new IllegalStateException("Conflicting paid member pack");
+        });
+    }
+
     private void grant(String owner, String invoice, String kind, String source, long amount) {
         String reference = ("MONTHLY".equals(kind) ? "member:invoice:" : "member:order:") + source;
         ledger.insertPeriodCredit(owner, invoice, kind, source, amount, reference);

@@ -38,7 +38,9 @@ public class StripePaymentController {
         return memberships.paymentPage(creator);
     }
 
-    public record OrderRequest(String packageId,String paymentMethod) {}
+    public record OrderRequest(String packageId,String paymentMethod,String periodRef) {
+        public OrderRequest(String packageId,String paymentMethod) { this(packageId,paymentMethod,null); }
+    }
 
     @GetMapping("/api/app/stripe/catalog")
     public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.catalog(creator); }
@@ -47,7 +49,7 @@ public class StripePaymentController {
 
     @PostMapping("/api/app/stripe/orders")
     public Map<String,Object> create(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody OrderRequest request) {
-        return payments.create(creator,request.packageId(),request.paymentMethod());
+        return payments.create(creator,request.packageId(),request.paymentMethod(),request.periodRef());
     }
 
     @GetMapping("/api/app/stripe/orders")

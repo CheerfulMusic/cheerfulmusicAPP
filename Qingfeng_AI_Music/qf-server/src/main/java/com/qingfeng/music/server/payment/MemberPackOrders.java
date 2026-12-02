@@ -1,0 +1,122 @@
+package com.qingfeng.music.server.payment;
+
+import com.qingfeng.music.credits.CreditsLedger;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+/** Quotes and reserves the paid period shown at checkout. Settlement always uses the saved snapshot. */
+final class MemberPackOrders {
+    // Hosted Checkout requires at least 30 minutes. Leave a minute for the provider request.
+    static final Duration STRIPE_WINDOW = Duration.ofMinutes(31);
+    static final String LATE_RECEIPT = "MEMBER_PACK_EXPIRED_AT_SETTLEMENT";
+    private final JdbcTemplate db;
+    private final CreditsLedger ledger;
+
+    MemberPackOrders(JdbcTemplate db, CreditsLedger ledger) {
+        this.db = db;
+        this.ledger = ledger;
+    }
+
+    record Quote(String reference, Instant endsAt, Instant salesUntil, boolean canBuy) {}
+
+    Quote quote(String owner, Duration window) {
+        if (owner == null || !(ledger instanceof JdbcFencedCreditsLedger)) return null;
+        return db.query("""
+            SELECT invoice_ref, ends_at, CURRENT_TIMESTAMP(6) AS checked_at
+            FROM membership_period WHERE owner_id=? AND starts_at<=CURRENT_TIMESTAMP(6)
+              AND CURRENT_TIMESTAMP(6)<ends_at
+            """, (rs, n) -> {
+                Instant end = rs.getTimestamp("ends_at").toInstant();
+                Instant until = end.minus(window);
+                return new Quote(rs.getString("invoice_ref"), end, until, rs.getTimestamp("checked_at").toInstant().isBefore(until));
+            }, owner).stream().findFirst().orElse(null);
+    }
+
+    Quote requireQuote(String owner, String expected, Duration window) {
+        Quote quote = quote(owner, window);
+        if (quote == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅有效会员可购买增量包");
+        if (!quote.reference().equals(expected))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "会员周期已变更，请刷新并确认新的到期时间");
+        if (!quote.canBuy()) throw new ResponseStatusException(HttpStatus.CONFLICT, "本期已临近结束，此支付方式暂时无法加购");
+        return quote;
+    }
+
+    /** Called inside the order transaction, while the creator row is locked. */
+    void reserve(String owner, String id, String expectedPeriod, Duration window) {
+        Quote quote = requireQuote(owner, expectedPeriod, window);
+        Integer identities = db.queryForObject("""
+            SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?)
+                 + (SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)
+                 + (SELECT COUNT(*) FROM creator_authing_identity WHERE creator_id=?)
+            """, Integer.class, owner, owner, owner);
+        if (identities == null || identities == 0) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请先登录会员账号");
+        if (db.update("UPDATE payment_order SET topup_period_ref=?,topup_ends_at=? WHERE id=? AND creator_id=? AND topup_period_ref IS NULL",
+                quote.reference(), Timestamp.from(quote.endsAt()), id, owner) != 1)
+            throw new IllegalStateException("Member pack order reservation missing");
+    }
+
+    static boolean isPack(Map<String,Object> row) {
+        return PaymentCatalog.isMemberPack((String)row.get("package_id"));
+    }
+
+    static Instant end(Map<String,Object> row) {
+        if (!(row.get("topup_ends_at") instanceof Timestamp end) || row.get("topup_period_ref") == null)
+            throw new IllegalStateException("Member pack period snapshot missing");
+        return end.toInstant();
+    }
+
+    static long checkoutDeadline(Map<String,Object> row) {
+        long created = ((Timestamp)row.get("created_at")).toInstant().getEpochSecond();
+        return Math.min(end(row).getEpochSecond(), created + Duration.ofHours(23).toSeconds());
+    }
+
+    boolean payable(Map<String,Object> row) {
+        if (!isPack(row)) return true;
+        Quote current = quote((String)row.get("creator_id"), Duration.ZERO);
+        return current != null && current.reference().equals(row.get("topup_period_ref")) && current.endsAt().equals(end(row));
+    }
+
+    /** The provider has confirmed receipt. Native refunds and disputes target the same payment batch. */
+    void credit(Map<String,Object> row) {
+        String owner = (String)row.get("creator_id");
+        String id = (String)row.get("id");
+        long credits = ((Number)row.get("credits")).longValue();
+        if (!isPack(row)) {
+            if (row.get("topup_period_ref") != null) throw new IllegalStateException("Member pack SKU missing");
+            ledger.credit(owner, credits, "payment:" + id);
+            return;
+        }
+        if (!(ledger instanceof JdbcFencedCreditsLedger fenced)) throw new IllegalStateException("Member packs require the period ledger");
+        end(row);
+        fenced.membershipPeriods().creditPaidPack(owner, (String)row.get("topup_period_ref"), id, credits);
+        // A first receipt verified after expiry is visible to support for a refund review.
+        // A duplicate notification for an already delivered order must never open that review.
+        db.update("""
+            UPDATE payment_order SET failure_code=? WHERE id=? AND creator_id=? AND status<>'PAID'
+              AND topup_ends_at<=CURRENT_TIMESTAMP(6)
+            """, LATE_RECEIPT, id, owner);
+    }
+
+    void describe(Map<String,Object> view, Map<String,Object> row) {
+        if (!isPack(row)) return;
+        view.put("topupEndsAt", end(row).toString());
+        boolean late = LATE_RECEIPT.equals(row.get("failure_code"));
+        view.put("lateTopupReceipt",late);
+        if (late) {
+            // Both tables contain verified provider facts; a reversed refund reopens the review.
+            String id=(String)row.get("id"), owner=(String)row.get("creator_id");
+            long net = db.queryForObject("""
+                SELECT (SELECT COALESCE(SUM(amount_minor),0) FROM p0_credit_refund WHERE order_id=? AND owner_id=?)
+                     - (SELECT COALESCE(SUM(amount_minor),0) FROM p0_credit_refund_return WHERE order_id=? AND owner_id=?)
+                """, Long.class, id, owner, id, owner);
+            long paid=((java.math.BigDecimal)row.get("amount")).movePointRight(2).longValueExact();
+            view.put("topupRefundStatus", net == paid ? "REFUNDED" : net > 0 ? "PARTIAL" : "REVIEW");
+        }
+    }
+}
