@@ -31,7 +31,7 @@ export type FrontPublication =
   | { status: 'loaded'; version: number; count: number; enabled: boolean }
   | { status: 'fallback' | 'invite-required' | 'unavailable' }
 
-export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean }
+export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean; canRedeemSummitRewards?: boolean }
 export type SongMetricSource = 'RELEASE' | 'SHARE' | 'SAMPLE' | 'UPLOAD'
 export type SongCounts = { plays: number; likes: number }
 export type SongMetric = { source: SongMetricSource; id: string; title: string; ownerId: string | null; artist: string
@@ -148,6 +148,11 @@ export type PendingImageReview = {
 }
 export interface OperationsClient {
   access?: AccessClient
+  summitRewards?: {
+    overview(): Promise<SummitRewardOverview>
+    lookup(code: string): Promise<SummitReward>
+    redeem(rewardId: string, code: string, requestId: string): Promise<SummitReward>
+  }
   session(): Promise<Employee>
   logout(): Promise<void>
   textReviews?(): Promise<PendingTextReview[]>
@@ -282,4 +287,13 @@ export interface AccessClient {
   saveEmployee(value: AccessEmployee, login: StaffLogin, newPassword?: string): Promise<AccessEmployee>
   saveRole(value: AccessRole): Promise<AccessRole>
   audit(page: number): Promise<AuditPage>
+}
+
+export type SummitReward = {
+  state: 'AWARDED' | 'CLAIMED' | 'SOLD_OUT'
+  id: string; badgeNumber: string; workId: string; songTitle: string
+  awardedAt: string; claimedAt: string | null; claimedBy: string | null; claimOpen: boolean
+}
+export type SummitRewardOverview = {
+  capacity: number; issued: number; pending: number; claimed: number; remaining: number; rewards: SummitReward[]
 }

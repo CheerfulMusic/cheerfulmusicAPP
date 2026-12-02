@@ -2,6 +2,30 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "SummitRewardController",
+      "source": "com/qingfeng/music/server/summit/SummitRewardController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/summit/reward\")",
+        "@GetMapping",
+        "@PostMapping(\"/acknowledge\")",
+        "@PostMapping(\"/code\")"
+      ],
+      "mode": "native+protocol",
+      "flows": ["owner-only summit badge and expiring pickup code", "one-time first-song celebration"]
+    },
+    {
+      "controller": "SummitRewardOperationsController",
+      "source": "com/qingfeng/music/server/operations/SummitRewardOperationsController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/summit-rewards\")",
+        "@GetMapping",
+        "@PostMapping(\"/lookup\")",
+        "@PostMapping(\"/redeem\")"
+      ],
+      "mode": "native+protocol",
+      "flows": ["employee permission-gated reward inventory and code lookup", "atomic one-time redemption with per-request receipt"]
+    },
+    {
       "controller": "SummitController",
       "source": "com/qingfeng/music/server/summit/SummitController.java",
       "mappingDeclarations": [

@@ -113,6 +113,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/summit/work')return work(value)
  const [endpoint,query]=path.split('?')
  path=endpoint!
+ if(path==='app/summit/reward')return obj(value)&&['HIDDEN','PENDING','CLOSED','SOLD_OUT','AWARDED','CLAIMED'].includes(String(value.state))
+   &&typeof value.acknowledged==='boolean'&&typeof value.claimOpen==='boolean'
+   &&(!['AWARDED','CLAIMED'].includes(String(value.state))||text(value.id)&&text(value.badgeNumber))
+ if(path==='app/summit/reward/code')return obj(value)&&typeof value.code==='string'&&/^[0-9]{6}$/.test(value.code)&&text(value.expiresAt)&&text(value.badgeNumber)
+ if(path==='app/summit/reward/acknowledge')return obj(value)&&typeof value.show==='boolean'
  if(value==null)return method==='GET'&&/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path)||emptyResponseAllowed(path,method)
  if(/^app\/works\/[^/]+\/quick-creations(?:\/[^/]+(?:\/retry)?)?$/.test(path))return quickCreation(value)
  if(path==='app/analytics/trace-consent')return obj(value)&&(method==='POST'?value.enabled===true&&text(value.token):method==='DELETE'?(value.deleted===true||value.revoked===true&&value.cleanupStatus==='PENDING'):method==='GET'&&typeof value.authorized==='boolean')

@@ -20,6 +20,11 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     private com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance;
     private java.util.function.Consumer<String> automaticCover = task -> {};
     private java.util.function.Consumer<String> archivedLyrics;
+    private java.util.function.Consumer<String> completedMusic = task -> {};
+    public MyBatisExecutionRepository withCompletedMusic(java.util.function.Consumer<String> callback) {
+        this.completedMusic = java.util.Objects.requireNonNull(callback);
+        return this;
+    }
     public MyBatisExecutionRepository withArchivedLyrics(java.util.function.Consumer<String> callback){this.archivedLyrics=callback;return this;}
     public MyBatisExecutionRepository withCredits(org.springframework.jdbc.core.JdbcTemplate jdbc, org.springframework.transaction.support.TransactionTemplate transactions, com.qingfeng.music.credits.CreditsLedger credits){
         mysql=Boolean.TRUE.equals(jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection ->
@@ -112,8 +117,10 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         if (transactions==null) { mapper.succeeded(task,token,asset,now); return; }
         transactions.executeWithoutResult(tx->{
             if (lyricFreeAllowance==null) {
-                if (mapper.succeeded(task,token,asset,now)==1)
+                if (mapper.succeeded(task,token,asset,now)==1) {
                     mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);
+                    completedMusic.accept(task);
+                }
                 return;
             }
             var owners=jdbc.query("SELECT w.owner_id,t.work_id FROM generation_task t JOIN music_work w ON w.id=t.work_id WHERE t.id=?",
@@ -128,6 +135,7 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
                 return;
             }
             if(mapper.succeeded(task,token,asset,now)==1){
+                completedMusic.accept(task);
                 lyricFreeAllowance.grantMusic(row[0],row[1],task);
                 automaticCover.accept(task);
                 mapper.finishArchiveAttempt(task,token,"COMPLETED",null,now);

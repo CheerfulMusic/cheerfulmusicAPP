@@ -13,6 +13,7 @@ import FailedDeliveryView from './FailedDeliveryView.vue'
 import SongMetricsView from './SongMetricsView.vue'
 import ImageReviewView from './ImageReviewView.vue'
 import TextReviewView from './TextReviewView.vue'
+import SummitRewardView from './SummitRewardView.vue'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
@@ -50,6 +51,7 @@ const groups = [
     { key: 'playlists', name: '风格歌单', icon: '♫' },
     { key: 'trending', name: '首页热歌', icon: '♬' },
     { key: 'summit', name: '峰会歌单', icon: '♫' },
+    { key: 'summit-rewards', name: '峰会礼品核销', icon: '✓' },
     { key: 'song-library', name: '歌曲素材库', icon: '♫' },
     { key: 'song-metrics', name: '歌曲数据', icon: '▥' },
     { key: 'image-reviews', name: '图片审核', icon: '▣' },
@@ -77,7 +79,7 @@ const accessSections = new Map<string, 'employees' | 'roles' | 'audit'>([
 const accessSection = computed(() => accessSections.get(active.value.key))
 const canManageAccess = computed(() => !!(employee.value?.canManageStaff && client.value.access))
 const pageTitle = computed(() => active.value.key === 'staff' && !canManageAccess.value ? '我的权限' : active.value.name)
-const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews', 'text-reviews'].includes(active.value.key)
+const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews', 'text-reviews', 'summit-rewards'].includes(active.value.key)
   && groups[1]!.links.some(link => link.key === active.value.key))
 const canAdjustMetrics = computed(() => !!(client.value.songMetrics && (employee.value?.canAdjustSongMetrics
   ?? (employee.value?.canEdit && employee.value.canPublish))))
@@ -126,10 +128,11 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
           <p v-if="group.label" class="group-label">{{ group.label }}</p>
           <template v-for="link in group.links" :key="link.key">
             <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'song-metrics' || canAdjustMetrics)
+              && (link.key !== 'summit-rewards' || employee.canRedeemSummitRewards)
               && (link.key !== 'song-library' || client.songLibrary)
               && (!['roles', 'access-audit'].includes(link.key) || canManageAccess)
               && (link.key !== 'channels' || !employee.rbacManaged || employee.canManageChannels)
-              && (group.label !== '内容运营' || ['song-metrics', 'image-reviews', 'text-reviews'].includes(link.key) || employee.canViewContent !== false)
+              && (group.label !== '内容运营' || ['song-metrics', 'image-reviews', 'text-reviews', 'summit-rewards'].includes(link.key) || employee.canViewContent !== false)
               && (link.key !== 'image-reviews' || canReviewImages) && (link.key !== 'text-reviews' || canReviewTexts) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
               :aria-current="active.key === link.key ? 'page' : undefined" :class="{ selected: active.key === link.key }">
               <span class="nav-icon" aria-hidden="true">{{ link.icon }}</span>{{ link.key === 'staff' && !canManageAccess ? '我的权限' : link.name }}
@@ -148,7 +151,9 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
           class="demo">本地发行验收</span>
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <EditorialView v-if="isEditorial && employee.canViewContent !== false" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
+      <SummitRewardView v-if="active.key === 'summit-rewards' && employee.canRedeemSummitRewards && client.summitRewards"
+        :api="client.summitRewards" @expired="sessionExpired" />
+      <EditorialView v-else-if="isEditorial && employee.canViewContent !== false" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
       <SongLibraryView v-else-if="active.key === 'song-library' && client.songLibrary && employee.canViewContent !== false"
         :employee="employee" :client="client" @expired="sessionExpired" />
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />

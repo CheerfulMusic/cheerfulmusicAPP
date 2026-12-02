@@ -95,6 +95,12 @@ export function serverClient(): OperationsClient {
       return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
     },
     logout: () => call<void>('/auth/logout', 'POST'),
+    summitRewards: {
+      overview: () => call<import('./model').SummitRewardOverview>('/summit-rewards'),
+      lookup: code => call<import('./model').SummitReward>('/summit-rewards/lookup', 'POST', { code }),
+      redeem: (rewardId, code, requestId) => call<import('./model').SummitReward>('/summit-rewards/redeem', 'POST',
+        { rewardId, code, requestId }),
+    },
     access: {
       list: () => call<AccessSnapshot>('/access'),
       saveEmployee: (value, login, newPassword) => {
