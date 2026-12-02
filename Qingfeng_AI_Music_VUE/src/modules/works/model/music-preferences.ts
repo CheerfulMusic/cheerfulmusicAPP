@@ -1,4 +1,4 @@
-import type {MusicCatalog,MusicPreferences,MusicRecipe} from '../api/music-settings'
+import type {MusicCatalog,MusicGroup,MusicOption,MusicPreferences,MusicRecipe} from '../api/music-settings'
 import type {Work} from '../../studio'
 import {splitStyle} from '../../agent/model/style-compiler'
 export function validMusicPreferences(value:unknown,catalog:MusicCatalog):value is MusicPreferences{
@@ -26,4 +26,28 @@ export function toggleMusicOption(current:MusicPreferences,catalog:MusicCatalog,
  else if(group.max===1)next=[option]
  else {if(values.length>=group.max)return null;next=[...values,option]}
  return {...current,recipeId:null,choices:{...current.choices,[groupId]:next}}
+}
+
+const primaryMusicGroups = ['genre', 'drumIntensity', 'tempo']
+
+export function musicChoiceGroups(groups: MusicGroup[]) {
+  const primary = primaryMusicGroups.map(id => groups.find(group => group.id === id)).filter(group => !!group)
+  const other = groups.filter(group => !primaryMusicGroups.includes(group.id) && group.id !== 'emotion')
+  return { primary, extra: [...groups.filter(group => group.id === 'emotion'), ...other] }
+}
+
+export function visibleGenreOptions(options: MusicOption[], selected: string[] = []) {
+  return options.filter(option => ['folk', 'pop', 'chinese', 'rap'].includes(option.id) || selected.includes(option.id))
+}
+
+export function automaticMusicOption(current: MusicPreferences, group: string): MusicPreferences {
+  return { ...current, recipeId: null, choices: { ...current.choices, [group]: [] } }
+}
+
+export function drumConflict({ choices }: MusicPreferences): string {
+  if (choices.drumIntensity?.includes('none') && choices.instruments?.includes('drums'))
+    return '无鼓与架子鼓冲突，请取消其中一项。'
+  if (choices.drumIntensity?.includes('heavy') && choices.exclude?.includes('no_heavy_drums'))
+    return '重鼓冲击与不要重鼓冲突，请取消其中一项。'
+  return ''
 }

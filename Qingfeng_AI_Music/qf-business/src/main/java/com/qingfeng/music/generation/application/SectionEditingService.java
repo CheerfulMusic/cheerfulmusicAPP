@@ -36,6 +36,7 @@ public final class SectionEditingService {
         }
     }
     public Context context(String owner,String work,String asset){
+        works.requireAdjustmentAccess(owner,work);
         works.get(owner,work);var audio=media.get(owner,work,asset);
         if(!audio.origin().equals("GENERATED"))return unavailable("局部改词目前仅支持本站生成的歌曲。");
         if(audio.finalizedTitle()!=null)return unavailable("此版本已定稿，请基于此版本新建草稿。");
@@ -55,6 +56,7 @@ public final class SectionEditingService {
     public List<SectionEditRepository.Item> list(String owner,String work){works.get(owner,work);return edits.list(work);}
     /** 只在明确提交时创建新歌词和新任务；事务内不调用供应商。 */
     public GenerationApi.Task submit(String owner,String work,Request request){
+        works.requireAdjustmentAccess(owner,work);
         return transactions.execute(tx->{
             var current=works.get(owner,work);
             if(request==null||request.requestKey()==null||!request.requestKey().matches("[0-9a-fA-F-]{36}")||request.sourceAssetId()==null)throw invalid();

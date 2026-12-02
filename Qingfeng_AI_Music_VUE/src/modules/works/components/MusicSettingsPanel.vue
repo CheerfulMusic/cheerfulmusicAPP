@@ -5,7 +5,7 @@ import { useCredits } from '../../../shared/credits/useCredits'
 import type { Work } from '../../studio'
 import type { GenerationTask, Revision } from '../api/detail'
 import { loadMusicCatalog, loadMusicSettings, loadTaskMusicSettings, musicBriefAvailable, previewWorkMusicSettings, suggestMusicBrief, type MusicCatalog, type MusicDirection, type MusicPreferences } from '../api/music-settings'
-import { legacyPreferences, toggleMusicOption, validMusicPreferences } from '../model/music-preferences'
+import { automaticMusicOption, drumConflict, musicChoiceGroups, legacyPreferences, toggleMusicOption, validMusicPreferences } from '../model/music-preferences'
 import type { ContinuationDraft } from '../model/song-finalization'
 import MusicPreferenceGroup from './MusicPreferenceGroup.vue'
 import RemakeLyricsEditor from './RemakeLyricsEditor.vue'
@@ -29,13 +29,14 @@ const aiAvailable = ref(false)
 const simplifying = ref(false)
 const suggestion = ref<{ original: string; text: string }>()
 
-const primaryGroupIds = ['genre', 'emotion', 'tempo']
-const primaryGroups = computed(() => catalog.value?.groups.filter(group => primaryGroupIds.includes(group.id)) ?? [])
-const extraGroups = computed(() => catalog.value?.groups.filter(group => !primaryGroupIds.includes(group.id)) ?? [])
+const groups = computed(() => musicChoiceGroups(catalog.value?.groups ?? []))
 const advancedSummary = computed(() => {
-  const labels = extraGroups.value.flatMap(group => group.options
-    .filter(option => prefs.value.choices[group.id]?.includes(option.id))
-    .map(option => locale.value === 'en' ? option.en : option.zh))
+  const labels = groups.value.extra.flatMap(group => {
+    const chosen = group.options
+      .filter(option => prefs.value.choices[group.id]?.includes(option.id))
+      .map(option => locale.value === 'en' ? option.en : option.zh)
+    return group.id === 'emotion' && chosen.length ? [t('已选情绪') + ' · ' + chosen.join(locale.value === 'en' ? ', ' : '、')] : chosen
+  })
   if (prefs.value.freeText.trim() || prefs.value.negativeText.trim()) labels.push(t('有补充要求'))
   return labels.join(' · ')
 })
@@ -83,8 +84,13 @@ watch([lyrics, prefs], () => {
 function choose(group: string, option: string) {
   if (!catalog.value) return
   const next = toggleMusicOption(prefs.value, catalog.value, group, option)
-  hint.value = next ? '' : '这个类别已选满，请先取消一个标签。'
-  if (next) prefs.value = next
+  hint.value = next ? drumConflict(next) : '这个类别已选满，请先取消一个标签。'
+  if (next && !hint.value) prefs.value = next
+}
+
+function resetGroup(group: string) {
+  prefs.value = automaticMusicOption(prefs.value, group)
+  hint.value = ''
 }
 
 function changeVoice(event: Event) {
@@ -192,22 +198,22 @@ onBeforeUnmount(() => {
         <h3 id="music-options-title">{{ t('音乐设置') }}</h3>
         <p v-if="loading" class="notice" role="status">{{ t('正在读取音乐选项…') }}</p>
         <fieldset v-if="catalog" class="music-preferences" :disabled="busy || loading">
+          <MusicPreferenceGroup v-for="group in groups.primary" :key="group.id" :group="group"
+            :selected="prefs.choices[group.id]" :disabled="busy" show-auto @reset="resetGroup" @choose="choose" />
           <label class="music-settings-voice">
-            {{ t('演唱声音') }}
+            {{ t('主唱声音') }}
             <select :value="prefs.vocalGender" @change="changeVoice">
               <option value="AUTO">{{ t('自动') }}</option>
               <option value="MALE">{{ t('男声') }}</option>
               <option value="FEMALE">{{ t('女声') }}</option>
             </select>
           </label>
-          <MusicPreferenceGroup v-for="group in primaryGroups" :key="group.id" :group="group"
-            :selected="prefs.choices[group.id]" :disabled="busy" @choose="choose" />
           <details class="music-settings-more">
             <summary>
               <strong>{{ t('更多音乐设置') }}</strong>
               <span v-if="advancedSummary">{{ advancedSummary }}</span>
             </summary>
-            <MusicPreferenceGroup v-for="group in extraGroups" :key="group.id" :group="group"
+            <MusicPreferenceGroup v-for="group in groups.extra" :key="group.id" :group="group"
               :selected="prefs.choices[group.id]" :disabled="busy" @choose="choose" />
             <label class="field">{{ t('其他需要避开的元素') }}<input v-model="prefs.negativeText" maxlength="200" :placeholder="t('例如：不要刺耳的高音')"></label>
             <label class="field">{{ t('补充音乐要求') }}<textarea v-model="prefs.freeText" maxlength="300" rows="3" :placeholder="t('例如：像平时聊天一样自然，人声突出，伴奏简单。')" /></label>

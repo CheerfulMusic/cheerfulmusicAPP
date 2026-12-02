@@ -28,6 +28,93 @@ class MusicSettingsIntegrationTest {
  MusicSettings.Preferences recipe(){var r=settings.catalog().recipes().get(0);return new MusicSettings.Preferences(1,r.id(),r.choices(),"FEMALE","人声突出，不要太悲伤","刺耳的高音");}
  record Fixture(String owner,WorkApi.Work work){}
  Fixture fixture(){String owner=identities.create().creatorId();return new Fixture(owner,works.create(owner,new WorkApi.Draft("妈妈","生日","一盏灯","谢谢你","温暖民谣","回家的灯")));}
+ @Test void everyCatalogOptionHasAnInstructionInTheCorrectChannel() {
+  int count = 0;
+  for (var group : settings.catalog().groups()) {
+   for (var option : group.options()) {
+    assertFalse(option.zh().isBlank() || option.en().isBlank() || option.prompt().isBlank(), option.id());
+    var direction = settings.preview(new MusicSettings.Preferences(1, null,
+        Map.of(group.id(), List.of(option.id())), "AUTO", "", ""));
+    var instruction = group.id().equals("exclude") ? direction.negativeTags() : direction.style();
+    assertTrue(instruction.contains(option.prompt()), group.id() + "/" + option.id());
+    count++;
+   }
+  }
+  assertEquals(53, count);
+ }
+
+ @Test void independentTempoAndDrumsSurviveCompilationAndWorkerSubmission() {
+  var f = fixture();
+  var selected = new MusicSettings.Preferences(1, null, Map.of("drumIntensity", List.of("none"),
+      "tempo", List.of("bright"), "instruments", List.of("guitar")), "FEMALE", "", "");
+  var saved = settings.save(f.owner(), f.work().id(), 0, selected);
+  var revision = lyrics.save(f.owner(), f.work().id(), saved.work().version(), "回家的灯", "灯在等你");
+  lyrics.confirm(f.owner(), f.work().id(), revision.id());
+  var task = generation.submit(f.owner(), f.work().id(), revision.id(), UUID.randomUUID().toString());
+  var worker = new GenerationWorker(executions, provider, url -> { throw new AssertionError(); },
+      (id, w, in) -> { throw new AssertionError(); }, java.time.Clock.fixed(task.createdAt().plusSeconds(6),
+      java.time.ZoneOffset.UTC), java.time.Duration.ofMinutes(2), 2).withSettings(settings);
+  try {
+   assertTrue(worker.runOnce());
+   var request = provider.received;
+   assertTrue(request.style().contains("percussion-free"));
+   assertTrue(request.style().contains("110-130 BPM"));
+   assertTrue(request.style().contains("lead instrument: acoustic guitar"));
+   assertEquals("drums, percussion", request.negativeTags());
+   assertEquals("FEMALE", request.vocalGender());
+  } finally {
+   worker.close();
+  }
+ }
+
+ @Test void drumConflictsAndCompatibleSoftKitAreHandledInPreviewAndCompilation() {
+  for (var choices : List.of(Map.of("drumIntensity",List.of("none"),"instruments",List.of("drums")),
+      Map.of("drumIntensity",List.of("heavy"),"exclude",List.of("no_heavy_drums")))) {
+   assertThrows(DomainException.class, () -> settings.preview(new MusicSettings.Preferences(1,null,choices,"AUTO","","")));
+  }
+  var choice = new MusicSettings.Preferences(1,null,Map.of("instruments",List.of("drums"),
+      "exclude",List.of("no_heavy_drums")),"AUTO","","");
+  var softKit = CreativeDirection.compile(fixture().work(), settings.preview(choice),
+      new CreativePlan("","Keep the vocal up front","","","","AUTO"));
+  assertTrue(softKit.style().contains("lead instrument: lightly played acoustic drums"));
+  assertEquals("heavy drums", softKit.negativeTags());
+  var slowAndStrong = settings.preview(new MusicSettings.Preferences(1,null,Map.of("tempo",List.of("slow"),
+      "drumIntensity",List.of("driving")),"AUTO","",""));
+  assertTrue(slowAndStrong.style().contains("65-80 BPM"));
+  assertTrue(slowAndStrong.style().contains("driving drum groove"));
+ }
+
+ @Test void compactStylePreservesDrumExclusionsTempoAndLeadInstrument() {
+  var f = fixture();
+  var choices = Map.of("drumIntensity",List.of("none"),"tempo",List.of("bright"),"instruments",List.of("guitar"));
+  var selected = new MusicSettings.Preferences(1,null,choices,"AUTO","x".repeat(200),"");
+  var revision = lyrics.save(f.owner(), f.work().id(), f.work().version(), "歌名", "灯在等你");
+  plans.save(f.work().id(), revision.id(), CreativePlan.sourceHash(f.work()),
+      new CreativePlan("r".repeat(510),"","","","","AUTO"));
+  var direction = settings.previewForWork(f.owner(),f.work().id(),selected);
+  assertTrue(direction.compilation().simplified());
+  assertTrue(direction.style().contains("No drums"));
+  assertTrue(direction.style().contains("110-130 BPM"));
+  assertTrue(direction.style().contains("lead instrument: Acoustic guitar"));
+  assertEquals("drums, percussion", direction.negativeTags());
+ }
+
+ @Test void choosingASoftKitOverridesTheExplosiveDrumsInTheRockPreset() {
+  var preset = InspirationMusicPresets.find("流行摇滚").orElseThrow();
+  var choices = new HashMap<>(preset.choices());
+  choices.put("exclude", List.of("no_heavy_drums"));
+  var direction = settings.preview(new MusicSettings.Preferences(1,null,choices,preset.voice(),preset.label(),""));
+  assertTrue(direction.style().contains("lightly played acoustic drums"));
+  assertFalse(direction.style().contains("explosive live drums"));
+  assertEquals("heavy drums", direction.negativeTags());
+ }
+
+ @Test void newDrumSelectionOverridesDrumFreePlanButKeepsOtherExclusions() {
+  var base = settings.preview(new MusicSettings.Preferences(1,null,Map.of("drumIntensity",List.of("heavy")),"AUTO","","rap"));
+  var previous = new CreativePlan("","","drums, percussion, harsh vocals","","","AUTO");
+  assertEquals("rap, harsh vocals", CreativeDirection.compile(fixture().work(),base,previous).negativeTags());
+ }
+
  @Test void switchingToAiRecommendedStyleKeepsTheStoryAndCanPrepareMusic(){
   var f=fixture();
   var selected=settings.save(f.owner(),f.work().id(),0,new MusicSettings.Preferences(1,null,Map.of("genre",List.of("rock")),"MALE","",""));

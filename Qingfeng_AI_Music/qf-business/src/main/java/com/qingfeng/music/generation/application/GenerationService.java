@@ -68,6 +68,7 @@ public class GenerationService implements GenerationApi {
   var w=works.get(owner,work);
   if(key==null||!key.matches("[0-9a-fA-F-]{36}"))throw new DomainException("INVALID_REQUEST_KEY","请提供有效的请求标识");
   var existing=repository.findRequest(work,key);if(existing.isPresent())return checkedReference(checked(existing.get(),revisionId),useReference);
+        works.requireAdjustmentAccess(owner,work);
   var revision=lyrics.get(owner,work,revisionId);
   var approval=com.qingfeng.music.credits.ConfirmedCreation.current();
   if(approval!=null)approval.checkTarget(owner,work,revisionId,w.version());

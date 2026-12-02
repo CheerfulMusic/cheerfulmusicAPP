@@ -34,6 +34,8 @@ class CreditSchemaRolloutConfigurationTest {
         var metadata = mock(DatabaseMetaData.class);
         when(connection.getMetaData()).thenReturn(metadata);
         when(metadata.getDatabaseProductName()).thenReturn(product);
+        // The active V45 fixture predates the optional V68 membership column.
+        when(metadata.getColumns(null,null,"p0_credit_batch","%")).thenReturn(mock(java.sql.ResultSet.class));
         when(db.execute(any(ConnectionCallback.class))).thenAnswer(call ->
             ((ConnectionCallback<?>) call.getArgument(0)).doInConnection(connection));
         when(db.queryForObject(CreditSchemaReadiness.INSTALLED_SQL, Integer.class)).thenReturn(0);

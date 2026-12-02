@@ -1,0 +1,129 @@
+package com.qingfeng.music.infrastructure.persistence.credits;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+/** Internal entry points for verified payments. All mutations run under the ledger's owner lock. */
+public final class MembershipCreditPeriods {
+    public enum Supplement { TOPUP, UPGRADE }
+
+    public record Period(String invoice, String subscription, String plan, Instant start, Instant end,
+                         long credits, long priceMinor, String currency) {
+        public Period {
+            checkKey(invoice, 120);
+            checkKey(subscription, 120);
+            checkKey(plan, 40);
+            if (currency == null || !currency.matches("[A-Z]{3}") || priceMinor <= 0 || credits <= 0
+                    || !start.isBefore(end) || start.getNano() % 1000 != 0 || end.getNano() % 1000 != 0)
+                throw new IllegalArgumentException("Invalid paid membership period");
+        }
+    }
+
+    private static final RowMapper<Period> PERIOD = (rs, n) -> new Period(rs.getString("invoice_ref"),
+        rs.getString("subscription_ref"), rs.getString("plan_code"), rs.getTimestamp("starts_at").toInstant(),
+        rs.getTimestamp("ends_at").toInstant(), rs.getLong("monthly_credits"), rs.getLong("price_minor"),
+        rs.getString("currency"));
+    private final JdbcFencedCreditsLedger ledger;
+    private final JdbcTemplate db;
+
+    MembershipCreditPeriods(JdbcFencedCreditsLedger ledger, JdbcTemplate db) {
+        this.ledger = ledger;
+        this.db = db;
+    }
+
+    private static void checkKey(String key, int max) {
+        if (key == null || key.isBlank() || key.length() > max) throw new IllegalArgumentException("Invalid membership key");
+    }
+
+    public Optional<Period> active(String owner) {
+        return db.query("""
+            SELECT * FROM membership_period WHERE owner_id=?
+            AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at
+            """, PERIOD, owner).stream().findFirst();
+    }
+
+    public void open(String owner, Period period) {
+        ledger.write(owner, () -> {
+            List<Period> existing = db.query("""
+                SELECT * FROM membership_period WHERE invoice_ref=? AND owner_id=? FOR UPDATE
+                """, PERIOD, period.invoice(), owner);
+            if (!existing.isEmpty()) {
+                if (!existing.get(0).equals(period)) throw new IllegalStateException("Conflicting membership invoice");
+                return;
+            }
+            db.update("""
+                INSERT INTO membership_subscription(subscription_ref,owner_id) VALUES(?,?)
+                ON DUPLICATE KEY UPDATE subscription_ref=membership_subscription.subscription_ref
+                """, period.subscription(), owner);
+            var start = Timestamp.from(period.start());
+            var end = Timestamp.from(period.end());
+            if (!db.queryForList("""
+                SELECT invoice_ref FROM membership_period WHERE owner_id=? AND starts_at<? AND ends_at>? FOR UPDATE
+                """, owner, end, start).isEmpty()) throw new IllegalStateException("Overlapping membership period");
+            db.update("""
+                INSERT INTO membership_period(invoice_ref,owner_id,subscription_ref,plan_code,starts_at,ends_at,
+                                              monthly_credits,price_minor,currency)
+                VALUES(?,?,?,?,?,?,?,?,?)
+                """, period.invoice(), owner, period.subscription(), period.plan(), start, end, period.credits(),
+                period.priceMinor(), period.currency());
+            grant(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits());
+        });
+    }
+
+    public void supplement(String owner, String invoice, Supplement kind, String order, long amount) {
+        checkKey(order, 120);
+        Objects.requireNonNull(kind);
+        if (amount <= 0) throw new IllegalArgumentException("Invalid membership credits");
+        ledger.write(owner, () -> {
+            String reference = "member:order:" + order;
+            var existing = db.queryForList("""
+                SELECT owner_id, membership_period_ref, source_type, original FROM p0_credit_batch WHERE reference=? FOR UPDATE
+                """, reference);
+            if (!existing.isEmpty()) {
+                var row = existing.get(0);
+                if (!owner.equals(row.get("owner_id")) || !invoice.equals(row.get("membership_period_ref"))
+                        || !kind.name().equals(row.get("source_type")) || amount != ((Number) row.get("original")).longValue())
+                    throw new IllegalStateException("Conflicting membership order");
+                return;
+            }
+            if (db.queryForList("""
+                SELECT invoice_ref FROM membership_period WHERE invoice_ref=? AND owner_id=?
+                AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at FOR UPDATE
+                """, invoice, owner).isEmpty()) throw new IllegalStateException("Membership period is not active");
+            grant(owner, invoice, kind.name(), order, amount);
+        });
+    }
+
+    public void creditPaidPack(String owner, String invoice, String order, long amount) {
+        checkKey(order, 36);
+        checkKey(invoice, 120);
+        if (amount <= 0) throw new IllegalArgumentException("Invalid member pack credits");
+        String reference = "payment:" + order;
+        ledger.write(owner, () -> {
+            if (db.queryForList("""
+                SELECT id FROM payment_order WHERE id=? AND creator_id=? AND topup_period_ref=? AND credits=?
+                FOR UPDATE
+                """, order, owner, invoice, amount).size() != 1)
+                throw new IllegalStateException("Member pack payment snapshot mismatch");
+            var existing = db.queryForList("SELECT owner_id,membership_period_ref,source_type,original FROM p0_credit_batch WHERE reference=? FOR UPDATE", reference);
+            if (existing.isEmpty()) {
+                ledger.insertPeriodCredit(owner, invoice, "TOPUP", order, amount, reference);
+                return;
+            }
+            var row = existing.get(0);
+            if (!owner.equals(row.get("owner_id")) || !invoice.equals(row.get("membership_period_ref"))
+                || !"TOPUP".equals(row.get("source_type")) || amount != ((Number)row.get("original")).longValue())
+                throw new IllegalStateException("Conflicting paid member pack");
+        });
+    }
+
+    private void grant(String owner, String invoice, String kind, String source, long amount) {
+        String reference = ("MONTHLY".equals(kind) ? "member:invoice:" : "member:order:") + source;
+        ledger.insertPeriodCredit(owner, invoice, kind, source, amount, reference);
+    }
+}

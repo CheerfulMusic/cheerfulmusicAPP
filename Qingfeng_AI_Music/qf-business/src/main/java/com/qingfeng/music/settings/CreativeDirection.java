@@ -27,7 +27,18 @@ public final class CreativeDirection {
         if(plan==null)plan=fallback(work);
         if(base!=null&&plan.requirements().isBlank()&&plan.suggestedArrangement().isBlank()&&plan.negativeTags().isBlank()&&"AUTO".equals(plan.vocalGender()))return base;
         String explicit=base==null?work.style():base.style();
-        String exclusions=uniqueExclusions(base==null?"":base.negativeTags(),plan.negativeTags());
+        String planExclusions = plan.negativeTags();
+        if (base != null && currentOverrides) {
+            var drums = base.preferences().choices().getOrDefault("drumIntensity", List.of());
+            if (!drums.isEmpty() && !drums.contains("none")) {
+                // A previous drum-free writing plan may echo these generated exclusions.
+                var outdated = new HashSet<>(List.of("drums", "percussion"));
+                if (drums.contains("heavy")) outdated.add("heavy drums");
+                planExclusions = String.join(", ", Arrays.stream(planExclusions.split("[,，;；\\n]"))
+                    .map(String::trim).filter(term -> !outdated.contains(term.toLowerCase(Locale.ROOT))).toList());
+            }
+        }
+        String exclusions=uniqueExclusions(base==null?"":base.negativeTags(),planExclusions);
         // 已明确排除的乐器不能仍作为默认主乐器提交；不强删包含段落变化的用户自由描述。
         if(base!=null){
             var remove=new HashSet<String>();
@@ -35,7 +46,9 @@ public final class CreativeDirection {
             String avoid=exclusions.toLowerCase(Locale.ROOT);
             for(String instrument:instruments){
                 String term=switch(instrument){case "guitar"->"acoustic guitar";case "piano"->"piano";case "drums"->"drums";default->instrument;};
-                if(avoid.contains(term)||avoid.contains(instrument))remove.add(term);
+                // A request to avoid heavy drums still allows a softly played drum kit.
+                String instrumentExclusions = instrument.equals("drums") ? avoid.replace("heavy drums", "") : avoid;
+                if(instrumentExclusions.contains(term)||instrumentExclusions.contains(instrument))remove.add(term);
             }
             // 只处理系统默认，不能通过字符串替换改写用户的自由输入。
             String marker="User directions take precedence: ";int split=explicit.indexOf(marker);

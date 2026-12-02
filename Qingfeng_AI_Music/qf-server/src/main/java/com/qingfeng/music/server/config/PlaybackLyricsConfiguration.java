@@ -36,10 +36,10 @@ public class PlaybackLyricsConfiguration {
     }
     @Bean PlaybackLyricsRepository playbackLyricsRepository(JdbcTemplate jdbc,PlatformTransactionManager manager,UsageBudget budget){var tx=new TransactionTemplate(manager);tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);return new JdbcPlaybackLyricsRepository(jdbc,tx,budget);}
     @Bean PlaybackLyricsService playbackLyricsService(MediaApi media,PlaybackLyricsRepository repository,LyricsTimingProvider provider,
-            Environment env,com.qingfeng.music.server.lyrics.LyricsPreparation preparation,UsageBudget budget){
+            Environment env,com.qingfeng.music.server.lyrics.LyricsPreparation preparation,UsageBudget budget, com.qingfeng.music.server.download.MusicMembershipAccess access){
         boolean writable=!env.acceptsProfiles(org.springframework.core.env.Profiles.of("sg-reader"));
         boolean useQueue=writable&&env.getProperty("qingfeng.lyrics.preparation.enabled",Boolean.class,false);
         return new PlaybackLyricsService(media,repository,provider,writable&&env.getProperty("qingfeng.lyrics.timing.enabled",Boolean.class,true),
-            (owner,source,key)->useQueue&&preparation.enqueueInteractive(owner,source,key,budget));
+            (owner,source,key)->useQueue&&preparation.enqueueInteractive(owner,source,key,budget),access::requireAdjustmentAccess);
     }
 }

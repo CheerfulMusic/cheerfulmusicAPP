@@ -11,6 +11,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Pure configuration and quote contracts; no database or Stripe requests. */
 class StripePaymentMethodsTest {
+    @Test void memberPackModePublishesOnlyTheTwoDollarPricesForSupportedWallets() {
+        var us=methods(wechat("US").withProperty("qingfeng.membership.packs-enabled","true"));
+        assertEquals(List.of(new BigDecimal("13.00"),new BigDecimal("26.00")),packages(entry(us,true,"wechat_pay")).stream()
+                .map(offer->offer.get("amount")).toList());
+        assertEquals(100,us.select("member-pack-100-USD-wechat_pay","wechat_pay").credits());
+        assertEquals("wechat_pay",StripePaymentMethods.checkoutMethodForStoredOffer("member-pack-200-USD-wechat_pay"));
+        assertThrows(ResponseStatusException.class,()->us.select("starter-USD","card"));
+        var gb=methods(wechat("GB").withProperty("qingfeng.membership.packs-enabled","true"));
+        assertEquals(false,entry(gb,true,"wechat_pay").get("enabled"));
+        assertTrue(packages(entry(gb,true,"wechat_pay")).isEmpty());
+        assertEquals(200,gb.select("member-pack-200-USD","apple_pay").credits());
+    }
+
     private static MockEnvironment wechat(String country) {
         return new MockEnvironment().withProperty("qingfeng.stripe.business-country", country)
             .withProperty("qingfeng.stripe.payment-methods.wechat-pay.enabled", "true");

@@ -19,7 +19,9 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
         if(capacity<MAX_AUDIO)throw new IllegalArgumentException("个人容量不能小于单文件上限");
         this.works=works;this.repository=repository;this.files=files;this.capacity=capacity;
     }
-    public Asset importAudio(String owner,String work,InputStream input){works.get(owner,work);return save(work,"IMPORTED",null,input);}
+    public Asset importAudio(String owner,String work,InputStream input){
+        works.requireAdjustmentAccess(owner,work);
+        works.get(owner,work);return save(work,"IMPORTED",null,input);}
     public String store(String task,String work,InputStream input){
         return storeCandidate(task,work,"primary",null,input);
     }
@@ -135,6 +137,7 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
     public boolean matchesGenerationRevision(String owner,String work,String asset,String revision){return generatedRevision(owner,work,asset).filter(revision::equals).isPresent();}
     public List<Asset> list(String owner,String work){works.get(owner,work);return repository.list(work);}
     public Asset saveNote(String owner,String work,String asset,String note,long version){
+        works.requireAdjustmentAccess(owner,work);
         works.get(owner,work);
         if(note==null||note.length()>500||version<0)throw new DomainException("INVALID_AUDIO_NOTE","备注最多 500 个字符。");
         if(!repository.saveNote(work,asset,note.strip(),version))throw new DomainException("AUDIO_NOTE_CONFLICT","备注已修改或版本已删除，请刷新后重试。");
@@ -142,6 +145,7 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
     }
     public void deleteVersion(String owner,String work,String asset){works.get(owner,work);find(work,asset);repository.deleteVersion(work,asset);}
     @Override public Asset finalizeVersion(String owner,String work,String id,int version,long workVersion,String title){
+        works.requireAdjustmentAccess(owner,work);
         works.get(owner,work);
         if (title==null || title.isBlank() || title.length()>100 || title.codePoints().anyMatch(Character::isISOControl))
             throw new DomainException("INVALID_SONG_FINALIZATION","请确认歌名，最多 100 个字符。");
@@ -153,7 +157,9 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
         return find(work,id).asset();
     }
     public Selection selection(String owner,String work){works.get(owner,work);var value=repository.selection(work);return new Selection(value.assetId(),value.version(),value.assetId()==null?null:find(work,value.assetId()).asset());}
-    public Selection select(String owner,String work,String asset,long version){works.get(owner,work);find(work,asset);if(!repository.select(work,asset,version))throw new DomainException("AUDIO_SELECTION_CONFLICT","当前歌曲版本已改变，请刷新后再选择。");return selection(owner,work);}
+    public Selection select(String owner,String work,String asset,long version){
+        works.requireAdjustmentAccess(owner,work);
+        works.get(owner,work);find(work,asset);if(!repository.select(work,asset,version))throw new DomainException("AUDIO_SELECTION_CONFLICT","当前歌曲版本已改变，请刷新后再选择。");return selection(owner,work);}
     public void keepOriginal(String owner,String work,String asset){works.get(owner,work);find(work,asset);repository.keepOriginal(work,asset);}
     public Content open(String owner,String work,String id){works.get(owner,work);return content(work,id);}
     @Override public Content openForSnapshot(String owner, String work, String id) {

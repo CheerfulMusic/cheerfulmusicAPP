@@ -36,20 +36,20 @@ class DownloadEntitlementsMySqlTest {
         String a=owner(30),b=owner(30),work=UUID.randomUUID().toString();
         var start=new CountDownLatch(1);var pool=Executors.newFixedThreadPool(8);var tasks=new ArrayList<Future<?>>();
         try {
-            for(int i=0;i<16;i++)tasks.add(pool.submit(()->{try{if(!start.await(10,TimeUnit.SECONDS))throw new IllegalStateException();downloads.unlock(a,work,audio());}catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}}));
+            for(int i=0;i<16;i++)tasks.add(pool.submit(()->{try{if(!start.await(10,TimeUnit.SECONDS))throw new IllegalStateException();downloads.unlock(a,work,"asset",audio());}catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}}));
             start.countDown();for(var task:tasks)task.get(20,TimeUnit.SECONDS);
-            downloads.unlock(b,work,audio());assertEquals(15,credits.balance(a));assertEquals(15,credits.balance(b));
+            downloads.unlock(b,work,"asset",audio());assertEquals(15,credits.balance(a));assertEquals(15,credits.balance(b));
             assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE entry_type='DEBIT' AND reference_id=?",Integer.class,DownloadEntitlements.reference(a,work)));
-            downloads.unlock(a,work,audio());assertEquals(15,credits.balance(a));
+            downloads.unlock(a,work,"asset",audio());assertEquals(15,credits.balance(a));
         } finally { pool.shutdownNow(); }
     }
     @Test void lowBalanceBrokenStreamAndTransactionRollbackNeverUnlock(){
         String a=owner(0),b=owner(20),work=UUID.randomUUID().toString();
-        assertThrows(DomainException.class,()->downloads.unlock(a,work,audio()));assertFalse(downloads.unlocked(a,work));
+        assertThrows(DomainException.class,()->downloads.unlock(a,work,"asset",audio()));assertFalse(downloads.unlocked(a,work,"asset"));
         var broken=new MediaApi.Content(1,"audio/mpeg","a.mp3",()->{throw new IOException();});
-        assertThrows(DomainException.class,()->downloads.unlock(b,work,broken));assertEquals(20,credits.balance(b));
-        assertThrows(IllegalStateException.class,()->new TransactionTemplate(manager).executeWithoutResult(tx->{downloads.unlock(b,work,audio());throw new IllegalStateException();}));
-        assertFalse(downloads.unlocked(b,work));assertEquals(20,credits.balance(b));
+        assertThrows(DomainException.class,()->downloads.unlock(b,work,"asset",broken));assertEquals(20,credits.balance(b));
+        assertThrows(IllegalStateException.class,()->new TransactionTemplate(manager).executeWithoutResult(tx->{downloads.unlock(b,work,"asset",audio());throw new IllegalStateException();}));
+        assertFalse(downloads.unlocked(b,work,"asset"));assertEquals(20,credits.balance(b));
     }
     @Test void giftPurchaseSurvivesRevocationAndDeletionWithoutExposingAnotherAsset() throws Exception {
         String author=owner(0),buyer=owner(25),other=owner(25),legacy=owner(25),work=UUID.randomUUID().toString(),asset=UUID.randomUUID().toString(),secondAsset=UUID.randomUUID().toString(),privateAsset=UUID.randomUUID().toString();

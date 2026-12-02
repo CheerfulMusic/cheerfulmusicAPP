@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import MonthlyMembership from './MonthlyMembership.vue'
 import { locale } from '../../../shared/i18n'
-import { currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
+import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
 import { accountState, refreshAccountState } from '../../../shared/identity/account-state'
 import { announceCreditsChanged } from '../../../shared/identity/credit-balance'
 import { logtoState, refreshLogtoState } from '../../../shared/identity/logto-state'
@@ -18,6 +19,8 @@ const en = computed(() => locale.value === 'en')
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const currency = ref<PaymentCurrency>('USD'), selected = ref(300), busy = ref(false), error = ref(''), paymentChoice = ref<PaymentChoice>('paypal')
 const loading = ref(true), paypalAvailable = ref(false), paypalCatalog = ref<CreditPack[]>([]), stripeCatalog = ref<StripeCatalog>({ enabled:false, packages:[] }), blocked = ref(false), balance = ref<number|null>(null), musicCost = ref<number|null>(null)
+const paypalQuote = ref<PaymentCatalog>()
+const perAudioDownload = ref(false)
 const lyricsRewriteCost = ref<number|null>(null), descriptionRewriteCost = ref<number|null>(null), downloadCost = ref<number|null>(null)
 const sdk = shallowRef<PaypalCheckout|null>(null)
 const paypalPreparing = ref(false)
@@ -37,7 +40,15 @@ const appleGuide = computed(() => applePayGuidance(environment.value, en.value))
 const alternatives = computed(() => methods.value.filter(method => method.id !== 'apple_pay' && method.enabled && method.packages.some(pack => selectableCreditPack(pack))))
 const currentMethod = computed(() => methods.value.find(method => method.id === paymentChoice.value))
 const provider = computed(() => paymentChoice.value === 'paypal' ? 'paypal' : 'stripe')
-const available = computed(() => provider.value === 'paypal' ? paypalAvailable.value : !!currentMethod.value?.enabled)
+const memberPackMode = computed(() => stripeCatalog.value.memberPacks === true || paypalQuote.value?.memberPacks === true)
+const topupPeriod = computed(() => provider.value === 'paypal' ? paypalQuote.value?.topupPeriod : stripeCatalog.value.topupPeriod)
+const periodDate = computed(() => topupPeriod.value ? new Date(topupPeriod.value.endsAt).toLocaleString(en.value ? 'en-US' : 'zh-CN', {dateStyle:'medium',timeStyle:'long'}) : '')
+const available = computed(() => {
+  const ready = provider.value === 'paypal' ? paypalAvailable.value : !!currentMethod.value?.enabled
+  if (!memberPackMode.value) return ready
+  const period = topupPeriod.value
+  return ready && !!period?.canBuy && quoteNow.value < Date.parse(period.salesUntil)
+})
 const catalog = computed(() => provider.value === 'paypal' ? paypalCatalog.value : currentMethod.value?.packages ?? [])
 const quoteNow = ref(Date.now())
 let quoteTimer: ReturnType<typeof setInterval> | undefined
@@ -52,10 +63,16 @@ const standardTiers = [
 const miniTier = { credits: 35, zh: '轻量套餐', en: 'MINI' }
 const miniAvailable = computed(() => paymentChoice.value === 'wechat_pay' && currency.value === 'CNY'
   && catalog.value.some(pack => pack.currency === 'CNY' && pack.credits === miniTier.credits))
-const tiers = computed(() => (miniAvailable.value ? [miniTier, ...standardTiers] : standardTiers).map(tier => {
+const tiers = computed(() => {
+  if (memberPackMode.value) {
+    const offers = catalog.value.filter(pack => pack.id.startsWith('member-pack-') && pack.currency === 'USD')
+    return offers.map(pack => ({credits:pack.credits, zh:'会员增量包', en:'Member credit pack', amount:pack.amount, real:true}))
+  }
+  return (miniAvailable.value ? [miniTier, ...standardTiers] : standardTiers).map(tier => {
   const real = catalog.value.find(pack => pack.currency === currency.value && pack.credits === tier.credits)
   return { ...tier, amount: real?.amount ?? null, real: !!real }
-}))
+  })
+})
 const currencyOptions = computed(() => provider.value === 'paypal'
   ? [{ currency:'USD' as const, enabled:true, reason:'' }]
   : currentMethod.value?.currencyOptions ?? [])
@@ -65,6 +82,10 @@ const validCost = (value: unknown): number|null => typeof value === 'number' && 
 const costLabel = (value: number|null) => value === null ? (en.value ? 'Price unavailable' : '价格暂不可用') : (en.value ? `${value} ${value === 1 ? 'credit' : 'credits'}` : `${value} 积分`)
 const price = computed(() => chosen.value?.amount.toFixed(2) ?? '—')
 function updateSelectedTier() {
+  if (memberPackMode.value) {
+    if (!tiers.value.some(tier => tier.credits === selected.value)) selected.value = tiers.value[0]?.credits ?? 100
+    return
+  }
   if (acceptancePack.value) selected.value = 1
   else if (selected.value === 1 || (selected.value === miniTier.credits && !miniAvailable.value)) selected.value = 300
 }
@@ -95,6 +116,14 @@ function availabilityMessage(reason?: string) {
   if (reason === 'ACCOUNT_COUNTRY_UNSUPPORTED') return en.value ? 'This payment method is not supported for the merchant account location.' : '当前商户账户地区暂不支持此支付方式。'
   if (reason === 'METHOD_METADATA_UNAVAILABLE') return en.value ? 'This payment method has not been confirmed available.' : '服务端尚未确认此支付方式可用。'
   return en.value ? 'Payments are not open yet. Server prices are shown for reference.' : '支付暂未开通，以下显示服务端报价。'
+}
+async function refreshMembershipBalance() {
+  announceCreditsChanged()
+  if (memberPackMode.value) { await refresh(); return }
+  try {
+    const credits = await requestJson<{ enabled: boolean; balance: number }>('app/credits')
+    if (credits.enabled) balance.value = credits.balance
+  } catch { balance.value = null }
 }
 function applyInitialSelection(owner: string) {
   if (initializedOwner === owner) return
@@ -136,12 +165,13 @@ async function refresh() {
     await ensureCreator(); await Promise.all([refreshAccountState().catch(() => undefined), refreshLogtoState().catch(() => undefined)])
     const owner = currentCreatorId()
     const [p,s,b] = await Promise.allSettled([
-      requestJson<PaymentCatalog>('app/paypal/catalog'),requestJson<StripeCatalog>('app/stripe/catalog'),requestJson<{enabled:boolean;balance:number;musicCost:number;lyricsCost?:number;rewriteCost?:number;downloadCost?:number}>('app/credits')
+      requestJson<PaymentCatalog>('app/paypal/catalog'),requestJson<StripeCatalog>('app/stripe/catalog'),requestJson<{enabled:boolean;balance:number;musicCost:number;lyricsCost?:number;rewriteCost?:number;downloadCost?:number;perAudioDownload?:boolean}>('app/credits')
     ])
     if(run!==refreshRun) return
     assertOwner(owner)
     if (loadedOwner.value!==owner) sdk.value=null
     loadedOwner.value=owner!
+    paypalQuote.value=p.status==='fulfilled'?p.value:undefined
     paypalAvailable.value=p.status==='fulfilled'&&p.value.enabled
     paypalCatalog.value=p.status==='fulfilled'?p.value.packages.filter(pack=>pack.currency==='USD'):[]
     stripeCatalog.value=s.status==='fulfilled'?s.value:{enabled:false,packages:[]}
@@ -157,9 +187,10 @@ async function refresh() {
       lyricsRewriteCost.value=validCost(b.value.lyricsCost)
       descriptionRewriteCost.value=validCost(b.value.rewriteCost)
       downloadCost.value=validCost(b.value.downloadCost)
+      perAudioDownload.value=b.value.perAudioDownload === true
       if(b.value.enabled) balance.value=b.value.balance
     }
-    if(signedIn.value && (paypalAvailable.value||methods.value.some(method => method.enabled))) {
+    if(signedIn.value && (memberPackMode.value||paypalAvailable.value||methods.value.some(method => method.enabled))) {
       const endpoints=['app/paypal/orders','app/stripe/orders','app/payments/orders']
       const histories=await Promise.allSettled(endpoints.map(url=>requestJson<{orders:(Omit<Order,'provider'> & {legacyReadOnly?:boolean})[]}>(url)))
       if(run!==refreshRun) return
@@ -265,16 +296,21 @@ async function checkout() {
   busy.value=true; error.value=''
   try {
     const owner=currentCreatorId(), pack=chosen.value
+    const periodRef = memberPackMode.value ? topupPeriod.value?.reference : undefined
+    if (memberPackMode.value && (!periodRef || !pack.id.startsWith('member-pack-') ||
+      !window.confirm(en.value
+        ? `Pay USD ${pack.amount.toFixed(2)} for ${pack.credits} credits? Unused credits expire on ${periodDate.value}.`
+        : `确认支付 ${pack.amount.toFixed(2)} 美元购买 ${pack.credits} 积分？未使用积分将于 ${periodDate.value} 随本期会员到期清零。`))) return
     assertOwner(loadedOwner.value)
     if(provider.value==='stripe') {
-      const order=await requestJson<{orderId:string;checkoutUrl:string}>('app/stripe/orders','POST',stripeOrderRequest(currentMethod.value,pack,currency.value),30000)
+      const order=await requestJson<{orderId:string;checkoutUrl:string}>('app/stripe/orders','POST',{...stripeOrderRequest(currentMethod.value,pack,currency.value),periodRef},30000)
       if(!owner || owner!==currentCreatorId()) throw new Error('identity changed')
       rememberOrder(owner,order.orderId,'stripe')
       window.location.assign(trustedCheckoutUrl(order.checkoutUrl,'stripe'))
       return
     }
     const createOrder=async () => {
-      const order=await requestJson<{orderId:string;checkoutUrl:string;paypalOrderId:string}>('app/paypal/orders','POST',{packageId:pack.id},30000)
+      const order=await requestJson<{orderId:string;checkoutUrl:string;paypalOrderId:string}>('app/paypal/orders','POST',{packageId:pack.id,periodRef},30000)
       if(!owner || owner!==currentCreatorId()) throw new Error('identity changed')
       rememberOrder(owner,order.orderId,'paypal')
       return order
@@ -285,7 +321,15 @@ async function checkout() {
     const url=new URL(order.checkoutUrl)
     if(url.protocol!=='https:' || !['www.paypal.com','www.sandbox.paypal.com'].includes(url.hostname) || url.username || url.password || url.port) throw new Error('invalid url')
     window.location.assign(url.href)
-  } catch { blocked.value=true; error.value=en.value?'We could not confirm the order. Check your account before trying again.':'订单状态暂时无法确认，请先到账号页核对，避免重复付款。' }
+  } catch (failure) {
+    if (memberPackMode.value && failure instanceof ApiError && [403,409].includes(failure.status)) {
+      await refresh()
+      error.value=en.value?'Membership and orders refreshed. Review the current period before checking out again.':'已刷新会员周期和订单。请核对当前到期时间及待支付订单后再购买。'
+    } else {
+      blocked.value=true
+      error.value=en.value?'We could not confirm the order. Check your account before trying again.':'订单状态暂时无法确认，请先到账号页核对，避免重复付款。'
+    }
+  }
   finally { busy.value=false }
 }
 function restoredPage(event: PageTransitionEvent) { if(event.persisted && !busy.value && !loading.value) void refresh() }
@@ -295,9 +339,17 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 <template>
   <div class="recharge">
     <div class="recharge-intro">
-      <div><p class="eyebrow">{{ en ? 'CREDITS FOR YOUR CREATIVITY' : '为每一个灵感，留一首歌' }}</p><h1>{{ en ? 'Recharge credits' : '充值创作积分' }}</h1><p>{{ en ? 'Choose a credit pack and turn your stories into songs.' : '选择适合你的积分套餐，让每个故事都有自己的旋律。' }}</p></div>
+      <div><p class="eyebrow">{{ en ? 'CREDITS FOR YOUR CREATIVITY' : '为每一个灵感，留一首歌' }}</p><h1>{{ memberPackMode ? (en ? 'Member credit packs' : '会员增量包') : (en ? 'Recharge credits' : '充值创作积分') }}</h1><p>{{ en ? 'Choose a credit pack and turn your stories into songs.' : '选择适合你的积分套餐，让每个故事都有自己的旋律。' }}</p></div>
       <div class="balance"><span>{{ en ? 'Available credits' : '当前可用积分' }}</span><strong>{{ balance === null ? '—' : balance }}</strong><small v-if="musicCost !== null">{{ en ? `${musicCost} credits per song generation` : `每次生成歌曲消耗 ${musicCost} 积分` }}</small></div>
     </div>
+    <MonthlyMembership v-if="signedIn" :key="currentCreatorId() ?? undefined" @paid="refreshMembershipBalance" />
+    <p v-if="memberPackMode" class="notice" data-testid="member-pack-period">
+      <template v-if="topupPeriod">
+        {{ en ? `Credits expire on ${periodDate} with your current paid period. Unused credits do not roll over. This is a one-time purchase.` : `增量包仅在本期有效，未使用积分将于 ${periodDate} 清零。增量包为单次付款，不会自动续购。` }}
+        <span v-if="quoteNow >= Date.parse(topupPeriod.salesUntil)">{{ en ? 'This checkout window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。' }}</span>
+      </template>
+      <template v-else>{{ en ? 'An active monthly membership is required to buy extra credits.' : '仅有效月会员可购买增量包。请先开通或续订会员。' }}</template>
+    </p>
     <div class="recharge-body">
       <div class="main-column">
         <section class="section methods">
@@ -314,7 +366,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
               <button v-for="option in currencyOptions" :key="option.currency" type="button" :data-currency="option.currency" :aria-pressed="currency===option.currency" :disabled="busy||!option.enabled" @click="selectCurrency(option.currency)">{{ option.currency }} {{ paymentCurrencySymbol(option.currency) }}</button>
             </div>
           </div>
-          <p v-if="paymentChoice==='wechat_pay' && currencyOptions.some(option=>option.currency==='USD'&&!option.enabled)" class="currency-note" data-testid="wechat-usd-unavailable">{{ en?'WeChat Pay in USD is not supported for this merchant account. Choose an available CNY or GBP quote instead.':'当前商户账户不支持微信美元付款，可选择已开放的人民币或英镑报价；美元套餐仍可使用银行卡或 Apple Pay。' }}</p>
+          <p v-if="paymentChoice==='wechat_pay' && currencyOptions.some(option=>option.currency==='USD'&&!option.enabled)" class="currency-note" data-testid="wechat-usd-unavailable">{{ memberPackMode ? (en?'WeChat Pay cannot process these USD packs for this merchant. Choose another available method.':'当前商户不支持微信美元付款，请选择其他已开放的方式。') : (en?'WeChat Pay in USD is not supported for this merchant account. Choose an available CNY or GBP quote instead.':'当前商户账户不支持微信美元付款，可选择已开放的人民币或英镑报价；美元套餐仍可使用银行卡或 Apple Pay。') }}</p>
           <div v-if="!available" class="notice">{{ loading ? (en?'Checking payment availability…':'正在检查支付状态…') : availabilityMessage(currentMethod?.reason) }}</div>
           <div v-if="acceptancePack" class="notice" data-testid="acceptance-offer">
             <strong>{{ en?'Temporary payment verification':'临时收款验收套餐' }}</strong>
@@ -328,11 +380,12 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
               <li>{{ en ? 'The first lyric generation for each song is free. Each successful music generation gives that song one more free lyric generation.' : '每首歌首次生成歌词免费；每成功生成一次音乐，该歌曲可再免费生成一次歌词。' }}</li>
               <li>{{ en ? 'Rewrite the whole song’s lyrics: ' : '整首歌词重写：' }}{{ costLabel(lyricsRewriteCost) }}{{ en ? ' each' : ' / 次' }}</li>
               <li>{{ en ? 'Generate music: ' : '生成音乐：' }}{{ costLabel(musicCost) }}{{ en ? ' each' : ' / 次' }}</li>
-              <li>{{ en ? 'First download of each work: ' : '每首作品首次下载：' }}{{ costLabel(downloadCost) }}{{ en ? '; later downloads of the same work are free.' : '；同一作品后续下载免费。' }}</li>
+              <li v-if="perAudioDownload">{{ en ? 'First download of each recording costs ' : '每个音频版本首次下载扣 ' }}{{ costLabel(downloadCost) }}{{ en ? '. Repeat downloads are free during an active membership.' : '；会员有效期内重复下载该版本免费。' }}</li>
+              <li v-else>{{ en ? 'First download of each work: ' : '每首作品首次下载：' }}{{ costLabel(downloadCost) }}{{ en ? '; later downloads of the same work are free.' : '；同一作品后续下载免费。' }}</li>
               <li>{{ en ? 'AI description rewrites: the first 5 each day are free, then ' : 'AI 改写描述：每天前 5 次免费，之后每次 ' }}{{ costLabel(descriptionRewriteCost) }}{{ en ? ' each. Selected lyric rewrites share this daily free allowance.' : '；歌词选段改写共用这 5 次免费额度。' }}</li>
             </ul>
           </div>
-          <div class="plans" :class="{ 'plans-four': miniAvailable }">
+          <div class="plans" :class="{ 'plans-four': miniAvailable || memberPackMode }">
             <button v-for="tier in tiers" :key="tier.credits" type="button" class="plan" :class="{selected:selected===tier.credits}" :aria-pressed="selected===tier.credits" :disabled="busy||!tier.real||!!acceptancePack" @click="selected=tier.credits">
               <span v-if="tier.credits === 300" class="badge">{{ en?'POPULAR':'热门选择' }}</span><span class="plan-name">{{ en ? tier.en : tier.zh }}</span><strong>{{ tier.credits }} <small>{{ en?'credits':'积分' }}</small></strong>
               <span class="plan-price">{{ tier.amount===null?'—':symbol+tier.amount.toFixed(2) }}</span><span v-if="tier.amount===null" class="quote-unavailable">{{ en?'No server quote':'暂无服务端报价' }}</span><span v-if="songCount(tier.credits) !== null" class="plan-info">{{ en?`About ${songCount(tier.credits)} song generations`:`约可生成 ${songCount(tier.credits)} 次歌曲` }}</span><span class="radio" aria-hidden="true"></span>
@@ -362,7 +415,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
         <p v-if="recoveryMessage" class="recovery-message" role="status">{{ recoveryMessage }}</p>
         <button v-if="props.embedded && available && !signedIn" type="button" class="pay-button" @click="emit('login')">{{ en?'Sign in to continue':'登录后继续' }}</button>
         <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
-        <button v-else type="button" class="pay-button" :disabled="!available || !chosen || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?(en?'Payment coming soon':'支付暂未开通'):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Continue with Stripe':'使用银行卡支付') }}</button>
+        <button v-else type="button" class="pay-button" :disabled="!available || !chosen || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?(memberPackMode&&!topupPeriod?(en?'Active membership required':'需有效会员'):(en?'Payment coming soon':'支付暂未开通')):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Continue with Stripe':'使用银行卡支付') }}</button>
         <p v-if="blocked" class="warning">{{ en?'An order needs checking. Resolve it before purchasing again.':'有订单需要核对，处理完成后可继续付款。' }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
         <p v-if="error" class="warning" role="alert">{{ error }}</p>
       </aside>

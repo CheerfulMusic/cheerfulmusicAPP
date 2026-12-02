@@ -4,7 +4,7 @@ import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import { t } from '../../../shared/i18n'
 import { loadCredits } from '../../../shared/identity/credit-balance'
 
-export interface DownloadStatus { unlocked: boolean; price: number }
+export interface DownloadStatus { unlocked: boolean; price: number; perAudio?: boolean }
 export async function downloadStatus(path: string): Promise<DownloadStatus> {
   await ensureCreator()
   return requestJson<DownloadStatus>(path)
@@ -50,7 +50,8 @@ async function startDownload(path: string, url: string, filename: string): Promi
     const owner = currentCreatorId()
     const status = await requestJson<DownloadStatus>(path)
     sameAccount(owner)
-    const prompt = path.startsWith('public/gifts/')
+    const prompt = status.perAudio ? t('首次下载这个音频版本需 {price} 积分。会员期内重复下载本版本免费。确认解锁？', { price: status.price })
+      : path.startsWith('public/gifts/')
       ? t('首次下载此作品需 {price} 积分，同一作品已分享给你的其他版本可免费下载。确认解锁？', { price: status.price })
       : t('首次下载此作品需 {price} 积分，解锁后可免费下载此作品的其他版本。确认解锁？', { price: status.price })
     if (!status.unlocked && status.price > 0 && !window.confirm(prompt)) return false

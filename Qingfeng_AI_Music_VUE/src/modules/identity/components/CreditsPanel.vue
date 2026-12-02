@@ -107,9 +107,9 @@ async function load() {
         for (const id of pending) {
           const existing = unresolved.find(order => order.orderId === id)
           try {
-            const result = await requestJson<{orderId:string;status:string;credits:number;amount?:number;currency?:string;packageId?:string;paymentMethod?:Order['paymentMethod'];paymentReviewRequired?:boolean}>(`${base}/${encodeURIComponent(id)}`)
+            const result = await requestJson<Omit<Order,'provider'>>(`${base}/${encodeURIComponent(id)}`)
             if (currentCreatorId() !== creatorId || result.orderId !== id) throw new Error('Identity or order changed')
-            const updated: Order = {...existing, orderId:id, status:result.status as Order['status'], credits:result.credits, paymentReviewRequired:result.paymentReviewRequired ?? existing?.paymentReviewRequired, ...(result.amount !== undefined && result.currency ? {amount:result.amount,currency:result.currency} : {}), ...(result.packageId ? {packageId:result.packageId} : {}), ...(result.paymentMethod ? {paymentMethod:result.paymentMethod} : {}), provider}
+            const updated: Order = {...existing, ...result, provider}
             recent = mergeOrderHistory(recent, [updated])
             if (!isPendingOrder(updated.status)) { paid.push(id); if (result.status === 'PAID') paidAny = true }
             else stillPending = true
@@ -299,7 +299,7 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
           <span>{{ t('订单') }}</span><span>{{ t('金额') }}</span><span>{{ t('状态') }}</span><span>{{ t('操作') }}</span>
         </div>
         <ul class="orders"><li v-for="order in visibleOrders" :key="orderKey(order)">
-          <div v-if="ordersOnly" class="order-title"><strong>{{ t('积分充值') }}</strong><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
+          <div v-if="ordersOnly" class="order-title"><strong>{{ t(order.topupEndsAt ? '会员增量包' : '积分充值') }}</strong><span v-if="order.topupEndsAt">{{ t('积分到期时间') }} · {{ orderTime(order.topupEndsAt) }}</span><span v-if="order.lateTopupReceipt">{{ t(order.topupRefundStatus === 'REFUNDED' ? '已核实全额退款' : order.topupRefundStatus === 'PARTIAL' ? '已核实部分退款，剩余款项待核对' : '此款在原周期结束后确认，请凭订单号查询退款处理。') }}</span><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
           <div v-else><strong>{{ t(order.paymentReviewRequired ? '待核对' : orderStatus(order.status)) }}</strong> · {{ providerName(order) }}<template v-if="order.credits != null"> · {{ order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
           <div v-if="ordersOnly || orderAmount(order)" class="order-amount"><span v-if="ordersOnly" class="order-mobile-label">{{ t('金额') }}</span>{{ orderAmount(order) || '—' }}<span v-if="order.paymentMethod==='wechat_pay' && !ordersOnly"> · {{ t('微信支付') }}</span></div>
           <div v-if="ordersOnly" class="order-badge" :data-tone="orderBadge(order).tone">{{ t(orderBadge(order).label) }}</div>

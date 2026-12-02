@@ -10,11 +10,11 @@ import org.springframework.web.bind.annotation.*;
 public class PayPalPaymentController {
     private final PayPalPaymentService service;
     public PayPalPaymentController(PayPalPaymentService service){this.service=service;}
-    public record OrderRequest(String packageId){}
+    public record OrderRequest(String packageId,String periodRef){ public OrderRequest(String packageId){this(packageId,null);} }
     public record RecoveryRequest(String paypalOrderId){}
     @GetMapping("/api/app/paypal/catalog") public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal principal){return service.catalog(principal);}
     @GetMapping("/api/app/paypal/sdk-config") public Map<String,Object> sdkConfig(){return service.sdkConfig();}
-    @PostMapping("/api/app/paypal/orders") public Map<String,Object> create(@AuthenticationPrincipal CreatorPrincipal principal,@RequestBody OrderRequest req){return service.create(principal.id(),req.packageId());}
+    @PostMapping("/api/app/paypal/orders") public Map<String,Object> create(@AuthenticationPrincipal CreatorPrincipal principal,@RequestBody OrderRequest req){return service.create(principal.id(),req.packageId(),req.periodRef());}
     @GetMapping("/api/app/paypal/orders") public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal principal){return service.orders(principal.id());}
     @GetMapping("/api/app/paypal/orders/{id}") public Map<String,Object> order(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id){return service.order(principal.id(),id);}
     @PostMapping("/api/app/paypal/orders/{id}/close") public Map<String,Object> close(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id){return service.close(principal.id(),id);}
