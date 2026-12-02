@@ -128,6 +128,7 @@ export type SubmissionComparison = {
   previousRevision: number; previousDraft: DistributionDraft; coverChanged: boolean; evidenceChanged: boolean
   previousCover: boolean; previousEvidence: boolean
 }
+export type DistributionLyrics = { status: string; canPrepare: boolean; downloadUrl: string | null }
 export type Distribution = {
   id: string; userId: string; revision: number; payment: string; review: Review; stage: DistributionStage | null
   fundsForDelivery?: boolean
@@ -190,6 +191,8 @@ export interface OperationsClient {
   saveChannels(revision: number, channels: Channel[]): Promise<ChannelSettings>
   distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>
   distributionOrder(id: string): Promise<Distribution>
+  distributionLyrics?(id: string, submission: number): Promise<DistributionLyrics>
+  prepareDistributionLyrics?(id: string, submission: number): Promise<DistributionLyrics>
   reviewDistribution(id: string, revision: number, decision: ReviewDecision): Promise<Distribution>
   updateDelivery(id: string, revision: number, platform: string, update: DeliveryUpdate): Promise<Distribution>
   recordDeliveryReceipt(id: string, revision: number, platform: string, receipt: string, internalNote: string): Promise<Distribution>
