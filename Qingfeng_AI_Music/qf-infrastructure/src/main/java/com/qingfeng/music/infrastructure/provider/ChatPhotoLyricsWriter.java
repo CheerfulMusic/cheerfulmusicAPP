@@ -4,6 +4,7 @@ import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.lyrics.application.CantonesePhotoLyrics;
 import com.qingfeng.music.lyrics.application.LyricsWriter;
 import com.qingfeng.music.lyrics.application.PhotoLyricsWriter;
+import com.qingfeng.music.lyrics.application.LyricsStructure;
 import com.qingfeng.music.work.api.WorkApi;
 import java.io.IOException;
 import java.net.URI;
@@ -106,7 +107,8 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
     }
 
     @Override
-    public LyricsWriter.Draft write(WorkApi.Work work, String language, List<byte[]> photos, LyricsWriter.Direction direction) {
+    public LyricsWriter.Draft write(WorkApi.Work work, String language, List<byte[]> photos, LyricsWriter.Direction direction,
+                                    LyricsStructure structure) {
         long deadline = LyricsQualityReview.deadline();
         boolean cantonese = CantonesePhotoLyrics.requested(language);
         String modelLanguage = cantonese ? "custom:香港粤语口语" : language;
@@ -119,7 +121,7 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             content.add(Map.of("type", "image_url", "image_url",
                 Map.of("url", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(photo))));
         }
-        String prompt = LyricsWritingPrompt.system(modelLanguage) + PHOTO_BRIEF + DEFAULT_STRUCTURE.instruction()
+        String prompt = LyricsWritingPrompt.system(modelLanguage) + PHOTO_BRIEF + structure.instruction()
             + (cantonese ? CANTONESE_BRIEF : "");
         try {
             var response = LyricsHttpTransport.post(client, endpoint, key, requestBody(prompt, content, 3800, true),
@@ -138,7 +140,7 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             }
             var draft = OpenAiLyricsWriter.parseSong(LyricsWritingPrompt.jsonObject(outputText(response.body())), true, source, direction.vocalGender());
             String refinement = cantonese ? CANTONESE_REFINEMENT : LyricsWritingPrompt.refinement(modelLanguage);
-            return refine(draft, refinement, material, deadline);
+            return refine(draft, refinement, material, structure, deadline);
         } catch (HttpTimeoutException timeout) {
             throw new DomainException("LYRICS_PROVIDER_TIMEOUT", "等待照片歌词结果超时，请先查看原请求进度。");
         } catch (IOException network) {
@@ -151,11 +153,12 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
         }
     }
 
-    private LyricsWriter.Draft refine(LyricsWriter.Draft draft, String prompt, Map<String, String> material, long deadline)
+    private LyricsWriter.Draft refine(LyricsWriter.Draft draft, String prompt, Map<String, String> material,
+                                      LyricsStructure structure, long deadline)
             throws IOException, InterruptedException {
         var originalMaterial = new LinkedHashMap<>(material);
         originalMaterial.put("photoSummary", draft.plan().photoSummary());
-        originalMaterial.put("revisionInstructions", DEFAULT_STRUCTURE.instruction());
+        originalMaterial.put("revisionInstructions", structure.instruction());
         String context = json.writeValueAsString(Map.of(
             "originalMaterial", originalMaterial, "candidate", LyricsQualityReview.candidate(draft)));
         String body = requestBody(prompt, context, 4000, false);

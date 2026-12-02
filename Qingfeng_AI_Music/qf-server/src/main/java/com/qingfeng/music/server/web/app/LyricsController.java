@@ -3,6 +3,7 @@ import com.qingfeng.music.lyrics.api.LyricLanguage;
 import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.lyrics.application.LyricsCompositionService;
 import com.qingfeng.music.lyrics.application.LyricsStructure;
+import com.qingfeng.music.lyrics.application.PhotoLyricsWriter;
 import com.qingfeng.music.lyrics.application.LyricLineRewriteService;
 import com.qingfeng.music.lyrics.application.LyricRhymePreview;
 import com.qingfeng.music.lyrics.application.LyricSelectionRewriteService;
@@ -104,19 +105,28 @@ public class LyricsController {
  public Object composePhoto(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
      @RequestParam @PositiveOrZero long workVersion, @RequestParam UUID requestKey,
      @RequestParam @Size(max=LyricLanguage.MAX_LENGTH) @Pattern(regexp=LyricLanguage.REGEX) String language,
+     @RequestParam(required=false) String templateId,
+     @RequestParam(defaultValue="false") boolean chorusFirst,
+     @RequestParam(required=false) List<String> customSections,
      @RequestParam(name="photo", required=false) List<MultipartFile> photo,
      @RequestParam(name="photos", required=false) List<MultipartFile> photos,
      @RequestHeader(value="Prefer",required=false) String prefer) {
+     var structure = new LyricsStructure(templateId == null ? PhotoLyricsWriter.DEFAULT_STRUCTURE.templateId() : templateId,
+             chorusFirst, customSections);
+     var command = composer.photoCommand(workVersion, language, structure);
      var images = PhotoLyricsImage.jpegs(photo,photos);
-     var intent=List.of(workVersion,language,images.stream().map(CreationQuotes::digest).toList());
-     return quotes.execute(CreationQuotes.Action.PHOTO,creator.id(),work,requestKey.toString(),intent,
-             () -> submitPhoto(creator,work,workVersion,requestKey,language,images,prefer));
+     var digests = images.stream().map(CreationQuotes::digest).toList();
+     // Keep existing quotes and request keys valid for the original photo default.
+     var intent = PhotoLyricsWriter.DEFAULT_STRUCTURE.equals(structure) ? List.of(workVersion, language, digests)
+             : List.of(workVersion, language, digests, structure);
+     return quotes.execute(CreationQuotes.Action.PHOTO, creator.id(), work, requestKey.toString(), intent,
+             () -> submitPhoto(creator, work, requestKey.toString(), command, images, prefer));
  }
- private Object submitPhoto(CreatorPrincipal creator,String work,long workVersion,UUID requestKey,String language,List<byte[]> images,String prefer) {
+ private Object submitPhoto(CreatorPrincipal creator, String work, String key, LyricsCompositionService.Command command,
+                            List<byte[]> images, String prefer) {
      if (capacity != null)
-         return queuedResponse(capacity.submit(creator.id(), work, requestKey.toString(),
-             composer.photoCommand(workVersion, language), images), prefer);
-     return ResponseEntity.ok(composer.composePhoto(creator.id(),work,workVersion,requestKey.toString(),language,images));
+         return queuedResponse(capacity.submit(creator.id(), work, key, command, images), prefer);
+     return ResponseEntity.ok(composer.composePhoto(creator.id(), work, key, command, images));
  }
  private DeferredResult<ResponseEntity<?>> queuedResponse(LyricsCapacityHandler.Submission submission, String prefer) {
      if ("respond-async".equalsIgnoreCase(prefer))

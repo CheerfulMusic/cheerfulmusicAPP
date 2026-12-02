@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import LyricLanguagePicker from '../components/LyricLanguagePicker.vue'
+import LyricsTemplatePicker from '../../works/components/LyricsTemplatePicker.vue'
+import { normalizeLyricsStructure, type LyricsStructure } from '../../works/model/lyrics-structure'
 import { lyricLanguageError, selectedLyricLanguage } from '../../../shared/i18n/lyric-language'
 import { lyricFailureMessage, lyricNewRequestConfirmation, lyricOutcomeUnknownMessage } from '../../works/model/lyric-recovery'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -20,6 +22,7 @@ interface PhotoDraft {
   key: string
   note: string
   language: string
+  structure?: LyricsStructure
   submitted: boolean
 }
 
@@ -30,6 +33,8 @@ const photos = ref<{ file: File; preview: string }[]>([])
 const preparing = ref(false)
 const note = ref('')
 const language = ref<string>(locale.value)
+const defaultStructure = { templateId: 'ABCD', chorusFirst: false } as const satisfies LyricsStructure
+const structure = ref<LyricsStructure>({ ...defaultStructure })
 const ready = ref(false)
 const busy = ref(false)
 const checking = ref(false)
@@ -88,6 +93,7 @@ function restore() {
     locked.value = true
     note.value = saved.note
     language.value = saved.language
+    structure.value = normalizeLyricsStructure(saved.structure ?? defaultStructure)
     needsCheck.value = saved.submitted
   } catch { /* A corrupt browser draft does not block creation. */ }
 }
@@ -211,7 +217,8 @@ async function submit(startNew = false) {
       draft.submitted = false
       outcomeUnknown.value = false
     }
-    draft ??= { id: crypto.randomUUID(), key: crypto.randomUUID(), note: note.value.trim(), language: requestedLanguage, submitted: false }
+    draft ??= { id: crypto.randomUUID(), key: crypto.randomUUID(), note: note.value.trim(), language: requestedLanguage,
+      structure: normalizeLyricsStructure(structure.value), submitted: false }
     locked.value = true
     remember()
     const work = await saveWork({ recipient: '', occasion: '', story: draft.note, message: '',
@@ -220,7 +227,7 @@ async function submit(startNew = false) {
     draftWorkId.value = work.id
     draft.submitted = true
     remember()
-    const revision = await generatePhotoLyrics(work.id, work.version, draft.key, draft.language, files)
+    const revision = await generatePhotoLyrics(work.id, work.version, draft.key, draft.language, files, draft.structure ?? defaultStructure)
     await openLyrics(revision.id, work.id, draft.language)
     if (alive && draft) needsCheck.value = true
   } catch (cause) {
@@ -319,6 +326,9 @@ onBeforeUnmount(() => {
             :placeholder="t('例如：这是我第一次看海。')"/>
         </label>
         <LyricLanguagePicker v-model="language" :disabled="busy || locked" />
+        <div>
+          <LyricsTemplatePicker v-model="structure" :disabled="busy || locked || preparing || checking" />
+        </div>
         <div class="photo-inspiration">
           <div class="photo-inspiration-heading">
             <NavIcon name="create"/>
