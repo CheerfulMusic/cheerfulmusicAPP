@@ -50,9 +50,12 @@ public class MediaController {
   try(var input=file.getInputStream()){return media.importAudio(creator.id(),work,input);}
  }
  @GetMapping("/{asset}") public ResponseEntity<Resource> audio(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset,@RequestParam(defaultValue="false") boolean download,@RequestHeader(value="Range",required=false) String range,@RequestParam(required=false) String downloadName){
-  downloads.requireMember(creator.id());
-  if(download){String owner=downloads.verifiedOwner(creator);if(!downloads.unlocked(owner,work,asset))throw new com.qingfeng.music.common.exception.DomainException("DOWNLOAD_LOCKED","请先解锁下载。");}
-  // Protected recordings use the authenticated range endpoint so each new request checks the paid period.
+  if(download){
+   downloads.requireMember(creator.id());
+   String owner=downloads.verifiedOwner(creator);
+   if(!downloads.unlocked(owner,work,asset))throw new com.qingfeng.music.common.exception.DomainException("DOWNLOAD_LOCKED","请先解锁下载。");
+  }
+  // Under membership pricing, private playback keeps checking ownership at the origin on each range request.
   if(!download&&!downloads.memberPricing()&&signer.enabled())try{var location=signer.audio(media.locate(creator.id(),work,asset).storageKey());if(location.isPresent())return AudioResponse.redirect(location.get());}catch(RuntimeException ignored){/* fail-closed：回退原中转，由 open() 重新执行完整授权 */}
   var content=media.open(creator.id(),work,asset);
   return AudioResponse.from(content,download,range,download?downloadFilename(downloadName,content.contentType()):null);

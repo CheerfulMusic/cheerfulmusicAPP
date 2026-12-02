@@ -64,7 +64,7 @@ class MemberMusicEntitlementsIntegrationTest {
             """,UUID.randomUUID().toString(),work,hash,asset);
         return token;
     }
-    @Test void recordedWorksAndSharedFilesFollowThePaidPeriod() throws Exception {
+    @Test void ownersListenForFreeWhileEditingAndDownloadsFollowThePaidPeriod() throws Exception {
         // This profile uses the V44 base schema. The fenced-ledger suite also runs the V69 chain on MySQL.
         db.execute("CREATE TABLE membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))");
         String owner=account(),buyer=account();
@@ -73,7 +73,17 @@ class MemberMusicEntitlementsIntegrationTest {
         var work=works.create(owner,draft);
         works.update(owner,work.id(),work.version(),draft);
         String first=media.importAudio(owner,work.id(),wav()).id();
-        membershipRequired(()->audio.audio(principal,work.id(),first,false,"bytes=0-1"));
+        long balanceBeforePreview=credits.balance(owner);
+        var preview=audio.audio(principal,work.id(),first,false);
+        assertEquals(200,preview.getStatusCode().value());
+        assertTrue(preview.getHeaders().getContentDisposition().isInline());
+        try(var stream=preview.getBody().getInputStream()){
+            assertArrayEquals(wav().readAllBytes(),stream.readAllBytes());
+        }
+        assertEquals(balanceBeforePreview,credits.balance(owner));
+        assertEquals("WORK_NOT_FOUND",assertThrows(DomainException.class,
+                ()->audio.audio(new CreatorPrincipal(buyer),work.id(),first,false,"bytes=0-1")).code());
+        membershipRequired(()->audio.audio(principal,work.id(),first,true));
         membershipRequired(()->media.saveNote(owner,work.id(),first,"note",0));
         membershipRequired(()->works.update(owner,work.id(),works.get(owner,work.id()).version(),draft));
         membershipRequired(()->audio.unlockDownload(principal,work.id(),first));
@@ -83,10 +93,19 @@ class MemberMusicEntitlementsIntegrationTest {
         String second=media.importAudio(owner,work.id(),wav()).id();
         credits.credit(owner,80,"owner-credit");
         assertEquals(19,audio.downloadStatus(principal,work.id(),first).price());
+        assertEquals("DOWNLOAD_LOCKED",assertThrows(DomainException.class,
+                ()->audio.audio(principal,work.id(),first,true)).code());
         audio.unlockDownload(principal,work.id(),first);
         assertEquals(61,credits.balance(owner));
         assertFalse(audio.downloadStatus(principal,work.id(),second).unlocked());
         expire(owner);
+        var resumed=audio.audio(principal,work.id(),second,false,"bytes=8-11");
+        assertEquals(206,resumed.getStatusCode().value());
+        assertEquals("bytes 8-11/48",resumed.getHeaders().getFirst("Content-Range"));
+        try(var stream=resumed.getBody().getInputStream()){
+            assertArrayEquals("WAVE".getBytes(StandardCharsets.US_ASCII),stream.readAllBytes());
+        }
+        assertEquals(61,credits.balance(owner));
         membershipRequired(()->audio.audio(principal,work.id(),first,true));
         activate(owner);
         assertTrue(audio.downloadStatus(principal,work.id(),first).unlocked());

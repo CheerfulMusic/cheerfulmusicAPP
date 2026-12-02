@@ -99,13 +99,13 @@ async function saveTitle() {
   <section id="song-result" class="song-result" tabindex="-1" :aria-label="t('歌曲试听')">
     <div class="song-result-art">
       <img :src="cover||defaultCover()" :alt="t('歌曲封面')">
-      <button class="result-play" :disabled="memberMusicLocked" :aria-label="player.current?.id===asset.id&&(player.playing||player.starting)?t('暂停'):t('试听歌曲')" @click="play">
+      <button class="result-play" :aria-label="player.current?.id===asset.id&&(player.playing||player.starting)?t('暂停'):t('试听歌曲')" @click="play">
         <span aria-hidden="true"><PlaybackIcon :playing="player.current?.id===asset.id&&(player.playing||player.starting)"/></span>
       </button>
       <button type="button" class="cover-change" :disabled="memberMusicLocked" aria-haspopup="dialog" @click="$emit('cover')">{{ t('更换封面') }}</button>
     </div>
     <div class="song-result-copy">
-      <p v-if="memberMusicLocked" role="status">{{ t('试听、调整和下载自己的音乐需要有效月会员。') }} <a href="/recharge">{{ t('查看月会员') }}</a></p>
+      <p v-if="memberMusicLocked" role="status">{{ t('自己的歌曲可免费试听。调整或下载歌曲需要有效月会员。') }} <a href="/recharge">{{ t('查看月会员') }}</a></p>
       <span class="completion-label">{{ t(draft ? '待定稿 · 仅自己可见' : asset.finalizedTitle ? '已定稿' : asset.origin==='GENERATED' ? '你的专属歌曲，完成了。' : '你的音乐礼物，准备好了。') }}</span>
       <div v-if="!editingTitle" class="song-title-row">
         <h2>{{ versionTitle }}</h2>
