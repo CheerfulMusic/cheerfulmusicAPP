@@ -109,6 +109,26 @@ public final class LyricsPreparation {
         return true;
     }
     private static String key(String asset) { return "asset:"+asset; }
+    /** Explicit staff requests share the durable automatic queue and its system budget. */
+    public boolean canEnqueueRecording(String work, String asset) {
+        if (!schemaAvailable() || !visible(work, asset)) return false;
+        var source = timelines.source(work, asset);
+        if (source.isEmpty() || source.get().audioUrl() == null) return false;
+        boolean nativeTiming = source.get().providerTaskId() != null && original.isConfigured()
+                && original.supportsQueue(source.get().provider());
+        boolean fallback = transcriptionFallback && transcription.isConfigured();
+        if (!nativeTiming && !fallback) return false;
+        var timeline = timelines.find(asset);
+        return (timeline.isEmpty() || timeline.get().status().equals("NOT_REQUESTED"))
+                && db.queryForList("SELECT source_key FROM lyrics_preparation_job WHERE source_key=?", key(asset)).isEmpty();
+    }
+    public boolean enqueueRecording(String work, String asset) {
+        if (!canEnqueueRecording(work, asset)) return false;
+        var source = timelines.source(work, asset).orElseThrow();
+        String task = source.providerTaskId() != null && original.isConfigured() && original.supportsQueue(source.provider())
+                ? source.providerTaskId() : null;
+        return enqueue(key(asset), asset, work, null, source.audioUrl(), task);
+    }
     public static String sampleKey(String sample) {
         var song=RecommendationSamples.playbackSong(sample).orElseThrow();
         String object=RecommendationSamples.objectKey(song.audio().substring("/media/".length())).orElseThrow();

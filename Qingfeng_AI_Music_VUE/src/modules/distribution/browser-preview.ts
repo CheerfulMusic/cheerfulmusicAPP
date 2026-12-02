@@ -2,6 +2,7 @@ import { ApiError } from '../../shared/http/api-client'
 import { locale } from '../../shared/i18n'
 import type { Catalog, Draft, Order, Recording } from './api'
 import { artistProfileLink } from './artist-profiles'
+import { releaseAiUses } from './ai-contributions'
 import { domesticPlatforms, overseasPlatforms } from './platforms'
 import { serviceAgreementVersion, serviceAuthorizationVersion } from './service-agreement'
 
@@ -152,7 +153,7 @@ export const browserDistributionApi = {
         paymentTermsVersion: termsVersion,
         draft: { title: recording.title, artist: '', language: '', genre: '', lyricist: '', composer: '', explicit: null,
           requestedDate: '', applicant: '', email: '', country: '', rights: '', coverRights: '', recordingOwner: '',
-          compositionOwner: '', aiUses: [], authorizationVersion: '', applicantGender: '',
+          compositionOwner: '', aiUses: releaseAiUses([]), authorizationVersion: '', applicantGender: '',
           hasArtistProfiles: null, artistProfileUrls: {} },
         cover: { name: locale.value === 'en' ? 'Sample artwork' : '示例封面' }, evidence: null, reviewNote: null,
         events: [{ type: 'CREATED', at: createdAt }], createdAt,
@@ -170,21 +171,24 @@ export const browserDistributionApi = {
     if (Object.entries(artistProfileUrls).some(([id, url]) =>
       !order.platforms.some(platform => platform.id === id) || (url.trim() && !artistProfileLink(url))))
       throw error('请核对所选发行平台和艺人主页链接。', 'Check the selected platforms and artist profile links.')
-    order.draft = { ...draft, aiUses: [...draft.aiUses], artistProfileUrls }
+    order.draft = { ...draft, aiUses: releaseAiUses(draft.aiUses), artistProfileUrls }
     order.revision++
   }),
   submit: (id: string, revision: number) => edit(id, ({ order }) => {
     if (order.review === 'SUBMITTED' && order.revision === revision + 1) return
     editable(order, revision)
     const draft = order.draft
+    if (draft.applicantGender !== 'male' && draft.applicantGender !== 'female')
+      throw error('请选择申请人性别。', 'Select the applicant’s gender.')
     const required = [draft.title, draft.artist, draft.language, draft.genre, draft.applicant, draft.email, draft.country,
       draft.rights, draft.coverRights, draft.recordingOwner, draft.compositionOwner]
-    if (required.some(value => !value.trim()) || draft.explicit === null || draft.authorizationVersion !== catalog.authorizationVersion)
+    if (required.some(value => !value.trim()) || draft.authorizationVersion !== catalog.authorizationVersion)
       throw error('请补全资料并确认发行授权。', 'Complete the details and confirm the authorization.')
     if (draft.hasArtistProfiles && !Object.values(draft.artistProfileUrls ?? {}).some(artistProfileLink))
       throw error('请至少填写一个艺人主页链接。', 'Enter at least one artist profile link.')
     if ((draft.rights !== 'owned' || draft.coverRights === 'licensed') && !order.evidence)
       throw error('请添加授权证明。', 'Add proof of rights.')
+    order.draft = { ...draft, aiUses: releaseAiUses(draft.aiUses) }
     order.review = 'SUBMITTED'
     order.revision++
     order.events.push({ type: 'SUBMITTED', at: new Date().toISOString() })

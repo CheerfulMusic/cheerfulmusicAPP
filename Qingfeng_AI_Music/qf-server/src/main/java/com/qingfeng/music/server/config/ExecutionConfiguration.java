@@ -21,12 +21,14 @@ public class ExecutionConfiguration {
             com.qingfeng.music.infrastructure.persistence.usage.JdbcUsageBudget budget,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.lyrics.LyricsPreparation> lyrics,
+            org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.summit.SummitRewards> summitRewards,
             org.springframework.core.env.Environment env,
             @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts){
         var repository = new MyBatisExecutionRepository(mapper).shareVocalAccountLimits(!extraAccounts.isBlank())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
                 .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits).withWorkflowEvents(events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
         coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
+        repository.withCompletedMusic(task -> summitRewards.getObject().musicCompleted(task));
         if(env.getProperty("qingfeng.lyrics.preparation.enabled",Boolean.class,false)
                 &&env.getProperty("qingfeng.lyrics.preparation.scheduler-enabled",Boolean.class,false)
                 &&env.getProperty("qingfeng.lyrics.timing.enabled",Boolean.class,true)
@@ -65,7 +67,7 @@ public class ExecutionConfiguration {
             @Value("${qingfeng.generation.max-query-failures:6}") int queryFailures,
             @Value("${qingfeng.generation.max-in-flight:100}") int maxInFlight,
             @Value("${qingfeng.generation.poll-seconds:10}") long pollSeconds,
-            @Value("${qingfeng.generation.archive-prefetch-workers:0}") int prefetchWorkers,
+            @Value("${qingfeng.generation.archive-prefetch-workers:1}") int prefetchWorkers,
             @Value("${qingfeng.media.staging-directory:./data/staging}") String stagingDirectory) throws java.io.IOException {
         var worker = new GenerationWorker(repository, provider, downloader, archive, Clock.systemUTC(), Duration.ofMinutes(2), 5)
                 .withSectionEdits(edits).withSettings(settings).withCandidates(candidates).withAudioReferences(audioReferences)

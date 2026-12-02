@@ -86,7 +86,9 @@
 .distribution-error, .distribution-feedback { margin: 12px 0; padding: 9px 11px; border-radius: 7px; font-size: 13px; }
 .distribution-error { color: #912e20; background: #fff0eb; }
 .distribution-feedback { color: #215e41; background: #edf8ef; }
-.distribution-list-entry { display: grid; grid-template-columns: 59px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--release-line); text-decoration: none; }
+.distribution-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; border-bottom: 1px solid var(--release-line); }
+.distribution-list-entry { display: grid; grid-template-columns: 59px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 11px 0; text-decoration: none; }
+.distribution-list-cancel { color: var(--release-red); white-space: nowrap; }
 .distribution-page a.distribution-list-entry { color: var(--release-ink); }
 .distribution-detail-hero { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(150px, 1fr); gap: 18px; margin-bottom: 14px; }
 .distribution-progress { display: grid; align-content: center; gap: 3px; padding-left: 18px; border-left: 1px solid var(--release-line); }
@@ -110,6 +112,8 @@
   .distribution-track label { grid-template-columns: 18px 39px minmax(0, 1fr); gap: 6px; }
   .distribution-track img { width: 39px; height: 35px; }
   .distribution-fields { grid-template-columns: minmax(0, 1fr); }
+  .distribution-list > li { grid-template-columns: minmax(0, 1fr); }
+  .distribution-list-cancel { justify-self: end; margin-bottom: 10px; }
   .distribution-list-entry { grid-template-columns: 48px minmax(0, 1fr) auto; }
   .distribution-list-entry img { width: 48px; }
   .distribution-list-entry .distribution-status { grid-column: 2; grid-row: 2; justify-self: start; }

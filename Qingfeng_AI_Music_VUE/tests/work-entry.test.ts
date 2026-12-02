@@ -91,12 +91,14 @@ it.each([{mode:'custom'},{revision:'photo-lyrics',language:'zh-CN'}])('loads the
  api.audio.mockResolvedValue([first])
  api.selection.mockResolvedValue({asset:first,version:1})
  api.tasks.mockResolvedValue([{id:'task-a',status:'SAVING',previewAssetId:first.id,errorCode:'AUDIO_ARCHIVE_FAILED'}])
- await vi.advanceTimersByTimeAsync(8000);await flush()
+ await vi.advanceTimersByTimeAsync(1999);await flush()
+ expect(visible('#song-result')).toBe(false)
+ await vi.advanceTimersByTimeAsync(1);await flush()
  expect(visible('#song-result')).toBe(true)
  expect(document.body.textContent).toContain('首版可试听，正在恢复保存其余版本')
  expect(document.body.textContent).not.toContain('仅重试保存音频')
  api.tasks.mockResolvedValue([{id:'task-a',status:'FAILED',previewAssetId:first.id,errorCode:'AUDIO_ARCHIVE_FAILED'}])
- await vi.advanceTimersByTimeAsync(8000);await flush()
+ await vi.advanceTimersByTimeAsync(2000);await flush()
  expect(visible('#song-result')).toBe(true)
  const retry=[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='仅重试保存音频')!
  api.retryArchive.mockResolvedValue(undefined)
@@ -211,6 +213,22 @@ it('keeps the published version when submitting a new version privately',async()
  expect(api.paid).toHaveBeenCalledExactlyOnceWith('work-a','lyrics-a',expect.any(String),{scope:'private'},false)
  expect(api.publish).not.toHaveBeenCalled()
  expect(document.querySelector('#song-result')?.textContent).toContain('已公开 · 广场和歌手主页')
+})
+
+it.each(['SAVING', 'FAILED'])('can finalize the archived first recording when the task is %s', async status => {
+ const recording = {...audio, generationTaskId:'photo-task', versionNumber:1, finalizationRequired:true}
+ api.audio.mockResolvedValue([recording])
+ api.selection.mockResolvedValue({asset:recording,version:1})
+ api.tasks.mockResolvedValue([{id:'photo-task', status, previewAssetId:recording.id, revisionId:confirmed.id,
+   title:confirmed.title, errorCode:status==='FAILED'?'AUDIO_ARCHIVE_FAILED':null}])
+ api.revision.mockResolvedValue(confirmed)
+
+ mount(); await flush()
+ const button = document.querySelector<HTMLButtonElement>('.finalize-result')!
+ expect(button.disabled).toBe(false)
+ button.click()
+ await flush()
+ expect(document.querySelector<HTMLDialogElement>('dialog[aria-labelledby="finalize-song-heading"]')?.open).toBe(true)
 })
 
 it('confirms the exact version, then resumes a separate draft from that recording',async()=>{

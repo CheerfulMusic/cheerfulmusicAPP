@@ -65,6 +65,7 @@ class DistributionCreatorHttpTest {
         assertEquals(596, order.platforms().stream().filter(item -> item.id().equals("spotify")).findFirst().orElseThrow().usdPriceMinor());
         assertEquals("CNY", order.currency());
         assertEquals(3, order.platforms().size());
+        assertEquals(List.of("writing", "voice", "production"), order.draft().aiUses());
         assertEquals(order.id(), order(send(owner, "POST", ROOT + "/orders", spec)).id());
         assertEquals(409, send(owner, "POST", ROOT + "/orders", Map.of("requestKey", key, "workId", work.id(),
                 "assetId", imported.id(), "platforms", List.of("amazon"), "termsVersion", DistributionService.TERMS)).statusCode());
@@ -78,10 +79,11 @@ class DistributionCreatorHttpTest {
         assertEquals(paid.revision(), paidB.get().revision());
         assertEquals(DistributionOrder.Payment.SIMULATED_PAID, paid.payment());
         assertEquals(409, send(owner, "POST", path + "/cancel-payment", null).statusCode());
+        paid = uploadArtwork(owner, path, paid.revision());
 
-        var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", false,
+        var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", null,
                 "", "Applicant", "artist@example.com", "CN", "licensed", "owned", "Applicant", "Applicant",
-                List.of("production"), DistributionService.AUTHORIZATION, "undisclosed", true,
+                List.of("writing", "voice", "production", "artwork"), DistributionService.AUTHORIZATION, "female", true,
                 Map.of("spotify", "https://open.spotify.com/artist/test-artist"));
         var invalidProfile = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
         invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of("kugou", "https://www.kugou.com/singer/test")));
@@ -91,7 +93,10 @@ class DistributionCreatorHttpTest {
         invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of()));
         var incomplete = order(send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", invalidProfile)));
         assertTrue(send(owner, "POST", path + "/submit", Map.of("revision", incomplete.revision())).body().contains("至少一个"));
-        var saved = order(send(owner, "PUT", path + "/draft", Map.of("revision", incomplete.revision(), "draft", draft)));
+        var partialAiUses = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
+        partialAiUses.putArray("aiUses").add("artwork");
+        var saved = order(send(owner, "PUT", path + "/draft", Map.of("revision", incomplete.revision(), "draft", partialAiUses)));
+        assertEquals(List.of("writing", "voice", "production", "artwork"), saved.draft().aiUses());
         assertEquals(draft, order(send(owner, "GET", path, null)).draft());
         assertEquals(409, send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", draft)).statusCode());
         assertEquals(400, send(owner, "POST", path + "/submit", Map.of("revision", saved.revision())).statusCode());
@@ -100,7 +105,18 @@ class DistributionCreatorHttpTest {
         assertEquals(404, send(other, "GET", path + "/files/EVIDENCE", null).statusCode());
         assertEquals("attachment; filename=\"authorization.pdf\"", send(owner, "GET", path + "/files/EVIDENCE", null)
                 .headers().firstValue("Content-Disposition").orElseThrow());
-        var submit = Map.of("revision", proof.revision());
+        long revision = proof.revision();
+        for (String gender : List.of("", "other", "undisclosed")) {
+            var draftWithGender = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
+            draftWithGender.put("applicantGender", gender);
+            var editable = order(send(owner, "PUT", path + "/draft", Map.of("revision", revision, "draft", draftWithGender)));
+            revision = editable.revision();
+            var rejected = send(owner, "POST", path + "/submit", Map.of("revision", revision));
+            assertEquals(400, rejected.statusCode());
+            assertTrue(rejected.body().contains("请选择申请人性别"));
+        }
+        var ready = order(send(owner, "PUT", path + "/draft", Map.of("revision", revision, "draft", draft)));
+        var submit = Map.of("revision", ready.revision());
         var submitA = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/submit", submit));
         var submitB = CompletableFuture.supplyAsync(() -> postOrder(owner, path + "/submit", submit));
         var submitted = submitA.get();
@@ -202,6 +218,17 @@ class DistributionCreatorHttpTest {
         var request = HttpRequest.newBuilder(uri(path)).header("X-XSRF-TOKEN", browser.csrf())
                 .header("Content-Type", "multipart/form-data; boundary=proof").POST(HttpRequest.BodyPublishers.ofString(body)).build();
         return order(browser.client().send(request, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    private DistributionOrder uploadArtwork(Browser browser, String path, long revision) throws Exception {
+        var image = new java.awt.image.BufferedImage(3000, 3000, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var png = new java.io.ByteArrayOutputStream(); javax.imageio.ImageIO.write(image, "png", png); image.flush();
+        var body = new java.io.ByteArrayOutputStream();
+        body.writeBytes("--art\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cover.png\"\r\nContent-Type: image/png\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+        body.writeBytes(png.toByteArray()); body.writeBytes("\r\n--art--\r\n".getBytes(StandardCharsets.UTF_8));
+        return order(browser.client().send(HttpRequest.newBuilder(uri(path + "/files/COVER?revision=" + revision))
+                .header("X-XSRF-TOKEN", browser.csrf()).header("Content-Type", "multipart/form-data; boundary=art")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString()));
     }
 
     private DistributionOrder postOrder(Browser browser, String path, Object body) {

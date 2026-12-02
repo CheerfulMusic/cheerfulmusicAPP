@@ -15,6 +15,7 @@ export type AssetStatus = {
 }
 export type SongStorage = { audio: AssetStatus; cover: AssetStatus | null; checkedAt: string }
 export type SongUpload = { uploadId: string; file: File; title: string; artist: string; lyrics: string }
+export type SongUploadProgress = number | 'sending' | 'processing' | 'confirming'
 export const trackSources: Record<Ref['source'], string> = { SAMPLE: '站内样曲', PUBLIC_RELEASE: '公开作品', UPLOADED: '运营上传' }
 export type Layout = { enabled: boolean; items: Ref[]; publicItems?: Ref[] | null }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
@@ -30,7 +31,7 @@ export type FrontPublication =
   | { status: 'loaded'; version: number; count: number; enabled: boolean }
   | { status: 'fallback' | 'invite-required' | 'unavailable' }
 
-export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean }
+export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean; canRedeemSummitRewards?: boolean }
 export type SongMetricSource = 'RELEASE' | 'SHARE' | 'SAMPLE' | 'UPLOAD'
 export type SongCounts = { plays: number; likes: number }
 export type SongMetric = { source: SongMetricSource; id: string; title: string; ownerId: string | null; artist: string
@@ -127,6 +128,7 @@ export type SubmissionComparison = {
   previousRevision: number; previousDraft: DistributionDraft; coverChanged: boolean; evidenceChanged: boolean
   previousCover: boolean; previousEvidence: boolean
 }
+export type DistributionLyrics = { status: string; canPrepare: boolean; downloadUrl: string | null }
 export type Distribution = {
   id: string; userId: string; revision: number; payment: string; review: Review; stage: DistributionStage | null
   fundsForDelivery?: boolean
@@ -137,14 +139,25 @@ export type Distribution = {
   history: DistributionAudit[]
 }
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
+export type PendingTextReview = {
+  id: string; owner: string; target: string; version: number; text: string; createdAt: string; labels?: string
+  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION'
+}
 export type PendingImageReview = {
   id: string; owner: string; target: string; createdAt: string; labels?: string
   kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
 }
 export interface OperationsClient {
   access?: AccessClient
+  summitRewards?: {
+    overview(): Promise<SummitRewardOverview>
+    lookup(code: string): Promise<SummitReward>
+    redeem(rewardId: string, code: string, requestId: string): Promise<SummitReward>
+  }
   session(): Promise<Employee>
   logout(): Promise<void>
+  textReviews?(): Promise<PendingTextReview[]>
+  decideTextReview?(id: string, approve: boolean, note: string): Promise<void>
   imageReviews?(): Promise<PendingImageReview[]>
   imageReviewPreview?(id: string): string
   decideImageReview?(id: string, approve: boolean, note: string): Promise<void>
@@ -160,7 +173,7 @@ export interface OperationsClient {
   placements(): Promise<Placement[]>
   search(query: string, placement?: string): Promise<Track[]>
   resolve(refs: Ref[]): Promise<Track[]>
-  uploadSong?(song: SongUpload): Promise<Track>
+  uploadSong?(song: SongUpload, progress: (state: SongUploadProgress) => void, retry: boolean): Promise<Track>
   uploadCarouselImage(file: File, purpose?: 'track-cover'): Promise<string>
   carouselImageUrl(id: string): string
   save(key: string, version: Version, layout: Layout): Promise<Placement>
@@ -178,6 +191,8 @@ export interface OperationsClient {
   saveChannels(revision: number, channels: Channel[]): Promise<ChannelSettings>
   distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>
   distributionOrder(id: string): Promise<Distribution>
+  distributionLyrics?(id: string, submission: number): Promise<DistributionLyrics>
+  prepareDistributionLyrics?(id: string, submission: number): Promise<DistributionLyrics>
   reviewDistribution(id: string, revision: number, decision: ReviewDecision): Promise<Distribution>
   updateDelivery(id: string, revision: number, platform: string, update: DeliveryUpdate): Promise<Distribution>
   recordDeliveryReceipt(id: string, revision: number, platform: string, receipt: string, internalNote: string): Promise<Distribution>
@@ -275,4 +290,13 @@ export interface AccessClient {
   saveEmployee(value: AccessEmployee, login: StaffLogin, newPassword?: string): Promise<AccessEmployee>
   saveRole(value: AccessRole): Promise<AccessRole>
   audit(page: number): Promise<AuditPage>
+}
+
+export type SummitReward = {
+  state: 'AWARDED' | 'CLAIMED' | 'SOLD_OUT'
+  id: string; badgeNumber: string; workId: string; songTitle: string
+  awardedAt: string; claimedAt: string | null; claimedBy: string | null; claimOpen: boolean
+}
+export type SummitRewardOverview = {
+  capacity: number; issued: number; pending: number; claimed: number; remaining: number; rewards: SummitReward[]
 }

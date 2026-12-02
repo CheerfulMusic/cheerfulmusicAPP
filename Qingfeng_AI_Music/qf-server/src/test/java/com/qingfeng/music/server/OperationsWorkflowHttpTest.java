@@ -86,6 +86,27 @@ class OperationsWorkflowHttpTest {
         registry.add("qingfeng.video.ffmpeg", () -> System.getenv().getOrDefault("QF_EDITORIAL_TEST_FFMPEG", "ffmpeg"));
     }
 
+    @Test void employeeSampleAudioUsesTheSignedMediaPath() throws Exception {
+        var staff = loginStaff();
+        var csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        for (String id : List.of("family", "vocal-zou-le-na-me-yuan", "prayer-beneath-the-stars", "nyc-summit-avenue-at-4-am")) {
+            String path = "/api/admin/catalog/samples/" + id + "/audio";
+            var resolved = ok(send(staff, "POST", "/api/admin/catalog/resolve",
+                    List.of(Map.of("source", "SAMPLE", "id", id, "version", 0)), "X-CSRF-TOKEN", csrf));
+            assertEquals(path, resolved.get(0).path("audio").asText());
+            var search = ok(get(staff, "/api/admin/catalog/tracks?q=" + id
+                    + (id.startsWith("nyc-summit-") ? "&placement=summit.new-york" : "")));
+            assertEquals(path, search.get(0).path("audio").asText());
+            var response = get(staff, path);
+            assertEquals(302, response.statusCode(), response.body());
+            assertTrue(location(response).startsWith("https://cdn.example.test/qingfeng/recommendation-samples/"));
+            assertTrue(location(response).contains("?auth_key="));
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+            assertEquals(401, get(browser(), path).statusCode());
+        }
+        assertEquals(404, get(staff, "/api/admin/catalog/samples/not-a-song/audio").statusCode());
+    }
+
     @Test void employeeSampleCoversUseTheSignedMediaPath() throws Exception {
         var staff = loginStaff();
         var csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
@@ -390,7 +411,7 @@ class OperationsWorkflowHttpTest {
             if (!trackId.startsWith("nyc-summit-")) break;
             assertFalse(song.path("artist").asText().isBlank());
             String prefix = "/media/recommendations/" + trackId;
-            assertTrue(song.path("audio").asText().matches(prefix + "-[a-f0-9]{12}-original\\.mp3"));
+            assertEquals("/api/admin/catalog/samples/" + trackId + "/audio", song.path("audio").asText());
             assertTrue(song.path("cover").asText().matches(prefix + "(?:-artwork)?-[a-f0-9]{12}-cover\\.jpg"));
             originalRefs.add(song.path("ref"));
         }
@@ -604,6 +625,11 @@ class OperationsWorkflowHttpTest {
         var last = Map.of("source", "SAMPLE", "id", "prayer-beneath-the-stars", "version", 0, "artwork", "prayer");
         var baseline = Map.of("enabled", true, "items", List.of(first, middle, last));
         ok(send(staff, "POST", key + "/import", Map.of("expectedDraftRevision", 0, "layout", baseline), "X-CSRF-TOKEN", csrf));
+        var preview = ok(get(staff, key + "/publication-check?expectedDraftRevision=1&expectedPublishedVersion=0"));
+        assertEquals("/api/admin/catalog/samples/vocal-zou-le-na-me-yuan/audio",
+                preview.path("invited").path("entries").get(0).path("audio").asText());
+        assertEquals("/api/admin/catalog/samples/prayer-beneath-the-stars/audio",
+                preview.path("invited").path("entries").get(2).path("audio").asText());
         assertTrue(ok(get(visitor, PUBLIC)).path("discover.carousel").isMissingNode());
         String upload = "/api/admin/carousel/banner-images";
         String publicImage = "/api/public/editorial/banner-images/";
@@ -640,6 +666,56 @@ class OperationsWorkflowHttpTest {
         assertEquals("slot-0", restored.get(1).path("ref").path("artwork").asText());
         assertEquals(404, get(visitor, publicImage + desktop).statusCode());
         assertEquals(404, get(visitor, publicImage + mobile).statusCode());
+    }
+
+    @Test void releaseArtworkUsesTheConfirmedCropAndTheSameBytesForReviewDownloadAndZip() throws Exception {
+        var creator = browser();
+        String csrf = ok(get(creator, "/api/public/csrf")).path("token").asText();
+        String owner = ok(send(creator, "POST", "/api/public/session", Map.of(), "X-XSRF-TOKEN", csrf)).path("creatorId").asText();
+        var work = works.create(owner, new WorkApi.Draft("", "", "", "", "", "Artwork flow"));
+        var asset = media.importAudio(owner, work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+        jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
+        var started = ok(send(creator, "POST", DISTRIBUTION, Map.of("requestKey", UUID.randomUUID().toString(),
+                "workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify"), "termsVersion", DistributionService.TERMS), "X-XSRF-TOKEN", csrf));
+        String id = started.path("id").asText(), path = DISTRIBUTION + "/" + id;
+        var paid = ok(send(creator, "POST", path + "/simulate-payment", null, "X-XSRF-TOKEN", csrf));
+        var tiny = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_RGB);
+        var tinyBytes = new ByteArrayOutputStream(); ImageIO.write(tiny, "png", tinyBytes); tiny.flush();
+        var low = ok(uploadBanner(creator, path + "/files/COVER?revision=" + paid.path("revision").asLong(), tinyBytes.toByteArray(), csrf));
+        assertEquals(1024, low.path("cover").path("width").asInt());
+        assertEquals(400, send(creator, "POST", path + "/submit", Map.of("revision", low.path("revision").asLong()), "X-XSRF-TOKEN", csrf).statusCode());
+        var image = new BufferedImage(4000, 3000, BufferedImage.TYPE_INT_RGB);
+        var g = image.createGraphics(); g.setColor(java.awt.Color.RED); g.fillRect(0, 0, 4000, 3000);
+        g.setColor(java.awt.Color.BLUE); g.fillRect(1000, 0, 3000, 3000); g.dispose();
+        var original = new ByteArrayOutputStream(); ImageIO.write(image, "png", original); image.flush();
+        String upload = path + "/files/COVER?revision=" + low.path("revision").asLong();
+        assertEquals(400, uploadBanner(creator, upload + "&cropX=999999&cropY=0&cropSize=3000", original.toByteArray(), csrf).statusCode());
+        var cropped = ok(uploadBanner(creator, upload + "&cropX=1000&cropY=0&cropSize=3000", original.toByteArray(), csrf));
+        assertEquals(3000, cropped.path("cover").path("width").asInt());
+        var delivery = creator.send(HttpRequest.newBuilder(uri(path + "/files/COVER")).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, delivery.statusCode());
+        var artwork = ImageIO.read(new ByteArrayInputStream(delivery.body()));
+        assertEquals(3000, artwork.getWidth()); assertEquals(3000, artwork.getHeight());
+        assertTrue(new java.awt.Color(artwork.getRGB(20, 20)).getBlue() > 240); artwork.flush();
+        String hash = com.qingfeng.music.distribution.DistributionArtwork.digest(delivery.body());
+        assertArrayEquals(original.toByteArray(), jdbc.queryForObject("SELECT original_data FROM distribution_cover_source WHERE order_id=? AND delivery_digest=?", byte[].class, id, hash));
+        var saved = ok(send(creator, "PUT", path + "/draft", Map.of("revision", cropped.path("revision").asLong(), "draft", draft("封面验证")), "X-XSRF-TOKEN", csrf));
+        long submitted = ok(send(creator, "POST", path + "/submit", Map.of("revision", saved.path("revision").asLong()), "X-XSRF-TOKEN", csrf)).path("revision").asLong();
+        var staff = loginStaff();
+        String staffCsrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        String staffPath = STAFF_ORDERS + "/" + id;
+        var download = staff.send(HttpRequest.newBuilder(uri(staffPath + "/files/COVER?submission=" + submitted + "&download=true")).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertArrayEquals(delivery.body(), download.body());
+        ok(send(staff, "PUT", staffPath + "/review", Map.of("revision", submitted, "review", "APPROVED", "checks", REVIEW_CHECKS), "X-CSRF-TOKEN", staffCsrf));
+        var zip = staff.send(HttpRequest.newBuilder(uri(staffPath + "/platforms/spotify/package?submission=" + submitted)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, zip.statusCode());
+        boolean found = false;
+        try (var entries = new java.util.zip.ZipInputStream(new ByteArrayInputStream(zip.body()))) {
+            for (var entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
+                if (entry.getName().equals("release-cover.jpg")) { found = true; assertArrayEquals(delivery.body(), entries.readAllBytes()); }
+            }
+        }
+        assertTrue(found);
     }
 
     @Test void submittedRecordingIsReviewedAndTheCreatorSeesIndependentPlatformProgress() throws Exception {
@@ -696,6 +772,53 @@ class OperationsWorkflowHttpTest {
         var disposition = download.headers().firstValue("Content-Disposition").orElseThrow();
         assertTrue(disposition.startsWith("attachment"));
         assertTrue(disposition.contains("release-audio.wav"));
+        for (String format : List.of("wav", "mp3")) {
+            String url = firstAudio + "&download=true&format=" + format;
+            var formatted = staff.send(HttpRequest.newBuilder(uri(url)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, formatted.statusCode());
+            assertEquals(format.equals("wav") ? "audio/wav" : "audio/mpeg",
+                    formatted.headers().firstValue("Content-Type").orElseThrow());
+            assertTrue(formatted.headers().firstValue("Content-Disposition").orElseThrow().contains("release-audio." + format));
+            assertEquals("no-store", formatted.headers().firstValue("Cache-Control").orElseThrow());
+            assertTrue(formatted.body().length > 44);
+            assertEquals(401, get(creator, url).statusCode());
+            var partial = staff.send(HttpRequest.newBuilder(uri(url)).header("Range", "bytes=0-11").GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(206, partial.statusCode());
+            assertEquals(12, partial.body().length);
+        }
+        assertEquals(400, get(staff, firstAudio + "&download=true&format=flac").statusCode());
+        assertEquals(400, get(staff, firstAudio + "&format=mp3").statusCode());
+        String lyricsUrl = staffOrder + "/lyrics?submission=" + detail.path("submissionRevision").asLong();
+        var missingLyrics = ok(get(staff, lyricsUrl));
+        assertEquals("NOT_REQUESTED", missingLyrics.path("status").asText());
+        assertFalse(missingLyrics.path("canPrepare").asBoolean());
+        assertTrue(missingLyrics.path("downloadUrl").isNull());
+        assertEquals(409, get(staff, lyricsUrl + "&download=true").statusCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM media_lyrics_timeline WHERE asset_id=?", Integer.class, asset.id()));
+        assertEquals(403, staff.send(HttpRequest.newBuilder(uri(staffOrder + "/lyrics/prepare?submission=" + first))
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(409, send(staff, "POST", staffOrder + "/lyrics/prepare?submission=" + first, null,
+                "X-CSRF-TOKEN", staffCsrf).statusCode());
+        jdbc.update("INSERT INTO media_lyrics_timeline(asset_id,work_id,state,words_json,updated_at) VALUES(?,?,'READY',?,CURRENT_TIMESTAMP)",
+                asset.id(), work.id(), json.writeValueAsString(List.of(
+                        new com.qingfeng.music.lyrics.playback.PlaybackLyrics.Word("送审歌词第一句\n", 12.350, 16),
+                        new com.qingfeng.music.lyrics.playback.PlaybackLyrics.Word("English chorus\n", 18.720, 22))));
+        var lyricsState = ok(get(staff, lyricsUrl));
+        assertEquals("READY", lyricsState.path("status").asText());
+        String lyricsDownload = lyricsState.path("downloadUrl").asText();
+        assertEquals(lyricsUrl + "&download=true", lyricsDownload);
+        var timedText = staff.send(HttpRequest.newBuilder(uri(lyricsDownload)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, timedText.statusCode());
+        assertEquals("text/plain;charset=UTF-8", timedText.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("[00:12.350] 送审歌词第一句\r\n[00:18.720] English chorus\r\n", new String(timedText.body(), StandardCharsets.UTF_8));
+        assertEquals("no-store", timedText.headers().firstValue("Cache-Control").orElseThrow());
+        var lyricsDisposition = org.springframework.http.ContentDisposition.parse(timedText.headers().firstValue("Content-Disposition").orElseThrow());
+        assertEquals("第一次送审-v" + detail.path("recording").path("version").asInt() + "-时间轴歌词.txt", lyricsDisposition.getFilename());
+        assertEquals(401, get(creator, lyricsDownload).statusCode());
+        jdbc.update("UPDATE ops_staff SET can_review_distribution=FALSE");
+        try { assertEquals(403, get(staff, lyricsDownload).statusCode()); }
+        finally { jdbc.update("UPDATE ops_staff SET can_review_distribution=TRUE"); }
         assertEquals(401, get(creator, firstAudio).statusCode());
 
         var returned = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "NEEDS_CHANGES",
@@ -710,6 +833,10 @@ class OperationsWorkflowHttpTest {
         long second = ok(send(creator, "POST", creatorOrder + "/submit", Map.of("revision", edited.path("revision").asLong()),
                 "X-XSRF-TOKEN", creatorCsrf)).path("revision").asLong();
         assertEquals(409, get(staff, firstAudio).statusCode());
+        assertEquals(409, get(staff, firstAudio + "&download=true&format=mp3").statusCode());
+        assertEquals(409, get(staff, lyricsUrl + "&download=true").statusCode());
+        assertEquals(409, send(staff, "POST", staffOrder + "/lyrics/prepare?submission=" + first, null,
+                "X-CSRF-TOKEN", staffCsrf).statusCode());
         assertEquals(409, send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "APPROVED"),
                 "X-CSRF-TOKEN", staffCsrf).statusCode());
         var approved = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", second, "review", "APPROVED", "checks", REVIEW_CHECKS),
@@ -892,6 +1019,9 @@ class OperationsWorkflowHttpTest {
     }
 
     private long submit(HttpClient creator, String csrf, String order, long revision, String title) throws Exception {
+        var image = new BufferedImage(3000, 3000, BufferedImage.TYPE_INT_RGB);
+        var bytes = new ByteArrayOutputStream(); ImageIO.write(image, "png", bytes); image.flush();
+        revision = ok(uploadBanner(creator, order + "/files/COVER?revision=" + revision, bytes.toByteArray(), csrf)).path("revision").asLong();
         var saved = ok(send(creator, "PUT", order + "/draft", Map.of("revision", revision, "draft", draft(title)), "X-XSRF-TOKEN", csrf));
         return ok(send(creator, "POST", order + "/submit", Map.of("revision", saved.path("revision").asLong()),
                 "X-XSRF-TOKEN", csrf)).path("revision").asLong();
@@ -900,7 +1030,7 @@ class OperationsWorkflowHttpTest {
     private static DistributionOrder.Draft draft(String title) {
         return new DistributionOrder.Draft(title, "演示艺人", "zh", "pop", "词作者", "作曲者", false,
                 "", "演示申请人", "creator@example.test", "CN", "owned", "owned", "演示权利人", "演示权利人",
-                List.of("production"), DistributionService.AUTHORIZATION, "", null, Map.of());
+                List.of("production"), DistributionService.AUTHORIZATION, "male", null, Map.of());
     }
 
     private static Map<String, Object> publish(long revision, long version, Long target) {
@@ -944,7 +1074,7 @@ class OperationsWorkflowHttpTest {
         body.writeBytes(bytes);
         body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         var request = HttpRequest.newBuilder(uri(path)).header("Content-Type", "multipart/form-data; boundary=" + boundary);
-        if (csrf != null) request.header("X-CSRF-TOKEN", csrf);
+        if (csrf != null) request.header(path.startsWith("/api/app/") ? "X-XSRF-TOKEN" : "X-CSRF-TOKEN", csrf);
         return client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
     }
 

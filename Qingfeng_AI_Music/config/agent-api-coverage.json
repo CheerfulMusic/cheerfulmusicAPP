@@ -2,6 +2,30 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "SummitRewardController",
+      "source": "com/qingfeng/music/server/summit/SummitRewardController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/summit/reward\")",
+        "@GetMapping",
+        "@PostMapping(\"/acknowledge\")",
+        "@PostMapping(\"/code\")"
+      ],
+      "mode": "native+protocol",
+      "flows": ["owner-only summit badge and expiring pickup code", "one-time first-song celebration"]
+    },
+    {
+      "controller": "SummitRewardOperationsController",
+      "source": "com/qingfeng/music/server/operations/SummitRewardOperationsController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/summit-rewards\")",
+        "@GetMapping",
+        "@PostMapping(\"/lookup\")",
+        "@PostMapping(\"/redeem\")"
+      ],
+      "mode": "native+protocol",
+      "flows": ["employee permission-gated reward inventory and code lookup", "atomic one-time redemption with per-request receipt"]
+    },
+    {
       "controller": "SummitController",
       "source": "com/qingfeng/music/server/summit/SummitController.java",
       "mappingDeclarations": [
@@ -13,6 +37,19 @@
       "mode": "protocol",
       "flows": [
         "Validate the venue QR, claim event access as a signed-in creator and start an attributed summit work from the event page"
+      ]
+    },
+    {
+      "controller": "TextReviewController",
+      "source": "com/qingfeng/music/server/operations/TextReviewController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/text-reviews\")",
+        "@GetMapping",
+        "@PutMapping(\"/{id}\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Authorized operations staff review artist names, bios and version-specific song descriptions"
       ]
     },
     {
@@ -104,6 +141,8 @@
         "@GetMapping(\"/orders/{id}/platforms/{platform}/mail-draft\")",
         "@GetMapping(\"/orders/{id}/platforms/{platform}/package\")",
         "@GetMapping(\"/orders/{id}/files/{kind}\")",
+        "@GetMapping(\"/orders/{id}/lyrics\")",
+        "@PostMapping(\"/orders/{id}/lyrics/prepare\")",
         "@GetMapping(\"/orders/{id}/comparison/files/{kind}\")"
       ],
       "mode": "native",
@@ -154,6 +193,7 @@
         "@GetMapping(\"/placements\")",
         "@GetMapping(\"/catalog/tracks\")",
         "@PostMapping(\"/catalog/resolve\")",
+        "@GetMapping(\"/catalog/samples/{id}/audio\")",
         "@GetMapping(\"/catalog/samples/{id}/cover\")",
         "@PostMapping(value = \"/catalog/uploads\", consumes = \"multipart/form-data\")",
         "@GetMapping(\"/catalog/uploads/{id}/audio\")",
@@ -440,6 +480,7 @@
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/artist-profile\")",
         "@GetMapping",
+        "@GetMapping(\"/text-reviews\")",
         "@PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)",
         "@PutMapping(\"/visibility\")",
         "@GetMapping(\"/avatar/{key}\")",

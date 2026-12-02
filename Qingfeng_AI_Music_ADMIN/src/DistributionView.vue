@@ -7,6 +7,7 @@ import { RequestError } from './client'
 import { channelName as channel, channelNames } from './model'
 import DistributionSubmission from './DistributionSubmission.vue'
 import DistributionSubmissionDiff from './DistributionSubmissionDiff.vue'
+import DistributionLyricsDownload from './DistributionLyricsDownload.vue'
 
 const props = defineProps<{ client: OperationsClient; orderId?: string; initialStage?: DistributionStage | ''; initialPlatform?: string; canViewPayments: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -41,6 +42,7 @@ const stageNames: Record<DistributionStage, string> = {
 const reviewNames: Record<Review, string> = { DRAFT: '待填资料', SUBMITTED: '待审核', NEEDS_CHANGES: '待补件', APPROVED: '已通过', REJECTED: '已驳回' }
 const progressNames: Record<Progress, string> = { WAITING_REVIEW: '待审核', CHECKING: '待投递', DELIVERED: '已送平台', LIVE: '已上架', FAILED: '平台失败' }
 const downloadFile = (url: string) => url.startsWith('/api/admin/') ? url + '&download=true' : url
+const downloadAudio = (url: string, format: 'wav' | 'mp3') => downloadFile(url) + '&format=' + format
 const paymentNames: Record<string, string> = {
   PENDING: '待支付', SIMULATED_PAID: '模拟已付', PAID: '支付成功', CANCELLED: '已取消', FAILED: '支付失败',
   EXPIRED: '已过期', REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款',
@@ -286,6 +288,12 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
           <dt>处理状态</dt><dd>{{ current.stage ? stageNames[current.stage] : reviewNames[current.review] }}</dd>
         </dl>
         <div v-if="current.audio" class="player"><audio :src="current.audio" controls preload="none" aria-label="试听送审录音" /></div>
+        <div v-if="current.audio" class="actions">
+          <a class="button" :href="downloadAudio(current.audio, 'wav')" download>下载 WAV</a>
+          <a class="button" :href="downloadAudio(current.audio, 'mp3')" download>下载 MP3</a>
+          <DistributionLyricsDownload v-if="current.submissionRevision" :client="client" :order-id="current.id"
+            :submission="current.submissionRevision" @expired="emit('expired')" />
+        </div>
       </section>
       <section v-if="!current.draft" class="panel empty">创作者尚未提交发行资料。</section>
       <div v-else class="editor-grid distribution-detail">
@@ -343,7 +351,8 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
                   <a v-if="packageUrl" class="button" :href="packageUrl" download>下载发行包（ZIP）</a>
                 </div>
                 <div class="actions delivery-files">
-                  <a v-if="current.audio" class="link" :href="downloadFile(current.audio)" download>单独下载录音</a>
+                  <a v-if="current.audio" class="link" :href="downloadAudio(current.audio, 'wav')" download>下载录音 WAV</a>
+                  <a v-if="current.audio" class="link" :href="downloadAudio(current.audio, 'mp3')" download>下载录音 MP3</a>
                   <a v-if="current.cover" class="link" :href="downloadFile(current.cover)" download>单独下载封面</a>
                 </div>
               </details>

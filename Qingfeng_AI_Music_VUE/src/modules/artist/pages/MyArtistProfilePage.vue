@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getProfileTextReviews, textReviewMessage, type TextReview, type TextReviewKind } from '../../../shared/http/text-reviews'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError } from '../../../shared/http/api-client'
@@ -28,6 +29,11 @@ const profileImageReviews = [
   { kind: 'PROFILE_COVER', name: '主页封面' },
 ] as const
 const route = useRoute()
+const textReviews = ref<Partial<Record<TextReviewKind, TextReview>>>({})
+async function refreshTextReviews() {
+  const reviews = await getProfileTextReviews()
+  if (reviews) textReviews.value = Object.fromEntries(reviews.map(review => [review.kind, review]))
+}
 const stageName = ref('')
 const tagline = ref('')
 const avatar = ref<ImageDraft>()
@@ -176,7 +182,7 @@ async function load() {
   error.value = ''
   try {
     apply(await getArtistProfile())
-    await refreshImageReviews()
+    await Promise.all([refreshImageReviews(), refreshTextReviews()])
   }
   catch (cause) { report(cause, '暂时无法读取资料，请重试。') }
   finally { loading.value = false }
@@ -196,8 +202,9 @@ async function save() {
       removeCover: removeCover.value,
       featuredReleaseId: featuredChanged.value ? featuredReleaseId.value : undefined,
     }))
-    await refreshImageReviews()
-    notice.value = '资料已保存。'
+    await Promise.all([refreshImageReviews(), refreshTextReviews()])
+    notice.value = Object.values(textReviews.value).some(review => review.status !== 'APPROVED')
+      ? '资料已处理，请查看各项审核状态。' : '资料已保存。'
   } catch (cause) {
     report(cause, '资料保存失败，请重试。')
     if (cause instanceof ApiError && cause.code === 'INVALID_ARTIST_FEATURED_RELEASE') {
@@ -339,7 +346,7 @@ onBeforeUnmount(clearImageDrafts)
                 <input ref="nameInput" v-model="stageName" maxlength="30" :required="profile.published" :placeholder="t('填写你想在主页显示的名字')">
               </label>
               <label class="profile-form-row profile-tagline">
-                <span>{{ t('个性签名') }}</span>
+                <span>{{ t('个人简介') }}</span>
                 <span class="profile-signature-input">
                   <textarea v-model="tagline" rows="2" maxlength="120" :placeholder="t('写一句话介绍自己（选填）')" />
                   <small aria-hidden="true">{{ tagline.length }} / 120</small>
@@ -377,11 +384,15 @@ onBeforeUnmount(clearImageDrafts)
             <dl v-else class="profile-values">
               <div class="profile-form-row">
                 <dt>{{ t('艺名') }}</dt>
-                <dd :class="{ empty: !profile.stageName }">{{ profile.stageName || '—' }}</dd>
+                <dd :class="{ empty: !profile.stageName }">{{ profile.stageName || '—' }}
+                  <small v-if="textReviewMessage(textReviews.ARTIST_NAME)" class="profile-field-hint" role="status">{{ t(textReviewMessage(textReviews.ARTIST_NAME)) }}</small>
+                </dd>
               </div>
               <div class="profile-form-row">
-                <dt>{{ t('个性签名') }}</dt>
-                <dd :class="{ empty: !profile.tagline }">{{ profile.tagline || '—' }}</dd>
+                <dt>{{ t('个人简介') }}</dt>
+                <dd :class="{ empty: !profile.tagline }">{{ profile.tagline || '—' }}
+                  <small v-if="textReviewMessage(textReviews.ARTIST_BIO)" class="profile-field-hint" role="status">{{ t(textReviewMessage(textReviews.ARTIST_BIO)) }}</small>
+                </dd>
               </div>
               <div class="profile-form-row">
                 <dt>{{ t('主页封面') }}</dt>

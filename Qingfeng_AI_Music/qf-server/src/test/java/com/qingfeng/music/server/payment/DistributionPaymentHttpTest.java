@@ -102,11 +102,12 @@ class DistributionPaymentHttpTest {
         assertEquals(409, post(creator, order + "/submit", Map.of("revision", 0)).statusCode());
         assertEquals(2, ok(get(staff, ADMIN + "?q=" + creator.id() + "&status=PENDING")).size());
 
+        int existingSessions = stripe.created.size();
         var initial = ok(post(creator, order + "/checkout", null));
         assertTrue(initial.path("checkoutUrl").asString().startsWith("https://checkout.stripe.com/"));
         ok(post(creator, order + "/checkout", null));
         String id = stripe.sessionId(orderId);
-        assertEquals(1, stripe.created.size());
+        assertEquals(existingSessions + 1, stripe.created.size());
         assertEquals("PENDING", ok(get(creator.http(), order)).path("payment").asString());
 
         stripe.setSession(orderId, stripe.fact(orderId, "complete", "paid", 12501, ""));
@@ -122,12 +123,14 @@ class DistributionPaymentHttpTest {
         assertEquals(200, signedCallback(event).statusCode());
         assertFalse(settlement.processNextEvent());
         assertEquals(revision, ok(get(creator.http(), order)).path("revision").asLong());
+        revision = ok(com.qingfeng.music.server.DistributionArtworkFixture.upload(creator.http(),
+                URI.create("http://127.0.0.1:" + port + order), revision, creator.csrf())).path("revision").asLong();
         var draft = Map.ofEntries(Map.entry("title", "测试发行"), Map.entry("artist", "演示艺人"),
                 Map.entry("language", "zh"), Map.entry("genre", "pop"), Map.entry("explicit", false),
                 Map.entry("applicant", "演示申请人"), Map.entry("email", "artist@example.test"), Map.entry("country", "CN"),
                 Map.entry("rights", "owned"), Map.entry("coverRights", "owned"), Map.entry("recordingOwner", "演示权利人"),
                 Map.entry("compositionOwner", "演示权利人"), Map.entry("authorizationVersion", "release-rights-v1"),
-                Map.entry("aiUses", List.of("production")));
+                Map.entry("aiUses", List.of("production")), Map.entry("applicantGender", "female"));
         var saved = ok(send(creator.http(), "PUT", order + "/draft", Map.of("revision", revision, "draft", draft),
                 "X-XSRF-TOKEN", creator.csrf()));
         ok(post(creator, order + "/submit", Map.of("revision", saved.path("revision").asLong())));
@@ -257,6 +260,14 @@ class DistributionPaymentHttpTest {
         return b.array();
     }
 
+    @Test void expiresAnExistingLegacyCheckoutBeforeCancelingItsRelease() throws Exception {
+        var creator = creator(true);
+        String path = ORDERS + "/" + create(creator);
+        assertFalse(ok(post(creator, path + "/checkout", null)).path("checkoutUrl").asString().isBlank());
+        assertEquals("CANCELLED", ok(post(creator, path + "/cancel-payment", null)).path("payment").asString());
+        assertTrue(ok(post(creator, path + "/checkout", null)).path("checkoutUrl").isNull());
+    }
+
     private String create(Creator creator) throws Exception {
         var request = newOrder(creator);
         var first = ok(post(creator, ORDERS, request));
@@ -355,7 +366,8 @@ class DistributionPaymentHttpTest {
                         new ClassPathResource("db/distribution/V3__channel_management.sql"),
                         new ClassPathResource("db/distribution/V4__checkout_attempts.sql"),
                         new ClassPathResource("db/distribution/V5__review_and_delivery_details.sql"),
-                        new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql")).execute(source);
+                        new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql"),
+                        new ClassPathResource("db/distribution/V7__cover_sources.sql")).execute(source);
             };
         }
     }
@@ -380,7 +392,12 @@ class DistributionPaymentHttpTest {
                 else if (path.endsWith("/expire") && path.startsWith("/v1/checkout/sessions/")) {
                     String id = path.split("/")[4].substring(3);
                     if ("open".equals(json.readTree(sessions.get(sessionId(id))).path("status").asString())) {
-                        attemptState(id, "expired", "unpaid", false);
+                        if (attempts.containsKey(id)) attemptState(id, "expired", "unpaid", false);
+                        else {
+                            String orderId = created.keySet().stream().filter(order -> sessionId(order).equals(sessionId(id)))
+                                    .findFirst().orElseThrow();
+                            sessions.put(sessionId(id), fact(orderId, "expired", "unpaid", 12500, ""));
+                        }
                         body = sessions.get(sessionId(id));
                     } else body = null;
                 } else if (path.startsWith("/v1/checkout/sessions/")) body = sessions.get(path.substring(path.lastIndexOf('/') + 1));

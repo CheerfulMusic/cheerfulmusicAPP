@@ -1,4 +1,4 @@
-# Load after summit-creation.properties only on an approved deployment with V65.
+# Load after summit-creation.properties only on an approved deployment with V67.
 # Each process shares the database, account scopes and budgets. Roles remain per process.
 qingfeng.ai.capacity.text.staged-enabled=true
 qingfeng.lyrics.gemini-fallback-enabled=true

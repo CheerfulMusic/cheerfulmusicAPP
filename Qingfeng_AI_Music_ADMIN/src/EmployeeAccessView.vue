@@ -7,7 +7,7 @@ const props = defineProps<{ api: AccessClient; section: 'employees' | 'roles' | 
 const emit = defineEmits<{ expired: []; changed: [] }>()
 const labels: Record<string, string> = {
   CONTENT_VIEW: '查看运营内容', CONTENT_EDIT: '内容编辑', CONTENT_PUBLISH: '内容发布', PAYMENTS_VIEW: '查看支付',
-  DISTRIBUTION_REVIEW: '发行审核', CHANNEL_MANAGE: '渠道管理', REFUND_REVIEW: '财务复核', IMAGE_REVIEW: '图片审核', SONG_METRICS_ADJUST: '调整歌曲公开数据', STAFF_MANAGE: '管理员工权限',
+  DISTRIBUTION_REVIEW: '发行审核', CHANNEL_MANAGE: '渠道管理', REFUND_REVIEW: '财务复核', IMAGE_REVIEW: '图片审核', SONG_METRICS_ADJUST: '调整歌曲公开数据', SUMMIT_REWARDS_REDEEM: '峰会礼品核销', STAFF_MANAGE: '管理员工权限',
 }
 const actions: Record<string,string> = {
   BOOTSTRAP: '初始化管理员', CREATE_EMPLOYEE: '新增员工', SAVE_EMPLOYEE: '更新员工授权',

@@ -94,8 +94,10 @@ FEATURE_MIGRATION_SHA256 = {
     "V61__image_moderation.sql": "e0563aed166ae97a66b25e0b794354952e3ae94ad1d22452b51c0aaccb9f670a",
     "V62__summit_check_in.sql": "5c5fec8b939cf02a8f73a058331d4f2ddb4ed21dc84770f287aad5a035ed5a65",
     "V64__lyrics_fallback_candidates.sql": "1d26f149dfa789a14eec512cb1bd2cce6d2edf5dd06659933a30e266fecdf2cc",
+    "V65__text_moderation.sql": "e5a491c37af7d1d990d732f3fb61811f42367abe4fd9fdacf157e9e2aae00b3d",
+    "V66__summit_panda_rewards.sql": "dbed8c9d8b72447f41f9ab49f50255305f15e8f70715d1fa2dbfdd0022e1fac2",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
-    "V65__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
+    "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
 
 # These resources are applied separately from the canonical Flyway history.
@@ -107,6 +109,7 @@ MODULE_MIGRATION_SHA256 = {
     "db/distribution/V4__checkout_attempts.sql": "70c183a5e4eea2238903331ed81c79a5b76a3c396d809a0036efbd57e300a79c",
     "db/distribution/V5__review_and_delivery_details.sql": "34a5dbf24ae0f53b95df0940a9554716dde53251671dd17bdf878cb12f1ef5fa",
     "db/distribution/V6__channel_refunds_and_payment_checks.sql": "ec46663117ff19f67cccea3798e9b8d18b2ce3573597f62f0a1f1adc09551d02",
+    "db/distribution/V7__cover_sources.sql": "0275a5eaf78656260a5833fbeaa76618c418426929c370b137607bab067efde1",
     "db/distribution/backfill_workbench.mysql.sql": "7d3531e67cd8842062e081084516686bf52d72a67c1aa9b0d8a819bf158b64f9",
     "db/operations/V1__editorial.sql": "492a7ec994a4c83921b55a32eab447aeec7a1218e78c8a07c544a267b9eea6e1",
     "db/operations/V2__carousel_banner_images.sql": "967bd425f94d5a0413a5a9bbac343a935b266eadfe1ba0f007525382e5307f25",
@@ -116,19 +119,26 @@ MODULE_MIGRATION_SHA256 = {
     "db/operations/V6__uploaded_track_library.sql": "a9b956176a18823ef2a17c03887fecd2287d860334829cdde25de8f5b739319b",
     "db/operations/V7__employee_rbac.sql": "710f6280f5c04d85085f3f2debd5c848ea0cc736421b6e338dd4762204b804d5",
     "db/operations/V8__employee_passwords.sql": "9adb8c1ac3a7b3d21781d6d28362fe00705b318f2aca6d237250caef10d0fe23",
+    "db/operations/V9__summit_reward_permission.sql": "7ee6f9bd0f5daba4d5d29b01364a435ea1310cd6e2b69dfa5a4550ed4019b4d6",
     DIAGNOSTIC_MODULE_MIGRATION: "664b4a951baacbc3fd97e23736cbbe671c4f3d6095de2fb6bf28049e139c08d0",
 }
 MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/", "db/observability/")
 EMPLOYEE_RBAC_MODULE_MIGRATION = "db/operations/V7__employee_rbac.sql"
 EMPLOYEE_PASSWORDS_MODULE_MIGRATION = "db/operations/V8__employee_passwords.sql"
+SUMMIT_REWARD_MODULE_MIGRATION = "db/operations/V9__summit_reward_permission.sql"
+ARTWORK_MODULE_MIGRATION = "db/distribution/V7__cover_sources.sql"
 LEGACY_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {
     DIAGNOSTIC_MODULE_MIGRATION, EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION,
+    SUMMIT_REWARD_MODULE_MIGRATION, ARTWORK_MODULE_MIGRATION,
 }
 APPROVED_MODULE_MIGRATION_SETS = {
     LEGACY_MODULE_MIGRATIONS,
     LEGACY_MODULE_MIGRATIONS | {DIAGNOSTIC_MODULE_MIGRATION},
     LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION},
     LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
+    frozenset(MODULE_MIGRATION_SHA256) - {ARTWORK_MODULE_MIGRATION, SUMMIT_REWARD_MODULE_MIGRATION},
+    frozenset(MODULE_MIGRATION_SHA256) - {ARTWORK_MODULE_MIGRATION},
+    frozenset(MODULE_MIGRATION_SHA256) - {SUMMIT_REWARD_MODULE_MIGRATION},
     frozenset(MODULE_MIGRATION_SHA256),
 }
 
@@ -227,7 +237,9 @@ def verify_migration_set(normalized):
         ("V62__summit_check_in.sql", "summitCheckInVersion"),
         ("V63__creation_quotes.sql", "creationQuoteVersion"),
         ("V64__lyrics_fallback_candidates.sql", "lyricsFallbackVersion"),
-        ("V65__summit_model_calls.sql", "summitModelCallsVersion"),
+        ("V65__text_moderation.sql", "textModerationVersion"),
+        ("V66__summit_panda_rewards.sql", "summitRewardsVersion"),
+        ("V67__summit_model_calls.sql", "summitModelCallsVersion"),
     ):
         if name not in normalized:
             break

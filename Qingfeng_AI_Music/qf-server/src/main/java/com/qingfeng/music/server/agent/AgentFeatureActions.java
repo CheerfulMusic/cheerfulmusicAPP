@@ -10,6 +10,7 @@ import com.qingfeng.music.creation.QuickCreationService;
 import com.qingfeng.music.settings.MusicSettings;
 import com.qingfeng.music.credits.CreditsPricing;
 import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.moderation.ImageModerationWorkflow;
 import com.qingfeng.music.server.download.SharedDownloadGrants;
 import org.springframework.beans.factory.ObjectProvider;
 import java.util.*;
@@ -18,14 +19,14 @@ import tools.jackson.databind.ObjectMapper;
 /** User-facing domain operations only; never forwards model-supplied HTTP requests. */
 public final class AgentFeatureActions implements AgentApplicationActions {
  private final WorkApi works;private final LyricsApi lyrics;private final ConversationService conversations;
- private final ArtistProfileService profiles;private final ObjectProvider<QuickCreationService> quick;
+ private final ArtistProfileService profiles;private final ImageModerationWorkflow profileEdits;private final ObjectProvider<QuickCreationService> quick;
  private final LyricSelectionRewriteService selection;private final LyricLineRewriteService lines;
  private final LyricsCompositionService composer;private final MusicSettings settings;private final SharedDownloadGrants downloads;private final CreditsPricing pricing;
  private final ObjectMapper json=new ObjectMapper();
  public AgentFeatureActions(WorkApi works,LyricsApi lyrics,ConversationService conversations,ArtistProfileService profiles,
-   ObjectProvider<QuickCreationService> quick,LyricSelectionRewriteService selection,LyricLineRewriteService lines,
+   ImageModerationWorkflow profileEdits,ObjectProvider<QuickCreationService> quick,LyricSelectionRewriteService selection,LyricLineRewriteService lines,
    LyricsCompositionService composer,MusicSettings settings,SharedDownloadGrants downloads,CreditsPricing pricing){
-  this.works=works;this.lyrics=lyrics;this.conversations=conversations;this.profiles=profiles;this.quick=quick;this.selection=selection;this.lines=lines;this.composer=composer;this.settings=settings;this.downloads=downloads;this.pricing=pricing;
+  this.works=works;this.lyrics=lyrics;this.conversations=conversations;this.profiles=profiles;this.profileEdits=profileEdits;this.quick=quick;this.selection=selection;this.lines=lines;this.composer=composer;this.settings=settings;this.downloads=downloads;this.pricing=pricing;
  }
  public List<Capability> capabilities(){return List.of(
   cap("open_feature","在对话内打开完整功能面板：artist艺人主页编辑与图片裁剪、discover发现歌曲、analytics统计（仍需管理权限）、work作品完整编辑、avatar头像上传、reference参考音频分析、gift音乐礼物试听与下载、payment_risk资金审核、editorial精选管理（运营功能仍须独立权限，只能本人在面板确认）","feature:artist/discover/analytics/work/avatar/reference/payment_risk/editorial/gift,workId?,giftToken?:分享链接中的43字符令牌","native"),
@@ -97,7 +98,7 @@ public final class AgentFeatureActions implements AgentApplicationActions {
    return switch(action){
     case "get_artist_profile"->result(action,"艺人主页",prior);
     case "set_artist_visibility"->{if(!(args.get("published") instanceof Boolean published))throw invalid("请选择公开或隐藏。");yield result(action,"主页可见性已更新",profiles.setPublished(owner,published));}
-    default->result(action,"主页已更新",profiles.save(owner,value(args,"stageName",prior.stageName()),value(args,"tagline",prior.tagline()),null,false,null,false,value(args,"featuredReleaseId",prior.featuredReleaseId())));
+    default->result(action,"主页资料已提交，可在我的资料查看审核状态。",profileEdits.saveProfile(owner,value(args,"stageName",prior.stageName()),value(args,"tagline",prior.tagline()),null,false,null,false,value(args,"featuredReleaseId",prior.featuredReleaseId())));
    };
   }
   if(action.equals("list_shared_downloads")){

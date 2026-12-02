@@ -7,6 +7,7 @@ import java.util.Optional;
 
 /** 原子条件更新与租约由仓储实现；网络调用不能处于数据库事务中。 */
 public interface ExecutionRepository {
+    int CHECKING_GRACE_SECONDS = 180;
     enum Phase { ANY, SUBMIT, QUERY, ARCHIVE }
     record Execution(Task task, String providerTaskId, String audioUrl, int submitAttempts,
                      int archiveAttempts, int queryFailures, String leaseToken) {}

@@ -137,7 +137,11 @@ public final class JdbcUsageBudget implements UsageBudget {
         String table=switch(kind){case MUSIC->"generation_task";case LYRICS->"lyrics_composition_request";case TIMING->"media_lyrics_timeline";case COVER->"cover_edit_task";};
         String states=switch(kind){case MUSIC,COVER->"'QUEUED','SUBMITTING','RUNNING','SAVING','SUBMISSION_UNKNOWN'";case LYRICS->"'PENDING','QUEUED'";case TIMING->"'FETCHING'";};
         String column=kind==Kind.TIMING?"state":"status";
-        if (kind==Kind.MUSIC && owner==null) return count("SELECT COUNT(*) FROM generation_task WHERE status IN ("+states+")");
+        if (kind==Kind.MUSIC && owner==null) return count("""
+            SELECT COUNT(*) FROM generation_task WHERE status IN ('QUEUED','SUBMITTING','RUNNING','SAVING')
+              OR (status='SUBMISSION_UNKNOWN' AND (provider_task_id IS NOT NULL
+                OR updated_at>TIMESTAMPADD(SECOND,-?,CURRENT_TIMESTAMP)))
+            """, com.qingfeng.music.generation.application.ExecutionRepository.CHECKING_GRACE_SECONDS);
         String sql="SELECT COUNT(*) FROM "+table+" r JOIN music_work w ON w.id=r.work_id WHERE r."+column+" IN ("+states+")";
         if (kind==Kind.LYRICS) {
             sql+=" AND w.deleted_at IS NULL AND (r.status='QUEUED' OR r.created_at>TIMESTAMPADD(SECOND,-"+CompositionRequests.PENDING_TIMEOUT_SECONDS+",CURRENT_TIMESTAMP))";

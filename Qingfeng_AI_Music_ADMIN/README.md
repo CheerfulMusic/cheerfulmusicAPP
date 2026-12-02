@@ -32,9 +32,21 @@
 
 发行队列按订单号、用户编号、歌曲、处理状态和平台查询。每个平台独立登记邮件收件人、实际发送时间、回执、失败原因和上架链接。运营通过公司邮箱人工发送材料，后台保存操作者和登记时间。可用 `qingfeng.distribution.delivery.<平台编号>.recipient` 提供收件预填值。未配置的渠道由运营填写实际收件邮箱。
 
+送审录音播放器下方提供「下载 WAV」「下载 MP3」，渠道材料内也可单独下载这两种格式。下载沿用员工发行审核权限及送审快照版本校验。原文件格式一致时保留原始字节，其他格式通过 FFmpeg 转换为 44.1 kHz 双声道 PCM 16-bit WAV 或 320 kbps MP3。MP3 转 WAV 不会恢复已经损失的音质。ZIP 发行包继续包含送审原录音。
+
+两种格式下载需同时更新后台前端和 Java 服务，不需要数据库迁移或功能开关。服务器 FFmpeg 必须支持 `libmp3lame` 与 `pcm_s16le`，可通过已有 `qingfeng.video.ffmpeg` 配置可执行文件路径。转换临时文件使用 `qingfeng.media.staging-directory`，完成或失败后删除，每实例最多同时转换两份，单次转换限时 40 秒，输出上限 128 MiB。相同格式的原文件下载不依赖 FFmpeg。
+
+播放器旁提供「下载时间轴歌词 TXT」，读取当前送审录音编号对应的已归档时间轴，以 UTF-8 和 `[mm:ss.SSS] 歌词` 逐行导出，文件名使用送审歌名与录音版本。没有可用时间轴时显示「暂无时间轴」，不会导出空文件、替用其他录音版本或按时长平均分配时间。状态查询和下载不调用外部歌词服务、不创建任务。
+
+已开启 `qingfeng.lyrics.timing.enabled`、`qingfeng.lyrics.preparation.enabled`、`qingfeng.lyrics.preparation.scheduler-enabled` 且原有准备表和服务可用时，可对符合条件的录音点击「准备时间轴」。该操作通过受权限和 CSRF 保护的 POST 提交既有后台队列，沿用系统预算及并发控制，不在 HTTP 请求中识别歌词。页面最多自动查询约三分钟，之后可手动刷新。失败或响应不确定的旧任务不会自动重新提交。`sg-reader` 和关闭调度的本地日常实例只读取已有时间轴。本功能不新增数据库迁移，准备能力依赖原有歌词准备模块已完成部署。
+
 发行表按本页的「专项发布与数据库升级」准备。已有发行数据且尚未执行 V2 时，在停止发行写入期间执行 V2，再运行 `backfill_workbench.mysql.sql` 补齐旧订单的查询字段和平台状态。已有审核操作保留原始操作者与时间。
 
 ## 发行运营待办
+
+发行封面统一使用 3000 × 3000 RGB JPEG。创作者可上传 20 MiB 以内的 JPG/PNG，并确认方形裁剪范围。大图由服务器缩小，小图保留实际像素仅作草稿，非方图必须确认裁剪。服务器复核实际尺寸后才允许提交，审核、送审预览、单独下载和 ZIP 使用同一份封面。旧的已提交快照保持原样，重新提交时按新规范校验。
+
+发布该功能前单独应用 `db/distribution/V7__cover_sources.sql`，新增表用于按订单与交付图 SHA-256 保留原图，不修改原有订单或快照。裁剪后的图先通过图片审核，审核未通过时继续使用原有封面。原图也适用于补件后的版本追溯。V7 是发行模块的独立迁移，不能在日常连接主库的本地启动中自动执行。部署前核对 `distribution_order.id` 与新表外键列的字符集和排序规则一致，备份后由部署流程执行。本次开发仅在 H2 隔离测试库应用该脚本。
 
 工作台显示待审核、待投递、已付款待填资料、待补件及待处理的平台投递失败。申请数量按订单计，投递失败按平台计。失败列表通过审核记录读取最近一次失败原因和时间，链接打开指定平台。恢复待投递后该项从失败列表移除。付款已异常、暂停处理的订单仍可在发行申请的「付款状态异常」中查询。
 
@@ -59,6 +71,8 @@
 正式前端构建使用 `VITE_DISTRIBUTION_ENABLED=true`。启用 `qingfeng.distribution.enabled` 时，支付协议默认使用内嵌版本 `cheerful-distribution-2026-11-27`。如已有 `qingfeng.distribution.payment-terms-version`，将其设为该版本以启用新的协议正文。该版本的三个时间统一取订单首次确认支付的时间。版权授权默认使用上述协议的第 3 节，单独记录确认版本 `cheerful-distribution-2026-11-27-rights`。自定义支付协议或版权授权版本仍须配置相应的 HTTPS 地址。如已有 `qingfeng.distribution.prices` 或 `qingfeng.distribution.multichannel.usd-prices`，用所需的最新整数分价覆盖旧配置，或清除覆盖以使用默认价格。已保存的渠道配置继续决定启停、人民币价格和投递邮箱。
 
 多渠道收款复用现有 Stripe 和 PayPal 商户及回调。核对渠道就绪后，通过 `qingfeng.distribution.multichannel.enabled` 开启多渠道收款，`qingfeng.distribution.multichannel.methods` 配置 `WECHAT_PAY,CARD,APPLE_PAY,PAYPAL` 中已就绪的方式，最后开启 `qingfeng.distribution.accepting-new-payments`。
+
+深圳指定账号验收可通过 `qingfeng.distribution.pilot.method` 每次开放一种付款方式。微信沿用 ¥5 报价，美元方式使用 QQ 音乐当前的美元报价。每种方式使用独立请求键，并让全站新付款开关保持关闭。将验收方式设为 `ALL` 后，指定账号可按当前平台目录和正式报价新建多笔订单，付款方式由 `qingfeng.distribution.multichannel.methods` 和商户就绪状态决定。验收账号和截止时间仍生效。
 
 本地验证使用 `DistributionPaymentHttpTest`，在独立 H2 库执行发行 DDL，以离线 Stripe HTTP 响应和测试签名跑正式下单、回调处理和员工查询。测试复用现有的商户级收件箱 H2 迁移。生产的 MySQL 账本就绪检查继续由该环境的金融测试覆盖。
 
@@ -85,6 +99,8 @@
 在任一运营栏目打开「添加歌曲」，选择「上传歌曲」，填写歌名与艺人，上传不超过 80 MB 的 MP3、MP4 或 WAV。MP4 由后端的 FFmpeg 提取音轨。可以粘贴歌词或导入 UTF-8 编码的 TXT、LRC。上传后曲目进入共享曲库并加入当前草稿，保存草稿和发布仍按原流程操作。
 
 部署时，后台入口转发 `POST /api/admin/catalog/uploads` 的 Nginx 位置需允许至少 `client_max_body_size 81m`。如果服务私有配置覆盖了 Spring multipart 默认值，需确认单文件为 80 MB、请求体为 81 MB，给歌词和表单字段留出空间。
+
+如果深圳 Nginx 的错误日志显示该接口在等 Java 响应头时超时，将 `Qingfeng_AI_Music/deploy/nginx/sz-admin-upload-location.conf` 中的 `proxy_read_timeout 180s;` 加到已有的 `location = /api/admin/catalog/uploads` 内。该位置若已有同名指令，修改其值即可。Java 会完成音频处理、OSS 写入和曲库登记后才响应。发布前备份后台站点配置并通过 `nginx -t`，发布后核对该路径的响应状态和耗时。
 
 启用前在目标数据库应用 `db/operations/V3__uploaded_tracks.sql`，并设置 `qingfeng.operations.uploads.enabled=true`。音频以私有对象写入已有的 OSS 音频目录，试听和前台播放复用签名 CDN。上传需要已配置的 OSS、CDN，MP4 还需要 `qingfeng.video.ffmpeg` 指向可用的 FFmpeg。前台播放地址在稿件发布且栏目可见后才返回 CDN 跳转。
 

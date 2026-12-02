@@ -29,7 +29,8 @@ import tools.jackson.databind.JsonNode;
 @ConditionalOnProperty(name = "qingfeng.distribution.enabled", havingValue = "true")
 public final class DistributionPayments {
     static final String REFERENCE_PREFIX = "dist_";
-    private static final Set<String> CHECKOUT_TERMINAL = Set.of("FAILED", "EXPIRED", "PAID");
+    static final String CHECKOUT_RESULT_UNKNOWN = "CHECKOUT_RESULT_UNKNOWN";
+    private static final Set<String> CHECKOUT_TERMINAL = Set.of("FAILED", "EXPIRED", "PAID", "CANCELLED");
     private static final String SCOPE = "provider=? AND merchant=? AND environment=?";
     private static final String SELECT = "SELECT * FROM distribution_payment WHERE ";
     private final JdbcTemplate db;
@@ -44,20 +45,22 @@ public final class DistributionPayments {
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts;
     private Pilot pilot;
 
-    private record Pilot(String owner, String requestKey, Instant expiresAt) {}
+    private record Pilot(String owner, String requestKey, Instant expiresAt, DistributionCheckoutAttempts.Method method) {}
 
     @org.springframework.beans.factory.annotation.Autowired
     void configurePilot(@Value("${qingfeng.distribution.pilot.owner-id:}") String owner,
                         @Value("${qingfeng.distribution.pilot.request-key:}") String key,
                         @Value("${qingfeng.distribution.pilot.expires-at:}") String expiry,
+                        @Value("${qingfeng.distribution.pilot.method:WECHAT_PAY}") String method,
                         @Value("${qingfeng.distribution.accepting-new-payments:false}") boolean publicPayments) {
         if (owner.isBlank() && key.isBlank() && expiry.isBlank()) return;
         try {
             if (publicPayments || !UUID.fromString(owner).toString().equals(owner) || !UUID.fromString(key).toString().equals(key))
                 throw new IllegalArgumentException();
-            pilot = new Pilot(owner, key, Instant.parse(expiry));
+            var singleMethod = "ALL".equals(method) ? null : DistributionCheckoutAttempts.Method.valueOf(method);
+            pilot = new Pilot(owner, key, Instant.parse(expiry), singleMethod);
         } catch (IllegalArgumentException | DateTimeParseException ex) {
-            throw new IllegalStateException("Configure a single distribution pilot owner, order key and expiration with public purchases closed.");
+            throw new IllegalStateException("Configure a single distribution pilot owner, order key, expiry and payment method with public purchases closed.");
         }
     }
 
@@ -68,8 +71,14 @@ public final class DistributionPayments {
 
     boolean pilotActive() { return pilot != null; }
 
-    boolean pilotAccepting(String owner) {
-        return pilot != null && pilot.owner().equals(owner) && Instant.now().isBefore(pilot.expiresAt());
+    boolean singleOrderPilot() { return pilot != null && pilot.method() != null; }
+
+    boolean pilotAccepting(String owner, DistributionCheckoutAttempts.Method method) {
+        return pilotMethod(method) && pilot.owner().equals(owner) && Instant.now().isBefore(pilot.expiresAt());
+    }
+
+    boolean pilotMethod(DistributionCheckoutAttempts.Method method) {
+        return pilot != null && (pilot.method() == null || pilot.method() == method);
     }
 
     boolean pilotOrder(String owner, String orderId) {
@@ -80,9 +89,10 @@ public final class DistributionPayments {
 
     public DistributionService.Catalog catalog() {
         var catalog = distribution.catalog();
-        if (pilot == null) return catalog;
+        if (!singleOrderPilot()) return catalog;
         var offers = catalog.platforms().stream().filter(offer -> "qq".equals(offer.id()))
-                .map(offer -> new DistributionService.Offer(offer.id(), 500, null)).toList();
+                .map(offer -> pilot.method() == DistributionCheckoutAttempts.Method.WECHAT_PAY
+                        ? new DistributionService.Offer(offer.id(), 500, null) : offer).toList();
         return new DistributionService.Catalog(catalog.currency(), offers, catalog.paymentTermsVersion(),
                 catalog.authorizationVersion(), catalog.paymentTermsUrl(), catalog.authorizationUrl(), catalog.revision());
     }
@@ -120,7 +130,7 @@ public final class DistributionPayments {
     }
 
     record Order(String id, String owner, String provider, String merchant, String environment, String currency,
-                 long amount, String status, String session, String intent, Instant createdAt) {}
+                 long amount, String status, String session, String intent, Instant createdAt, String failure) {}
     record RefundCheck(long amount, Runnable apply) {}
 
     Order financeOrder(String id) {
@@ -137,8 +147,9 @@ public final class DistributionPayments {
         return tx.execute(transaction -> {
             lockCreator(owner);
             requireVerifiedIdentity(owner);
-            var order = pilot == null ? distribution.create(owner, key, work, asset, platforms, terms, catalogRevision)
-                    : distribution.create(owner, pilot.requestKey(), work, asset, platforms, terms, catalogRevision, catalog());
+            var order = singleOrderPilot()
+                    ? distribution.create(owner, pilot.requestKey(), work, asset, platforms, terms, catalogRevision, catalog())
+                    : distribution.create(owner, key, work, asset, platforms, terms, catalogRevision);
             if (db.queryForList("SELECT order_id FROM distribution_payment WHERE order_id=?", order.id()).isEmpty()) {
                 db.update("""
                         INSERT INTO distribution_payment
@@ -172,7 +183,10 @@ public final class DistributionPayments {
                             """, row.id());
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "支付创建结果待核对，请联系支持。");
                 }
-                session = stripe.createDistributionSession(row.id(), row.amount(), row.currency());
+                row = reserveLegacyCheckout(row);
+                if (!"PENDING".equals(row.status())) return new Checkout(distribution.get(owner, id), null);
+                session = row.session() == null ? stripe.createDistributionSession(row.id(), row.amount(), row.currency())
+                        : stripe.retrieveSession(row.session());
             }
             var resolution = resolveSession(row, session, "");
             resolution.apply().run();
@@ -183,6 +197,65 @@ public final class DistributionPayments {
         } catch (StripeCheckoutGateway.StripeRemoteException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "暂时无法核对支付，请在原订单稍后重试。");
         }
+    }
+
+    private Order reserveLegacyCheckout(Order row) {
+        return tx.execute(transaction -> {
+            var current = lockOrder(row);
+            if (!"PENDING".equals(current.status()) || current.session() != null) return current;
+            if (hasMultichannelAttempt(row.id()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "请保留原订单，核对当前支付。");
+            db.update("UPDATE distribution_payment SET failure_code=? WHERE order_id=?", CHECKOUT_RESULT_UNKNOWN, row.id());
+            return current;
+        });
+    }
+
+    public DistributionOrder cancelOrder(String owner, String id) {
+        requirePilotOwner(owner);
+        var row = owned(owner, id);
+        if (!"PENDING".equals(row.status())) return distribution.get(owner, id);
+        var checkoutAttempts = attempts == null ? null : attempts.getIfAvailable();
+        try {
+            if (checkoutAttempts != null) checkoutAttempts.closeForCancellation(owner, id);
+            if (row.session() != null && !hasMultichannelAttempt(id)) return cancelLegacyCheckout(row);
+        } catch (StripeCheckoutGateway.StripeRemoteException | PayPalCheckoutGateway.ProviderBusy
+                | PayPalCheckoutGateway.ProviderHttpException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "暂时无法核对支付，请稍后重试。");
+        }
+        return tx.execute(transaction -> {
+            lockCreator(owner);
+            var current = owned(owner, id);
+            if (!"PENDING".equals(current.status())) return distribution.get(owner, id);
+            boolean unclosedAttempt = checkoutAttempts == null ? hasMultichannelAttempt(id)
+                    : checkoutAttempts.hasUnclosedAttempt(owner, id);
+            if (current.session() != null || CHECKOUT_RESULT_UNKNOWN.equals(current.failure()) || unclosedAttempt)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "支付仍在核对，暂时无法取消发行。");
+            db.update("UPDATE distribution_payment SET status='CANCELLED', failure_code=NULL WHERE order_id=?", id);
+            return distribution.cancelUnpaidOrder(owner, id);
+        });
+    }
+
+    private DistributionOrder cancelLegacyCheckout(Order row) {
+        if (!stripeEnabled || !currentScope(row)) throw mismatch();
+        var session = stripe.retrieveSession(row.session());
+        cancellationResolution(row, session);
+        if ("open".equals(text(session.path("status"))) && "unpaid".equals(text(session.path("payment_status")))) {
+            try { stripe.expireSession(row.session()); }
+            catch (StripeCheckoutGateway.StripeRemoteException ignored) { /* Recheck for a concurrent payment. */ }
+            session = stripe.retrieveSession(row.session());
+        }
+        var result = cancellationResolution(row, session);
+        if ("unpaid".equals(text(session.path("payment_status"))) && "expired".equals(text(session.path("status")))
+                || "paid".equals(text(session.path("payment_status"))) && "complete".equals(text(session.path("status")))) {
+            result.apply().run();
+            return distribution.get(row.owner(), row.id());
+        }
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "支付仍在核对，暂时无法取消发行。");
+    }
+
+    private StripePaymentService.Resolution cancellationResolution(Order row, JsonNode session) {
+        if (!row.session().equals(text(session.path("id")))) throw mismatch();
+        return resolveSession(row, session, "", true);
     }
 
     public DistributionOrder refresh(String owner, String id) {
@@ -221,6 +294,10 @@ public final class DistributionPayments {
     }
 
     private StripePaymentService.Resolution resolveSession(Order row, JsonNode session, String kind) {
+        return resolveSession(row, session, kind, false);
+    }
+
+    private StripePaymentService.Resolution resolveSession(Order row, JsonNode session, String kind, boolean cancel) {
         String reference = REFERENCE_PREFIX + row.id();
         String sessionId = text(session.path("id"));
         var intentNode = session.path("payment_intent");
@@ -239,7 +316,8 @@ public final class DistributionPayments {
             return sessionResult(row, sessionId, intent, Payment.PAID, null, false);
         }
         if ("expired".equals(checkoutState))
-            return sessionResult(row, sessionId, null, Payment.EXPIRED, "CHECKOUT_EXPIRED", false);
+            return sessionResult(row, sessionId, null, cancel ? Payment.CANCELLED : Payment.EXPIRED,
+                    cancel ? null : "CHECKOUT_EXPIRED", false);
         if ("unpaid".equals(paymentState) && Set.of("open", "complete").contains(checkoutState)) {
             String code = text(intentNode.path("last_payment_error").path("code"));
             if ("checkout.session.async_payment_failed".equals(kind) && "complete".equals(checkoutState))
@@ -262,7 +340,8 @@ public final class DistributionPayments {
                     UPDATE distribution_payment SET session_id=?,intent_id=?,status=?,failure_code=?,checked_at=CURRENT_TIMESTAMP(6)
                     WHERE order_id=?
                     """, sessionId, intent, status.name(), failure, current.id());
-            if (status != Payment.PENDING) distribution.recordVerifiedPayment(current.owner(), current.id(), status);
+            if (status == Payment.CANCELLED) distribution.cancelUnpaidOrder(current.owner(), current.id());
+            else if (status != Payment.PENDING) distribution.recordVerifiedPayment(current.owner(), current.id(), status);
         });
         return new StripePaymentService.Resolution(true, "distribution-session:" + sessionId + ":" + status,
                 write, row.owner(), pending);
@@ -463,7 +542,7 @@ public final class DistributionPayments {
         return new Order(rs.getString("order_id"), rs.getString("creator_id"), rs.getString("provider"),
                 rs.getString("merchant"), rs.getString("environment"), rs.getString("currency"),
                 rs.getLong("amount_minor"), rs.getString("status"), rs.getString("session_id"),
-                rs.getString("intent_id"), rs.getTimestamp("created_at").toInstant());
+                rs.getString("intent_id"), rs.getTimestamp("created_at").toInstant(), rs.getString("failure_code"));
     }
 
     private static String identifier(JsonNode value) { return value.isString() ? text(value) : text(value.path("id")); }

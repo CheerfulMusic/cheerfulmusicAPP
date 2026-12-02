@@ -47,6 +47,17 @@ it('keeps a dismissed dialog closed across polling and lets the user reopen it',
  expect(document.querySelector<HTMLDialogElement>('dialog')?.open).toBe(true)
  expect(document.querySelector('.generation-live')?.textContent).toContain('谱曲与演唱')
 })
+it('updates saving progress in two seconds and highlights the first version',async()=>{
+ mocks.latest.mockResolvedValue(flow('SAVING',{taskId:'task-a'}))
+ mount();await flush()
+ mocks.latest.mockResolvedValue(flow('SAVING',{taskId:'task-a',previewAssetId:'audio-a'}))
+ await vi.advanceTimersByTimeAsync(1999);await flush()
+ expect(document.querySelector('dialog')?.textContent).not.toContain('试听首版')
+ await vi.advanceTimersByTimeAsync(1);await flush()
+ expect(document.querySelector('dialog h2')?.textContent).toBe('首版已可试听')
+ expect(document.querySelector('dialog')?.textContent).toContain('首版可试听，其余版本正在保存。')
+ expect(document.querySelector('dialog')?.textContent).toContain('试听首版')
+})
 it('offers the first version during automatic archive recovery before the task finishes',async()=>{
  const {view}=mount(false,'navigate');await flush()
  mocks.latest.mockResolvedValue(flow('SAVING',{taskId:'task-a',previewAssetId:'audio-a',errorCode:'AUDIO_ARCHIVE_FAILED'}))
@@ -101,6 +112,15 @@ it('keeps an uncertain lyric result out of the retry path and allows a fresh son
  expect(mocks.latest).toHaveBeenCalledTimes(1)
  click('刷新进度');await flush()
  expect(mocks.latest).toHaveBeenCalledTimes(2)
+ expect(mocks.retry).not.toHaveBeenCalled()
+})
+it('offers a retry after automatically checking the expired lyric result', async () => {
+ mocks.latest.mockResolvedValue(flow('FAILED', {errorCode:'LYRICS_SUBMISSION_UNKNOWN'}))
+ mount(false, 'navigate'); await flush()
+ mocks.latest.mockResolvedValue(flow('FAILED', {errorCode:'LYRICS_RESULT_UNAVAILABLE', canRetry:true}))
+ await vi.advanceTimersByTimeAsync(15000); await flush()
+ expect(document.body.textContent).toContain('重试歌词生成')
+ expect(document.body.textContent).toContain('已退回本次预扣积分')
  expect(mocks.retry).not.toHaveBeenCalled()
 })
 it('recovers an initial progress read failure by querying only, never resubmitting',async()=>{

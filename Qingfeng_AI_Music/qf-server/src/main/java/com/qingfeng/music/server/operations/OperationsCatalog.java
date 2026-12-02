@@ -114,9 +114,19 @@ final class OperationsCatalog implements EditorialCatalog {
     static Track forAdmin(Track track) {
         if (track.ref().source() != Source.SAMPLE) return EditorialUploads.forAdmin(track);
         String cover = adminCover(track.ref(), track.cover());
-        if (java.util.Objects.equals(cover, track.cover())) return track;
-        return new Track(track.ref(), track.title(), track.artist(), track.audio(), cover,
+        String audio = adminAudio(track.ref(), track.audio());
+        return new Track(track.ref(), track.title(), track.artist(), audio, cover,
                 track.artistId(), track.coverVersion(), track.genre(), track.lyrics());
+    }
+
+    static String adminAudio(TrackRef ref, String audio) {
+        return ref.source() == Source.SAMPLE && RecommendationOssRedirect.isSamplePath(audio)
+                ? "/api/admin/catalog/samples/" + ref.id() + "/audio" : audio;
+    }
+
+    Optional<String> sampleAudioPath(String id) {
+        return find(new TrackRef(Source.SAMPLE, id, 0))
+                .map(Track::audio).filter(RecommendationOssRedirect::isSamplePath);
     }
 
     static String adminCover(TrackRef ref, String cover) {

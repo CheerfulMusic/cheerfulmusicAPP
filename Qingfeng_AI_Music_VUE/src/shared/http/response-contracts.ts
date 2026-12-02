@@ -15,7 +15,7 @@ const logtoAuthorizationUrl=(v:unknown)=>{
  try{const url=new URL(v as string);return ['http://localhost:3001','https://auth.cheerfulmusic.com'].includes(url.origin)&&url.pathname==='/oidc/auth'&&!url.username&&!url.password&&!url.hash}catch{return false}
 }
 const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)
-const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_UNKNOWN','PENDING','PAID','CANCELLED','FAILED','UNKNOWN'].includes(String(v.status))&&num(v.credits)
+const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_UNKNOWN','PENDING','PAID','CANCELLED','FAILED','UNKNOWN'].includes(String(v.status))&&num(v.credits)&&(v.paymentReviewRequired===undefined||typeof v.paymentReviewRequired==='boolean')
  &&(v.amount===undefined&&v.currency===undefined||num(v.amount)&&Number(v.amount)>0&&text(v.currency))
  &&(v.packageId===undefined||text(v.packageId))&&(v.paymentMethod===undefined||isStripeMethod(v.paymentMethod))
 const list=(v:unknown,check:(v:unknown)=>boolean)=>Array.isArray(v)&&v.every(check)
@@ -113,6 +113,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/summit/work')return work(value)
  const [endpoint,query]=path.split('?')
  path=endpoint!
+ if(path==='app/summit/reward')return obj(value)&&['HIDDEN','PENDING','CLOSED','SOLD_OUT','AWARDED','CLAIMED'].includes(String(value.state))
+   &&typeof value.acknowledged==='boolean'&&typeof value.claimOpen==='boolean'
+   &&(!['AWARDED','CLAIMED'].includes(String(value.state))||text(value.id)&&text(value.badgeNumber))
+ if(path==='app/summit/reward/code')return obj(value)&&typeof value.code==='string'&&/^[0-9]{6}$/.test(value.code)&&text(value.expiresAt)&&text(value.badgeNumber)
+ if(path==='app/summit/reward/acknowledge')return obj(value)&&typeof value.show==='boolean'
  if(value==null)return method==='GET'&&/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path)||emptyResponseAllowed(path,method)
  if(/^app\/works\/[^/]+\/quick-creations(?:\/[^/]+(?:\/retry)?)?$/.test(path))return quickCreation(value)
  if(path==='app/analytics/trace-consent')return obj(value)&&(method==='POST'?value.enabled===true&&text(value.token):method==='DELETE'?(value.deleted===true||value.revoked===true&&value.cleanupStatus==='PENDING'):method==='GET'&&typeof value.authorized==='boolean')
@@ -198,7 +203,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/^app\/(payments|paypal|stripe)\/orders\/[^/]+$/.test(path))return method==='GET'&&paymentOrder(value)
  if(/^app\/stripe\/orders\/[^/]+\/cancel$/.test(path))return method==='POST'&&paymentOrder(value)
  if(/^app\/stripe\/orders\/[^/]+\/resume$/.test(path))return method==='POST'&&obj(value)&&text(value.orderId)&&(['PAID','CANCELLED'].includes(String(value.status))||text(value.checkoutUrl))
- if(/^app\/paypal\/orders\/[^/]+\/resume$/.test(path))return method==='POST'&&obj(value)&&text(value.orderId)&&(['APPROVED','PAID'].includes(String(value.status))||value.status==='CHECKOUT'&&text(value.checkoutUrl))
+ if(/^app\/paypal\/orders\/[^/]+\/resume$/.test(path))return method==='POST'&&obj(value)&&text(value.orderId)&&(['APPROVED','PAID','CANCELLED'].includes(String(value.status))||value.status==='CHECKOUT'&&text(value.checkoutUrl)||value.status==='PENDING'&&value.paymentReviewRequired===true&&paymentOrder(value))
  if(/^app\/paypal\/orders\/[^/]+\/(capture|close)$/.test(path))return method==='POST'&&paymentOrder(value)
  if(path==='app/usage')return obj(value)&&['music','lyrics'].every(k=>obj(value[k])&&num((value[k] as Row).dailyRemaining)&&num((value[k] as Row).active))
  if(path==='app/music-settings/catalog')return obj(value)&&num(value.version)&&list(value.groups,g=>obj(g)&&text(g.id)&&str(g.zh)&&str(g.en)&&num(g.max)&&list(g.options,o=>obj(o)&&text(o.id)&&str(o.zh)&&str(o.en)&&str(o.prompt)))&&list(value.recipes,r=>obj(r)&&text(r.id)&&str(r.zh)&&str(r.en)&&choices(r.choices))

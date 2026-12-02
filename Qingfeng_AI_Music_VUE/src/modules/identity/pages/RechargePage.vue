@@ -209,7 +209,13 @@ async function prepareSelectedPaypal() {
     assertOwner(owner)
     const checkout=await preparePaypalCheckout(config, {
           onApproved: async id => {
-            try { assertOwner(owner); await requestJson(`app/paypal/orders/${encodeURIComponent(id)}/capture`,'POST',undefined,30000); assertOwner(owner); announceCreditsChanged(); await refresh() }
+            try {
+              assertOwner(owner)
+              const result = await requestJson<{status:string}>(`app/paypal/orders/${encodeURIComponent(id)}/capture`,'POST',undefined,30000)
+              assertOwner(owner)
+              if (result.status !== 'PAID') throw new Error('PayPal payment needs review')
+              announceCreditsChanged(); await refresh()
+            }
             catch { blocked.value=true; error.value=en.value?'Payment is being checked. Visit your account before trying again.':'付款正在核对，请前往账号页查看，避免重复支付。' }
           },
           onCancel: async id => {

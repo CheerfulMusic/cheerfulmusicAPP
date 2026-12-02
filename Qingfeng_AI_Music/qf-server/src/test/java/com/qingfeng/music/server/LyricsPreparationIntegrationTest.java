@@ -125,6 +125,23 @@ class LyricsPreparationIntegrationTest extends PlaybackLyricsIntegrationTest {
         }finally{pool.shutdownNow();}
     }
 
+    @Test void staffPreparationQueuesOnlyTheSelectedRecordingAndDoesNotCallProvidersUntilProcessed() {
+        var f = fixture();
+        String other = asset(f.owner(), f.work(), f.revision());
+        assertTrue(preparation.canEnqueueRecording(f.work(), f.asset()));
+        assertTrue(preparation.enqueueRecording(f.work(), f.asset()));
+        assertFalse(preparation.enqueueRecording(f.work(), f.asset()));
+        assertEquals("PREPARING", repository.find(f.asset()).orElseThrow().status());
+        assertTrue(repository.find(other).isEmpty());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_job", Integer.class));
+        assertEquals(0, timing.calls.get());
+        assertEquals(0, transcribe.submits.get());
+        preparation.processOnce();
+        assertEquals(1, timing.calls.get());
+        assertEquals("READY", repository.find(f.asset()).orElseThrow().status());
+        assertFalse(preparation.canEnqueueRecording(f.work(), f.asset()));
+    }
+
     @Test void retriesOnlyDefiniteFailuresAndNeverRestartsAnEarlierRequest() {
         var f=fixture();
         var queue=new LyricsPreparation(jdbc,new TransactionTemplate(manager),repository,timing,transcribe,40,false);

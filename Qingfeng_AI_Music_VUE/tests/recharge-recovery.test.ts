@@ -20,12 +20,14 @@ let app: App | undefined
 let state:string, verified:string|undefined, cancelResult:string, resumeResult:Record<string,unknown>, otherPending:boolean, offline:boolean, owner:string, balance:number
 let calls:string[], submitted:unknown[]
 let paypalEnabled:boolean, verifiedId:string
+let captureStatus:string, captureEffect:(()=>Promise<void>)|undefined
 const response=(value:unknown)=>new Response(JSON.stringify(value),{status:200})
 const drain=async()=>{for(let i=0;i<10;i++){await new Promise(resolve=>setTimeout(resolve,0));await nextTick()}}
 beforeEach(()=>{
   resetCreatorSession();localStorage.clear();sessionStorage.clear();setLocale('zh-CN')
   state='';verified=undefined;cancelResult='CANCELLED';resumeResult={orderId:id,status:'CHECKOUT',checkoutUrl:'https://untrusted.example/pay'};otherPending=false;offline=false;owner='recovery-owner';balance=100;calls=[];submitted=[]
   paypalEnabled=false;verifiedId=id;vi.mocked(preparePaypalCheckout).mockResolvedValue(null)
+  captureStatus='PAID';captureEffect=undefined
   vi.stubGlobal('fetch',vi.fn(async(input:string,init:RequestInit={})=>{
     const path=input.replace('/api/',''),method=init.method??'GET';calls.push(method+' '+path)
     if(path==='public/csrf')return response({token:'csrf'})
@@ -34,6 +36,7 @@ beforeEach(()=>{
     if(path==='app/stripe/catalog')return response({enabled:true,packages:usd,paymentMethods:(['card','apple_pay','wechat_pay'] as const).map(kind=>({id:kind,enabled:kind!=='wechat_pay',reason:kind==='wechat_pay'?'METHOD_DISABLED':'',currencies:['USD'],currencyOptions:[{currency:'USD',enabled:true,reason:''}],packages:usd,requiresCompatibleDevice:kind==='apple_pay'}))})
     if(path==='app/paypal/catalog')return response({enabled:paypalEnabled,packages:paypalEnabled?usd:[]})
     if(path==='app/paypal/sdk-config')return response({enabled:true,clientId:'public-client-id',environment:'production'})
+    if(path===`app/paypal/orders/${id}/capture`){await captureEffect?.();return response({orderId:id,status:captureStatus,credits:300})}
     if(path.endsWith('/catalog'))return response({enabled:false,packages:[]})
     const order={orderId:id,status:state,credits:300,amount:25.9,currency:'USD',paymentMethod:'apple_pay',createdAt:'2026-11-29T10:00:00Z'}
     if(path==='app/stripe/orders'&&method==='POST'){submitted.push(JSON.parse(String(init.body)));return response({orderId:id,checkoutUrl:'https://untrusted.example/pay'})}
@@ -199,6 +202,41 @@ it('keeps card payment usable while the selected PayPal SDK is still loading',as
   resolveSdk(null);await drain()
   expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(false)
   expect(submitted).toEqual([])
+})
+
+it.each(['PAID','PENDING'])('only refreshes credits after a confirmed PayPal capture: %s',async status=>{
+  paypalEnabled=true;captureStatus=status
+  const root=await mount();await choose(root,'paypal');await drain()
+  const approval=vi.mocked(preparePaypalCheckout).mock.calls[0]![1].onApproved
+  await approval(id);await drain()
+  expect(calls).toContain(`POST app/paypal/orders/${id}/capture`)
+  expect(announceCreditsChanged).toHaveBeenCalledTimes(status==='PAID'?1:0)
+  if(status!=='PAID'){
+    expect(root.textContent).toContain('付款正在核对')
+    expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+  }
+})
+
+it('rejects a PayPal approval after the account changes without capturing the old order',async()=>{
+  paypalEnabled=true
+  const root=await mount();await choose(root,'paypal');await drain()
+  const approval=vi.mocked(preparePaypalCheckout).mock.calls[0]![1].onApproved
+  owner='new-owner';resetCreatorSession();await ensureCreator()
+  await approval(id);await drain()
+  expect(calls).not.toContain(`POST app/paypal/orders/${id}/capture`)
+  expect(announceCreditsChanged).not.toHaveBeenCalled()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
+})
+
+it('ignores a confirmed PayPal capture after the account changes while it is pending',async()=>{
+  paypalEnabled=true
+  const root=await mount();await choose(root,'paypal');await drain()
+  const approval=vi.mocked(preparePaypalCheckout).mock.calls[0]![1].onApproved
+  captureEffect=async()=>{owner='new-owner';resetCreatorSession();await ensureCreator()}
+  await approval(id);await drain()
+  expect(calls).toContain(`POST app/paypal/orders/${id}/capture`)
+  expect(announceCreditsChanged).not.toHaveBeenCalled()
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(true)
 })
 
 it('restores terminal order recovery even if local pending-order hints are corrupt',async()=>{

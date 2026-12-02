@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { RequestError } from './client'
-import type { SongUpload, Track } from './model'
+import { computed, ref, watch } from 'vue'
+import { RequestError, UploadUnconfirmedError } from './client'
+import type { OperationsClient, SongUploadProgress, Track } from './model'
 
-const props = defineProps<{ upload: (song: SongUpload) => Promise<Track>; submitLabel?: string }>()
+const props = defineProps<{
+  upload: NonNullable<OperationsClient['uploadSong']>
+  submitLabel?: string
+}>()
 const emit = defineEmits<{ uploaded: [track: Track]; busy: [busy: boolean]; expired: [] }>()
 const maxAudioMb = 80
 const file = ref<File>()
@@ -12,10 +15,18 @@ const artist = ref('')
 const lyrics = ref('')
 const uploading = ref(false)
 const error = ref('')
+const progress = ref<SongUploadProgress>('sending')
+const unconfirmed = ref(false)
+const uploadStatus = computed(() => progress.value === 'confirming' ? '正在确认歌曲是否入库…'
+  : progress.value === 'processing' ? '文件已发出，正在等待服务器处理…' : '正在传输歌曲文件…')
 let requestId: string | undefined
 let lyricsRead = 0
 
-watch([file, title, artist, lyrics], () => { requestId = undefined })
+watch([file, title, artist, lyrics], () => {
+  requestId = undefined
+  if (unconfirmed.value) error.value = ''
+  unconfirmed.value = false
+})
 
 function selectAudio(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0]
@@ -51,13 +62,16 @@ async function submit() {
     return
   }
   uploading.value = true
+  progress.value = unconfirmed.value ? 'confirming' : 'sending'
   emit('busy', true)
   error.value = ''
   requestId ??= crypto.randomUUID()
   try {
     emit('uploaded', await props.upload({ uploadId: requestId, file: audio, title: title.value.trim(),
-      artist: artist.value.trim(), lyrics: lyrics.value }))
+      artist: artist.value.trim(), lyrics: lyrics.value }, state => { progress.value = state }, unconfirmed.value))
+    unconfirmed.value = false
   } catch (cause) {
+    if (cause instanceof UploadUnconfirmedError) unconfirmed.value = true
     if (cause instanceof RequestError && cause.status === 401) emit('expired')
     else error.value = cause instanceof Error ? cause.message : '上传失败，请重试。'
   } finally {
@@ -82,7 +96,13 @@ async function submit() {
         placeholder="粘贴纯文本或带时间戳的歌词" @input="lyricsRead++" />
     </label>
     <label class="field">导入歌词文件<input type="file" accept=".txt,.lrc" :disabled="uploading" @change="readLyrics"></label>
+    <div v-if="uploading" class="field">
+      <span role="status">{{ uploadStatus }}</span>
+      <progress v-if="typeof progress === 'number'" :value="progress" max="100" aria-label="文件传输进度" />
+    </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <button type="submit" class="button primary" :disabled="uploading || !file">{{ uploading ? '正在上传…' : submitLabel ?? '上传并加入' }}</button>
+    <button type="submit" class="button primary" :disabled="uploading || !file">{{
+      uploading ? '处理中…' : unconfirmed ? '确认并重试' : submitLabel ?? '上传并加入'
+    }}</button>
   </form>
 </template>

@@ -21,6 +21,8 @@ import {
 } from './api'
 import { trustedCheckoutUrl } from '../identity/model/order-history'
 import { artistProfileLink } from './artist-profiles'
+import { releaseCountryLabel, releaseGenreLabel } from './application-fields'
+import { releaseAiUses } from './ai-contributions'
 import './distribution.css'
 
 const route = useRoute()
@@ -101,7 +103,7 @@ const selectionEstimate = computed(() => {
     byCurrency.set(currency, (byCurrency.get(currency) ?? 0) + minor)
   }
   return byCurrency.size ? [...byCurrency].map(([minorCurrency, minor]) => checkoutMoney(minor, minorCurrency)).join(' + ')
-    : checkoutMoney(0, quoteCurrency.value)
+    : checkoutMoney(0, catalog.value?.platforms.some(offer => offer.usdPriceMinor != null) ? 'USD' : quoteCurrency.value)
 })
 const availableSongs = computed(() => songs.value.filter(song => song.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 const allPlatforms = computed(() => !!catalog.value?.platforms.length && platforms.value.length === catalog.value.platforms.length)
@@ -147,7 +149,7 @@ function message(cause: unknown) {
 function assignOrder(value: Order) {
   order.value = value
   draft.value = {
-    ...value.draft, aiUses: [...value.draft.aiUses], applicantGender: value.draft.applicantGender ?? '',
+    ...value.draft, aiUses: releaseAiUses(value.draft.aiUses), applicantGender: value.draft.applicantGender ?? '',
     hasArtistProfiles: value.draft.hasArtistProfiles ?? null, artistProfileUrls: { ...value.draft.artistProfileUrls },
   }
 }
@@ -180,7 +182,7 @@ function confirmPlatforms() {
   })
 }
 function listedPrice(offer: Offer): [number, 'CNY' | 'USD'] {
-  if (quoteCurrency.value === 'CNY' && overseasPlatforms.includes(offer.id) && offer.usdPriceMinor != null)
+  if (quoteCurrency.value === 'CNY' && offer.usdPriceMinor != null)
     return [offer.usdPriceMinor, 'USD']
   return [offer.priceMinor, quoteCurrency.value]
 }
@@ -547,6 +549,20 @@ function cancel() {
     if (current()) await router.replace(detailRoute(result.id))
   })
 }
+function cancelRelease(item: Order) {
+  if (busy.value || item.payment !== 'PENDING' || !window.confirm(c(
+    '确定取消这笔发行申请吗？取消后需要重新创建订单。',
+    'Cancel this release application? You will need to create a new order.',
+  ))) return
+  return run(async current => {
+    const result = await distributionPageApi.value.cancel(item.id)
+    if (!current()) return
+    orders.value = orders.value.map(row => row.id === result.id ? result : row)
+    feedback.value = result.payment === 'CANCELLED'
+      ? c('发行申请已取消。', 'Release application canceled.')
+      : c('付款状态已变化，列表已更新。', 'The payment status changed. The list has been updated.')
+  })
+}
 function save(next: boolean) {
   return run(async current => {
     if (!order.value || !draft.value) return
@@ -557,12 +573,12 @@ function save(next: boolean) {
     else feedback.value = c('草稿已保存，可从「我的发行」继续。', 'Draft saved. Continue from My releases.')
   })
 }
-function upload(kind: 'COVER' | 'EVIDENCE', file: File) {
+function upload(kind: 'COVER' | 'EVIDENCE', file: File, crop?: import('./cover-crop').CoverCrop) {
   return run(async current => {
     if (!order.value) return
     if (kind === 'COVER') coverReviewRequest++
     try {
-      const updated = await distributionPageApi.value.upload(order.value.id, order.value.revision, kind, file)
+      const updated = await distributionPageApi.value.upload(order.value.id, order.value.revision, kind, file, crop)
       if (!current()) return
       order.value = updated
       if (kind === 'COVER') coverReview.value = 'APPROVED'
@@ -609,16 +625,14 @@ const reviewFields = computed(() => {
   const option = (key: string, values: Record<string, string>) => values[key] ?? key
   return [
     [c('发行歌名', 'Release title'), d.title],
-    [c('主要艺人', 'Main artist'), d.artist],
+    [c('个人艺人名称', 'Artist name'), d.artist],
     [c('歌词语言', 'Lyrics language'), option(d.language, { zh: c('中文', 'Chinese'), en: c('英文', 'English'), instrumental: c('纯音乐', 'Instrumental'), other: c('其他 / 多语言', 'Other / multilingual') })],
-    [c('曲风', 'Genre'), option(d.genre, { pop: c('流行', 'Pop'), rock: c('摇滚', 'Rock'), electronic: c('电子', 'Electronic'), 'hip-hop': c('嘻哈', 'Hip-hop'), other: c('其他', 'Other') })],
+    [c('曲风', 'Genre'), releaseGenreLabel(d.genre)],
     [c('作词署名', 'Lyricist'), d.lyricist], [c('作曲署名', 'Composer'), d.composer],
-    [c('显式内容', 'Explicit content'), d.explicit ? c('有', 'Yes') : c('无', 'No')],
-    [c('期望发行日', 'Desired release date'), d.requestedDate],
     [c('是否已有平台艺人主页', 'Existing artist profiles'), d.hasArtistProfiles === true ? c('是', 'Yes')
       : d.hasArtistProfiles === false ? c('否', 'No') : ''],
-    [c('申请人', 'Applicant'), d.applicant], [c('性别', 'Gender'), applicantGenderLabel(d.applicantGender)],
-    [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), d.country],
+    [c('申请人真实姓名', 'Applicant’s legal name'), d.applicant], [c('性别', 'Gender'), applicantGenderLabel(d.applicantGender)],
+    [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), releaseCountryLabel(d.country)],
     [c('录音权利人', 'Recording rights holder'), d.recordingOwner], [c('词曲权利人', 'Composition rights holder'), d.compositionOwner],
     [c('权利来源', 'Rights source'), option(d.rights, { owned: c('自有 / 满足发行授权', 'Owned or cleared'), licensed: c('第三方授权', 'Third-party license'), cover: c('翻唱或改编', 'Cover or adaptation') })],
     [c('封面权利来源', 'Artwork rights'), d.coverRights === 'licensed' ? c('第三方授权', 'Third-party license') : c('自有或无需单独授权', 'Owned or separately cleared')],
@@ -910,9 +924,11 @@ function eventName(type: string) {
           <RouterLink class="distribution-list-entry" :to="detailRoute(item.id)">
             <img :src="cover(item.recording, item)" alt="" @error="coverFallback">
             <span><strong>{{ item.draft.title || item.recording.title }}</strong><small>{{ formatDate(item.createdAt) }} · {{ item.platforms.length }} {{ c('个平台', 'platforms') }}</small></span>
-            <span class="distribution-status">{{ reviewLabel(item) }}</span>
+            <span class="distribution-status">{{ item.payment === 'CANCELLED' ? c('发行已取消', 'Release canceled') : reviewLabel(item) }}</span>
             <strong>{{ distributionFormal ? c('发行报价 ', 'Release quote ') : '' }}{{ checkoutMoney(item.totalMinor, item.currency) }}</strong>
           </RouterLink>
+          <button v-if="item.payment === 'PENDING'" type="button" class="distribution-button distribution-list-cancel"
+            :disabled="busy" @click="cancelRelease(item)">{{ c('取消发行', 'Cancel release') }}</button>
         </li>
       </ul>
       <button v-if="more" type="button" class="distribution-button" :disabled="busy" @click="loadMore">{{ c('加载更多', 'Load more') }}</button>

@@ -1,4 +1,5 @@
 import { apiUrl, ensureCreator, requestJson } from '../../../shared/http/api-client'
+import type { TextReview } from '../../../shared/http/text-reviews'
 import { discoverHref } from '../../../shared/i18n'
 import { siteOrigin } from '../../../shared/i18n/home-seo'
 import { publicSongPlaceholder, type DiscoverSong, type PublishedSong } from './artist'
@@ -11,6 +12,7 @@ export interface DiscoverSongDetail {
   durationSeconds: number | null
   lyrics: string
   description: string
+  descriptionReview?: TextReview | null
   signedIn: boolean
   communityAvailable?: boolean
   canEditDescription: boolean
@@ -55,5 +57,5 @@ export async function removeDiscoverComment(song: PublishedSong, id: string) {
 
 export async function setDiscoverDescription(song: PublishedSong, text: string) {
   await ensureCreator()
-  return requestJson<{ text: string }>(`${writePath(song)}/description`, 'PUT', { text })
+  return requestJson<{ text: string; review?: TextReview | null }>(`${writePath(song)}/description`, 'PUT', { text })
 }

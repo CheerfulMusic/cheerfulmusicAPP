@@ -1,5 +1,7 @@
 package com.qingfeng.music.server.artist;
 
+import com.qingfeng.music.server.moderation.TextReviewWorkflow;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -27,12 +29,17 @@ public class DiscoverSongService {
     private final JdbcTemplate db;
     private final com.qingfeng.music.server.operations.SongMetricAdjustments metrics;
     private volatile boolean communityReady;
+    private final TextReviewWorkflow texts;
+    private final TransactionTemplate transactions;
 
     public DiscoverSongService(ArtistProfileService profiles, JdbcTemplate db,
-                               com.qingfeng.music.server.operations.SongMetricAdjustments metrics) {
+                               com.qingfeng.music.server.operations.SongMetricAdjustments metrics,
+                               TextReviewWorkflow texts, TransactionTemplate transactions) {
         this.profiles = profiles;
         this.db = db;
         this.metrics = metrics;
+        this.texts = texts;
+        this.transactions = transactions;
     }
 
     public record Likes(long count, boolean liked) {}
@@ -40,11 +47,11 @@ public class DiscoverSongService {
     public record Comments(List<Comment> items, String nextCursor) {}
     public record CommentCount(long count) {}
     public record PostedComment(Comment comment, long count) {}
-    public record Description(String text) {}
+    public record Description(String text, TextReviewWorkflow.OwnerReview review) {}
     public record PublicPage(ArtistProfileService.CatalogSong song, String description) {}
     public record Detail(ArtistProfileService.DiscoverSong release, Double durationSeconds, String lyrics, String description,
                          boolean signedIn, boolean communityAvailable, boolean canEditDescription,
-                         Likes likes, long commentCount, Comments comments) {}
+                         Likes likes, long commentCount, Comments comments, TextReviewWorkflow.OwnerReview descriptionReview) {}
 
     @Transactional(readOnly = true)
     public ArtistProfileService.DiscoverSong sharingRelease(String song, long version) {
@@ -72,11 +79,12 @@ public class DiscoverSongService {
         String lyrics = profiles.discoverLyrics(recording);
         if (!communityAvailable()) {
             return new Detail(recording.release(), recording.durationSeconds(), lyrics, "", signedIn, false, false,
-                    new Likes(0, false), 0, new Comments(List.of(), null));
+                    new Likes(0, false), 0, new Comments(List.of(), null), null);
         }
         return new Detail(recording.release(), recording.durationSeconds(), lyrics, publishedDescription(song, version),
                 signedIn, true, signedIn && recording.owner().equals(viewer), likes(song, version, viewer), commentCount(song, version),
-                readComments(song, version, viewer, recording.owner(), null));
+                readComments(song, version, viewer, recording.owner(), null),
+                signedIn && recording.owner().equals(viewer) ? descriptionReview(song, version, viewer) : null);
     }
 
     @Transactional(readOnly = true)
@@ -144,20 +152,27 @@ public class DiscoverSongService {
         return new CommentCount(commentCount(song, version));
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Description description(String song, long version, String viewer, String input) {
-        var recording = lockRecording(song, version, viewer);
-        if (!recording.owner().equals(viewer)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        String text = input.strip();
-        if (text.isEmpty()) {
-            db.update("DELETE FROM discover_song_description WHERE release_id=? AND release_version=?", song, version);
-        } else {
-            db.update("""
-                    INSERT INTO discover_song_description(release_id,release_version,body) VALUES (?,?,?)
-                    ON DUPLICATE KEY UPDATE body=?
-                    """, song, version, text, text);
-        }
-        return new Description(text);
+        if (viewer == null || !profiles.hasAccount(viewer)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (!profiles.discoverRecording(song, version).owner().equals(viewer))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        requireCommunity();
+        String proposed = input.strip();
+        var submission = texts.enabled() ? texts.prepare(viewer, song, version,
+                TextReviewWorkflow.Kind.SONG_DESCRIPTION, publishedDescription(song, version), proposed) : null;
+        return transactions.execute(status -> {
+            if (texts.enabled()) texts.lockOwner(viewer);
+            if (!lockRecording(song, version, viewer).owner().equals(viewer))
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            String active = publishedDescription(song, version);
+            String effective = texts.enabled() ? texts.accept(submission, active) : proposed;
+            if (!effective.equals(active)) texts.publishDescription(song, version, effective);
+            return new Description(effective, descriptionReview(song, version, viewer));
+        });
+    }
+
+    private TextReviewWorkflow.OwnerReview descriptionReview(String song, long version, String owner) {
+        return texts.ownerStatus(owner, song, version, TextReviewWorkflow.Kind.SONG_DESCRIPTION);
     }
 
     private ArtistProfileService.DiscoverRecording lockRecording(String song, long version, String viewer) {

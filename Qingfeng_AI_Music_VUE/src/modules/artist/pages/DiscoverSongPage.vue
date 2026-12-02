@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { textReviewMessage } from '../../../shared/http/text-reviews'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { platform } from '../../../platform'
@@ -206,6 +207,7 @@ function saveDescription() {
     const result = await setDiscoverDescription(value.release.song, descriptionText.value)
     if (request !== epoch) return
     value.description = result.text
+    value.descriptionReview = result.review
     updateShareMetadata(value)
     editingDescription.value = false
   })
@@ -239,9 +241,13 @@ function saveDescription() {
           <div class="song-detail-identity">
             <h1 id="discover-song-title">{{ track.title }}</h1>
             <RouterLink class="song-detail-artist" :to="{name:'artist-home', params:{id:detail.release.artistId}}"><NavIcon name="account" />{{ detail.release.stageName }}</RouterLink>
-            <dl v-if="genre || duration" class="song-detail-meta">
+            <dl v-if="genre || duration || detail.release.plays !== undefined" class="song-detail-meta">
               <div v-if="genre"><dt>{{ t('曲风') }}</dt><dd>{{ t(genre) }}</dd></div>
               <div v-if="duration"><dt>{{ t('时长') }}</dt><dd>{{ duration }}</dd></div>
+              <div v-if="detail.release.plays !== undefined">
+                <dt>{{ t('播放量') }}</dt>
+                <dd>{{ numberFormat.format(detail.release.plays) }}</dd>
+              </div>
             </dl>
             <div class="song-detail-actions">
               <button type="button" class="song-detail-primary" :aria-pressed="playing" @click="play"><PlaybackIcon :playing="playing" />{{ t(playing ? '暂停' : '播放') }}</button>
@@ -273,6 +279,9 @@ function saveDescription() {
             </form>
             <p v-else-if="detail.description" class="song-detail-words">{{ detail.description }}</p>
             <p v-else class="song-detail-muted">{{ t('暂无歌曲简介。') }}</p>
+            <p v-if="detail.canEditDescription && textReviewMessage(detail.descriptionReview)" class="song-detail-muted" role="status">
+              {{ t(textReviewMessage(detail.descriptionReview)) }}
+            </p>
             <p v-if="feedback && feedbackArea === 'description'" class="song-detail-feedback" role="alert">{{ t(feedback) }}</p>
           </section>
         </div>

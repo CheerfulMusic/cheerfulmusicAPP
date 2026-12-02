@@ -34,6 +34,8 @@ function image(entry: ReleaseEntry) {
   const id = mobile.value ? banner?.mobileImage ?? banner?.desktopImage : banner?.desktopImage
   if (id) return props.imageUrl(id)
   const artwork = inheritedHeroArtwork[entry.ref.artwork ?? '']
+  // Use the bundled copy so preview does not depend on the public media route.
+  if (artwork?.fallback) return artwork.fallback
   return (mobile.value ? artwork?.compact : artwork?.desktop) || entry.cover
 }
 

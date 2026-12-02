@@ -85,11 +85,14 @@ public final class QuickCreationService {
         var task=music(entry);
         return task.map(t->new View(entry.id(),entry.workId(),t.status().name(),t.revisionId(),t.id(),t.errorCode(),false,entry.createdAt(),t.previewAssetId()))
             .orElseGet(()->{
-                String status="LYRICS_SUBMISSION_UNKNOWN".equals(entry.errorCode())?"FAILED":entry.status();
-                return new View(entry.id(),entry.workId(),status,entry.revisionId(),entry.taskId(),entry.errorCode(),
-                    status.equals("FAILED")&&works.get(owner,entry.workId()).version()==entry.workVersion()
-                        &&(!"LYRICS_SUBMISSION_UNKNOWN".equals(entry.errorCode()) ||
-                           java.util.Set.of("SUCCEEDED","FAILED").contains(composer.requestState(owner,entry.workId(),entry.lyricsKey()).status())),entry.createdAt(),null);
+                boolean checkingLyrics = "LYRICS_SUBMISSION_UNKNOWN".equals(entry.errorCode());
+                String status = checkingLyrics ? "FAILED" : entry.status();
+                var original = checkingLyrics ? composer.requestState(owner, entry.workId(), entry.lyricsKey()) : null;
+                String error = original != null && "FAILED".equals(original.status()) ? original.errorCode() : entry.errorCode();
+                boolean canRetry = status.equals("FAILED") && works.get(owner, entry.workId()).version() == entry.workVersion()
+                        && (original == null || Set.of("SUCCEEDED", "FAILED").contains(original.status()));
+                return new View(entry.id(), entry.workId(), status, entry.revisionId(), entry.taskId(), error,
+                        canRetry, entry.createdAt(), null);
             });
     }
     public boolean runOnce(){

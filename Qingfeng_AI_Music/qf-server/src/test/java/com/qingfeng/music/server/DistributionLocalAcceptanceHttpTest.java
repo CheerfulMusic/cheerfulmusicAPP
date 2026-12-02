@@ -147,8 +147,9 @@ class DistributionLocalAcceptanceHttpTest {
 
             var draft = new DistributionOrder.Draft("录音验收", "测试艺人", "zh", "pop", "作词人", "作曲人", false, "",
                     "测试申请人", "artist@example.com", "CN", "owned", "owned", "申请人", "申请人",
-                    List.of(), DistributionService.AUTHORIZATION, "undisclosed", false, Map.of());
+                    List.of(), DistributionService.AUTHORIZATION, "male", false, Map.of());
             long revision = paid.path("order").path("revision").asLong();
+            revision = revision(ok(DistributionArtworkFixture.upload(owner.client(), URI.create("http://127.0.0.1:" + port + path), revision, owner.csrf())));
             var saved = ok(send(owner, "PUT", path + "/draft", Map.of("revision", revision, "draft", draft)));
             assertEquals("SUBMITTED", ok(send(owner, "POST", path + "/submit", Map.of("revision", saved.path("revision").asLong())))
                     .path("review").asString());
@@ -336,9 +337,10 @@ class DistributionLocalAcceptanceHttpTest {
     }
 
     private JsonNode submit(Browser owner, String path, JsonNode order, String title) throws Exception {
+        order = ok(DistributionArtworkFixture.upload(owner.client(), URI.create("http://127.0.0.1:" + port + path), revision(order), owner.csrf()));
         var draft = new DistributionOrder.Draft(title, "测试艺人", "zh", "pop", "作词人", "作曲人", false, "",
                 "测试申请人", "artist@example.test", "CN", "owned", "owned", "申请人", "申请人",
-                List.of(), DistributionService.AUTHORIZATION, "undisclosed", false, Map.of());
+                List.of(), DistributionService.AUTHORIZATION, "male", false, Map.of());
         var saved = ok(send(owner, "PUT", path + "/draft", Map.of("revision", revision(order), "draft", draft)));
         var submitted = ok(send(owner, "POST", path + "/submit", Map.of("revision", revision(saved))));
         assertEquals("SUBMITTED", submitted.path("review").asString());

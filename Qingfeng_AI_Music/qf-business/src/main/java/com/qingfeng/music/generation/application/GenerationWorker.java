@@ -9,6 +9,7 @@ import java.io.*;
 import java.time.*;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** 持久化每一步后再调用外部服务。中断的提交转待核对，只有查询和归档可自动重试。 */
 public final class GenerationWorker implements AutoCloseable {
@@ -219,7 +220,7 @@ public final class GenerationWorker implements AutoCloseable {
         var task=execution.task(); String token=execution.leaseToken();
         String candidate="primary";
         boolean retry = execution.archiveAttempts() > 0;
-        ArchiveReadAhead.Pending prefetched = null;
+        var prefetched = new AtomicReference<ArchiveReadAhead.Pending>();
         try {
             String asset=null;
             var tracks=candidates==null?java.util.List.<AudioCandidates.Candidate>of():candidates.get(task.id());
@@ -233,13 +234,15 @@ public final class GenerationWorker implements AutoCloseable {
                 candidate=track.key();
                 String saved=archive.existingCandidate(task.id(),candidate).orElse(null);
                 if(saved==null){
+                    ArchiveReadAhead.Source source=() -> download(task.id(),track.key(),track.audio().audioUrl(),retry);
                     if (index==0 && candidate.equals("primary") && tracks.size()>1 && archiveReadAhead!=null
                             && execution.archiveAttempts()==0) {
                         var next=tracks.get(1);
-                        prefetched=archiveReadAhead.tryStart(() -> download(task.id(),next.key(),next.audio().audioUrl(),false));
+                        source=() -> download(task.id(),track.key(),track.audio().audioUrl(),false, () ->
+                            prefetched.set(archiveReadAhead.tryStart(() -> download(task.id(),next.key(),next.audio().audioUrl(),false))));
                     }
-                    ArchiveReadAhead.Source source=() -> download(task.id(),track.key(),track.audio().audioUrl(),retry);
-                    try(var input=index==1 && prefetched!=null ? prefetched.open(source) : source.open()){
+                    var pending=prefetched.get();
+                    try(var input=index==1 && pending!=null ? pending.open(source) : source.open()){
                         saved=archive.storeCandidate(task.id(),task.workId(),candidate,track.audio(),input);
                     }
                 }
@@ -263,7 +266,8 @@ public final class GenerationWorker implements AutoCloseable {
             LOG.warning("music_task task="+task.id()+" phase=ARCHIVE code=AUDIO_ARCHIVE_FAILED exception="
                 +error.getClass().getSimpleName()+" candidate="+candidate+" reason="+reason);
         } finally {
-            if (prefetched!=null) prefetched.close();
+            var pending=prefetched.get();
+            if (pending!=null) pending.close();
         }
     }
     private void refreshArchiveLinks(ExecutionRepository.Execution execution,MusicProvider bound){
@@ -287,6 +291,10 @@ public final class GenerationWorker implements AutoCloseable {
         return null;
     }
     private InputStream download(String task,String candidate,String url,boolean retry)throws IOException{
+        return download(task,candidate,url,retry,null);
+    }
+
+    private InputStream download(String task,String candidate,String url,boolean retry,Runnable onComplete)throws IOException{
         long started=System.nanoTime();
         InputStream input;
         try{downloader.restoreApproval(task,candidate,url);input=retry ? downloader.openForRetry(url) : downloader.open(url);}
@@ -294,15 +302,27 @@ public final class GenerationWorker implements AutoCloseable {
         return new FilterInputStream(input){
             private long nanos=System.nanoTime()-started;
             private boolean closed;
+            private boolean eof;
             @Override public int read()throws IOException{
                 long readStarted=System.nanoTime();
-                try{return super.read();}
+                int result;
+                try{result=super.read();}
                 finally{nanos+=System.nanoTime()-readStarted;}
+                return readResult(result);
             }
             @Override public int read(byte[] bytes,int offset,int length)throws IOException{
                 long readStarted=System.nanoTime();
-                try{return super.read(bytes,offset,length);}
+                int result;
+                try{result=super.read(bytes,offset,length);}
                 finally{nanos+=System.nanoTime()-readStarted;}
+                return readResult(result);
+            }
+            private int readResult(int result){
+                if(result==-1 && !eof){
+                    eof=true;
+                    if(onComplete!=null)onComplete.run();
+                }
+                return result;
             }
             @Override public void close()throws IOException{
                 if(closed)return;

@@ -1,6 +1,7 @@
 package com.qingfeng.music.distribution;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -53,22 +54,34 @@ public record DistributionOrder(String id, long revision, Recording recording, L
             return new Platform(id, priceMinor, progress, note, url, usdPriceMinor, value);
         }
     }
-    public record Attachment(String name, String contentType) {}
+    public record Attachment(String name, String contentType, Integer width, Integer height) {
+        public Attachment(String name, String contentType) { this(name, contentType, null, null); }
+    }
     public record Event(String type, Instant at) {}
     public record Draft(String title, String artist, String language, String genre, String lyricist, String composer,
                         Boolean explicit, String requestedDate, String applicant, String email, String country,
                         String rights, String coverRights, String recordingOwner, String compositionOwner,
                         List<String> aiUses, String authorizationVersion, String applicantGender,
                         Boolean hasArtistProfiles, Map<String, String> artistProfileUrls) {
+        private static final List<String> FIXED_AI_USES = List.of("writing", "voice", "production");
+
         public Draft {
             applicantGender = applicantGender == null ? "" : applicantGender;
             artistProfileUrls = Boolean.TRUE.equals(hasArtistProfiles) && artistProfileUrls != null
                     ? Map.copyOf(artistProfileUrls) : Map.of();
         }
 
+        Draft withFixedAiUses() {
+            var uses = new ArrayList<>(FIXED_AI_USES);
+            if (aiUses.contains("artwork")) uses.add("artwork");
+            return new Draft(title, artist, language, genre, lyricist, composer, explicit, requestedDate, applicant, email,
+                    country, rights, coverRights, recordingOwner, compositionOwner, List.copyOf(uses), authorizationVersion,
+                    applicantGender, hasArtistProfiles, artistProfileUrls);
+        }
+
         public static Draft initial(String title) {
             return new Draft(title, "", "", "", "", "", null, "", "", "", "",
-                    "", "", "", "", List.of(), "", "", null, Map.of());
+                    "", "", "", "", FIXED_AI_USES, "", "", null, Map.of());
         }
     }
 }

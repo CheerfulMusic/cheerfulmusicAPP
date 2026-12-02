@@ -13,7 +13,6 @@ import com.qingfeng.music.server.moderation.ImageModerationGateway.Kind;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Result;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Status;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.ResultSet;
@@ -21,8 +20,6 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import javax.imageio.ImageIO;
-import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
@@ -36,7 +33,6 @@ import org.springframework.web.multipart.MultipartFile;
 public class ImageModerationWorkflow {
     private static final String JPEG = "image/jpeg";
     private static final String PNG = "image/png";
-    private static final int MAX_BYTES = 5 * 1024 * 1024;
     private static final String SUMMARY = "id,creator_id,target_id,kind,status,created_at,provider_labels";
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
@@ -46,10 +42,11 @@ public class ImageModerationWorkflow {
     private final ImageModerationGateway gateway;
     private final FinalizedSongPublication publications;
     private final boolean enabled;
+    private final TextReviewWorkflow texts;
 
     public ImageModerationWorkflow(JdbcTemplate db, TransactionTemplate tx, ArtistProfileService profiles,
             CoverApi covers, ObjectProvider<DistributionService> distributions, ImageModerationGateway gateway,
-            FinalizedSongPublication publications, Environment env) {
+            FinalizedSongPublication publications, TextReviewWorkflow texts, Environment env) {
         this.db = db;
         this.tx = tx;
         this.profiles = profiles;
@@ -57,6 +54,7 @@ public class ImageModerationWorkflow {
         this.distributions = distributions;
         this.gateway = gateway;
         this.publications = publications;
+        this.texts = texts;
         enabled = env.getProperty("qingfeng.image-review.enabled", Boolean.class, false);
     }
 
@@ -70,17 +68,30 @@ public class ImageModerationWorkflow {
 
     public MyProfile saveProfile(String owner, String name, String tagline, MultipartFile avatarFile,
             boolean removeAvatar, MultipartFile coverFile, boolean removeCover, String featuredReleaseId) {
-        if (!enabled) return profiles.save(owner, name, tagline, avatarFile, removeAvatar, coverFile, removeCover, featuredReleaseId);
+        if (!enabled && !texts.enabled())
+            return profiles.save(owner, name, tagline, avatarFile, removeAvatar, coverFile, removeCover, featuredReleaseId);
+        var previous = texts.enabled() ? profiles.mine(owner) : null;
+        var nameCheck = previous == null ? null : texts.prepare(owner, owner, 0, TextReviewWorkflow.Kind.ARTIST_NAME,
+                previous.stageName(), ArtistProfileService.validStageName(name));
+        var bioCheck = previous == null ? null : texts.prepare(owner, owner, 0, TextReviewWorkflow.Kind.ARTIST_BIO,
+                previous.tagline(), ArtistProfileService.validTagline(tagline));
         if (avatarFile != null && removeAvatar || coverFile != null && removeCover)
             throw new DomainException("INVALID_ARTIST_IMAGE", "请重新选择图片后保存。");
-        var avatar = checkProfileImage(Kind.PROFILE_AVATAR, profiles.prepareAvatar(avatarFile));
-        var cover = checkProfileImage(Kind.PROFILE_COVER, profiles.prepareCover(coverFile));
+        byte[] avatarBytes = profiles.prepareAvatar(avatarFile), coverBytes = profiles.prepareCover(coverFile);
+        var avatar = enabled ? checkProfileImage(Kind.PROFILE_AVATAR, avatarBytes) : null;
+        var cover = enabled ? checkProfileImage(Kind.PROFILE_COVER, coverBytes) : null;
         return tx.execute(status -> {
             lockOwner(owner);
-            var profile = profiles.savePrepared(owner, name, tagline, avatar == null ? null : avatar.approved(),
-                    removeAvatar, cover == null ? null : cover.approved(), removeCover, featuredReleaseId);
-            recordProfileImage(owner, Kind.PROFILE_AVATAR, avatar, removeAvatar);
-            recordProfileImage(owner, Kind.PROFILE_COVER, cover, removeCover);
+            var current = previous == null ? null : profiles.mine(owner);
+            var profile = profiles.savePrepared(owner,
+                    current == null ? name : texts.accept(nameCheck, current.stageName()),
+                    current == null ? tagline : texts.accept(bioCheck, current.tagline()),
+                    enabled ? avatar == null ? null : avatar.approved() : avatarBytes, removeAvatar,
+                    enabled ? cover == null ? null : cover.approved() : coverBytes, removeCover, featuredReleaseId);
+            if (enabled) {
+                recordProfileImage(owner, Kind.PROFILE_AVATAR, avatar, removeAvatar);
+                recordProfileImage(owner, Kind.PROFILE_COVER, cover, removeCover);
+            }
             return profile;
         });
     }
@@ -123,9 +134,17 @@ public class ImageModerationWorkflow {
 
     public DistributionOrder uploadDistributionCover(DistributionService service, String owner, String order, long revision,
             MultipartFile file) throws IOException {
-        if (!enabled) try (var input = file.getInputStream()) { return service.upload(owner, order, revision, FileKind.COVER, input); }
+        try (var input = file.getInputStream()) {
+            return uploadPreparedDistributionCover(service, owner, order, revision, service.prepareCoverUpload(owner, order, revision, input, null));
+        }
+    }
+
+    public DistributionOrder uploadPreparedDistributionCover(DistributionService service, String owner, String order, long revision,
+            com.qingfeng.music.distribution.DistributionRepository.Binary prepared) throws IOException {
+        var picture = new Picture(prepared.bytes(), prepared.attachment().contentType());
+        if (!enabled) return service.uploadPreparedCover(owner, order, revision, stream(picture));
         service.requireEditable(owner, order, revision);
-        var checked = check(Kind.DISTRIBUTION_COVER, prepareDistributionCover(file));
+        var checked = check(Kind.DISTRIBUTION_COVER, picture);
         var result = tx.execute(status -> {
             lockOwner(owner);
             service.requireEditable(owner, order, revision);
@@ -145,42 +164,6 @@ public class ImageModerationWorkflow {
                 throw new DomainException("IMAGE_REVIEW_PENDING", "发行封面正在审核，审核通过后可提交发行。");
             return service.submit(owner, order, revision);
         });
-    }
-
-    private static Picture prepareDistributionCover(MultipartFile file) {
-        if (file.isEmpty() || file.getSize() > MAX_BYTES) throw invalidImage();
-        try (var in = new MemoryCacheImageInputStream(file.getInputStream())) {
-            var readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) throw invalidImage();
-            var reader = readers.next();
-            try {
-                String format = reader.getFormatName();
-                if (!"JPEG".equals(format) && !"png".equalsIgnoreCase(format)) throw invalidImage();
-                reader.setInput(in, true, true);
-                int width = reader.getWidth(0);
-                int height = reader.getHeight(0);
-                if (width < 1 || height < 1 || width > 8192 || height > 8192 || (long) width * height > 20_000_000)
-                    throw invalidImage();
-                var decoded = reader.read(0);
-                if (decoded == null) throw invalidImage();
-                try {
-                    if ("JPEG".equals(format)) return new Picture(file.getBytes(), JPEG);
-                    var encoded = new ByteArrayOutputStream();
-                    if (!ImageIO.write(decoded, "png", encoded) || encoded.size() > MAX_BYTES) throw invalidImage();
-                    return new Picture(encoded.toByteArray(), PNG);
-                } finally {
-                    decoded.flush();
-                }
-            } finally {
-                reader.dispose();
-            }
-        } catch (IOException error) {
-            throw invalidImage();
-        }
-    }
-
-    private static DomainException invalidImage() {
-        return new DomainException("INVALID_DISTRIBUTION_COVER", "请选择 5 MB 以内、可以读取的 JPG 或 PNG 封面。");
     }
 
     public List<OwnerReview> status(String owner, String target) {
@@ -263,7 +246,7 @@ public class ImageModerationWorkflow {
     private static DistributionOrder applyDistribution(DistributionService service, String owner, String order,
             long revision, Picture picture) {
         try {
-            return service.upload(owner, order, revision, FileKind.COVER, stream(picture));
+            return service.uploadPreparedCover(owner, order, revision, stream(picture));
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }

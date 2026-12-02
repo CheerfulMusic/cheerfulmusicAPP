@@ -1,10 +1,48 @@
 import { publicSongMediaUrl } from './model'
 import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
 import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
-import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, Track, Version } from './model'
+import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, PendingTextReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, SongUploadProgress, Track, Version } from './model'
 
 export class RequestError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+  constructor(readonly status: number, message: string, readonly hasServerMessage = false) { super(message) }
+}
+
+export class UploadUnconfirmedError extends Error {}
+
+function requestError(status: number, payload: { message?: unknown } | null) {
+  const fallback = status === 401 ? '请重新登录' : status === 403 ? '当前账号没有操作权限'
+    : status === 409 ? '栏目版本已更新，请重新加载'
+    : status === 413 ? '上传文件太大' : '请求失败，请重试'
+  const message = payload?.message
+  return typeof message === 'string' && message ? new RequestError(status, message, true) : new RequestError(status, fallback)
+}
+
+function postSong(body: FormData, csrf: string, progress: (state: SongUploadProgress) => void): Promise<Track> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.upload.addEventListener('progress', event => {
+      if (event.lengthComputable && event.total > 0) progress(Math.min(99, Math.floor(event.loaded / event.total * 100)))
+    })
+    request.upload.addEventListener('load', () => progress('processing'))
+    request.addEventListener('load', () => {
+      if (request.status < 200 || request.status >= 300) {
+        reject(requestError(request.status, request.response))
+      } else if (request.response?.ref?.source === 'UPLOADED' && request.response.ref.id === body.get('uploadId')) {
+        resolve(request.response)
+      } else {
+        reject(new SyntaxError('上传响应缺少曲库记录'))
+      }
+    })
+    const interrupted = () => reject(new TypeError('上传连接中断'))
+    request.addEventListener('error', interrupted)
+    request.addEventListener('abort', interrupted)
+    request.open('POST', '/api/admin/catalog/uploads')
+    request.responseType = 'json'
+    request.setRequestHeader('Accept', 'application/json')
+    request.setRequestHeader('X-CSRF-TOKEN', csrf)
+    progress('sending')
+    request.send(body)
+  })
 }
 
 export function serverClient(): OperationsClient {
@@ -18,10 +56,7 @@ export function serverClient(): OperationsClient {
     })
     if (!response.ok) {
       const error = await response.json().catch(() => null)
-      const fallback = response.status === 401 ? '请重新登录' : response.status === 403 ? '当前账号没有操作权限'
-        : response.status === 409 ? '栏目版本已更新，请重新加载'
-        : response.status === 413 ? '上传文件太大' : '请求失败，请重试'
-      throw new RequestError(response.status, error?.message || fallback)
+      throw requestError(response.status, error)
     }
     if (response.status === 204 || method === 'POST' && path === '/auth/logout') return undefined as T
     return response.json() as Promise<T>
@@ -35,6 +70,16 @@ export function serverClient(): OperationsClient {
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   const review = (id: string) => '/image-reviews/' + encodeURIComponent(id)
   const librarySong = (id: string) => '/catalog/library/' + encodeURIComponent(id)
+  async function findUploadedTrack(id: string) {
+    try {
+      const { track } = await call<LibrarySong>(librarySong(id), 'GET', undefined, AbortSignal.timeout(4000))
+      if (track?.ref.source === 'UPLOADED' && track.ref.id === id) return track
+      throw new SyntaxError('曲库响应缺少上传记录')
+    } catch (cause) {
+      if (cause instanceof RequestError && cause.status === 404) return undefined
+      throw cause
+    }
+  }
   const previewUrl = (path: string) => publicSongMediaUrl(path, window.location.hostname,
     import.meta.env.VITE_EDITORIAL_SOURCE_ORIGIN || undefined)
   function previewMedia<T extends { cover: string; audio: string }>(track: T): T {
@@ -50,6 +95,12 @@ export function serverClient(): OperationsClient {
       return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
     },
     logout: () => call<void>('/auth/logout', 'POST'),
+    summitRewards: {
+      overview: () => call<import('./model').SummitRewardOverview>('/summit-rewards'),
+      lookup: code => call<import('./model').SummitReward>('/summit-rewards/lookup', 'POST', { code }),
+      redeem: (rewardId, code, requestId) => call<import('./model').SummitReward>('/summit-rewards/redeem', 'POST',
+        { rewardId, code, requestId }),
+    },
     access: {
       list: () => call<AccessSnapshot>('/access'),
       saveEmployee: (value, login, newPassword) => {
@@ -63,6 +114,8 @@ export function serverClient(): OperationsClient {
         value.id ? 'PUT' : 'POST', { name: value.name, revision: value.revision, permissions: value.permissions }),
       audit: page => call<AuditPage>('/access/audit?page=' + page),
     },
+    textReviews: () => call<PendingTextReview[]>('/text-reviews'),
+    decideTextReview: (id, approve, note) => call<void>('/text-reviews/' + encodeURIComponent(id), 'PUT', { approve, note }),
     imageReviews: () => call<PendingImageReview[]>('/image-reviews'),
     imageReviewPreview: id => '/api/admin' + review(id) + '/preview',
     decideImageReview: (id, approve, note) => call<void>(review(id), 'PUT', { approve, note }),
@@ -84,29 +137,44 @@ export function serverClient(): OperationsClient {
     placements: () => call<Placement[]>('/placements'),
     search: async (q, placement = '') => (await call<Track[]>('/catalog/tracks?' + new URLSearchParams({ q, placement }))).map(previewMedia),
     resolve: async (refs: Ref[]) => (await call<Track[]>('/catalog/resolve', 'POST', refs)).map(previewMedia),
-    async uploadSong(song) {
+    async uploadSong(song, progress, retry) {
+      if (retry) {
+        progress('confirming')
+        try {
+          const existing = await findUploadedTrack(song.uploadId)
+          if (existing) return existing
+        } catch (cause) {
+          if (cause instanceof RequestError && (cause.status === 401 || cause.status === 403)) throw cause
+          throw new UploadUnconfirmedError('暂时无法查询曲库。请稍后再确认上传结果。')
+        }
+      }
       const body = new FormData()
       for (const [key, value] of Object.entries(song)) body.set(key, value)
       try {
-        return await call<Track>('/catalog/uploads', 'POST', body)
+        return await postSong(body, csrf, progress)
       } catch (cause) {
         const uncertain = cause instanceof TypeError || cause instanceof SyntaxError
-          || cause instanceof RequestError && (cause.status === 408 || cause.status >= 500)
+          || cause instanceof RequestError && ([408, 502, 504].includes(cause.status)
+            || cause.status >= 500 && !cause.hasServerMessage)
         if (!uncertain) throw cause
 
         // The proxy or browser can lose the response after the server saves the upload.
-        const signal = AbortSignal.timeout(5000)
-        for (const delay of [0, 500, 1200]) {
-          if (delay) await new Promise(resolve => setTimeout(resolve, delay))
-          if (signal.aborted) break
+        progress('confirming')
+        const started = performance.now()
+        for (const offset of [0, 1500, 4000, 8000, 14000, 22000, 32000, 44000, 55000]) {
+          const delay = offset - (performance.now() - started)
+          if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
+          if (performance.now() - started >= 60000) break
           try {
-            const { track } = await call<LibrarySong>(librarySong(song.uploadId), 'GET', undefined, signal)
-            if (track?.ref.source === 'UPLOADED' && track.ref.id === song.uploadId) return track
+            const track = await findUploadedTrack(song.uploadId)
+            if (track) return track
           } catch (checkError) {
-            if (checkError instanceof RequestError && checkError.status === 401) throw checkError
+            if (checkError instanceof RequestError && (checkError.status === 401 || checkError.status === 403)) throw checkError
           }
         }
-        throw cause
+        const timeout = cause instanceof RequestError && cause.status === 504
+        throw new UploadUnconfirmedError((timeout ? '上传网关超时。' : '上传连接异常。')
+          + '暂未确认歌曲是否入库。再次提交会先查询本次上传记录。')
       }
     },
     async uploadCarouselImage(file, purpose) {
@@ -156,6 +224,10 @@ export function serverClient(): OperationsClient {
       return call<DistributionPage>('/distribution/queue?' + query)
     },
     distributionOrder: (id) => call<Distribution>(order(id)),
+    distributionLyrics: (id, submission) => call<import('./model').DistributionLyrics>(
+      order(id) + '/lyrics?submission=' + submission),
+    prepareDistributionLyrics: (id, submission) => call<import('./model').DistributionLyrics>(
+      order(id) + '/lyrics/prepare?submission=' + submission, 'POST'),
     reviewDistribution: (id, revision, decision) => call<Distribution>(order(id) + '/review', 'PUT', { revision, ...decision }),
     updateDelivery: (id, revision, platform, update) => call<Distribution>(
       delivery(id, platform), 'PUT', { revision, ...update }),
