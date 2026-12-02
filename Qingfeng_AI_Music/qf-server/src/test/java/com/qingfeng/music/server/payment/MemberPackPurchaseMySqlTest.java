@@ -135,6 +135,37 @@ class MemberPackPurchaseMySqlTest {
         return paypal;
     }
 
+    @Test void songDebitOnlyNeedsReadAccessToMembershipDates() throws SQLException {
+        initialize("70");
+        open("current", clock.get() - 10, firstEnd);
+        String schema = db.queryForObject("SELECT DATABASE()", String.class);
+        assertTrue(schema.matches("qf_member_pack_[a-f0-9]{32}"));
+        String user = "qf_debit_" + UUID.randomUUID().toString().substring(0, 8);
+        String account = "'" + user + "'@'127.0.0.1'";
+        String password = UUID.randomUUID().toString();
+        db.execute("CREATE USER " + account + " IDENTIFIED BY '" + password + "'");
+        try (Connection fixture = db.getDataSource().getConnection()) {
+            for (String table : List.of("creator", "credit_account", "credit_ledger",
+                    "p0_credit_batch", "p0_credit_allocation")) {
+                db.execute("GRANT SELECT, INSERT, UPDATE ON " + schema + "." + table + " TO " + account);
+            }
+            for (String table : List.of("p0_credit_writer_policy", "p0_credit_cutover_state")) {
+                db.execute("GRANT SELECT ON " + schema + "." + table + " TO " + account);
+            }
+            db.execute("GRANT SELECT (invoice_ref, starts_at, ends_at) ON " + schema + ".membership_period TO " + account);
+            var source = new DriverManagerDataSource(fixture.getMetaData().getURL(), user, password);
+            var jdbc = new JdbcTemplate(source);
+            var transaction = new TransactionTemplate(new JdbcTransactionManager(source));
+            var api = new JdbcFencedCreditsLedger(new JdbcCreditsLedger(jdbc, transaction), jdbc, transaction);
+            assertTrue(api.hasMembershipPeriods());
+            api.debit(buyer.id(), 5, "music:work:same-request");
+            api.debit(buyer.id(), 5, "music:work:same-request");
+            assertEquals(95, ledger.balance(buyer.id()));
+        } finally {
+            db.execute("DROP USER " + account);
+        }
+    }
+
     @Test void paymentAndReplayUseTheReservedPeriodAcrossProviders() throws Exception {
         initialize("70");
         var stripe=stripe(gateway());
