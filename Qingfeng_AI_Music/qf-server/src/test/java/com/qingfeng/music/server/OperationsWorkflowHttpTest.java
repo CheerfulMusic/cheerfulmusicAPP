@@ -63,6 +63,8 @@ import static org.mockito.Mockito.*;
 })
 @ActiveProfiles("test")
 @Import(OperationsPreviewFixture.class)
+@Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql", "classpath:db/optional/public_song_listening.sql"},
+        executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class OperationsWorkflowHttpTest {
     private static final String PUBLIC = "/api/public/editorial?surface=discover";
     private static final String FEATURED = "/api/admin/placements/discover.featured";
@@ -130,8 +132,7 @@ class OperationsWorkflowHttpTest {
     }
 
     @Test
-    @Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql",
-            "classpath:db/migration/V56__discover_song_community.sql", "classpath:db/optional/public_song_listening.sql"})
+    @Sql(scripts = "classpath:db/migration/V56__discover_song_community.sql")
     void songMetricAdjustmentPreservesRealEngagementAndSupportsOwnerSearchAuditAndReset() throws Exception {
         var browser = browser();
         var csrf = ok(get(browser, "/api/public/csrf")).path("token").asText();
@@ -1070,7 +1071,6 @@ class OperationsWorkflowHttpTest {
     }
 
     @Test
-    @Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql", "classpath:db/optional/public_song_listening.sql"})
     void creatorImportStoresPrivateAudioAndSignsOnlyForTheOwner(@TempDir Path temporary) throws Exception {
         var client = mock(OSS.class);
         var objects = new java.util.concurrent.ConcurrentHashMap<String, byte[]>();
