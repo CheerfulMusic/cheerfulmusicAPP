@@ -35,7 +35,8 @@ def convert(ffmpeg, source, target):
 
 def plan_asset(bucket, prefix, ffmpeg, old, upload):
     asset, storage, _, size, digest = old
-    if not re.fullmatch(r"oss:[0-9a-f-]{36}\.mp3", storage):
+    if not (re.fullmatch(r"oss:[0-9a-f-]{36}\.mp3", storage)
+            or re.fullmatch(r"oss:imports/v1/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.mp3", storage)):
         raise ValueError("unexpected source storage key")
     src_key = prefix + storage[4:]
     new_storage = storage[:-4] + ".wav"

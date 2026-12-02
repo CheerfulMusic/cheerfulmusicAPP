@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -248,10 +249,19 @@ final class EditorialUploads {
                     """, id.toString(), title, artist, lyrics, saved.key(), actor, Timestamp.from(song.uploadedAt()));
             return song;
         } catch (DataAccessException failure) {
-            // Resolve an uncertain insert before discarding an object that may be registered.
-            var persisted = find(id.toString());
-            if (persisted.isEmpty() || !persisted.get().storageKey().equals(saved.key())) discard(saved.key());
-            if (persisted.isPresent()) return existingUpload(persisted.get(), actor);
+            Optional<Song> persisted;
+            try { persisted = find(id.toString()); }
+            catch (DataAccessException unavailable) {
+                failure.addSuppressed(unavailable);
+                throw failure;
+            }
+            if (persisted.isPresent()) {
+                var winner=persisted.get();
+                if (!winner.storageKey().equals(saved.key())) discard(saved.key());
+                return existingUpload(winner,actor);
+            }
+            // A lost acknowledgement can precede commit visibility. A constraint rejection is definitive.
+            if (failure instanceof DataIntegrityViolationException) discard(saved.key());
             throw failure;
         }
     }
@@ -259,7 +269,7 @@ final class EditorialUploads {
     private MediaFileStore.Saved store(MultipartFile file, String extension) throws IOException {
         try {
             if (!extension.equals("mp4")) {
-                try (var input = file.getInputStream()) { return files.saveToOss(input, MAX_AUDIO_BYTES); }
+                try (var input = file.getInputStream()) { return files.saveImportedToOss(input, MAX_AUDIO_BYTES); }
             }
             Files.createDirectories(staging);
             Path source = Files.createTempFile(staging, "editorial-", ".mp4");
@@ -268,7 +278,7 @@ final class EditorialUploads {
                 try {
                     file.transferTo(source);
                     extractAudio(source, output);
-                    try (var input = Files.newInputStream(output)) { return files.saveToOss(input, MAX_AUDIO_BYTES); }
+                    try (var input = Files.newInputStream(output)) { return files.saveImportedToOss(input, MAX_AUDIO_BYTES); }
                 } finally { Files.deleteIfExists(output); }
             } finally { Files.deleteIfExists(source); }
         } catch (DomainException invalid) {
