@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, reactive, type App } from 'vue'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import DistributionDraft from '../src/modules/distribution/DistributionDraft.vue'
 import { releaseCountryLabel, releaseGenreLabel } from '../src/modules/distribution/application-fields'
 import type { Draft, Order } from '../src/modules/distribution/api'
@@ -18,7 +18,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function mount(values: Partial<Draft> = {}) {
+function mount(values: Partial<Draft> = {}, onReview?: () => void) {
   setLocale('zh-CN')
   const draft = reactive({ ...initial, ...values })
   const order: Order = {
@@ -26,7 +26,7 @@ function mount(values: Partial<Draft> = {}) {
     platforms: [], currency: 'CNY', totalMinor: 0, payment: 'PAID', review: 'DRAFT', draft,
     cover: null, evidence: null, reviewNote: null, events: [], createdAt: '',
   }
-  app = createApp({ render: () => h(DistributionDraft, { modelValue: draft, order, authorizationVersion: 'test', busy: false }) })
+  app = createApp({ render: () => h(DistributionDraft, { modelValue: draft, order, authorizationVersion: 'test', busy: false, onReview }) })
   app.mount(document.body.appendChild(document.createElement('div')))
   return draft
 }
@@ -47,6 +47,7 @@ function select(input: HTMLSelectElement, value: string) {
 test('presents the requested form fields and captures the selected genre and country', async () => {
   const draft = mount()
   expect(document.body.textContent).toContain('个人艺人名称')
+  expect(document.body.textContent).not.toContain('显式内容')
   expect(document.querySelector('input[type="date"]')).toBeNull()
   expect(genre().textContent).toContain('华语流行')
   expect(genre().textContent).toContain('欧美流行')
@@ -80,6 +81,23 @@ test('retains an existing draft’s original genre, country, and stored date', a
   expect(gender().checkValidity()).toBe(false)
   expect(draft.applicantGender).toBe('undisclosed')
   expect(draft.requestedDate).toBe('2026-10-17')
+})
+
+test('allows reviewing completed release details without an explicit-content flag', async () => {
+  const review = vi.fn()
+  const draft = mount({
+    artist: '艺人', language: 'zh', genre: 'mandopop', applicant: '申请人',
+    email: 'artist@example.test', country: 'CN', applicantGender: 'female',
+    rights: 'owned', coverRights: 'owned', recordingOwner: '权利人', compositionOwner: '权利人',
+    authorizationVersion: 'test',
+  }, review)
+  const rightsTab = [...document.querySelectorAll<HTMLButtonElement>('.distribution-tabs button')]
+    .find(button => button.textContent === '版权与发行授权')
+  rightsTab!.click()
+  await nextTick()
+  document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+  expect(review).toHaveBeenCalledOnce()
+  expect(draft.explicit).toBeNull()
 })
 
 test('keeps the three fixed AI contributions checked and toggles only artwork', async () => {

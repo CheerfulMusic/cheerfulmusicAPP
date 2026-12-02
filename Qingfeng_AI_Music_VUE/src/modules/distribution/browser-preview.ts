@@ -182,7 +182,7 @@ export const browserDistributionApi = {
       throw error('请选择申请人性别。', 'Select the applicant’s gender.')
     const required = [draft.title, draft.artist, draft.language, draft.genre, draft.applicant, draft.email, draft.country,
       draft.rights, draft.coverRights, draft.recordingOwner, draft.compositionOwner]
-    if (required.some(value => !value.trim()) || draft.explicit === null || draft.authorizationVersion !== catalog.authorizationVersion)
+    if (required.some(value => !value.trim()) || draft.authorizationVersion !== catalog.authorizationVersion)
       throw error('请补全资料并确认发行授权。', 'Complete the details and confirm the authorization.')
     if (draft.hasArtistProfiles && !Object.values(draft.artistProfileUrls ?? {}).some(artistProfileLink))
       throw error('请至少填写一个艺人主页链接。', 'Enter at least one artist profile link.')

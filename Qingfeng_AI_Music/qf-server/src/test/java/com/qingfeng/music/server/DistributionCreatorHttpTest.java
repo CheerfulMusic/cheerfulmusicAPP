@@ -81,7 +81,7 @@ class DistributionCreatorHttpTest {
         assertEquals(409, send(owner, "POST", path + "/cancel-payment", null).statusCode());
         paid = uploadArtwork(owner, path, paid.revision());
 
-        var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", false,
+        var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", null,
                 "", "Applicant", "artist@example.com", "CN", "licensed", "owned", "Applicant", "Applicant",
                 List.of("writing", "voice", "production", "artwork"), DistributionService.AUTHORIZATION, "female", true,
                 Map.of("spotify", "https://open.spotify.com/artist/test-artist"));

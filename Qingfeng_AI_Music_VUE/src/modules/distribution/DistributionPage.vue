@@ -629,7 +629,6 @@ const reviewFields = computed(() => {
     [c('歌词语言', 'Lyrics language'), option(d.language, { zh: c('中文', 'Chinese'), en: c('英文', 'English'), instrumental: c('纯音乐', 'Instrumental'), other: c('其他 / 多语言', 'Other / multilingual') })],
     [c('曲风', 'Genre'), releaseGenreLabel(d.genre)],
     [c('作词署名', 'Lyricist'), d.lyricist], [c('作曲署名', 'Composer'), d.composer],
-    [c('显式内容', 'Explicit content'), d.explicit ? c('有', 'Yes') : c('无', 'No')],
     [c('是否已有平台艺人主页', 'Existing artist profiles'), d.hasArtistProfiles === true ? c('是', 'Yes')
       : d.hasArtistProfiles === false ? c('否', 'No') : ''],
     [c('申请人真实姓名', 'Applicant’s legal name'), d.applicant], [c('性别', 'Gender'), applicantGenderLabel(d.applicantGender)],

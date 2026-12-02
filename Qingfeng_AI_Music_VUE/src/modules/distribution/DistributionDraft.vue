@@ -65,7 +65,7 @@ function setArtistProfile(id: string, event: Event) {
 const needsEvidence = computed(() => ['licensed', 'cover'].includes(draft.value.rights) || draft.value.coverRights === 'licensed')
 const targetSection = computed(() => {
   const d = draft.value
-  if (![d.title, d.artist, d.language, d.genre].every(value => value?.trim()) || d.explicit === null || profileError.value) return 0
+  if (![d.title, d.artist, d.language, d.genre].every(value => value?.trim()) || profileError.value) return 0
   if (!applicantGender.value || ![d.applicant, d.email, d.country].every(value => value?.trim())
       || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return 1
   if (![d.rights, d.coverRights, d.recordingOwner, d.compositionOwner].every(value => value?.trim())
@@ -125,12 +125,6 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
       </label>
       <label>{{ c('作词署名', 'Lyricist') }}<input v-model.trim="draft.lyricist" maxlength="100" :placeholder="c('按实际贡献填写', 'Credit actual contributions')"></label>
       <label>{{ c('作曲署名', 'Composer') }}<input v-model.trim="draft.composer" maxlength="100" :placeholder="c('按实际贡献填写', 'Credit actual contributions')"></label>
-      <label>{{ c('显式内容', 'Explicit content') }}
-        <select v-model="draft.explicit" :aria-label="c('显式内容', 'Explicit content')" required>
-          <option disabled :value="null">{{ c('请选择', 'Select') }}</option>
-          <option :value="false">{{ c('无', 'No') }}</option><option :value="true">{{ c('有', 'Yes') }}</option>
-        </select>
-      </label>
       <fieldset class="distribution-wide distribution-artist-profiles" aria-describedby="distribution-profile-instructions">
         <legend>{{ c('是否已有平台艺人主页？', 'Do you already have artist profiles on music platforms?') }}</legend>
         <div class="distribution-profile-choices">

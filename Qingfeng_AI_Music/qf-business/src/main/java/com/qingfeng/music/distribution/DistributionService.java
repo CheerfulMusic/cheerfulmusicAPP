@@ -302,7 +302,7 @@ public final class DistributionService {
             invalid("请选择至少一个已选发行平台并填写艺人主页链接。");
         if (blank(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.applicant(), draft.email(),
                 draft.country(), draft.rights(), draft.coverRights(), draft.recordingOwner(), draft.compositionOwner())
-                || draft.explicit() == null || !baseCatalog.authorizationVersion().equals(draft.authorizationVersion()))
+                || !baseCatalog.authorizationVersion().equals(draft.authorizationVersion()))
             invalid("请补全发行资料并确认授权声明。");
         if ((!"owned".equals(draft.rights()) || "licensed".equals(draft.coverRights())) && before.evidence() == null)
             invalid("请上传授权证明。");
