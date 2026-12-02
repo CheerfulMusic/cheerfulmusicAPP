@@ -36,7 +36,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
                 return false;
             }
         }));
-        this.periods = installed ? new MembershipCreditPeriods(this, db) : null;
+        this.periods = installed ? new MembershipCreditPeriods(this, db, mysql) : null;
     }
     public boolean hasMembershipPeriods() { return periods != null; }
 

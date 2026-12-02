@@ -70,5 +70,26 @@ class MembershipReadOnlyGrantsMySqlTest {
         } finally {executor.shutdown();assertTrue(executor.awaitTermination(10,TimeUnit.SECONDS));}
         assertThrows(DomainException.class,()->ledger.debit("owner",1,"expired-after-commit"));
         assertEquals(23,admin.queryForObject("SELECT balance FROM credit_account",Long.class));
+        verifyPaidPeriodWithInsertOnly(admin, db, ledger);
+    }
+
+    private static void verifyPaidPeriodWithInsertOnly(JdbcTemplate admin, JdbcTemplate db, JdbcFencedCreditsLedger ledger) {
+        admin.execute("ALTER TABLE membership_period ADD owner_id VARCHAR(36), ADD subscription_ref VARCHAR(120), ADD plan_code VARCHAR(40), ADD monthly_credits BIGINT, ADD price_minor BIGINT, ADD currency CHAR(3)");
+        admin.execute("ALTER TABLE p0_credit_batch ADD source_id VARCHAR(160)");
+        admin.execute("CREATE TABLE membership_subscription(subscription_ref VARCHAR(120) PRIMARY KEY, owner_id VARCHAR(36))");
+        admin.execute("GRANT SELECT,INSERT ON qf_ledger_readonly_test.membership_period TO 'period_reader'@'127.0.0.1'");
+        admin.execute("GRANT SELECT,INSERT,UPDATE(subscription_ref) ON qf_ledger_readonly_test.membership_subscription TO 'period_reader'@'127.0.0.1'");
+        var start = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).minusSeconds(60);
+        var period = new com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Period(
+                "paid-invoice", "paid-subscription", "basic", start, start.plusSeconds(86400), 100, 990, "USD");
+        var periods = ledger.membershipPeriods();
+        periods.open("owner", period);
+        periods.open("owner", period);
+        periods.supplement("owner", period.invoice(),
+                com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement.TOPUP, "supplement", 5);
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE invoice_ref='paid-invoice'", Integer.class));
+        assertEquals(105, db.queryForObject("SELECT SUM(original) FROM p0_credit_batch WHERE membership_period_ref='paid-invoice'", Integer.class));
+        assertThrows(org.springframework.dao.DataAccessException.class,
+                () -> db.update("UPDATE membership_period SET plan_code='premium' WHERE invoice_ref='paid-invoice'"));
     }
 }

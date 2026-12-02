@@ -135,6 +135,28 @@ class TextReviewIntegrationTest {
         assertEquals(Status.PENDING, classification("unknown", "{}"));
     }
 
+    @Test void completedCleanReceiptRequiresExplicitEmptyFindingsAndNoManualReview() {
+        var data = new TextModerationResponseBodyData().setLabels("").setReason("");
+        var body = new TextModerationResponseBody().setCode(200).setMessage("OK").setRequestId("request-123").setData(data);
+        var response = new TextModerationResponse().setStatusCode(200).setBody(body);
+        var clean = AliyunTextModeration.classify(response, json);
+        assertEquals(Status.APPROVED, clean.status());
+        assertEquals("request-123", clean.requestId());
+        data.setLabels(null);
+        assertEquals(Status.PENDING, AliyunTextModeration.classify(response, json).status());
+        data.setLabels("").setReason(null);
+        assertEquals(Status.PENDING, AliyunTextModeration.classify(response, json).status());
+        data.setReason("").setManualTaskId("manual-review");
+        assertEquals(Status.PENDING, AliyunTextModeration.classify(response, json).status());
+        data.setManualTaskId(null).setDescriptions("requires review");
+        assertEquals(Status.PENDING, AliyunTextModeration.classify(response, json).status());
+        data.setDescriptions(null);
+        body.setRequestId(" ");
+        assertEquals(Status.PENDING, AliyunTextModeration.classify(response, json).status());
+        body.setRequestId("request-123").setMessage(null);
+        assertEquals(Status.PENDING, AliyunTextModeration.classify(response, json).status());
+    }
+
     private Status classification(String labels, String reason) {
         var data = new TextModerationResponseBodyData().setLabels(labels).setReason(reason);
         var body = new TextModerationResponseBody().setCode(200).setData(data);

@@ -63,6 +63,14 @@ class AliyunTextModeration {
         var data = body.getData();
         String labels = Objects.toString(data.getLabels(), "").strip();
         String reason = data.getReason();
+        // These two services send explicit empty strings for a completed check with no findings.
+        if ("".equals(data.getLabels()) && "".equals(reason)
+                && "OK".equals(body.getMessage()) && body.getRequestId() != null && !body.getRequestId().isBlank()
+                && Objects.toString(data.getDescriptions(), "").isBlank()
+                && Objects.toString(data.getManualTaskId(), "").isBlank()
+                && (data.getExt() == null || data.getExt().getLlmContent() == null)) {
+            return new Decision(TextReviewWorkflow.Status.APPROVED, body.getRequestId(), labels);
+        }
         String risk = reason == null || reason.isBlank() ? "" : json.readTree(reason).path("riskLevel").asText("");
         var status = switch (risk) {
             case "high" -> TextReviewWorkflow.Status.REJECTED;
