@@ -38,6 +38,8 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         }));
         this.periods = installed ? new MembershipCreditPeriods(this, db) : null;
     }
+    public boolean hasMembershipPeriods() { return periods != null; }
+
     public MembershipCreditPeriods membershipPeriods() {
         if (periods == null) throw new IllegalStateException("Membership credit schema is required");
         return periods;

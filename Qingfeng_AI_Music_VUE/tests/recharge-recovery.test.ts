@@ -5,7 +5,7 @@ import RechargePage from '../src/modules/identity/pages/RechargePage.vue'
 import { ensureCreator, resetCreatorSession } from '../src/shared/http/api-client'
 import { announceCreditsChanged } from '../src/shared/identity/credit-balance'
 import { setLocale } from '../src/shared/i18n'
-import { readPendingOrders } from '../src/modules/identity/model/payment-orders'
+import { readPendingOrders, savePendingOrders } from '../src/modules/identity/model/payment-orders'
 import { saveRechargePreference } from '../src/modules/identity/model/recharge-experience'
 import { preparePaypalCheckout } from '../src/modules/identity/api/paypal-sdk'
 
@@ -36,9 +36,11 @@ beforeEach(()=>{
     if(path==='public/session')return response({creatorId:owner})
     if(path==='app/credits')return response({enabled:true,balance,musicCost:5})
     if(path==='app/stripe/membership')return response({available:false,plans:[]})
-    if(path==='app/stripe/catalog' && packMode!=='off') {
+    if((path==='app/stripe/catalog' || path==='app/paypal/catalog') && packMode!=='off') {
       const offers=[100,200].map(credits=>({id:`member-pack-${credits}-USD`,title:'Member credit pack',amount:credits*0.13,currency:'USD',credits}))
       const enabled=packMode==='member'
+      if(path==='app/paypal/catalog')return response({enabled:enabled&&paypalEnabled,memberPacks:true,packages:offers,
+        topupPeriod:enabled?{reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T10:00:00Z',canBuy:true}:undefined})
       return response({enabled,memberPacks:true,packages:offers,topupPeriod:enabled?{
         reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T09:29:00Z',canBuy:true
       }:undefined,paymentMethods:(['card','apple_pay','wechat_pay'] as const).map(kind=>({
@@ -295,6 +297,41 @@ it('shows the membership requirement without opening checkout for an expired acc
   expect(pay.disabled).toBe(true)
   pay.click();await drain()
   expect(submitted).toEqual([])
+})
+
+it.each([true,false])('keeps PayPal member prices visible when the Stripe quote fails (schema ready %s)',async ready=>{
+  const original=globalThis.fetch
+  const offers=[{id:'member-pack-100-USD',title:'100 credits',credits:100,amount:13,currency:'USD'},
+                {id:'member-pack-200-USD',title:'200 credits',credits:200,amount:26,currency:'USD'}]
+  vi.stubGlobal('fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+    if(String(input).endsWith('/stripe/catalog'))return new Response('{}',{status:503})
+    if(String(input).endsWith('/paypal/catalog'))return response({memberPacks:true,memberPackSchemaReady:ready,enabled:false,packages:offers})
+    return original(input,init)
+  })
+  const root=await mount()
+  expect(Array.from(root.querySelectorAll('.plan-price'),card=>card.textContent)).toEqual(['$13.00','$26.00'])
+  const note=root.querySelector('[data-testid="member-pack-period"]')!.textContent
+  expect(note).toContain(ready?'当前支付方式的报价暂不可用':'增量包暂未开放购买')
+  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  expect(pay.disabled).toBe(true)
+  pay.click();await drain()
+  expect(submitted).toEqual([])
+})
+
+it.each(['member','expired'] as const)('clears a confirmed cancelled PayPal order and refreshes %s checkout',async current=>{
+  packMode='member';paypalEnabled=true;captureStatus='CANCELLED'
+  captureEffect=async()=>{packMode=current}
+  const root=await mount();await choose(root,'paypal');await drain()
+  for (const provider of ['paypal','paypal-approved']) savePendingOrders(localStorage,owner,[id],provider)
+  const before=calls.filter(call=>call==='GET app/paypal/catalog').length
+  const approval=vi.mocked(preparePaypalCheckout).mock.calls[0]![1].onApproved
+  await approval(id);await drain()
+  expect(root.textContent).toContain('订单已关闭，本次未扣款')
+  expect(root.textContent).not.toContain('付款正在核对')
+  expect(calls.filter(call=>call==='GET app/paypal/catalog').length).toBeGreaterThan(before)
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(current==='expired')
+  for (const provider of ['paypal','paypal-approved']) expect(readPendingOrders(localStorage,owner,provider)).toEqual([])
+  expect(announceCreditsChanged).not.toHaveBeenCalled()
 })
 
 it('refreshes the period and pending orders after the server rejects a stale quote',async()=>{
