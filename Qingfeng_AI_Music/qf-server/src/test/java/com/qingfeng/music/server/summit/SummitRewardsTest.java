@@ -34,6 +34,7 @@ class SummitRewardsTest {
         var source = source();
         initializeSchema(source);
         db = new JdbcTemplate(source);
+        db.execute("CREATE TABLE IF NOT EXISTS artist_profile(creator_id VARCHAR(36) PRIMARY KEY,public_id VARCHAR(36),stage_name VARCHAR(255),tagline VARCHAR(120))");
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         rewards = service(true);
     }
@@ -226,6 +227,108 @@ class SummitRewardsTest {
         assertCode("SUMMIT_PICKUP_CLOSED", () -> rewards.issueCode(song.owner()));
         assertFalse(rewards.status(song.owner(), null).claimOpen());
         assertEquals("AWARDED", rewards.status(song.owner(), null).state());
+    }
+
+    private SummitCertificates migrateCertificates() {
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V70__summit_creator_certificates.sql"))
+                .execute(db.getDataSource());
+        return new SummitCertificates(db, transactions, clock, true);
+    }
+
+    private boolean complete(SummitCertificates certificates, Song song) {
+        return Boolean.TRUE.equals(transactions.execute(tx -> {
+            boolean first = certificates.issueForFirstSong(song.task());
+            if (first) rewards.musicCompleted(song.task());
+            return first;
+        }));
+    }
+
+    @Test
+    void everyoneGetsCertificateIndependentOf118AndGiftDeadline() throws Exception {
+        var certificates = migrateCertificates();
+        var calls = new ArrayList<Callable<Boolean>>();
+        for (int index = 0; index < 130; index++) {
+            var song = song("certificate-" + index, true, "SUCCEEDED", "GENERATED");
+            calls.add(() -> complete(certificates, song));
+        }
+        for (int index = 0; index < 16; index++) {
+            var repeat = song("certificate-0", true, "SUCCEEDED", "GENERATED");
+            calls.add(() -> complete(certificates, repeat));
+        }
+        assertEquals(130, parallel(calls).stream().filter(Boolean::booleanValue).count());
+        assertEquals(130, db.queryForObject("SELECT COUNT(*) FROM summit_creator_certificate", Integer.class));
+        assertEquals(118, rewards.overview().issued());
+
+        clock.now = Instant.parse("2026-12-12T05:00:00Z");
+        var late = song("late-certificate", true, "SUCCEEDED", "GENERATED");
+        assertTrue(complete(certificates, late));
+        assertNotNull(certificates.status(late.owner(), late.work()));
+        assertEquals("CLOSED", rewards.status(late.owner(), late.work()).state());
+        for (var invalid : List.of(song("ordinary", false, "SUCCEEDED", "GENERATED"),
+                song("failed", true, "FAILED", "GENERATED"), song("imported", true, "SUCCEEDED", "IMPORTED"))) {
+            assertFalse(complete(certificates, invalid));
+            assertNull(certificates.status(invalid.owner(), null));
+        }
+        assertNull(certificates.status("stranger", late.work()));
+    }
+
+    @Test
+    void certificateSurvivesRedemptionAndSnapshotsFirstSongWithAtomicRollback() {
+        var certificates = migrateCertificates();
+        var song = song("certificate-owner", true, "SUCCEEDED", "GENERATED");
+        db.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline) VALUES (?,?,?,'')",
+                song.owner(), UUID.randomUUID().toString(), "Alex Morgan");
+        assertThrows(IllegalStateException.class, () -> transactions.executeWithoutResult(tx -> {
+            complete(certificates, song);
+            throw new IllegalStateException();
+        }));
+        assertNull(certificates.status(song.owner(), null));
+        assertEquals(0, rewards.overview().issued());
+        assertTrue(complete(certificates, song));
+        var first = certificates.status(song.owner(), null);
+        assertEquals("Alex Morgan", first.creatorName());
+        assertTrue(certificates.acknowledge(song.owner()));
+        assertFalse(certificates.acknowledge(song.owner()));
+        var code = rewards.issueCode(song.owner());
+        rewards.redeem("staff", rewards.status(song.owner(), null).id(), code.code(), UUID.randomUUID().toString());
+        var second = song(song.owner(), true, "SUCCEEDED", "GENERATED");
+        db.update("UPDATE generation_task SET title='Another song' WHERE id=?", second.task());
+        db.update("UPDATE artist_profile SET stage_name='New name' WHERE creator_id=?", song.owner());
+        assertFalse(complete(certificates, second));
+        var afterEvent = new SummitCertificates(db, transactions, clock, false);
+        assertFalse(afterEvent.issueForFirstSong(second.task()));
+        var saved = afterEvent.status(song.owner(), null);
+        assertEquals(first.id(), saved.id());
+        assertEquals(first.songTitle(), saved.songTitle());
+        assertEquals(first.creatorName(), saved.creatorName());
+        assertTrue(saved.acknowledged());
+        assertEquals("CLAIMED", rewards.status(song.owner(), null).state());
+    }
+
+    @Test
+    void migrationRecoversFirstArchivedSongAndExistingRedeemedVoucherWithoutIssuingGifts() {
+        var previous = song("returning", true, "SUCCEEDED", "GENERATED");
+        db.update("UPDATE generation_task SET title='The first song' WHERE id=?", previous.task());
+        clock.now = clock.now.plusSeconds(10);
+        song(previous.owner(), true, "SUCCEEDED", "GENERATED");
+        var ordinary = song("ordinary", false, "SUCCEEDED", "GENERATED");
+        var claimed = song("already-claimed", true, "SUCCEEDED", "GENERATED");
+        rewards.musicCompleted(claimed.task());
+        var voucher = rewards.status(claimed.owner(), null);
+        var code = rewards.issueCode(claimed.owner());
+        rewards.redeem("staff", voucher.id(), code.code(), UUID.randomUUID().toString());
+        db.update("DELETE FROM summit_work WHERE work_id=?", claimed.work());
+
+        var certificates = migrateCertificates();
+        var recovered = certificates.status(previous.owner(), null);
+        assertEquals(previous.work(), recovered.workId());
+        assertEquals("The first song", recovered.songTitle());
+        assertTrue(recovered.creatorName().startsWith("NYC Creator "));
+        assertEquals(claimed.work(), certificates.status(claimed.owner(), null).workId());
+        assertNull(certificates.status(ordinary.owner(), null));
+        assertFalse(complete(certificates, previous));
+        assertEquals("CLAIMED", rewards.status(claimed.owner(), null).state());
+        assertEquals(1, rewards.overview().issued());
     }
 
     private static <T> List<T> parallel(List<Callable<T>> tasks) throws Exception {

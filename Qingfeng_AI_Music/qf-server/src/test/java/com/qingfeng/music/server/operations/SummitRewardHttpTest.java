@@ -29,11 +29,14 @@ import static org.junit.jupiter.api.Assertions.*;
         "spring.datasource.url=jdbc:h2:mem:summit_rewards_http;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "server.address=127.0.0.1", "qingfeng.invite-gate.enabled=false", "qingfeng.operations.enabled=true",
         "qingfeng.operations.employee-login.enabled=true",
+        "qingfeng.summit.new-york.qr-key=local-test-key-for-summit-certificate-flow",
+        "qingfeng.summit.new-york.opens-at=2020-01-01T00:00:00",
+        "qingfeng.summit.new-york.closes-at=2099-01-01T00:00:00",
         "qingfeng.summit.new-york.rewards.enabled=true",
         "qingfeng.summit.new-york.rewards.opens-at=2020-01-01T00:00:00",
         "qingfeng.summit.new-york.rewards.closes-at=2099-01-01T00:00:00",
         "qingfeng.summit.new-york.rewards.claim-closes-at=2099-01-02T00:00:00",
-        "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V62__summit_check_in.sql,classpath:db/migration/V66__summit_panda_rewards.sql,classpath:db/operations/V1__editorial.sql,classpath:db/operations/V7__employee_rbac.sql,classpath:db/operations/V8__employee_passwords.sql,classpath:db/operations/V9__summit_reward_permission.sql"
+        "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V62__summit_check_in.sql,classpath:db/migration/V66__summit_panda_rewards.sql,classpath:db/migration/V70__summit_creator_certificates.sql,classpath:db/operations/V1__editorial.sql,classpath:db/operations/V7__employee_rbac.sql,classpath:db/operations/V8__employee_passwords.sql,classpath:db/operations/V9__summit_reward_permission.sql"
 })
 @ActiveProfiles("test")
 class SummitRewardHttpTest {
@@ -53,11 +56,24 @@ class SummitRewardHttpTest {
         var anonymous = browser();
         assertEquals(401, get(anonymous, "/api/admin/summit-rewards").statusCode());
         assertEquals(401, get(anonymous, "/api/app/summit/reward").statusCode());
-        var owner = identity.create();
-        var work = works.create(owner.creatorId(), new WorkApi.Draft("", "New York AI Summit", "", "", "", "Fixture song", "AUTO"),
-                UUID.randomUUID().toString());
-        db.update("INSERT INTO summit_participant VALUES (?,CURRENT_TIMESTAMP)", owner.creatorId());
-        db.update("INSERT INTO summit_work(work_id) VALUES (?)", work.id());
+        var creator = browser();
+        var guest = identity.create();
+        setSession(creator, guest.token());
+        var csrf = ok(get(creator, "/api/public/csrf")).path("token").asText();
+        assertTrue(ok(post(creator, "/api/public/summit/scan",
+                Map.of("key", "local-test-key-for-summit-certificate-flow"), csrf)).path("accepted").asBoolean());
+        var waiting = ok(get(creator, "/api/public/summit/status"));
+        assertTrue(waiting.path("awaitingLogin").asBoolean());
+        assertFalse(waiting.path("qualified").asBoolean());
+        // Local stand-in for the identity provider's verified response; the application creates the real account session.
+        var owner = identity.signInWithGoogle(guest.token(), guest.creatorId(), "summit-test-subject",
+                "guest@example.test", "Summit Guest");
+        setSession(creator, owner.token());
+        assertTrue(ok(post(creator, "/api/app/summit/check-in", Map.of(), csrf)).path("qualified").asBoolean());
+        var started = ok(post(creator, "/api/app/summit/work",
+                Map.of("requestId", UUID.randomUUID().toString(), "chinese", false), csrf));
+        var work = works.update(owner.creatorId(), started.path("id").asText(), started.path("version").asLong(),
+                new WorkApi.Draft("", "New York AI Summit", "", "", "", "Fixture song", "AUTO"));
         String task = UUID.randomUUID().toString(), asset = UUID.randomUUID().toString(), revision = UUID.randomUUID().toString();
         db.update("INSERT INTO lyric_revision(id,work_id,work_version,title,lyrics,source,confirmed,created_at) VALUES (?,?,0,'Fixture song','Fixture lyric','MANUAL',TRUE,CURRENT_TIMESTAMP)", revision, work.id());
         db.update("""
@@ -68,15 +84,14 @@ class SummitRewardHttpTest {
                 INSERT INTO generation_task(id,work_id,revision_id,work_version,request_key,title,lyrics,style,provider,status,created_at,asset_id,lease_token)
                 VALUES (?,?,?,0,?,'Fixture song','Fixture lyric','','fixture','SAVING',CURRENT_TIMESTAMP,?,'fixture-lease')
                 """, task, work.id(), revision, UUID.randomUUID().toString(), asset);
-        var creator = browser();
-        var cookie = new HttpCookie("QF_SESSION", owner.token());
-        cookie.setVersion(0);
-        cookie.setPath("/api");
-        creator.cookies().getCookieStore().add(base(), cookie);
-        var csrf = ok(get(creator, "/api/public/csrf")).path("token").asText();
+        assertTrue(ok(get(creator, "/api/app/summit/reward/certificate")).path("certificate").isNull());
         assertEquals("PENDING", ok(get(creator, "/api/app/summit/reward?work=" + work.id())).path("state").asText());
         db.update("UPDATE generation_task SET asset_id=NULL WHERE id=?", task);
         executions.succeeded(task, "fixture-lease", asset, Instant.now());
+        var certificate = ok(get(creator, "/api/app/summit/reward/certificate")).path("certificate");
+        assertEquals(work.id(), certificate.path("workId").asText());
+        assertEquals("Fixture song", certificate.path("songTitle").asText());
+        assertTrue(ok(post(creator,"/api/app/summit/reward/certificate-acknowledge",Map.of(),csrf)).path("show").asBoolean());
         var reward = ok(get(creator, "/api/app/summit/reward?work=" + work.id()));
         assertEquals("AWARDED", reward.path("state").asText());
         assertEquals("NYC-001", reward.path("badgeNumber").asText());
@@ -107,6 +122,7 @@ class SummitRewardHttpTest {
         var duplicate = Map.of("rewardId", reward.path("id").asText(), "code", code, "requestId", UUID.randomUUID().toString());
         assertEquals(409, post(staff, "/api/admin/summit-rewards/redeem", duplicate, employeeCsrf).statusCode());
         assertEquals("CLAIMED", ok(get(creator, "/api/app/summit/reward")).path("state").asText());
+        assertEquals(certificate.path("id").asText(),ok(get(creator,"/api/app/summit/reward/certificate")).path("certificate").path("id").asText());
         assertEquals(1, ok(get(staff, "/api/admin/summit-rewards")).path("claimed").asInt());
         db.update("DELETE FROM ops_access_employee_permission WHERE staff_id=?", staffId);
         assertEquals(403, get(staff, "/api/admin/summit-rewards").statusCode());
@@ -115,6 +131,12 @@ class SummitRewardHttpTest {
     private Browser browser() {
         var jar = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
         return new Browser(HttpClient.newBuilder().cookieHandler(jar).build(), jar);
+    }
+    private void setSession(Browser browser, String token) {
+        var cookie = new HttpCookie("QF_SESSION", token);
+        cookie.setVersion(0);
+        cookie.setPath("/api");
+        browser.cookies().getCookieStore().add(base(), cookie);
     }
     private HttpResponse<String> get(Browser browser, String path) throws Exception {
         return browser.http().send(HttpRequest.newBuilder(base().resolve(path)).GET().build(), HttpResponse.BodyHandlers.ofString());
