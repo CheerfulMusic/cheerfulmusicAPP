@@ -41,20 +41,26 @@ const alternatives = computed(() => methods.value.filter(method => method.id !==
 const currentMethod = computed(() => methods.value.find(method => method.id === paymentChoice.value))
 const provider = computed(() => paymentChoice.value === 'paypal' ? 'paypal' : 'stripe')
 const memberPackMode = computed(() => stripeCatalog.value.memberPacks === true || paypalQuote.value?.memberPacks === true)
-const topupPeriod = computed(() => provider.value === 'paypal' ? paypalQuote.value?.topupPeriod : stripeCatalog.value.topupPeriod)
+const isMemberOffer = (pack: CreditPack) => pack.currency === 'USD' && pack.id.startsWith('member-pack-')
+const selectedQuote = computed(() => provider.value === 'paypal' ? paypalQuote.value : stripeCatalog.value)
+const displayPackQuote = computed(() => [selectedQuote.value, stripeCatalog.value, paypalQuote.value]
+  .find(quote => quote?.memberPacks && quote.packages.some(isMemberOffer)))
+const packSchemaUnavailable = computed(() => (selectedQuote.value?.memberPacks ? selectedQuote.value : displayPackQuote.value)?.memberPackSchemaReady === false)
+const topupPeriod = computed(() => selectedQuote.value?.topupPeriod)
+const needsMembership = computed(() => selectedQuote.value?.memberPacks === true && !packSchemaUnavailable.value && !topupPeriod.value)
 const periodDate = computed(() => topupPeriod.value ? new Date(topupPeriod.value.endsAt).toLocaleString(en.value ? 'en-US' : 'zh-CN', {dateStyle:'medium',timeStyle:'long'}) : '')
 const available = computed(() => {
   const ready = provider.value === 'paypal' ? paypalAvailable.value : !!currentMethod.value?.enabled
   if (!memberPackMode.value) return ready
   const period = topupPeriod.value
-  return ready && !!period?.canBuy && quoteNow.value < Date.parse(period.salesUntil)
+  return ready && selectedQuote.value?.memberPacks === true && !packSchemaUnavailable.value && !!period?.canBuy && quoteNow.value < Date.parse(period.salesUntil)
 })
 const catalog = computed(() => provider.value === 'paypal' ? paypalCatalog.value : currentMethod.value?.packages ?? [])
 const quoteNow = ref(Date.now())
 let quoteTimer: ReturnType<typeof setInterval> | undefined
 const acceptancePack = computed(() => catalog.value.find(pack => pack.currency === currency.value && pack.acceptance === true))
 const acceptanceExpired = computed(() => !!acceptancePack.value && !selectableCreditPack(acceptancePack.value, quoteNow.value))
-const chosen = computed(() => catalog.value.find(pack => pack.currency === currency.value && pack.credits === selected.value && selectableCreditPack(pack, quoteNow.value)))
+const chosen = computed(() => catalog.value.find(pack => (!memberPackMode.value || isMemberOffer(pack)) && pack.currency === currency.value && pack.credits === selected.value && selectableCreditPack(pack, quoteNow.value)))
 const standardTiers = [
   { credits: 100, zh: '灵感起步', en: 'STARTER' },
   { credits: 300, zh: '创作畅享', en: 'CREATOR' },
@@ -65,7 +71,8 @@ const miniAvailable = computed(() => paymentChoice.value === 'wechat_pay' && cur
   && catalog.value.some(pack => pack.currency === 'CNY' && pack.credits === miniTier.credits))
 const tiers = computed(() => {
   if (memberPackMode.value) {
-    const offers = catalog.value.filter(pack => pack.id.startsWith('member-pack-') && pack.currency === 'USD')
+    const current = catalog.value.filter(isMemberOffer)
+    const offers = current.length ? current : (displayPackQuote.value?.packages ?? []).filter(isMemberOffer)
     return offers.map(pack => ({credits:pack.credits, zh:'会员增量包', en:'Member credit pack', amount:pack.amount, real:true}))
   }
   return (miniAvailable.value ? [miniTier, ...standardTiers] : standardTiers).map(tier => {
@@ -150,7 +157,7 @@ watch([paymentChoice, currency, selected], () => {
 function assertOwner(owner: string | null | undefined) {
   if (!owner || currentCreatorId() !== owner) throw new Error('Payment identity changed')
 }
-function rememberOrder(owner: string, orderId: string, provider: 'stripe' | 'paypal', finished = false) {
+function rememberOrder(owner: string, orderId: string, provider: 'stripe' | 'paypal' | 'paypal-approved', finished = false) {
   try {
     const ids=readPendingOrders(localStorage,owner,provider)
     savePendingOrders(localStorage,owner,finished?ids.filter(id=>id!==orderId):[...ids,orderId],provider)
@@ -242,10 +249,15 @@ async function prepareSelectedPaypal() {
           onApproved: async id => {
             try {
               assertOwner(owner)
-              const result = await requestJson<{status:string}>(`app/paypal/orders/${encodeURIComponent(id)}/capture`,'POST',undefined,30000)
+              const result = await requestJson<{orderId:string;status:string}>(`app/paypal/orders/${encodeURIComponent(id)}/capture`,'POST',undefined,30000)
               assertOwner(owner)
-              if (result.status !== 'PAID') throw new Error('PayPal payment needs review')
-              announceCreditsChanged(); await refresh()
+              if (result.orderId !== id || !['PAID','CANCELLED'].includes(result.status)) throw new Error('PayPal payment needs review')
+              rememberOrder(owner,id,'paypal',true)
+              rememberOrder(owner,id,'paypal-approved',true)
+              if (result.status === 'PAID') announceCreditsChanged()
+              await refresh()
+              assertOwner(owner)
+              if (result.status === 'CANCELLED') recoveryMessage.value=en.value?'This order was closed without a charge.':'订单已关闭，本次未扣款。'
             }
             catch { blocked.value=true; error.value=en.value?'Payment is being checked. Visit your account before trying again.':'付款正在核对，请前往账号页查看，避免重复支付。' }
           },
@@ -293,7 +305,7 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
 }
 async function checkout() {
   if(loading.value || busy.value || (provider.value==='paypal' && paypalPreparing.value) || !available.value || !selectableCreditPack(chosen.value) || blocked.value || !signedIn.value) return
-  busy.value=true; error.value=''
+  busy.value=true; error.value=''; recoveryMessage.value=''
   try {
     const owner=currentCreatorId(), pack=chosen.value
     const periodRef = memberPackMode.value ? topupPeriod.value?.reference : undefined
@@ -344,7 +356,9 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
     </div>
     <MonthlyMembership v-if="signedIn" :key="currentCreatorId() ?? undefined" @paid="refreshMembershipBalance" />
     <p v-if="memberPackMode" class="notice" data-testid="member-pack-period">
-      <template v-if="topupPeriod">
+      <template v-if="packSchemaUnavailable">{{ en ? 'Member pack purchases are temporarily unavailable. Prices are shown below.' : '增量包暂未开放购买，可先查看下方价格。' }}</template>
+      <template v-else-if="!selectedQuote?.memberPacks">{{ en ? 'The quote for this payment method is unavailable. You can still view pack prices.' : '当前支付方式的报价暂不可用，可先查看下方套餐价格。' }}</template>
+      <template v-else-if="topupPeriod">
         {{ en ? `Credits expire on ${periodDate} with your current paid period. Unused credits do not roll over. This is a one-time purchase.` : `增量包仅在本期有效，未使用积分将于 ${periodDate} 清零。增量包为单次付款，不会自动续购。` }}
         <span v-if="quoteNow >= Date.parse(topupPeriod.salesUntil)">{{ en ? 'This checkout window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。' }}</span>
       </template>
@@ -388,7 +402,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
           <div class="plans" :class="{ 'plans-four': miniAvailable || memberPackMode }">
             <button v-for="tier in tiers" :key="tier.credits" type="button" class="plan" :class="{selected:selected===tier.credits}" :aria-pressed="selected===tier.credits" :disabled="busy||!tier.real||!!acceptancePack" @click="selected=tier.credits">
               <span v-if="tier.credits === 300" class="badge">{{ en?'POPULAR':'热门选择' }}</span><span class="plan-name">{{ en ? tier.en : tier.zh }}</span><strong>{{ tier.credits }} <small>{{ en?'credits':'积分' }}</small></strong>
-              <span class="plan-price">{{ tier.amount===null?'—':symbol+tier.amount.toFixed(2) }}</span><span v-if="tier.amount===null" class="quote-unavailable">{{ en?'No server quote':'暂无服务端报价' }}</span><span v-if="songCount(tier.credits) !== null" class="plan-info">{{ en?`About ${songCount(tier.credits)} song generations`:`约可生成 ${songCount(tier.credits)} 次歌曲` }}</span><span class="radio" aria-hidden="true"></span>
+              <span class="plan-price">{{ tier.amount===null?'—':(memberPackMode?'$':symbol)+tier.amount.toFixed(2) }}</span><span v-if="tier.amount===null" class="quote-unavailable">{{ en?'No server quote':'暂无服务端报价' }}</span><span v-if="songCount(tier.credits) !== null" class="plan-info">{{ en?`About ${songCount(tier.credits)} song generations`:`约可生成 ${songCount(tier.credits)} 次歌曲` }}</span><span class="radio" aria-hidden="true"></span>
             </button>
           </div>
         </section>
@@ -415,7 +429,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
         <p v-if="recoveryMessage" class="recovery-message" role="status">{{ recoveryMessage }}</p>
         <button v-if="props.embedded && available && !signedIn" type="button" class="pay-button" @click="emit('login')">{{ en?'Sign in to continue':'登录后继续' }}</button>
         <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
-        <button v-else type="button" class="pay-button" :disabled="!available || !chosen || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?(memberPackMode&&!topupPeriod?(en?'Active membership required':'需有效会员'):(en?'Payment coming soon':'支付暂未开通')):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Continue with Stripe':'使用银行卡支付') }}</button>
+        <button v-else type="button" class="pay-button" :disabled="!available || !chosen || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?(needsMembership?(en?'Active membership required':'需有效会员'):(en?'Payment coming soon':'支付暂未开通')):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Continue with Stripe':'使用银行卡支付') }}</button>
         <p v-if="blocked" class="warning">{{ en?'An order needs checking. Resolve it before purchasing again.':'有订单需要核对，处理完成后可继续付款。' }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
         <p v-if="error" class="warning" role="alert">{{ error }}</p>
       </aside>

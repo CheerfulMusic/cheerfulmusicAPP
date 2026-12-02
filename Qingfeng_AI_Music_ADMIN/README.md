@@ -36,6 +36,20 @@
 
 两种格式下载需同时更新后台前端和 Java 服务，不需要数据库迁移或功能开关。服务器 FFmpeg 必须支持 `libmp3lame` 与 `pcm_s16le`，可通过已有 `qingfeng.video.ffmpeg` 配置可执行文件路径。转换临时文件使用 `qingfeng.media.staging-directory`，完成或失败后删除，每实例最多同时转换两份，单次转换限时 40 秒，输出上限 128 MiB。相同格式的原文件下载不依赖 FFmpeg。
 
+下载按钮会先检查 HTTP 状态、音频类型及文件头，通过后才保存为“歌名-v录音版本.wav/mp3”。缺少转码工具、登录过期、网关失败或返回 JSON/HTML 时直接显示错误，不生成 `AUDIO.json`。转换期间禁用重复点击。
+
+2026-12-03 美国节点故障核验：`8.221.105.131` 在北京时间 02:47:59 的 Java 日志报 `Cannot run program "ffmpeg": error=2`；两个 API 服务的 PATH 均找不到 FFmpeg。上线前必须在两个节点准备经校验的 Linux FFmpeg，并在实际生效的 API 配置中将 `qingfeng.video.ffmpeg` 指向它的绝对路径，例如 `/opt/qf-tools/ffmpeg/bin/ffmpeg`。不能仅在本机安装 Windows FFmpeg，也不能仅更新后台静态包。
+
+部署前以实际 Java 服务账号执行以下检查，使用该节点实际配置的 staging 路径；两个 API 节点都通过后才继续切换版本。检查只生成临时合成音频，不访问客户文件或数据库，不安装软件、不修改服务配置。worker 如果也使用该工具，需单独按 worker 账号检查。
+
+```sh
+sudo -u qfsingerapi python3 scripts/check-distribution-audio.py \
+  --ffmpeg /opt/qf-tools/ffmpeg/bin/ffmpeg \
+  --staging /var/lib/qf-singer-api-prod/data/staging
+```
+
+脚本会实际进行 WAV → MP3 → WAV 转换，校验 PCM16/44.1kHz/双声道和时长，并输出所用 FFmpeg 的 SHA-256。工具不存在、编码器缺失、staging 不可写或转换失败均返回非零退出码。该配置及工具准备步骤需随正式发布执行，本地修复不会自动安装线上依赖或重启线上服务。
+
 播放器旁提供「下载时间轴歌词 TXT」，读取当前送审录音编号对应的已归档时间轴，以 UTF-8 和 `[mm:ss.SSS] 歌词` 逐行导出，文件名使用送审歌名与录音版本。没有可用时间轴时显示「暂无时间轴」，不会导出空文件、替用其他录音版本或按时长平均分配时间。状态查询和下载不调用外部歌词服务、不创建任务。
 
 已开启 `qingfeng.lyrics.timing.enabled`、`qingfeng.lyrics.preparation.enabled`、`qingfeng.lyrics.preparation.scheduler-enabled` 且原有准备表和服务可用时，可对符合条件的录音点击「准备时间轴」。该操作通过受权限和 CSRF 保护的 POST 提交既有后台队列，沿用系统预算及并发控制，不在 HTTP 请求中识别歌词。页面最多自动查询约三分钟，之后可手动刷新。失败或响应不确定的旧任务不会自动重新提交。`sg-reader` 和关闭调度的本地日常实例只读取已有时间轴。本功能不新增数据库迁移，准备能力依赖原有歌词准备模块已完成部署。

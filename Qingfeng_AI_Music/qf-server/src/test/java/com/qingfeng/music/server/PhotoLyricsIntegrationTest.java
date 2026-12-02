@@ -63,7 +63,7 @@ class PhotoLyricsIntegrationTest {
         @Bean AtomicInteger photoCalls(){return new AtomicInteger();}
         @Bean AtomicInteger qwenPhotoCalls(){return new AtomicInteger();}
         @Bean @Primary PhotoLyricsWriter offlinePhotoWriter(AtomicInteger photoCalls, AtomicInteger qwenPhotoCalls){
-            PhotoLyricsWriter primary = (work,language,images,direction)->{
+            PhotoLyricsWriter primary = (work,language,images,direction,structure)->{
                 photoCalls.incrementAndGet();
                 String expected = work.story().startsWith("粤语照片") ? "custom:粤语"
                     : "法语照片".equals(work.story()) ? "custom:français canadien" : "zh-CN";
@@ -91,6 +91,12 @@ class PhotoLyricsIntegrationTest {
                     throw new DomainException("LYRICS_PROVIDER_REJECTED", "豆包测试拒绝");
                 }
                 var draft = photoDraft("DOUBAO");
+                if (work.story().equals("选了歌词模板")) {
+                    String lyrics = structure.sections().stream()
+                        .map(section -> "[" + section + "]" + ("Interlude".equals(section) ? "" : "\n和你一起看海"))
+                        .collect(java.util.stream.Collectors.joining("\n"));
+                    return new LyricsWriter.Draft(draft.title(), lyrics, draft.plan(), draft.source());
+                }
                 if (work.story().equals("段落顺序不符")) {
                     return new LyricsWriter.Draft(draft.title(), "[Chorus]\n和你一起看海\n[Verse]\n风吹过海面", draft.plan(), draft.source());
                 }
@@ -100,7 +106,7 @@ class PhotoLyricsIntegrationTest {
                 }
                 return draft;
             };
-            return new FallbackPhotoLyricsWriter(primary, (work,language,images,direction)->{
+            return new FallbackPhotoLyricsWriter(primary, (work,language,images,direction,structure)->{
                 qwenPhotoCalls.incrementAndGet();
                 if (work.story().equals("兜底也失败")) {
                     throw new DomainException("LYRICS_RESPONSE_INVALID", "千问测试拒绝");
@@ -181,6 +187,25 @@ class PhotoLyricsIntegrationTest {
         assertEquals("海边",field(generation,"title"));
         var snapshot=call(session,"GET",root+"/generations/"+task+"/music-settings",null);
         assertTrue(field(snapshot,"style").contains(ARRANGEMENT));
+    }
+
+    @Test void appliesTheCustomTemplateAndBindsItToTheOriginalPhotoRequest() throws Exception {
+        var session = session();
+        String work = field(call(session, "POST", "/api/app/works", Map.of(
+            "recipient", "", "occasion", "", "story", "选了歌词模板", "message", "", "style", "自动推荐", "title", "照片创作")), "id");
+        String root = "/api/app/works/" + work;
+        String key = UUID.randomUUID().toString();
+        byte[] image = photo(Color.BLUE);
+        var sections = List.of("Chorus", "Verse", "Chorus");
+        var created = uploadWithTemplate(session, root, key, "photo", "zh-CN",
+            Map.of("templateId", List.of("CUSTOM"), "customSections", sections), image);
+        assertEquals("CUSTOM", field(created, "templateId"));
+        var revision = JSON.readTree(created.body());
+        assertEquals(sections, revision.path("customSections").values().stream().map(node -> node.asText()).toList());
+        assertTrue(field(created, "lyrics").startsWith("[Chorus]"));
+        var changed = uploadWithTemplate(session, root, key, "photo", "zh-CN",
+            Map.of("templateId", List.of("ABB"), "chorusFirst", List.of("true")), image);
+        assertEquals(409, changed.statusCode(), changed.body());
     }
 
     @Test void validatesMultiPhotoUploadsAndReplaysOnlyTheSameOrderedBatch() throws Exception {
@@ -364,11 +389,20 @@ class PhotoLyricsIntegrationTest {
     }
 
     private HttpResponse<String> uploadInLanguage(Session session,String root,String key,String field,String language,byte[]... photos) throws Exception {
+        return uploadWithTemplate(session, root, key, field, language, Map.of(), photos);
+    }
+
+    private HttpResponse<String> uploadWithTemplate(Session session, String root, String key, String field, String language,
+            Map<String, List<String>> template, byte[]... photos) throws Exception {
         String boundary="PhotoIntegrationBoundary";
         var prefix=new StringBuilder();
-        Map.of("workVersion","0","requestKey",key,"language",language).forEach((name,value)->
+        var fields = new java.util.HashMap<>(template);
+        fields.put("workVersion", List.of("0"));
+        fields.put("requestKey", List.of(key));
+        fields.put("language", List.of(language));
+        fields.forEach((name, values) -> values.forEach(value ->
             prefix.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"").append(name)
-                .append("\"\r\n\r\n").append(value).append("\r\n"));
+                .append("\"\r\n\r\n").append(value).append("\r\n")));
         var body=new ArrayList<HttpRequest.BodyPublisher>();
         body.add(HttpRequest.BodyPublishers.ofString(prefix.toString()));
         for(byte[] photo : photos) {

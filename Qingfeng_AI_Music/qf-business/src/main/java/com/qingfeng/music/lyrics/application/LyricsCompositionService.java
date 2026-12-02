@@ -89,8 +89,8 @@ public final class LyricsCompositionService {
             Mode.CUSTOM, rewriteAll ? sourceLyrics : null);
     }
 
-    public Command photoCommand(long version, String language) {
-        return new Command(version, language, "", null, PhotoLyricsWriter.DEFAULT_STRUCTURE, Mode.PHOTO, null);
+    public Command photoCommand(long version, String language, LyricsStructure structure) {
+        return new Command(version, language, "", null, structure, Mode.PHOTO, null);
     }
 
     public LyricsCompositionService withQuickWriter(LyricsWriter value) {
@@ -137,7 +137,11 @@ public final class LyricsCompositionService {
             templateId, chorusFirst, customSections, rewriteAll, sourceLyrics), List.of());
     }
     public LyricsApi.Revision composePhoto(String owner,String work,long expectedVersion,String key,String language,List<byte[]> photos){
-        return compose(owner, work, key, photoCommand(expectedVersion, language), photos);
+        return composePhoto(owner, work, key, photoCommand(expectedVersion, language, PhotoLyricsWriter.DEFAULT_STRUCTURE), photos);
+    }
+
+    public LyricsApi.Revision composePhoto(String owner, String work, String key, Command command, List<byte[]> photos) {
+        return compose(owner, work, key, command, photos);
     }
 
     private LyricsApi.Revision compose(String owner, String work, String key, Command command, List<byte[]> photos) {
@@ -197,7 +201,9 @@ public final class LyricsCompositionService {
         boolean photoRequest=!photos.isEmpty();
         // A server-side photo default must not change the fingerprint of an existing request.
         String material=expectedVersion+"\n"+language+"\n"+requirements+"\n"+(baseRevisionId==null?"":baseRevisionId)+(photoRequest?"":structureInstruction);
-        if(structure.customSections()!=null)material+="\n"+structure.templateId();
+        if (photoRequest && !PhotoLyricsWriter.DEFAULT_STRUCTURE.equals(structure))
+            material += "\nphoto-structure:" + structure.templateId() + structureInstruction;
+        if(!photoRequest&&structure.customSections()!=null)material+="\n"+structure.templateId();
         if(rewriteSource!=null)material+="\nrewrite-all:"+fingerprint(rewriteSource);
         if(photos.size()==1) {
             // Preserve the fingerprint used by existing single-photo requests.
@@ -238,7 +244,7 @@ public final class LyricsCompositionService {
             String context=photoPlan==null?"":"\n【照片画面素材，仅用于创作】\n"+photoPlan.photoSummary();
             String writingRequirements=(rewriteSource==null?"":REWRITE_ALL_INSTRUCTION)+requirements+context+structureInstruction;
             var draft = photoRequest
-                ? photoWriter.writeValidated(snapshot, language, photos, writingDirection, (provider, candidate) -> {
+                ? photoWriter.writeValidated(snapshot, language, photos, writingDirection, structure, (provider, candidate) -> {
                     var validated = validateDraft(owner, snapshot, language, writingRequirements, previous,
                         structure, candidate, provider::repairSections);
                     if (CantonesePhotoLyrics.requested(language)) CantonesePhotoLyrics.requireColloquialBody(validated.lyrics());

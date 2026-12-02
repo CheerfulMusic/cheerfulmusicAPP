@@ -25,6 +25,26 @@ final class MemberPackOrders {
 
     record Quote(String reference, Instant endsAt, Instant salesUntil, boolean canBuy) {}
 
+    boolean schemaReady() {
+        if (!(ledger instanceof JdbcFencedCreditsLedger fenced) || !fenced.hasMembershipPeriods()) return false;
+        try {
+            return Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM flyway_schema_history
+                    WHERE version='70' AND success=1 AND script='V70__member_credit_pack_orders.sql')
+                  AND 7=(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+                    AND ((table_name='payment_order' AND column_name IN ('topup_period_ref','topup_ends_at'))
+                      OR (table_name='membership_period' AND column_name IN ('invoice_ref','owner_id','starts_at','ends_at'))
+                      OR (table_name='p0_credit_batch' AND column_name='membership_period_ref')))
+                """, Boolean.class));
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            return false;
+        }
+    }
+
+    void requireSchema() {
+        if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"增量包暂未开放购买");
+    }
+
     Quote quote(String owner, Duration window) {
         if (owner == null || !(ledger instanceof JdbcFencedCreditsLedger)) return null;
         return db.query("""
@@ -105,8 +125,12 @@ final class MemberPackOrders {
 
     void describe(Map<String,Object> view, Map<String,Object> row) {
         if (!isPack(row)) return;
-        view.put("topupEndsAt", end(row).toString());
-        boolean late = LATE_RECEIPT.equals(row.get("failure_code"));
+        Instant expires = end(row);
+        view.put("topupEndsAt", expires.toString());
+        // Older PayPal recovery could clear the marker. The original credit batch retains its booking time.
+        boolean late = LATE_RECEIPT.equals(row.get("failure_code"))
+            || ("PAID".equals(row.get("status")) && row.get("pack_credited_at") instanceof Timestamp booked
+                && row.get("topup_period_ref").equals(row.get("credited_period")) && !booked.toInstant().isBefore(expires));
         view.put("lateTopupReceipt",late);
         if (late) {
             // Both tables contain verified provider facts; a reversed refund reopens the review.

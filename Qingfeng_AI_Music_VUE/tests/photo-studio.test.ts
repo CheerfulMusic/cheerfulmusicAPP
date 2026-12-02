@@ -27,6 +27,11 @@ vi.mock('../src/modules/studio/model/photo-upload', async importOriginal => ({
   preparePhoto: vi.fn(async (file: File) => file),
 }))
 
+Object.defineProperties(HTMLDialogElement.prototype, {
+  showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true } },
+  close: { configurable: true, value(this: HTMLDialogElement) { this.open = false } },
+})
+
 afterEach(() => {
   sessionStorage.clear()
   vi.clearAllMocks()
@@ -63,7 +68,7 @@ it('returns an embedded photo result to the conversation without navigating or s
     expect(result).toEqual({ workId: expect.stringMatching(/^[\da-f-]{36}$/), revisionId: 'photo-lyric', language: 'zh-CN' })
     expect(sessionStorage.getItem('qingfeng.photo-draft:photo-test-owner')).toBeNull()
     expect(page.find('.detail-back').text()).toContain('返回对话')
-    expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(result.workId, 0, expect.any(String), 'zh-CN', [file])
+    expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(result.workId, 0, expect.any(String), 'zh-CN', [file], { templateId: 'ABCD', chorusFirst: false })
   } finally { page.unmount() }
 })
 
@@ -97,11 +102,20 @@ it('uploads a single photo with the optional story and opens the unconfirmed lyr
     await page.get('form').trigger('submit')
     expect(saveWork).not.toHaveBeenCalled()
     await page.get('input[name=custom-lyric-language]').setValue('  Português brasileiro  ')
+    await page.get('.lyrics-template-trigger').trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('.lyrics-template-dialog')!
+    dialog.querySelector<HTMLInputElement>('input[value=ABB]')!.click()
+    await flushPromises()
+    dialog.querySelector<HTMLButtonElement>('.chorus-first')!.click()
+    await flushPromises()
+    dialog.querySelector<HTMLButtonElement>('.template-confirm')!.click()
+    await flushPromises()
+    expect(page.get('.lyrics-template-trigger').text()).toContain('ABB')
     await page.get('form').trigger('submit')
     await flushPromises()
     const id = router.currentRoute.value.params.id
     expect(saveWork).toHaveBeenCalledWith(expect.objectContaining({ story: '这是妈妈第一次看到海。' }), undefined, id)
-    expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(id, 0, expect.any(String), 'custom:Português brasileiro', [file])
+    expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(id, 0, expect.any(String), 'custom:Português brasileiro', [file], { templateId: 'ABB', chorusFirst: true })
     expect(router.currentRoute.value.query.language).toBe('custom:Português brasileiro')
     expect(router.currentRoute.value.query.revision).toBe('lyric-revision')
     expect(getLyricsRequest).not.toHaveBeenCalled()
@@ -130,7 +144,7 @@ it('limits the selection to five and uploads the prepared photos in their displa
     await page.get('form').trigger('submit')
     await flushPromises()
     expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(
-      expect.any(String), 0, expect.any(String), 'zh-CN', [prepared[0], ...prepared.slice(2)],
+      expect.any(String), 0, expect.any(String), 'zh-CN', [prepared[0], ...prepared.slice(2)], { templateId: 'ABCD', chorusFirst: false },
     )
   } finally { page.unmount() }
 })
@@ -209,7 +223,7 @@ it('rechecks a timed-out photo request and uses a new key on the same draft only
       expect(confirm).toHaveBeenCalledOnce()
     } finally { confirm.mockRestore() }
     expect(vi.mocked(getLyricsRequest).mock.calls).toEqual([[id, key], [id, key], [id, key]])
-    expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(id, 0, expect.not.stringMatching(key), 'en', [file])
+    expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(id, 0, expect.not.stringMatching(key), 'en', [file], { templateId: 'ABCD', chorusFirst: false })
     expect(router.currentRoute.value.query.revision).toBe('retry-result')
   } finally { page.unmount() }
 })

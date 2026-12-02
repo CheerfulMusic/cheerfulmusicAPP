@@ -155,12 +155,14 @@ public class SummitRewards {
     public Overview overview() {
         requireEnabled();
         return transactions.execute(tx -> {
-            Inventory stock = lockCampaign();
+            // One committed snapshot supplies the rows and every total below.
+            // Readers need no campaign write lock; all mutation paths keep theirs.
+            int capacity = db.queryForObject("SELECT voucher_capacity FROM summit_reward_campaign WHERE id='new-york-2026'", Integer.class);
             var rewards = db.query("SELECT * FROM summit_reward WHERE serial_no IS NOT NULL ORDER BY serial_no",
                     this::row).stream().map(this::view).toList();
             int issued = rewards.size();
             int claimed = (int) rewards.stream().filter(r -> r.claimedAt() != null).count();
-            return new Overview(stock.capacity(), issued, issued - claimed, claimed, stock.capacity() - issued, rewards);
+            return new Overview(capacity, issued, issued - claimed, claimed, capacity - issued, rewards);
         });
     }
 
