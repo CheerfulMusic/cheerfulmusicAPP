@@ -28,14 +28,14 @@ class PayPalFundsServiceTest {
         var ds=new DriverManagerDataSource("jdbc:h2:mem:paypal_funds_"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");
         ds.setDriverClassName("org.h2.Driver");db=new JdbcTemplate(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         db.execute("CREATE TABLE creator(id VARCHAR(36) PRIMARY KEY)");
-        db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(80),amount DECIMAL(18,2),currency VARCHAR(3),credits BIGINT,status VARCHAR(24),created_at TIMESTAMP(6),provider VARCHAR(24),provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),failure_code VARCHAR(80))");
+        db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(80),amount DECIMAL(18,2),currency VARCHAR(3),credits BIGINT,status VARCHAR(24),created_at TIMESTAMP(6),provider VARCHAR(24),provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),failure_code VARCHAR(80),reconcile_after TIMESTAMP(6))");
         db.execute("CREATE TABLE p0_credit_batch(reference VARCHAR(128) PRIMARY KEY,status VARCHAR(24))");
         db.execute("CREATE TABLE p0_credit_refund(order_id VARCHAR(36))");db.execute("CREATE TABLE p0_credit_dispute(order_id VARCHAR(36),external_id VARCHAR(128))");
         db.execute("CREATE TABLE p0_stripe_dispute_proof(provider VARCHAR(24),merchant VARCHAR(64),environment VARCHAR(24),dispute_id VARCHAR(128),order_id VARCHAR(36),capture_id VARCHAR(128),owner_id VARCHAR(36),loss_minor BIGINT,withdrawal_id VARCHAR(128),charge_balance_id VARCHAR(128),settlement_currency VARCHAR(3),settlement_principal_minor BIGINT,evidence_sha256 VARCHAR(64),created_at TIMESTAMP(6),PRIMARY KEY(provider,merchant,environment,dispute_id),UNIQUE(provider,merchant,environment,withdrawal_id))");
         db.execute("CREATE TABLE payment_risk_case(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),resource_id VARCHAR(128),event_type VARCHAR(96),order_id VARCHAR(36),owner_id VARCHAR(36),status VARCHAR(24),last_event_id VARCHAR(128),decision VARCHAR(40),reviewed_by VARCHAR(128),review_reason VARCHAR(1000),created_at TIMESTAMP(6),updated_at TIMESTAMP(6))");
         db.execute("CREATE TABLE payment_risk_review(id VARCHAR(36) PRIMARY KEY,case_id VARCHAR(36),expected_event_id VARCHAR(128),reviewer VARCHAR(128),decision VARCHAR(40),reason VARCHAR(1000),created_at TIMESTAMP(6))");
         db.update("INSERT INTO creator VALUES(?)",owner);
-        db.update("INSERT INTO payment_order VALUES(?,?,'starter-USD',9.90,'USD',100,'PAID',CURRENT_TIMESTAMP,'PAYPAL_SANDBOX','REMOTE1','CAPTURE1',NULL)",order,owner);
+        db.update("INSERT INTO payment_order VALUES(?,?,'starter-USD',9.90,'USD',100,'PAID',CURRENT_TIMESTAMP,'PAYPAL_SANDBOX','REMOTE1','CAPTURE1',NULL,NULL)",order,owner);
         db.update("INSERT INTO p0_credit_batch VALUES(?,'ACTIVE')","payment:"+order);
         gateway=mock(PayPalCheckoutGateway.class);inbox=mock(PaymentInbox.class);ledger=mock(JdbcFencedCreditsLedger.class);risks=new PaymentRiskService(db,tx,ledger);
         var env=new MockEnvironment();service=spy(new PayPalPaymentService(db,tx,ledger,new PaymentCatalog(env),env));
@@ -77,7 +77,6 @@ class PayPalFundsServiceTest {
     /** Real scoped inbox/transactions and authoritative proof routing; the ledger boundary remains a mock.
      * This verifies detection/queueing of distinct refund facts, not a replacement for InnoDB balance acceptance. */
     @Test void aSecondReportedPartialRefundWithUnchangedCaptureCreatesOneNewObservationAndSameProofCannotReopenReviewedCase(){
-        db.execute("ALTER TABLE payment_order ADD reconcile_after TIMESTAMP(6)");
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM p0_credit_refund",Long.class));
         db.execute("DROP TABLE p0_credit_refund");
         db.execute("CREATE TABLE p0_credit_refund(provider VARCHAR(24),merchant VARCHAR(128),environment VARCHAR(16),external_id VARCHAR(128),owner_id VARCHAR(36),order_id VARCHAR(36),capture_id VARCHAR(128),amount_minor BIGINT,currency VARCHAR(3),PRIMARY KEY(provider,merchant,environment,external_id))");

@@ -26,11 +26,11 @@ class PayPalCaptureRecoveryServiceTest {
     @BeforeEach void start(){
         var ds=new DriverManagerDataSource("jdbc:h2:mem:paypal_recovery_"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");ds.setDriverClassName("org.h2.Driver");db=new JdbcTemplate(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         db.execute("CREATE TABLE creator(id VARCHAR(36) PRIMARY KEY)");
-        db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(80),amount DECIMAL(18,2),currency VARCHAR(3),credits BIGINT,status VARCHAR(24),created_at TIMESTAMP(6),provider VARCHAR(24),provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),failure_code VARCHAR(80))");
+        db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(80),amount DECIMAL(18,2),currency VARCHAR(3),credits BIGINT,status VARCHAR(24),created_at TIMESTAMP(6),provider VARCHAR(24),provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),failure_code VARCHAR(80),reconcile_after TIMESTAMP(6))");
         db.execute("CREATE TABLE p0_credit_batch(reference VARCHAR(128) PRIMARY KEY,status VARCHAR(24))");
         db.execute("CREATE TABLE p0_stripe_dispute_proof(provider VARCHAR(24),merchant VARCHAR(64),environment VARCHAR(24),order_id VARCHAR(36),dispute_id VARCHAR(128))");
         owner=UUID.randomUUID().toString();order=UUID.randomUUID().toString();db.update("INSERT INTO creator VALUES(?)",owner);
-        db.update("INSERT INTO payment_order VALUES(?,?,?,9.90,'USD',100,'PENDING',CURRENT_TIMESTAMP,'PAYPAL_SANDBOX','REMOTE123',NULL,NULL)",order,owner,"starter-USD");
+        db.update("INSERT INTO payment_order VALUES(?,?,?,9.90,'USD',100,'PENDING',CURRENT_TIMESTAMP,'PAYPAL_SANDBOX','REMOTE123',NULL,NULL,TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP))",order,owner,"starter-USD");
         gateway=mock(PayPalCheckoutGateway.class);inbox=mock(PaymentInbox.class);risks=mock(PaymentRiskService.class);ledger=mock(JdbcFencedCreditsLedger.class);
         var env=new MockEnvironment();service=spy(new PayPalPaymentService(db,tx,ledger,new PaymentCatalog(env),env));
         ReflectionTestUtils.setField(service,"enabled",true);ReflectionTestUtils.setField(service,"environment","sandbox");ReflectionTestUtils.setField(service,"clientId","offline-client");ReflectionTestUtils.setField(service,"clientSecret","offline-secret");ReflectionTestUtils.setField(service,"merchantId","MERCHANT123");ReflectionTestUtils.setField(service,"webhookId","offline-webhook");service.infrastructure(inbox,risks);doReturn(gateway).when(service).gateway();
@@ -53,6 +53,7 @@ class PayPalCaptureRecoveryServiceTest {
     }
     @Test void repeatedRefundAndLateRefundedCompletionNeverGrantOriginalCreditsAgainOrClearReview(){
         event("PAYMENT.CAPTURE.REFUNDED","REFUND123");service.processNextEvent();event("PAYMENT.CAPTURE.REFUNDED","REFUND123");service.processNextEvent();event("PAYMENT.CAPTURE.COMPLETED","CAPTURE123");service.processNextEvent();
+        assertNull(db.queryForObject("SELECT reconcile_after FROM payment_order WHERE id=?",java.sql.Timestamp.class,order));
         assertEquals("PAID",status());verify(ledger,times(1)).credit(owner,100,"payment:"+order);verify(ledger,atLeastOnce()).holdPaymentForReview(anyString(),anyString(),anyString(),eq(owner),eq(order),anyString(),anyString(),anyString());verify(ledger,never()).compensateReturnedFunds(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString(),anyString());
     }
     @Test void lateCompletionWithRefundedCaptureRestoresReceiptAndRetainsAuditedReviewWaiting(){

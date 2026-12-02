@@ -165,15 +165,28 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         });
         return order(owner,id);
     }
+    private record OrderScan(Map<String,Integer> warnings, Object leaseUntil) {}
+
     public Map<String,Object> order(String owner,String id){return order(owner,id,null);}
-    private Map<String,Object> order(String owner,String id,Map<String,Integer> scanWarnings){
+    private Map<String,Object> order(String owner,String id,OrderScan scan){
         var r=row(owner,id);
         String remote=(String)r.get("provider_link_id");
         if(!legacyBoundary().readOnly(r) && ready() && !"PAID".equals(r.get("status")) && remote!=null){
             PayPalCheckoutGateway.Snapshot snapshot;
             try { snapshot=gateway().retrieve(remote); }
             catch (RuntimeException ex) {
-                if(scanWarnings!=null)reconciliationWarning(scanWarnings,"ORDER_LOOKUP",ex);
+                if (scan != null) {
+                    reconciliationWarning(scan.warnings(), "ORDER_LOOKUP", ex);
+                    if (ex instanceof PayPalCheckoutGateway.ProviderHttpException http && http.invalidOrderResource()) {
+                        // Keep checking old links daily. A 404 is not a payment or cancellation decision.
+                        db.update("""
+                                UPDATE payment_order SET reconcile_after=TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP)
+                                 WHERE id=? AND creator_id=? AND provider=? AND provider_link_id=?
+                                   AND status=? AND status IN ('PENDING','CANCELLED') AND provider_capture_id IS NULL
+                                   AND created_at<TIMESTAMPADD(DAY,-1,CURRENT_TIMESTAMP) AND reconcile_after=?
+                                """, id, owner, provider(), remote, r.get("status"), scan.leaseUntil());
+                    }
+                }
                 if (ex instanceof PayPalCheckoutGateway.ProviderHttpException http
                         && Set.of(401, 403, 404).contains(http.status)) {
                     return requireOrderReview(owner, id, remote);
@@ -319,7 +332,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             if(!"COMPLETED".equals(s.orderStatus()) || !"COMPLETED".equals(s.captureStatus()) || s.captureId()==null || s.captureId().isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT,"PayPal 付款尚未完成");
             Object old=row.get("provider_capture_id"); if(old!=null&&!old.equals(s.captureId())) throw new ResponseStatusException(HttpStatus.CONFLICT,"支付记录不匹配");
             ledger.credit((String)row.get("creator_id"),((Number)row.get("credits")).longValue(),"payment:"+id);
-            db.update("UPDATE payment_order SET status='PAID',provider_capture_id=? WHERE id=?",s.captureId(),id);
+            if (!"PAID".equals(row.get("status")) || old == null) {
+                // The next scan now checks the capture. Leave its own schedule intact on replay.
+                db.update("UPDATE payment_order SET status='PAID',provider_capture_id=?,reconcile_after=NULL WHERE id=?",s.captureId(),id);
+            }
             if(ledger instanceof com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger fenced){
                 fenced.bindPayment("PAYPAL",merchantId,environment,owner,id,s.captureId(),s.currency());
                 if(!db.queryForList("SELECT id FROM payment_risk_case WHERE order_id=? AND owner_id=? AND provider=? AND status IN ('OPEN','REVIEW') FOR UPDATE",id,owner,provider()).isEmpty())
@@ -348,7 +364,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             proof.assertCurrent(local,merchantId,environment);
             if(!"PAID".equals(local.get("status"))){
                 ledger.credit(proof.owner(),proof.credits(),"payment:"+proof.order());
-                db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=?,failure_code=NULL WHERE id=? AND creator_id=? AND provider=?",proof.remoteOrder(),proof.capture(),proof.order(),proof.owner(),provider());
+                db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=?,failure_code=NULL,reconcile_after=NULL WHERE id=? AND creator_id=? AND provider=?",proof.remoteOrder(),proof.capture(),proof.order(),proof.owner(),provider());
             }
             fenced.bindPayment("PAYPAL",merchantId,environment,proof.owner(),proof.order(),proof.capture(),proof.currency());
             // This evidence proves the original receipt only. Unknown refund/reversal
@@ -714,10 +730,19 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             var activation=legacyBoundary().activation();String boundary=activation==null?"":" AND created_at>?";
             Object[] arguments=activation==null?new Object[]{provider()}:new Object[]{provider(),activation};
             db.update("UPDATE payment_order SET status='CREATION_UNKNOWN',failure_code='CREATE_PROCESS_INTERRUPTED' WHERE provider=? AND status='CREATING' AND provider_link_id IS NULL AND created_at<TIMESTAMPADD(MINUTE,-5,CURRENT_TIMESTAMP)"+boundary,arguments);
-            var rows=db.queryForList("SELECT id,creator_id FROM payment_order WHERE provider=? AND status IN ('PENDING','CANCELLED') AND provider_link_id IS NOT NULL AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP)"+boundary+" ORDER BY reconcile_after,created_at,id LIMIT 10",arguments);
+            var rows=db.queryForList("""
+                    SELECT id,creator_id,TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP(6)) AS lease_until
+                      FROM payment_order WHERE provider=? AND status IN ('PENDING','CANCELLED')
+                       AND provider_link_id IS NOT NULL AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP)
+                    """+boundary+" ORDER BY reconcile_after,created_at,id LIMIT 10",arguments);
             for(var row:rows){
-                if(db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP) WHERE id=? AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP)",row.get("id"))!=1)continue;
-                try{order((String)row.get("creator_id"),(String)row.get("id"),warnings);}
+                Object leaseUntil = row.get("lease_until");
+                if (db.update("""
+                        UPDATE payment_order SET reconcile_after=? WHERE id=? AND provider=?
+                           AND status IN ('PENDING','CANCELLED') AND provider_link_id IS NOT NULL
+                           AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP) AND ?>CURRENT_TIMESTAMP
+                        """, leaseUntil, row.get("id"), provider(), leaseUntil) != 1) continue;
+                try{order((String)row.get("creator_id"),(String)row.get("id"),new OrderScan(warnings,leaseUntil));}
                 catch(RuntimeException failed){reconciliationWarning(warnings,"ORDER_LOOKUP",failed);}
             }
             reconcilePaidCaptures(warnings);
@@ -811,7 +836,11 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     }
     private static void reconciliationWarning(Map<String,Integer> warnings,String stage,RuntimeException failure){
         String type=failure.getClass().getSimpleName();
-        if(!type.matches("[A-Za-z0-9_$]{1,80}"))type="RuntimeException";
+        if (failure instanceof PayPalCheckoutGateway.ProviderHttpException http) {
+            type = http.invalidOrderResource() ? "HTTP_404_INVALID_RESOURCE_ID" : "HTTP_" + http.status;
+        } else if (!type.matches("[A-Za-z0-9_$]{1,80}")) {
+            type = "RuntimeException";
+        }
         warnings.merge(stage+"/"+type,1,Integer::sum);
     }
 }
