@@ -353,6 +353,7 @@
         "@GetMapping(\"/api/app/stripe/membership\")",
         "@PostMapping(\"/api/app/stripe/membership/checkout\")",
         "@PostMapping(\"/api/app/stripe/membership/stop-renewal\")",
+        "@PostMapping(\"/api/app/stripe/membership/checkout/{id}/cancel\")",
         "@PostMapping(\"/api/app/stripe/membership/payment-page\")",
         "@GetMapping(\"/api/app/stripe/catalog\")",
         "@PostMapping(\"/api/app/stripe/orders\")",
