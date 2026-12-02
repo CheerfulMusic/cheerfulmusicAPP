@@ -144,6 +144,7 @@ public final class OssMediaFileStore implements MediaFileStore {
         }catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
     @Override public void restore(String value, Saved staged) throws IOException {
+        if (ImportedAudioKey.matches(value)) throw new IOException("手工导入的音频不能用生成任务覆盖");
         var metadata = new ObjectMetadata();
         metadata.setContentLength(staged.size());
         metadata.setContentType(staged.contentType());

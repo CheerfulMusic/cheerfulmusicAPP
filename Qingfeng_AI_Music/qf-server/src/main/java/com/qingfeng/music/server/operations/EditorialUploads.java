@@ -252,7 +252,7 @@ final class EditorialUploads {
             Optional<Song> persisted;
             try { persisted = find(id.toString()); }
             catch (DataAccessException unavailable) {
-                failure.addSuppressed(unavailable);
+                if (failure != unavailable) failure.addSuppressed(unavailable);
                 throw failure;
             }
             if (persisted.isPresent()) {

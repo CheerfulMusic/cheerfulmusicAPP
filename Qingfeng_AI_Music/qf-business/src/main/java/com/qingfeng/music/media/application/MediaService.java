@@ -86,7 +86,7 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
         if(task==null && !repository.hasRoom(work,capacity))throw new DomainException("STORAGE_QUOTA_EXCEEDED","作品音频容量不足，请联系维护人员扩容");
         MediaFileStore.Saved saved=null;boolean registering=false,rollback=false;MediaRepository.Stored effective=null;
         try{
-            saved=task==null?files.saveImported(input):files.save(input,(stage,nanos)->logArchiveStep(task,candidate,stage,nanos));
+            saved="IMPORTED".equals(origin)?files.saveImported(input):files.save(input,(stage,nanos)->logArchiveStep(task,candidate,stage,nanos));
             var asset=new Asset(UUID.randomUUID().toString(),work,origin,saved.contentType(),saved.size(),saved.sha256(),Instant.now());
             registering=true;
             long registrationStarted=System.nanoTime();
