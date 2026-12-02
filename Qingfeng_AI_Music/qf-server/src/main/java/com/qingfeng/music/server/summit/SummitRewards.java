@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -33,6 +34,7 @@ public class SummitRewards {
     public static final Duration CODE_LIFETIME = Duration.ofMinutes(2);
     private static final SecureRandom RANDOM = new SecureRandom();
     private final JdbcTemplate db;
+    private final String existingRewardLock;
     private final TransactionTemplate transactions;
     private final Clock clock;
     private final boolean enabled;
@@ -58,6 +60,9 @@ public class SummitRewards {
         this.transactions = transactions;
         this.clock = clock;
         this.enabled = enabled;
+        boolean mysql = enabled && Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection ->
+                "MySQL".equals(connection.getMetaData().getDatabaseProductName())));
+        this.existingRewardLock = mysql ? " FOR SHARE" : " FOR UPDATE";
         this.opensAt = localTime(opens);
         this.closesAt = localTime(closes);
         this.claimClosesAt = localTime(claimCloses);
@@ -96,8 +101,8 @@ public class SummitRewards {
             if (eligible.size() != 1) return;
             var song = eligible.get(0);
             int issued = lockCampaign();
-            // Audio completion already read this transaction's snapshot. Use current locking reads for allocation.
-            if (!db.query("SELECT id FROM summit_reward WHERE creator_id=? FOR UPDATE",
+            // The campaign lock serializes awards. A current read sees an award committed after the audio snapshot.
+            if (!db.query("SELECT id FROM summit_reward WHERE creator_id=?" + existingRewardLock,
                     (rs, n) -> rs.getString(1), song[0]).isEmpty()) return;
             Integer serial = issued < CAPACITY ? issued + 1 : null;
             if (serial != null) db.update("UPDATE summit_reward_campaign SET issued=issued+1 WHERE id='new-york-2026'");

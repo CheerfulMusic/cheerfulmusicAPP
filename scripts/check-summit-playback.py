@@ -24,6 +24,14 @@ def records(path, fields):
                 raise ValueError(f"Malformed CSV row {number} in {path}")
             yield {key: row[key].strip() for key in fields}
 
+def cohort_percentiles(latencies, attempted):
+    # Missing observations rank after the slowest measured request.
+    measured = sorted(latencies)
+    def at(fraction):
+        rank = math.ceil(attempted * fraction)
+        return measured[rank - 1] if 0 < rank <= len(measured) else None
+    return at(.95), at(.99)
+
 
 def measure(orders, plays, start, observed_through):
     window = timedelta(minutes=5)
@@ -70,23 +78,27 @@ def measure(orders, plays, start, observed_through):
         on_time = {owner for owner, _, accepted, _ in cohort if accepted and accepted < stop}
         completions = [order for order, played in first.items() if begin <= played < stop]
         playing_creators = {attempts[receipts[order]][0] for order in completions}
-        latencies = sorted((first[order] - submitted).total_seconds()
-                           for _, submitted, _, order in cohort if order in first)
-        # Unobserved playbacks occupy the slow end of the original arrival cohort.
-        def percentile(fraction):
-            rank = math.ceil(len(cohort) * fraction)
-            return latencies[rank-1] if 0 < rank <= len(latencies) else None
-        p95, p99 = percentile(.95), percentile(.99)
+        latencies = [(first[order] - submitted).total_seconds()
+                     for _, submitted, _, order in cohort if order in first]
+        p95, p99 = cohort_percentiles(latencies, len(cohort))
+        confirmation = [(accepted - submitted).total_seconds() for _, submitted, accepted, _ in cohort if accepted]
+        receipt_p95, receipt_p99 = cohort_percentiles(confirmation, len(cohort))
+        admission_ok = (observed_through >= stop and len(on_time) >= 1000 and len(confirmation) == len(cohort)
+                        and receipt_p95 is not None and receipt_p95 <= 1
+                        and receipt_p99 is not None and receipt_p99 <= 2)
         missing = len(cohort) - len(latencies)
         followup_complete = observed_through >= stop + timedelta(minutes=8)
         passed = (followup_complete and len(on_time) >= 1000 and len(playing_creators) >= 1000 and missing == 0
                   and p95 is not None and p95 <= 300 and p99 is not None and p99 <= 480)
         windows.append(dict(start=begin.isoformat(), requests=len(cohort), creators_with_timely_receipt=len(on_time),
+                            missing_receipts=len(cohort) - len(confirmation), receipt_p95_seconds=receipt_p95,
+                            receipt_p99_seconds=receipt_p99, admission_passed=admission_ok,
                             distinct_playable_orders=len(completions), distinct_playing_creators=len(playing_creators),
                             arrivals_without_playback=missing, followup_complete=followup_complete, submission_to_play_p95_seconds=p95,
                             submission_to_play_p99_seconds=p99, passed=passed))
     return dict(windows=windows, observation_complete=observed_through >= end + timedelta(minutes=8),
-                playback_target_met=all(w["passed"] for w in windows))
+                playback_target_met=all(w["passed"] for w in windows),
+                admission_target_met=all(w["admission_passed"] for w in windows))
 
 
 def main():
@@ -95,6 +107,8 @@ def main():
     parser.add_argument("--plays", required=True, help="Observed authorized audio playback, including warm-up orders")
     parser.add_argument("--start", required=True, help="Predetermined start of the first measurement window")
     parser.add_argument("--observed-through", required=True, help="Last time monitored by the playback client")
+    parser.add_argument("--require-admission", action="store_true",
+                        help="Also require all receipts and confirmation P95 <= 1s / P99 <= 2s in each window")
     args = parser.parse_args()
     try:
         result = measure(records(args.orders, ("request_id","creator_id","submitted_at","accepted_at","order_id")),
@@ -103,7 +117,8 @@ def main():
     except (ValueError, OSError, csv.Error) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2, allow_nan=False))
-    return 0 if result["playback_target_met"] else 1
+    passed = result["playback_target_met"] and (not args.require_admission or result["admission_target_met"])
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

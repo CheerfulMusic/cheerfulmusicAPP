@@ -27,7 +27,7 @@ class SummitRewardsTest {
     private TransactionTemplate transactions;
     private SummitRewards rewards;
     private final EventClock clock = new EventClock();
-    private record Song(String owner, String work, String task, String asset) {}
+    record Song(String owner, String work, String task, String asset) {}
 
     @BeforeEach
     void database() {
@@ -60,7 +60,7 @@ class SummitRewardsTest {
                 "2026-12-09T00:00:00", "2026-12-10T00:00:00", "2026-12-11T00:00:00");
     }
 
-    private Song song(String owner, boolean summit, String status, String origin) {
+    Song song(String owner, boolean summit, String status, String origin) {
         if (db.queryForObject("SELECT COUNT(*) FROM creator WHERE id=?", Integer.class, owner) == 0) {
             db.update("INSERT INTO creator(id,created_at) VALUES (?,?)", owner, Timestamp.from(clock.now));
             if (summit) db.update("INSERT INTO summit_participant VALUES (?,?)", owner, Timestamp.from(clock.now));
