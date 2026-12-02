@@ -98,7 +98,9 @@ FEATURE_MIGRATION_SHA256 = {
     "V66__summit_panda_rewards.sql": "dbed8c9d8b72447f41f9ab49f50255305f15e8f70715d1fa2dbfdd0022e1fac2",
     "V68__membership_credit_periods.sql": "782e87f250a467159b5d765fcb96db64a26c34db48d9c7726ea5b720f286fe81",
     "V69__stripe_membership_checkout.sql": "81b835a47753f3881cbb0996f3c4a8f0d4665197e1946df4ba6ed58eb971f36d",
-    "V70__summit_creator_certificates.sql": "3d63ffdb79aaed0eb29776e42f960b0a66c774733eb06fbb5a45a43b8aab45e7",
+    "V70__member_credit_pack_orders.sql": "cb8cf8e157f1ec88da68d0f28bd63569084a8b9be989c5e7bf0f2250abed11f3",
+    "V71__summit_creator_certificates.sql": "3d63ffdb79aaed0eb29776e42f960b0a66c774733eb06fbb5a45a43b8aab45e7",
+    "V72__summit_panda_inventory.sql": "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
     "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
@@ -245,7 +247,9 @@ def verify_migration_set(normalized):
         ("V67__summit_model_calls.sql", "summitModelCallsVersion"),
         ("V68__membership_credit_periods.sql", "membershipCreditPeriodVersion"),
         ("V69__stripe_membership_checkout.sql", "stripeMembershipCheckoutVersion"),
-        ("V70__summit_creator_certificates.sql", "summitCreatorCertificatesVersion"),
+        ("V70__member_credit_pack_orders.sql", "memberCreditPackOrderVersion"),
+        ("V71__summit_creator_certificates.sql", "summitCreatorCertificatesVersion"),
+        ("V72__summit_panda_inventory.sql", "summitPandaInventoryVersion"),
     ):
         if name not in normalized:
             break

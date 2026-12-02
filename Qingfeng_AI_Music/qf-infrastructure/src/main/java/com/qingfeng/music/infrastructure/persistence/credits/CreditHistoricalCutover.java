@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 70, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 72, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -620,8 +620,20 @@ public final class CreditHistoricalCutover {
                 }
                 if (version == 70) {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-                    require("V70__summit_creator_certificates.sql".equals(name) && (int) crc.getValue() == 1853203499
+                    require("V70__member_credit_pack_orders.sql".equals(name) && (int) crc.getValue() == -1056449104
+                            && "cb8cf8e157f1ec88da68d0f28bd63569084a8b9be989c5e7bf0f2250abed11f3".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 71) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V71__summit_creator_certificates.sql".equals(name) && (int) crc.getValue() == 1853203499
                             && "3d63ffdb79aaed0eb29776e42f960b0a66c774733eb06fbb5a45a43b8aab45e7".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 72) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V72__summit_panda_inventory.sql".equals(name) && (int) crc.getValue() == -1087052067
+                            && "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

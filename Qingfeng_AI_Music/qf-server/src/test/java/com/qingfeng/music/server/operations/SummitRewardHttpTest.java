@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
         "qingfeng.summit.new-york.rewards.opens-at=2020-01-01T00:00:00",
         "qingfeng.summit.new-york.rewards.closes-at=2099-01-01T00:00:00",
         "qingfeng.summit.new-york.rewards.claim-closes-at=2099-01-02T00:00:00",
-        "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V62__summit_check_in.sql,classpath:db/migration/V66__summit_panda_rewards.sql,classpath:db/migration/V70__summit_creator_certificates.sql,classpath:db/operations/V1__editorial.sql,classpath:db/operations/V7__employee_rbac.sql,classpath:db/operations/V8__employee_passwords.sql,classpath:db/operations/V9__summit_reward_permission.sql"
+        "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V62__summit_check_in.sql,classpath:db/migration/V66__summit_panda_rewards.sql,classpath:db/migration/V71__summit_creator_certificates.sql,classpath:db/migration/V72__summit_panda_inventory.sql,classpath:db/operations/V1__editorial.sql,classpath:db/operations/V7__employee_rbac.sql,classpath:db/operations/V8__employee_passwords.sql,classpath:db/operations/V9__summit_reward_permission.sql"
 })
 @ActiveProfiles("test")
 class SummitRewardHttpTest {
@@ -123,7 +123,10 @@ class SummitRewardHttpTest {
         assertEquals(409, post(staff, "/api/admin/summit-rewards/redeem", duplicate, employeeCsrf).statusCode());
         assertEquals("CLAIMED", ok(get(creator, "/api/app/summit/reward")).path("state").asText());
         assertEquals(certificate.path("id").asText(),ok(get(creator,"/api/app/summit/reward/certificate")).path("certificate").path("id").asText());
-        assertEquals(1, ok(get(staff, "/api/admin/summit-rewards")).path("claimed").asInt());
+        var overview = ok(get(staff, "/api/admin/summit-rewards"));
+        assertEquals(110, overview.path("capacity").asInt());
+        assertEquals(109, overview.path("remaining").asInt());
+        assertEquals(1, overview.path("claimed").asInt());
         db.update("DELETE FROM ops_access_employee_permission WHERE staff_id=?", staffId);
         assertEquals(403, get(staff, "/api/admin/summit-rewards").statusCode());
     }

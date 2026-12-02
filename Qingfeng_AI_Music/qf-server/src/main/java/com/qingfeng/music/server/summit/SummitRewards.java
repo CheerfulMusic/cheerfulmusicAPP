@@ -29,7 +29,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Profile({"mysql", "test"})
 @DependsOnDatabaseInitialization
 public class SummitRewards {
-    public static final int CAPACITY = 118;
     public static final Duration CODE_LIFETIME = Duration.ofMinutes(2);
     private static final SecureRandom RANDOM = new SecureRandom();
     private final JdbcTemplate db;
@@ -66,7 +65,7 @@ public class SummitRewards {
                     || !opensAt.isBefore(closesAt) || claimClosesAt.isBefore(closesAt)) {
                 throw new IllegalArgumentException("Configure ordered New York reward and pickup windows");
             }
-            if (db.queryForObject("SELECT COUNT(*) FROM summit_reward_campaign WHERE id='new-york-2026' AND capacity=118",
+            if (db.queryForObject("SELECT COUNT(voucher_capacity) FROM summit_reward_campaign WHERE id='new-york-2026'",
                     Integer.class) != 1) throw new IllegalStateException("Summit reward migration is required");
         }
     }
@@ -75,6 +74,7 @@ public class SummitRewards {
                          Instant awardedAt, Instant claimedAt, String claimedBy, boolean acknowledged, boolean claimOpen) {}
     public record PickupCode(String code, Instant expiresAt, String badgeNumber) {}
     public record Overview(int capacity, int issued, int pending, int claimed, int remaining, List<Reward> rewards) {}
+    private record Inventory(int capacity, int issued) {}
     private record Row(String id, String creator, String work, String task, String title, Integer serial,
                        Instant awarded, Instant seen, Instant claimed, String staff, String request,
                        String codeHash, Instant codeExpires) {}
@@ -95,11 +95,11 @@ public class SummitRewards {
                     """, (rs, n) -> new String[]{rs.getString(1), rs.getString(2), rs.getString(3)}, taskId);
             if (eligible.size() != 1) return;
             var song = eligible.get(0);
-            int issued = lockCampaign();
+            Inventory stock = lockCampaign();
             // Audio completion already read this transaction's snapshot. Use current locking reads for allocation.
             if (!db.query("SELECT id FROM summit_reward WHERE creator_id=? FOR UPDATE",
                     (rs, n) -> rs.getString(1), song[0]).isEmpty()) return;
-            Integer serial = issued < CAPACITY ? issued + 1 : null;
+            Integer serial = stock.issued() < stock.capacity() ? stock.issued() + 1 : null;
             if (serial != null) db.update("UPDATE summit_reward_campaign SET issued=issued+1 WHERE id='new-york-2026'");
             db.update("""
                     INSERT INTO summit_reward(id,creator_id,work_id,task_id,song_title,serial_no,awarded_at)
@@ -155,12 +155,12 @@ public class SummitRewards {
     public Overview overview() {
         requireEnabled();
         return transactions.execute(tx -> {
-            lockCampaign();
+            Inventory stock = lockCampaign();
             var rewards = db.query("SELECT * FROM summit_reward WHERE serial_no IS NOT NULL ORDER BY serial_no",
                     this::row).stream().map(this::view).toList();
             int issued = rewards.size();
             int claimed = (int) rewards.stream().filter(r -> r.claimedAt() != null).count();
-            return new Overview(CAPACITY, issued, issued - claimed, claimed, CAPACITY - issued, rewards);
+            return new Overview(stock.capacity(), issued, issued - claimed, claimed, stock.capacity() - issued, rewards);
         });
     }
 
@@ -234,8 +234,9 @@ public class SummitRewards {
             throw failure("SUMMIT_PICKUP_CLOSED", "挂件领取已关闭");
     }
 
-    private int lockCampaign() {
-        return db.queryForObject("SELECT issued FROM summit_reward_campaign WHERE id='new-york-2026' FOR UPDATE", Integer.class);
+    private Inventory lockCampaign() {
+        return db.queryForObject("SELECT voucher_capacity,issued FROM summit_reward_campaign WHERE id='new-york-2026' FOR UPDATE",
+                (rs, n) -> new Inventory(rs.getInt("voucher_capacity"), rs.getInt("issued")));
     }
 
     private Row byCreator(String creator) {
