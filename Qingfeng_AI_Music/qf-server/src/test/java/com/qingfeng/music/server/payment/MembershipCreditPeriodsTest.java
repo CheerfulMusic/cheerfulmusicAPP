@@ -62,6 +62,45 @@ class MembershipCreditPeriodsTest {
         db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",period.invoice());
     }
 
+    @Test void memberDownloadPerRecordingAndRenewal() throws Exception {
+        var access=new com.qingfeng.music.server.download.MusicMembershipAccess(db,true);
+        var downloads=new com.qingfeng.music.server.download.DownloadEntitlements(db,ledger,access);
+        var content=new com.qingfeng.music.media.api.MediaApi.Content(1,"audio/mpeg","song.mp3",
+                ()->new java.io.ByteArrayInputStream(new byte[]{1}));
+        var tx=new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+        assertEquals("MEMBERSHIP_REQUIRED",assertThrows(DomainException.class,
+                ()->tx.executeWithoutResult(t->downloads.unlock("a","work","audio-a",content))).code());
+        periods.open("a",period);
+        periods.supplement("a",period.invoice(),Supplement.TOPUP,"pack",80);
+        ledger.debit("a",5,"one-generation-task");
+        var jobs=Executors.newFixedThreadPool(4);
+        try {
+            var start=new CountDownLatch(1);
+            var futures=new java.util.ArrayList<Future<?>>();
+            for(int i=0;i<4;i++) futures.add(jobs.submit(()->{
+                assertTrue(start.await(10,TimeUnit.SECONDS));
+                tx.executeWithoutResult(t->downloads.unlock("a","work","audio-a",content));
+                return null;
+            }));
+            start.countDown();
+            for(var future:futures) future.get(20,TimeUnit.SECONDS);
+        } finally { jobs.shutdownNow(); }
+        assertEquals(76,ledger.balance("a"));
+        assertFalse(downloads.unlocked("a","work","audio-b"));
+        tx.executeWithoutResult(t->downloads.unlock("a","work","audio-b",content));
+        assertEquals(57,ledger.balance("a"));
+        expire();
+        assertEquals("MEMBERSHIP_REQUIRED",assertThrows(DomainException.class,
+                ()->downloads.unlocked("a","work","audio-a")).code());
+        assertEquals(0,ledger.balance("a"));
+        Instant end=db.queryForObject("SELECT ends_at FROM membership_period WHERE invoice_ref=?",Timestamp.class,period.invoice()).toInstant();
+        periods.open("a",new Period("second","subscription","basic",end,end.plusSeconds(3600),100,990,"USD"));
+        assertTrue(downloads.unlocked("a","work","audio-a"));
+        tx.executeWithoutResult(t->downloads.unlock("a","work","audio-a",content));
+        assertEquals(100,ledger.balance("a"));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE reference_id LIKE 'download-v2:%'",Integer.class));
+    }
+
     @Test void stripeSubscriptionLifecycle() {
         new StripeMembershipScenario(db,ledger).exercise();
     }

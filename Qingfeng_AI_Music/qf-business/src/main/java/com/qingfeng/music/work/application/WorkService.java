@@ -8,8 +8,16 @@ import java.util.*;
 public class WorkService implements WorkApi {
     private final WorkRepository repository;
     private final com.qingfeng.music.agent.retrieval.SemanticIndexQueue index;
+    private final java.util.function.BiConsumer<String,String> adjustmentAccess;
     public WorkService(WorkRepository repository) { this(repository,com.qingfeng.music.agent.retrieval.SemanticIndexQueue.NONE); }
-    public WorkService(WorkRepository repository,com.qingfeng.music.agent.retrieval.SemanticIndexQueue index) { this.repository = repository; this.index=index; }
+    public WorkService(WorkRepository repository,com.qingfeng.music.agent.retrieval.SemanticIndexQueue index) { this(repository,index,(owner,work)->{}); }
+    public WorkService(WorkRepository repository,com.qingfeng.music.agent.retrieval.SemanticIndexQueue index,
+                       java.util.function.BiConsumer<String,String> adjustmentAccess) {
+        this.repository=repository;
+        this.index=index;
+        this.adjustmentAccess=adjustmentAccess;
+    }
+    @Override public void requireAdjustmentAccess(String owner,String work) { adjustmentAccess.accept(owner,work); }
     @org.springframework.transaction.annotation.Transactional
     public Work create(String owner, Draft draft) {
         return create(owner,draft,UUID.randomUUID().toString());
@@ -31,6 +39,7 @@ public class WorkService implements WorkApi {
     @org.springframework.transaction.annotation.Transactional
     public Work update(String owner, String id, long expectedVersion, Draft draft) {
         validate(draft); Work current = get(owner, id);
+        requireAdjustmentAccess(owner,id);
         Work work = new Work(id, draft.recipient().trim(), draft.occasion(), draft.story(), draft.message(), draft.style(), draft.title(), expectedVersion + 1, current.createdAt(), Instant.now(),draft.vocalGender());
         if (!repository.update(owner, work, expectedVersion)) throw new DomainException("WORK_VERSION_CONFLICT", "草稿已被其他页面修改，请重新载入后再保存");
         index.changed(owner,id); return get(owner, id);

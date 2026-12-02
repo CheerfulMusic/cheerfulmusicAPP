@@ -163,6 +163,7 @@ public final class LyricsCompositionService {
         if ((command.mode() == Mode.PHOTO) != !photos.isEmpty())
             throw new DomainException("INVALID_LYRICS_REQUEST", "请选择 1–5 张照片。");
         var snapshot=works.get(owner,work);
+        works.requireAdjustmentAccess(owner,work);
         if(key==null||!key.matches("[0-9a-fA-F-]{36}")||!LyricLanguage.isSupported(language))throw new DomainException("INVALID_LYRICS_REQUEST","歌词生成参数无效，请刷新后重试");
         String requirements=instructions==null?"":instructions.trim();
         if(requirements.length()>1000)throw new DomainException("INVALID_LYRICS_REQUEST","修改要求不能超过1000字");

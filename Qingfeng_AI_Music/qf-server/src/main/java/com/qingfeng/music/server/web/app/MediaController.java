@@ -25,10 +25,9 @@ public class MediaController {
  @org.springframework.beans.factory.annotation.Autowired
  public MediaController(MediaApi media,MediaCdnSigner signer,com.qingfeng.music.server.download.DownloadEntitlements downloads,FinalizedSongPublication publications){this.media=media;this.signer=signer;this.downloads=downloads;this.publications=publications;}
  public MediaController(MediaApi media,MediaCdnSigner signer,com.qingfeng.music.server.download.DownloadEntitlements downloads){this(media,signer,downloads,null);}
- public MediaController(MediaApi media,MediaCdnSigner signer){this(media,signer,null);}
- public record DownloadStatus(boolean unlocked,long price){}
- @GetMapping("/{asset}/download") public DownloadStatus downloadStatus(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){String owner=downloads.verifiedOwner(creator);media.get(owner,work,asset);return new DownloadStatus(downloads.unlocked(owner,work),com.qingfeng.music.server.download.DownloadEntitlements.PRICE);}
- @PostMapping("/{asset}/download") public DownloadStatus unlockDownload(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){String owner=downloads.verifiedOwner(creator);downloads.unlock(owner,work,media.open(owner,work,asset));return new DownloadStatus(true,com.qingfeng.music.server.download.DownloadEntitlements.PRICE);}
+ public record DownloadStatus(boolean unlocked,long price,boolean perAudio){}
+ @GetMapping("/{asset}/download") public DownloadStatus downloadStatus(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){String owner=downloads.verifiedOwner(creator);media.get(owner,work,asset);boolean unlocked=downloads.unlocked(owner,work,asset);return new DownloadStatus(unlocked,unlocked?0:downloads.price(),downloads.memberPricing());}
+ @PostMapping("/{asset}/download") public DownloadStatus unlockDownload(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){String owner=downloads.verifiedOwner(creator);downloads.requireMember(owner);downloads.unlock(owner,work,asset,media.open(owner,work,asset));return new DownloadStatus(true,0,downloads.memberPricing());}
  @GetMapping public List<MediaApi.Asset> list(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work){return media.list(creator.id(),work);}
  public record NoteRequest(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Size(max=500) String note,@jakarta.validation.constraints.PositiveOrZero long version){}
  @PutMapping("/{asset}/note") public MediaApi.Asset note(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset,@jakarta.validation.Valid @RequestBody NoteRequest request){return media.saveNote(creator.id(),work,asset,request.note(),request.version());}
@@ -51,9 +50,10 @@ public class MediaController {
   try(var input=file.getInputStream()){return media.importAudio(creator.id(),work,input);}
  }
  @GetMapping("/{asset}") public ResponseEntity<Resource> audio(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset,@RequestParam(defaultValue="false") boolean download,@RequestHeader(value="Range",required=false) String range,@RequestParam(required=false) String downloadName){
-  if(download){String owner=downloads.verifiedOwner(creator);if(!downloads.unlocked(owner,work))throw new com.qingfeng.music.common.exception.DomainException("DOWNLOAD_LOCKED","请先解锁下载。");}
-  // CDN 关闭时完全走改动前的路径，不额外触发 locate() 的授权与文件存在性检查。
-  if(!download&&signer.enabled())try{var location=signer.audio(media.locate(creator.id(),work,asset).storageKey());if(location.isPresent())return AudioResponse.redirect(location.get());}catch(RuntimeException ignored){/* fail-closed：回退原中转，由 open() 重新执行完整授权 */}
+  downloads.requireMember(creator.id());
+  if(download){String owner=downloads.verifiedOwner(creator);if(!downloads.unlocked(owner,work,asset))throw new com.qingfeng.music.common.exception.DomainException("DOWNLOAD_LOCKED","请先解锁下载。");}
+  // Protected recordings use the authenticated range endpoint so each new request checks the paid period.
+  if(!download&&!downloads.memberPricing()&&signer.enabled())try{var location=signer.audio(media.locate(creator.id(),work,asset).storageKey());if(location.isPresent())return AudioResponse.redirect(location.get());}catch(RuntimeException ignored){/* fail-closed：回退原中转，由 open() 重新执行完整授权 */}
   var content=media.open(creator.id(),work,asset);
   return AudioResponse.from(content,download,range,download?downloadFilename(downloadName,content.contentType()):null);
  }

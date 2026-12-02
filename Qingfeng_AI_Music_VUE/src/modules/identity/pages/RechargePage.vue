@@ -19,6 +19,7 @@ const en = computed(() => locale.value === 'en')
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const currency = ref<PaymentCurrency>('USD'), selected = ref(300), busy = ref(false), error = ref(''), paymentChoice = ref<PaymentChoice>('paypal')
 const loading = ref(true), paypalAvailable = ref(false), paypalCatalog = ref<CreditPack[]>([]), stripeCatalog = ref<StripeCatalog>({ enabled:false, packages:[] }), blocked = ref(false), balance = ref<number|null>(null), musicCost = ref<number|null>(null)
+const perAudioDownload = ref(false)
 const lyricsRewriteCost = ref<number|null>(null), descriptionRewriteCost = ref<number|null>(null), downloadCost = ref<number|null>(null)
 const sdk = shallowRef<PaypalCheckout|null>(null)
 const methods = computed(() => stripeMethods(stripeCatalog.value))
@@ -94,7 +95,7 @@ async function refresh() {
   try {
     await ensureCreator(); await Promise.all([refreshAccountState().catch(() => undefined), refreshLogtoState().catch(() => undefined)])
     const [p,s,b] = await Promise.allSettled([
-      requestJson<PaymentCatalog>('app/paypal/catalog'),requestJson<StripeCatalog>('app/stripe/catalog'),requestJson<{enabled:boolean;balance:number;musicCost:number;lyricsCost?:number;rewriteCost?:number;downloadCost?:number}>('app/credits')
+      requestJson<PaymentCatalog>('app/paypal/catalog'),requestJson<StripeCatalog>('app/stripe/catalog'),requestJson<{enabled:boolean;balance:number;musicCost:number;lyricsCost?:number;rewriteCost?:number;downloadCost?:number;perAudioDownload?:boolean}>('app/credits')
     ])
     paypalAvailable.value=p.status==='fulfilled'&&p.value.enabled
     paypalCatalog.value=p.status==='fulfilled'?p.value.packages.filter(pack=>pack.currency==='USD'):[]
@@ -110,6 +111,7 @@ async function refresh() {
       lyricsRewriteCost.value=validCost(b.value.lyricsCost)
       descriptionRewriteCost.value=validCost(b.value.rewriteCost)
       downloadCost.value=validCost(b.value.downloadCost)
+      perAudioDownload.value=b.value.perAudioDownload === true
       if(b.value.enabled) balance.value=b.value.balance
     }
     if(signedIn.value && (paypalAvailable.value||methods.value.some(method => method.enabled))) {
@@ -228,7 +230,8 @@ onUnmounted(() => { if(quoteTimer !== undefined)clearInterval(quoteTimer) })
               <li>{{ en ? 'The first lyric generation for each song is free. Each successful music generation gives that song one more free lyric generation.' : '每首歌首次生成歌词免费；每成功生成一次音乐，该歌曲可再免费生成一次歌词。' }}</li>
               <li>{{ en ? 'Rewrite the whole song’s lyrics: ' : '整首歌词重写：' }}{{ costLabel(lyricsRewriteCost) }}{{ en ? ' each' : ' / 次' }}</li>
               <li>{{ en ? 'Generate music: ' : '生成音乐：' }}{{ costLabel(musicCost) }}{{ en ? ' each' : ' / 次' }}</li>
-              <li>{{ en ? 'First download of each work: ' : '每首作品首次下载：' }}{{ costLabel(downloadCost) }}{{ en ? '; later downloads of the same work are free.' : '；同一作品后续下载免费。' }}</li>
+              <li v-if="perAudioDownload">{{ en ? 'First download of each recording costs ' : '每个音频版本首次下载扣 ' }}{{ costLabel(downloadCost) }}{{ en ? '. Repeat downloads are free during an active membership.' : '；会员有效期内重复下载该版本免费。' }}</li>
+              <li v-else>{{ en ? 'First download of each work: ' : '每首作品首次下载：' }}{{ costLabel(downloadCost) }}{{ en ? '; later downloads of the same work are free.' : '；同一作品后续下载免费。' }}</li>
               <li>{{ en ? 'AI description rewrites: the first 5 each day are free, then ' : 'AI 改写描述：每天前 5 次免费，之后每次 ' }}{{ costLabel(descriptionRewriteCost) }}{{ en ? ' each. Selected lyric rewrites share this daily free allowance.' : '；歌词选段改写共用这 5 次免费额度。' }}</li>
             </ul>
           </div>

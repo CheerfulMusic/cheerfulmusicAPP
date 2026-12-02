@@ -16,6 +16,7 @@ public class LyricsService implements LyricsApi {
     }
     @Override
     public Revision save(String owner,String work,long version,String title,String lyrics,String baseRevisionId){
+        works.requireAdjustmentAccess(owner,work);
         var current=works.get(owner,work);
         if(current.version()!=version)throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请重新载入后保存歌词");
         if(title==null||title.isBlank()||title.length()>100||lyrics==null||lyrics.isBlank()||lyrics.length()>12000)throw new DomainException("INVALID_LYRICS","请填写标题和歌词，并检查长度");
@@ -27,6 +28,7 @@ public class LyricsService implements LyricsApi {
     }
     @Transactional
     public Revision confirm(String owner,String work,String id){
+        works.requireAdjustmentAccess(owner,work);
         var revision=get(owner,work,id);
         if(revision.confirmed())return revision;
         if(works.get(owner,work).version()!=revision.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请为当前作品保存新版歌词后确认");

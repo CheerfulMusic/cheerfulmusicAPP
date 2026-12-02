@@ -54,6 +54,14 @@ describe('download unlock',()=>{
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await downloadSong('path','/song','song.mp3')).toBe(false);expect(api.login).toHaveBeenCalledOnce();expect(click).not.toHaveBeenCalled()
  })
+ it('quotes one recording at 19 credits before submitting the unlock', async()=>{
+  api.request.mockResolvedValueOnce({unlocked:false,price:19,perAudio:true})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false)
+  expect(await downloadSong('path','/song','song.mp3')).toBe(false)
+  expect(confirm.mock.calls[0]?.[0]).toContain('19')
+  expect(confirm.mock.calls[0]?.[0]).toContain('音频版本')
+  expect(api.request).toHaveBeenCalledTimes(1)
+ })
  it.each([0,408,502])('recovers a committed unlock after an uncertain POST outcome (%i)',async status=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:15})
    .mockRejectedValueOnce(new ApiError('connection lost',status))

@@ -34,6 +34,7 @@ public final class LyricLineRewriteService {
 
     public String preview(String owner, String work, UUID requestId, Action action, String line, String context, String language) {
         works.get(owner, work);
+        works.requireAdjustmentAccess(owner,work);
         if (!isLyricLine(line)) throw invalid();
         var input = "操作：" + action.name() + "\n待改写句：" + line + "\n相邻歌词：" + (context==null?"":context);
         return run(owner, work, requestId, language, input, String.class, () -> {
@@ -46,11 +47,13 @@ public final class LyricLineRewriteService {
 
     public LyricRhymePreview.Result localRhyme(String owner,String work,LyricRhymePreview.Request request) {
         works.get(owner,work);
+        works.requireAdjustmentAccess(owner,work);
         return LyricRhymePreview.analyze(request).result();
     }
 
     public LyricRhymePreview.Result previewRhyme(String owner, String work, UUID requestId, LyricRhymePreview.Request request) {
         works.get(owner, work);
+        works.requireAdjustmentAccess(owner,work);
         var analysis = LyricRhymePreview.analyze(request);
         if (analysis.result() != null) return analysis.result();
         return run(owner, work, requestId, request.language(), analysis.prompt(), LyricRhymePreview.Result.class,

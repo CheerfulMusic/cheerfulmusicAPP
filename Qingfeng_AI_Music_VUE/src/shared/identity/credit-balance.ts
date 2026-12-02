@@ -1,7 +1,8 @@
+import { updateMusicMembership } from './music-membership'
 import { readonly, ref } from 'vue'
 import { currentCreatorId, ensureCreator, requestJson } from '../http/api-client'
 
-export interface CreditBalanceResponse { enabled: boolean; balance: number; musicCost: number; lyricsCost: number; lyricsNextCost?: number; rewriteCost: number; rewriteFreeRemaining: number }
+export interface CreditBalanceResponse { perAudioDownload?: boolean; memberMusicUntil?: string|null; enabled: boolean; balance: number; musicCost: number; lyricsCost: number; lyricsNextCost?: number; rewriteCost: number; rewriteFreeRemaining: number }
 /** 创作区使用的积分视图：余额与价格都来自后端，前端不硬编码价格。balance 为 null 表示还没读到真实余额。 */
 export interface CreditsView { enabled: boolean; balance: number | null; musicCost: number; lyricsCost: number; lyricsNextCost?: number | null; rewriteCost: number; rewriteFreeRemaining: number }
 
@@ -22,6 +23,12 @@ export const creditsRewriteFreeRemaining = readonly(rewriteFreeRemaining)
 export const creditsEnabled = readonly(enabled)
 let loadTurn = 0
 let signedIn = false
+
+function applyMusicMembership(data: CreditBalanceResponse) {
+  updateMusicMembership(data.perAudioDownload === true, data.memberMusicUntil, () => {
+    if (signedIn) void refreshCreditBalance(true)
+  })
+}
 
 function normalize(data: Partial<CreditBalanceResponse> | null | undefined): CreditsView | null {
   if (!data || !Number.isFinite(data.balance)) return null
@@ -51,12 +58,13 @@ function apply(view: CreditsView | null, newWorkQuote = true) {
 export async function refreshCreditBalance(authenticated: boolean): Promise<number | null> {
   const turn = ++loadTurn
   signedIn = authenticated
-  if (!authenticated) { apply(null); return null }
+  if (!authenticated) { updateMusicMembership(false); apply(null); return null }
   try {
     await ensureCreator()
     const data = await requestJson<CreditBalanceResponse>('app/credits')
     if (turn !== loadTurn) return state.value
     const view = normalize(data)
+    applyMusicMembership(data)
     apply(view)
     return state.value
   } catch {
@@ -80,7 +88,10 @@ export async function loadCredits(workId?: string): Promise<CreditsView | null> 
     const data = await requestJson<CreditBalanceResponse>(workId ? `app/credits?workId=${encodeURIComponent(workId)}` : 'app/credits')
     const view = normalize(data)
     if (owner !== currentCreatorId() || (!workId && turn !== loadTurn)) return null
-    if (turn === loadTurn && (view || !workId)) apply(view, !workId)
+    if (turn === loadTurn && (view || !workId)) {
+      applyMusicMembership(data)
+      apply(view, !workId)
+    }
     return view
   } catch {
     // 某一作品的报价失败，不代表共享余额读取失败。

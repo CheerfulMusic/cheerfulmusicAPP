@@ -14,7 +14,7 @@ import static org.mockito.Mockito.*;
 class DownloadEntitlementsTest {
     private final JdbcTemplate db = mock(JdbcTemplate.class);
     private final CreditsLedger ledger = mock(CreditsLedger.class);
-    private final DownloadEntitlements service = new DownloadEntitlements(db, ledger);
+    private final DownloadEntitlements service = new DownloadEntitlements(db,ledger,new com.qingfeng.music.server.download.MusicMembershipAccess(db,false));
 
     @Test void stableReferenceIsScopedToAccountAndWholeWork() {
         assertEquals(DownloadEntitlements.reference("user", "work"), DownloadEntitlements.reference("user", "work"));
@@ -25,14 +25,14 @@ class DownloadEntitlementsTest {
     @Test void availableAudioIsChargedWithIdempotentReference() {
         when(db.queryForObject(anyString(), eq(Integer.class), any(), any(), any(), any())).thenReturn(0);
         var content = new MediaApi.Content(1, "audio/mpeg", "a.mp3", () -> new ByteArrayInputStream(new byte[]{1}));
-        service.unlock("user", "work", content);
+        service.unlock("user", "work","asset", content);
         verify(ledger).debitDownload("user", 15, DownloadEntitlements.reference("user", "work"));
     }
 
     @Test void inaccessibleAudioDoesNotCharge() {
         when(db.queryForObject(anyString(), eq(Integer.class), any(), any(), any(), any())).thenReturn(0);
         var content = new MediaApi.Content(1, "audio/mpeg", "a.mp3", () -> { throw new IOException(); });
-        assertThrows(DomainException.class, () -> service.unlock("user", "work", content));
+        assertThrows(DomainException.class, () -> service.unlock("user", "work","asset", content));
         verifyNoInteractions(ledger);
     }
 
@@ -42,7 +42,7 @@ class DownloadEntitlementsTest {
             public java.io.InputStream open() { throw new AssertionError("whole recording requested for unlock"); }
             public boolean readable() { return true; }
         };
-        service.unlock("user", "work", new MediaApi.Content(6_730_414, "audio/mpeg", "a.mp3", source));
+        service.unlock("user", "work","asset", new MediaApi.Content(6_730_414, "audio/mpeg", "a.mp3", source));
         verify(ledger).debitDownload("user", 15, DownloadEntitlements.reference("user", "work"));
     }
 
@@ -54,7 +54,7 @@ class DownloadEntitlementsTest {
                 public boolean readable() throws IOException { if (fail) throw new IOException("unavailable"); return false; }
             };
             var error = assertThrows(DomainException.class,
-                () -> service.unlock("user", "work", new MediaApi.Content(100, "audio/mpeg", "a.mp3", source)));
+                () -> service.unlock("user", "work","asset", new MediaApi.Content(100, "audio/mpeg", "a.mp3", source)));
             assertEquals("AUDIO_UNAVAILABLE", error.code());
         }
         verifyNoInteractions(ledger);
@@ -62,7 +62,7 @@ class DownloadEntitlementsTest {
 
     @Test void unlockedWorkDoesNotChargeOrOpenAudioAgain() {
         when(db.queryForObject(anyString(), eq(Integer.class), any(), any(), any(), any())).thenReturn(1);
-        service.unlock("user", "work", null);
+        service.unlock("user", "work","asset", null);
         verifyNoInteractions(ledger);
     }
 }

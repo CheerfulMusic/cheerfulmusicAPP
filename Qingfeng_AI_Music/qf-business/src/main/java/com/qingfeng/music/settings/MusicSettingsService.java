@@ -127,6 +127,7 @@ public class MusicSettingsService implements MusicSettings {
     }
     public Direction resolve(String owner,WorkApi.Work work){works.get(owner,work.id());if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()&&repository.lockVersion(work.id())!=work.version())throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请重新确认音乐设置。");return repository.find(work.id()).filter(s->s.style().equals(work.style())&&s.vocalGender().equals(work.vocalGender())).map(s->preview(s.preferences())).orElseGet(()->InspirationMusicPresets.find(work.style()).map(preset->preview(preset.preferences(work.vocalGender()))).orElse(null));}
     @Transactional public View save(String owner,String work,long expectedVersion,Preferences input){
+        works.requireAdjustmentAccess(owner,work);
         var current=works.get(owner,work);var direction=preview(input);String genre=input.choices().getOrDefault("genre",List.of()).stream().findFirst().orElse(null);String label=genre==null?"自动推荐":catalog.groups().stream().filter(g->g.id().equals("genre")).findFirst().orElseThrow().options().stream().filter(o->o.id().equals(genre)).findFirst().orElseThrow().zh();
         var changed=works.update(owner,work,expectedVersion,new WorkApi.Draft(current.recipient(),current.occasion(),current.story(),current.message(),label,current.title(),direction.preferences().vocalGender()));
         repository.save(work,new Saved(label,changed.vocalGender(),direction.preferences()));return new View(changed,direction);

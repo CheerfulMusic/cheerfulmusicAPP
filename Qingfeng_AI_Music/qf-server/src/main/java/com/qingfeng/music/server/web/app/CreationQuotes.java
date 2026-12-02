@@ -75,6 +75,7 @@ public class CreationQuotes {
     private Quote decide(Action action,String owner,String work,String key,String hash,String flow,long videoCost,String receipt) {
         if (db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner).isEmpty())
             throw error("CREATOR_SESSION_CHANGED","请刷新登录身份。");
+        if (work!=null) works.requireAdjustmentAccess(owner,work);
         long version=work==null?-1:works.get(owner,work).version();
         var prior=db.query("SELECT * FROM creation_quote WHERE creator_id=? AND request_key=? FOR UPDATE",this::read,owner,key)
                 .stream().findFirst().orElse(null);

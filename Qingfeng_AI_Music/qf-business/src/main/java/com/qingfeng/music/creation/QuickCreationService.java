@@ -50,6 +50,7 @@ public final class QuickCreationService {
     public record View(String id,String workId,String status,String revisionId,String taskId,String errorCode,
                        boolean canRetry,Instant createdAt,String previewAssetId){}
     public View start(String owner,String work,long version,String key,String language){
+        works.requireAdjustmentAccess(owner,work);
         var current=works.get(owner,work);
         if(!enabled)throw new DomainException("QUICK_CREATION_UNAVAILABLE","一键创作暂不可用，可以切换自定义创作，先完善歌词。");
         if(key==null||!key.matches("[0-9a-fA-F-]{36}")||!LyricLanguage.isSupported(language))
@@ -64,6 +65,7 @@ public final class QuickCreationService {
     public View get(String owner,String work,String id){works.get(owner,work);return view(owner,required(work,id));}
     public Optional<View> latest(String owner,String work){works.get(owner,work);return repository.latest(work).map(e->view(owner,e));}
     public View retry(String owner,String work,String id){
+        works.requireAdjustmentAccess(owner,work);
         var current=works.get(owner,work);var entry=required(work,id);
         if(!enabled)throw new DomainException("QUICK_CREATION_UNAVAILABLE","一键创作暂不可用，可以切换自定义创作，先完善歌词。");
         // 已创建的音乐任务交给原任务恢复策略；不得在这里重新购买音乐。

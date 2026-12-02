@@ -1,3 +1,4 @@
+import { memberMusicLocked } from '../identity/music-membership'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { NativeAudioPool } from './audio-cache'
@@ -156,6 +157,11 @@ export const usePlayer = defineStore('player', () => {
     element.preload='auto'
     const active=()=>element===audio&&current.value?.audio===source
     element.addEventListener('timeupdate',()=>{
+      if (active() && current.value && memberPlaybackBlocked(current.value)) {
+        element.pause()
+        error.value='试听、调整和下载自己的音乐需要有效月会员。'
+        return
+      }
       if(!active()||pendingRestore)return
       if(element.currentTime>time.value)stopWaiting();time.value=element.currentTime
       const part=segment.value
@@ -240,7 +246,16 @@ export const usePlayer = defineStore('player', () => {
     duration.value = knownDuration && Number.isFinite(knownDuration) && knownDuration > 0 ? knownDuration : 0
     setQueue([track], false)
   }
+  function memberPlaybackBlocked(track: PlayableTrack) {
+    if (!memberMusicLocked.value) return false
+    return /\/app\/works\/[^/]+\/audio\/[^/?#]+$/.test(new URL(track.audio, location.href).pathname)
+  }
   async function toggle(track:PlayableTrack,fromBeginning=false){
+    if (memberPlaybackBlocked(track)) {
+      if (same(track)) audio?.pause()
+      error.value='试听、调整和下载自己的音乐需要有效月会员。'
+      return
+    }
     cancelReauth()
     const turn=++operation
     // 仅「可重试」的错误路由到重新授权；code 1/3 与非 CDN 的 code 4 保留原有 load() 手动重试入口。

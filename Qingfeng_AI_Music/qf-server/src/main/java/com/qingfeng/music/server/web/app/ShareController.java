@@ -28,10 +28,12 @@ import org.springframework.web.bind.annotation.*;
 public class ShareController {
  private final SharingApi sharing;
  private final MediaApi media;
+ private final com.qingfeng.music.server.download.MusicMembershipAccess membership;
  private final JdbcTemplate db;
  private final PublicSongShortLinks shortLinks;
  private final SongShareVideos videos;
- public ShareController(SharingApi sharing, MediaApi media, JdbcTemplate db, PublicSongShortLinks shortLinks, SongShareVideos videos) {
+ public ShareController(SharingApi sharing, MediaApi media, JdbcTemplate db, PublicSongShortLinks shortLinks, SongShareVideos videos, com.qingfeng.music.server.download.MusicMembershipAccess membership) {
+     this.membership=membership;
      this.sharing = sharing;
      this.media = media;
      this.db = db;
@@ -65,6 +67,7 @@ public class ShareController {
  @PostMapping("/{asset}/video")
  public SongShareVideos.Status createVideo(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
          @PathVariable String asset, @Valid @RequestBody VideoRequest request) {
+     membership.requireMember(creator.id());
      var mediaAsset = requireVisibleVersion(creator.id(), work, asset, false);
      var share = latestShare(creator.id(), work, asset);
      var card = share.status().card();
@@ -86,6 +89,7 @@ public class ShareController {
          @RequestParam(defaultValue = "false") boolean download, @RequestHeader(value = "Range", required = false) String range)
          throws IOException {
      requireVideoAccess(creator.id(), work, asset);
+     membership.requireMember(creator.id());
      return AudioResponse.from(videos.open(creator.id(), work, asset, video, audio), download, range);
  }
 

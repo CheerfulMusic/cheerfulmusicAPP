@@ -115,6 +115,7 @@ public final class LyricSelectionRewriteService {
     }
 
     private void requireVersion(String owner, String work, long version) {
+        works.requireAdjustmentAccess(owner,work);
         if (works.get(owner, work).version() != version)
             throw new DomainException("WORK_VERSION_CONFLICT", "作品已修改，请重新载入后保存歌词");
     }

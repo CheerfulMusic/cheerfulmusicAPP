@@ -11,6 +11,7 @@ public interface WorkApi {
     }
     Work update(String creatorId, String workId, long expectedVersion, Draft draft);
     Work get(String creatorId, String workId);
+    void requireAdjustmentAccess(String creatorId, String workId);
     List<Work> list(String creatorId, int page);
     void delete(String creatorId, String workId, boolean acknowledgeCompleted);
     default void delete(String creatorId,String workId,boolean acknowledgeCompleted,long expectedVersion) {

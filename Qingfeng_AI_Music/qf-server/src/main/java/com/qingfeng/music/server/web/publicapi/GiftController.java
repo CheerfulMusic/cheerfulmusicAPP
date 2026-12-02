@@ -14,9 +14,9 @@ public class GiftController {
  private final com.qingfeng.music.server.download.DownloadEntitlements downloads;
  private final com.qingfeng.music.server.download.SharedDownloadGrants grants;
  public GiftController(SharingApi sharing,com.qingfeng.music.server.download.DownloadEntitlements downloads,com.qingfeng.music.server.download.SharedDownloadGrants grants){this.sharing=sharing;this.downloads=downloads;this.grants=grants;}
- public record DownloadStatus(boolean unlocked,long price){}
- @GetMapping("/download") public DownloadStatus downloadStatus(@AuthenticationPrincipal com.qingfeng.music.server.security.CreatorPrincipal principal,@PathVariable String token){String owner=downloads.verifiedOwner(principal);boolean unlocked=grants.assetUnlocked(owner,token);return new DownloadStatus(unlocked,unlocked?0:grants.price(owner,token));}
- @PostMapping("/download") public DownloadStatus unlockDownload(@AuthenticationPrincipal com.qingfeng.music.server.security.CreatorPrincipal principal,@PathVariable String token){String owner=downloads.verifiedOwner(principal);grants.unlock(owner,token);return new DownloadStatus(true,0);}
+ public record DownloadStatus(boolean unlocked,long price,boolean perAudio){}
+ @GetMapping("/download") public DownloadStatus downloadStatus(@AuthenticationPrincipal com.qingfeng.music.server.security.CreatorPrincipal principal,@PathVariable String token){String owner=downloads.verifiedOwner(principal);boolean unlocked=grants.assetUnlocked(owner,token);return new DownloadStatus(unlocked,unlocked?0:grants.price(owner,token),downloads.memberPricing());}
+ @PostMapping("/download") public DownloadStatus unlockDownload(@AuthenticationPrincipal com.qingfeng.music.server.security.CreatorPrincipal principal,@PathVariable String token){String owner=downloads.verifiedOwner(principal);grants.unlock(owner,token);return new DownloadStatus(true,0,downloads.memberPricing());}
  @GetMapping public ResponseEntity<SharingApi.Gift> gift(@PathVariable String token){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-QF-Share-Status","active").body(sharing.get(token));}
  @GetMapping("/audio") public ResponseEntity<Resource> audio(@PathVariable String token,@RequestParam(defaultValue="false") boolean download,@RequestHeader(value="Range",required=false) String range,@AuthenticationPrincipal com.qingfeng.music.server.security.CreatorPrincipal principal){
   if(download){String owner=downloads.verifiedOwner(principal);return AudioResponse.from(grants.contentForToken(owner,token),true,range);}

@@ -105,7 +105,7 @@ async function download(){
       <AgentSimilarSongs v-else-if="tab==='similar'" :current="track" :current-genre="recommendationStyle"/>
       <template v-else><button v-for="row in player.tracks" :key="row.id" :aria-current="row.id===track.id" @click="player.toggle(row)">{{ row.title }}</button><p v-if="!player.tracks.length">{{ tr('播放歌曲后会显示队列','Play a song to start the queue') }}</p></template>
     </div>
-    <footer class="listen-footer"><span v-if="!owner" class="preview-only"><NavIcon name="headphones"/>{{ tr('仅供试听','Preview only') }}</span><button v-if="owner" @click="download"><NavIcon name="download"/> {{ tr('下载 · 首次15积分','Download · 15 credits first time') }}</button><button v-if="owner || sample" :disabled="sharing" @click="share"><NavIcon name="share"/>{{ tr('分享','Share') }}</button><button @click="emit('remix',track.title)">＋ {{ tr('改编这首歌','Remix') }}</button></footer>
+    <footer class="listen-footer"><span v-if="!owner" class="preview-only"><NavIcon name="headphones"/>{{ tr('仅供试听','Preview only') }}</span><button v-if="owner" @click="download"><NavIcon name="download"/> {{ tr('下载','Download') }}</button><button v-if="owner || sample" :disabled="sharing" @click="share"><NavIcon name="share"/>{{ tr('分享','Share') }}</button><button @click="emit('remix',track.title)">＋ {{ tr('改编这首歌','Remix') }}</button></footer>
   </section>
 </template>
 
