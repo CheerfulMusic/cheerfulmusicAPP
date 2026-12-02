@@ -420,12 +420,9 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             legacyBoundary().requireMutable(row);
             if(!"COMPLETED".equals(s.orderStatus()) || !"COMPLETED".equals(s.captureStatus()) || s.captureId()==null || s.captureId().isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT,"PayPal 付款尚未完成");
             Object old=row.get("provider_capture_id"); if(old!=null&&!old.equals(s.captureId())) throw new ResponseStatusException(HttpStatus.CONFLICT,"支付记录不匹配");
+            if (needsOrderReview(row)) db.update("UPDATE payment_order SET failure_code=NULL WHERE id=? AND failure_code=?",id,row.get("failure_code"));
             packs.credit(row);
-            db.update("""
-                    UPDATE payment_order SET status='PAID',provider_capture_id=?,
-                      failure_code=CASE WHEN failure_code IN (?,?) THEN NULL ELSE failure_code END
-                    WHERE id=?
-                    """,s.captureId(),ORDER_REVIEW_REQUIRED,CANCEL_REQUESTED,id);
+            db.update("UPDATE payment_order SET status='PAID',provider_capture_id=? WHERE id=?",s.captureId(),id);
             if(ledger instanceof com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger fenced){
                 fenced.bindPayment("PAYPAL",merchantId,environment,owner,id,s.captureId(),s.currency());
                 if(!db.queryForList("SELECT id FROM payment_risk_case WHERE order_id=? AND owner_id=? AND provider=? AND status IN ('OPEN','REVIEW') FOR UPDATE",id,owner,provider()).isEmpty())
