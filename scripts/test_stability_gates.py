@@ -306,6 +306,8 @@ class GateTests(unittest.TestCase):
             ({name: data for name, data in scripts.items() if name != path}, "Incomplete module"),
             ({**scripts, "db/operations/V7__extra.sql": b"SELECT 1;"}, "Unexpected module"),
             ({**scripts, gate.DIAGNOSTIC_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, gate.SUMMIT_REWARD_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({name: data for name, data in scripts.items() if name != gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION}, "Incomplete module"),
             ({**scripts, "db/observability/V2__extra.sql": b"SELECT 1;"}, "Unexpected module"),
             ({"db/preview/V1__demo.sql": b"SELECT 1;"}, "alternate migration"),
         ):
@@ -319,6 +321,7 @@ class GateTests(unittest.TestCase):
             gate.LEGACY_MODULE_MIGRATIONS | {gate.DIAGNOSTIC_MODULE_MIGRATION},
             gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION},
             gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION, gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
+            frozenset(gate.MODULE_MIGRATION_SHA256) - {gate.SUMMIT_REWARD_MODULE_MIGRATION},
         ):
             with self.subTest(module_count=len(previous)):
                 scripts = {name: (resources / name).read_bytes() for name in previous}
@@ -362,6 +365,7 @@ class GateTests(unittest.TestCase):
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V66__summit_panda_rewards.sql", "66", "summitRewardsVersion"),
             ("V65__text_moderation.sql", "65", "textModerationVersion"),
             ("V64__lyrics_fallback_candidates.sql", "64", "lyricsFallbackVersion"),
             ("V63__creation_quotes.sql", "63", "creationQuoteVersion"),

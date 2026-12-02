@@ -95,6 +95,7 @@ FEATURE_MIGRATION_SHA256 = {
     "V62__summit_check_in.sql": "5c5fec8b939cf02a8f73a058331d4f2ddb4ed21dc84770f287aad5a035ed5a65",
     "V64__lyrics_fallback_candidates.sql": "1d26f149dfa789a14eec512cb1bd2cce6d2edf5dd06659933a30e266fecdf2cc",
     "V65__text_moderation.sql": "e5a491c37af7d1d990d732f3fb61811f42367abe4fd9fdacf157e9e2aae00b3d",
+    "V66__summit_panda_rewards.sql": "dbed8c9d8b72447f41f9ab49f50255305f15e8f70715d1fa2dbfdd0022e1fac2",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
 }
 
@@ -116,19 +117,23 @@ MODULE_MIGRATION_SHA256 = {
     "db/operations/V6__uploaded_track_library.sql": "a9b956176a18823ef2a17c03887fecd2287d860334829cdde25de8f5b739319b",
     "db/operations/V7__employee_rbac.sql": "710f6280f5c04d85085f3f2debd5c848ea0cc736421b6e338dd4762204b804d5",
     "db/operations/V8__employee_passwords.sql": "9adb8c1ac3a7b3d21781d6d28362fe00705b318f2aca6d237250caef10d0fe23",
+    "db/operations/V9__summit_reward_permission.sql": "7ee6f9bd0f5daba4d5d29b01364a435ea1310cd6e2b69dfa5a4550ed4019b4d6",
     DIAGNOSTIC_MODULE_MIGRATION: "664b4a951baacbc3fd97e23736cbbe671c4f3d6095de2fb6bf28049e139c08d0",
 }
 MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/", "db/observability/")
 EMPLOYEE_RBAC_MODULE_MIGRATION = "db/operations/V7__employee_rbac.sql"
 EMPLOYEE_PASSWORDS_MODULE_MIGRATION = "db/operations/V8__employee_passwords.sql"
+SUMMIT_REWARD_MODULE_MIGRATION = "db/operations/V9__summit_reward_permission.sql"
 LEGACY_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {
     DIAGNOSTIC_MODULE_MIGRATION, EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION,
+    SUMMIT_REWARD_MODULE_MIGRATION,
 }
 APPROVED_MODULE_MIGRATION_SETS = {
     LEGACY_MODULE_MIGRATIONS,
     LEGACY_MODULE_MIGRATIONS | {DIAGNOSTIC_MODULE_MIGRATION},
     LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION},
     LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
+    frozenset(MODULE_MIGRATION_SHA256) - {SUMMIT_REWARD_MODULE_MIGRATION},
     frozenset(MODULE_MIGRATION_SHA256),
 }
 
@@ -228,6 +233,7 @@ def verify_migration_set(normalized):
         ("V63__creation_quotes.sql", "creationQuoteVersion"),
         ("V64__lyrics_fallback_candidates.sql", "lyricsFallbackVersion"),
         ("V65__text_moderation.sql", "textModerationVersion"),
+        ("V66__summit_panda_rewards.sql", "summitRewardsVersion"),
     ):
         if name not in normalized:
             break
