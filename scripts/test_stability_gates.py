@@ -322,6 +322,8 @@ class GateTests(unittest.TestCase):
             gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION},
             gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION, gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
             frozenset(gate.MODULE_MIGRATION_SHA256) - {gate.SUMMIT_REWARD_MODULE_MIGRATION},
+            frozenset(gate.MODULE_MIGRATION_SHA256) - {gate.ARTWORK_MODULE_MIGRATION},
+            frozenset(gate.MODULE_MIGRATION_SHA256) - {gate.ARTWORK_MODULE_MIGRATION, gate.SUMMIT_REWARD_MODULE_MIGRATION},
         ):
             with self.subTest(module_count=len(previous)):
                 scripts = {name: (resources / name).read_bytes() for name in previous}

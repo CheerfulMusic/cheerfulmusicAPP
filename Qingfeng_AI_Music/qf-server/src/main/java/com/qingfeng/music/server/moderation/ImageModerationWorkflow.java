@@ -13,7 +13,6 @@ import com.qingfeng.music.server.moderation.ImageModerationGateway.Kind;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Result;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Status;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.ResultSet;
@@ -21,8 +20,6 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import javax.imageio.ImageIO;
-import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
@@ -36,7 +33,6 @@ import org.springframework.web.multipart.MultipartFile;
 public class ImageModerationWorkflow {
     private static final String JPEG = "image/jpeg";
     private static final String PNG = "image/png";
-    private static final int MAX_BYTES = 5 * 1024 * 1024;
     private static final String SUMMARY = "id,creator_id,target_id,kind,status,created_at,provider_labels";
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
@@ -138,9 +134,17 @@ public class ImageModerationWorkflow {
 
     public DistributionOrder uploadDistributionCover(DistributionService service, String owner, String order, long revision,
             MultipartFile file) throws IOException {
-        if (!enabled) try (var input = file.getInputStream()) { return service.upload(owner, order, revision, FileKind.COVER, input); }
+        try (var input = file.getInputStream()) {
+            return uploadPreparedDistributionCover(service, owner, order, revision, service.prepareCoverUpload(owner, order, revision, input, null));
+        }
+    }
+
+    public DistributionOrder uploadPreparedDistributionCover(DistributionService service, String owner, String order, long revision,
+            com.qingfeng.music.distribution.DistributionRepository.Binary prepared) throws IOException {
+        var picture = new Picture(prepared.bytes(), prepared.attachment().contentType());
+        if (!enabled) return service.uploadPreparedCover(owner, order, revision, stream(picture));
         service.requireEditable(owner, order, revision);
-        var checked = check(Kind.DISTRIBUTION_COVER, prepareDistributionCover(file));
+        var checked = check(Kind.DISTRIBUTION_COVER, picture);
         var result = tx.execute(status -> {
             lockOwner(owner);
             service.requireEditable(owner, order, revision);
@@ -160,42 +164,6 @@ public class ImageModerationWorkflow {
                 throw new DomainException("IMAGE_REVIEW_PENDING", "发行封面正在审核，审核通过后可提交发行。");
             return service.submit(owner, order, revision);
         });
-    }
-
-    private static Picture prepareDistributionCover(MultipartFile file) {
-        if (file.isEmpty() || file.getSize() > MAX_BYTES) throw invalidImage();
-        try (var in = new MemoryCacheImageInputStream(file.getInputStream())) {
-            var readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) throw invalidImage();
-            var reader = readers.next();
-            try {
-                String format = reader.getFormatName();
-                if (!"JPEG".equals(format) && !"png".equalsIgnoreCase(format)) throw invalidImage();
-                reader.setInput(in, true, true);
-                int width = reader.getWidth(0);
-                int height = reader.getHeight(0);
-                if (width < 1 || height < 1 || width > 8192 || height > 8192 || (long) width * height > 20_000_000)
-                    throw invalidImage();
-                var decoded = reader.read(0);
-                if (decoded == null) throw invalidImage();
-                try {
-                    if ("JPEG".equals(format)) return new Picture(file.getBytes(), JPEG);
-                    var encoded = new ByteArrayOutputStream();
-                    if (!ImageIO.write(decoded, "png", encoded) || encoded.size() > MAX_BYTES) throw invalidImage();
-                    return new Picture(encoded.toByteArray(), PNG);
-                } finally {
-                    decoded.flush();
-                }
-            } finally {
-                reader.dispose();
-            }
-        } catch (IOException error) {
-            throw invalidImage();
-        }
-    }
-
-    private static DomainException invalidImage() {
-        return new DomainException("INVALID_DISTRIBUTION_COVER", "请选择 5 MB 以内、可以读取的 JPG 或 PNG 封面。");
     }
 
     public List<OwnerReview> status(String owner, String target) {
@@ -278,7 +246,7 @@ public class ImageModerationWorkflow {
     private static DistributionOrder applyDistribution(DistributionService service, String owner, String order,
             long revision, Picture picture) {
         try {
-            return service.upload(owner, order, revision, FileKind.COVER, stream(picture));
+            return service.uploadPreparedCover(owner, order, revision, stream(picture));
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }

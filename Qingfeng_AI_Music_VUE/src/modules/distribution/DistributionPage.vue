@@ -571,12 +571,12 @@ function save(next: boolean) {
     else feedback.value = c('草稿已保存，可从「我的发行」继续。', 'Draft saved. Continue from My releases.')
   })
 }
-function upload(kind: 'COVER' | 'EVIDENCE', file: File) {
+function upload(kind: 'COVER' | 'EVIDENCE', file: File, crop?: import('./cover-crop').CoverCrop) {
   return run(async current => {
     if (!order.value) return
     if (kind === 'COVER') coverReviewRequest++
     try {
-      const updated = await distributionPageApi.value.upload(order.value.id, order.value.revision, kind, file)
+      const updated = await distributionPageApi.value.upload(order.value.id, order.value.revision, kind, file, crop)
       if (!current()) return
       order.value = updated
       if (kind === 'COVER') coverReview.value = 'APPROVED'

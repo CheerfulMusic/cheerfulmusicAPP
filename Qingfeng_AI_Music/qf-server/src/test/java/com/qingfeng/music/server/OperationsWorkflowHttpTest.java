@@ -668,6 +668,56 @@ class OperationsWorkflowHttpTest {
         assertEquals(404, get(visitor, publicImage + mobile).statusCode());
     }
 
+    @Test void releaseArtworkUsesTheConfirmedCropAndTheSameBytesForReviewDownloadAndZip() throws Exception {
+        var creator = browser();
+        String csrf = ok(get(creator, "/api/public/csrf")).path("token").asText();
+        String owner = ok(send(creator, "POST", "/api/public/session", Map.of(), "X-XSRF-TOKEN", csrf)).path("creatorId").asText();
+        var work = works.create(owner, new WorkApi.Draft("", "", "", "", "", "Artwork flow"));
+        var asset = media.importAudio(owner, work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+        jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", asset.id());
+        var started = ok(send(creator, "POST", DISTRIBUTION, Map.of("requestKey", UUID.randomUUID().toString(),
+                "workId", work.id(), "assetId", asset.id(), "platforms", List.of("spotify"), "termsVersion", DistributionService.TERMS), "X-XSRF-TOKEN", csrf));
+        String id = started.path("id").asText(), path = DISTRIBUTION + "/" + id;
+        var paid = ok(send(creator, "POST", path + "/simulate-payment", null, "X-XSRF-TOKEN", csrf));
+        var tiny = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_RGB);
+        var tinyBytes = new ByteArrayOutputStream(); ImageIO.write(tiny, "png", tinyBytes); tiny.flush();
+        var low = ok(uploadBanner(creator, path + "/files/COVER?revision=" + paid.path("revision").asLong(), tinyBytes.toByteArray(), csrf));
+        assertEquals(1024, low.path("cover").path("width").asInt());
+        assertEquals(400, send(creator, "POST", path + "/submit", Map.of("revision", low.path("revision").asLong()), "X-XSRF-TOKEN", csrf).statusCode());
+        var image = new BufferedImage(4000, 3000, BufferedImage.TYPE_INT_RGB);
+        var g = image.createGraphics(); g.setColor(java.awt.Color.RED); g.fillRect(0, 0, 4000, 3000);
+        g.setColor(java.awt.Color.BLUE); g.fillRect(1000, 0, 3000, 3000); g.dispose();
+        var original = new ByteArrayOutputStream(); ImageIO.write(image, "png", original); image.flush();
+        String upload = path + "/files/COVER?revision=" + low.path("revision").asLong();
+        assertEquals(400, uploadBanner(creator, upload + "&cropX=999999&cropY=0&cropSize=3000", original.toByteArray(), csrf).statusCode());
+        var cropped = ok(uploadBanner(creator, upload + "&cropX=1000&cropY=0&cropSize=3000", original.toByteArray(), csrf));
+        assertEquals(3000, cropped.path("cover").path("width").asInt());
+        var delivery = creator.send(HttpRequest.newBuilder(uri(path + "/files/COVER")).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, delivery.statusCode());
+        var artwork = ImageIO.read(new ByteArrayInputStream(delivery.body()));
+        assertEquals(3000, artwork.getWidth()); assertEquals(3000, artwork.getHeight());
+        assertTrue(new java.awt.Color(artwork.getRGB(20, 20)).getBlue() > 240); artwork.flush();
+        String hash = com.qingfeng.music.distribution.DistributionArtwork.digest(delivery.body());
+        assertArrayEquals(original.toByteArray(), jdbc.queryForObject("SELECT original_data FROM distribution_cover_source WHERE order_id=? AND delivery_digest=?", byte[].class, id, hash));
+        var saved = ok(send(creator, "PUT", path + "/draft", Map.of("revision", cropped.path("revision").asLong(), "draft", draft("封面验证")), "X-XSRF-TOKEN", csrf));
+        long submitted = ok(send(creator, "POST", path + "/submit", Map.of("revision", saved.path("revision").asLong()), "X-XSRF-TOKEN", csrf)).path("revision").asLong();
+        var staff = loginStaff();
+        String staffCsrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
+        String staffPath = STAFF_ORDERS + "/" + id;
+        var download = staff.send(HttpRequest.newBuilder(uri(staffPath + "/files/COVER?submission=" + submitted + "&download=true")).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertArrayEquals(delivery.body(), download.body());
+        ok(send(staff, "PUT", staffPath + "/review", Map.of("revision", submitted, "review", "APPROVED", "checks", REVIEW_CHECKS), "X-CSRF-TOKEN", staffCsrf));
+        var zip = staff.send(HttpRequest.newBuilder(uri(staffPath + "/platforms/spotify/package?submission=" + submitted)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, zip.statusCode());
+        boolean found = false;
+        try (var entries = new java.util.zip.ZipInputStream(new ByteArrayInputStream(zip.body()))) {
+            for (var entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
+                if (entry.getName().equals("release-cover.jpg")) { found = true; assertArrayEquals(delivery.body(), entries.readAllBytes()); }
+            }
+        }
+        assertTrue(found);
+    }
+
     @Test void submittedRecordingIsReviewedAndTheCreatorSeesIndependentPlatformProgress() throws Exception {
         var creator = browser();
         String creatorCsrf = ok(get(creator, "/api/public/csrf")).path("token").asText();
@@ -969,6 +1019,9 @@ class OperationsWorkflowHttpTest {
     }
 
     private long submit(HttpClient creator, String csrf, String order, long revision, String title) throws Exception {
+        var image = new BufferedImage(3000, 3000, BufferedImage.TYPE_INT_RGB);
+        var bytes = new ByteArrayOutputStream(); ImageIO.write(image, "png", bytes); image.flush();
+        revision = ok(uploadBanner(creator, order + "/files/COVER?revision=" + revision, bytes.toByteArray(), csrf)).path("revision").asLong();
         var saved = ok(send(creator, "PUT", order + "/draft", Map.of("revision", revision, "draft", draft(title)), "X-XSRF-TOKEN", csrf));
         return ok(send(creator, "POST", order + "/submit", Map.of("revision", saved.path("revision").asLong()),
                 "X-XSRF-TOKEN", csrf)).path("revision").asLong();
@@ -1021,7 +1074,7 @@ class OperationsWorkflowHttpTest {
         body.writeBytes(bytes);
         body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         var request = HttpRequest.newBuilder(uri(path)).header("Content-Type", "multipart/form-data; boundary=" + boundary);
-        if (csrf != null) request.header("X-CSRF-TOKEN", csrf);
+        if (csrf != null) request.header(path.startsWith("/api/app/") ? "X-XSRF-TOKEN" : "X-CSRF-TOKEN", csrf);
         return client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
     }
 

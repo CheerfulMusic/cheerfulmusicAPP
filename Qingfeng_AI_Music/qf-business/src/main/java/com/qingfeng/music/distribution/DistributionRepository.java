@@ -7,7 +7,10 @@ import java.util.Optional;
 import static com.qingfeng.music.distribution.DistributionOrder.*;
 
 public interface DistributionRepository {
-    record Binary(Attachment attachment, byte[] bytes) {}
+    record Binary(Attachment attachment, byte[] bytes, byte[] original) {
+        public Binary(Attachment attachment, byte[] bytes) { this(attachment, bytes, null); }
+    }
+    void rememberCoverSource(String owner, String id, Binary cover);
     record ReviewEntry(String owner, DistributionOrder order, DistributionOrder submission) {}
     record PreviousSubmission(DistributionOrder order, boolean coverChanged, boolean evidenceChanged) {}
 

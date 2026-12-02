@@ -42,7 +42,7 @@ export interface Order {
   refundsAllocated?: boolean
   paymentTermsVersion?: string
   review: 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
-  draft: Draft; cover: { name: string } | null; evidence: { name: string } | null
+  draft: Draft; cover: { name: string; width?: number | null; height?: number | null } | null; evidence: { name: string } | null
   reviewNote: string | null; events: { type: string; at: string }[]; createdAt: string
 }
 
@@ -146,9 +146,12 @@ const serverDistributionApi = {
   cancel: (id: string) => call<Order>(path(id) + '/cancel-payment', 'POST'),
   save: (id: string, revision: number, draft: Draft) => call<Order>(path(id) + '/draft', 'PUT', { revision, draft }),
   submit: (id: string, revision: number) => call<Order>(path(id) + '/submit', 'POST', { revision }),
-  upload: async (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File) => {
+  upload: async (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File, crop?: import('./cover-crop').CoverCrop) => {
     const body = new FormData()
     body.set('file', file)
+    if (kind === 'COVER' && crop) {
+      body.set('cropX', String(crop.x)); body.set('cropY', String(crop.y)); body.set('cropSize', String(crop.size))
+    }
     const url = path(id) + '/files/' + kind + '?revision=' + revision
     if (distributionLocalAcceptance.value) return uploadForm<Order>(acceptancePath(url), body, await acceptanceWriteScope())
     const scope = distributionLocalBackend ? await ensurePreviewSession() : undefined
