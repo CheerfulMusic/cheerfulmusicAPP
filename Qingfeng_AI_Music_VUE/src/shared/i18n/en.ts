@@ -1326,6 +1326,7 @@ export const english: Record<string, string> = {
   '重试预计消耗 {cost} 积分': 'Estimated retry cost: {cost} credits',
   '本次歌词生成超时，可以重试。': 'Lyric generation timed out. You can try again.',
   '歌词结果尚未确认，请先核对原请求。': 'The lyric result is still unconfirmed. Check the original request.',
+  '上次未生成歌词，已退回本次预扣积分，可以重新编写。': 'The previous request ended without lyrics. Any reserved credits were returned, and you can try again.',
   '另起一次编写': 'Start a new lyric request',
   '原请求结果仍未确认。另起一次编写将创建新请求，并按新请求结算。确定继续吗？': 'The original request is still unconfirmed. Starting another lyric request is billed separately. Continue?',
   '歌词服务返回的格式异常，可以重新编写。': 'The lyric service returned an invalid format. You can start a new request.',

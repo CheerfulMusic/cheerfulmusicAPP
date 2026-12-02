@@ -86,7 +86,7 @@ class SongFinalizationIntegrationTest {
         var finish=Map.of("version",1,"workVersion",work.version(),"title","The tide");
         assertTrue(media.get(owner,work.id(),asset).awaitingFinalization());
         assertEquals(409,post(session.token(),finalize,finish).statusCode());
-        completeTask(task,asset);
+        db.update("UPDATE generation_task SET status='SAVING' WHERE id=?", task.id());
         assertTrue(library.list(owner,0).stream().filter(item -> asset.equals(item.audioId()))
             .findFirst().orElseThrow().awaitingFinalization());
         assertEquals(404,post(identity.create().token(),finalize,finish).statusCode());
@@ -104,6 +104,8 @@ class SongFinalizationIntegrationTest {
         assertTrue(distribution.songs(owner,work.id(),0).recordings().isEmpty());
 
         assertEquals("The tide",value(post(session.token(),finalize,finish),"finalizedTitle"));
+        assertEquals("SAVING", db.queryForObject("SELECT status FROM generation_task WHERE id=?", String.class, task.id()));
+        completeTask(task,asset);
         assertFalse(library.list(owner,0).stream().filter(item -> asset.equals(item.audioId()))
             .findFirst().orElseThrow().awaitingFinalization());
         assertEquals("The tide",value(post(session.token(),finalize,finish),"finalizedTitle"));

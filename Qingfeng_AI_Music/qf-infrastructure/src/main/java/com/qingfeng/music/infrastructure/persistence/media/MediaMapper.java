@@ -17,7 +17,9 @@ public interface MediaMapper {
         WHERE id=#{asset} AND work_id=#{work} AND finalization_required=TRUE AND finalized_title IS NULL
           AND EXISTS (SELECT 1 FROM music_work w WHERE w.id=#{work} AND w.version=#{workVersion} AND w.deleted_at IS NULL)
           AND EXISTS (SELECT 1 FROM generation_task g JOIN lyric_revision l ON l.id=g.revision_id
-            WHERE g.id=media_asset.generation_task_id AND g.work_id=#{work} AND g.status='SUCCEEDED'
+            WHERE g.id=media_asset.generation_task_id AND g.work_id=#{work} AND (g.status='SUCCEEDED' OR (
+                (g.status='SAVING' OR (g.status='FAILED' AND g.last_error_code='AUDIO_ARCHIVE_FAILED'))
+                AND NOT EXISTS (SELECT 1 FROM section_edit e WHERE e.task_id=g.id)))
               AND l.work_id=#{work} AND l.confirmed=TRUE)
         """)
     int finalizeVersion(@Param("work")String work,@Param("asset")String asset,@Param("workVersion")long workVersion,@Param("title")String title);

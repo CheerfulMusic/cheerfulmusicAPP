@@ -415,6 +415,29 @@ class QuickCreationIntegrationTest {
         works.delete(owner,next.id(),false);
     }
 
+    @Test void expiredLyricsCanRetryTheSameQuickCreationAndKeepItsStory() {
+        var flow = start();
+        var entry = repository.find(work.id(), flow.id()).orElseThrow();
+        assertTrue(requests.claim(owner, work.id(), entry.lyricsKey(), "offline-original"));
+        requests.unknown(work.id(), entry.lyricsKey(), "LYRICS_PROVIDER_TIMEOUT");
+        assertTrue(service.runOnce());
+        assertFalse(service.get(owner, work.id(), flow.id()).canRetry());
+
+        jdbc.update("""
+                UPDATE lyrics_composition_request SET finished_at=TIMESTAMPADD(SECOND,-181,CURRENT_TIMESTAMP)
+                WHERE work_id=? AND request_key=?
+                """, work.id(), entry.lyricsKey());
+        var retryable = service.get(owner, work.id(), flow.id());
+        assertTrue(retryable.canRetry());
+        assertEquals("LYRICS_RESULT_UNAVAILABLE", retryable.errorCode());
+        assertEquals(flow.id(), service.retry(owner, work.id(), flow.id()).id());
+        assertTrue(service.runOnce());
+        var result = service.get(owner, work.id(), flow.id());
+        assertNotNull(result.revisionId());
+        assertNotNull(result.taskId());
+        assertEquals(work.story(), works.get(owner, work.id()).story());
+    }
+
     @Test void quickRetryReusesLyricsThatArrivedAfterTimeout(){
         var flow=start();
         var entry=repository.find(work.id(),flow.id()).orElseThrow();

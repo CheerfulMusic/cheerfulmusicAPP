@@ -109,9 +109,9 @@ watch(()=>props.initialFlow,value=>{if(value?.workId===props.workId&&value!==flo
 watch(()=>props.awaitingSubmission,value=>{if(value)void refresh()})
 onMounted(()=>{if(props.initialFlow)receive(props.initialFlow);else void refresh();document.addEventListener('visibilitychange',visible)})
 function visible(){if(document.visibilityState==='visible')void refresh()}
-watch(() => flow.value?.status==='SAVING' ? 2000 : 4000, (delay, _, onCleanup) => {
+watch(() => uncertainLyrics.value ? 15000 : flow.value?.status === 'SAVING' ? 2000 : 4000, (delay, _, onCleanup) => {
  const timer=window.setInterval(()=>{
-  if(document.visibilityState==='visible'&&(!loaded.value||(active.value&&!uncertainLyrics.value)||!!issue.value||props.awaitingSubmission&&!flow.value))void refresh()
+  if(document.visibilityState==='visible'&&(!loaded.value||active.value||uncertainLyrics.value||!!issue.value||props.awaitingSubmission&&!flow.value))void refresh()
  },delay)
  onCleanup(()=>window.clearInterval(timer))
 },{immediate:true})

@@ -94,6 +94,7 @@ FEATURE_MIGRATION_SHA256 = {
     "V61__image_moderation.sql": "e0563aed166ae97a66b25e0b794354952e3ae94ad1d22452b51c0aaccb9f670a",
     "V62__summit_check_in.sql": "5c5fec8b939cf02a8f73a058331d4f2ddb4ed21dc84770f287aad5a035ed5a65",
     "V64__lyrics_fallback_candidates.sql": "1d26f149dfa789a14eec512cb1bd2cce6d2edf5dd06659933a30e266fecdf2cc",
+    "V65__text_moderation.sql": "e5a491c37af7d1d990d732f3fb61811f42367abe4fd9fdacf157e9e2aae00b3d",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
 }
 
@@ -226,6 +227,7 @@ def verify_migration_set(normalized):
         ("V62__summit_check_in.sql", "summitCheckInVersion"),
         ("V63__creation_quotes.sql", "creationQuoteVersion"),
         ("V64__lyrics_fallback_candidates.sql", "lyricsFallbackVersion"),
+        ("V65__text_moderation.sql", "textModerationVersion"),
     ):
         if name not in normalized:
             break

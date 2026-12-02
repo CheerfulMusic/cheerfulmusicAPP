@@ -165,6 +165,7 @@ async function checkOriginal() {
       if (state.status === 'FAILED') {
         draft.key = crypto.randomUUID()
         error.value = lyricFailureMessage(state.errorCode) ?? '上次未生成歌词，可以重新提交。'
+        void refreshCredits().catch(() => {})
       }
       remember()
     }

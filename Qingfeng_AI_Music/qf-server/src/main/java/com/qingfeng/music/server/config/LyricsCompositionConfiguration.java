@@ -165,7 +165,22 @@ public class LyricsCompositionConfiguration {
             : new QwenLyricsWriter(key, model, endpoint, fallback,
                 Duration.ofMillis(env.getProperty("qingfeng.lyrics.qwen-timeout-ms", Long.class, 25_000L)));
     }
-    @Bean @Profile({"mysql","test"}) CompositionRequests compositionRequests(JdbcTemplate jdbc,com.qingfeng.music.usage.UsageBudget budget,org.springframework.transaction.PlatformTransactionManager manager,com.qingfeng.music.credits.CreditsLedger credits,com.qingfeng.music.credits.CreditConsumptions consumptions,com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance){return new JdbcCompositionRequests(jdbc,budget,new org.springframework.transaction.support.TransactionTemplate(manager),credits,consumptions,lyricFreeAllowance);}
+    @Bean
+    @Profile("mysql & !sg-reader")
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            name = "qingfeng.generation.scheduler-enabled", havingValue = "true")
+    LyricsRequestRecovery lyricsRequestRecovery(JdbcCompositionRequests requests) {
+        return new LyricsRequestRecovery(requests);
+    }
+
+    record LyricsRequestRecovery(JdbcCompositionRequests requests) {
+        @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 30_000, initialDelay = 30_000)
+        void recover() {
+            requests.recoverExpired();
+        }
+    }
+
+    @Bean @Profile({"mysql","test"}) JdbcCompositionRequests compositionRequests(JdbcTemplate jdbc,com.qingfeng.music.usage.UsageBudget budget,org.springframework.transaction.PlatformTransactionManager manager,com.qingfeng.music.credits.CreditsLedger credits,com.qingfeng.music.credits.CreditConsumptions consumptions,com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance){return new JdbcCompositionRequests(jdbc,budget,new org.springframework.transaction.support.TransactionTemplate(manager),credits,consumptions,lyricFreeAllowance);}
     @Bean @Profile({"mysql","test"}) LyricsCompositionService lyricsCompositionService(WorkApi works,LyricsApi lyrics,LyricsMapper mapper,LyricsWriter writer,
             @Qualifier("customLyricsWriter") LyricsWriter customWriter, @Qualifier("quickLyricsWriter") LyricsWriter quickWriter,
             CompositionRequests requests,Environment env, JdbcTemplate jdbc,

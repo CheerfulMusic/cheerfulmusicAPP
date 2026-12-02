@@ -48,18 +48,19 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
     "spring.datasource.url=jdbc:h2:mem:lyrics_credits;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+    "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V63__creation_quotes.sql",
     "qingfeng.lyrics.enabled=true",
     "qingfeng.providers.openai.api-key=",
     "qingfeng.providers.qwen.api-key=offline-unused-key",
     "qingfeng.providers.qwen.base-url=http://127.0.0.1:1/v1",
-    "qingfeng.credits.enabled=true",
+    "qingfeng.credits.enabled=true", "qingfeng.generation.enabled=true",
     "qingfeng.credits.lyrics-cost=5",
     "qingfeng.credits.music-cost=15",
     "qingfeng.usage.lyrics.daily-per-creator=-1",
     "qingfeng.usage.lyrics.daily-global=1000",
     "qingfeng.usage.lyrics.concurrent-per-creator=5",
     "qingfeng.usage.lyrics.concurrent-global=1000"})
-@ActiveProfiles("test") @Import(LyricsCreditsIntegrationTest.Offline.class)
+@ActiveProfiles("test") @Import({LyricsCreditsIntegrationTest.Offline.class, GenerationSubmissionIntegrationTest.Providers.class})
 class LyricsCreditsIntegrationTest {
     static final long LYRICS_COST = 5L;
     @TestConfiguration(proxyBeanMethods=false) static class Offline {
@@ -114,6 +115,39 @@ class LyricsCreditsIntegrationTest {
     List<Consumption> consumptions(String owner){
         return jdbc.query("SELECT owner_id,consumption_type,work_id,request_key,amount,task_status,refunded,CAST(created_at AS VARCHAR) FROM credit_consumption WHERE owner_id=? ORDER BY created_at",
             (rs,n)->new Consumption(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getLong(5),rs.getString(6),rs.getInt(7),rs.getString(8)),owner);
+    }
+
+    @Test void customCreationWritesLyricsAndSubmitsTheConfirmedRevision() throws Exception {
+        var session = sessionOwner();
+        var fixture = fixture(session.owner());
+        fund(fixture, 30);
+        var json = new tools.jackson.databind.ObjectMapper();
+        String csrf = json.readTree(session.client().send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(session.base() + "/api/public/csrf")).GET().build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString()).body()).path("token").asText();
+        String root = session.base() + "/api/app/works/" + fixture.work();
+        var compose = postCreation(session, csrf, root + "/lyrics/generate", java.util.Map.of(
+                "workVersion", 0, "requestKey", UUID.randomUUID().toString(), "language", "zh-CN"));
+        assertEquals(200, compose.statusCode(), compose.body());
+        var revision = json.readTree(compose.body());
+        assertEquals("新的歌", revision.path("title").asText());
+        assertFalse(revision.path("confirmed").asBoolean());
+
+        String revisionId = revision.path("id").asText();
+        var generate = java.util.Map.of("revisionId", revisionId, "requestKey", UUID.randomUUID().toString());
+        assertEquals(409, postCreation(session, csrf, root + "/generations", generate).statusCode());
+        assertEquals(200, postCreation(session, csrf, root + "/lyrics/" + revisionId + "/confirm", java.util.Map.of()).statusCode());
+        var submitted = postCreation(session, csrf, root + "/generations", generate);
+        assertEquals(200, submitted.statusCode(), submitted.body());
+        assertEquals(revisionId, json.readTree(submitted.body()).path("revisionId").asText());
+    }
+
+    private java.net.http.HttpResponse<String> postCreation(Session session, String csrf, String url, Object body) throws Exception {
+        var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                .header("X-XSRF-TOKEN", csrf).header("Content-Type", "application/json")
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString(new tools.jackson.databind.ObjectMapper().writeValueAsString(body)))
+                .build();
+        return CommercialTestClient.send(session.client(), request);
     }
 
     @Test void firstLyricForAWorkIsFreeWithoutAStoredBalance(){
@@ -386,6 +420,33 @@ class LyricsCreditsIntegrationTest {
         assertEquals("SUCCEEDED",composer.requestState(f.owner,f.work,key).status());
         assertEquals(revision.id(),composer.compose(f.owner,f.work,0,key,"zh-CN").id());
         assertEquals(20-LYRICS_COST,credits.balance(f.owner));assertEquals(0,consumptions(f.owner).get(0).refunded());
+    }
+
+    @Test void expiredUnknownLyricsRefundOnceAndRejectLateResults() {
+        var f = chargedFixture();
+        fund(f, 20);
+        String key = UUID.randomUUID().toString();
+        writer.failure = new DomainException("LYRICS_PROVIDER_TIMEOUT", "offline timeout");
+        assertThrows(DomainException.class, () -> composer.compose(f.owner, f.work, 0, key, "zh-CN"));
+        assertEquals(20 - LYRICS_COST, credits.balance(f.owner));
+        jdbc.update("""
+                UPDATE lyrics_composition_request SET created_at=TIMESTAMPADD(SECOND,-181,CURRENT_TIMESTAMP),
+                    finished_at=TIMESTAMPADD(SECOND,-181,CURRENT_TIMESTAMP) WHERE work_id=? AND request_key=?
+                """, f.work, key);
+        var recovery = (com.qingfeng.music.infrastructure.persistence.lyrics.JdbcCompositionRequests) requests;
+        recovery.recoverExpired();
+        recovery.recoverExpired();
+
+        var state = composer.requestState(f.owner, f.work, key);
+        assertEquals("FAILED", state.status());
+        assertEquals("LYRICS_RESULT_UNAVAILABLE", state.errorCode());
+        assertEquals(20, credits.balance(f.owner));
+        assertEquals(1, consumptions(f.owner).get(0).refunded());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM credit_ledger WHERE entry_type='REFUND' AND reference_id=?",
+                Integer.class, "lyrics:" + f.work + ":" + key));
+        assertThrows(DomainException.class, () -> requests.complete(f.work, key, UUID.randomUUID().toString()));
+        assertTrue(lyrics.list(f.owner, f.work).isEmpty());
     }
 
     @Test void paidRetryAfterTimeoutChargesOnlyItsNewRequestAndPreservesTheOldCharge(){

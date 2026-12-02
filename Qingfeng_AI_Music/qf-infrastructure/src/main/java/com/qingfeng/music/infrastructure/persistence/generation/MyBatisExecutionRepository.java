@@ -171,7 +171,7 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     private void lockCreator(String owner){ if(owner!=null && !owner.isBlank()) jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner); }
     public boolean repairArchive(String work,String task,Instant now) { return mapper.repair(work,task,now)==1; }
     public boolean retryArchive(String work,String task,Instant now) { return mapper.retry(work,task,now)==1; }
-    public boolean closeChecking(String work,String task,Instant now){return mapper.closeChecking(work,task,now,now.minusSeconds(180))==1;}
+    public boolean closeChecking(String work,String task,Instant now){return mapper.closeChecking(work,task,now,now.minusSeconds(CHECKING_GRACE_SECONDS))==1;}
     public String attempt(String task,String phase,Instant now) { String id=UUID.randomUUID().toString();mapper.attempt(id,task,phase,now);return id; }
     public void finishAttempt(String id,String outcome,String code,Instant now) { mapper.finish(id,outcome,code,now); }
 }

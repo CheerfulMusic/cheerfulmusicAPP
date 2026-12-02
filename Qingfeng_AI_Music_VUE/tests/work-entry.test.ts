@@ -215,6 +215,22 @@ it('keeps the published version when submitting a new version privately',async()
  expect(document.querySelector('#song-result')?.textContent).toContain('已公开 · 广场和歌手主页')
 })
 
+it.each(['SAVING', 'FAILED'])('can finalize the archived first recording when the task is %s', async status => {
+ const recording = {...audio, generationTaskId:'photo-task', versionNumber:1, finalizationRequired:true}
+ api.audio.mockResolvedValue([recording])
+ api.selection.mockResolvedValue({asset:recording,version:1})
+ api.tasks.mockResolvedValue([{id:'photo-task', status, previewAssetId:recording.id, revisionId:confirmed.id,
+   title:confirmed.title, errorCode:status==='FAILED'?'AUDIO_ARCHIVE_FAILED':null}])
+ api.revision.mockResolvedValue(confirmed)
+
+ mount(); await flush()
+ const button = document.querySelector<HTMLButtonElement>('.finalize-result')!
+ expect(button.disabled).toBe(false)
+ button.click()
+ await flush()
+ expect(document.querySelector<HTMLDialogElement>('dialog[aria-labelledby="finalize-song-heading"]')?.open).toBe(true)
+})
+
 it('confirms the exact version, then resumes a separate draft from that recording',async()=>{
  const recording={...audio,generationTaskId:'photo-task',versionNumber:2,finalizationRequired:true}
  api.audio.mockResolvedValue([recording])

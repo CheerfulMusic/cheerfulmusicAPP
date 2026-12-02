@@ -51,7 +51,7 @@ class FinalizedSongPublicationIntegrationTest {
     @Autowired ArtistProfileService artists;
     @Autowired ImageModerationWorkflow images;
     @Autowired FinalizedSongPublication publications;
-    @Autowired CoverApi covers;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean CoverApi covers;
     @Autowired JdbcTemplate db;
 
     @Test void publishesOnceAndRequiresTheExactPreviousReleaseWhenReplacing() throws Exception {
@@ -97,6 +97,33 @@ class FinalizedSongPublicationIntegrationTest {
         assertNotNull(published.coverId());
         assertEquals(covers.state(song.owner(), song.work().id()).currentCoverId(), published.coverId());
         assertNull(publications.status(song.owner(), song.work().id()));
+    }
+
+    @Test void retriesPublicationAfterTheApprovedCoverCouldNotBeSelected() throws Exception {
+        var song = song();
+        var v1 = recording(song);
+        String review = pendingCover(song);
+        var confirmation = confirmation(null);
+        assertEquals("WAITING_COVER", publish(song, v1, confirmation).intent().state());
+        org.mockito.Mockito.doThrow(new org.springframework.dao.TransientDataAccessResourceException("offline retry"))
+                .doCallRealMethod().when(covers).select(eq(song.owner()), eq(song.work().id()), anyString(), anyLong());
+
+        images.decide(review, true, "operator", "");
+        assertEquals("PUBLISH_QUEUED", publications.status(song.owner(), song.work().id()).state());
+        assertNull(artists.selection(song.owner(), song.work().id()).song());
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(publications, "processReady");
+        assertNull(artists.selection(song.owner(), song.work().id()).song());
+
+        db.update("UPDATE task_event_outbox SET next_attempt_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE id=?",
+                confirmation.requestId());
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(publications, "processReady");
+        var publication = artists.selection(song.owner(), song.work().id()).song();
+        assertEquals(v1.id(), publication.assetId());
+        assertTrue(publication.onDiscover());
+        assertEquals(covers.state(song.owner(), song.work().id()).currentCoverId(), publication.coverId());
+        assertNull(publications.status(song.owner(), song.work().id()));
+        assertEquals(1, db.queryForObject("SELECT attempts FROM task_event_outbox WHERE id=?", Integer.class,
+                confirmation.requestId()));
     }
 
     @Test void rejectionAndCancellationKeepTheRecordingPrivate() throws Exception {

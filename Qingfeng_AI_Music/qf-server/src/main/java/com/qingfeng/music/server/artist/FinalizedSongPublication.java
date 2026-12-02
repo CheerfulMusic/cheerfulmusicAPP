@@ -25,6 +25,7 @@ public class FinalizedSongPublication {
     private static final String WAITING = "WAITING_COVER";
     private static final String READY = "PUBLISH_QUEUED";
     private static final String FAILED = "PUBLISH_FAILED";
+    private static final int MAX_ATTEMPTS = 6;
     private static final String REJECTED = "COVER_REJECTED";
     private static final String COVER_CHANGED = "COVER_CHANGED";
     private static final String CHANGED = "RELEASE_CHANGED";
@@ -180,15 +181,30 @@ public class FinalizedSongPublication {
             tx.executeWithoutResult(status -> publish(job));
         } catch (RuntimeException error) {
             String state = FAILED;
-            if (error instanceof DomainException domain && "COVER_VERSION_CONFLICT".equals(domain.code())) state = COVER_CHANGED;
-            db.update("UPDATE task_event_outbox SET state=? WHERE topic=? AND id=? AND state=?", state, TOPIC, job.id(), READY);
+            boolean retry = true;
+            if (error instanceof DomainException domain) {
+                state = "COVER_VERSION_CONFLICT".equals(domain.code()) ? COVER_CHANGED : FAILED;
+                retry = "MEDIA_STORAGE_UNAVAILABLE".equals(domain.code());
+            } else if (error instanceof ResponseStatusException response) {
+                retry = response.getStatusCode().is5xxServerError();
+            }
+            db.update("""
+                    UPDATE task_event_outbox SET
+                        state=CASE WHEN ? AND attempts+1<? THEN ? ELSE ? END,
+                        next_attempt_at=TIMESTAMPADD(SECOND,15*(attempts+1),CURRENT_TIMESTAMP),
+                        attempts=attempts+1,last_error='PUBLICATION_FAILED'
+                    WHERE topic=? AND id=? AND state=? AND next_attempt_at<=CURRENT_TIMESTAMP
+                    """, retry, MAX_ATTEMPTS, READY, state, TOPIC, job.id(), READY);
             LOG.log(System.Logger.Level.WARNING, "Finalized song could not be published for event {0}: {1}", job.id(), error.getClass().getSimpleName());
         }
     }
 
     private void publish(Job job) {
         lock(job.owner());
-        var entry = request(job.owner(), job.work(), job.id()).filter(row -> READY.equals(row.state()));
+        var entry = db.query("""
+                SELECT id,state,payload FROM task_event_outbox
+                WHERE topic=? AND event_key=? AND state=? AND next_attempt_at<=CURRENT_TIMESTAMP
+                """, entry(), TOPIC, key(job.owner(), job.work(), job.id()), READY).stream().findFirst();
         if (entry.isEmpty()) return;
         var intent = entry.get().intent();
         if (!artists.hasAccount(job.owner()) || !matches(artists.selection(job.owner(), job.work()), intent.confirmation())) {
@@ -205,7 +221,7 @@ public class FinalizedSongPublication {
         var asset = media.get(job.owner(), job.work(), intent.asset());
         artists.publishConfirmedVersion(job.owner(), job.work(), asset.id(), intent.cover(),
                 asset.finalizedTitle(), intent.confirmation().stageName());
-        db.update("UPDATE task_event_outbox SET state=?,published_at=CURRENT_TIMESTAMP WHERE id=?", SENT, job.id());
+        db.update("UPDATE task_event_outbox SET state=?,published_at=CURRENT_TIMESTAMP,last_error=NULL WHERE id=?", SENT, job.id());
     }
 
     private Review latestReview(String owner, String work) {

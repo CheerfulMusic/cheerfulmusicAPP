@@ -114,6 +114,15 @@ it('keeps an uncertain lyric result out of the retry path and allows a fresh son
  expect(mocks.latest).toHaveBeenCalledTimes(2)
  expect(mocks.retry).not.toHaveBeenCalled()
 })
+it('offers a retry after automatically checking the expired lyric result', async () => {
+ mocks.latest.mockResolvedValue(flow('FAILED', {errorCode:'LYRICS_SUBMISSION_UNKNOWN'}))
+ mount(false, 'navigate'); await flush()
+ mocks.latest.mockResolvedValue(flow('FAILED', {errorCode:'LYRICS_RESULT_UNAVAILABLE', canRetry:true}))
+ await vi.advanceTimersByTimeAsync(15000); await flush()
+ expect(document.body.textContent).toContain('重试歌词生成')
+ expect(document.body.textContent).toContain('已退回本次预扣积分')
+ expect(mocks.retry).not.toHaveBeenCalled()
+})
 it('recovers an initial progress read failure by querying only, never resubmitting',async()=>{
  mocks.latest.mockRejectedValueOnce(new Error('network'))
  mount();await flush()

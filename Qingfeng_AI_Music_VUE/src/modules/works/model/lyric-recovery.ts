@@ -5,6 +5,7 @@ export const lyricNewRequestConfirmation = '原请求结果仍未确认。另起
 
 export function lyricFailureMessage(code?: string | null) {
   switch (code) {
+    case 'LYRICS_RESULT_UNAVAILABLE': return '上次未生成歌词，已退回本次预扣积分，可以重新编写。'
     case 'LYRICS_RESPONSE_FORMAT': return '歌词服务返回的格式异常，可以重新编写。'
     case 'LYRICS_RESPONSE_TRUNCATED': return '歌词服务未返回完整内容，可以重新编写。'
     case 'LYRICS_RESPONSE_INVALID': return '歌名或歌词未通过校验，可以重新编写。'

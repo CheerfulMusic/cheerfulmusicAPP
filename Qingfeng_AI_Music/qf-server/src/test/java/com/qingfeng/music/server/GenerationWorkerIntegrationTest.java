@@ -150,6 +150,24 @@ class GenerationWorkerIntegrationTest {
         var other=fixture(first.provider(),first.time());
         first.provider().unknown=false;assertTrue(w.runOnce());assertEquals(GenerationStatus.RUNNING,status(other));assertEquals(GenerationStatus.SUBMISSION_UNKNOWN,status(first));assertEquals(2,first.provider().submissions.get());
     }
+    @Test void timedOutSubmissionFreesTheLastSlotWithoutResubmitting() {
+        var first = fixture();
+        first.provider().unknown = true;
+        try (var worker = worker(first, url -> new ByteArrayInputStream(wav())).withConcurrencyLimit(1)) {
+            assertTrue(worker.runOnce());
+            assertEquals(GenerationStatus.SUBMISSION_UNKNOWN, status(first));
+            var next = fixture(first.provider(), first.time());
+            first.provider().unknown = false;
+            assertFalse(worker.runOnce());
+            assertEquals(GenerationStatus.QUEUED, status(next));
+            first.time().advance(ExecutionRepository.CHECKING_GRACE_SECONDS);
+            assertTrue(worker.runOnce());
+            assertEquals(GenerationStatus.RUNNING, status(next));
+            assertEquals(GenerationStatus.SUBMISSION_UNKNOWN, status(first));
+            assertEquals(2, first.provider().submissions.get());
+        }
+    }
+
     @Test void unknownWithExternalIdResumesReadOnlyQueryAndArchivesWithoutResubmitting(){
         var f=fixture();var w=worker(f,url->new ByteArrayInputStream(wav()));assertTrue(w.runOnce());
         jdbc.update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN' WHERE id=?",f.id());f.time().advance(11);

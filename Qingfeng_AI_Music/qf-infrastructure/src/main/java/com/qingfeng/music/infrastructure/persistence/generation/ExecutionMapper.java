@@ -1,6 +1,7 @@
 package com.qingfeng.music.infrastructure.persistence.generation;
 
 import org.apache.ibatis.annotations.*;
+import static com.qingfeng.music.generation.application.ExecutionRepository.CHECKING_GRACE_SECONDS;
 import java.time.Instant;
 import java.util.List;
 
@@ -22,8 +23,18 @@ public interface ExecutionMapper {
     // 仅序列化领取事务；旧进程尚持有供应商租约时先等待，兼容滚动切换。
     @Select("SELECT provider FROM generation_worker_lock WHERE provider=#{provider} AND (lease_token IS NULL OR lease_until<=#{now} OR lease_token=#{token}) FOR UPDATE")
     String claimGate(@Param("provider")String provider,@Param("token")String token,@Param("now")Instant now);
-    @Select("SELECT COUNT(*) FROM generation_task WHERE provider=#{provider} AND (status IN ('SUBMITTING','RUNNING','SUBMISSION_UNKNOWN') OR (status='QUEUED' AND lease_until>#{now}))")
-    int inFlight(@Param("provider")String provider,@Param("now")Instant now);
+    @Select("""
+        SELECT COUNT(*) FROM generation_task WHERE provider=#{provider} AND (
+            status IN ('SUBMITTING','RUNNING')
+            OR (status='SUBMISSION_UNKNOWN' AND (provider_task_id IS NOT NULL
+                OR updated_at>#{unknownCutoff}))
+            OR (status='QUEUED' AND lease_until>#{now}))
+        """)
+    int countInFlight(@Param("provider")String provider, @Param("now")Instant now,
+                      @Param("unknownCutoff")Instant unknownCutoff);
+    default int inFlight(String provider, Instant now) {
+        return countInFlight(provider, now, now.minusSeconds(CHECKING_GRACE_SECONDS));
+    }
     @Select("SELECT provider FROM generation_worker_lock WHERE provider=#{provider} AND (lease_token IS NULL OR lease_until<=#{now} OR lease_token=#{token}) FOR SHARE")
     String sharedGate(@Param("provider")String provider,@Param("token")String token,@Param("now")Instant now);
     @Select("SELECT MIN(next_attempt_at) FROM generation_task WHERE provider=#{provider} AND status='QUEUED' AND next_attempt_at<=#{now} AND (lease_until IS NULL OR lease_until<=#{now})")
