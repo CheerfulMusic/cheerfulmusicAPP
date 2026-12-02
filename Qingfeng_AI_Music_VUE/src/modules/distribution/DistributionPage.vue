@@ -22,6 +22,7 @@ import {
 import { trustedCheckoutUrl } from '../identity/model/order-history'
 import { artistProfileLink } from './artist-profiles'
 import { releaseCountryLabel, releaseGenreLabel } from './application-fields'
+import { releaseAiUses } from './ai-contributions'
 import './distribution.css'
 
 const route = useRoute()
@@ -148,7 +149,7 @@ function message(cause: unknown) {
 function assignOrder(value: Order) {
   order.value = value
   draft.value = {
-    ...value.draft, aiUses: [...value.draft.aiUses], applicantGender: value.draft.applicantGender ?? '',
+    ...value.draft, aiUses: releaseAiUses(value.draft.aiUses), applicantGender: value.draft.applicantGender ?? '',
     hasArtistProfiles: value.draft.hasArtistProfiles ?? null, artistProfileUrls: { ...value.draft.artistProfileUrls },
   }
 }

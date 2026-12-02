@@ -243,7 +243,7 @@ public final class DistributionService {
         var before = get(owner, id);
         checkEditable(before, revision);
         validate(draft, before.platforms());
-        return saveChange(owner, changed(before, before.payment(), before.review(), draft, before.cover(),
+        return saveChange(owner, changed(before, before.payment(), before.review(), draft.withFixedAiUses(), before.cover(),
                 before.evidence(), null), null, null);
     }
 
@@ -306,7 +306,7 @@ public final class DistributionService {
             invalid("请补全发行资料并确认授权声明。");
         if ((!"owned".equals(draft.rights()) || "licensed".equals(draft.coverRights())) && before.evidence() == null)
             invalid("请上传授权证明。");
-        var next = changed(before, before.payment(), Review.SUBMITTED, draft, before.cover(), before.evidence(), "SUBMITTED");
+        var next = changed(before, before.payment(), Review.SUBMITTED, draft.withFixedAiUses(), before.cover(), before.evidence(), "SUBMITTED");
         if (repository.update(owner, next, null, null)) return next;
         var actual = get(owner, id);
         if (actual.review() != Review.SUBMITTED || actual.revision() != revision + 1) conflict();

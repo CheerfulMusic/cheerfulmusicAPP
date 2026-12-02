@@ -65,6 +65,7 @@ class DistributionCreatorHttpTest {
         assertEquals(596, order.platforms().stream().filter(item -> item.id().equals("spotify")).findFirst().orElseThrow().usdPriceMinor());
         assertEquals("CNY", order.currency());
         assertEquals(3, order.platforms().size());
+        assertEquals(List.of("writing", "voice", "production"), order.draft().aiUses());
         assertEquals(order.id(), order(send(owner, "POST", ROOT + "/orders", spec)).id());
         assertEquals(409, send(owner, "POST", ROOT + "/orders", Map.of("requestKey", key, "workId", work.id(),
                 "assetId", imported.id(), "platforms", List.of("amazon"), "termsVersion", DistributionService.TERMS)).statusCode());
@@ -82,7 +83,7 @@ class DistributionCreatorHttpTest {
 
         var draft = new DistributionOrder.Draft("Release title", "Artist", "zh", "pop", "Lyricist", "Composer", false,
                 "", "Applicant", "artist@example.com", "CN", "licensed", "owned", "Applicant", "Applicant",
-                List.of("production"), DistributionService.AUTHORIZATION, "female", true,
+                List.of("writing", "voice", "production", "artwork"), DistributionService.AUTHORIZATION, "female", true,
                 Map.of("spotify", "https://open.spotify.com/artist/test-artist"));
         var invalidProfile = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
         invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of("kugou", "https://www.kugou.com/singer/test")));
@@ -92,7 +93,10 @@ class DistributionCreatorHttpTest {
         invalidProfile.set("artistProfileUrls", json.valueToTree(Map.of()));
         var incomplete = order(send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", invalidProfile)));
         assertTrue(send(owner, "POST", path + "/submit", Map.of("revision", incomplete.revision())).body().contains("至少一个"));
-        var saved = order(send(owner, "PUT", path + "/draft", Map.of("revision", incomplete.revision(), "draft", draft)));
+        var partialAiUses = (tools.jackson.databind.node.ObjectNode) json.valueToTree(draft);
+        partialAiUses.putArray("aiUses").add("artwork");
+        var saved = order(send(owner, "PUT", path + "/draft", Map.of("revision", incomplete.revision(), "draft", partialAiUses)));
+        assertEquals(List.of("writing", "voice", "production", "artwork"), saved.draft().aiUses());
         assertEquals(draft, order(send(owner, "GET", path, null)).draft());
         assertEquals(409, send(owner, "PUT", path + "/draft", Map.of("revision", paid.revision(), "draft", draft)).statusCode());
         assertEquals(400, send(owner, "POST", path + "/submit", Map.of("revision", saved.revision())).statusCode());

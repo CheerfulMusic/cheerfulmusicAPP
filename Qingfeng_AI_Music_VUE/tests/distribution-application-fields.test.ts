@@ -81,3 +81,26 @@ test('retains an existing draft’s original genre, country, and stored date', a
   expect(draft.applicantGender).toBe('undisclosed')
   expect(draft.requestedDate).toBe('2026-10-17')
 })
+
+test('keeps the three fixed AI contributions checked and toggles only artwork', async () => {
+  const draft = mount({ aiUses: ['artwork'] })
+  const tab = [...document.querySelectorAll<HTMLButtonElement>('.distribution-tabs button')]
+    .find(button => button.textContent === '版权与发行授权')
+  tab!.click()
+  await nextTick()
+
+  const option = (name: string) => document.querySelector<HTMLInputElement>('input[value="' + name + '"]')!
+  for (const name of ['writing', 'voice', 'production']) {
+    expect(option(name).checked).toBe(true)
+    expect(option(name).disabled).toBe(true)
+  }
+
+  const artwork = option('artwork')
+  expect(artwork.disabled).toBe(false)
+  expect(artwork.checked).toBe(true)
+  artwork.click()
+  expect(draft.aiUses).toEqual(['writing', 'voice', 'production'])
+  await nextTick()
+  artwork.click()
+  expect(draft.aiUses).toEqual(['writing', 'voice', 'production', 'artwork'])
+})

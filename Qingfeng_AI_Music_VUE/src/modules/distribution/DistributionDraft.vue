@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { fixedAiContributions, releaseAiUses } from './ai-contributions'
 import { locale } from '../../shared/i18n'
 import { countryOptions } from '../identity/model/international-phone'
 import { releaseCountryLabel, releaseGenreLabel, releaseGenreOptions } from './application-fields'
@@ -34,10 +35,13 @@ const legacyCountry = computed(() => {
   return value && !countries.value.some(option => option.country === value) ? value : ''
 })
 const form = ref<HTMLFormElement>()
-const aiOptions = computed(() => ([
-  ['writing', c('词曲', 'Writing')], ['voice', c('人声', 'Vocals')],
-  ['production', c('制作', 'Production')], ['artwork', c('封面', 'Artwork')],
-]))
+const aiLabels = computed(() => ({
+  writing: c('词曲', 'Writing'), voice: c('人声', 'Vocals'), production: c('制作', 'Production'),
+}))
+const artworkAi = computed({
+  get: () => draft.value.aiUses.includes('artwork'),
+  set: checked => { draft.value.aiUses = releaseAiUses(checked ? ['artwork'] : []) },
+})
 const profileError = computed(() => {
   if (!draft.value.hasArtistProfiles) return ''
   const filled = props.order.platforms.filter(({ id }) => draft.value.artistProfileUrls[id]?.trim())
@@ -202,8 +206,11 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         <input type="file" accept="application/pdf,image/png,image/jpeg" :disabled="busy" @change="choose('EVIDENCE', $event)">
       </label>
       <fieldset class="distribution-wide distribution-checks">
-        <legend>{{ c('AI 参与（可多选）', 'AI contributions (select all that apply)') }}</legend>
-        <label v-for="[id, label] in aiOptions" :key="id"><input v-model="draft.aiUses" type="checkbox" :value="id">{{ label }}</label>
+        <legend>{{ c('AI 参与', 'AI contributions') }}</legend>
+        <label v-for="id in fixedAiContributions" :key="id">
+          <input type="checkbox" :value="id" checked disabled>{{ aiLabels[id] }}
+        </label>
+        <label><input v-model="artworkAi" type="checkbox" value="artwork">{{ c('封面', 'Artwork') }}</label>
       </fieldset>
       <DistributionAgreement v-if="embedsServiceAuthorization(authorizationVersion)" class="distribution-wide" rights-only />
       <a v-else-if="authorizationUrl" class="distribution-link distribution-wide" :href="authorizationUrl" target="_blank" rel="noopener noreferrer">
