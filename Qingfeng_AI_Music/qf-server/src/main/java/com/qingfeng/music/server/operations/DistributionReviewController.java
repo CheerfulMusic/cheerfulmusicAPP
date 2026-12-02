@@ -51,6 +51,7 @@ public class DistributionReviewController {
 
     private final Environment environment;
     private final ObjectMapper json;
+    private final DistributionAudioDownloads audioDownloads;
 
     DistributionReviewController(OpsStaff staff, Optional<DistributionService> distributions,
                                  Optional<DistributionOperationsBackend> acceptance, Environment environment, ObjectMapper json) {
@@ -60,6 +61,9 @@ public class DistributionReviewController {
                 .orElseThrow(() -> new IllegalStateException("Distribution operations have no configured data source"));
         this.environment = environment;
         this.json = json;
+        this.audioDownloads = new DistributionAudioDownloads(
+                java.nio.file.Path.of(environment.getProperty("qingfeng.media.staging-directory", "./data/staging")),
+                environment.getProperty("qingfeng.video.ffmpeg", "ffmpeg"));
     }
 
     record ChannelEdit(@NotBlank String id, @NotNull Boolean enabled,
@@ -222,9 +226,17 @@ public class DistributionReviewController {
     ResponseEntity<?> file(Authentication authentication, @PathVariable String id, @PathVariable FileKind kind,
                            @RequestParam @Positive long submission,
                            @RequestParam(defaultValue = "false") boolean download,
+                           @RequestParam(required = false) String format,
                            @RequestHeader(name = "Range", required = false) String range) {
         requireReviewer(authentication);
-        return fileResponse(kind, distributions.previewReviewFile(id, submission, kind), download, range);
+        if (format != null && (!download || kind != FileKind.AUDIO || !List.of("wav", "mp3").contains(format)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅录音下载支持 WAV 或 MP3 格式");
+        var file = distributions.previewReviewFile(id, submission, kind);
+        if (format != null) {
+            var converted = audioDownloads.convert(file, format);
+            return AudioResponse.from(converted, true, range, converted.filename());
+        }
+        return fileResponse(kind, file, download, range);
     }
 
     @GetMapping("/orders/{id}/comparison/files/{kind}")

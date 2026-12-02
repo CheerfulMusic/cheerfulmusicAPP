@@ -722,6 +722,23 @@ class OperationsWorkflowHttpTest {
         var disposition = download.headers().firstValue("Content-Disposition").orElseThrow();
         assertTrue(disposition.startsWith("attachment"));
         assertTrue(disposition.contains("release-audio.wav"));
+        for (String format : List.of("wav", "mp3")) {
+            String url = firstAudio + "&download=true&format=" + format;
+            var formatted = staff.send(HttpRequest.newBuilder(uri(url)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, formatted.statusCode());
+            assertEquals(format.equals("wav") ? "audio/wav" : "audio/mpeg",
+                    formatted.headers().firstValue("Content-Type").orElseThrow());
+            assertTrue(formatted.headers().firstValue("Content-Disposition").orElseThrow().contains("release-audio." + format));
+            assertEquals("no-store", formatted.headers().firstValue("Cache-Control").orElseThrow());
+            assertTrue(formatted.body().length > 44);
+            assertEquals(401, get(creator, url).statusCode());
+            var partial = staff.send(HttpRequest.newBuilder(uri(url)).header("Range", "bytes=0-11").GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(206, partial.statusCode());
+            assertEquals(12, partial.body().length);
+        }
+        assertEquals(400, get(staff, firstAudio + "&download=true&format=flac").statusCode());
+        assertEquals(400, get(staff, firstAudio + "&format=mp3").statusCode());
         assertEquals(401, get(creator, firstAudio).statusCode());
 
         var returned = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "NEEDS_CHANGES",
@@ -736,6 +753,7 @@ class OperationsWorkflowHttpTest {
         long second = ok(send(creator, "POST", creatorOrder + "/submit", Map.of("revision", edited.path("revision").asLong()),
                 "X-XSRF-TOKEN", creatorCsrf)).path("revision").asLong();
         assertEquals(409, get(staff, firstAudio).statusCode());
+        assertEquals(409, get(staff, firstAudio + "&download=true&format=mp3").statusCode());
         assertEquals(409, send(staff, "PUT", staffOrder + "/review", Map.of("revision", first, "review", "APPROVED"),
                 "X-CSRF-TOKEN", staffCsrf).statusCode());
         var approved = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", second, "review", "APPROVED", "checks", REVIEW_CHECKS),
