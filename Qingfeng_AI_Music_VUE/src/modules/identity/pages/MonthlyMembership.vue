@@ -8,6 +8,7 @@ interface Plan { code: string; priceMinor: number; credits: number }
 interface Membership {
   available: boolean; plans?: Plan[]; plan?: string; status?: string
   paidUntil?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
+  gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
 }
 const emit = defineEmits<{ paid: [] }>()
 const en = computed(() => locale.value === 'en')
@@ -85,14 +86,19 @@ onMounted(refresh)
 </script>
 
 <template>
-  <section v-if="info?.available || info?.status || info?.paidUntil || returning || cancelled || error" class="membership">
+  <section v-if="info?.available || info?.status || info?.paidUntil || info?.gift || returning || cancelled || error" class="membership">
     <h2>{{ en ? 'Monthly membership' : '月度会员' }}</h2>
     <p v-if="info?.plan">{{ label(info.plan, labels) }} · {{ label(info.status ?? '', states) }}</p>
-    <p v-if="info?.paidUntil">{{ en ? 'Paid through ' : '本期权益截至 ' }}{{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+    <p v-if="info?.paidUntil">{{ en ? 'Membership benefits until ' : '会员权益截至 ' }}{{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+    <div v-if="info?.gift" class="gift-membership" role="status">
+      <strong>{{ en ? 'Membership gift' : '后台赠送会员' }} · {{ label(info.gift.plan, labels) }}</strong>
+      <p>{{ info.gift.active ? (en ? 'Active' : '已生效') : (en ? 'Scheduled' : '待生效') }}：{{ new Date(info.gift.startsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }} — {{ new Date(info.gift.endsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+      <p>{{ en ? 'This gift includes membership time only, without credits or automatic renewal.' : '本次仅赠送会员时长，不含积分，不自动续费。' }}</p>
+    </div>
     <p v-if="info?.cancelAtEnd">{{ en ? 'Automatic renewal is off.' : '已关闭自动续费。' }}</p>
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking the payment with Stripe.' : '正在与 Stripe 核对付款结果。' }}</p>
     <p v-if="cancelled" role="status">{{ en ? 'This unpaid order has been cancelled.' : '该笔待付款订单已取消。' }}</p>
-    <template v-if="info?.available && (!info.status || ['open','creating'].includes(info.status)) && !info.paidUntil">
+    <template v-if="info?.available && !info.gift && (!info.status || ['open','creating'].includes(info.status)) && !info.paidUntil">
       <p>{{ en ? 'Your card is charged monthly until you cancel. Monthly credits expire at the end of each paid period.' : '授权后按月从银行卡扣款，可随时关闭续费。每期积分在该付费周期结束时清零。' }}</p>
       <div class="monthly-plans">
         <button v-for="plan in info.plans?.filter(p => !info?.plan || p.code === info.plan)" :key="plan.code" :disabled="busy" @click="subscribe(plan.code)">
@@ -104,7 +110,7 @@ onMounted(refresh)
       </div>
     </template>
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
-    <div v-if="returning || info?.status || error" class="membership-actions">
+    <div v-if="returning || info?.status || info?.gift || error" class="membership-actions">
       <button v-if="info?.pendingCheckoutId" type="button" :disabled="busy" @click="cancelCheckout">{{ info.status === 'cancel_requested' ? (en ? 'Check cancellation' : '核对取消结果') : (en ? 'Cancel order' : '取消订单') }}</button>
       <button v-if="['past_due','unpaid','incomplete'].includes(info?.status ?? '')" :disabled="busy" @click="completePayment">{{ en ? 'Review unpaid invoice' : '前往 Stripe 处理待付账单' }}</button>
       <button v-if="info?.canStop" :disabled="busy" @click="stopRenewal">{{ en ? 'Turn off automatic renewal' : '关闭自动续费' }}</button>

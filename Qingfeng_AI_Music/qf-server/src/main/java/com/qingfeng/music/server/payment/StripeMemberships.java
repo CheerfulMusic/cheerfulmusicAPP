@@ -28,12 +28,14 @@ final class StripeMemberships {
     private final StripeCheckoutGateway gateway;
     private final CreditsLedger ledger;
     private final Environment env;
+    private final com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts gifts;
     @Value("${qingfeng.stripe.memberships.enabled:false}") private boolean selling;
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeMemberships.class);
 
     StripeMemberships(JdbcTemplate db, TransactionTemplate tx, StripeCheckoutGateway gateway,
                       CreditsLedger ledger, Environment env) {
         this.db=db; this.tx=tx; this.gateway=gateway; this.ledger=ledger; this.env=env;
+        this.gifts=new com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts(db);
     }
 
     private String price(Plan plan) {
@@ -56,6 +58,10 @@ final class StripeMemberships {
     }
     private static void check(boolean condition) {
         if (!condition) throw new IllegalStateException("Stripe membership evidence mismatch");
+    }
+    private void requireNoGift(String owner) {
+        if(!gifts.unexpired(owner,Instant.now()).isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"当前有赠送会员权益，请在到期后再开通自动续费会员");
     }
     static String str(JsonNode obj,String key) { return obj.path(key).asString(""); }
     private static String attempt(JsonNode object) {
@@ -94,8 +100,16 @@ final class StripeMemberships {
     }
     Map<String,Object> status(CreatorPrincipal principal,boolean allowSale) {
         String owner=user(principal);
-        if (!installed()) return Map.of("available",false);
         var view=new LinkedHashMap<String,Object>();
+        var now=Instant.now();
+        var gift=gifts.summary(owner,now);
+        gift.ifPresent(value->view.put("gift",value));
+        if (!installed()) {
+            view.put("available",false);
+            var until=gifts.effectiveUntil(owner,now,null);
+            if(until!=null)view.put("paidUntil",until.toString());
+            return view;
+        }
         view.put("available",allowSale && available());
         view.put("plans",PLANS);
         rows("active_owner=?",owner).stream().findFirst().ifPresent(a->{
@@ -106,11 +120,14 @@ final class StripeMemberships {
         });
         ((JdbcFencedCreditsLedger)ledger).membershipPeriods().active(owner).ifPresent(
                 period -> view.put("paidUntil",period.end().toString()));
+        var until=gifts.effectiveUntil(owner,now,view.containsKey("paidUntil")?Instant.parse((String)view.get("paidUntil")):null);
+        if(until!=null)view.put("paidUntil",until.toString());
         return view;
     }
 
     Map<String,String> create(CreatorPrincipal principal,String code) {
         String owner=user(principal);
+        requireNoGift(owner);
         if (!available() || !installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         Plan plan=PLANS.stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(
                 ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
@@ -124,6 +141,7 @@ final class StripeMemberships {
                 && quotation.path("recurring").path("interval_count").asInt(0)==1);
         Attempt a=tx.execute(t->{
             db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner);
+            requireNoGift(owner);
             var existing=rows("active_owner=?",owner);
             if (!existing.isEmpty()) {
                 Attempt previous=existing.get(0);

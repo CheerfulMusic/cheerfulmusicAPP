@@ -11,10 +11,12 @@ import org.springframework.stereotype.Component;
 public final class MusicMembershipAccess {
     private final JdbcTemplate db;
     private final boolean enabled;
+    private final com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts gifts;
 
     public MusicMembershipAccess(JdbcTemplate db, @Value("${qingfeng.membership.access-enabled:false}") boolean enabled) {
         this.db=db;
         this.enabled=enabled;
+        this.gifts=new com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts(db);
     }
 
     public boolean enabled() { return enabled; }
@@ -30,7 +32,7 @@ public final class MusicMembershipAccess {
             SELECT MAX(ends_at) FROM membership_period WHERE owner_id=?
               AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at
             """,java.sql.Timestamp.class,owner);
-        return end==null?null:end.toInstant();
+        return gifts.effectiveUntil(owner,java.time.Instant.now(),end==null?null:end.toInstant());
     }
 
     public void requireAdjustmentAccess(String owner,String work) {

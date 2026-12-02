@@ -116,6 +116,45 @@ class MembershipCreditPeriodsTest {
             when(gateway.membershipPrice("price_Premium")).thenReturn(price);
         }
 
+        Instant insertGift() {
+            Instant now=Instant.now().truncatedTo(ChronoUnit.SECONDS),end=now.plus(30,ChronoUnit.DAYS);
+            String operation=UUID.randomUUID().toString();
+            db.update("""
+                INSERT INTO ops_user_entitlement_operation(request_id,actor_id,actor_name,owner_id,kind,amount,plan_code,days,
+                    reason,note,payload_hash,balance_before,balance_after,starts_at,ends_at)
+                VALUES(?,'staff','fixture','a','MEMBERSHIP',0,'basic',30,'OPERATIONS','fixture',?,0,0,?,?)
+                """,operation,"a".repeat(64),Timestamp.from(now),Timestamp.from(end));
+            db.update("INSERT INTO membership_gift(operation_id,owner_id,plan_code,starts_at,ends_at) VALUES(?,'a','basic',?,?)",
+                    operation,Timestamp.from(now),Timestamp.from(end));
+            return end;
+        }
+
+        @Test void giftTimeIsVisibleWithoutPaymentConfigurationAndBlocksCheckoutWithoutCallingStripe() {
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V71__manual_user_entitlements.sql")).execute(db.getDataSource());
+            Instant end=insertGift();
+            when(gateway.configured()).thenReturn(false);
+            var status=service.status(owner,false);
+            assertEquals(false,status.get("available"));assertEquals(end.toString(),status.get("paidUntil"));
+            assertEquals("basic",((JdbcMembershipGifts.Gift)status.get("gift")).plan());
+            enablePremium();when(gateway.configured()).thenReturn(true);
+            clearInvocations(gateway);
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.create(owner,"premium")).getStatusCode().value());
+            verifyNoInteractions(gateway);
+            assertEquals(0,ledger.balance("a"));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
+        }
+
+        @Test void aGiftCommittedDuringThePriceLookupAlsoBlocksCheckoutAtTheOwnerLock() {
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V71__manual_user_entitlements.sql")).execute(db.getDataSource());
+            enablePremium();
+            var quotation=gateway.membershipPrice("price_Premium");
+            when(gateway.membershipPrice("price_Premium")).thenAnswer(call->{insertGift();return quotation;});
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.create(owner,"premium")).getStatusCode().value());
+            verify(gateway,never()).membershipCheckout(anyString(),anyString(),anyLong());
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
+        }
+
         @Test void closesTheOldCheckoutWhileSalesAreOffAndAStaleTabCannotCancelTheNewPlan() {
             reserve("open","cs_pending");
             assertEquals(id.toString(),service.status(owner,false).get("pendingCheckoutId"));

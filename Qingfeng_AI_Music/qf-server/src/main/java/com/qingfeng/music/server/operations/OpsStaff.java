@@ -15,7 +15,15 @@ final class OpsStaff {
     record Profile(String id, String name, boolean canEdit, boolean canPublish, boolean canViewPayments,
                    boolean canReviewDistribution, boolean rbacManaged, boolean canManageStaff,
                    boolean canManageChannels, boolean canReviewRefunds, boolean canViewContent,
-                   boolean canReviewImages, boolean canAdjustSongMetrics, boolean canRedeemSummitRewards) {
+                   boolean canReviewImages, boolean canAdjustSongMetrics, boolean canRedeemSummitRewards,
+                   boolean canViewUserEntitlements, boolean canGrantUserCredits, boolean canGrantUserMembership,
+                   boolean canViewEntitlementAudit) {
+        Profile(String id,String name,boolean canEdit,boolean canPublish,boolean canViewPayments,boolean canReviewDistribution,
+                boolean rbacManaged,boolean canManageStaff,boolean canManageChannels,boolean canReviewRefunds,
+                boolean canViewContent,boolean canReviewImages,boolean canAdjustSongMetrics,boolean canRedeemSummitRewards) {
+            this(id,name,canEdit,canPublish,canViewPayments,canReviewDistribution,rbacManaged,canManageStaff,canManageChannels,
+                    canReviewRefunds,canViewContent,canReviewImages,canAdjustSongMetrics,canRedeemSummitRewards,false,false,false,false);
+        }
         Profile(String id, String name, boolean canEdit, boolean canPublish, boolean canViewPayments, boolean canReviewDistribution) {
             this(id, name, canEdit, canPublish, canViewPayments, canReviewDistribution, false, false, false, false, true,
                     canEdit && canPublish, canEdit && canPublish, false);
@@ -69,7 +77,11 @@ final class OpsStaff {
                 permissions.contains(OpsRbac.Permission.CONTENT_VIEW) || permissions.contains(OpsRbac.Permission.CONTENT_EDIT)
                         || permissions.contains(OpsRbac.Permission.CONTENT_PUBLISH),
                 permissions.contains(OpsRbac.Permission.IMAGE_REVIEW), permissions.contains(OpsRbac.Permission.SONG_METRICS_ADJUST),
-                permissions.contains(OpsRbac.Permission.SUMMIT_REWARDS_REDEEM));
+                permissions.contains(OpsRbac.Permission.SUMMIT_REWARDS_REDEEM),
+                permissions.contains(OpsRbac.Permission.USER_ENTITLEMENTS_VIEW),
+                permissions.contains(OpsRbac.Permission.USER_CREDITS_GRANT),
+                permissions.contains(OpsRbac.Permission.USER_MEMBERSHIP_GRANT),
+                permissions.contains(OpsRbac.Permission.USER_ENTITLEMENTS_AUDIT));
     }
 
     static String identityKey(String issuer, String subject) {

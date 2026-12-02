@@ -135,6 +135,8 @@ sudo -u qfsingerapi python3 scripts/check-distribution-audio.py \
 
 ## Java 接入
 
+用户权益的积分管理、会员赠送、四项权限及迁移/开关要求，见 [用户权益管理说明](../docs/user-entitlement-management.md)。该功能默认关闭，验收使用隔离本地数据，不向日常主库试发。
+
 - 运营模块默认关闭。获准启用时核对主库基线，再单独执行 `db/operations/V1__editorial.sql` 准备运营表，再配置 `qingfeng.operations.enabled=true`。
 - 仅开放员工发行审核时，设置 `qingfeng.distribution.review-enabled=true`，并保持 `qingfeng.distribution.enabled` 和 `qingfeng.distribution.accepting-new-payments` 关闭。审核读取正式发行表。
 - 员工使用后台账号密码时，先执行运营 V7（RBAC）和 V8（密码凭据），然后在后台 Java 私有配置启用 `qingfeng.operations.employee-login.enabled=true`。正式后台通过 HTTPS 提供服务，并设置 `server.servlet.session.cookie.secure=true`。

@@ -9,6 +9,20 @@ const request = vi.mocked(requestJson)
 const settle = async () => { await Promise.resolve(); await nextTick() }
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
 
+it('shows an administrative time-only membership gift without offering automatic renewal', async () => {
+  request.mockResolvedValue({ available: true, paidUntil: '2027-01-02T00:00:00Z',
+    gift: { plan: 'basic', startsAt: '2026-12-03T00:00:00Z', endsAt: '2027-01-02T00:00:00Z', active: true } })
+  const root = document.createElement('div'), app = createApp(MonthlyMembership)
+  app.mount(root)
+  await settle()
+  expect(root.textContent).toMatch(/后台赠送会员|Membership gift/)
+  expect(root.textContent).toMatch(/不含积分|without credits/)
+  expect(root.textContent).toMatch(/不自动续费|without credits or automatic renewal/)
+  expect(root.querySelector('.monthly-plans')).toBeNull()
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  app.unmount()
+})
+
 it('waits for the paid period on return and never starts another purchase automatically', async () => {
   history.replaceState({}, '', '/recharge?membership=return')
   request.mockResolvedValue({available: true, status: 'processing', plan: 'basic'})

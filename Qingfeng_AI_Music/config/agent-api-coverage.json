@@ -1239,6 +1239,25 @@
         "restricted request tracing dashboard",
         "explicit diagnostic consent and withdrawal"
       ]
+    },
+    {
+      "controller": "UserEntitlementController",
+      "source": "com/qingfeng/music/server/operations/UserEntitlementController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/user-entitlements\")",
+        "@GetMapping(\"/users\")",
+        "@GetMapping(\"/users/{owner}\")",
+        "@PostMapping(\"/users/{owner}/preview\")",
+        "@PostMapping(\"/users/{owner}/grant\")",
+        "@GetMapping(\"/users/{owner}/operations/{requestId}\")",
+        "@GetMapping(\"/history\")"
+      ],
+      "mode": "protocol",
+      "flows": [
+        "restricted staff lookup, preview and permanent manual credit grant",
+        "membership gift time only; automatic renewal and pending checkout exclusion",
+        "CSRF and per-action RBAC; immutable actor audit and idempotent receipt recovery; UserEntitlementHttpTest"
+      ]
     }
   ]
 }
