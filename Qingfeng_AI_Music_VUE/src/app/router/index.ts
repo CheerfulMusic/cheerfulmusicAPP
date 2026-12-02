@@ -32,7 +32,11 @@ export const router = createRouter({
       props: { event: newYorkSummit },
     }] : []),
     { path: '/create', name: 'studio', component: () => import('../../modules/studio/pages/DraftStudioPage.vue') },
-    { path: '/create/photo', name: 'photo-studio', component: () => import('../../modules/studio/pages/PhotoStudioPage.vue') },
+    { path: '/create/photo', name: 'photo-studio', component: () => import('../../modules/studio/pages/PhotoStudioPage.vue'),
+      props: route => {
+        const workId = typeof route.query.work === 'string' ? route.query.work : undefined
+        return { workId, key: workId }
+      } },
     { path: '/agent', name: 'agent', component: () => import('../../modules/agent/pages/AgentStudioPage.vue') },
     { path: '/works', name: 'works', component: () => import('../../modules/works/pages/WorkLibraryPage.vue') },
     { path: '/works/:id', name: 'work-detail', component: () => import('../../modules/works/pages/WorkDetailPage.vue') },

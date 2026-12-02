@@ -1,3 +1,5 @@
+import headerLockup from '../../../public/brand/header-lockup.svg?raw'
+
 export interface CreatorCertificate {
   id: string
   number: string
@@ -58,9 +60,7 @@ export function certificateSvg(certificate: CreatorCertificate) {
       <text x="450" y="90" font-size="41" font-weight="600" fill="#e64932">CHEERFUL MUSIC</text>
       <text x="450" y="159" font-size="30" fill="#606060">NEW YORK AI SUMMIT 2026</text>
       <path d="M48 216H852 M48 1280H852" fill="none" stroke="#e9e9e7" stroke-width="2"/>
-      <g fill="none" stroke="#e64932" stroke-width="6" stroke-linejoin="round">
-        <path d="m439 305-7 34 18-11 17 11-6-34"/><circle cx="450" cy="289" r="21" fill="white"/>
-      </g>
+      <svg x="297" y="266" width="306" height="72">${headerLockup}</svg>
       <text x="450" y="431" font-size="63" font-weight="700">MUSIC CREATOR</text>
       <text x="450" y="508" font-size="63" font-weight="700">CERTIFICATE</text>
       <text x="450" y="578" font-size="30" fill="#5f5f5f">音乐创作者纪念证书</text>

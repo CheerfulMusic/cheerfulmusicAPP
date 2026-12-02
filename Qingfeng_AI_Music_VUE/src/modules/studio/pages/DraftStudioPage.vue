@@ -27,6 +27,7 @@ import { getSystemInfo, getPhotoLyricsAvailable, usesLocalPhotoCapability } from
 import { ApiError, ensureCreator, currentCreatorId, lastKnownCreatorId, associatedGuestCreatorId } from '../../../shared/http/api-client'
 import { readRecovery, writeRecovery, recoveryKey,checkpointRecovery } from '../../../shared/drafts/recovery'
 import { loadWork, saveWork, rewriteInspiration, type Work, type DraftInput } from '../api/works'
+import { getSongPublication } from '../../artist/api/artist'
 import { normalizeVocalGender } from '../model/vocals'
 import { styleFromInspiration } from '../model/suggestions'
 import { inspirationPresets, type InspirationPreset } from '../model/inspiration-presets'
@@ -46,6 +47,21 @@ const route=useRoute(), router=useRouter(), initialized=ref(false), ready=ref(fa
 const language=ref<string>(locale.value)
 const mode=ref<CreationMode>(creationMode(route.query.mode)),quickReady=ref(false),customLyricsReady=ref(false)
 const photoReady=ref(false), photoWork=ref(false)
+const openingPhoto = ref(false)
+async function openPhotoStudio() {
+  if (openingPhoto.value) return
+  const work = route.query.work
+  const turn = initSequence
+  openingPhoto.value = true
+  try {
+    const summit = typeof work === 'string' && (await getSongPublication(work)).summitWork
+    if (alive && turn === initSequence) await router.push({ path: '/create/photo', query: summit ? { work } : {} })
+  } catch (cause) {
+    if (alive && turn === initSequence) error.value = cause instanceof Error ? cause.message : t('暂时无法开启创作，请重试。')
+  } finally {
+    openingPhoto.value = false
+  }
+}
 const quickSession=useQuickSession()
 const {flow:quickFlow,workId:quickWorkId,title:quickTitle,locked:quickLocked,dialogOpen:quickDialogOpen,initialStatus:quickInitialStatus,submissionPending:quickSubmissionPending,unknown:quickUnknown,issue:quickIssue,canResume:quickCanResume}=quickSession
 function setQuickDialogOpen(open:boolean){if(open)quickSession.show();else quickSession.close()}
@@ -610,7 +626,7 @@ onBeforeUnmount(()=>{
     <div class="creation-mode-switch" :class="{'has-photo-mode':photoReady}" role="group" :aria-label="t('选择创作方式')">
       <button type="button" :aria-pressed="mode==='quick'" :disabled="composing||rewriting||quickLocked||hasSongReference" @click="changeMode('quick')">{{ t('快速生成') }}</button>
       <button type="button" :aria-pressed="mode==='custom'" :disabled="composing||rewriting||quickLocked" @click="changeMode('custom')">{{ t('自定义创作') }}</button>
-      <button v-if="photoReady" type="button" :disabled="composing||rewriting||quickLocked" @click="router.push('/create/photo')">{{ t('用照片写一首歌') }}</button>
+      <button v-if="photoReady" type="button" :disabled="openingPhoto||composing||rewriting||quickLocked" @click="openPhotoStudio">{{ t('用照片写一首歌') }}</button>
     </div>
     <div class="creation-sound-divider" aria-hidden="true"><span></span>ııııı<span></span></div>
     <div class="creation-page-layout"><section class="draft-form story-focus">

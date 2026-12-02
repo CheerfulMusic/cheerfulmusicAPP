@@ -119,7 +119,10 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
       <RouterLink :to="homePaths[locale]" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo compact /></RouterLink>
       <nav class="event-top-nav" :aria-label="t('主导航')">
         <RouterLink :to="homePaths[locale]">{{ t('首页') }}</RouterLink>
-        <RouterLink to="/create">{{ t('开始创作') }}</RouterLink>
+        <button v-if="accessLoading || canCreate" type="button" :disabled="accessLoading || starting" @click="start">{{ t('开始创作') }}</button>
+        <button v-else-if="awaitingLogin" type="button" @click="login">{{ t('开始创作') }}</button>
+        <RouterLink v-else-if="canResume" to="/works">{{ t('我的音乐') }}</RouterLink>
+        <RouterLink v-else to="/create">{{ t('开始创作') }}</RouterLink>
         <RouterLink :to="homePaths[locale] + '#inspiration'">{{ t('推荐') }}</RouterLink>
         <RouterLink :to="discoverHref">{{ t('广场') }}</RouterLink>
         <RouterLink :to="event.path" aria-current="page">{{ event.copy[locale].name }}</RouterLink>
@@ -409,7 +412,8 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
 }
 @media (min-width:820px) {
   .event-top-nav { display:flex; align-items:stretch; gap:clamp(12px,2vw,26px); margin-right:auto; }
-  .event-top-nav a { position:relative; display:grid; align-items:center; min-height:64px; color:var(--event-ink); font-size:13px; white-space:nowrap; }
+  .event-top-nav a, .event-top-nav button { position:relative; display:grid; align-items:center; min-height:64px; color:var(--event-ink); font-size:13px; white-space:nowrap; }
+  .event-top-nav button { padding:0; border:0; background:transparent; font-family:inherit; cursor:pointer; }
   .event-top-nav [aria-current] { color:var(--event-red); font-weight:750; }
   .event-top-nav [aria-current]::after { position:absolute; inset:auto 0 6px; height:2px; background:currentColor; content:''; }
   .event-top { gap:clamp(20px,4vw,52px); }
