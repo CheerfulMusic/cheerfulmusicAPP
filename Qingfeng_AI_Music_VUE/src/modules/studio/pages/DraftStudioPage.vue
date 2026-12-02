@@ -110,7 +110,7 @@ function syncStylePreferences(){
 }
 const snapshot=():DraftInput=>({...draft,recipient:draft.recipient.trim()})
 const dirty=computed(()=>initialized.value && JSON.stringify(snapshot())!==baseline.value)
-const valid=computed(()=>(photoWork.value||!!(draft.story.trim()||draft.message.trim())) && !!draft.style.trim())
+const hasInspiration = computed(() => photoWork.value || Boolean(draft.story.trim() || draft.message.trim()))
 let draftKey:string=crypto.randomUUID(), cacheKey='', alive=true, timer:ReturnType<typeof setTimeout>|undefined, inflight:Promise<Work|undefined>|undefined, internalRoute=false
 let recoveredVersion:number|undefined,recoveredWorkId:string|undefined
 let localPending=false
@@ -210,6 +210,9 @@ async function initialize() {
         if (conflict.value) error.value='另一页面已更新故事。本机内容已保留，请先核对再选择保存或载入。'
       }
     }
+    if (!draft.style.trim() || (!query.style && !existing.value && !local && !agentBrief)) {
+      draft.style = '自动推荐'
+    }
     if(!id){const previousKey=cacheKey;cacheKey=recoveryKey(currentCreatorId(),'story',draftKey);const target=`draft:${draftKey}`;internalContext=target;internalRoute=true;try{await router.replace({path:'/create',query:{...query,draft:draftKey}})}finally{internalRoute=false;if(internalContext===target)internalContext=undefined};if(turn!==initSequence)return;if(previousKey!==cacheKey&&local)writeRecovery(cacheKey,local)}
     try{
       const revisionId=typeof query.returnRevision==='string'?query.returnRevision:undefined
@@ -224,7 +227,6 @@ async function initialize() {
       if(!local&&sourceLanguage)language.value=sourceLanguage
       musicCatalog.value=catalog
       photoWork.value=!!music?.photoInspiration
-      if(!query.style&&!existing.value&&!local&&!agentBrief)draft.style='自动推荐'
       if(reference&&validMusicPreferences(reference.preferences,catalog)){
         songReference.value=reference
         songReferenceApplied=true
@@ -294,7 +296,7 @@ watch([()=>contextOf(route.query),()=>route.query.mode],([context,routeMode],[pr
 function persist():Promise<Work|undefined> {
   if(quickWorkId.value)return Promise.resolve(existing.value)
   if (inflight) return inflight
-  if (!ready.value || !valid.value || conflict.value) return Promise.resolve(existing.value)
+  if (!ready.value || !hasInspiration.value || conflict.value) return Promise.resolve(existing.value)
   if (existing.value && !dirty.value) return Promise.resolve(existing.value)
   const submitted=snapshot(),targetWork=existing.value,requestDraftKey=draftKey,turn=initSequence
   const referenceTrackId=songReference.value?songReferenceId(route.query.reference):undefined
@@ -320,7 +322,7 @@ async function flush() {
   remember()
   const turn=initSequence
   const check=()=>{if(!alive||turn!==initSequence)throw new Error('页面已切换，已停止后续操作。')}
-  if(!ready.value||!valid.value||conflict.value)throw new Error('请先解决保存问题，再继续创作。')
+  if(!ready.value||!hasInspiration.value||conflict.value)throw new Error('请先解决保存问题，再继续创作。')
   if(inflight)await inflight
   check()
   while(!existing.value||dirty.value){const saved=await persist();check();if(!saved||conflict.value)throw new Error('请先解决保存问题，再继续创作。')}
@@ -413,9 +415,13 @@ async function blockedQuickCreation() {
   error.value=t('积分不足，当前余额 {balance} 积分，生成需要 {cost} 积分。',{balance:result.balance,cost:result.cost})
   return true
 }
-async function next() {
-  if(rewriting.value)return
-  if(!photoWork.value&&!draft.story.trim()&&!draft.message.trim()){rejectAnswer('请先写下一点创作灵感。');return}
+async function submitStory() {
+  // 手机输入法可能在用户点提交后才触发 compositionend。
+  const input = inspirationInput.value
+  if (input && input.value !== draft.story) {
+    draft.story = input.value
+    await nextTick()
+  }
   await continueMaking()
 }
 function lyricRoute(attempt: LyricAttempt, revision: string) {
@@ -454,7 +460,7 @@ async function checkOriginalLyrics() {
 async function continueMaking(startNew=false) {
   if(composing.value || rewriting.value || quickLocked.value || !ready.value || referenceIssue.value)return
   if(pendingLyrics.value&&!startNew){await checkOriginalLyrics();return}
-  if(!valid.value){rejectAnswer('请先写下一点创作灵感。');return}
+  if(!hasInspiration.value){rejectAnswer('请先写下一点创作灵感。');return}
   const requestedLanguage=selectedLyricLanguage(language.value)
   if(!requestedLanguage){validationError.value=lyricLanguageError;return}
   const replaceKey=startNew&&pendingLyrics.value?.unknown?pendingLyrics.value.key:undefined
@@ -624,7 +630,7 @@ onBeforeUnmount(()=>{
         <button v-else-if="!quickLocked" class="button secondary" type="button" :disabled="saving||composing" @click="continuationFailed?continueMaking():retry()">{{ t(continuationFailed?'重新编写歌词':'重试保存') }}</button>
       </div></div>
       <p v-if="initialized&&!localSaved" class="save-info">{{ t('浏览器暂时无法保存草稿，请先复制你的创作描述再离开。') }}</p>
-      <form @submit.prevent="next" :aria-label="t('写下创作灵感')">
+      <form @submit.prevent="submitStory" :aria-label="t('写下创作灵感')">
         <fieldset class="draft-fields" :disabled="!initialized||composing||resetting||quickLocked">
           <div v-if="songReference||referenceIssue" class="notice studio-song-reference" :role="referenceIssue?'alert':'status'">
             <div v-if="songReference">
