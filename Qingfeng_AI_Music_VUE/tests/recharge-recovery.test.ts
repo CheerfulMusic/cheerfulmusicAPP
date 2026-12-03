@@ -299,8 +299,12 @@ it('confirms the exact custom price, whole credits and paid period before checko
   const root=await mount()
   const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
   const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  input.value='';input.dispatchEvent(new Event('input'));await nextTick()
+  expect(pay.disabled).toBe(true)
+  expect(root.querySelector('.custom-pack [aria-live="polite"]')).toBeNull()
   input.value='0.99';input.dispatchEvent(new Event('input'));await nextTick()
   expect(pay.disabled).toBe(true)
+  expect(root.querySelector('.custom-pack [aria-live="polite"]')).toBeNull()
   input.value='1000000';input.dispatchEvent(new Event('input'));await nextTick()
   expect(pay.disabled).toBe(true)
   expect(root.querySelector('.custom-pack')!.textContent).toContain('当前支付方式的单笔限额')
@@ -310,6 +314,29 @@ it('confirms the exact custom price, whole credits and paid period before checko
   pay.click();await drain()
   expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1\.05.*8 积分.*2099/))
   expect(submitted).toEqual([{packageId:'member-pack-v1-105-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
+})
+
+it.each(['zh-CN','en'])('previews custom top-ups from one dollar without showing the conversion rate (%s)',async language=>{
+  packMode='member';customPacks=true;setLocale(language as 'zh-CN'|'en')
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const root=await mount()
+  const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
+  const preview=root.querySelector('.custom-pack [aria-live="polite"]')!
+  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  expect(input.value).toBe('1.00')
+  expect(preview.textContent).toBe(language==='en'?'Estimated credits: 7':'预计到账 7 积分')
+  expect(pay.disabled).toBe(false)
+  expect(root.querySelector('#member-pack-hint')?.textContent).toContain(language==='en'?'$1.00':'1 美元')
+  expect(root.textContent).not.toMatch(/13\s*(?:¢|美分)|0\.13|Every 13/i)
+  for(const [amount,credits] of [['1.04','8'],['26.00','200'],['1.00','7']]) {
+    input.value=amount!;input.dispatchEvent(new Event('input'));await nextTick()
+    expect(preview.textContent).toBe(language==='en'?`Estimated credits: ${credits}`:`预计到账 ${credits} 积分`)
+    expect(root.querySelector('.summary-total')?.textContent).toContain('$'+amount)
+  }
+  pay.click();await drain()
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(language==='en'?/1\.00.*7 credits.*2099/:/1\.00.*7 积分.*2099/))
+  expect(confirm.mock.calls[0]![0]).not.toMatch(/13\s*(?:¢|美分)|0\.13|Every 13/i)
+  expect(submitted).toEqual([{packageId:'member-pack-v1-100-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
 
 it.each([true,false])('keeps a definite PayPal limit separate from an unknown order outcome (%s)',async definitive=>{
