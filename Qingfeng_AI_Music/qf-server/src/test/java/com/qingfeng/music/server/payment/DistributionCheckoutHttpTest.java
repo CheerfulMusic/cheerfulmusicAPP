@@ -129,8 +129,8 @@ class DistributionCheckoutHttpTest {
             assertEquals(1, options.size());
             assertEquals(method, options.get(0).path("method").asString());
             assertEquals("USD", options.get(0).path("currency").asString());
-            assertEquals(447, options.get(0).path("amountMinor").asInt());
-            assertEquals(403, post(owner, normalOrder + "/checkout", choice(method, 447)).statusCode());
+            assertEquals(500, options.get(0).path("amountMinor").asInt());
+            assertEquals(403, post(owner, normalOrder + "/checkout", choice(method, 500)).statusCode());
 
             var order = ok(post(owner, ORDERS, pilotOrder(owner)));
             String id = order.path("id").asString();
@@ -138,11 +138,11 @@ class DistributionCheckoutHttpTest {
             assertEquals(id, ok(post(owner, ORDERS, pilotOrder(owner))).path("id").asString());
             assertEquals(403, post(owner, path, choice("WECHAT_PAY", 500)).statusCode());
             assertEquals(409, post(owner, path, choice(method, 1)).statusCode());
-            var checkout = ok(post(owner, path, choice(method, 447)));
+            var checkout = ok(post(owner, path, choice(method, 500)));
             assertEquals(method, checkout.path("attempt").path("method").asString());
-            assertEquals(447, checkout.path("attempt").path("amountMinor").asInt());
+            assertEquals(500, checkout.path("attempt").path("amountMinor").asInt());
             if ("PAYPAL".equals(method))
-                assertEquals("4.47", paypal.checkoutAmounts.get(checkout.path("attempt").path("id").asString()));
+                assertEquals("5.00", paypal.checkoutAmounts.get(checkout.path("attempt").path("id").asString()));
         } finally {
             org.springframework.test.util.ReflectionTestUtils.setField(payments, "pilot", null);
             org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", true);

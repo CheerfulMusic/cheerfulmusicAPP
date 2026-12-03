@@ -127,7 +127,7 @@ export type DistributionAudit = {
   note?: string | null; url?: string | null; recipient?: string | null; receipt?: string | null; sentAt?: string | null
   details?: ReviewDetails | null
 }
-export type Channel = { id: string; enabled: boolean; priceMinor: number; recipient: string }
+export type Channel = { id: string; enabled: boolean; priceMinor: number; recipient: string; usdPriceMinor?: number | null }
 export type ChannelSettings = { revision: number; channels: Channel[]; updatedBy: string | null; updatedAt: string | null }
 export const channelNames: Record<string, string> = {
   spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube Music', amazon: 'Amazon Music',

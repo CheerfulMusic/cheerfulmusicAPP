@@ -8,10 +8,7 @@ import { serviceAgreementVersion, serviceAuthorizationVersion } from './service-
 
 const catalog: Catalog = {
   currency: 'CNY',
-  platforms: [
-    ...domesticPlatforms.map(id => ({ id, priceMinor: 3000, usdPriceMinor: 447 })),
-    ...overseasPlatforms.map(id => ({ id, priceMinor: 4000, usdPriceMinor: 596 })),
-  ],
+  platforms: [...domesticPlatforms, ...overseasPlatforms].map(id => ({ id, priceMinor: 3355, usdPriceMinor: 500 })),
   paymentTermsVersion: 'preview-' + serviceAgreementVersion,
   authorizationVersion: 'preview-' + serviceAuthorizationVersion,
 }
