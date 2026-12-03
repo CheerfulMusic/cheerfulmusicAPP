@@ -9,10 +9,14 @@ import type { PlayableTrack } from '../src/shared/player/store'
 import type { Revision, AudioAsset } from '../src/modules/works/api/detail'
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), shareCard: vi.fn(), qr: vi.fn(), lyrics: vi.fn(), createVideo: vi.fn() }))
+const session = vi.hoisted(() => ({ owner: 'owner-a' }))
 vi.mock('../src/modules/works/api/detail', () => ({ createShare: mocks.create, getSongShareStatus: mocks.get,
   revokeShares: mocks.revoke, revokeSongShare: mocks.revokeVersion, getPlaybackLyrics: mocks.lyrics,
   createSongShareVideo: mocks.createVideo, songShareVideoFile: () => '/fake-video.mp4' }))
-vi.mock('../src/shared/http/api-client', () => ({ apiUrl: (s: string) => '/api/' + s }))
+vi.mock('../src/shared/http/api-client', () => ({ apiUrl: (s: string) => '/api/' + s,
+  currentCreatorId: () => session.owner,
+  ApiError: class ApiError extends Error { constructor(message: string, public status: number) { super(message) } },
+}))
 const player = reactive({
   current: null as PlayableTrack | null,
   playing: false,
@@ -52,6 +56,10 @@ function channel(target: string) {
 function clickChannel(target: string) {
   return clickAnchor(channel(target))
 }
+function youtubeButton() {
+  return document.querySelector<HTMLImageElement>('.international-share-channels button img[src*="/share-channels/youtube."]')!.closest('button')!
+}
+function clickYoutube() { youtubeButton().click() }
 function clickAnchor(anchor: HTMLAnchorElement) {
   let navigates = false
   anchor.addEventListener('click', event => {
@@ -83,6 +91,7 @@ function openPosterCustomization() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  session.owner = 'owner-a'
   player.current = null; player.playing = false; player.starting = false
   setLocale('zh-CN')
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.open = true } })
@@ -223,10 +232,11 @@ describe('share panel state and poster lifecycle', () => {
     await flush()
     expect(share).not.toHaveBeenCalled()
     expect(mocks.qr).toHaveBeenCalledWith(url, 'friend')
-    expect(clickChannel('youtube')).toBe(true)
+    clickYoutube()
     await flush()
     expect(mocks.qr).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('.youtube-share-guide')).not.toBeNull()
+    expect(document.querySelector('.youtube-share-guide')).toBeNull()
+    expect(document.querySelector('#share-video-composer')).not.toBeNull()
     finish('data:image/png;base64,stale'); await flush()
     expect(document.querySelector('.destination-guide img')).toBeNull()
     expect(writeText).not.toHaveBeenCalled()
@@ -307,7 +317,7 @@ describe('share panel state and poster lifecycle', () => {
       title: '我的歌 · 公开艺名', text: '来听听我创作的歌曲', url: shareLink()?.value,
     })
     await flush()
-    expect(mocks.createVideo).not.toHaveBeenCalled()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0)
     expect(mocks.qr).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
     button('微信扫码发送歌曲卡片').click()
@@ -371,43 +381,108 @@ describe('share panel state and poster lifecycle', () => {
     expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
   })
-  it.each(['zh-CN', 'en'] as const)('opens the YouTube upload workflow and copies the song link in %s', async language => {
+  it.each(['zh-CN', 'en'] as const)('prepares the YouTube video before opening the upload page in %s', async language => {
     setLocale(language)
-    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
-    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const upload = vi.spyOn(window, 'open').mockReturnValue(null)
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
     mount(); await flush()
-    const launcher = channel('youtube')
+    const launcher = youtubeButton()
     expect(launcher.textContent?.trim()).toBe(language === 'en' ? 'YouTube' : '油管')
-    expect(launcher.href).toBe('https://www.youtube.com/upload')
-    expect(launcher.target).toBe('_blank')
-    expect(clickChannel('youtube')).toBe(true)
+    expect(launcher.tagName).toBe('BUTTON')
+    clickYoutube()
     await flush()
-    const guide = document.querySelector('.youtube-share-guide')!
-    const upload = guide.querySelector<HTMLAnchorElement>('a')!
-    expect(upload.href).toBe('https://www.youtube.com/upload')
-    expect(upload.target).toBe('_blank')
-    expect(upload.textContent?.trim()).toBe(language === 'en' ? 'Open YouTube upload' : '打开 YouTube 上传页面')
-    const url = new URL('/s/' + shortCode + (language === 'en' ? '?lang=en' : ''), location.origin).href
-    const copy = guide.querySelector<HTMLButtonElement>('button')!
-    copy.click(); await flush()
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
-    expect(guide.querySelector('p[role="status"]')?.textContent).toBe(language === 'en' ? 'Copy successful' : '复制成功')
-    copy.click(); await flush()
-    const input = guide.querySelector<HTMLInputElement>('input')!
-    expect(input.value).toBe(url)
-    expect(input.selectionEnd! - input.selectionStart!).toBe(url.length)
+    expect(upload).not.toHaveBeenCalled()
+    expect(download).not.toHaveBeenCalled()
+    expect(document.querySelector('.youtube-share-guide')).toBeNull()
+    expect(document.querySelector('#share-video-composer video')).not.toBeNull()
+    clickYoutube()
+    expect(download).toHaveBeenCalledOnce()
+    expect(upload).toHaveBeenCalledExactlyOnceWith('https://www.youtube.com/upload', '_blank', 'noopener,noreferrer')
+    const fallback = document.querySelector<HTMLAnchorElement>('#share-video-composer a[href="https://www.youtube.com/upload"]')
+    expect(fallback?.target).toBe('_blank')
+    expect(fallback?.textContent?.trim()).toBe(language === 'en' ? 'Open YouTube upload' : '打开 YouTube 上传页面')
+  })
+  it('hands a ready MP4 to the mobile share sheet in the YouTube click without opening an empty page', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    const upload = vi.spyOn(window, 'open').mockReturnValue(null)
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
+      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+    }))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'ready-mobile', state: 'READY' })
+    mount(); await flush()
+    expect(mocks.createVideo).toHaveBeenCalledTimes(1)
+    clickYoutube()
+    expect(share).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })],
+    }))
+    expect(upload).not.toHaveBeenCalled()
+    await flush()
+    expect(document.body.textContent).not.toContain('已上传')
+  })
+  it('keeps a cancelled mobile YouTube picker silent', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('Cancelled', 'AbortError'))
+    const upload = vi.spyOn(window, 'open').mockReturnValue(null)
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
+      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+    }))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'ready-mobile', state: 'READY' })
+    mount(); await flush()
+    clickYoutube(); await flush()
+    expect(share).toHaveBeenCalledOnce()
+    expect(upload).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('系统无法直接接收视频')
+  })
+  it('stops local YouTube preparation when its view is dismissed', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share: vi.fn(), canShare: () => true })
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockImplementation(() => new Promise(() => {}))
+    mount(); await flush()
+    clickYoutube(); await flush()
+    expect(document.querySelector('#share-video-composer')).not.toBeNull()
+    button('有声封面').click(); await flush()
+    expect(document.querySelector('#share-video-composer')).toBeNull()
+    expect(mocks.createVideo).toHaveBeenCalledTimes(1)
+  })
+  it('offers the video download and official upload page when a mobile app cannot accept the MP4', async () => {
+    const share = vi.fn()
+    const upload = vi.spyOn(window, 'open').mockReturnValue(null)
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => false })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
+      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+    }))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'ready-mobile', state: 'READY' })
+    mount(); await flush()
+    clickYoutube(); await flush()
+    expect(share).not.toHaveBeenCalled()
+    expect(upload).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('系统无法直接接收视频')
+    expect(document.querySelector('#share-video-composer a[download]')).not.toBeNull()
+    expect(document.querySelector('#share-video-composer a[href="https://www.youtube.com/upload"]')).not.toBeNull()
   })
   it('keeps the upload link available alongside the video composer', async () => {
     mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    vi.spyOn(window, 'open').mockReturnValue(null)
     mount(); await flush()
     button('有声封面').click()
     await flush()
 
-    expect(clickChannel('youtube')).toBe(true)
+    clickYoutube()
     await flush()
     expect(document.querySelector('#share-video-composer')).not.toBeNull()
-    expect(document.querySelector<HTMLAnchorElement>('.youtube-share-guide a')?.href).toBe('https://www.youtube.com/upload')
+    expect(document.querySelector<HTMLAnchorElement>('#share-video-composer a[href="https://www.youtube.com/upload"]')?.href)
+      .toBe('https://www.youtube.com/upload')
   })
 
   it('shares the real image and full short link when More Options is used', async () => {
@@ -564,20 +639,20 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
       : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '邮件'])
     const baseUrl = new URL('/s/' + shortCode, location.origin).href
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
-    expect(channels).toHaveLength(6)
+    expect(channels).toHaveLength(5)
     expect(channel('wechat').hash).toBe('#wechat-friend-guide')
-    expect(channels[1]?.href).toBe('https://www.youtube.com/upload')
-    expect(channels[1]?.target).toBe('_blank')
+    expect(entries[1]?.tagName).toBe('BUTTON')
+    expect(entries[1]?.getAttribute('href')).toBeNull()
     expect(entries[3]?.tagName).toBe('BUTTON')
-    expect(channels[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
-    expect(channels[2]?.href).toMatch(/^https:\/\/wa\.me\/\?text=/)
-    expect(channels[2]?.target).toBe('_blank')
-    expect(new URL(channels[2]!.href).searchParams.get('text')).toContain(expectedUrl)
-    expect(new URL(channels[3]!.href).searchParams.get('u')).toBe(expectedUrl)
-    expect(channels[4]?.href).toMatch(/^https:\/\/t\.me\/share\/url\?url=/)
-    expect(channels[4]?.target).toBe('_blank')
-    expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl)
-    expect(new URL(channels[5]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
+    expect(entries[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
+    expect(channels[1]?.href).toMatch(/^https:\/\/wa\.me\/\?text=/)
+    expect(channels[1]?.target).toBe('_blank')
+    expect(new URL(channels[1]!.href).searchParams.get('text')).toContain(expectedUrl)
+    expect(new URL(channels[2]!.href).searchParams.get('u')).toBe(expectedUrl)
+    expect(channels[3]?.href).toMatch(/^https:\/\/t\.me\/share\/url\?url=/)
+    expect(channels[3]?.target).toBe('_blank')
+    expect(new URL(channels[3]!.href).searchParams.get('url')).toBe(expectedUrl)
+    expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
     expect(entries.at(-1)?.tagName).toBe('BUTTON')
     expect(entries.at(-1)?.getAttribute('aria-haspopup')).toBe('dialog')
     const xPreview = panel.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!
@@ -820,15 +895,16 @@ describe('share panel system actions', () => {
   })
 
   it.each([
-    ['Mozilla/5.0 (iPhone) Safari/604.1', 'https://www.youtube.com/upload', 'https://www.instagram.com/'],
-    ['Mozilla/5.0 (Linux; Android 15) Chrome/130.0', 'intent://www.youtube.com/upload#Intent;', 'intent://www.instagram.com/#Intent;'],
-  ])('offers a manual Instagram upload on %s without file sharing', async (userAgent, youtube, instagram) => {
+    ['Mozilla/5.0 (iPhone) Safari/604.1', 'https://www.instagram.com/'],
+    ['Mozilla/5.0 (Linux; Android 15) Chrome/130.0', 'intent://www.instagram.com/#Intent;'],
+  ])('returns to the Instagram image workflow after YouTube preparation on %s', async (userAgent, instagram) => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
-    expect(channel('youtube').getAttribute('href')).toContain(youtube)
-    expect(channel('youtube').target).toBe('')
-    expect(clickChannel('youtube')).toBe(true)
+    expect(youtubeButton().tagName).toBe('BUTTON')
+    clickYoutube()
+    clickYoutube()
+    expect(document.querySelector('.youtube-share-guide')).toBeNull()
     button('Instagram').click()
     await flush()
     expect(richCard().textContent).toContain('Link sticker')

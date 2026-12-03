@@ -110,7 +110,7 @@ const appEntryPages: Partial<Record<InternationalShareChannel, string>> = {
   instagram: 'https://www.instagram.com/',
 }
 const androidAppIds: Partial<Record<InternationalShareChannel, string>> = {
-  wechat: 'com.tencent.mm', youtube: 'com.google.android.youtube',
+  wechat: 'com.tencent.mm',
   instagram: 'com.instagram.android', facebook: 'com.facebook.katana', x: 'com.twitter.android',
 }
 
@@ -127,13 +127,13 @@ export function internationalShareClient(userAgent: string, ipadDesktop = false)
 export function internationalAppShareRoute(channel: InternationalShareChannel, payload: SongSharePayload,
   client: ShareClient, androidIntent = false): AppShareRoute {
   const web = internationalShareHref(channel, payload) ?? appEntryPages[channel]
+  if (channel === 'youtube') return { href: youtubeUploadUrl }
   // Desktop systems may have no protocol handler. Use the official sharing page as the entry point.
   if (channel === 'email') return { href: web ?? 'mailto:' }
   if (client === 'desktop' && channel !== 'wechat') return { href: web ?? '' }
   const caption = [payload.title, payload.text].filter(Boolean).join('\n')
   const native: Partial<Record<InternationalShareChannel, string>> = {
     wechat: 'weixin://',
-    youtube: web,
     whatsapp: web?.replace('https://wa.me/', 'whatsapp://send'),
     instagram: web,
     facebook: web,

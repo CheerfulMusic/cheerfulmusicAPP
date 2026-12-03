@@ -1,6 +1,14 @@
 import type { LyricLine } from '../api/detail'
 import { posterFilename } from './song-sharing'
 
+export interface ShareVideoReadiness {
+  context: string
+  phase: 'preparing' | 'download-ready' | 'file-ready' | 'failed'
+  filePhase: 'idle' | 'loading' | 'ready' | 'unavailable'
+  downloadReady: boolean
+  canHandoff: boolean
+}
+
 export const shareExcerptSeconds = 15
 
 function lyricKey(text: string) {
