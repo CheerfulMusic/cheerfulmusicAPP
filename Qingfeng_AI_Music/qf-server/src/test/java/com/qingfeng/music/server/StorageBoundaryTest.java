@@ -60,9 +60,9 @@ class StorageBoundaryTest {
             var media=new MediaService(mock(WorkApi.class),repository,route,40L*1024*1024);
             var db=mock(JdbcTemplate.class);var ledger=mock(CreditsLedger.class);
             when(db.queryForObject(anyString(),eq(Integer.class),any(),any(),any(),any())).thenReturn(0);
-            try{new DownloadEntitlements(db,ledger).unlock("owner","work",media.open("owner","work","asset"));}
+            try{new DownloadEntitlements(db,ledger,new com.qingfeng.music.server.download.MusicMembershipAccess(db,false)).unlock("owner","work","asset",media.open("owner","work","asset"));}
             catch(RuntimeException failure){throw new AssertionError("Storage requests: "+requests,failure);}
-            verify(ledger).debit(eq("owner"),eq(15L),startsWith("download-v1:"));
+            verify(ledger).debitDownload(eq("owner"),eq(15L),startsWith("download-v1:"));
             assertEquals(List.of("bytes=0-0"),ranges);
             var saved=local.save(new ByteArrayInputStream(wav()));
             assertTrue(route.readable("local:"+saved.key()));

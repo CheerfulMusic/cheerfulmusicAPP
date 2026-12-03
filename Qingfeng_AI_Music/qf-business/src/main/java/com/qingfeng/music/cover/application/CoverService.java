@@ -26,7 +26,9 @@ public class CoverService implements CoverApi,SharedCoverAccess {
  private final ImageEditProvider provider;private final UsageBudget budget;private final ImageResultDownloader downloader;private final long limit;
  public CoverService(WorkApi works,CoverRepository repo,CoverFileStore files,MediaCapacity capacity,ImageEditProvider provider,UsageBudget budget,ImageResultDownloader downloader,long limit){this.works=works;this.repo=repo;this.files=files;this.capacity=capacity;this.provider=provider;this.budget=budget;this.downloader=downloader;this.limit=limit;}
  public State state(String owner,String work){works.get(owner,work);var selected=repo.selection(work);return new State(selected.id(),selected.version(),repo.list(work),repo.edits(work),provider.configured(),selected.version()==0&&repo.automaticPending(work));}
- public Asset upload(String owner,String work,InputStream input){works.get(owner,work);return save(work,input,"UPLOADED",null).asset();}
+ public Asset upload(String owner,String work,InputStream input){
+        works.requireAdjustmentAccess(owner,work);
+        works.get(owner,work);return save(work,input,"UPLOADED",null).asset();}
  public Asset uploadReviewed(String owner,String work,byte[] jpeg){
   works.get(owner,work);
   return store(work,"UPLOADED",null,()->files.saveReviewed(jpeg)).asset();
@@ -75,7 +77,9 @@ public class CoverService implements CoverApi,SharedCoverAccess {
    }
   });
  }
- public State select(String owner,String work,String id,long version){works.get(owner,work);if(id!=null)find(work,id);if(!repo.select(work,id,version))throw new DomainException("COVER_VERSION_CONFLICT","另一页面已修改封面，请刷新后重试");return state(owner,work);}
+ public State select(String owner,String work,String id,long version){
+        works.requireAdjustmentAccess(owner,work);
+        works.get(owner,work);if(id!=null)find(work,id);if(!repo.select(work,id,version))throw new DomainException("COVER_VERSION_CONFLICT","另一页面已修改封面，请刷新后重试");return state(owner,work);}
  public String current(String work){return repo.selection(work).id();}
  public Content open(String owner,String work,String id){works.get(owner,work);return content(work,id);}
  public Content content(String work,String id){var stored=find(work,id);return new Content(stored.bytes(),"image/jpeg","cover.jpg",()->files.open(stored.key()));}
@@ -83,6 +87,7 @@ public class CoverService implements CoverApi,SharedCoverAccess {
  private CoverRepository.Stored find(String work,String id){return repo.find(work,id).orElseThrow(()->new DomainException("COVER_NOT_FOUND","封面不存在"));}
  @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
  public Edit edit(String owner,String work,String source,String prompt,String key){
+        works.requireAdjustmentAccess(owner,work);
   works.get(owner,work);find(work,source);
   if(key==null||!key.matches("[0-9a-fA-F-]{36}")||prompt==null||prompt.isBlank()||prompt.length()>1000)throw new DomainException("INVALID_COVER_EDIT","请填写不超过1000字的封面加工要求");
   var existing=repo.request(work,key);

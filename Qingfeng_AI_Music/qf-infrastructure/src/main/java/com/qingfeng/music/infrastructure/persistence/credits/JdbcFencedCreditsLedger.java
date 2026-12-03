@@ -16,14 +16,45 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final boolean mysql;
+    private final MembershipCreditPeriods periods;
+    private static final String EXCLUDED = """
+        (b.status <> 'ACTIVE' OR b.held > 0 OR
+         (p.invoice_ref IS NOT NULL AND (CURRENT_TIMESTAMP(6)<p.starts_at OR CURRENT_TIMESTAMP(6)>=p.ends_at)))
+        """;
     private final JdbcCreditNativeIdentity nativeIdentity;
     public JdbcFencedCreditsLedger(CreditsLedger delegate,JdbcTemplate db,TransactionTemplate tx){
         if(!(delegate instanceof JdbcCreditsLedger actual))throw new IllegalArgumentException("stored-balance JDBC delegate required");
         this.delegate=actual;this.db=db;this.tx=tx;
         this.mysql=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>)connection->"MySQL".equals(connection.getMetaData().getDatabaseProductName())));
         this.nativeIdentity=new JdbcCreditNativeIdentity(db);
+        boolean installed = Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection -> {
+            var metadata = connection.getMetaData();
+            String name = metadata.storesUpperCaseIdentifiers() ? "P0_CREDIT_BATCH" : "p0_credit_batch";
+            try (var cols = metadata.getColumns(connection.getCatalog(), connection.getSchema(), name, "%")) {
+                while (cols.next()) if ("membership_period_ref".equalsIgnoreCase(cols.getString("COLUMN_NAME"))
+                        && name.equalsIgnoreCase(cols.getString("TABLE_NAME"))) return true;
+                return false;
+            }
+        }));
+        this.periods = installed ? new MembershipCreditPeriods(this, db, mysql) : null;
     }
-    private void write(String owner,Runnable action){
+    public boolean hasMembershipPeriods() { return periods != null; }
+
+    public MembershipCreditPeriods membershipPeriods() {
+        if (periods == null) throw new IllegalStateException("Membership credit schema is required");
+        return periods;
+    }
+
+    void insertPeriodCredit(String owner, String invoice, String kind, String source, long amount, String reference) {
+        if (!delegate.creditTracked(owner, amount, reference).inserted())
+            throw new IllegalStateException("Membership credit reference already used");
+        db.update("""
+            INSERT INTO p0_credit_batch(reference,owner_id,source_type,source_id,original,created_at,membership_period_ref)
+            VALUES(?,?,?,?,?,CURRENT_TIMESTAMP(6),?)
+            """, reference, owner, kind, source, amount, invoice);
+    }
+
+    void write(String owner,Runnable action){
         tx.executeWithoutResult(s->{
             if(mysql&&Integer.valueOf(1).equals(db.queryForObject("SELECT @qf_credit_nonfinancial_tx",Integer.class)))
                 throw new IllegalStateException("financial writes are forbidden in independent nonfinancial transactions");
@@ -44,23 +75,41 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         var mutation=delegate.creditTracked(owner,amount,reference);
         if(mutation.inserted()){
             db.update("INSERT INTO p0_credit_batch(reference,owner_id,source_type,source_id,original,consumed,adjusted,held,created_at) VALUES(?,?,?,?,?,0,0,0,CURRENT_TIMESTAMP)",reference,owner,reference.startsWith("payment:")?"PAYMENT":reference.startsWith("admin")?"MANUAL":"GIFT",reference,amount);
+            if (periods != null && reference.equals("first-login:" + owner))
+                db.update("UPDATE p0_credit_batch SET source_type='CREATION_GIFT' WHERE reference=?", reference);
             refreshHold(reference);
         }
         else if(db.queryForList("SELECT reference FROM p0_credit_batch WHERE reference=? FOR UPDATE",reference).isEmpty()
             &&!CreditHistoricalCutover.isHistoricalCreditReplay(db,owner,amount,reference))throw new IllegalStateException("LEGACY_ATTRIBUTION_REQUIRED");
     });}
-    public void debit(String owner,long amount,String reference){write(owner,()->{
+    public void debit(String owner,long amount,String reference){ debit(owner,amount,reference,false); }
+    @Override public void debitDownload(String owner,long amount,String reference){ debit(owner,amount,reference,true); }
+    private void debit(String owner,long amount,String reference,boolean download){write(owner,()->{
         long book=delegate.lockedBalance(owner);
         // Insert-first is the replay guard; a rejected allocation rolls this and the cache back.
         if(!delegate.debitTracked(owner,amount,reference).inserted())return;
-        var batches=db.queryForList("SELECT * FROM p0_credit_batch WHERE owner_id=? ORDER BY created_at,reference FOR UPDATE",owner);
-        long held=0;for(var batch:batches)held=Math.addExact(held,((Number)batch.get("held")).longValue());
+        // The owner lock serializes membership changes. Keep a current, shared read
+        // of period boundaries without requiring UPDATE on the read-only period table.
+        var batches = periods == null
+            ? db.queryForList("SELECT * FROM p0_credit_batch WHERE owner_id=? ORDER BY created_at,reference FOR UPDATE",owner)
+            : db.queryForList("SELECT b.*, CASE WHEN " + EXCLUDED + """
+                OR (? AND b.source_type='CREATION_GIFT') THEN 1 ELSE 0 END excluded
+                FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
+                WHERE b.owner_id=? ORDER BY CASE WHEN p.ends_at IS NULL THEN 1 ELSE 0 END,
+                p.ends_at,b.created_at,b.reference
+                """ + (mysql ? " FOR UPDATE OF b FOR SHARE OF p" : " FOR UPDATE"), download,owner);
+        long held=0;
+        for(var batch:batches) {
+            long unavailable = ((Number)batch.get("held")).longValue();
+            if (excluded(batch)) unavailable = Math.max(0L, free(batch));
+            held = Math.addExact(held, unavailable);
+        }
         if(book<0||book-held<amount)throw new DomainException("INSUFFICIENT_CREDITS","积分不足或权益被冻结");
         long remaining=amount;
         for(var batch:batches){
-            if(!"ACTIVE".equals(batch.get("status")))continue;
+            if(excluded(batch) || !"ACTIVE".equals(batch.get("status")))continue;
             if(((Number)batch.get("held")).longValue()>0)continue;
-            long free=((Number)batch.get("original")).longValue()-((Number)batch.get("consumed")).longValue()-((Number)batch.get("adjusted")).longValue();
+            long free=free(batch);
             long take=Math.min(remaining,Math.max(0,free));if(take==0)continue;
             db.update("UPDATE p0_credit_batch SET consumed=consumed+? WHERE reference=?",take,batch.get("reference"));
             db.update("INSERT INTO p0_credit_allocation(debit_reference,batch_reference,owner_id,amount,restored) VALUES(?,?,?,?,0)",reference,batch.get("reference"),owner,take);
@@ -92,7 +141,33 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
             refreshHold((String)a.get("batch_reference"));
         }
     });}
-    public long balance(String owner){return delegate.balance(owner);}
+    private static long free(Map<String,Object> batch) {
+        return ((Number)batch.get("original")).longValue() - ((Number)batch.get("consumed")).longValue()
+            - ((Number)batch.get("adjusted")).longValue();
+    }
+
+    private static boolean excluded(Map<String,Object> batch) {
+        return batch.get("excluded") instanceof Number excluded && excluded.intValue() == 1;
+    }
+
+    public long balance(String owner) { return balances(owner).total(); }
+
+    @Override public Balances balances(String owner) {
+        if (periods == null) return delegate.balances(owner);
+        return db.queryForObject("""
+            SELECT COALESCE((SELECT balance FROM credit_account WHERE owner_id=?),
+                            (SELECT SUM(amount) FROM credit_ledger WHERE owner_id=?),0)
+                   - COALESCE(SUM(CASE WHEN blocked THEN remaining ELSE 0 END),0) AS spendable,
+                   COALESCE(SUM(CASE WHEN NOT blocked AND source_type='CREATION_GIFT' THEN remaining ELSE 0 END),0) AS restricted
+            FROM (SELECT b.source_type,GREATEST(0,b.original-b.consumed-b.adjusted) AS remaining,
+            """ + EXCLUDED + """
+                AS blocked FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
+                WHERE b.owner_id=?) batches
+            """, (rs,n) -> {
+                long available = rs.getLong("spendable");
+                return new Balances(available, Math.subtractExact(available,rs.getLong("restricted")));
+            },owner,owner,owner);
+    }
     private Map<String,Object> order(String owner,String id,String capture,String currency){
         var row=db.queryForMap("SELECT * FROM payment_order WHERE id=? AND creator_id=? FOR UPDATE",id,owner);
         if(!Objects.equals(capture,row.get("provider_capture_id"))||!Objects.equals(currency,row.get("currency"))||!"PAID".equals(row.get("status")))throw new IllegalStateException("financial order identity mismatch");

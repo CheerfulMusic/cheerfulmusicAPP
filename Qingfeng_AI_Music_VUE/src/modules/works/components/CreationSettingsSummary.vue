@@ -52,9 +52,10 @@ const rows=computed(()=>{
  const voice=t(vocalGenderLabel(prefs?.vocalGender||props.work.vocalGender))
  return [
   {label:'曲风',value:choices('genre')||t(props.work.style),icon:icons.genre},
-  {label:'情绪',value:choices('mood'),icon:icons.mood},
-  {label:'节奏',value:choices('tempo'),icon:icons.tempo},
-  {label:'演唱声音',value:timbre?`${voice} (${timbre})`:voice,icon:icons.voice},
+  {label:'鼓点力度',value:choices('drumIntensity'),icon:icons.tempo},
+  {label:'速度',value:choices('tempo'),icon:icons.tempo},
+  {label:'情绪',value:choices('emotion')||choices('mood'),icon:icons.mood},
+  {label:'主唱声音',value:timbre?`${voice} (${timbre})`:voice,icon:icons.voice},
   {label:'歌词语言',value:isPresetLyricLanguage(language)?t(lyricLanguageLabels[language]):customLyricLanguageName(language)??'',icon:icons.language},
   {label:'歌词模板',value:props.revision?.templateId?template+(structure.chorusFirst?' · '+t('副歌先行'):''):'',icon:icons.template},
  ]

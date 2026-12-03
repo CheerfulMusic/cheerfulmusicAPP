@@ -6,6 +6,9 @@ import com.qingfeng.music.lyrics.playback.*;
 import com.qingfeng.music.media.application.MediaService;
 import com.qingfeng.music.generation.api.GenerationApi;
 import com.qingfeng.music.common.exception.DomainException;
+import com.qingfeng.music.server.download.MusicMembershipAccess;
+import com.qingfeng.music.server.security.CreatorPrincipal;
+import com.qingfeng.music.server.web.app.PlaybackLyricsController;
 import java.io.ByteArrayInputStream;
 import java.util.*;
 import java.util.concurrent.*;
@@ -17,6 +20,8 @@ import org.springframework.context.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties={"spring.datasource.url=jdbc:h2:mem:playback_sync;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","qingfeng.generation.enabled=true","qingfeng.lyrics.timing.enabled=true","qingfeng.usage.timing.daily-per-creator=2"})
 @ActiveProfiles("test") @Import({PlaybackLyricsIntegrationTest.Offline.class,GenerationSubmissionIntegrationTest.Providers.class})
@@ -37,6 +42,24 @@ class PlaybackLyricsIntegrationTest {
     @Test void readsNeverCallProviderAndReadyCacheIsBoundToOriginalAudio(){
         var f=fixture();assertEquals("NOT_REQUESTED",service.get(f.owner,f.work,f.asset).status());assertEquals(0,timing.calls.get());String key=UUID.randomUUID().toString();var ready=service.sync(f.owner,f.work,f.asset,key);assertEquals("READY",ready.status());assertEquals(8,ready.lines().get(0).start());
         lyrics.save(f.owner,f.work,0,"改后的标题","后来编辑的歌词");assertEquals("原始已确认歌词",service.get(f.owner,f.work,f.asset).text());service.sync(f.owner,f.work,f.asset,UUID.randomUUID().toString());assertEquals(1,timing.calls.get());
+    }
+    @Test void freePreviewKeepsLyricsReadableWithoutOfferingANewSyncJob(){
+        var f=fixture();
+        var owner=new CreatorPrincipal(f.owner);
+        var access=mock(MusicMembershipAccess.class);
+        var controller=new PlaybackLyricsController(service,access);
+        var free=controller.get(owner,f.work,f.asset);
+        assertEquals("原始已确认歌词",free.text());
+        assertFalse(free.canSync());
+        assertEquals(0,timing.calls.get());
+        when(access.allowsMemberActions(f.owner)).thenReturn(true);
+        assertTrue(controller.get(owner,f.work,f.asset).canSync());
+        var archived=service.sync(f.owner,f.work,f.asset,UUID.randomUUID().toString());
+        when(access.allowsMemberActions(f.owner)).thenReturn(false);
+        var afterExpiry=controller.get(owner,f.work,f.asset);
+        assertEquals(archived.lines(),afterExpiry.lines());
+        assertFalse(afterExpiry.canSync());
+        assertEquals(1,timing.calls.get());
     }
     @Test void otherCreatorsCannotReadOrSyncPrivateTimeline(){var f=fixture();String other=identity.create().creatorId();assertEquals("WORK_NOT_FOUND",assertThrows(DomainException.class,()->service.get(other,f.work,f.asset)).code());assertThrows(DomainException.class,()->service.sync(other,f.work,f.asset,UUID.randomUUID().toString()));assertEquals(0,timing.calls.get());}
     @Test void simultaneousRequestsForSameAssetOnlyFetchOnce()throws Exception{

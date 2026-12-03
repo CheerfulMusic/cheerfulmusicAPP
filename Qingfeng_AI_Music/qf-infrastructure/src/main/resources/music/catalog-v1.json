@@ -1,10 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "groups": [
     {
       "id": "genre",
-      "zh": "音乐风格",
-      "en": "Music style",
+      "zh": "曲风",
+      "en": "Genre",
       "max": 2,
       "options": [
         {
@@ -141,7 +141,7 @@
         },
         {
           "id": "happy",
-          "zh": "开心",
+          "zh": "欢快",
           "en": "Happy",
           "prompt": "joyful optimistic mood"
         },
@@ -234,6 +234,44 @@
       ]
     },
     {
+      "id": "drumIntensity",
+      "zh": "鼓点力度",
+      "en": "Drum intensity",
+      "max": 1,
+      "options": [
+        {
+          "id": "none",
+          "zh": "无鼓",
+          "en": "No drums",
+          "prompt": "Keep the entire song drum-free and percussion-free. Let the selected instruments or vocal phrasing carry the pulse."
+        },
+        {
+          "id": "light",
+          "zh": "轻打击",
+          "en": "Light percussion",
+          "prompt": "Use sparse, soft percussion such as a shaker or finger snaps. Keep it in the background and avoid a full drum-kit groove."
+        },
+        {
+          "id": "defined",
+          "zh": "清晰鼓点",
+          "en": "Defined beat",
+          "prompt": "Use a clearly audible, steady kick, snare and hi-hat pattern at moderate intensity, with restrained fills."
+        },
+        {
+          "id": "driving",
+          "zh": "强劲鼓点",
+          "en": "Driving drums",
+          "prompt": "Use a full, driving drum groove with a firm kick and snare. Maintain a strong, continuous pulse."
+        },
+        {
+          "id": "heavy",
+          "zh": "重鼓冲击",
+          "en": "Hard-hitting drums",
+          "prompt": "Emphasize heavy drum accents with a deep kick, a forceful snare and strong low-end impact. Make the accented hits stand out."
+        }
+      ]
+    },
+    {
       "id": "tempo",
       "zh": "速度",
       "en": "Tempo",
@@ -241,21 +279,21 @@
       "options": [
         {
           "id": "slow",
-          "zh": "舒缓",
+          "zh": "慢速",
           "en": "Slow",
           "prompt": "slow tempo around 65-80 BPM"
         },
         {
           "id": "medium",
-          "zh": "适中",
-          "en": "Moderate",
+          "zh": "中速",
+          "en": "Mid-tempo",
           "prompt": "moderate tempo around 85-105 BPM"
         },
         {
           "id": "bright",
-          "zh": "轻快",
-          "en": "Upbeat",
-          "prompt": "upbeat tempo around 110-130 BPM"
+          "zh": "快速",
+          "en": "Fast",
+          "prompt": "fast tempo around 110-130 BPM"
         }
       ]
     },

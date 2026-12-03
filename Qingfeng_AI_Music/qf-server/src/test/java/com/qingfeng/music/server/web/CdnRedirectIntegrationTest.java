@@ -1,5 +1,7 @@
 package com.qingfeng.music.server.web;
 
+import com.qingfeng.music.server.download.DownloadEntitlements;
+
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
@@ -49,7 +51,7 @@ class CdnRedirectIntegrationTest {
     @Test void ossAudioIssues302WithNoStoreAndNoReferrerWithoutOpeningStream(){
         MediaApi media=mock(MediaApi.class);
         when(media.locate("creator-1","w1","a1")).thenReturn(audioRef("oss:"+ID+".mp3"));
-        ResponseEntity<Resource> response=new MediaController(media,signer(true)).audio(OWNER,"w1","a1",false);
+        ResponseEntity<Resource> response=new MediaController(media,signer(true),mock(DownloadEntitlements.class)).audio(OWNER,"w1","a1",false);
         assertEquals(HttpStatus.FOUND,response.getStatusCode());
         assertEquals("no-store",response.getHeaders().getCacheControl());
         assertEquals("no-referrer",response.getHeaders().getFirst("Referrer-Policy"));
@@ -58,11 +60,27 @@ class CdnRedirectIntegrationTest {
         verify(media,never()).open(anyString(),anyString(),anyString());
     }
 
+    @Test void privatePreviewKeepsOwnerChecksAtTheOriginWithCdnAndMemberPricingEnabled() {
+        var media = mock(MediaApi.class);
+        var downloads = mock(DownloadEntitlements.class);
+        when(downloads.memberPricing()).thenReturn(true);
+        when(media.open("creator-1","w1","a1")).thenReturn(content());
+        var controller = new MediaController(media, signer(true), downloads);
+        var response = controller.audio(OWNER,"w1","a1",false,"bytes=0-1");
+        assertEquals(HttpStatus.PARTIAL_CONTENT,response.getStatusCode());
+        assertNull(response.getHeaders().getLocation());
+        assertEquals("no-store",response.getHeaders().getCacheControl());
+        verify(media).open("creator-1","w1","a1");
+        verify(media,never()).locate(anyString(),anyString(),anyString());
+        verify(downloads).memberPricing();
+        verifyNoMoreInteractions(downloads);
+    }
+
     @Test void downloadAndLocalKeysFallBackToOriginalStreaming(){
         MediaApi media=mock(MediaApi.class);
         when(media.open("creator-1","w1","a1")).thenReturn(content());
         var downloads=mock(com.qingfeng.music.server.download.DownloadEntitlements.class);
-        when(downloads.verifiedOwner(OWNER)).thenReturn("creator-1");when(downloads.unlocked("creator-1","w1")).thenReturn(true);
+        when(downloads.verifiedOwner(OWNER)).thenReturn("creator-1");when(downloads.unlocked("creator-1","w1","a1")).thenReturn(true);
         MediaController controller=new MediaController(media,signer(true),downloads);
         ResponseEntity<Resource> download=controller.audio(OWNER,"w1","a1",true);
         assertEquals(HttpStatus.OK,download.getStatusCode());
@@ -81,7 +99,7 @@ class CdnRedirectIntegrationTest {
         MediaApi media=mock(MediaApi.class);
         when(media.open("creator-1","w1","a1")).thenReturn(content());
         when(media.locate("creator-1","w1","a1")).thenReturn(audioRef("oss:"+ID+".mp3"));
-        ResponseEntity<Resource> response=new MediaController(media,signer(false)).audio(OWNER,"w1","a1",false);
+        ResponseEntity<Resource> response=new MediaController(media,signer(false),mock(DownloadEntitlements.class)).audio(OWNER,"w1","a1",false);
         assertEquals(HttpStatus.OK,response.getStatusCode());
         assertNull(response.getHeaders().getLocation());
         // CDN 关闭时行为必须与改动前一致，不得额外触发授权与文件存在性检查。
@@ -136,7 +154,7 @@ class CdnRedirectIntegrationTest {
             12,"audio/wav","asset.wav",()->new ByteArrayInputStream(new byte[12])));
         var downloads=mock(com.qingfeng.music.server.download.DownloadEntitlements.class);
         when(downloads.verifiedOwner(OWNER)).thenReturn("creator-1");
-        when(downloads.unlocked("creator-1","w1")).thenReturn(true);
+        when(downloads.unlocked("creator-1","w1","a1")).thenReturn(true);
         var controller=new MediaController(media,signer(true),downloads);
         var download=controller.audio(OWNER,"w1","a1",true,null,"晚风/新版 · 版本 2");
         assertEquals("晚风_新版 · 版本 2.wav",download.getHeaders().getContentDisposition().getFilename());
@@ -147,7 +165,7 @@ class CdnRedirectIntegrationTest {
         DomainException denied=new DomainException("MEDIA_NOT_FOUND","音频不存在");
         when(media.locate("creator-1","w1","a1")).thenThrow(denied);
         when(media.open("creator-1","w1","a1")).thenThrow(denied);
-        assertThrows(DomainException.class,()->new MediaController(media,signer(true)).audio(OWNER,"w1","a1",false));
+        assertThrows(DomainException.class,()->new MediaController(media,signer(true),mock(DownloadEntitlements.class)).audio(OWNER,"w1","a1",false));
         verify(media).open("creator-1","w1","a1");
     }
 

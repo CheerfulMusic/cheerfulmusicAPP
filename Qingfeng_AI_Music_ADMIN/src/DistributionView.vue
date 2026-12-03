@@ -8,6 +8,7 @@ import { channelName as channel, channelNames } from './model'
 import DistributionSubmission from './DistributionSubmission.vue'
 import DistributionSubmissionDiff from './DistributionSubmissionDiff.vue'
 import DistributionLyricsDownload from './DistributionLyricsDownload.vue'
+import { AudioDownloadError, fetchAudioDownload } from './audio-download'
 
 const props = defineProps<{ client: OperationsClient; orderId?: string; initialStage?: DistributionStage | ''; initialPlatform?: string; canViewPayments: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -33,6 +34,7 @@ const selected = ref('')
 const error = ref('')
 const notice = ref('')
 const busy = ref(false)
+const downloading = ref<'wav' | 'mp3'>()
 let request = 0
 
 const stageNames: Record<DistributionStage, string> = {
@@ -42,7 +44,27 @@ const stageNames: Record<DistributionStage, string> = {
 const reviewNames: Record<Review, string> = { DRAFT: '待填资料', SUBMITTED: '待审核', NEEDS_CHANGES: '待补件', APPROVED: '已通过', REJECTED: '已驳回' }
 const progressNames: Record<Progress, string> = { WAITING_REVIEW: '待审核', CHECKING: '待投递', DELIVERED: '已送平台', LIVE: '已上架', FAILED: '平台失败' }
 const downloadFile = (url: string) => url.startsWith('/api/admin/') ? url + '&download=true' : url
-const downloadAudio = (url: string, format: 'wav' | 'mp3') => downloadFile(url) + '&format=' + format
+async function downloadAudio(url: string, format: 'wav' | 'mp3') {
+  if (downloading.value) return
+  downloading.value = format
+  error.value = ''
+  try {
+    const order = current.value
+    const title = order ? (order.draft?.title || order.recording.title) + '-v' + (order.recording.version ?? 1) : 'release-audio'
+    const file = await fetchAudioDownload(url, format, title)
+    const objectUrl = URL.createObjectURL(file.blob)
+    const anchor = document.createElement('a')
+    anchor.href = objectUrl
+    anchor.download = file.filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+  } catch (cause) {
+    if (cause instanceof AudioDownloadError && cause.status === 401) emit('expired')
+    else fail(cause, '音频下载失败，请重试。')
+  } finally { downloading.value = undefined }
+}
 const paymentNames: Record<string, string> = {
   PENDING: '待支付', SIMULATED_PAID: '模拟已付', PAID: '支付成功', CANCELLED: '已取消', FAILED: '支付失败',
   EXPIRED: '已过期', REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款',
@@ -289,8 +311,8 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
         </dl>
         <div v-if="current.audio" class="player"><audio :src="current.audio" controls preload="none" aria-label="试听送审录音" /></div>
         <div v-if="current.audio" class="actions">
-          <a class="button" :href="downloadAudio(current.audio, 'wav')" download>下载 WAV</a>
-          <a class="button" :href="downloadAudio(current.audio, 'mp3')" download>下载 MP3</a>
+          <button class="button" :disabled="!!downloading" @click="downloadAudio(current.audio, 'wav')">{{ downloading === 'wav' ? '正在准备 WAV…' : '下载 WAV' }}</button>
+          <button class="button" :disabled="!!downloading" @click="downloadAudio(current.audio, 'mp3')">{{ downloading === 'mp3' ? '正在准备 MP3…' : '下载 MP3' }}</button>
           <DistributionLyricsDownload v-if="current.submissionRevision" :client="client" :order-id="current.id"
             :submission="current.submissionRevision" @expired="emit('expired')" />
         </div>
@@ -351,8 +373,8 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
                   <a v-if="packageUrl" class="button" :href="packageUrl" download>下载发行包（ZIP）</a>
                 </div>
                 <div class="actions delivery-files">
-                  <a v-if="current.audio" class="link" :href="downloadAudio(current.audio, 'wav')" download>下载录音 WAV</a>
-                  <a v-if="current.audio" class="link" :href="downloadAudio(current.audio, 'mp3')" download>下载录音 MP3</a>
+                  <button v-if="current.audio" class="link" :disabled="!!downloading" @click="downloadAudio(current.audio, 'wav')">下载录音 WAV</button>
+                  <button v-if="current.audio" class="link" :disabled="!!downloading" @click="downloadAudio(current.audio, 'mp3')">下载录音 MP3</button>
                   <a v-if="current.cover" class="link" :href="downloadFile(current.cover)" download>单独下载封面</a>
                 </div>
               </details>

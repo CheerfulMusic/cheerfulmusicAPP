@@ -31,7 +31,25 @@ export type FrontPublication =
   | { status: 'loaded'; version: number; count: number; enabled: boolean }
   | { status: 'fallback' | 'invite-required' | 'unavailable' }
 
-export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean; canRedeemSummitRewards?: boolean }
+export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean; canRedeemSummitRewards?: boolean; canViewUserEntitlements?: boolean; canGrantUserCredits?: boolean; canGrantUserMembership?: boolean; canViewEntitlementAudit?: boolean }
+export type EntitlementKind = 'CREDITS' | 'MEMBERSHIP'
+export type EntitlementReason = 'OPERATIONS' | 'COMPENSATION' | 'EVENT' | 'OTHER'
+export type EntitlementInput = { kind: EntitlementKind; amount: number; plan: string | null; days: number; reason: EntitlementReason; note: string }
+export type EntitlementUser = { id: string; name: string; email: string | null; balance: number; downloadBalance: number; paidUntil: string | null
+  gift: { plan: string; startsAt: string; endsAt: string; active: boolean } | null
+  billing: { autoRenew: boolean; pending: boolean; blocked: boolean; message: string } }
+export type EntitlementPreview = { requestId: string; stateKey: string; input: EntitlementInput; user: EntitlementUser; balanceAfter: number; startsAt: string | null; endsAt: string | null }
+export type EntitlementOperation = { requestId: string; actorId: string; actorName: string; ownerId: string; kind: EntitlementKind; amount: number; plan: string | null; days: number
+  reason: EntitlementReason; note: string; balanceBefore: number; balanceAfter: number; startsAt: string | null; endsAt: string | null; createdAt: string }
+export type EntitlementGrant = { requestId: string; input: EntitlementInput; stateKey: string }
+export interface UserEntitlementsClient {
+  search(q: string, page: number): Promise<{ items: EntitlementUser[]; hasMore: boolean }>
+  detail(owner: string): Promise<EntitlementUser>
+  preview(owner: string, input: EntitlementInput): Promise<EntitlementPreview>
+  grant(owner: string, input: EntitlementGrant): Promise<EntitlementOperation>
+  receipt(owner: string, requestId: string): Promise<EntitlementOperation>
+  history(owner: string | undefined, page: number): Promise<{ items: EntitlementOperation[]; hasMore: boolean }>
+}
 export type SongMetricSource = 'RELEASE' | 'SHARE' | 'SAMPLE' | 'UPLOAD'
 export type SongCounts = { plays: number; likes: number }
 export type SongMetric = { source: SongMetricSource; id: string; title: string; ownerId: string | null; artist: string
@@ -148,6 +166,7 @@ export type PendingImageReview = {
   kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
 }
 export interface OperationsClient {
+  userEntitlements?: UserEntitlementsClient
   access?: AccessClient
   summitRewards?: {
     overview(): Promise<SummitRewardOverview>

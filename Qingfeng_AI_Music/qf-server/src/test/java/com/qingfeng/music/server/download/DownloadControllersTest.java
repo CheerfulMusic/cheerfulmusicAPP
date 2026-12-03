@@ -18,7 +18,7 @@ class DownloadControllersTest {
         when(grants.verifiedOwner(owner)).thenReturn("user");when(media.open("user","foreign","asset")).thenThrow(new DomainException("MEDIA_NOT_FOUND","missing"));
         var controller=new MediaController(media,mock(MediaCdnSigner.class),grants);
         assertThrows(DomainException.class,()->controller.unlockDownload(owner,"foreign","asset"));
-        verify(grants,never()).unlock(anyString(),anyString(),any());
+        verify(grants,never()).unlock(anyString(),anyString(),anyString(),any());
     }
     @Test void expiredGiftAndUnauthenticatedDownloadNeverInvokeCharge() {
         var sharing=mock(SharingApi.class);var grants=mock(DownloadEntitlements.class);var owner=new CreatorPrincipal("user");
@@ -27,6 +27,6 @@ class DownloadControllersTest {
         var controller=new GiftController(sharing,grants,shared);
         assertThrows(DomainException.class,()->controller.unlockDownload(owner,"expired"));
         assertThrows(DomainException.class,()->controller.audio("active",true,null,null));
-        verify(grants,never()).unlock(anyString(),anyString(),any());verify(sharing,never()).audio("expired");
+        verify(grants,never()).unlock(anyString(),anyString(),anyString(),any());verify(sharing,never()).audio("expired");
     }
 }

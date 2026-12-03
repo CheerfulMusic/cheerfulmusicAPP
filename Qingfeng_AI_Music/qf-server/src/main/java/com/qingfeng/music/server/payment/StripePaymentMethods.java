@@ -32,13 +32,15 @@ public final class StripePaymentMethods {
 
     private final List<PaymentCatalog.Package> usdPackages;
     private final List<Offer> wechatOffers;
+    private final boolean memberPacks;
     private final String businessCountry;
     private final boolean cardEnabled;
     private final boolean applePayEnabled;
     private final boolean wechatPayEnabled;
 
     public StripePaymentMethods(PaymentCatalog catalog, Environment environment) {
-        usdPackages = catalog.packages().stream().filter(pack -> "USD".equals(pack.currency())).toList();
+        memberPacks = catalog.memberPacksEnabled();
+        usdPackages = catalog.purchasePackages().stream().filter(pack -> "USD".equals(pack.currency())).toList();
         businessCountry = environment.getProperty("qingfeng.stripe.business-country", "GB")
             .trim().toUpperCase(Locale.ROOT);
         cardEnabled = environment.getProperty("qingfeng.stripe.payment-methods.card.enabled", Boolean.class, true);
@@ -47,6 +49,10 @@ public final class StripePaymentMethods {
 
         var offers = new ArrayList<Offer>();
         for (var pack : usdPackages) offers.add(wechatOffer(pack, pack.amount(), "USD"));
+        if (memberPacks) {
+            wechatOffers = List.copyOf(offers);
+            return;
+        }
         offers.add(new Offer(WECHAT_CNY_MINI_ID, "35 Credits", new BigDecimal("29.90"), "CNY", 35, "wechat_pay"));
         offers.add(cnyOffer(catalog, environment, "starter", "68.80"));
         offers.add(cnyOffer(catalog, environment, "standard", "178.80"));
@@ -109,7 +115,7 @@ public final class StripePaymentMethods {
     }
 
     private static boolean isWechatOffer(String packageId) {
-        return WECHAT_CNY_MINI_ID.equals(packageId) || packageId != null && WECHAT_OFFER.matcher(packageId).matches();
+        return WECHAT_CNY_MINI_ID.equals(packageId) || packageId != null && (WECHAT_OFFER.matcher(packageId).matches() || packageId.matches("member-pack-(100|200)-USD-wechat_pay"));
     }
 
     public Offer selectAcceptance(PaymentCatalog.Package pack,String method){
@@ -128,7 +134,7 @@ public final class StripePaymentMethods {
             : usdPackages.stream().map(pack -> new Offer(pack.id(), pack.title(), pack.amount(),
                 pack.currency(), pack.credits(), id)).toList();
         String reason = disabledReason(id, purchasingOpen);
-        List<String> displayedCurrencies = "wechat_pay".equals(id) ? WECHAT_CURRENCIES : List.of("USD");
+        List<String> displayedCurrencies = "wechat_pay".equals(id) && !memberPacks ? WECHAT_CURRENCIES : List.of("USD");
         var options = displayedCurrencies.stream().map(currency -> {
             boolean supported = currencies.contains(currency);
             String currencyReason = supported ? "" : currencies.isEmpty()
@@ -143,6 +149,7 @@ public final class StripePaymentMethods {
 
     private List<String> supportedCurrencies(String method) {
         if (!"wechat_pay".equals(method)) return List.of("USD");
+        if (memberPacks) return "US".equals(businessCountry) ? List.of("USD") : List.of();
         // These are the two account countries explicitly supported in this release.
         // Never infer that every country in Stripe's overall currency table accepts USD.
         return switch (businessCountry) {

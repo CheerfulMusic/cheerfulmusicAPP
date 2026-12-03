@@ -18,7 +18,7 @@ class PayPalCanaryControllerTest {
         var service=mock(PayPalPaymentService.class);
         var principal=new CreatorPrincipal("00000000-0000-0000-0000-000000000001");
         when(service.catalog(any())).thenReturn(Map.of("enabled",false));
-        when(service.create(anyString(),anyString())).thenReturn(Map.of("orderId","synthetic"));
+        when(service.create(anyString(),anyString(),nullable(String.class))).thenReturn(Map.of("orderId","synthetic"));
         var mvc=MockMvcBuilders.standaloneSetup(new PayPalPaymentController(service))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
         var prior=SecurityContextHolder.getContext();
@@ -30,10 +30,16 @@ class PayPalCanaryControllerTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(false));
             mvc.perform(post("/api/app/paypal/orders").contentType("application/json")
                 .content("{\"packageId\":\"starter-USD\",\"owner\":\"forged\"}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.orderId").value("synthetic"));
+            mvc.perform(post("/api/app/paypal/orders").contentType("application/json")
+                .content("""
+                    {"packageId":"member-pack-100-USD","periodRef":"selected-cycle","owner":"forged"}
+                    """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.orderId").value("synthetic"));
             verify(service).catalog(principal);
-            verify(service).create(principal.id(),"starter-USD");
-            verify(service,never()).create(eq("forged"),anyString());
+            verify(service).create(principal.id(),"starter-USD",null);
+            verify(service).create(principal.id(),"member-pack-100-USD","selected-cycle");
+            verify(service,never()).create(eq("forged"),anyString(),nullable(String.class));
         } finally {SecurityContextHolder.setContext(prior);}
     }
 }

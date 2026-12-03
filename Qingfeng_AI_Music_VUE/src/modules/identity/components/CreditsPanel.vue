@@ -87,7 +87,7 @@ async function load() {
         const unresolved = history.orders.filter(order => isPendingOrder(order.status))
         const pending = [...new Set([...unresolved.map(order => order.orderId), ...readPendingOrders(localStorage, creatorId, provider)])]
         const returned = provider === 'paypal' ? paypalReturn(window.location.search) : null
-        const returnedNeedsReview = history.orders.some(order => order.orderId === returned?.orderId && order.paymentReviewRequired)
+        const returnedNeedsReview = history.orders.some(order => order.orderId === returned?.orderId && (order.paymentReviewRequired || order.legacyReadOnly))
         if (returned && !returned.approved && pending.includes(returned.orderId) && currentCreatorId() === creatorId) {
           if (!returnedNeedsReview) {
             try { await requestJson(`${base}/${encodeURIComponent(returned.orderId)}/close`, 'POST', undefined, 30000) } catch { /* The following lookup is authoritative. */ }
@@ -107,9 +107,9 @@ async function load() {
         for (const id of pending) {
           const existing = unresolved.find(order => order.orderId === id)
           try {
-            const result = await requestJson<{orderId:string;status:string;credits:number;amount?:number;currency?:string;packageId?:string;paymentMethod?:Order['paymentMethod'];paymentReviewRequired?:boolean}>(`${base}/${encodeURIComponent(id)}`)
+            const result = await requestJson<Omit<Order,'provider'>>(`${base}/${encodeURIComponent(id)}`)
             if (currentCreatorId() !== creatorId || result.orderId !== id) throw new Error('Identity or order changed')
-            const updated: Order = {...existing, orderId:id, status:result.status as Order['status'], credits:result.credits, paymentReviewRequired:result.paymentReviewRequired ?? existing?.paymentReviewRequired, ...(result.amount !== undefined && result.currency ? {amount:result.amount,currency:result.currency} : {}), ...(result.packageId ? {packageId:result.packageId} : {}), ...(result.paymentMethod ? {paymentMethod:result.paymentMethod} : {}), provider}
+            const updated: Order = {...existing, ...result, provider}
             recent = mergeOrderHistory(recent, [updated])
             if (!isPendingOrder(updated.status)) { paid.push(id); if (result.status === 'PAID') paidAny = true }
             else stillPending = true
@@ -142,7 +142,7 @@ async function load() {
   finally { if (epoch === loadEpoch) loading.value = false }
 }
 async function retryPaypal(order: Order) {
-  if (isPreview || busy.value || order.provider !== 'paypal' || order.paymentReviewRequired) return
+  if (isPreview || busy.value || order.provider !== 'paypal' || order.paymentReviewRequired || order.legacyReadOnly) return
   const creatorId = currentCreatorId()
   if (!creatorId || !readPendingOrders(localStorage, creatorId, 'paypal-approved').includes(order.orderId)) return
   busy.value = true
@@ -155,7 +155,7 @@ async function retryPaypal(order: Order) {
 }
 const paypalReviewNotice = 'PayPal 订单待核对，请先查看付款记录。'
 async function resumePaypal(order: Order) {
-  if (isPreview || busy.value || order.provider !== 'paypal' || order.status !== 'PENDING' || order.paymentReviewRequired) return
+  if (isPreview || busy.value || order.provider !== 'paypal' || order.status !== 'PENDING' || order.paymentReviewRequired || order.legacyReadOnly) return
   const creatorId = currentCreatorId()
   if (!creatorId) return
   busy.value = true; error.value = ''; orderNotice.value = ''
@@ -213,21 +213,25 @@ async function cancelStripe(order: Order) {
   }
 }
 async function cancelPaypal(order: Order) {
-  if (isPreview || busy.value || order.provider !== 'paypal' || order.status !== 'PENDING' || order.paymentReviewRequired) return
+  if (isPreview || busy.value || order.provider !== 'paypal' || order.status !== 'PENDING' || order.cancellationRequested || order.legacyReadOnly) return
   const creatorId = currentCreatorId()
   if (!creatorId) return
   busy.value = true
   let failed = false
+  let acknowledged = false
   try {
-    const result = await requestJson<Pick<Order, 'orderId'|'status'>>(`app/paypal/orders/${encodeURIComponent(order.orderId)}/close`, 'POST', undefined, 30000)
-    if (result.orderId === order.orderId && result.status === 'PAID' && currentCreatorId() === creatorId) announceCreditsChanged()
+    const result = await requestJson<Pick<Order, 'orderId'|'status'|'cancellationRequested'>>(`app/paypal/orders/${encodeURIComponent(order.orderId)}/close`, 'POST', undefined, 30000)
+    if (currentCreatorId() !== creatorId || result.orderId !== order.orderId) throw new Error('Identity or order changed')
+    acknowledged = result.cancellationRequested === true
+    if (result.status === 'PAID') announceCreditsChanged()
   } catch { failed = true }
+  try { if (currentCreatorId() === creatorId) await load() }
   finally { busy.value = false }
-  if (currentCreatorId() === creatorId) await load()
   if (currentCreatorId() !== creatorId) return
   const current = recentOrders.value.find(item => item.provider === 'paypal' && item.orderId === order.orderId)
-  if (current?.paymentReviewRequired) orderNotice.value = paypalReviewNotice
-  else if (failed) orderNotice.value = '取消未成功，订单可能已授权或状态尚未确认；请刷新核对，勿重复付款。'
+  if (current?.cancellationRequested || (!current && acknowledged)) orderNotice.value = '取消申请已记录，正在核对 PayPal 付款状态。'
+  else if (failed && (!current || isPendingOrder(current.status))) orderNotice.value = '取消未成功，订单可能已授权或状态尚未确认；请刷新核对，勿重复付款。'
+  else if (current?.paymentReviewRequired) orderNotice.value = paypalReviewNotice
 }
 const previewPrice = (amount: number) => new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD' }).format(amount)
 function orderTime(value?: string) {
@@ -241,6 +245,7 @@ function orderBadge(order: Order) {
   if (order.status === 'PAID') return { label: '已完成', tone: 'paid' }
   if (order.status === 'CANCELLED') return { label: '已关闭', tone: 'closed' }
   if (order.status === 'FAILED') return { label: '支付失败', tone: 'closed' }
+  if (order.cancellationRequested) return { label: '取消待核对', tone: 'checking' }
   if (order.paymentReviewRequired) return { label: '待核对', tone: 'checking' }
   if (order.status === 'PENDING' && !(order.provider === 'paypal' && paypalApproved.value.includes(order.orderId))) return { label: '待支付', tone: 'due' }
   return { label: '确认中', tone: 'checking' }
@@ -299,13 +304,16 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
           <span>{{ t('订单') }}</span><span>{{ t('金额') }}</span><span>{{ t('状态') }}</span><span>{{ t('操作') }}</span>
         </div>
         <ul class="orders"><li v-for="order in visibleOrders" :key="orderKey(order)">
-          <div v-if="ordersOnly" class="order-title"><strong>{{ t('积分充值') }}</strong><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
-          <div v-else><strong>{{ t(order.paymentReviewRequired ? '待核对' : orderStatus(order.status)) }}</strong> · {{ providerName(order) }}<template v-if="order.credits != null"> · {{ order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
+          <div v-if="ordersOnly" class="order-title"><strong>{{ t(order.topupEndsAt ? '会员增量包' : '积分充值') }}</strong><span v-if="order.topupEndsAt">{{ t('积分到期时间') }} · {{ orderTime(order.topupEndsAt) }}</span><span v-if="order.lateTopupReceipt">{{ t(order.topupRefundStatus === 'REFUNDED' ? '已核实全额退款' : order.topupRefundStatus === 'PARTIAL' ? '已核实部分退款，剩余款项待核对' : '此款在原周期结束后确认，请凭订单号查询退款处理。') }}</span><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
+          <div v-else><strong>{{ t(order.paymentReviewRequired ? orderBadge(order).label : orderStatus(order.status)) }}</strong> · {{ providerName(order) }}<template v-if="order.credits != null"> · {{ order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
           <div v-if="ordersOnly || orderAmount(order)" class="order-amount"><span v-if="ordersOnly" class="order-mobile-label">{{ t('金额') }}</span>{{ orderAmount(order) || '—' }}<span v-if="order.paymentMethod==='wechat_pay' && !ordersOnly"> · {{ t('微信支付') }}</span></div>
           <div v-if="ordersOnly" class="order-badge" :data-tone="orderBadge(order).tone">{{ t(orderBadge(order).label) }}</div>
           <div v-else class="order-number">{{ t('订单号') }}：<code>{{ order.orderId }}</code></div>
           <div v-if="isPendingOrder(order.status) && order.provider === 'paypal'" class="order-actions">
-            <button v-if="order.paymentReviewRequired" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+            <template v-if="order.paymentReviewRequired || order.legacyReadOnly">
+              <button type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+              <button v-if="order.status === 'PENDING' && !order.cancellationRequested && !order.legacyReadOnly" type="button" class="order-action cancel-order" :disabled="busy" @click="cancelPaypal(order)">{{ t('申请取消') }}</button>
+            </template>
             <template v-else>
             <button v-if="paypalApproved.includes(order.orderId)" type="button" class="order-action primary" :disabled="busy" @click="retryPaypal(order)">{{ t('重新确认支付') }}</button>
             <button v-else-if="order.status === 'PENDING'" type="button" class="order-action primary" :disabled="busy" @click="resumePaypal(order)">{{ t('继续支付') }}</button>

@@ -5,7 +5,7 @@ import RechargePage from '../src/modules/identity/pages/RechargePage.vue'
 import { ensureCreator, resetCreatorSession } from '../src/shared/http/api-client'
 import { announceCreditsChanged } from '../src/shared/identity/credit-balance'
 import { setLocale } from '../src/shared/i18n'
-import { readPendingOrders } from '../src/modules/identity/model/payment-orders'
+import { readPendingOrders, savePendingOrders } from '../src/modules/identity/model/payment-orders'
 import { saveRechargePreference } from '../src/modules/identity/model/recharge-experience'
 import { preparePaypalCheckout } from '../src/modules/identity/api/paypal-sdk'
 
@@ -19,12 +19,14 @@ const usd=[100,300,700].map((credits,i)=>({id:['starter','standard','plus'][i]+'
 let app: App | undefined
 let state:string, verified:string|undefined, cancelResult:string, resumeResult:Record<string,unknown>, otherPending:boolean, offline:boolean, owner:string, balance:number
 let calls:string[], submitted:unknown[]
+let packMode: 'off' | 'member' | 'expired'
 let paypalEnabled:boolean, verifiedId:string
 let captureStatus:string, captureEffect:(()=>Promise<void>)|undefined
 const response=(value:unknown)=>new Response(JSON.stringify(value),{status:200})
 const drain=async()=>{for(let i=0;i<10;i++){await new Promise(resolve=>setTimeout(resolve,0));await nextTick()}}
 beforeEach(()=>{
   resetCreatorSession();localStorage.clear();sessionStorage.clear();setLocale('zh-CN')
+  packMode='off'
   state='';verified=undefined;cancelResult='CANCELLED';resumeResult={orderId:id,status:'CHECKOUT',checkoutUrl:'https://untrusted.example/pay'};otherPending=false;offline=false;owner='recovery-owner';balance=100;calls=[];submitted=[]
   paypalEnabled=false;verifiedId=id;vi.mocked(preparePaypalCheckout).mockResolvedValue(null)
   captureStatus='PAID';captureEffect=undefined
@@ -33,6 +35,19 @@ beforeEach(()=>{
     if(path==='public/csrf')return response({token:'csrf'})
     if(path==='public/session')return response({creatorId:owner})
     if(path==='app/credits')return response({enabled:true,balance,musicCost:5})
+    if(path==='app/stripe/membership')return response({available:false,plans:[]})
+    if((path==='app/stripe/catalog' || path==='app/paypal/catalog') && packMode!=='off') {
+      const offers=[100,200].map(credits=>({id:`member-pack-${credits}-USD`,title:'Member credit pack',amount:credits*0.13,currency:'USD',credits}))
+      const enabled=packMode==='member'
+      if(path==='app/paypal/catalog')return response({enabled:enabled&&paypalEnabled,memberPacks:true,packages:offers,
+        topupPeriod:enabled?{reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T10:00:00Z',canBuy:true}:undefined})
+      return response({enabled,memberPacks:true,packages:offers,topupPeriod:enabled?{
+        reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T09:29:00Z',canBuy:true
+      }:undefined,paymentMethods:(['card','apple_pay','wechat_pay'] as const).map(kind=>({
+        id:kind,enabled:enabled&&kind==='card',reason:'',currencies:['USD'],currencyOptions:[{currency:'USD',enabled:true,reason:''}],
+        packages:offers,requiresCompatibleDevice:kind==='apple_pay'
+      }))})
+    }
     if(path==='app/stripe/catalog')return response({enabled:true,packages:usd,paymentMethods:(['card','apple_pay','wechat_pay'] as const).map(kind=>({id:kind,enabled:kind!=='wechat_pay',reason:kind==='wechat_pay'?'METHOD_DISABLED':'',currencies:['USD'],currencyOptions:[{currency:'USD',enabled:true,reason:''}],packages:usd,requiresCompatibleDevice:kind==='apple_pay'}))})
     if(path==='app/paypal/catalog')return response({enabled:paypalEnabled,packages:paypalEnabled?usd:[]})
     if(path==='app/paypal/sdk-config')return response({enabled:true,clientId:'public-client-id',environment:'production'})
@@ -253,5 +268,86 @@ it('provides the same recovery and camera instructions in English',async()=>{
   const root=await mount();await choose(root,'apple_pay')
   expect(root.querySelector('[data-testid="apple-pay-compatibility"]')?.textContent).toContain('built-in Camera')
   expect(root.querySelector('.close-payment')?.textContent).toContain('Close this unpaid order')
+  expect(submitted).toEqual([])
+})
+
+it('shows only the two member packs and submits the period displayed before purchase',async()=>{
+  packMode='member'
+  const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  const root=await mount()
+  const offers=root.querySelectorAll<HTMLButtonElement>('.plan')
+  expect(offers).toHaveLength(2)
+  expect(offers[0]!.textContent).toContain('$13.00')
+  expect(offers[1]!.textContent).toContain('$26.00')
+  expect(root.querySelector('[data-testid="member-pack-period"]')?.textContent).toContain('2099')
+  offers[1]!.click();await nextTick()
+  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  pay.click();await drain()
+  expect(submitted).toEqual([])
+  pay.click();await drain()
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('200 积分'))
+  expect(submitted).toEqual([{packageId:'member-pack-200-USD',paymentMethod:'card',periodRef:'original-invoice'}])
+})
+
+it('shows the membership requirement without opening checkout for an expired account',async()=>{
+  packMode='expired'
+  const root=await mount()
+  expect(root.querySelector('[data-testid="member-pack-period"]')?.textContent).toContain('仅有效月会员')
+  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  expect(pay.disabled).toBe(true)
+  pay.click();await drain()
+  expect(submitted).toEqual([])
+})
+
+it.each([true,false])('keeps PayPal member prices visible when the Stripe quote fails (schema ready %s)',async ready=>{
+  const original=globalThis.fetch
+  const offers=[{id:'member-pack-100-USD',title:'100 credits',credits:100,amount:13,currency:'USD'},
+                {id:'member-pack-200-USD',title:'200 credits',credits:200,amount:26,currency:'USD'}]
+  vi.stubGlobal('fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+    if(String(input).endsWith('/stripe/catalog'))return new Response('{}',{status:503})
+    if(String(input).endsWith('/paypal/catalog'))return response({memberPacks:true,memberPackSchemaReady:ready,enabled:false,packages:offers})
+    return original(input,init)
+  })
+  const root=await mount()
+  expect(Array.from(root.querySelectorAll('.plan-price'),card=>card.textContent)).toEqual(['$13.00','$26.00'])
+  const note=root.querySelector('[data-testid="member-pack-period"]')!.textContent
+  expect(note).toContain(ready?'当前支付方式的报价暂不可用':'增量包暂未开放购买')
+  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  expect(pay.disabled).toBe(true)
+  pay.click();await drain()
+  expect(submitted).toEqual([])
+})
+
+it.each(['member','expired'] as const)('clears a confirmed cancelled PayPal order and refreshes %s checkout',async current=>{
+  packMode='member';paypalEnabled=true;captureStatus='CANCELLED'
+  captureEffect=async()=>{packMode=current}
+  const root=await mount();await choose(root,'paypal');await drain()
+  for (const provider of ['paypal','paypal-approved']) savePendingOrders(localStorage,owner,[id],provider)
+  const before=calls.filter(call=>call==='GET app/paypal/catalog').length
+  const approval=vi.mocked(preparePaypalCheckout).mock.calls[0]![1].onApproved
+  await approval(id);await drain()
+  expect(root.textContent).toContain('订单已关闭，本次未扣款')
+  expect(root.textContent).not.toContain('付款正在核对')
+  expect(calls.filter(call=>call==='GET app/paypal/catalog').length).toBeGreaterThan(before)
+  expect(root.querySelector<HTMLButtonElement>('button.pay-button')!.disabled).toBe(current==='expired')
+  for (const provider of ['paypal','paypal-approved']) expect(readPendingOrders(localStorage,owner,provider)).toEqual([])
+  expect(announceCreditsChanged).not.toHaveBeenCalled()
+})
+
+it('refreshes the period and pending orders after the server rejects a stale quote',async()=>{
+  packMode='member'
+  vi.spyOn(window,'confirm').mockReturnValue(true)
+  const root=await mount()
+  const original=globalThis.fetch
+  const before=calls.filter(call=>call==='GET app/stripe/catalog').length
+  vi.stubGlobal('fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+    if(String(input).endsWith('/app/stripe/orders') && init?.method==='POST') {
+      return new Response(JSON.stringify({message:'period changed'}),{status:409})
+    }
+    return original(input,init)
+  })
+  root.querySelector<HTMLButtonElement>('button.pay-button')!.click();await drain()
+  expect(calls.filter(call=>call==='GET app/stripe/catalog')).toHaveLength(before+1)
+  expect(root.querySelector('[role="alert"]')?.textContent).toContain('已刷新会员周期和订单')
   expect(submitted).toEqual([])
 })

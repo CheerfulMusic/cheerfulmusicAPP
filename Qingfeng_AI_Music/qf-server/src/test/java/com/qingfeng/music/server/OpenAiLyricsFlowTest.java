@@ -43,11 +43,13 @@ class OpenAiLyricsFlowTest {
         String output;
         String instructions;
         String previousLyrics;
+        Direction direction;
         public boolean isConfigured(){return true;}
         public String source(){return "OPENAI";}
         public Draft write(WorkApi.Work work,String language,String instructions,String previousLyrics,Direction direction){
             this.instructions=instructions;
             this.previousLyrics=previousLyrics;
+            this.direction=direction;
             return write(work,language);
         }
         public Draft write(WorkApi.Work work,String language){
@@ -89,6 +91,22 @@ class OpenAiLyricsFlowTest {
     LyricsWriter customWriter;
 
     static LyricsWriter offlineCustomWriter(){return new FallbackLyricsWriter(CUSTOM_GPT,CUSTOM_QWEN);}
+
+    @Autowired com.qingfeng.music.settings.MusicSettings musicSettings;
+
+    @Test void customWriterReceivesDrumFreeDirectionAndExclusions() {
+        String owner = identity.create().creatorId();
+        var work = works.create(owner, new WorkApi.Draft("", "", "送别之后的回忆", "", "民谣", ""));
+        var preferences = new com.qingfeng.music.settings.MusicSettings.Preferences(1, null,
+            java.util.Map.of("drumIntensity", List.of("none"), "tempo", List.of("bright")), "MALE", "", "");
+        var saved = musicSettings.save(owner, work.id(), work.version(), preferences);
+        controller.compose(new CreatorPrincipal(owner), work.id(),
+            new ComposeRequest(saved.work().version(), UUID.randomUUID().toString(), "zh-CN", "", null, null, false));
+        assertTrue(CUSTOM_GPT.direction.style().contains("percussion-free"));
+        assertTrue(CUSTOM_GPT.direction.style().contains("110-130 BPM"));
+        assertEquals("drums, percussion", CUSTOM_GPT.direction.exclusions());
+        assertEquals("MALE", CUSTOM_GPT.direction.vocalGender());
+    }
 
     @Test void successfulCustomCreationAndRegenerationUseOpenAi(){
         String owner=identity.create().creatorId();

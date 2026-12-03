@@ -11,7 +11,42 @@ import org.springframework.web.bind.annotation.*;
 public class StripePaymentController {
     private final StripePaymentService payments;
     public StripePaymentController(StripePaymentService payments) { this.payments=payments; }
-    public record OrderRequest(String packageId,String paymentMethod) {}
+    @org.springframework.beans.factory.annotation.Autowired private StripeMemberships memberships;
+
+    @GetMapping("/api/app/stripe/membership")
+    public Map<String,Object> membership(@AuthenticationPrincipal CreatorPrincipal creator) {
+        return memberships.status(creator,payments.membershipSalesAllowed(creator));
+    }
+
+    public record SubscriptionRequest(String plan) {}
+
+    @PostMapping("/api/app/stripe/membership/checkout")
+    public Map<String,String> subscribe(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody SubscriptionRequest request) {
+        if (!payments.membershipSalesAllowed(creator))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+        return memberships.create(creator,request.plan());
+    }
+
+    @PostMapping("/api/app/stripe/membership/stop-renewal")
+    public Map<String,Object> stopRenewal(@AuthenticationPrincipal CreatorPrincipal creator) {
+        memberships.cancel(creator);
+        return memberships.status(creator,payments.membershipSalesAllowed(creator));
+    }
+
+    @PostMapping("/api/app/stripe/membership/checkout/{id}/cancel")
+    public Map<String,Object> cancelCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id) {
+        boolean cancelled=memberships.cancelCheckout(creator,id);
+        return Map.of("cancelled",cancelled,"membership",memberships.status(creator,payments.membershipSalesAllowed(creator)));
+    }
+
+    @PostMapping("/api/app/stripe/membership/payment-page")
+    public Map<String,String> paymentPage(@AuthenticationPrincipal CreatorPrincipal creator) {
+        return memberships.paymentPage(creator);
+    }
+
+    public record OrderRequest(String packageId,String paymentMethod,String periodRef) {
+        public OrderRequest(String packageId,String paymentMethod) { this(packageId,paymentMethod,null); }
+    }
 
     @GetMapping("/api/app/stripe/catalog")
     public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.catalog(creator); }
@@ -20,7 +55,7 @@ public class StripePaymentController {
 
     @PostMapping("/api/app/stripe/orders")
     public Map<String,Object> create(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody OrderRequest request) {
-        return payments.create(creator,request.packageId(),request.paymentMethod());
+        return payments.create(creator,request.packageId(),request.paymentMethod(),request.periodRef());
     }
 
     @GetMapping("/api/app/stripe/orders")

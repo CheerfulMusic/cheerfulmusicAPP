@@ -16,11 +16,17 @@ public final class PlaybackLyricsService {
     private final LyricsTimingProvider provider;
     private final boolean enabled;
     private final Queue queue;
+    private final java.util.function.BiConsumer<String,String> adjustmentAccess;
     public PlaybackLyricsService(MediaApi media,PlaybackLyricsRepository repository,LyricsTimingProvider provider,boolean enabled){
         this(media,repository,provider,enabled,(owner,source,key)->false);
     }
     public PlaybackLyricsService(MediaApi media,PlaybackLyricsRepository repository,LyricsTimingProvider provider,boolean enabled,Queue queue){
+        this(media,repository,provider,enabled,queue,(owner,work)->{});
+    }
+    public PlaybackLyricsService(MediaApi media,PlaybackLyricsRepository repository,LyricsTimingProvider provider,
+                                 boolean enabled,Queue queue,java.util.function.BiConsumer<String,String> adjustmentAccess){
         this.media=media;this.repository=repository;this.provider=provider;this.enabled=enabled;this.queue=queue;
+        this.adjustmentAccess=adjustmentAccess;
     }
     public PlaybackLyrics.Snapshot get(String owner,String work,String asset){
         media.get(owner,work,asset);
@@ -34,6 +40,7 @@ public final class PlaybackLyricsService {
         return new PlaybackLyrics.Snapshot(state,source.lyrics()==null?"":source.lyrics(),lines,available);
     }
     public PlaybackLyrics.Snapshot sync(String owner,String work,String asset,String key){
+        adjustmentAccess.accept(owner,work);
         var snapshot=get(owner,work,asset);
         if(key==null||!key.matches("[0-9a-fA-F-]{36}"))throw new DomainException("INVALID_REQUEST_KEY","请提供有效的请求标识");
         if(snapshot.status().equals("READY"))return snapshot;

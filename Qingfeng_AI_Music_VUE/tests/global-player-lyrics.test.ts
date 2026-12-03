@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App } from 'vue'
 import GlobalPlayer from '../src/shared/player/GlobalPlayer.vue'
+import { updateMusicMembership } from '../src/shared/identity/music-membership'
 import type { PlaybackLyrics } from '../src/modules/works/api/detail'
 import { lyricsSource } from '../src/shared/player/current-lyrics'
 import discoverMedia from '../src/modules/artist/model/discover-media.json'
@@ -27,7 +28,7 @@ beforeEach(() => {
     volume: 0.6, muted: false, hasQueue: true, repeatMode: 'default', setRepeatMode: vi.fn(), toggle: vi.fn(), next: vi.fn(), seek: vi.fn(), close: vi.fn(), setVolume: vi.fn(), toggleMute: vi.fn() })
   api.get.mockResolvedValue(snapshot()); api.public.mockResolvedValue(snapshot()); api.sync.mockResolvedValue(snapshot())
 })
-afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks() })
+afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; updateMusicMembership(false); vi.useRealTimers(); vi.restoreAllMocks() })
 it('keeps Discover lyrics in the same publication scope as the audio', () => {
   expect(lyricsSource('/api/public/discover/songs/release/4/audio')).toEqual({
     kind: 'public', path: 'public/discover/songs/release/4/lyrics',
@@ -59,6 +60,15 @@ it('syncs an owner asset once only after playback and shares the existing reques
   expect(api.sync).not.toHaveBeenCalled(); player.playing = true; await flush()
   expect(api.sync).toHaveBeenCalledTimes(1); expect(api.sync.mock.calls[0]![2]).toBe(sessionStorage.getItem('qingfeng.lyrics.timing:one'))
   player.playing = false; await flush(); player.playing = true; await flush(); expect(api.sync).toHaveBeenCalledTimes(1)
+})
+it('reads owner lyrics without starting a sync job when membership expires before playback', async () => {
+  api.get.mockResolvedValue(snapshot('NOT_REQUESTED', true))
+  player.playing = false
+  mount(); await flush()
+  updateMusicMembership(true, null)
+  player.playing = true; await flush()
+  expect(api.get).toHaveBeenCalledWith('work', 'one')
+  expect(api.sync).not.toHaveBeenCalled()
 })
 it('unknown outcomes are read again but never re-submitted and polling stops on close', async () => {
   api.get.mockResolvedValue(snapshot('NOT_REQUESTED', true)); api.sync.mockResolvedValue(snapshot('UNKNOWN', true))

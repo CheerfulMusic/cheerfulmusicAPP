@@ -171,7 +171,8 @@ class PayPalReconciliationLoggingTest {
             service.reconcileOrders();
             assertDelay(pending, 86400);
             assertDelay(cancelled, 86400);
-            for (String id : new String[]{recent, other404, transientError, withCapture}) {
+            assertDelay(other404, 86400);
+            for (String id : new String[]{recent, transientError, withCapture}) {
                 assertDelay(id, 300);
             }
             assertEquals("PENDING", service.row(owner, pending).get("status"));
@@ -183,14 +184,16 @@ class PayPalReconciliationLoggingTest {
             service.reconcileOrders();
             verify(gateway).retrieve("OLDPENDING");
             verify(gateway).retrieve("OLDCANCELLED");
-            for (String remote : new String[]{"RECENT", "PLAIN404", "SERVERERROR", "HASCAPTURE"}) {
+            verify(gateway).retrieve("PLAIN404");
+            for (String remote : new String[]{"RECENT", "SERVERERROR", "HASCAPTURE"}) {
                 verify(gateway, times(2)).retrieve(remote);
             }
-            db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(HOUR,-24,reconcile_after) WHERE id IN (?,?)",
-                    pending, cancelled);
+            db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(HOUR,-24,reconcile_after) WHERE id IN (?,?,?)",
+                    pending, cancelled, other404);
             service.reconcileOrders();
             verify(gateway, times(2)).retrieve("OLDPENDING");
             verify(gateway, times(2)).retrieve("OLDCANCELLED");
+            verify(gateway, times(2)).retrieve("PLAIN404");
             verify(gateway, never()).capture(anyString(), anyString());
             verifyNoInteractions(ledger);
         }

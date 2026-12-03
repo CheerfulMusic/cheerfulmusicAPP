@@ -26,6 +26,7 @@ public class SharedDownloadGrants {
     private record Share(String work,String asset,String title){}
     public List<Item> list(String owner){return db.query("SELECT id,title,work_id,asset_id FROM shared_download_entitlement WHERE owner_id=? ORDER BY created_at DESC,id",(r,n)->new Item(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),owner);}
     public MediaApi.Content content(String owner,String id){
+        downloads.requireMember(owner);
         var rows=db.query("SELECT work_id,asset_id FROM shared_download_entitlement WHERE owner_id=? AND id=?",(r,n)->new String[]{r.getString(1),r.getString(2)},owner,id);
         if(rows.isEmpty())throw unavailable();
         return media.content(rows.get(0)[0],rows.get(0)[1]);
@@ -35,21 +36,24 @@ public class SharedDownloadGrants {
         if(ids.isEmpty())throw unavailable();return content(owner,ids.get(0));
     }
     public boolean assetUnlocked(String owner,String token){
+        downloads.requireMember(owner);
         Integer n=db.queryForObject("SELECT COUNT(*) FROM share_link s JOIN shared_download_entitlement e ON e.work_id=s.work_id AND e.asset_id=s.asset_id WHERE s.token_hash=? AND e.owner_id=?",Integer.class,hash(token),owner);
         return n!=null&&n>0;
     }
     public long price(String owner,String token){
         var shares=find(token,false);if(shares.isEmpty())throw unavailable();
-        return downloads.unlocked(owner,shares.get(0).work())?0:DownloadEntitlements.PRICE;
+        return downloads.unlocked(owner,shares.get(0).work(),shares.get(0).asset())?0:downloads.price();
     }
     public void unlock(String owner,String token){
         tx.executeWithoutResult(status->{
             // Buyer creator -> work -> share, matching WorkService.delete's work-before-share order.
             if(db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).isEmpty())throw unavailable();
+            downloads.requireMember(owner);
             var shares=find(token,true);if(shares.isEmpty())throw unavailable();Share share=shares.get(0);
+            if(assetUnlocked(owner,token))return;
             MediaApi.Content content=media.content(share.work(),share.asset());
             // Ledger debit and durable entitlement participate in this same transaction.
-            downloads.unlock(owner,share.work(),content);
+            downloads.unlock(owner,share.work(),share.asset(),content);
             Integer present=db.queryForObject("SELECT COUNT(*) FROM shared_download_entitlement WHERE owner_id=? AND work_id=? AND asset_id=?",Integer.class,owner,share.work(),share.asset());
             if(present==null||present==0)db.update("INSERT INTO shared_download_entitlement(id,owner_id,work_id,asset_id,title,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)",UUID.randomUUID().toString(),owner,share.work(),share.asset(),share.title());
         });

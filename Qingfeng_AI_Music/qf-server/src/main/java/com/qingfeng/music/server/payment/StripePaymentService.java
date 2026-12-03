@@ -32,6 +32,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private final TransactionTemplate tx;
     private final CreditsLedger ledger;
     private final PaymentCatalog catalog;
+    private final MemberPackOrders packs;
     private final StripePaymentMethods paymentMethods;
     private final PaymentAcceptanceOffers acceptanceOffers;
     private final StripeCheckoutGateway gateway;
@@ -39,6 +40,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private final PaymentInbox inbox;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DistributionPayments distributionPayments;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private StripeMemberships memberships;
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -65,6 +68,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
                                 PaymentCatalog catalog, StripeCheckoutGateway gateway, ObjectMapper json, PaymentInbox inbox,
                                 org.springframework.core.env.Environment environment) {
         this.db=db; this.tx=tx; this.ledger=ledger; this.catalog=catalog; this.gateway=gateway; this.json=json; this.inbox=inbox;
+        this.packs=new MemberPackOrders(db,ledger);
         this.paymentMethods=new StripePaymentMethods(catalog,environment);
         this.acceptanceOffers=new PaymentAcceptanceOffers(environment);
     }
@@ -134,6 +138,19 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         boolean open=schemaReady() && purchaseAllowed(creator);
         var methods=paymentMethods.catalog(open);
         boolean privateAcceptance=creator!=null&&acceptanceOffers.exclusiveFor(creator.id(),acceptingNewOrders);
+        if (catalog.memberPacksEnabled()) {
+            boolean schemaReady = packs.schemaReady();
+            var quote = schemaReady ? packs.quote(creator == null ? null : creator.id(), MemberPackOrders.STRIPE_WINDOW) : null;
+            boolean canBuy = open && !privateAcceptance && quote != null && quote.canBuy();
+            var result = new LinkedHashMap<String,Object>();
+            result.put("memberPacks",true);
+            result.put("memberPackSchemaReady",schemaReady);
+            result.put("enabled",canBuy);
+            result.put("packages",catalog.purchasePackages().stream().map(PaymentCatalog.Package::asMap).toList());
+            result.put("paymentMethods",paymentMethods.catalog(canBuy));
+            if (quote != null) result.put("topupPeriod",quote);
+            return result;
+        }
         if(open&&privateAcceptance){
             methods=methods.stream().map(method->{
                 String channel=(String)method.get("id");
@@ -153,6 +170,11 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     /** Internal first-payment verification uses authenticated principals, never a request owner field. */
+    boolean membershipSalesAllowed(CreatorPrincipal creator) {
+        return creator!=null && purchaseAllowed(creator)
+                && !acceptanceOffers.exclusiveFor(creator.id(),acceptingNewOrders) && schemaReady();
+    }
+
     private boolean purchaseAllowed(CreatorPrincipal creator) {
         if(acceptingNewOrders)return true;
         if(creator==null||creator.id()==null||canaryOwnerIds==null||canaryOwnerIds.isBlank())return false;
@@ -167,8 +189,17 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> create(CreatorPrincipal creator, String packageId,String paymentMethod) {
+        return create(creator,packageId,paymentMethod,null);
+    }
+
+    public Map<String,Object> create(CreatorPrincipal creator, String packageId,String paymentMethod,String periodRef) {
         if (!schemaReady() || !purchaseAllowed(creator)) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Stripe 充值暂未开放");
         if(creator==null||creator.id()==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (catalog.memberPacksEnabled()) {
+            if (!PaymentCatalog.isMemberPack(packageId)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择会员增量包");
+            packs.requireSchema();
+            packs.requireQuote(creator.id(),periodRef,MemberPackOrders.STRIPE_WINDOW);
+        }
         if(acceptanceOffers.exclusiveFor(creator.id(),acceptingNewOrders)&&!PaymentAcceptanceOffers.isAcceptance(packageId))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"PAYMENT_ACCEPTANCE_PRIVATE_SKU_REQUIRED");
         var offer=PaymentAcceptanceOffers.isAcceptance(packageId)
@@ -177,15 +208,17 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         gateway.verifyNewPurchase(StripePaymentMethods.checkoutMethodForStoredOffer(offer.id()),offer.currency());
         var selected=new PaymentCatalog.Package(offer.id(),offer.title(),offer.amount(),offer.currency(),offer.credits());
         String id=UUID.randomUUID().toString();
-        reserve(creator.id(),id,selected);
+        reserve(creator.id(),id,selected,periodRef);
         return createOrResume(creator.id(),id);
     }
 
-    private void reserve(String owner,String id,PaymentCatalog.Package pack) {
+    private void reserve(String owner,String id,PaymentCatalog.Package pack,String periodRef) {
         tx.executeWithoutResult(s->{
             if(db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-            Integer identities=db.queryForObject("SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?) + (SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)",Integer.class,owner,owner);
-            if(identities==null||identities==0) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"请先登录账号");
+            if (!PaymentCatalog.isMemberPack(pack.id())) {
+                Integer identities=db.queryForObject("SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?) + (SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)",Integer.class,owner,owner);
+                if(identities==null||identities==0) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"请先登录账号");
+            }
             acceptanceOffers.requireReservation(db,owner,pack.id(),provider());
             Integer pending;
             if(legacyOrdersReadOnly){
@@ -196,6 +229,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             if(pending!=null&&pending>0) throw new ResponseStatusException(HttpStatus.CONFLICT,"已有待核对订单，请先查看订单状态");
             db.update("INSERT INTO payment_order(id,creator_id,package_id,amount,currency,credits,status,created_at,provider) VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP(6),?)",
                 id,owner,pack.id(),pack.amount(),pack.currency(),pack.credits(),"CREATING",gateway.provider());
+            if (PaymentCatalog.isMemberPack(pack.id())) packs.reserve(owner,id,periodRef,MemberPackOrders.STRIPE_WINDOW);
             // Capture the original merchant and financial snapshot before any remote POST.
             // This joins the order transaction, so no order can lose its recovery pointer.
             enqueueOrderReconciliation(db.queryForMap("SELECT * FROM payment_order WHERE id=? AND provider=?",id,provider()),true);
@@ -203,9 +237,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     private Map<String,Object> createOrResume(String owner,String id) {
-        var row=ownedOrder(owner,id);
+        var row=checkExpiredUnlinkedPack(ownedOrder(owner,id));
         String status=(String)row.get("status");
-        if ("PAID".equals(status)) return orderView(id,row);
+        if ("PAID".equals(status) || (MemberPackOrders.isPack(row) && "CANCELLED".equals(status))) return orderView(id,row);
         if (!Set.of("CREATING","PENDING").contains(status)) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已结束或需要人工核对");
         String sessionId=(String)row.get("provider_link_id");
         JsonNode session;
@@ -218,9 +252,18 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             try {
                 String method=StripePaymentMethods.checkoutMethodForStoredOffer((String)row.get("package_id"));
                 // Preserve the original card API and its exact idempotency request for legacy orders.
-                session="card".equals(method)
-                    ?gateway.createSession(id,"Qingfeng music credits",(BigDecimal)row.get("amount"),(String)row.get("currency"))
-                    :gateway.createSession(id,"Qingfeng music credits",(BigDecimal)row.get("amount"),(String)row.get("currency"),method);
+                if (MemberPackOrders.isPack(row)) {
+                    long deadline = MemberPackOrders.checkoutDeadline(row);
+                    if (!packs.payable(row) || deadline < Instant.now().plusSeconds(1800).getEpochSecond())
+                        throw new ResponseStatusException(HttpStatus.CONFLICT,"此订单付款时间已结束，请刷新订单状态");
+                    String title = row.get("credits") + " membership credits (expires " + MemberPackOrders.end(row) + ")";
+                    session = gateway.createPackSession(id,title,(BigDecimal)row.get("amount"),(String)row.get("currency"),
+                            method,(String)row.get("topup_period_ref"),deadline);
+                } else {
+                    session="card".equals(method)
+                        ?gateway.createSession(id,"Qingfeng music credits",(BigDecimal)row.get("amount"),(String)row.get("currency"))
+                        :gateway.createSession(id,"Qingfeng music credits",(BigDecimal)row.get("amount"),(String)row.get("currency"),method);
+                }
             } catch (StripeCheckoutGateway.StripeRemoteException failure) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"支付创建结果待核对，请勿重复下单");
             }
@@ -239,7 +282,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         row=ownedOrder(owner,id);
         if ("PAID".equals(row.get("status"))) return orderView(id,row);
         String url=text(session.path("url"));
-        if ("open".equals(text(session.path("status")))&&trustedCheckoutUrl(url))
+        if ("open".equals(text(session.path("status")))&&trustedCheckoutUrl(url)&&packs.payable(row))
             return Map.of("orderId",id,"status",row.get("status"),"checkoutUrl",url);
         if ("expired".equals(text(session.path("status")))) {
             db.update("UPDATE payment_order SET status='CANCELLED' WHERE id=? AND provider=? AND status IN ('CREATING','PENDING')",id,gateway.provider());
@@ -249,7 +292,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> order(CreatorPrincipal creator,String id) {
-        var row=ownedOrder(creator.id(),id);
+        var row=checkExpiredUnlinkedPack(ownedOrder(creator.id(),id));
         String session=(String)row.get("provider_link_id");
         if (session!=null && !"PAID".equals(row.get("status"))) {
             try { settleIfPaid(id,session,gateway.retrieveSession(session)); }
@@ -267,8 +310,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     /** Cancellation closes Checkout, never refunds money or deletes financial history. */
     public Map<String,Object> cancel(CreatorPrincipal creator,String id) {
         String owner=creator.id();
-        var row=ownedOrder(owner,id); // ownership before any supplier operation
-        if ("PAID".equals(row.get("status"))) return orderView(id,row);
+        var row=checkExpiredUnlinkedPack(ownedOrder(owner,id));
+        if ("PAID".equals(row.get("status")) || ("CANCELLED".equals(row.get("status"))
+                && MemberPackOrders.isPack(row) && row.get("provider_link_id")==null)) return orderView(id,row);
         if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Stripe 订单核对暂不可用");
         String sessionId=(String)row.get("provider_link_id");
         if (sessionId==null || sessionId.isBlank())
@@ -309,9 +353,12 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> orders(CreatorPrincipal creator) {
-        var rows=db.query("SELECT id,status,credits,created_at,amount,currency,package_id FROM payment_order WHERE creator_id=? AND provider=? ORDER BY created_at DESC,id DESC LIMIT 50",
-            (rs,n)->Map.<String,Object>of("orderId",rs.getString(1),"status",rs.getString(2),"credits",rs.getLong(3),"createdAt",rs.getTimestamp(4).toInstant().toString(),
-                "amount",rs.getBigDecimal(5),"currency",rs.getString(6),"packageId",rs.getString(7),"paymentMethod",StripePaymentMethods.checkoutMethodForStoredOffer(rs.getString(7))),creator.id(),gateway.provider());
+        var rows=db.queryForList("SELECT * FROM payment_order WHERE creator_id=? AND provider=? ORDER BY created_at DESC,id DESC LIMIT 50",creator.id(),gateway.provider())
+            .stream().map(row -> {
+                var view=orderView((String)row.get("id"),row);
+                view.put("createdAt",((java.sql.Timestamp)row.get("created_at")).toInstant().toString());
+                return view;
+            }).toList();
         return Map.of("orders",rows);
     }
 
@@ -324,6 +371,13 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         String resource=text(object.path("id"));
         if (EVENTS.contains(type)&&resource.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Stripe event resource id missing");
         if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Stripe webhook settlement is not ready");
+        if (memberships != null && StripeMemberships.isMembershipEvent(type, object)) {
+            if ("invoice.paid".equals(type)) recordPointer(text(event.path("id")), type, resource);
+            else memberships.signal(type, object);
+            return Map.of("received",true);
+        }
+        if (type.startsWith("checkout.session.") && "subscription".equals(text(object.path("mode"))))
+            return Map.of("received",true,"ignored",true);
         if (!EVENTS.contains(type)) return Map.of("received",true,"ignored",true);
         String eventId=text(event.path("id"));
         recordPointer(eventId,type,resource);
@@ -331,7 +385,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     void recordPointer(String eventId,String type,String resource) {
-        if(!EVENTS.contains(type) || !resource.matches("[A-Za-z0-9_]{1,128}"))throw new IllegalArgumentException("Invalid Stripe event pointer");
+        if(!(EVENTS.contains(type) || "invoice.paid".equals(type)) || !resource.matches("[A-Za-z0-9_]{1,128}"))throw new IllegalArgumentException("Invalid Stripe event pointer");
         // Stable ordering keeps duplicate event fingerprints identical across JVM restarts.
         Map<String,String> pointer=new TreeMap<>(Map.of("event",eventId,"resource",resource,"provider","STRIPE",
             "merchant",gateway.merchantId(),"environment",gateway.environment()));
@@ -357,9 +411,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
                 || !delivery.eventId().equals(text(pointer.path("event"))))
                 throw new IllegalStateException("Stripe merchant or environment changed");
             String resource=text(pointer.path("resource")),kind=delivery.type();
-            if(resource.isBlank()||!(EVENTS.contains(kind)||ORDER_RECONCILE.equals(kind)))throw new IllegalStateException("Unsupported Stripe event");
+            if(resource.isBlank()||!(EVENTS.contains(kind)||"invoice.paid".equals(kind)||ORDER_RECONCILE.equals(kind)))throw new IllegalStateException("Unsupported Stripe event");
             Resolution result;
             if(ORDER_RECONCILE.equals(kind))result=reconcileOrder(pointer);
+            else if ("invoice.paid".equals(kind) && memberships != null) result=memberships.verifyInvoice(resource);
             else if (kind.startsWith("checkout.session.")) result=reconcileSession(kind,resource,delivery.eventId());
             else if (kind.startsWith("refund.")) result=reconcileRefund(resource);
             else if (kind.startsWith("charge.dispute.")) result=reconcileDispute(resource);
@@ -395,6 +450,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             // explicit evidence review rather than manufacture that missing snapshot.
             enqueueOrderReconciliation(row,false);
         }
+        if (memberships != null) memberships.reconcileDue(invoice -> recordPointer("membership-invoice-"+UUID.nameUUIDFromBytes(invoice.getBytes(java.nio.charset.StandardCharsets.UTF_8)),"invoice.paid",invoice));
     }
     private static String orderReconcileId(String order){return "reconcile-order-"+order;}
     private void enqueueOrderReconciliation(Map<String,Object> row,boolean originalScope){
@@ -410,6 +466,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         pointer.put("owner",row.get("creator_id"));pointer.put("amount",((BigDecimal)row.get("amount")).toPlainString());
         pointer.put("currency",row.get("currency"));pointer.put("credits",((Number)row.get("credits")).longValue());
         pointer.put("package",row.get("package_id"));pointer.put("created",((java.sql.Timestamp)row.get("created_at")).toInstant().toEpochMilli());
+        if (MemberPackOrders.isPack(row)) {
+            pointer.put("period",row.get("topup_period_ref"));
+            pointer.put("ends_at",MemberPackOrders.end(row).toString());
+        }
         pointer.put("original_scope",originalScope);
         return json.writeValueAsString(pointer);
     }
@@ -425,6 +485,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             ||((Number)row.get("credits")).longValue()!=exactInteger(pointer.path("credits"))
             ||((java.sql.Timestamp)row.get("created_at")).toInstant().toEpochMilli()!=exactInteger(pointer.path("created")))
             throw new IllegalStateException("Stripe original order snapshot changed");
+        if (MemberPackOrders.isPack(row) && (!Objects.equals(row.get("topup_period_ref"),text(pointer.path("period")))
+            || !MemberPackOrders.end(row).toString().equals(text(pointer.path("ends_at")))))
+            throw new IllegalStateException("Stripe member pack period snapshot changed");
         if("PAID".equals(row.get("status")))return new Resolution(true,"stripe-order-already-paid:"+id,()->{},owner);
         if(!Set.of("CREATING","CREATION_UNKNOWN","PENDING").contains(row.get("status")))
             return new Resolution(true,"stripe-order-terminal:"+id,()->{},owner);
@@ -437,6 +500,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
                 SessionPage page=findOriginalSession(row);
                 if(page.progress()!=null)return Resolution.pending(page.progress(),()->markReconcileOrder(row,"STRIPE_CREATE_RESULT_UNKNOWN",true),owner);
                 session=page.match();
+                if(session==null && page.coversPackLifetime())
+                    return new Resolution(true,"stripe-pack-no-session:"+id,()->closeUnlinkedPack(row),owner);
                 if(session==null)return Resolution.pending("stripe-order-create-result-unknown:"+id,()->markReconcileOrder(row,"STRIPE_CREATE_RESULT_UNKNOWN",true),owner);
             }
             var fact=gateway.retrieveSession(session);
@@ -458,21 +523,68 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             throw unavailable;
         }
     }
-    private record SessionPage(String match,String progress) {}
+    // A status check can finish a missed background reconciliation, including for pre-existing orders.
+    // Only the original durable merchant/period snapshot can authorize a provider lookup for this order.
+    private Map<String,Object> checkExpiredUnlinkedPack(Map<String,Object> row) {
+        if (!MemberPackOrders.isPack(row) || row.get("provider_link_id")!=null
+                || !Set.of("CREATING","CREATION_UNKNOWN","PENDING").contains(row.get("status"))
+                || Instant.now(reconciliationClock).getEpochSecond()<MemberPackOrders.checkoutDeadline(row)
+                || !schemaReady()) return row;
+        String owner=(String)row.get("creator_id"), id=(String)row.get("id");
+        var saved=db.queryForList("""
+            SELECT payload FROM payment_webhook_inbox WHERE provider=? AND merchant_scope=? AND env_scope=?
+              AND event_id=? AND event_type=?
+              AND (status IN ('PENDING','PROCESSING') OR (status='MANUAL' AND last_error='PROVIDER_PENDING_EXPIRED'))
+            """,String.class,provider(),gateway.merchantId(),gateway.environment(),orderReconcileId(id),ORDER_RECONCILE);
+        var original=json.readTree(orderRecoveryPayload(row,true));
+        if (saved.size()!=1 || !original.equals(json.readTree(saved.get(0)))) return row;
+        Resolution resolution;
+        try {
+            resolution=reconcileOrder(original);
+        } catch (StripeCheckoutGateway.StripeRemoteException | IllegalStateException unverifiable) {
+            return ownedOrder(owner,id); // The durable worker retains the unresolved order.
+        }
+        if (!resolution.pending()) tx.executeWithoutResult(t->{
+            db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner);
+            resolution.apply().run();
+        });
+        return ownedOrder(owner,id);
+    }
+
+    private void closeUnlinkedPack(Map<String,Object> row) {
+        String id=(String)row.get("id"), owner=(String)row.get("creator_id");
+        int closed=db.update("""
+            UPDATE payment_order SET status='CANCELLED',failure_code='STRIPE_PACK_NO_SESSION' WHERE id=? AND creator_id=? AND provider=?
+              AND status IN ('CREATING','CREATION_UNKNOWN','PENDING') AND provider_link_id IS NULL AND provider_capture_id IS NULL
+            """,id,owner,provider());
+        if (closed==0 && !Set.of("PAID","CANCELLED").contains(ownedOrder(owner,id).get("status")))
+            throw new IllegalStateException("Stripe order changed during Checkout reconciliation");
+    }
+
+    private record SessionPage(String match,String progress,boolean coversPackLifetime) {}
     private SessionPage findOriginalSession(Map<String,Object> row){
         Instant created=((java.sql.Timestamp)row.get("created_at")).toInstant();
-        long from=Math.max(0,created.minusSeconds(60).getEpochSecond());
-        long until=Math.min(Instant.now(reconciliationClock).getEpochSecond(),created.plus(Duration.ofHours(20)).plusSeconds(60).getEpochSecond());
+        boolean pack=MemberPackOrders.isPack(row);
+        long ceiling=pack ? MemberPackOrders.checkoutDeadline(row) : created.plus(Duration.ofHours(20)).plusSeconds(60).getEpochSecond();
+        long until=Math.min(Instant.now(reconciliationClock).getEpochSecond(),ceiling);
+        String prefix=pack ? "stripe-pack-page:" : "stripe-page:";
         String cursor=null,match=null;
         // waitForProvider commits this checkpoint under the delivery lease, alongside the retry.
         var last=db.queryForList("SELECT evidence_id FROM payment_inbox_attempt WHERE provider=? AND merchant_scope=? AND env_scope=? AND event_id=? AND result='WAITING' ORDER BY created_at DESC,id DESC LIMIT 1",
             String.class,provider(),gateway.merchantId(),gateway.environment(),orderReconcileId((String)row.get("id")));
-        if(!last.isEmpty() && last.get(0)!=null && last.get(0).startsWith("stripe-page:")){
+        if(!last.isEmpty() && last.get(0)!=null && last.get(0).startsWith(prefix)){
             var parts=last.get(0).split(":",-1);
             if(parts.length!=4 || !parts[2].matches("cs_[A-Za-z0-9_]{1,125}") || !parts[3].isEmpty()&&!parts[3].matches("cs_[A-Za-z0-9_]{1,125}"))
                 throw new IllegalStateException("Invalid Stripe recovery checkpoint");
-            until=Long.parseLong(parts[1]); cursor=parts[2]; match=parts[3].isEmpty()?null:parts[3];
+            long previous=Long.parseLong(parts[1]);
+            // Restart a pre-expiry scan from page one once a pack's immutable Checkout deadline passes.
+            if (!pack || (previous<=until && (until<ceiling || previous==ceiling))) {
+                until=previous; cursor=parts[2]; match=parts[3].isEmpty()?null:parts[3];
+            }
         }
+        // Stripe permits at most 24 hours between creation and expires_at. A conclusive negative
+        // search covers that entire window, independent of the database clock at reservation time.
+        long from=Math.max(0,pack && until==ceiling ? ceiling-Duration.ofHours(24).toSeconds() : created.minusSeconds(60).getEpochSecond());
         var window=new StripeCheckoutGateway.InstantRange(from,until);
         var cursors=new HashSet<String>();
         if(cursor!=null)cursors.add(cursor);
@@ -482,6 +594,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
                 ||response.path("data").size()>100||!response.path("has_more").isBoolean())
                 throw new IllegalStateException("Incomplete Stripe Checkout listing");
             for(JsonNode candidate:response.path("data")){
+                if (pack && until==ceiling) verifyListedCheckoutIdentity(candidate);
                 if(Objects.equals(row.get("id"),text(candidate.path("client_reference_id")))||Objects.equals(row.get("id"),text(candidate.path("metadata").path("order_id")))){
                     verifySession(row,candidate);
                     String found=text(candidate.path("id"));
@@ -490,13 +603,22 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
                     match=found;
                 }
             }
-            if(!response.path("has_more").asBoolean())return new SessionPage(match,null);
+            if(!response.path("has_more").asBoolean())return new SessionPage(match,null,pack && until==ceiling);
             if(response.path("data").isEmpty())throw new IllegalStateException("Invalid Stripe Checkout cursor");
             cursor=text(response.path("data").get(response.path("data").size()-1).path("id"));
             if(!cursor.matches("cs_[A-Za-z0-9_]{1,125}")||!cursors.add(cursor))throw new IllegalStateException("Invalid Stripe Checkout cursor");
         }
         // Carry a candidate across pages; bind only after the fixed window is exhausted.
-        return new SessionPage(null,"stripe-page:"+until+":"+cursor+":"+(match==null?"":match));
+        return new SessionPage(null,prefix+until+":"+cursor+":"+(match==null?"":match),false);
+    }
+    private void verifyListedCheckoutIdentity(JsonNode candidate) {
+        var reference=candidate.path("client_reference_id");
+        var metadata=candidate.path("metadata");
+        if (!text(candidate.path("id")).matches("cs_[A-Za-z0-9_]{1,125}")
+                || !candidate.path("livemode").isBoolean() || candidate.path("livemode").asBoolean()!=gateway.isLive()
+                || !(reference.isString() || reference.isNull()) || !(metadata.isObject() || metadata.isNull())
+                || (metadata.has("order_id") && !metadata.path("order_id").isString()))
+            throw new IllegalStateException("Incomplete Stripe Checkout identity");
     }
     private void markReconcileOrder(Map<String,Object> row,String code,boolean unknown){
         tx.executeWithoutResult(t->{
@@ -801,7 +923,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             String existingSession=(String)row.get("provider_link_id");
             if(existingSession!=null&&!sessionId.equals(existingSession)) throw new ResponseStatusException(HttpStatus.CONFLICT,"Stripe Checkout identity mismatch");
             if(!"PAID".equals(row.get("status"))) {
-                ledger.credit((String)row.get("creator_id"),((Number)row.get("credits")).longValue(),"payment:"+id);
+                packs.credit(row);
                 db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=? WHERE id=? AND provider=?",sessionId,intent,id,gateway.provider());
             }
             fencedLedger().bindPayment("STRIPE",gateway.merchantId(),gateway.environment(),owner,id,intent,(String)row.get("currency"));
@@ -813,6 +935,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     private void verifySession(Map<String,Object> row,JsonNode session) {
+        if (MemberPackOrders.isPack(row) && (!Objects.equals(row.get("topup_period_ref"),text(session.path("metadata").path("member_pack_period")))
+                || !session.path("livemode").isBoolean() || !session.path("amount_total").isIntegralNumber()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Stripe member pack snapshot mismatch");
         long expected=((BigDecimal)row.get("amount")).movePointRight(2).longValueExact();
         if (!Objects.equals(row.get("id"),text(session.path("metadata").path("order_id")))
             || !Objects.equals(row.get("id"),text(session.path("client_reference_id")))
@@ -835,6 +960,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         if(row.get("amount")!=null)view.put("amount",row.get("amount"));
         if(row.get("currency")!=null)view.put("currency",row.get("currency"));
         if(row.get("package_id")!=null){view.put("packageId",row.get("package_id"));view.put("paymentMethod",StripePaymentMethods.checkoutMethodForStoredOffer((String)row.get("package_id")));}
+        packs.describe(view,row);
         return view;
     }
 

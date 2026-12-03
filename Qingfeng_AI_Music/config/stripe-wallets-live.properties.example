@@ -35,3 +35,11 @@ qingfeng.stripe.prices.cny.plus=338.80
 # charge.dispute.created / charge.dispute.updated / charge.dispute.closed /
 # charge.dispute.funds_reinstated
 # 普通争议事件用于信用卡/Apple Pay；不将银行卡争议验收记为微信争议验收。
+
+# 正式银行卡月付：填写同一商户、Live 模式的美元月付 Price ID。
+qingfeng.stripe.memberships.enabled=false
+qingfeng.stripe.memberships.basic-price-id=
+qingfeng.stripe.memberships.standard-price-id=
+qingfeng.stripe.memberships.premium-price-id=
+# 月付新增事件：invoice.paid / invoice.payment_failed / invoice.payment_action_required /
+# customer.subscription.updated / customer.subscription.deleted，沿用已有 Checkout 事件。

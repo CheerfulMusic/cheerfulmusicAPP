@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 67, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 70, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -604,6 +604,24 @@ public final class CreditHistoricalCutover {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
                     require("V67__summit_model_calls.sql".equals(name) && (int) crc.getValue() == 453297063
                             && "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 68) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V68__membership_credit_periods.sql".equals(name) && (int) crc.getValue() == 120963092
+                            && "782e87f250a467159b5d765fcb96db64a26c34db48d9c7726ea5b720f286fe81".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 69) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V69__stripe_membership_checkout.sql".equals(name) && (int) crc.getValue() == 1926479405
+                            && "81b835a47753f3881cbb0996f3c4a8f0d4665197e1946df4ba6ed58eb971f36d".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 70) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V70__member_credit_pack_orders.sql".equals(name) && (int) crc.getValue() == -1056449104
+                            && "cb8cf8e157f1ec88da68d0f28bd63569084a8b9be989c5e7bf0f2250abed11f3".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

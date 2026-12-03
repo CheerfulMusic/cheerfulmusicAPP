@@ -2,6 +2,8 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {createApp,h,nextTick,type App} from 'vue'
 import AudioPanel from '../src/modules/works/components/AudioPanel.vue'
+import { ApiError } from '../src/shared/http/api-client'
+import { updateMusicMembership } from '../src/shared/identity/music-membership'
 import type {AudioAsset} from '../src/modules/works/api/detail'
 import type {Work} from '../src/modules/studio'
 const api=vi.hoisted(()=>({list:vi.fn(),selection:vi.fn(),select:vi.fn(),toggle:vi.fn(),queue:vi.fn()}))
@@ -15,7 +17,7 @@ async function flush(){for(let i=0;i<12;i++)await nextTick()}
 let app:App|undefined
 function mount(){const selected=vi.fn(),state=vi.fn(),version=vi.fn();app=createApp({render:()=>h(AudioPanel,{work,title:work.title,tasks:[],onSelected:selected,'onLoad-state':state,'onSelected-version':version})});app.mount(document.body.appendChild(document.createElement('div')));return {selected,state,version}}
 beforeEach(()=>{vi.clearAllMocks();api.list.mockResolvedValue([asset()]);api.selection.mockResolvedValue({asset:asset(),version:3});api.select.mockResolvedValue({asset:asset(),version:4})})
-afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML=''})
+afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';updateMusicMembership(false)})
 it('publishes the selected song while the version list is still pending',async()=>{
  const list=deferred<AudioAsset[]>();api.list.mockReturnValue(list.promise);const {selected,state}=mount();await flush();expect(selected).toHaveBeenCalledWith(asset());expect(state).toHaveBeenCalledWith('ready');expect(api.select).not.toHaveBeenCalled();list.resolve([asset()]);await flush()
 })
@@ -37,8 +39,25 @@ it('retries reads explicitly after failure without creating or choosing audio',a
 it('ignores late responses after the song page unmounts',async()=>{
  const pending=deferred<{asset:AudioAsset;version:number}>();api.selection.mockReturnValue(pending.promise);const {selected,state}=mount();await flush();app!.unmount();app=undefined;pending.resolve({asset:asset(),version:3});await flush();expect(selected).not.toHaveBeenCalled();expect(state.mock.calls).toEqual([['loading']])
 })
-it('preserves version preview when the selection cannot be saved',async()=>{
- api.select.mockRejectedValue(new Error('changed'));mount();await flush();document.querySelector<HTMLButtonElement>('.audio-actions button')!.click();await flush();expect(api.toggle).toHaveBeenCalledWith(expect.objectContaining({id:'audio-a'}));expect(document.body.textContent).toContain('changed')
+it('plays an alternate version for a nonmember without attempting to save a selection',async()=>{
+ updateMusicMembership(true, null)
+ api.list.mockResolvedValue([asset(),asset('audio-b')])
+ mount();await flush()
+ document.querySelector<HTMLButtonElement>('#audio-version-audio-b .audio-actions button')!.click()
+ expect(api.toggle).toHaveBeenCalledWith(expect.objectContaining({id:'audio-b'}))
+ expect(api.select).not.toHaveBeenCalled()
+})
+it('starts preview before saving the preferred version and keeps playing if membership just expired',async()=>{
+ const save=deferred<{asset:AudioAsset;version:number}>()
+ api.select.mockReturnValue(save.promise)
+ api.list.mockResolvedValue([asset(),asset('audio-b')])
+ mount();await flush()
+ document.querySelector<HTMLButtonElement>('#audio-version-audio-b .audio-actions button')!.click()
+ expect(api.toggle).toHaveBeenCalledWith(expect.objectContaining({id:'audio-b'}))
+ expect(api.select).toHaveBeenCalledWith('work-a','audio-b',3)
+ save.reject(new ApiError('已到期',403,'MEMBERSHIP_REQUIRED'))
+ await flush()
+ expect(document.querySelector('.notice.error')).toBeNull()
 })
 it('shows both recordings with distinct numbers and reports the selected version', async () => {
  const first = asset()

@@ -19,7 +19,7 @@ export async function generateLyrics(work: string, workVersion: number, requestK
   const initial = await requestJson<Revision | LyricsRequestState>(`app/works/${work}/lyrics/generate`, 'POST', {workVersion, requestKey, language, instructions, baseRevisionId, ...structure, ...rewrite}, 120000, true)
   return finishLyrics(owner, work, requestKey, initial)
 }
-export async function generatePhotoLyrics(work: string, version: number, key: string, language: string, photos: readonly File[]) {
+export async function generatePhotoLyrics(work: string, version: number, key: string, language: string, photos: readonly File[], structure: LyricsStructure) {
   await ensureCreator()
   const owner = currentCreatorId()
   const form = new FormData()
@@ -28,6 +28,11 @@ export async function generatePhotoLyrics(work: string, version: number, key: st
   form.set('workVersion', String(version))
   form.set('requestKey', key)
   form.set('language', language)
+  form.set('templateId', structure.templateId)
+  form.set('chorusFirst', String(structure.chorusFirst))
+  if (structure.templateId === 'CUSTOM') {
+    for (const section of structure.customSections) form.append('customSections', section)
+  }
   const initial = await uploadForm<Revision | LyricsRequestState>(`app/works/${encodeURIComponent(work)}/lyrics/generate-photo`, form, true)
   return finishLyrics(owner, work, key, initial)
 }

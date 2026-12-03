@@ -2,36 +2,46 @@
 import {computed,ref,useId,watch} from 'vue'
 import {locale,t} from '../../../shared/i18n'
 import type {MusicCatalog,MusicPreferences,MusicOption} from '../../works/api/music-settings'
-import {toggleMusicOption} from '../../works/model/music-preferences'
+import {automaticMusicOption, drumConflict, musicChoiceGroups, toggleMusicOption, visibleGenreOptions} from '../../works/model/music-preferences'
 const props=defineProps<{modelValue:MusicPreferences;catalog:MusicCatalog;disabled:boolean}>(),emit=defineEmits<{'update:modelValue':[value:MusicPreferences]}>()
 const moreGenres=ref(false)
 const dialogId=useId()
 const dialog=ref<HTMLDialogElement>(), trigger=ref<HTMLButtonElement>()
 const advancedDraft=ref<MusicPreferences>()
 const label=(value:{zh:string;en:string})=>locale.value==='en'?value.en:value.zh
-const rows=computed(()=>['genre','emotion','tempo'].map(id=>props.catalog.groups.find(g=>g.id===id)).filter(g=>!!g))
-const extras=computed(()=>props.catalog.groups.filter(g=>!['genre','emotion','tempo'].includes(g.id)))
-const names:Record<string,string>={genre:'曲风',emotion:'情绪',tempo:'节奏'}
-function options(id:string,values:MusicOption[]){return id==='genre'&&!moreGenres.value?values.filter(v=>['pop','folk','rap','chinese'].includes(v.id)||props.modelValue.choices.genre?.includes(v.id)):values}
-function choose(group:string,id:string){const value=toggleMusicOption(props.modelValue,props.catalog,group,id);if(value)emit('update:modelValue',value)}
-function auto(group:string){emit('update:modelValue',{...props.modelValue,recipeId:null,choices:{...props.modelValue.choices,[group]:[]}})}
+const groups = computed(() => musicChoiceGroups(props.catalog.groups))
+const notice = ref('')
+const emotionSummary = computed(() => {
+  const emotions = props.catalog.groups.find(group => group.id === 'emotion')
+  return emotions?.options.filter(option => props.modelValue.choices.emotion?.includes(option.id)).map(label).join(locale.value === 'en' ? ', ' : '、')
+})
+function options(id:string,values:MusicOption[]){return id==='genre'&&!moreGenres.value?visibleGenreOptions(values, props.modelValue.choices.genre):values}
+function choose(group: string, id: string) {
+  const current = advancedDraft.value ?? props.modelValue
+  const next = toggleMusicOption(current, props.catalog, group, id)
+  notice.value = next ? drumConflict(next) : '这个类别已选满，请先取消一个标签。'
+  if (!next || notice.value) return
+  if (advancedDraft.value) advancedDraft.value = next
+  else emit('update:modelValue', next)
+}
+function auto(group: string) {
+  notice.value = ''
+  emit('update:modelValue', automaticMusicOption(props.modelValue, group))
+}
 function field(key:'vocalGender'|'freeText'|'negativeText',value:string){emit('update:modelValue',{...props.modelValue,recipeId:null,[key]:value} as MusicPreferences)}
 
 function openAdvanced(){
  if(props.disabled||!dialog.value||dialog.value.open)return
+ notice.value = ''
  advancedDraft.value=props.modelValue
  dialog.value.showModal()
 }
 function closeAdvanced(){
  if(!dialog.value?.open)return
+ notice.value = ''
  dialog.value.close()
  advancedDraft.value=undefined
  trigger.value?.focus({preventScroll:true})
-}
-function toggleAdvanced(group:string,id:string){
- if(!advancedDraft.value)return
- const next=toggleMusicOption(advancedDraft.value,props.catalog,group,id)
- if(next)advancedDraft.value=next
 }
 function changeAdvancedText(key:'freeText'|'negativeText',event:Event){
  if(advancedDraft.value)advancedDraft.value={...advancedDraft.value,recipeId:null,[key]:(event.target as HTMLTextAreaElement).value}
@@ -44,23 +54,58 @@ function applyAdvanced(){
 }
 watch(()=>props.disabled,disabled=>{if(disabled)closeAdvanced()})
 </script>
-<template><section class="creation-music-choices" :aria-label="t('选定音乐方向')"><div class="creation-direction-heading"><h2><span aria-hidden="true">♫</span> {{ t('选定音乐方向') }}</h2><span>{{ t('音乐方向会影响歌词的表达和节奏') }}</span></div><fieldset :disabled="disabled"><div v-for="group in rows" :key="group.id" class="creation-choice-row"><strong>{{ t(names[group.id]||group.zh) }}</strong><div class="creation-chips"><button type="button" :aria-pressed="!(modelValue.choices[group.id]?.length)" @click="auto(group.id)">{{ t('AI推荐') }}</button><button v-for="option in options(group.id,group.options)" :key="option.id" type="button" :aria-pressed="modelValue.choices[group.id]?.includes(option.id)||false" @click="choose(group.id,option.id)">{{ label(option) }}<span v-if="modelValue.choices[group.id]?.includes(option.id)" aria-hidden="true"> ✓</span></button><button v-if="group.id==='genre'" type="button" :aria-expanded="moreGenres" @click="moreGenres=!moreGenres">{{ t(moreGenres?'收起':'更多') }} <span aria-hidden="true">⌄</span></button></div></div><div class="creation-voice-row"><label>{{ t('演唱声音') }}<select :value="modelValue.vocalGender" @change="field('vocalGender',($event.target as HTMLSelectElement).value)"><option value="AUTO">{{ t('自动') }}</option><option value="MALE">{{ t('男声') }}</option><option value="FEMALE">{{ t('女声') }}</option></select></label><slot name="structure"/></div><button ref="trigger" type="button" class="creation-more-toggle" aria-haspopup="dialog" :aria-controls="dialogId" @click="openAdvanced">
-    <strong>+ {{ t('更多音乐设置') }}</strong><span>{{ t('乐器 唱法 编排与排除项') }}</span>
-  </button></fieldset></section>
+<template>
+  <section class="creation-music-choices" :aria-label="t('选定音乐方向')">
+    <div class="creation-direction-heading">
+      <h2><span aria-hidden="true">♫</span> {{ t('选定音乐方向') }}</h2>
+      <span>{{ t('音乐方向会影响歌词的表达和节奏') }}</span>
+    </div>
+    <fieldset :disabled="disabled">
+      <div v-for="group in groups.primary" :key="group.id" class="creation-choice-row">
+        <strong>{{ label(group) }}</strong>
+        <div class="creation-chips" role="group" :aria-label="label(group)">
+          <button type="button" :aria-pressed="!modelValue.choices[group.id]?.length" @click="auto(group.id)">{{ t('自动') }}</button>
+          <button v-for="option in options(group.id, group.options)" :key="option.id" type="button"
+            :aria-pressed="modelValue.choices[group.id]?.includes(option.id) ?? false" @click="choose(group.id, option.id)">
+            {{ label(option) }}<span v-if="modelValue.choices[group.id]?.includes(option.id)" aria-hidden="true"> ✓</span>
+          </button>
+          <button v-if="group.id === 'genre'" type="button" :aria-expanded="moreGenres" @click="moreGenres = !moreGenres">
+            {{ t(moreGenres ? '收起' : '更多曲风') }} <span aria-hidden="true">⌄</span>
+          </button>
+        </div>
+      </div>
+      <div class="creation-voice-row">
+        <label>{{ t('主唱声音') }}
+          <select :value="modelValue.vocalGender" @change="field('vocalGender', ($event.target as HTMLSelectElement).value)">
+            <option value="AUTO">{{ t('自动') }}</option>
+            <option value="MALE">{{ t('男声') }}</option>
+            <option value="FEMALE">{{ t('女声') }}</option>
+          </select>
+        </label>
+        <slot name="structure"/>
+      </div>
+      <button ref="trigger" type="button" class="creation-more-toggle" aria-haspopup="dialog" :aria-controls="dialogId" @click="openAdvanced">
+        <strong>+ {{ t('更多音乐设置') }}</strong>
+        <span>{{ emotionSummary ? t('已选情绪') + ' · ' + emotionSummary : t('情绪、乐器、唱法与编曲') }}</span>
+      </button>
+      <p v-if="notice && !advancedDraft" role="status">{{ t(notice) }}</p>
+    </fieldset>
+  </section>
   <Teleport to="body">
     <dialog ref="dialog" :id="dialogId" class="advanced-music-dialog" :aria-labelledby="dialogId+'-title'" :aria-describedby="dialogId+'-description'" @cancel.prevent="closeAdvanced">
       <header class="advanced-header">
         <h2 :id="dialogId+'-title'">{{ t('更多音乐设置') }}</h2>
-        <p :id="dialogId+'-description'">{{ t('乐器 唱法 编排与排除项') }}</p>
+        <p :id="dialogId+'-description'">{{ t('情绪、乐器、唱法与编曲') }}</p>
         <button class="advanced-close" type="button" :aria-label="t('关闭')" autofocus @click="closeAdvanced">×</button>
       </header>
       <div v-if="advancedDraft" class="advanced-body">
-        <div v-for="group in extras" :key="group.id" class="creation-choice-row">
+        <div v-for="group in groups.extra" :key="group.id" class="creation-choice-row">
           <strong>{{ label(group) }}</strong>
           <div class="creation-chips" role="group" :aria-label="label(group)">
-            <button v-for="option in group.options" :key="option.id" type="button" :aria-pressed="advancedDraft.choices[group.id]?.includes(option.id)||false" @click="toggleAdvanced(group.id,option.id)">{{ label(option) }}</button>
+            <button v-for="option in group.options" :key="option.id" type="button" :aria-pressed="advancedDraft.choices[group.id]?.includes(option.id)||false" @click="choose(group.id,option.id)">{{ label(option) }}</button>
           </div>
         </div>
+        <p v-if="notice" role="status">{{ t(notice) }}</p>
         <div class="advanced-notes">
           <label>{{ t('补充音乐要求') }}<textarea :value="advancedDraft.freeText" maxlength="300" @input="changeAdvancedText('freeText',$event)"/></label>
           <label>{{ t('需要避开的内容') }}<textarea :value="advancedDraft.negativeText" maxlength="200" @input="changeAdvancedText('negativeText',$event)"/></label>
