@@ -9,8 +9,8 @@ qingfeng.stripe.canary-owner-ids=
 qingfeng.stripe.environment=live
 qingfeng.stripe.account-id=${STRIPE_ACCOUNT_ID:}
 qingfeng.stripe.business-country=GB
-qingfeng.stripe.success-url=https://cheerfulmusic.com/recharge?stripe_session_id={CHECKOUT_SESSION_ID}
-qingfeng.stripe.cancel-url=https://cheerfulmusic.com/recharge?stripe_cancelled=1
+qingfeng.stripe.success-url=https://cheerfulmusic.com/recharge?checkout_session_id={CHECKOUT_SESSION_ID}
+qingfeng.stripe.cancel-url=https://cheerfulmusic.com/recharge?checkout_cancelled=1
 
 # Apple Pay 使用 card 的 Hosted Checkout，在兼容设备和钱包上由 Stripe 展示。
 # 选择 Apple Pay 入口不等于最终付款方式是 Apple Pay；验收须核对实际 Charge 钱包类型。

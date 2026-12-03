@@ -373,3 +373,7 @@
 .distribution-profile-instructions p { margin: 3px 0 0; color: var(--release-muted); }
 .distribution-profile-fields { margin: 10px 0 0; }
 .distribution-profile-fields > p { margin: 0; color: var(--release-muted); font-size: 13px; }
+
+.distribution-wechat-qr { margin: 1rem 0; text-align: center; }
+.distribution-wechat-qr img { display: block; width: min(100%, 288px); height: auto; margin: 0 auto .5rem; }
+.distribution-wechat-qr figcaption { line-height: 1.5; }

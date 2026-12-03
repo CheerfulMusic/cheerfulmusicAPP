@@ -148,7 +148,7 @@ public class AgentAccountActions implements AgentApplicationActions {
         for(var row:rows) {
             String id=String.valueOf(row.get("orderId"));
             items.add(new Item(id,"订单 "+id,row.get("credits")+" 积分 · "+row.get("status"),Map.of("orderId",id,"provider",provider,"createdAt",String.valueOf(row.getOrDefault("createdAt","")))));
-            commands.add(new Command("核对订单 "+id,"查询订单 "+id+"，渠道 "+provider,"send"));
+            commands.add(AgentResultCommand.command("核对订单 "+id,"get_order",Map.of("orderId",id,"provider",provider)));
         }
     }
     private Result order(String owner,Map<String,Object> args,boolean close) {

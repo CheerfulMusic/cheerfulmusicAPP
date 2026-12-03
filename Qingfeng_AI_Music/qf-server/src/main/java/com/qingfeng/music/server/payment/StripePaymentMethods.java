@@ -17,6 +17,8 @@ import org.springframework.web.server.ResponseStatusException;
  * Apple Pay is presented by hosted Checkout through its card payment method.
  */
 public final class StripePaymentMethods {
+    // Stripe USD amounts accept at most eight minor-unit digits (docs.stripe.com/currencies).
+    static final long MAX_USD_CENTS = 99_999_999L;
     private static final Set<String> METHODS = Set.of("card", "apple_pay", "wechat_pay");
     private static final String WECHAT_CNY_MINI_ID = "mini-CNY-wechat_pay";
     private static final Pattern WECHAT_OFFER = Pattern.compile("(starter|standard|plus)-(USD|CNY|GBP)-wechat_pay");
@@ -74,8 +76,13 @@ public final class StripePaymentMethods {
      * Currency support is separate so the client can explain a disabled currency.
      */
     public List<Map<String, Object>> catalog(boolean purchasingOpen) {
-        return List.of(method("card", purchasingOpen), method("apple_pay", purchasingOpen),
-            method("wechat_pay", purchasingOpen));
+        return catalog(purchasingOpen,usdPackages,wechatOffers);
+    }
+    List<Map<String, Object>> customCatalog(boolean open,PaymentCatalog.Package example) {
+        return catalog(open,List.of(example),List.of(wechatOffer(example,example.amount(),"USD")));
+    }
+    private List<Map<String, Object>> catalog(boolean open,List<PaymentCatalog.Package> usd,List<Offer> wechat) {
+        return List.of(method("card",open,usd,wechat),method("apple_pay",open,usd,wechat),method("wechat_pay",open,usd,wechat));
     }
 
     public Offer select(String packageId, String requestedMethod) {
@@ -85,6 +92,21 @@ public final class StripePaymentMethods {
         if (!METHODS.contains(method)) throw rejected(HttpStatus.BAD_REQUEST, "PAYMENT_METHOD_UNSUPPORTED");
         String reason = disabledReason(method, true);
         if (!reason.isEmpty()) throw rejected(HttpStatus.SERVICE_UNAVAILABLE, reason);
+        if (memberPacks && packageId != null) {
+            boolean wechat = "wechat_pay".equals(method);
+            String suffix = "-wechat_pay";
+            String baseId = wechat && packageId.endsWith(suffix)
+                ? packageId.substring(0, packageId.length() - suffix.length()) : packageId;
+            var custom = PaymentCatalog.customPack(baseId);
+            if (custom.isPresent()) {
+                var pack = custom.get();
+                if (wechat && !packageId.endsWith(suffix)) throw rejected(HttpStatus.BAD_REQUEST, "INVALID_PAYMENT_PACKAGE");
+                if (!supportedCurrencies(method).contains(pack.currency())) throw rejected(HttpStatus.BAD_REQUEST, "CURRENCY_UNSUPPORTED");
+                if (pack.amount().movePointRight(2).longValueExact() > MAX_USD_CENTS)
+                    throw rejected(HttpStatus.BAD_REQUEST, "STRIPE_USD_AMOUNT_LIMIT");
+                return new Offer(packageId, pack.title(), pack.amount(), pack.currency(), pack.credits(), method);
+            }
+        }
         if ("wechat_pay".equals(method)) {
             var offer = wechatOffers.stream().filter(item -> item.id().equals(packageId)).findFirst()
                 .orElseThrow(() -> rejected(HttpStatus.BAD_REQUEST, "INVALID_PAYMENT_PACKAGE"));
@@ -115,6 +137,8 @@ public final class StripePaymentMethods {
     }
 
     private static boolean isWechatOffer(String packageId) {
+        if (packageId != null && packageId.endsWith("-wechat_pay")
+            && PaymentCatalog.customPack(packageId.substring(0,packageId.length()-"-wechat_pay".length())).isPresent()) return true;
         return WECHAT_CNY_MINI_ID.equals(packageId) || packageId != null && (WECHAT_OFFER.matcher(packageId).matches() || packageId.matches("member-pack-(100|200)-USD-wechat_pay"));
     }
 
@@ -127,11 +151,11 @@ public final class StripePaymentMethods {
         return new Offer(pack.id(),pack.title(),pack.amount(),pack.currency(),pack.credits(),method);
     }
 
-    private Map<String, Object> method(String id, boolean purchasingOpen) {
+    private Map<String, Object> method(String id, boolean purchasingOpen,List<PaymentCatalog.Package> usd,List<Offer> wechat) {
         var currencies = supportedCurrencies(id);
         List<Offer> offers = "wechat_pay".equals(id)
-            ? wechatOffers.stream().filter(offer -> currencies.contains(offer.currency())).toList()
-            : usdPackages.stream().map(pack -> new Offer(pack.id(), pack.title(), pack.amount(),
+            ? wechat.stream().filter(offer -> currencies.contains(offer.currency())).toList()
+            : usd.stream().map(pack -> new Offer(pack.id(), pack.title(), pack.amount(),
                 pack.currency(), pack.credits(), id)).toList();
         String reason = disabledReason(id, purchasingOpen);
         List<String> displayedCurrencies = "wechat_pay".equals(id) && !memberPacks ? WECHAT_CURRENCIES : List.of("USD");

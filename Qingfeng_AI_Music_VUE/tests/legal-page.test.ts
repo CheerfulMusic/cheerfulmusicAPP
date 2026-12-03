@@ -8,10 +8,10 @@ import amended from '../src/modules/legal/content/terms-2026-11-13-draft-2.json'
 const documents = [
   {
     page: 'terms',
-    pdf: 'terms-of-service-2026-11-13.pdf',
-    sha256: '98f1ddae1816a88ea4b7bf4397e300d6fe9cb1070130670630c4480708a69994',
-    date: 'Effective Date: 13 November 2026',
-    bodySha256: '2dab16e2480b5b8a4d211c9c6a1ab6b19a34f652ec58a471cc27696924ed1b28',
+    pdf: 'terms-of-service-2026-12-03.pdf',
+    sha256: '0eff7a8e0ba37325c005c94903c9604d6a889d7bb531fb9acc300e203fc4d2f6',
+    date: 'Effective Date: 3rd December 2026',
+    bodySha256: '74423657e1d241e97b983119de4cdcfec9ff3f60a093cd8275b4d6ed2f75f6fd',
     sections: 22,
   },
   {

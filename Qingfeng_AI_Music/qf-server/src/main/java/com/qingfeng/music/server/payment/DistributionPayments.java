@@ -114,7 +114,9 @@ public final class DistributionPayments {
 
     public DistributionPaymentFinance finance() { return finance; }
 
-    public record Checkout(DistributionOrder order, String checkoutUrl) {}
+    public record Checkout(DistributionOrder order, String checkoutUrl, String wechatQrData) {
+        Checkout(DistributionOrder order, String checkoutUrl) { this(order, checkoutUrl, null); }
+    }
 
     public enum PaymentIssue {
         CHECKOUT_UNKNOWN("p.status='PENDING' AND p.failure_code='CHECKOUT_RESULT_UNKNOWN'"),
@@ -130,7 +132,7 @@ public final class DistributionPayments {
     }
 
     record Order(String id, String owner, String provider, String merchant, String environment, String currency,
-                 long amount, String status, String session, String intent, Instant createdAt, String failure) {}
+                 long amount, String status, String session, String intent, Instant createdAt, String failure, boolean wechatQr) {}
     record RefundCheck(long amount, Runnable apply) {}
 
     Order financeOrder(String id) {
@@ -162,7 +164,9 @@ public final class DistributionPayments {
         });
     }
 
-    public Checkout checkout(String owner, String id) {
+    public Checkout checkout(String owner, String id) { return checkout(owner, id, false); }
+
+    public Checkout checkout(String owner, String id, boolean wechatQr) {
         var row = owned(owner, id);
         if (CHECKOUT_TERMINAL.contains(row.status())) return new Checkout(distribution.get(owner, id), null);
         if (hasMultichannelAttempt(id))
@@ -172,10 +176,7 @@ public final class DistributionPayments {
         if (!stripePurchasingReady() || !currentScope(row)) throw new ResponseStatusException(HttpStatus.CONFLICT, "订单支付渠道待核对。");
         requireVerifiedIdentity(owner);
         try {
-            JsonNode session;
-            if (row.session() != null) {
-                session = stripe.retrieveSession(row.session());
-            } else {
+            if (row.session() == null) {
                 if (Duration.between(row.createdAt(), Instant.now()).compareTo(Duration.ofHours(20)) >= 0) {
                     db.update("""
                             UPDATE distribution_payment SET failure_code='CHECKOUT_RESULT_UNKNOWN'
@@ -183,11 +184,19 @@ public final class DistributionPayments {
                             """, row.id());
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "支付创建结果待核对，请联系支持。");
                 }
-                row = reserveLegacyCheckout(row);
+                row = reserveLegacyCheckout(row, wechatQr);
                 if (!"PENDING".equals(row.status())) return new Checkout(distribution.get(owner, id), null);
-                session = row.session() == null ? stripe.createDistributionSession(row.id(), row.amount(), row.currency())
-                        : stripe.retrieveSession(row.session());
             }
+            if (row.wechatQr()) {
+                var intent = row.session() == null ? stripe.createDistributionWeChatQr(REFERENCE_PREFIX + row.id(), row.amount(), row.currency())
+                        : stripe.retrievePaymentIntent(row.session());
+                var qr = verifyQr(row, intent);
+                qrResult(row, qr).apply().run();
+                var latest = distribution.get(owner, id);
+                return new Checkout(latest, null, latest.payment() == Payment.PENDING ? qr.qrData() : null);
+            }
+            var session = row.session() == null ? stripe.createDistributionSession(row.id(), row.amount(), row.currency())
+                    : stripe.retrieveSession(row.session());
             var resolution = resolveSession(row, session, "");
             resolution.apply().run();
             var current = distribution.get(owner, id);
@@ -199,14 +208,16 @@ public final class DistributionPayments {
         }
     }
 
-    private Order reserveLegacyCheckout(Order row) {
+    private Order reserveLegacyCheckout(Order row, boolean wechatQr) {
         return tx.execute(transaction -> {
             var current = lockOrder(row);
             if (!"PENDING".equals(current.status()) || current.session() != null) return current;
             if (hasMultichannelAttempt(row.id()))
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "请保留原订单，核对当前支付。");
-            db.update("UPDATE distribution_payment SET failure_code=? WHERE order_id=?", CHECKOUT_RESULT_UNKNOWN, row.id());
-            return current;
+            // Once creation has started, retries must keep the original endpoint and idempotency key.
+            db.update("UPDATE distribution_payment SET wechat_qr=?, failure_code=? WHERE order_id=?",
+                    current.failure() == null ? wechatQr : current.wechatQr(), CHECKOUT_RESULT_UNKNOWN, row.id());
+            return owned(row.owner(), row.id());
         });
     }
 
@@ -237,6 +248,18 @@ public final class DistributionPayments {
 
     private DistributionOrder cancelLegacyCheckout(Order row) {
         if (!stripeEnabled || !currentScope(row)) throw mismatch();
+        if (row.wechatQr()) {
+            var qr = verifyQr(row, stripe.retrievePaymentIntent(row.session()));
+            if (qr.state() == WeChatQrPayment.State.OPEN) {
+                try { stripe.cancelWeChatQr(qr.id()); }
+                catch (StripeCheckoutGateway.StripeRemoteException ignored) { /* Check for concurrent confirmation. */ }
+                qr = verifyQr(row, stripe.retrievePaymentIntent(row.session()));
+            }
+            qrResult(row, qr).apply().run();
+            if (qr.state() == WeChatQrPayment.State.PROCESSING || qr.state() == WeChatQrPayment.State.OPEN)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "支付仍在核对，暂时无法取消发行。");
+            return distribution.get(row.owner(), row.id());
+        }
         var session = stripe.retrieveSession(row.session());
         cancellationResolution(row, session);
         if ("open".equals(text(session.path("status"))) && "unpaid".equals(text(session.path("payment_status")))) {
@@ -281,9 +304,37 @@ public final class DistributionPayments {
 
     private void refreshLinked(Order row) {
         db.update("UPDATE distribution_payment SET checked_at=CURRENT_TIMESTAMP(6) WHERE order_id=?", row.id());
+        if (row.wechatQr()) {
+            qrResult(row, verifyQr(row, stripe.retrievePaymentIntent(row.session()))).apply().run();
+            return;
+        }
         var session = stripe.retrieveSession(row.session());
         if (!row.session().equals(text(session.path("id")))) throw mismatch();
         resolveSession(row, session, "").apply().run();
+    }
+
+    private WeChatQrPayment verifyQr(Order row, JsonNode intent) {
+        if (!row.wechatQr() || !currentScope(row)) throw mismatch();
+        return WeChatQrPayment.verify(intent, row.session(), REFERENCE_PREFIX + row.id(), row.amount(), row.currency(), stripe.isLive());
+    }
+
+    private StripePaymentService.Resolution qrResult(Order row, WeChatQrPayment qr) {
+        Payment status = switch (qr.state()) {
+            case PAID -> Payment.PAID;
+            case FAILED -> Payment.FAILED;
+            case CLOSED -> Payment.CANCELLED;
+            case OPEN, PROCESSING -> Payment.PENDING;
+        };
+        return sessionResult(row, qr.id(), status == Payment.PAID ? qr.id() : null, status,
+                status == Payment.FAILED ? "WALLET_PAYMENT_FAILED" : null, status == Payment.PENDING);
+    }
+
+    StripePaymentService.Resolution qrEvent(JsonNode intent, String reference) {
+        var rows = db.query(SELECT + "order_id=? AND " + SCOPE, DistributionPayments::readOrder,
+                reference.substring(REFERENCE_PREFIX.length()), stripe.provider(), stripe.merchantId(), stripe.environment());
+        if (rows.size() != 1) throw mismatch();
+        var row = rows.get(0);
+        return qrResult(row, verifyQr(row, intent));
     }
 
     StripePaymentService.Resolution reconcileSession(String kind, JsonNode session, String reference) {
@@ -302,7 +353,7 @@ public final class DistributionPayments {
         String sessionId = text(session.path("id"));
         var intentNode = session.path("payment_intent");
         String intent = identifier(intentNode);
-        if (!reference.equals(text(session.path("metadata").path("order_id")))
+        if (row.wechatQr() || !reference.equals(text(session.path("metadata").path("order_id")))
                 || !reference.equals(text(session.path("client_reference_id")))
                 || !sessionId.matches("cs_[A-Za-z0-9_]{1,124}")
                 || !stripeMode(session) || !"payment".equals(text(session.path("mode")))
@@ -389,7 +440,7 @@ public final class DistributionPayments {
         try {
             if (currentScope(order)) {
                 if (!stripeEnabled || !id.matches("re_[A-Za-z0-9_]{1,124}"))
-                    throw DistributionPaymentFinance.conflict("请填写当前商户的 Stripe 退款编号。");
+                    throw DistributionPaymentFinance.conflict("请填写当前商户的原支付渠道退款编号。");
                 JsonNode proof = stripe.retrieveRefund(id);
                 String intent = reference(proof.path("payment_intent"));
                 if (intent.isBlank()) {
@@ -542,7 +593,7 @@ public final class DistributionPayments {
         return new Order(rs.getString("order_id"), rs.getString("creator_id"), rs.getString("provider"),
                 rs.getString("merchant"), rs.getString("environment"), rs.getString("currency"),
                 rs.getLong("amount_minor"), rs.getString("status"), rs.getString("session_id"),
-                rs.getString("intent_id"), rs.getTimestamp("created_at").toInstant(), rs.getString("failure_code"));
+                rs.getString("intent_id"), rs.getTimestamp("created_at").toInstant(), rs.getString("failure_code"), rs.getBoolean("wechat_qr"));
     }
 
     private static String identifier(JsonNode value) { return value.isString() ? text(value) : text(value.path("id")); }

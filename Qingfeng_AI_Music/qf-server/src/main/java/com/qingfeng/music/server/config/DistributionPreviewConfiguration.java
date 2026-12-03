@@ -37,7 +37,8 @@ public class DistributionPreviewConfiguration {
                 new ClassPathResource("db/distribution/V4__checkout_attempts.sql"),
                 new ClassPathResource("db/distribution/V5__review_and_delivery_details.sql"),
                 new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql"),
-                new ClassPathResource("db/distribution/V7__cover_sources.sql")).execute(dataSource);
+                new ClassPathResource("db/distribution/V7__cover_sources.sql"),
+                new ClassPathResource("db/distribution/V8__wechat_qr_checkout.sql")).execute(dataSource);
         var testPlatform = environment.getProperty("qingfeng.distribution.preview-usd-test-platform", "");
         var catalog = testPlatform.isBlank() ? DistributionService.previewCatalog() : DistributionService.usdPreviewCatalog(testPlatform);
         return new DistributionService(new JdbcDistributionRepository(jdbc, transactions), works, generations, media, covers, Clock.systemUTC(),

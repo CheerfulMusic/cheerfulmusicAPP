@@ -74,6 +74,8 @@ const multichannel = ref(false)
 const paymentOptions = ref<CheckoutOption[]>([])
 const paymentAttempt = ref<CheckoutAttempt>()
 const paymentMethod = ref<CheckoutMethod>()
+const wechatQr = ref<{ orderId: string; attemptId?: string; image: string }>()
+watch(paymentMethod, () => { wechatQr.value = undefined }, { flush: 'sync' })
 const activeAttempt = computed(() => paymentAttempt.value
   && ['CREATING', 'OPEN', 'CAPTURING'].includes(paymentAttempt.value.status) ? paymentAttempt.value : undefined)
 const checkoutChoice = computed(() => activeAttempt.value ?? paymentOptions.value.find(item => item.method === paymentMethod.value))
@@ -147,6 +149,7 @@ function message(cause: unknown) {
   return cause instanceof ApiError ? t(cause.message) : c('操作失败，请稍后重试。', 'Something went wrong. Try again.')
 }
 function assignOrder(value: Order) {
+  if (value.payment !== 'PENDING' || wechatQr.value?.orderId !== value.id) wechatQr.value = undefined
   order.value = value
   draft.value = {
     ...value.draft, aiUses: releaseAiUses(value.draft.aiUses), applicantGender: value.draft.applicantGender ?? '',
@@ -161,6 +164,9 @@ function choosePaymentOptions(options: CheckoutOption[]) {
   }
 }
 function assignPayment(value: CheckoutView) {
+  if (wechatQr.value && (wechatQr.value.attemptId !== value.attempt?.id ||
+    (value.attempt && (value.attempt.method !== 'WECHAT_PAY' || value.attempt.status !== 'OPEN'))))
+    wechatQr.value = undefined
   assignOrder(value.order)
   paymentAttempt.value = value.attempt ?? undefined
   choosePaymentOptions(value.options ?? [])
@@ -203,7 +209,7 @@ function advance(value: number) {
 }
 watch(selected, () => { previewAudio.value?.pause(); previewPlaying.value = false }, { flush: 'sync' })
 function reloadDistributionIdentity() {
-  if (!distributionLocalBackend) return
+  if (!distributionLocalBackend && !(distributionFormal && screen.value === 'apply' && step.value === 2)) return
   void load()
 }
 onMounted(() => window.addEventListener('qingfeng:identity-changed', reloadDistributionIdentity))
@@ -231,6 +237,7 @@ async function preview(song: Recording) {
 }
 
 async function load() {
+  wechatQr.value = undefined
   clearPaymentTimer()
   const turn = ++loadSequence
   const mode = screen.value
@@ -475,9 +482,20 @@ async function startPayment(id: string, current: () => boolean, choice = checkou
 
 async function finishCheckout(id: string, checkout: CheckoutView, current: () => boolean, method?: CheckoutMethod) {
   if (!current()) return
+  if (checkout.order.id !== id) throw new Error('Unexpected checkout order')
+  wechatQr.value = undefined
   if (multichannel.value) assignPayment(checkout)
   else assignOrder(checkout.order)
-  if (distributionFormal && checkout.checkoutUrl) {
+  if (distributionFormal && checkout.order.payment === 'PENDING' && (!method || method === 'WECHAT_PAY')
+      && (!checkout.attempt || (checkout.attempt.method === 'WECHAT_PAY' && checkout.attempt.status === 'OPEN'))
+      && typeof checkout.wechatQrData === 'string' && checkout.wechatQrData.trim() && checkout.wechatQrData.length <= 2048) {
+    const { default: QRCode } = await import('qrcode')
+    const image = await QRCode.toDataURL(checkout.wechatQrData, { width: 288, margin: 4, errorCorrectionLevel: 'M' })
+    if (!current()) return
+    wechatQr.value = { orderId: id, attemptId: checkout.attempt?.id, image }
+    feedback.value = ''
+    pollPayment(id, loadSequence)
+  } else if (distributionFormal && checkout.checkoutUrl) {
     window.location.assign(trustedCheckoutUrl(checkout.checkoutUrl, method === 'PAYPAL' ? 'paypal' : 'stripe'))
   } else if (editable.value) {
     advance(3)
@@ -822,7 +840,11 @@ function eventName(type: string) {
           <details v-else><summary>{{ c('发行服务及退款说明（测试）', 'Service and refund information (preview)') }}</summary>
             <p>{{ c('模拟支付不会扣款或产生退款。此申请仅用于测试。', 'Simulated payment does not charge you or issue refunds. This application is for testing only.') }}</p>
           </details>
-          <button type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted) || (multichannel && !checkoutChoice)"
+          <figure v-if="wechatQr" class="distribution-wechat-qr">
+            <img :src="wechatQr.image" width="288" height="288" :alt="c('本订单的微信支付二维码', 'WeChat Pay QR code for this order')">
+            <figcaption>{{ c('用付款手机的微信扫一扫，扫描此码完成支付。如果正用这部手机浏览，请先在另一块屏幕上显示本订单的二维码。', 'Scan this code with WeChat on the phone you use to pay. If you are viewing this page on that phone, display this order’s QR code on another screen first.') }}</figcaption>
+          </figure>
+          <button v-else type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted) || (multichannel && !checkoutChoice)"
             @click="order ? payOrder() : createAndPay()">
             <template v-if="busy">{{ c('正在处理订单…', 'Processing order…') }}</template>
             <template v-else-if="multichannel && !checkoutChoice">{{ c('支付暂不可用', 'Payment unavailable') }}</template>

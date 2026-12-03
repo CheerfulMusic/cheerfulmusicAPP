@@ -210,7 +210,8 @@ describe('Stripe recharge and account with the real HTTP decoder', () => {
     const root = await mount(CreditsPanel)
     const cards = [...root.querySelectorAll('.orders li')]
     expect(cards).toHaveLength(1)
-    expect(cards[0]?.textContent).toContain('Stripe')
+    expect(cards[0]?.textContent).toContain('付款方式未记录')
+    expect(cards[0]?.textContent).not.toMatch(/stripe|airwallex/i)
     expect(cards[0]?.textContent).toContain('支付已确认')
     expect(cards[0]?.textContent).toContain('300')
     expect(calls.some(call => call.includes('/capture'))).toBe(false)

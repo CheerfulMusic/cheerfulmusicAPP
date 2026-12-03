@@ -107,14 +107,15 @@ public class DistributionController {
 
     @PostMapping("/orders/{id}/checkout")
     public Object checkout(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String id,
+                           @RequestParam(defaultValue = "false") boolean wechatQr,
                            @RequestBody(required = false) @Valid CheckoutRequest request) {
         if (attempts.isPresent()) {
             var order = service.get(creator.id(), id);
             return attempts.get().checkout(creator.id(), id, request == null ? "WECHAT_PAY" : request.method(),
-                    request == null ? order.totalMinor() : request.amountMinor());
+                    request == null ? order.totalMinor() : request.amountMinor(), wechatQr);
         }
         if (request != null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
-        return payments.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)).checkout(creator.id(), id);
+        return payments.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)).checkout(creator.id(), id, wechatQr);
     }
 
     @GetMapping("/orders/{id}/payment")

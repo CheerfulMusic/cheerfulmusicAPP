@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { RequestError } from './client'
-import { orderLink, paymentIssueLabels } from './model'
+import { orderLink, paymentIssueLabels, paymentMethodName } from './model'
 import type { DistributionFinance, OperationsClient, Payment, PaymentIssue } from './model'
 import DistributionFinancePanel from './DistributionFinancePanel.vue'
 
@@ -28,11 +28,6 @@ const failureReasons: Record<string, string> = { CHECKOUT_EXPIRED: '未在支付
   payment_intent_payment_attempt_failed: '渠道付款失败', card_declined: '付款被拒绝',
   processing_error: '渠道处理失败', insufficient_funds: '余额不足' }
 const code = (value: string) => labels[value] ?? value
-const channelNames: Record<string, string> = {
-  STRIPE_WECHAT_PAY: '微信支付（Stripe）', STRIPE_CARD: '银行卡（Stripe）',
-  STRIPE_APPLE_PAY: 'Apple Pay（Stripe）', PAYPAL: 'PayPal',
-}
-const channelName = (value: string) => channelNames[value] ?? value
 const refundLabel = (value?: string | null) => value ? refunds[value] ?? value : '—'
 const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const money = (row: Payment, amount = row.amount) =>
@@ -91,7 +86,7 @@ onMounted(() => void load(0, props.orderId))
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div class="table-wrap"><table><thead><tr><th>订单</th><th>用户编号</th><th>渠道</th><th>金额</th><th>支付状态</th><th v-if="purpose === 'distribution'">退款状态</th><th>创建时间</th><th>操作</th></tr></thead>
       <tbody><tr v-for="row in rows" :key="row.orderId"><td class="identifier">{{ row.orderId }}</td><td class="identifier">{{ row.userId }}</td>
-        <td>{{ channelName(row.channel) }}</td><td>{{ money(row) }}</td><td><span class="tag" :class="row.status.toLowerCase()">{{ code(row.status) }}</span></td>
+        <td>{{ paymentMethodName(row.paymentMethod ?? row.channel) }}</td><td>{{ money(row) }}</td><td><span class="tag" :class="row.status.toLowerCase()">{{ code(row.status) }}</span></td>
         <td v-if="purpose === 'distribution'">{{ refundLabel(row.refundStatus) }}</td>
         <td>{{ date(row.createdAt) }}</td><td><button class="plain link" @click="detail = row">查看</button></td></tr></tbody></table></div>
     <p v-if="!rows.length && !error" class="empty">{{ pending ? '正在读取…' : '暂无符合条件的支付订单。' }}</p>
@@ -105,10 +100,9 @@ onMounted(() => void load(0, props.orderId))
       <dt>用户编号</dt><dd>{{ detail.userId }}</dd>
       <dt>订单金额</dt><dd>{{ money(detail) }}</dd>
       <dt>支付状态</dt><dd>{{ code(detail.status) }}</dd>
-      <dt>失败原因</dt><dd>{{ detail.failureCode ? failureReasons[detail.failureCode] || detail.failureCode : '—' }}</dd>
-      <dt>渠道代码</dt><dd>{{ detail.failureCode || '—' }}</dd>
+      <dt>失败原因</dt><dd>{{ detail.failureCode ? failureReasons[detail.failureCode] || '待核对失败原因' : '—' }}</dd>
       <template v-if="purpose === 'distribution'">
-        <dt>支付渠道</dt><dd>{{ channelName(detail.channel) }}</dd>
+        <dt>支付渠道</dt><dd>{{ paymentMethodName(detail.paymentMethod ?? detail.channel) }}</dd>
         <dt>渠道交易号</dt><dd>{{ detail.transactionId || '—' }}</dd>
         <dt>退款状态</dt><dd>{{ refundLabel(detail.refundStatus) }}</dd>
         <dt>已退金额</dt><dd>{{ money(detail, detail.refundedAmount ?? 0) }}</dd>
