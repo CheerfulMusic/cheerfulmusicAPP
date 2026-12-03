@@ -23,7 +23,7 @@ final class StripeMembershipScenario {
     private static final String SCOPE = "acct_offline12345678:sandbox:";
     private long start=Instant.now().getEpochSecond()-300;
     private String reference, subscriptionState="active", currency="usd", invoiceStatus="paid";
-    private boolean completed, stopped, nextPeriod, externalPayment;
+    private boolean completed, stopped, nextPeriod, externalPayment, upgradedCycle;
     private final List<JsonNode> refunds=new ArrayList<>();
     private ObjectNode dispute;
     private int invoiceReads;
@@ -40,28 +40,30 @@ final class StripeMembershipScenario {
     }
     private JsonNode invoice(String id) {
         boolean first="in_first".equals(id);
+        int amount=!first && upgradedCycle?2590:990;
         var data=json.createObjectNode().put("id",id).put("customer","cus_member").put("livemode",false)
-            .put("currency",currency).put("amount_paid",990).put("amount_remaining","open".equals(invoiceStatus)?990:0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
+            .put("currency",currency).put("amount_paid",amount).put("amount_remaining","open".equals(invoiceStatus)?amount:0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
             .put("billing_reason",first?"subscription_create":"subscription_cycle").put("collection_method","charge_automatically");
         var parent=data.putObject("parent").putObject("subscription_details").put("subscription","sub_member");
         parent.putObject("metadata").put("qf_membership",reference);
-        var line=data.putObject("lines").put("has_more",false).putArray("data").addObject().put("quantity",1).put("amount",990);
-        line.putObject("pricing").putObject("price_details").put("price","price_Basic");
+        var line=data.putObject("lines").put("has_more",false).putArray("data").addObject().put("quantity",1).put("amount",amount);
+        line.putObject("pricing").putObject("price_details").put("price",!first && upgradedCycle?"price_Standard":"price_Basic");
         line.putObject("parent").put("type","subscription_item_details").putObject("subscription_item_details").put("proration",false);
         line.putObject("period").put("start",first?start:start+86400).put("end",first?start+86400:start+172800);
         var payments=data.putObject("payments").put("has_more",false).putArray("data");
         payments.addObject().put("status","canceled");
-        if (!externalPayment) payments.addObject().put("invoice",id).put("status","paid").put("amount_paid",990)
+        if (!externalPayment) payments.addObject().put("invoice",id).put("status","paid").put("amount_paid",amount)
             .put("currency","usd").put("livemode",false).putObject("payment").put("type","payment_intent").put("payment_intent","pi_"+id);
         return data;
     }
     private ObjectNode charge(String invoiceId) {
         boolean first = "in_first".equals(invoiceId);
+        int amount=!first && upgradedCycle?2590:990;
         long refunded = first ? refunds.stream().filter(item -> "succeeded".equals(item.path("status").asString()))
                 .mapToLong(item -> item.path("amount").asLong()).sum() : 0;
         return json.createObjectNode().put("object","charge").put("id","ch_"+invoiceId).put("payment_intent","pi_"+invoiceId)
-                .put("status","succeeded").put("currency","usd").put("customer","cus_member").put("amount",990)
-                .put("amount_captured",990).put("amount_refunded",refunded).put("refunded",refunded==990)
+                .put("status","succeeded").put("currency","usd").put("customer","cus_member").put("amount",amount)
+                .put("amount_captured",amount).put("amount_refunded",refunded).put("refunded",refunded==amount)
                 .put("disputed",first && dispute!=null).put("paid",true).put("captured",true).put("livemode",false)
                 .put("balance_transaction","txn_original");
     }
@@ -122,7 +124,7 @@ final class StripeMembershipScenario {
             case "/payment_intents/pi_in_first","/payment_intents/pi_in_second": {
                 String id=path.substring("/payment_intents/".length());
                 var intent=json.createObjectNode().put("id",id).put("currency","usd")
-                    .put("customer","cus_member").put("status","succeeded").put("livemode",false).put("amount_received",990);
+                    .put("customer","cus_member").put("status","succeeded").put("livemode",false).put("amount_received",upgradedCycle && id.equals("pi_in_second")?2590:990);
                 intent.set("latest_charge",charge(id.substring("pi_".length())));
                 return intent;
             }
@@ -138,6 +140,36 @@ final class StripeMembershipScenario {
                     .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium"));
         ReflectionTestUtils.setField(service,"selling",true);
         return service;
+    }
+
+    void upgradeRenewal() {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql")).execute(db.getDataSource());
+        var service=service();
+        var principal=new CreatorPrincipal("a");
+        start=Instant.now().getEpochSecond()-90000;
+        service.create(principal,"basic"); completed=true;
+        service.verifyInvoice("in_first").apply().run();
+        db.update("""
+            INSERT INTO stripe_membership_upgrade(id,owner_id,merchant,environment,attempt_id,subscription_id,
+              customer_id,item_id,period_ref,starts_at,ends_at,from_plan,from_price,from_minor,from_credits,
+              to_plan,to_price,to_minor,to_credits,state,invoice_id)
+            VALUES('saved-upgrade','a','acct_offline12345678','sandbox',?,'sub_member','cus_member','si_member',?,
+              ?,?,'basic','price_Basic',990,100,'standard','price_Standard',2590,300,'PAID','in_upgrade')
+            """,reference,SCOPE+"in_first",java.sql.Timestamp.from(Instant.ofEpochSecond(start)),
+            java.sql.Timestamp.from(Instant.ofEpochSecond(start+86400)));
+        upgradedCycle=true;invoiceStatus="open";
+        assertEquals("https://invoice.stripe.com/i/demo",service.paymentPage(principal).get("invoiceUrl"));
+        invoiceStatus="paid";
+        service.verifyInvoice("in_second").apply().run();
+        service.verifyInvoice("in_second").apply().run();
+        assertEquals(300,ledger.balance("a"));
+        var current=ledger.membershipPeriods().active("a").orElseThrow();
+        assertEquals("standard",current.plan()); assertEquals(2590,current.priceMinor());
+        assertEquals(300,current.credits());
+        // Replaying a basic invoice continues to use its original immutable price snapshot.
+        service.verifyInvoice("in_first").apply().run();
+        assertEquals(300,ledger.balance("a"));
     }
 
     void exercise() {

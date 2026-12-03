@@ -115,6 +115,10 @@ class MembershipCreditPeriodsTest {
         verify(gateway,never()).verifyNewPurchase(anyString(),anyString());
     }
 
+    @Test void upgradedMembershipRenewalUsesTheNewPriceAndCreditsWithoutRewritingOldInvoices() {
+        new StripeMembershipScenario(db,ledger).upgradeRenewal();
+    }
+
     @Test void customCreditsRequireAPaidPeriodAndSettleOnceIntoItsExpiringBatch() throws Exception {
         var packs = new MemberPackOrders(db,ledger);
         assertEquals(403, assertThrows(ResponseStatusException.class, () ->
@@ -145,7 +149,9 @@ class MembershipCreditPeriodsTest {
                 INSERT INTO payment_order(id,creator_id,package_id,credits,amount,currency,provider,provider_link_id,status)
                 VALUES('custom','a',?,?,?,'USD','PAYPAL_SANDBOX','remote','PENDING')
                 """,quote.id(),quote.credits(),quote.amount());
-            packs.reserve("a","custom",quote.id(),period.invoice(),java.time.Duration.ZERO);
+            // This pending order was reserved under the former custom-amount rules.
+            db.update("UPDATE payment_order SET topup_period_ref=?,topup_ends_at=? WHERE id='custom'",
+                period.invoice(),Timestamp.from(period.end()));
             var env = new MockEnvironment().withProperty("qingfeng.membership.packs-enabled","true");
             var payments = new PayPalPaymentService(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),ledger,new PaymentCatalog(env),env);
             ReflectionTestUtils.setField(payments,"environment","sandbox");
@@ -168,7 +174,7 @@ class MembershipCreditPeriodsTest {
                     INSERT INTO payment_order(id,creator_id,package_id,credits,amount,currency,provider,provider_link_id,status)
                     VALUES(?,'a',?,?,?,'USD','PAYPAL_SANDBOX',?,'PENDING')
                     """,id,next.id(),next.credits(),next.amount(),id);
-                packs.reserve("a",id,next.id(),period.invoice(),java.time.Duration.ZERO);
+                db.update("UPDATE payment_order SET topup_period_ref=?,topup_ends_at=? WHERE id=?",period.invoice(),Timestamp.from(period.end()),id);
                 var paid = new PayPalCheckoutGateway.Snapshot(id,id,"COMPLETED","merchant",id,"COMPLETED",next.amount(),"USD");
                 payments.settle(id,paid);
                 payments.settle(id,paid);
@@ -193,7 +199,9 @@ class MembershipCreditPeriodsTest {
                 VALUES('late','a',?,?,?,'USD','PAYPAL_SANDBOX','late','PENDING')
                 """,late.id(),late.credits(),late.amount());
             assertThrows(ResponseStatusException.class,() -> packs.reserve("a","late","member-pack-v1-100-r0-USD",period.invoice(),java.time.Duration.ZERO));
-            packs.reserve("a","late",late.id(),period.invoice(),java.time.Duration.ZERO);
+            // An existing checkout created before the stepped offer still settles against its saved period.
+            db.update("UPDATE payment_order SET topup_period_ref=?,topup_ends_at=? WHERE id='late'",
+                period.invoice(),Timestamp.from(period.end()));
             for (int replay=0;replay<2;replay++) ledger.compensateRefundReturnedFunds("PAYPAL","merchant","sandbox","movement","remainder",
                 "a","dollar5","dollar5",89,"USD","canceled","test-authoritative-return");
             assertEquals(127,ledger.balance("a"));
@@ -422,10 +430,10 @@ class MembershipCreditPeriodsTest {
             start.countDown();
             for(var future:futures) future.get(20,TimeUnit.SECONDS);
         } finally { jobs.shutdownNow(); }
-        assertEquals(76,ledger.balance("a"));
+        assertEquals(80,ledger.balance("a"));
         assertFalse(downloads.unlocked("a","work","audio-b"));
         tx.executeWithoutResult(t->downloads.unlock("a","work","audio-b",content));
-        assertEquals(57,ledger.balance("a"));
+        assertEquals(65,ledger.balance("a"));
         expire();
         assertEquals("MEMBERSHIP_REQUIRED",assertThrows(DomainException.class,
                 ()->downloads.unlocked("a","work","audio-a")).code());

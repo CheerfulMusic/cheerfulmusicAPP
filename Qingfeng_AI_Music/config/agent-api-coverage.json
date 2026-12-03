@@ -355,6 +355,7 @@
       "source": "com/qingfeng/music/server/payment/StripePaymentController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/api/app/stripe/membership\")",
+        "@PostMapping(\"/api/app/stripe/membership/upgrade\")",
         "@PostMapping(\"/api/app/stripe/membership/checkout\")",
         "@PostMapping(\"/api/app/stripe/membership/stop-renewal\")",
         "@PostMapping(\"/api/app/stripe/membership/checkout/{id}/cancel\")",

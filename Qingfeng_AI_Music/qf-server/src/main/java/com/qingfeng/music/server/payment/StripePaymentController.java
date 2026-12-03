@@ -19,6 +19,14 @@ public class StripePaymentController {
     }
 
     public record SubscriptionRequest(String plan) {}
+    public record UpgradeRequest(String plan, String periodRef, String fromPlan) {}
+
+    @PostMapping("/api/app/stripe/membership/upgrade")
+    public Map<String,Object> upgrade(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody UpgradeRequest request) {
+        if (!payments.membershipSalesAllowed(creator))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+        return memberships.upgrade(creator,request.plan(),request.periodRef(),request.fromPlan());
+    }
 
     @PostMapping("/api/app/stripe/membership/checkout")
     public Map<String,String> subscribe(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody SubscriptionRequest request) {

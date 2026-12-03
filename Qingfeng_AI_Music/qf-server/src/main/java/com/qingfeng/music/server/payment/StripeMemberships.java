@@ -57,6 +57,17 @@ final class StripeMemberships {
         return new StripeMembershipPayments(db, tx, ((JdbcFencedCreditsLedger)ledger).membershipPeriods(),
                 gateway.merchantId(), gateway.environment());
     }
+
+    private StripeMembershipUpgrades upgrades() {
+        return new StripeMembershipUpgrades(db,tx,gateway,(JdbcFencedCreditsLedger)ledger,env);
+    }
+
+    Map<String,Object> upgrade(CreatorPrincipal principal, String plan, String periodRef, String fromPlan) {
+        String owner=user(principal);
+        requireNoGift(owner);
+        if (!installed() || !available()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        return upgrades().start(owner,plan,periodRef,fromPlan);
+    }
     private String user(CreatorPrincipal principal) {
         if (principal == null || principal.id() == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         String owner=principal.id();
@@ -131,8 +142,11 @@ final class StripeMemberships {
                 view.put("pendingCheckoutId",a.id);
         });
         var periods = ((JdbcFencedCreditsLedger)ledger).membershipPeriods();
+        view.put("upgrade", upgrades().status(owner,allowSale && available()
+            && !view.containsKey("gift") && !Boolean.TRUE.equals(view.get("cancelAtEnd"))));
         var activePeriod = periods.active(owner);
         activePeriod.ifPresent(period -> view.put("paidUntil",period.end().toString()));
+        activePeriod.ifPresent(period -> view.put("plan",upgrades().currentPlan(owner,period)));
         if (activePeriod.isEmpty()) periods.nextNonOverlappingStart(owner).ifPresent(
                 start -> view.put("nextPurchaseAt", start.toString()));
         var until=gifts.effectiveUntil(owner,now,view.containsKey("paidUntil")?Instant.parse((String)view.get("paidUntil")):null);
@@ -302,11 +316,12 @@ final class StripeMemberships {
         check(id.startsWith("in_"));
         var invoice=gateway.membershipInvoice(id);
         var parent=invoice.path("parent").path("subscription_details");
+        Plan plan=invoicedPlan(a,invoice);
         check(id.equals(str(invoice,"id")) && a.subscription.equals(str(parent,"subscription"))
                 && a.id.equals(attempt(parent)) && a.customer.equals(str(invoice,"customer"))
                 && invoice.path("livemode").isBoolean() && invoice.path("livemode").asBoolean()==gateway.isLive()
                 && "usd".equals(str(invoice,"currency")) && "open".equals(str(invoice,"status"))
-                && invoice.path("amount_remaining").asLong(-1)==a.amount);
+                && invoice.path("amount_remaining").asLong(-1)==plan.priceMinor());
         var url=java.net.URI.create(str(invoice,"hosted_invoice_url"));
         check("https".equals(url.getScheme()) && "invoice.stripe.com".equals(url.getHost())
                 && url.getUserInfo()==null && url.getPort()==-1);
@@ -320,6 +335,14 @@ final class StripeMemberships {
     }
 
     private record PaidInvoice(Period period, StripeMembershipFunds.Payment payment, JsonNode charge) {}
+
+    private Plan invoicedPlan(Attempt a, JsonNode invoice) {
+        String price=str(only(invoice.path("lines")).path("pricing").path("price_details"),"price");
+        Plan plan=a.price.equals(price)?new Plan(a.plan,Math.toIntExact(a.amount),Math.toIntExact(a.credits))
+            :upgrades().invoicedPlan(a.id,price);
+        check(plan!=null);
+        return plan;
+    }
 
     /** The invoice, exact payment allocation and captured charge all identify the same period. */
     private PaidInvoice readPaidInvoice(String id, JsonNode invoice) {
@@ -338,18 +361,25 @@ final class StripeMemberships {
         String intentId=paymentIntent(payment);
         var intent=gateway.retrievePaymentIntent(intentId);
         check(intentId.equals(str(intent,"id")));
-        Period period=paidPeriod(invoice,payment,intent,a.id,a.subscription,a.customer,a.price,a.plan,a.amount,a.credits,
+        String invoicedPrice=str(only(invoice.path("lines")).path("pricing").path("price_details"),"price");
+        Plan plan=invoicedPlan(a,invoice);
+        Period period=paidPeriod(invoice,payment,intent,a.id,a.subscription,a.customer,invoicedPrice,plan.code(),plan.priceMinor(),plan.credits(),
                 gateway.merchantId()+":"+gateway.environment()+":",gateway.isLive());
         var charge = intent.path("latest_charge");
         String chargeId = str(charge,"id");
         check(chargeId.matches("ch_[A-Za-z0-9_]{1,125}"));
-        var original = new StripeMembershipFunds.Payment(period.invoice(), owner, a.customer, intentId, chargeId, a.amount);
+        var original = new StripeMembershipFunds.Payment(period.invoice(), owner, a.customer, intentId, chargeId, plan.priceMinor());
         new StripeMembershipFunds(gateway).verifyCharge(original, charge);
         return new PaidInvoice(period, original, charge);
     }
 
     StripePaymentService.Resolution verifyInvoice(String id) {
-        var invoice = readPaidInvoice(id, gateway.membershipInvoice(id));
+        var original=gateway.membershipInvoice(id);
+        if ("subscription_update".equals(str(original,"billing_reason"))) {
+            var upgrade=upgrades().invoice(original,"",original);
+            if (upgrade!=null) return upgrade;
+        }
+        var invoice = readPaidInvoice(id, original);
         var p = invoice.payment();
         var charge = invoice.charge();
         boolean originalFundsIntact = charge.path("amount_refunded").asLong() == 0 && !charge.path("disputed").asBoolean();
@@ -405,6 +435,10 @@ final class StripeMemberships {
         check(id.matches("in_[A-Za-z0-9_]{1,125}"));
         var original = gateway.membershipInvoice(id);
         if (attempt(original.path("parent").path("subscription_details")).isBlank()) return null;
+        if ("subscription_update".equals(str(original,"billing_reason"))) {
+            var upgrade=upgrades().invoice(original,eventType,resource);
+            if (upgrade!=null) return upgrade;
+        }
         var invoice = readPaidInvoice(id, original);
         var p = invoice.payment();
         check(intent.equals(p.intent()) && p.charge().equals(StripeMembershipFunds.ref(resource.path("charge")))
@@ -484,6 +518,7 @@ final class StripeMemberships {
 
     void reconcileDue(java.util.function.Consumer<String> enqueueInvoice) {
         if (!installed()) return;
+        upgrades().reconcileDue();
         for (Attempt a:rows("active_owner IS NOT NULL AND next_check<=CURRENT_TIMESTAMP ORDER BY next_check,id LIMIT 10")) {
             if (db.update("""
                 UPDATE stripe_membership_checkout SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP)

@@ -132,6 +132,14 @@ public final class MembershipCreditPeriods {
         });
     }
 
+    public void setUpgradeUnfunded(String owner, String order, boolean unfunded) {
+        checkKey(order, 120);
+        ledger.write(owner, () -> db.update("""
+            UPDATE p0_credit_batch SET status=? WHERE owner_id=? AND reference=? AND source_type='UPGRADE'
+            AND status IN ('ACTIVE','UNFUNDED')
+            """, unfunded ? "UNFUNDED" : "ACTIVE", owner, "member:order:" + order));
+    }
+
     public void creditPaidPack(String owner, String invoice, String order, long amount) {
         checkKey(order, 36);
         checkKey(invoice, 120);

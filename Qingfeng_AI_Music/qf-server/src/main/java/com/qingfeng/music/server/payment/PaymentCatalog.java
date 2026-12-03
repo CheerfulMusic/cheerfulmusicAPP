@@ -20,7 +20,8 @@ public final class PaymentCatalog {
     private static final List<Package> MEMBER_PACKS = List.of(
         new Package("member-pack-100-USD", "100 membership credits", new BigDecimal("13.00"), "USD", 100),
         new Package("member-pack-200-USD", "200 membership credits", new BigDecimal("26.00"), "USD", 200));
-    static final Map<String,Integer> CUSTOM_RATE = Map.of("minCents",100,"centsPerCredit",com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT);
+    static final Map<String,Integer> CUSTOM_RATE = Map.of("minCents",1300,"maxCents",13000,"stepCents",1300,
+            "centsPerCredit",com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT);
     private final boolean memberPacks;
     private final List<Package> packages;
     public PaymentCatalog(Environment env) {

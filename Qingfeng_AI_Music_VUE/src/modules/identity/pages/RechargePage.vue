@@ -21,7 +21,8 @@ const signedIn = computed(() => accountState.value.authenticated || logtoState.v
 const returnParams = new URLSearchParams(window.location.search)
 const creditPaymentReturn = ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
 const activeView = ref<'membership' | 'credits'>(creditPaymentReturn ? 'credits' : 'membership')
-const membershipState = ref<{ planLabel: string; paidUntil?: string }>()
+const membershipState = ref<{ planLabel: string; paidUntil?: string; canUpgrade?: boolean }>()
+const monthlyMembership = ref<InstanceType<typeof MonthlyMembership>>()
 const displayName = computed(() => logtoState.value.name || accountState.value.name || (en.value ? 'Music creator' : '音乐创作者'))
 const avatarInitial = computed(() => [...displayName.value.trim()].slice(0, 2).join(''))
 const membershipLabel = computed(() => membershipState.value?.paidUntil && Date.parse(membershipState.value.paidUntil) > quoteNow.value
@@ -52,9 +53,10 @@ const provider = computed(() => paymentChoice.value === 'paypal' ? 'paypal' : 's
 const memberPackMode = computed(() => stripeCatalog.value.memberPacks === true || paypalQuote.value?.memberPacks === true)
 const isMemberOffer = (pack: CreditPack) => pack.currency === 'USD' && pack.id.startsWith('member-pack-')
 const selectedQuote = computed(() => provider.value === 'paypal' ? paypalQuote.value : stripeCatalog.value)
-const amountInput = ref('1.00')
+const packUnits = ref(1)
+const amountInput = computed(() => (packUnits.value * 13).toFixed(2))
 const customPackMode = computed(() => selectedQuote.value?.memberPacks === true
-  && selectedQuote.value.customPackV1?.minCents === 100 && selectedQuote.value.customPackV1.centsPerCredit === 13)
+  && [100, 1300].includes(selectedQuote.value.customPackV1?.minCents ?? 0) && selectedQuote.value.customPackV1?.centsPerCredit === 13)
 const displayPackQuote = computed(() => [selectedQuote.value, stripeCatalog.value, paypalQuote.value]
   .find(quote => quote?.memberPacks && quote.packages.some(isMemberOffer)))
 const packSchemaUnavailable = computed(() => (selectedQuote.value?.memberPacks ? selectedQuote.value : displayPackQuote.value)?.memberPackSchemaReady === false)
@@ -400,6 +402,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
       </div>
       <div class="account-credits"><span>{{ en ? 'Available credits' : '当前积分' }}</span><strong>{{ balance === null ? '—' : balance }}</strong></div>
       <div class="recharge-shortcuts">
+        <button v-if="membershipState?.canUpgrade" type="button" class="topup-shortcut" @click="activeView = 'membership'; monthlyMembership?.openUpgrade()">{{ en ? 'Upgrade membership' : '升级会员' }}</button>
         <button type="button" class="topup-shortcut" @click="activeView = 'credits'"><span aria-hidden="true">＋</span>{{ en ? 'Buy extra credits' : '单独购买积分' }}</button>
         <button v-if="props.embedded" class="order-management" type="button" @click="emit('orders')"><NavIcon name="orders" />{{ en ? 'My orders' : '订单管理' }}</button>
         <RouterLink v-else class="order-management" to="/account/orders"><NavIcon name="orders" />{{ en ? 'My orders' : '订单管理' }}</RouterLink>
@@ -415,7 +418,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
     </div>
     <section v-show="activeView === 'membership'" class="subscription-view">
       <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Monthly subscription · billed in USD' : '连续包月 · 美元结算' }}</p>
-      <MonthlyMembership v-if="signedIn" :key="currentCreatorId() ?? undefined" :download-cost="downloadCost" @state="membershipState = $event" @paid="refreshMembershipBalance" />
+      <MonthlyMembership v-if="signedIn" ref="monthlyMembership" :key="currentCreatorId() ?? undefined" :download-cost="downloadCost" @state="membershipState = $event" @paid="refreshMembershipBalance" />
       <div v-else class="membership-signin">
         <NavIcon name="music" />
         <h2>{{ en ? 'Your next song starts here' : '让下一个灵感，成为一首歌' }}</h2>
@@ -472,15 +475,13 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
               </ul>
             </div>
             <div v-if="customPackMode" class="custom-pack">
-              <label for="member-pack-usd">{{ en ? 'Top-up amount (USD)' : '充值金额（美元）' }}</label>
-              <input id="member-pack-usd" v-model="amountInput" type="text" inputmode="decimal" :disabled="busy" aria-describedby="member-pack-hint" />
-              <p id="member-pack-hint">{{ en ? 'Minimum top-up: $1.00. Credits are calculated automatically. Amounts below one whole credit accumulate within this subscription period and expire with it.' : '最低充值 1 美元，到账积分自动计算。不足 1 积分的金额将在本订阅周期内累计，到期清零。' }}</p>
-              <p v-if="purchase && customQuote" aria-live="polite">{{ en
-                ? `Estimated credits: ${purchase.credits}`
-                : `预计到账 ${purchase.credits} 积分` }}</p>
-              <p v-else-if="exceedsPaymentLimit" role="status">{{ en ? 'This amount exceeds the limit for this payment method. Choose another method or lower the amount.' : '金额超过当前支付方式的单笔限额，请更换支付方式或调整金额。' }}</p>
-              <p v-else-if="/^\d{17,}/.test(amountInput.trim())" role="status">{{ en ? 'This amount cannot be processed. Enter a smaller amount.' : '此金额超出可处理范围，请调低金额。' }}</p>
-              <p v-else role="status">{{ en ? 'Enter at least $1.00 with up to two decimal places.' : '请输入至少 1 美元的金额，最多保留两位小数。' }}</p>
+              <label for="member-pack-usd">{{ en ? 'Choose your credit pack' : '选择加购金额' }}</label>
+              <div class="pack-selection" aria-live="polite"><strong>$ {{ amountInput }}</strong><span>{{ en ? 'Receive' : '到账' }} <b>{{ packUnits * 100 }}</b> {{ en ? 'credits' : '积分' }}</span><small>$0.13 / {{ en ? 'credit' : '积分' }}</small></div>
+              <input id="member-pack-usd" v-model.number="packUnits" type="range" min="1" max="10" step="1" :disabled="busy" :aria-valuetext="en ? '$' + amountInput + ', ' + packUnits * 100 + ' credits' : amountInput + ' 美元，' + packUnits * 100 + ' 积分'" aria-describedby="member-pack-hint" />
+              <div class="pack-ticks" aria-hidden="true"><span v-for="unit in 10" :key="unit" :class="{active: unit === packUnits}">$ {{ unit * 13 }}</span></div>
+              <div class="pack-endpoints"><span>100 {{ en ? 'credits' : '积分' }}</span><span>1,000 {{ en ? 'credits' : '积分' }}</span></div>
+              <p id="member-pack-hint">{{ en ? 'Each step adds $13 and 100 credits. Extra credits keep your current membership tier and expiry date.' : '每向右一档增加 $13，增加 100 积分。加购不改变会员等级及订阅到期日。' }}</p>
+              <p v-if="exceedsPaymentLimit" role="status">{{ en ? 'This amount exceeds the payment method limit. Choose another method.' : '金额超过当前支付方式的限额，请更换付款方式。' }}</p>
             </div>
             <div v-else class="plans" :class="{ 'plans-four': miniAvailable || memberPackMode }">
               <button v-for="tier in tiers" :key="tier.credits" type="button" class="plan" :class="{selected:selected===tier.credits}" :aria-pressed="selected===tier.credits" :disabled="busy||!tier.real||!!acceptancePack" @click="selected=tier.credits">
@@ -492,6 +493,12 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
         </div>
         <aside class="summary">
           <h2>{{ en?'Your selection':'订单概览' }}</h2>
+          <div v-if="memberPackMode" class="pack-expiry-notice" role="note">
+            <h3>{{ en ? 'Credit expiry reminder' : '积分有效期提醒' }}</h3>
+            <p>{{ en ? 'Additional credits are valid only during your current subscription period. All unused credits expire at the end of the billing cycle and do not roll over.' : '额外购买的积分仅在当前订阅周期内有效，到期未使用的积分将自动清零，不结转至下一订阅周期。' }}</p>
+            <p v-if="needsMembership">{{ en ? 'An active paid subscription is required to purchase extra credits.' : '增量包仅限有效付费订阅会员购买，请先开通会员。' }}</p>
+            <button v-if="needsMembership" type="button" class="subscribe-from-pack" @click="activeView = 'membership'">{{ en ? 'View memberships' : '去订阅' }}</button>
+          </div>
           <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
           <div class="summary-total"><span>{{ en?'Total':'合计' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
           <section v-if="paymentChoice==='apple_pay'" class="apple-guidance" data-testid="apple-pay-compatibility" role="note" :aria-label="en?'Apple Pay instructions':'Apple Pay 付款说明'">
@@ -524,6 +531,19 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
   </div>
 </template>
 <style scoped>
+.pack-selection { display:flex; align-items:baseline; flex-wrap:wrap; gap:16px; margin:18px 0 24px; }
+.pack-selection > strong { font-size:32px; color:#ec5946; }
+.pack-selection b { font-size:26px; color:#ec5946; }
+.pack-selection small { margin-left:auto; color:#87736a; }
+.custom-pack input[type=range] { width:100%; max-width:none; padding:0; border:0; accent-color:#ef5747; cursor:pointer; min-height:32px; }
+.pack-ticks { display:grid; grid-template-columns:repeat(10,minmax(0,1fr)); gap:2px; font-size:10px; color:#8b7d77; text-align:center; }
+.pack-ticks .active { color:#dc483a; font-weight:700; }
+.pack-endpoints { display:flex; justify-content:space-between; margin:10px 0 18px; font-size:12px; }
+.pack-expiry-notice { background:#fff1ea; padding:15px; margin-bottom:18px; border-radius:12px; }
+.pack-expiry-notice h3 { margin:0 0 8px; font-size:13px; color:#b84230; }
+.pack-expiry-notice p { margin:8px 0 0; color:#70544a; font-size:12px; line-height:1.8; }
+.subscribe-from-pack { margin-top:12px; padding:8px 16px; border:1px solid #ef5747; border-radius:20px; color:#c64736; background:white; cursor:pointer; }
+@media(max-width:600px) { .pack-ticks { font-size:8px; } .pack-selection { gap:10px; } .pack-selection > strong { font-size:27px; } }
 .custom-pack{display:grid;gap:.55rem}.custom-pack label{font-weight:650}.custom-pack input{max-width:18rem;border:1px solid #b7b0a8;border-radius:.6rem;padding:.65rem .8rem;font:inherit}.custom-pack p{margin:0;font-size:.9rem}
 .method-status{display:grid;justify-items:end;gap:5px;max-width:94px}.recommendation{color:#ad4b36;background:#fff0e7;padding:3px 7px;border-radius:6px;font-weight:700}.apple-guidance,.pending-payments{padding:15px;margin:16px 0;border:1px solid #f0d7c8;border-radius:12px;background:#fff8f2}.apple-guidance h3,.pending-payments h3{font-size:14px;margin:0 0 8px}.apple-guidance p,.pending-payments p{font-size:12px;line-height:1.7;margin:7px 0;color:#786354}.apple-region{font-weight:600}.payment-alternatives,.pending-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.payment-alternatives button,.pending-actions button,.check-payment,.refresh-payment{border:1px solid #dbc4b5;border-radius:8px;background:#fff;padding:10px 12px;min-height:44px;color:#74513d;cursor:pointer;font-size:12px}.pending-actions button:first-child{background:#f2634d;color:white;border-color:#f2634d}.pending-payment{display:grid;gap:6px;padding:12px 0;border-top:1px solid #eddfd5;font-size:13px}.pending-amount{font-variant-numeric:tabular-nums;color:#74513d}.recovery-message{color:#327454;font-size:12px;line-height:1.7}.payment-alternatives button:disabled,.pending-actions button:disabled,.check-payment:disabled,.refresh-payment:disabled{opacity:.55;cursor:not-allowed}.refresh-payment{margin-top:10px}
 .currency-switch{display:flex;gap:4px;padding:4px;border-radius:20px;background:#f8f3f0}.currency-switch button{border:0;background:transparent;border-radius:16px;padding:7px 11px;cursor:pointer;color:#897c73}.currency-switch button[aria-pressed=true]{background:#fff;color:#d8755c}.currency-switch button:disabled{opacity:.45;cursor:not-allowed}.currency-note{font-size:12px;line-height:1.7;color:#897c73}.apple{background:#f0eeed;color:#292420}.plan:disabled{cursor:not-allowed}.method{border:0}.plan-price{font-variant-numeric:tabular-nums}

@@ -456,7 +456,7 @@ class IntegratedPaymentApplicationMySqlTest {
     private static String shareHash(String token){try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
     private static SharedDownloadGrants sharedDownloads(SharedFixture... fixtures){
         var offlineMedia=mock(SharedMediaAccess.class);for(var fixture:fixtures)when(offlineMedia.content(fixture.work(),fixture.asset())).thenReturn(new MediaApi.Content(1,"audio/mpeg","synthetic.mp3",()->new ByteArrayInputStream(new byte[]{1})));
-        assertInstanceOf(JdbcFencedCreditsLedger.class,ledger);assertEquals(19,DownloadEntitlements.PRICE);
+        assertInstanceOf(JdbcFencedCreditsLedger.class,ledger);assertEquals(15,DownloadEntitlements.PRICE);
         return new SharedDownloadGrants(db,new TransactionTemplate(manager),offlineMedia,application.getBean(DownloadEntitlements.class));
     }
     private static long downloadDebits(String owner){return number("SELECT COUNT(*) FROM credit_ledger WHERE owner_id=? AND entry_type='DEBIT' AND reference_id LIKE 'download-v1:%'",owner);}

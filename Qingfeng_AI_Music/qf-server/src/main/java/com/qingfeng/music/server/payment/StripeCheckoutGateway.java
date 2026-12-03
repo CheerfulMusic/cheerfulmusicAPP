@@ -168,6 +168,23 @@ public final class StripeCheckoutGateway {
         return post("/subscriptions/" + safeId(id), Map.of("cancel_at_period_end", "true"), "membership-stop:" + id);
     }
 
+    JsonNode previewMembershipUpgrade(String subscription, String item, String price, long start, String request) {
+        verifyNewPurchase("card", "USD");
+        return post("/invoices/create_preview", Map.of(
+            "subscription", safeId(subscription), "subscription_details[items][0][id]", safeId(item),
+            "subscription_details[items][0][price]", safeId(price),
+            "subscription_details[proration_date]", Long.toString(start),
+            "subscription_details[proration_behavior]", "always_invoice"), "membership-upgrade-preview:" + request);
+    }
+
+    JsonNode upgradeMembership(String subscription, String item, String price, long start, String request) {
+        verifyNewPurchase("card", "USD");
+        return post("/subscriptions/" + safeId(subscription), Map.of(
+            "items[0][id]", safeId(item), "items[0][price]", safeId(price), "proration_date", Long.toString(start),
+            "billing_cycle_anchor", "unchanged", "proration_behavior", "always_invoice",
+            "payment_behavior", "pending_if_incomplete"), "membership-upgrade:" + request);
+    }
+
     JsonNode membershipInvoices(String subscription, String after) {
         verifyAccount();
         return get("/invoices", "limit=10&status=paid&subscription=" + safeId(subscription)
