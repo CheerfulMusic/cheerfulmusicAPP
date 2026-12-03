@@ -53,9 +53,12 @@ declare global {
     }
   }
 }
-export function wechatShareEntry(link: string, destination: WechatDestination): string {
+export function wechatShareEntry(link: string, destination?: WechatDestination): string {
   const entry = new URL(link)
-  entry.hash = 'share-' + destination
+  if (!destination) {
+    entry.hash = ''
+    entry.searchParams.set('wechatShare', '1')
+  } else entry.hash = 'share-' + destination
   return entry.href
 }
 export function lyricQuotes(lyrics: string): string[] {

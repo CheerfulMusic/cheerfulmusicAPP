@@ -66,6 +66,10 @@
   text-decoration: none;
   cursor: pointer;
 }
+.share-destinations > [hidden] { display: none; }
+.wechat-scan-guide:not([hidden]) { display: grid; justify-items: center; gap: .6rem; text-align: center; }
+.wechat-scan-guide img:not([hidden]) { width: min(220px, 100%); height: auto; aspect-ratio: 1; }
+.wechat-scan-guide p { margin: .35rem 0; }
 .destination-icon {
   position: relative;
   display: grid;
