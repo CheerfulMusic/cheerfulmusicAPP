@@ -10,6 +10,7 @@ import java.util.Set;
 
 /** The selected queue is stored in generation_task.provider before the first external call. */
 public final class MusicAccounts {
+    public static final String ACE = "ace-music";
     private static final String SUNO = "kie-suno";
     private static final String VOCAL = SectionEditingService.VOCAL_ADJUSTMENT_QUEUE;
     private final MusicProvider primary;
@@ -71,19 +72,37 @@ public final class MusicAccounts {
     }
 
     public void checkAdmission() {
-        choose(0);
+        choose(0, newSongQueues());
     }
 
     public String select(String taskId) {
-        return choose(taskId.hashCode());
+        return choose(taskId.hashCode(), newSongQueues());
     }
 
-    private String choose(int hash) {
+    private List<String> newSongQueues() {
+        boolean aceDefault = ACE.equals(primary.name());
+        return queues().stream().filter(queue -> ACE.equals(queue) == aceDefault).toList();
+    }
+
+    private List<String> referenceQueues() {
+        return queues().stream().filter(queue -> !drainOnly.contains(queue))
+            .filter(queue -> provider(queue).isConfigured() && provider(queue).supportsAudioReference()).toList();
+    }
+
+    public boolean supportsAudioReference() { return !referenceQueues().isEmpty(); }
+
+    public String selectWithAudioReference(String taskId) {
+        var available = referenceQueues();
+        if (available.isEmpty())
+            throw new DomainException("AUDIO_REFERENCE_UNAVAILABLE", "参考音频服务暂不可用，可以取消勾选后重新生成。");
+        return choose(taskId.hashCode(), available);
+    }
+
+    private String choose(int hash, List<String> names) {
         if (extra.isEmpty() && drainOnly.isEmpty()) {
             primary.checkAdmission();
             return primary.name();
         }
-        List<String> names = queues();
         Set<String> unavailable = cooling.get();
         int start = Math.floorMod(hash, names.size());
         for (int offset = 0; offset < names.size(); offset++) {
