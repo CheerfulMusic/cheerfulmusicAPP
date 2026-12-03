@@ -3,14 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../../shared/i18n'
 import { usePlayer } from '../../../shared/player/store'
 import { ApiError } from '../../../shared/http/api-client'
-import { memberMusicLocked } from '../../../shared/identity/music-membership'
+import { allowMusicAdjustment, memberMusicLocked, promptIfMusicLocked } from '../../../shared/identity/music-membership'
 import { lyricPosition, plainLyricLines, playbackLyricStatus } from '../../../shared/player/lyric-timeline'
 import { getPlaybackLyrics, rewriteLyricLine, syncPlaybackLyrics, type LyricRewriteAction, type PlaybackLyrics } from '../api/detail'
 import { comparableLyric, hintedLine, lyricSlices, type EditHint } from '../model/section-edit'
 import { rhymeSectionAt, type LyricRhymeSection } from '../model/lyric-rhyme'
 import { isLyricLine } from '../model/lyric-line-edit'
 import LyricRhymeEditor from './LyricRhymeEditor.vue'
-const props=withDefaults(defineProps<{workId:string;assetId:string;lyrics?:string;showTimes?:boolean;language?:string|null;editable?:boolean;sectionOpen?:boolean;playerTrackId?:string;autoSyncEnabled?:boolean;followEnabled?:boolean;refreshKey?:number}>(),{autoSyncEnabled:true,followEnabled:true})
+const props=withDefaults(defineProps<{workId:string;assetId:string;lyrics?:string;showTimes?:boolean;language?:string|null;editable?:boolean;editInNewDraft?:boolean;sectionOpen?:boolean;playerTrackId?:string;autoSyncEnabled?:boolean;followEnabled?:boolean;refreshKey?:number}>(),{autoSyncEnabled:true,followEnabled:true})
 const emit=defineEmits<{seek:[time:number];edit:[hint?:EditHint];unsaved:[dirty:boolean]}>()
 const player=usePlayer(),data=ref<PlaybackLyrics>(),loading=ref(false),syncing=ref(false),error=ref(''),following=ref(true),viewport=ref<HTMLElement>()
 const rows=computed(()=>data.value?.lines||[])
@@ -58,7 +58,8 @@ function clearLine(){
 }
 async function editLine(index:number){
   const line=rows.value[index]
-  if(!props.editable||!line)return
+  const assetId=props.assetId
+  if(!props.editable||!line||!await allowMusicAdjustment()||props.assetId!==assetId)return
   if(lineDraft.value?.index===index){lineInput.value?.focus();return}
   if(lineDraft.value&&lineDraft.value.text!==lineDraft.value.hint.text&&!window.confirm(t('切换歌词范围会替换当前编辑内容，是否继续？')))return
   clearLine()
@@ -72,7 +73,7 @@ async function editLine(index:number){
 }
 async function suggestLine(action:LyricRewriteAction){
   const draft=lineDraft.value,text=draft?.text.trim()
-  if(!draft||!text||text.length>160||rewriteBusy.value)return
+  if(!draft||!text||text.length>160||rewriteBusy.value||promptIfMusicLocked())return
   suggestion.value='';rewriteError.value=''
   if(action==='RHYME'){rhymeOpen.value=!!rhymeContext.value;return}
   rhymeOpen.value=false
@@ -94,10 +95,14 @@ function applyRhyme(replacement:string){
   rhymeOpen.value=false
   void nextTick(()=>lineInput.value?.focus({preventScroll:true}))
 }
+async function requestEdit(hint?:EditHint){
+  const assetId=props.assetId
+  if ((props.editable || props.editInNewDraft) && await allowMusicAdjustment() && props.assetId === assetId) emit('edit',hint)
+}
 function confirmLine(){
   const draft=lineDraft.value
   if(draft&&validDraft.value&&draft.text.trim()!==draft.hint.text.trim()){
-    emit('edit',{...draft.hint,replacement:draft.text.trim()})
+    void requestEdit({...draft.hint,replacement:draft.text.trim()})
   }
 }
 let sequence=0,disposed=false,followTimer:ReturnType<typeof setTimeout>|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined,pendingKey=''
@@ -168,7 +173,7 @@ watch(lyricFrozen,value=>{if(!value)resume(false)})
 onMounted(()=>document.addEventListener('visibilitychange',visible))
 onBeforeUnmount(()=>{disposed=true;sequence++;rewriteTurn++;clearTimeout(followTimer);clearTimeout(pollTimer);document.removeEventListener('visibilitychange',visible)})
 </script>
-<template><section class="synced-lyrics" :aria-label="t('歌曲歌词')" :aria-busy="loading||syncing"><div class="synced-lyrics-heading"><h3>{{ t('歌词') }}</h3><span v-if="timed" class="lyric-sync-badge">{{ t('歌词已同步') }}</span><span v-else-if="syncing||data?.status==='FETCHING'" class="lyric-sync-badge">{{ t('正在同步歌词…') }}</span><button v-if="editable&&(timed||plain.length)" type="button" class="lyric-edit-entry" @click="emit('edit')">{{ t('局部改词') }}</button></div>
+<template><section class="synced-lyrics" :aria-label="t('歌曲歌词')" :aria-busy="loading||syncing"><div class="synced-lyrics-heading"><h3>{{ t('歌词') }}</h3><span v-if="timed" class="lyric-sync-badge">{{ t('歌词已同步') }}</span><span v-else-if="syncing||data?.status==='FETCHING'" class="lyric-sync-badge">{{ t('正在同步歌词…') }}</span><button v-if="(editable || editInNewDraft) && (timed || plain.length)" type="button" class="lyric-edit-entry" @click="requestEdit()">{{ t(editInNewDraft ? '在新版草稿中调整歌词' : '调整歌词') }}</button></div>
   <p v-if="timed" class="lyric-phase">{{ t(phase) }}</p><p v-else-if="plain.length" class="lyric-phase">{{ t('歌词全文') }}</p>
   <div ref="viewport" class="lyric-viewport" tabindex="0" :aria-label="t('滚动查看歌词')" @wheel.passive="manualScroll" @touchstart.passive="manualScroll" @pointerdown="manualScroll" @keydown.page-down="manualScroll" @keydown.page-up="manualScroll" @keydown.down="manualScroll" @keydown.up="manualScroll">
     <ol v-if="timed" class="lyric-lines"><li v-for="(line,index) in rows" :key="index" :data-line="index" :class="{active:active===index,past:isCurrent&&index<position.anchor,editing:lineDraft?.index===index}"><button :aria-current="active===index?'true':undefined" :aria-label="t('从这句开始播放：{line}',{line:line.text})" @click="jump(line.start)"><time v-if="showTimes">{{ Math.floor(line.start/60) }}:{{ String(Math.floor(line.start%60)).padStart(2,'0') }}</time>{{ line.text }}</button><button v-if="editable" type="button" class="lyric-edit-line" :aria-expanded="lineDraft?.index===index" :aria-label="t('改这句：{line}',{line:line.text})" @click="editLine(index)">{{ t('改这句') }}</button></li></ol>

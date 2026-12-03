@@ -11,6 +11,11 @@ public class PayPalPaymentController {
     private final PayPalPaymentService service;
     public PayPalPaymentController(PayPalPaymentService service){this.service=service;}
     public record OrderRequest(String packageId,String periodRef){ public OrderRequest(String packageId){this(packageId,null);} }
+    @ExceptionHandler(PayPalCheckoutGateway.AmountLimit.class)
+    @ResponseStatus(org.springframework.http.HttpStatus.UNPROCESSABLE_CONTENT)
+    Map<String,String> amountLimit() {
+        return Map.of("code","PAYPAL_AMOUNT_LIMIT","message","金额超过 PayPal 本次交易限额。");
+    }
     public record RecoveryRequest(String paypalOrderId){}
     @GetMapping("/api/app/paypal/catalog") public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal principal){return service.catalog(principal);}
     @GetMapping("/api/app/paypal/sdk-config") public Map<String,Object> sdkConfig(){return service.sdkConfig();}

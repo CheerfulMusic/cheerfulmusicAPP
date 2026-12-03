@@ -145,7 +145,6 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
     }
     public void deleteVersion(String owner,String work,String asset){works.get(owner,work);find(work,asset);repository.deleteVersion(work,asset);}
     @Override public Asset finalizeVersion(String owner,String work,String id,int version,long workVersion,String title){
-        works.requireAdjustmentAccess(owner,work);
         works.get(owner,work);
         if (title==null || title.isBlank() || title.length()>100 || title.codePoints().anyMatch(Character::isISOControl))
             throw new DomainException("INVALID_SONG_FINALIZATION","请确认歌名，最多 100 个字符。");

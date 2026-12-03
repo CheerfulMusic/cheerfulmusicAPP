@@ -64,6 +64,24 @@ it('converts an uploaded editorial song into a playable track with the supplied 
   expect(timed.lyricLines?.[1]?.text).toBe('第二句')
 })
 
+it('renders a formally published home playlist for a visitor without an invite', async () => {
+  vi.mocked(readInviteStatus).mockResolvedValueOnce({ enabled: true, admitted: false, csrfToken: '', expiresAt: '' })
+  // ExploreMusic requests Discover before Home. No draft data is supplied to either public response.
+  vi.mocked(loadEditorialPage).mockResolvedValueOnce({}).mockResolvedValueOnce({
+    'home.trending.mandopop': { enabled: true, version: 2, tracks: [{
+      ref: { source: 'UPLOADED', id: 'public-home-upload', version: 0 },
+      title: '正式发布的首页歌曲', artist: '运营艺人', audio: '/api/public/editorial/uploads/public-home-upload/audio', cover: '/public-cover.jpg',
+    }] },
+  })
+  const wrapper=mount(ExploreMusic,{global:{plugins:[createPinia()],stubs:{RouterLink:true}}})
+  try {
+    await flushPromises()
+    const card=wrapper.findAll('.playlist-card').find(item=>item.get('h3').text()==='华语流行')!
+    expect(card.findAll('.explore-track-copy strong').map(item=>item.text())).toEqual(['正式发布的首页歌曲'])
+    expect(wrapper.text()).not.toContain('仅草稿歌名')
+  } finally { wrapper.unmount() }
+})
+
 it('expands the remaining inspiration playlists only after clicking More', async () => {
   const wrapper = mount(ExploreMusic, { global: { plugins: [createPinia()], stubs: { RouterLink: true } } })
   try {

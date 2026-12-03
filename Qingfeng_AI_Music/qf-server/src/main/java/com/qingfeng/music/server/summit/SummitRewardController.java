@@ -15,7 +15,20 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/app/summit/reward")
 public class SummitRewardController {
     private final SummitRewards rewards;
-    public SummitRewardController(SummitRewards rewards) { this.rewards = rewards; }
+    private final SummitCertificates certificates;
+    public SummitRewardController(SummitRewards rewards, SummitCertificates certificates) { this.rewards = rewards; this.certificates = certificates; }
+
+    public record CertificateStatus(SummitCertificates.Certificate certificate) {}
+    @GetMapping("/certificate")
+    public ResponseEntity<CertificateStatus> certificate(@AuthenticationPrincipal CreatorPrincipal creator,
+            @RequestParam(required=false) @Size(max=36) String work) {
+        return noStore(new CertificateStatus(certificates.status(creator.id(), work)));
+    }
+
+    @PostMapping("/certificate-acknowledge")
+    public ResponseEntity<Acknowledgment> acknowledgeCertificate(@AuthenticationPrincipal CreatorPrincipal creator) {
+        return noStore(new Acknowledgment(certificates.acknowledge(creator.id())));
+    }
 
     @GetMapping
     public ResponseEntity<SummitRewards.Reward> status(@AuthenticationPrincipal CreatorPrincipal creator,

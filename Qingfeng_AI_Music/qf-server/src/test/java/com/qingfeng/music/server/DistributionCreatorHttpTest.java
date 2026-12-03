@@ -1,5 +1,6 @@
 package com.qingfeng.music.server;
 
+import com.qingfeng.music.distribution.DistributionChannels.Channel;
 import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
@@ -24,6 +25,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -41,6 +43,7 @@ class DistributionCreatorHttpTest {
     @Autowired WorkApi works;
     @Autowired MediaApi media;
     @Autowired JdbcTemplate jdbc;
+    @Autowired DistributionService distribution;
     @Value("${local.server.port}") int port;
 
     @Test
@@ -61,8 +64,8 @@ class DistributionCreatorHttpTest {
         assertEquals(404, send(other, "POST", ROOT + "/orders", spec).statusCode());
         var order = order(send(owner, "POST", ROOT + "/orders", spec));
         String path = ROOT + "/orders/" + order.id();
-        assertEquals(11_000, order.totalMinor());
-        assertEquals(596, order.platforms().stream().filter(item -> item.id().equals("spotify")).findFirst().orElseThrow().usdPriceMinor());
+        assertEquals(10_065, order.totalMinor());
+        assertTrue(order.platforms().stream().allMatch(item -> Integer.valueOf(500).equals(item.usdPriceMinor())));
         assertEquals("CNY", order.currency());
         assertEquals(3, order.platforms().size());
         assertEquals(List.of("writing", "voice", "production"), order.draft().aiUses());
@@ -133,6 +136,34 @@ class DistributionCreatorHttpTest {
     }
 
     @Test
+    @Transactional
+    void savedChannelsAndCatalogShareUsdPricesAndReadLegacyRows() {
+        var defaults = distribution.channels().current();
+        assertEquals(9, defaults.channels().size());
+        assertTrue(defaults.channels().stream().allMatch(channel -> Integer.valueOf(500).equals(channel.usdPriceMinor())));
+
+        String legacy = """
+                [{"id":"qq","enabled":true,"priceMinor":3000,"recipient":"delivery@example.com"}]
+                """;
+        jdbc.update("UPDATE distribution_channel_revision SET revision=1 WHERE id=1");
+        jdbc.update("""
+                INSERT INTO distribution_channel_change (revision, previous_payload, channel_payload, staff_id, changed_at)
+                VALUES (1, '[]', ?, 'operator', CURRENT_TIMESTAMP)
+                """, legacy);
+
+        var settings = distribution.channels().current();
+        var nextChannels = settings.channels().stream().map(channel -> channel.id().equals("qq")
+                ? new Channel(channel.id(), channel.enabled(), channel.priceMinor(), channel.recipient(), 525)
+                : channel).toList();
+        assertEquals(new Channel("qq", true, 3000, "delivery@example.com", 500), settings.channels().get(0));
+        assertEquals(500, distribution.catalog().platforms().get(0).usdPriceMinor());
+
+        distribution.channels().save(settings.revision(), nextChannels, "operator");
+        assertEquals(525, distribution.channels().current().channels().get(0).usdPriceMinor());
+        assertEquals(525, distribution.catalog().platforms().get(0).usdPriceMinor());
+    }
+
+    @Test
     void ownedRecordingCopyRetainsTheExactVersionAndPlatformInTheIsolatedOrder() throws Exception {
         var owner = browser();
         var other = browser();
@@ -141,7 +172,7 @@ class DistributionCreatorHttpTest {
                 "title", "我的录音", "version", 2, "platforms", List.of("qq"), "termsVersion", DistributionService.TERMS);
         var copied = order(copyOwned(owner, spec, audio));
         assertEquals(new DistributionOrder.Recording("account-work", "account-v2", "我的录音", 2, null), copied.recording());
-        assertEquals(3000, copied.totalMinor());
+        assertEquals(3355, copied.totalMinor());
         assertEquals(List.of("qq"), copied.platforms().stream().map(DistributionOrder.Platform::id).toList());
         assertEquals(copied.id(), order(copyOwned(owner, spec, audio)).id());
         var invalid = new java.util.HashMap<String, Object>(spec);
@@ -158,7 +189,7 @@ class DistributionCreatorHttpTest {
     }
 
     @Test
-    void allActivePlatformsCost300AndRetiredPlatformsCannotBeOrdered() throws Exception {
+    void allActivePlatformsCost45UsdAndRetiredPlatformsCannotBeOrdered() throws Exception {
         var owner = browser();
         var work = works.create(owner.creator(), new WorkApi.Draft("", "", "Story", "", "", "Recording two"));
         var asset = media.importAudio(owner.creator(), work.id(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
@@ -171,7 +202,8 @@ class DistributionCreatorHttpTest {
         }
         var order = order(send(owner, "POST", ROOT + "/orders", Map.of("requestKey", UUID.randomUUID().toString(),
                 "workId", work.id(), "assetId", asset.id(), "platforms", keys, "termsVersion", DistributionService.TERMS)));
-        assertEquals(30_000, order.totalMinor());
+        assertEquals(30_195, order.totalMinor());
+        assertEquals(4_500, order.platforms().stream().mapToInt(DistributionOrder.Platform::usdPriceMinor).sum());
         assertEquals(java.util.Set.copyOf(keys), order.platforms().stream()
                 .map(DistributionOrder.Platform::id).collect(java.util.stream.Collectors.toSet()));
         String path = ROOT + "/orders/" + order.id();

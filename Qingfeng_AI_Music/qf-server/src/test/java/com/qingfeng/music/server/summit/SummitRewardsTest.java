@@ -16,6 +16,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
@@ -23,7 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SummitRewardsTest {
-    private JdbcTemplate db;
+    JdbcTemplate db;
     private TransactionTemplate transactions;
     private SummitRewards rewards;
     private final EventClock clock = new EventClock();
@@ -33,7 +34,9 @@ class SummitRewardsTest {
     void database() {
         var source = source();
         initializeSchema(source);
+        migrateInventory(source);
         db = new JdbcTemplate(source);
+        db.execute("CREATE TABLE IF NOT EXISTS artist_profile(creator_id VARCHAR(36) PRIMARY KEY,public_id VARCHAR(36),stage_name VARCHAR(255),tagline VARCHAR(120))");
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         rewards = service(true);
     }
@@ -58,6 +61,10 @@ class SummitRewardsTest {
     private SummitRewards service(boolean enabled) {
         return new SummitRewards(db, transactions, clock, enabled,
                 "2026-12-09T00:00:00", "2026-12-10T00:00:00", "2026-12-11T00:00:00");
+    }
+
+    private static void migrateInventory(javax.sql.DataSource source) {
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V74__summit_panda_inventory.sql")).execute(source);
     }
 
     Song song(String owner, boolean summit, String status, String origin) {
@@ -86,21 +93,29 @@ class SummitRewardsTest {
     }
 
     @Test
-    void awards118AndRejects119WithoutAllocatingForFailuresImportsOrOrdinaryWork() {
-        for (int index = 1; index <= 119; index++) {
+    void awards110AndRejects111WithoutAllocatingForFailuresImportsOrOrdinaryWork() {
+        var certificates = migrateCertificates();
+        for (int index = 1; index <= 111; index++) {
             var song = song("creator-" + index, true, "SUCCEEDED", "GENERATED");
-            rewards.musicCompleted(song.task());
+            assertTrue(complete(certificates, song));
+            assertNotNull(certificates.status(song.owner(), song.work()));
             var state = rewards.status(song.owner(), song.work());
-            assertEquals(index <= 118 ? "AWARDED" : "SOLD_OUT", state.state());
-            if (index <= 118) assertEquals("NYC-" + String.format("%03d", index), state.badgeNumber());
-            rewards.musicCompleted(song.task());
+            assertEquals(index <= 110 ? "AWARDED" : "SOLD_OUT", state.state());
+            if (index <= 110) {
+                assertEquals("NYC-" + String.format("%03d", index), state.badgeNumber());
+            } else {
+                assertNull(state.badgeNumber());
+                assertCode("SUMMIT_REWARD_MISSING", () -> rewards.issueCode(song.owner()));
+            }
+            assertFalse(complete(certificates, song));
         }
         var snapshot = rewards.overview();
-        assertEquals(118, snapshot.issued());
+        assertEquals(110, snapshot.capacity());
+        assertEquals(110, snapshot.issued());
         assertEquals(0, snapshot.remaining());
-        assertEquals(118, snapshot.pending());
-        assertEquals(119, db.queryForObject("SELECT COUNT(*) FROM summit_reward", Integer.class));
-        assertEquals(118, db.queryForObject("SELECT issued FROM summit_reward_campaign", Integer.class));
+        assertEquals(110, snapshot.pending());
+        assertEquals(111, db.queryForObject("SELECT COUNT(*) FROM summit_reward", Integer.class));
+        assertEquals(110, db.queryForObject("SELECT issued FROM summit_reward_campaign", Integer.class));
         var ordinary = song("ordinary", false, "SUCCEEDED", "GENERATED");
         rewards.musicCompleted(ordinary.task());
         assertEquals("HIDDEN", rewards.status(ordinary.owner(), ordinary.work()).state());
@@ -113,7 +128,28 @@ class SummitRewardsTest {
     }
 
     @Test
-    void concurrentCompletionsAndRepeatedSongsNeverExceed118() throws Exception {
+    void stockMigrationPreservesExistingClaimsAndEnforcesTheNewLimit() {
+        var source = source();
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V66__summit_panda_rewards.sql")).execute(source);
+        var legacy = new JdbcTemplate(source);
+        legacy.update("UPDATE summit_reward_campaign SET issued=1");
+        legacy.update("""
+                INSERT INTO summit_reward(id,creator_id,work_id,task_id,song_title,serial_no,awarded_at,
+                                          claimed_at,claimed_by,claim_request)
+                VALUES ('reward','owner','work','task','First song',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'staff','pickup')
+                """);
+        migrateInventory(source);
+        assertEquals(110, legacy.queryForObject("SELECT voucher_capacity FROM summit_reward_campaign", Integer.class));
+        assertEquals(1, legacy.queryForObject("SELECT issued FROM summit_reward_campaign", Integer.class));
+        assertEquals("pickup", legacy.queryForObject("SELECT claim_request FROM summit_reward WHERE serial_no=1", String.class));
+        var overStock = assertThrows(DataAccessException.class, () -> legacy.update("UPDATE summit_reward_campaign SET issued=111"));
+        assertTrue(overStock.getMostSpecificCause().getMessage().toLowerCase(java.util.Locale.ROOT).contains("ck_summit_panda_inventory"));
+        var overSerial = assertThrows(DataAccessException.class, () -> legacy.update("UPDATE summit_reward SET serial_no=111"));
+        assertTrue(overSerial.getMostSpecificCause().getMessage().toLowerCase(java.util.Locale.ROOT).contains("ck_summit_panda_serial"));
+    }
+
+    @Test
+    void concurrentCompletionsAndRepeatedSongsNeverExceed110() throws Exception {
         var tasks = new ArrayList<Callable<Void>>();
         for (int index = 0; index < 160; index++) {
             var song = song("parallel-" + index, true, "SUCCEEDED", "GENERATED");
@@ -123,9 +159,9 @@ class SummitRewardsTest {
         for (int index = 0; index < 20; index++)
             tasks.add(() -> { rewards.musicCompleted(sameOwner.task()); return null; });
         parallel(tasks);
-        assertEquals(118, rewards.overview().issued());
+        assertEquals(110, rewards.overview().issued());
         assertEquals(160, db.queryForObject("SELECT COUNT(*) FROM summit_reward", Integer.class));
-        assertEquals(118, db.queryForObject("SELECT COUNT(DISTINCT serial_no) FROM summit_reward", Integer.class));
+        assertEquals(110, db.queryForObject("SELECT COUNT(DISTINCT serial_no) FROM summit_reward", Integer.class));
         assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM summit_reward WHERE creator_id='parallel-0'", Integer.class));
     }
 
@@ -199,7 +235,7 @@ class SummitRewardsTest {
         assertCode("SUMMIT_REWARD_CLAIMED", () -> rewards.issueCode(song.owner()));
         assertEquals(1, rewards.overview().claimed());
         assertEquals(0, rewards.overview().pending());
-        assertEquals(117, rewards.overview().remaining());
+        assertEquals(109, rewards.overview().remaining());
     }
 
     @Test
@@ -226,6 +262,108 @@ class SummitRewardsTest {
         assertCode("SUMMIT_PICKUP_CLOSED", () -> rewards.issueCode(song.owner()));
         assertFalse(rewards.status(song.owner(), null).claimOpen());
         assertEquals("AWARDED", rewards.status(song.owner(), null).state());
+    }
+
+    SummitCertificates migrateCertificates() {
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V73__summit_creator_certificates.sql"))
+                .execute(db.getDataSource());
+        return new SummitCertificates(db, transactions, clock, true);
+    }
+
+    private boolean complete(SummitCertificates certificates, Song song) {
+        return Boolean.TRUE.equals(transactions.execute(tx -> {
+            boolean first = certificates.issueForFirstSong(song.task());
+            if (first) rewards.musicCompleted(song.task());
+            return first;
+        }));
+    }
+
+    @Test
+    void everyoneGetsCertificateIndependentOf110AndGiftDeadline() throws Exception {
+        var certificates = migrateCertificates();
+        var calls = new ArrayList<Callable<Boolean>>();
+        for (int index = 0; index < 130; index++) {
+            var song = song("certificate-" + index, true, "SUCCEEDED", "GENERATED");
+            calls.add(() -> complete(certificates, song));
+        }
+        for (int index = 0; index < 16; index++) {
+            var repeat = song("certificate-0", true, "SUCCEEDED", "GENERATED");
+            calls.add(() -> complete(certificates, repeat));
+        }
+        assertEquals(130, parallel(calls).stream().filter(Boolean::booleanValue).count());
+        assertEquals(130, db.queryForObject("SELECT COUNT(*) FROM summit_creator_certificate", Integer.class));
+        assertEquals(110, rewards.overview().issued());
+
+        clock.now = Instant.parse("2026-12-12T05:00:00Z");
+        var late = song("late-certificate", true, "SUCCEEDED", "GENERATED");
+        assertTrue(complete(certificates, late));
+        assertNotNull(certificates.status(late.owner(), late.work()));
+        assertEquals("CLOSED", rewards.status(late.owner(), late.work()).state());
+        for (var invalid : List.of(song("ordinary", false, "SUCCEEDED", "GENERATED"),
+                song("failed", true, "FAILED", "GENERATED"), song("imported", true, "SUCCEEDED", "IMPORTED"))) {
+            assertFalse(complete(certificates, invalid));
+            assertNull(certificates.status(invalid.owner(), null));
+        }
+        assertNull(certificates.status("stranger", late.work()));
+    }
+
+    @Test
+    void certificateSurvivesRedemptionAndSnapshotsFirstSongWithAtomicRollback() {
+        var certificates = migrateCertificates();
+        var song = song("certificate-owner", true, "SUCCEEDED", "GENERATED");
+        db.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline) VALUES (?,?,?,'')",
+                song.owner(), UUID.randomUUID().toString(), "Alex Morgan");
+        assertThrows(IllegalStateException.class, () -> transactions.executeWithoutResult(tx -> {
+            complete(certificates, song);
+            throw new IllegalStateException();
+        }));
+        assertNull(certificates.status(song.owner(), null));
+        assertEquals(0, rewards.overview().issued());
+        assertTrue(complete(certificates, song));
+        var first = certificates.status(song.owner(), null);
+        assertEquals("Alex Morgan", first.creatorName());
+        assertTrue(certificates.acknowledge(song.owner()));
+        assertFalse(certificates.acknowledge(song.owner()));
+        var code = rewards.issueCode(song.owner());
+        rewards.redeem("staff", rewards.status(song.owner(), null).id(), code.code(), UUID.randomUUID().toString());
+        var second = song(song.owner(), true, "SUCCEEDED", "GENERATED");
+        db.update("UPDATE generation_task SET title='Another song' WHERE id=?", second.task());
+        db.update("UPDATE artist_profile SET stage_name='New name' WHERE creator_id=?", song.owner());
+        assertFalse(complete(certificates, second));
+        var afterEvent = new SummitCertificates(db, transactions, clock, false);
+        assertFalse(afterEvent.issueForFirstSong(second.task()));
+        var saved = afterEvent.status(song.owner(), null);
+        assertEquals(first.id(), saved.id());
+        assertEquals(first.songTitle(), saved.songTitle());
+        assertEquals(first.creatorName(), saved.creatorName());
+        assertTrue(saved.acknowledged());
+        assertEquals("CLAIMED", rewards.status(song.owner(), null).state());
+    }
+
+    @Test
+    void migrationRecoversFirstArchivedSongAndExistingRedeemedVoucherWithoutIssuingGifts() {
+        var previous = song("returning", true, "SUCCEEDED", "GENERATED");
+        db.update("UPDATE generation_task SET title='The first song' WHERE id=?", previous.task());
+        clock.now = clock.now.plusSeconds(10);
+        song(previous.owner(), true, "SUCCEEDED", "GENERATED");
+        var ordinary = song("ordinary", false, "SUCCEEDED", "GENERATED");
+        var claimed = song("already-claimed", true, "SUCCEEDED", "GENERATED");
+        rewards.musicCompleted(claimed.task());
+        var voucher = rewards.status(claimed.owner(), null);
+        var code = rewards.issueCode(claimed.owner());
+        rewards.redeem("staff", voucher.id(), code.code(), UUID.randomUUID().toString());
+        db.update("DELETE FROM summit_work WHERE work_id=?", claimed.work());
+
+        var certificates = migrateCertificates();
+        var recovered = certificates.status(previous.owner(), null);
+        assertEquals(previous.work(), recovered.workId());
+        assertEquals("The first song", recovered.songTitle());
+        assertTrue(recovered.creatorName().startsWith("NYC Creator "));
+        assertEquals(claimed.work(), certificates.status(claimed.owner(), null).workId());
+        assertNull(certificates.status(ordinary.owner(), null));
+        assertFalse(complete(certificates, previous));
+        assertEquals("CLAIMED", rewards.status(claimed.owner(), null).state());
+        assertEquals(1, rewards.overview().issued());
     }
 
     private static <T> List<T> parallel(List<Callable<T>> tasks) throws Exception {

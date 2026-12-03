@@ -9,11 +9,18 @@ import java.util.*;
 public final class SmsDestinationPolicy {
     private static final PhoneNumberUtil PHONES=PhoneNumberUtil.getInstance();
     private final boolean phoneEnabled, internationalLoginEnabled, bridgeEnabled, mainlandEnabled, internationalEnabled;
+    private final boolean mainlandMasEnabled;
     private final Set<String> internationalRegions;
 
     public SmsDestinationPolicy(boolean phoneEnabled, boolean internationalLoginEnabled, boolean bridgeEnabled,
                                 boolean mainlandEnabled, boolean internationalEnabled, String allowedRegions){
+        this(phoneEnabled, internationalLoginEnabled, bridgeEnabled, mainlandEnabled, internationalEnabled, allowedRegions, false);
+    }
+
+    public SmsDestinationPolicy(boolean phoneEnabled, boolean internationalLoginEnabled, boolean bridgeEnabled,
+                                boolean mainlandEnabled, boolean internationalEnabled, String allowedRegions, boolean mainlandMasEnabled){
         this.phoneEnabled=phoneEnabled;this.internationalLoginEnabled=internationalLoginEnabled;
+        this.mainlandMasEnabled=mainlandMasEnabled;
         this.bridgeEnabled=bridgeEnabled;this.mainlandEnabled=mainlandEnabled;this.internationalEnabled=internationalEnabled;
         Set<String> parsed=new TreeSet<>();
         if(allowedRegions!=null&&!allowedRegions.isBlank())for(String raw:allowedRegions.split(",",-1)){
@@ -58,14 +65,20 @@ public final class SmsDestinationPolicy {
     }
 
     public boolean allows(String digits){
-        String region=region(digits).orElse(null);
+        return allowsBridgeRegion(region(digits).orElse(null));
+    }
+
+    boolean allowsBridgeRegion(String region){
         if(region==null)return false;
         return phoneEnabled&&bridgeEnabled&&(mainlandEnabled&&"CN".equals(region)
             ||internationalLoginEnabled&&internationalEnabled&&internationalRegions.contains(region));
     }
 
     public List<String> availableRegions(boolean phoneEnabled,boolean internationalLoginEnabled){
-        if(!phoneEnabled||!this.phoneEnabled||!bridgeEnabled)return List.of();
+        if(!phoneEnabled||!this.phoneEnabled)return List.of();
+        // A Logto tenant uses one SMS connector. Its native Aliyun MAS connector serves mainland China only.
+        if(mainlandMasEnabled)return List.of("CN");
+        if(!bridgeEnabled)return List.of();
         List<String> regions=new ArrayList<>();
         if(mainlandEnabled)regions.add("CN");
         if(internationalEnabled&&this.internationalLoginEnabled&&internationalLoginEnabled)regions.addAll(internationalRegions.stream().sorted().toList());

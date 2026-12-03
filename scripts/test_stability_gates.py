@@ -374,6 +374,8 @@ class GateTests(unittest.TestCase):
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V74__summit_panda_inventory.sql", "74", "summitPandaInventoryVersion"),
+            ("V73__summit_creator_certificates.sql", "73", "summitCreatorCertificatesVersion"),
             ("V72__member_pack_cent_carry.sql", "72", "memberPackRemainderVersion"),
             ("V71__manual_user_entitlements.sql", "71", "manualUserEntitlementsVersion"),
             ("V70__member_credit_pack_orders.sql", "70", "memberCreditPackOrderVersion"),

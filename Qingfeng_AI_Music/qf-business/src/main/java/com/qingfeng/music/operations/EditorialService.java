@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -18,6 +19,10 @@ import java.util.stream.Stream;
 public final class EditorialService {
     private static final String CAROUSEL = "discover.carousel";
     public static final String SUMMIT_PLAYLIST = "summit.new-york";
+    private static final Set<String> SHARED_PUBLIC_PLACEMENTS = Set.of(
+            SUMMIT_PLAYLIST, "discover.featured", "discover.genre.jazz-soul",
+            "home.trending.mandopop", "home.trending.electronic",
+            "home.trending.global-pop", "home.trending.hip-hop-rnb");
     public record Layout(boolean enabled, List<TrackRef> items, List<TrackRef> publicItems) {
         public Layout(boolean enabled, List<TrackRef> items) { this(enabled, items, null); }
     }
@@ -78,12 +83,12 @@ public final class EditorialService {
     }
 
     private static Layout visibleLayout(Release release, boolean publicAudience) {
-        if (!publicAudience || SUMMIT_PLAYLIST.equals(release.key())) return release.layout();
+        if (!publicAudience || SHARED_PUBLIC_PLACEMENTS.contains(release.key())) return release.layout();
         return CAROUSEL.equals(release.key()) ? publicLayout(release.layout()) : null;
     }
 
     private static boolean isPublicPlacement(String key) {
-        return CAROUSEL.equals(key) || SUMMIT_PLAYLIST.equals(key);
+        return CAROUSEL.equals(key) || SHARED_PUBLIC_PLACEMENTS.contains(key);
     }
 
     private static boolean isPublicRelease(TrackRef ref) {
@@ -209,7 +214,8 @@ public final class EditorialService {
 
     private PublicationReview reviewLayout(String key, long published, Long target, Layout layout, Instant now) {
         var invited = audienceReview(layout, now);
-        var guest = CAROUSEL.equals(key) ? audienceReview(publicLayout(layout), now) : null;
+        var guest = CAROUSEL.equals(key) ? audienceReview(publicLayout(layout), now)
+                : SHARED_PUBLIC_PLACEMENTS.contains(key) ? audienceReview(layout, now) : null;
         return new PublicationReview(published, target, layout.enabled(), now, invited, guest, null);
     }
 
@@ -232,7 +238,7 @@ public final class EditorialService {
     }
 
     private static boolean checksPublication(String key) {
-        return CAROUSEL.equals(key) || SUMMIT_PLAYLIST.equals(key);
+        return isPublicPlacement(key);
     }
 
     private Layout publicationLayout(String key, Placement current, Long restoreVersion) {

@@ -6,8 +6,9 @@ vi.mock('../src/shared/identity/login-dialog',()=>({showLoginDialog:api.login}))
 vi.mock('../src/shared/identity/credit-balance',()=>({loadCredits:api.credits}))
 import { downloadSong } from '../src/modules/works/api/download'
 import { ApiError } from '../src/shared/http/api-client'
+import { musicAccessNotice, resetMusicMembership } from '../src/shared/identity/music-membership'
 describe('download unlock',()=>{
- afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers()})
+ afterEach(()=>{resetMusicMembership();vi.unstubAllGlobals();vi.useRealTimers()})
  it.each(['Mozilla/5.0 (Linux; Android 14) MicroMessenger/8.0', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18) MicroMessenger/8.0',
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MicroMessenger/7.0.20 WindowsWechat/3.9.12',
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) MicroMessenger/6.8.0 MacWechat/3.8.9',
@@ -53,6 +54,14 @@ describe('download unlock',()=>{
   api.request.mockRejectedValueOnce(new ApiError('请先登录',403,'DOWNLOAD_LOGIN_REQUIRED'))
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await downloadSong('path','/song','song.mp3')).toBe(false);expect(api.login).toHaveBeenCalledOnce();expect(click).not.toHaveBeenCalled()
+ })
+ it('shows the subscription prompt on an authoritative denial without starting an unlock',async()=>{
+  api.request.mockRejectedValueOnce(new ApiError('请先订阅',403,'MEMBERSHIP_REQUIRED'))
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  expect(await downloadSong('app/works/w/audio/a/download','/song','song.mp3')).toBe(false)
+  expect(musicAccessNotice.value).toBe('subscription')
+  expect(api.request).toHaveBeenCalledTimes(1)
+  expect(click).not.toHaveBeenCalled()
  })
  it('quotes one recording at 19 credits before submitting the unlock', async()=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:19,perAudio:true})

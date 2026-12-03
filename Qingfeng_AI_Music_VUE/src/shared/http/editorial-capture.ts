@@ -38,12 +38,13 @@ export function editorialCapture(surface: 'home' | 'discover' | 'summit') {
   } }
 }
 
-export function editorialPublicationReporter(surface: 'discover' | 'summit') {
+export function editorialPublicationReporter(surface: 'home' | 'discover' | 'summit') {
   const channel = editorialChannel(surface, 'verify')
-  if (!channel || channel.key !== (surface === 'discover' ? 'discover.carousel' : 'summit.new-york')) return
+  const supported = ['discover.carousel', 'discover.featured', 'discover.genre.jazz-soul', 'summit.new-york',
+    'home.trending.mandopop', 'home.trending.electronic', 'home.trending.global-pop', 'home.trending.hip-hop-rnb']
+  if (!channel || !supported.includes(channel.key)) return
   const audience = channel.query.get('audience')
-  if (surface === 'discover' && audience !== 'invited' && audience !== 'guest') return
-  if (surface === 'summit' && audience !== 'guest') return
+  if (audience !== 'guest' && (audience !== 'invited' || surface !== 'discover')) return
   const send = (payload: object) => channel.send('qingfeng-editorial-verification', payload)
   return async () => {
     try {

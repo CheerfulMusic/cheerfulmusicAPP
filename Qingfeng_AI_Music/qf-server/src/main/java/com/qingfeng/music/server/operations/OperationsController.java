@@ -74,6 +74,10 @@ public class OperationsController {
         return new Session(staff.require(authentication), csrf.getToken(), acceptance.getIfAvailable() != null);
     }
 
+    @PostMapping("/session/activity") Session activity(Authentication authentication, CsrfToken csrf) {
+        return session(authentication, csrf);
+    }
+
     @PostMapping(value="/carousel/banner-images", consumes="multipart/form-data")
     java.util.Map<String, UUID> uploadCarouselImage(Authentication authentication, @RequestParam MultipartFile file,
                                                       @RequestParam(defaultValue = "false") boolean trackCover) {

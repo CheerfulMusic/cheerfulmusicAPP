@@ -950,17 +950,19 @@ class OperationsWorkflowHttpTest {
             var oldRequest = channelOrder(work.id(), asset.id(), "apple", 0);
             var oldOrder = ok(send(creator, "POST", DISTRIBUTION, oldRequest, "X-XSRF-TOKEN", csrf));
             String id = oldOrder.path("id").asText();
-            assertEquals(4000, oldOrder.path("totalMinor").asInt());
+            assertEquals(3355, oldOrder.path("totalMinor").asInt());
 
             var config = ok(get(staff, channels));
+            assertEquals(9, config.path("channels").size());
+            assertTrue(config.path("channels").valueStream().allMatch(row -> row.path("usdPriceMinor").asInt() == 500));
             var rows = new ArrayList<Channel>();
             for (var row : config.path("channels")) {
                 var channel = json.treeToValue(row, Channel.class);
                 switch (channel.id()) {
                     case "spotify" -> rows.add(new Channel(
-                            "spotify", true, 7300, "spotify-delivery@example.test"));
+                            "spotify", true, 7300, "spotify-delivery@example.test", 625));
                     case "apple" -> rows.add(new Channel(
-                            "apple", false, 8100, "apple-delivery@example.test"));
+                            "apple", false, 8100, "apple-delivery@example.test", null));
                     case "qq" -> rows.add(0, channel);
                     default -> rows.add(channel);
                 }
@@ -992,10 +994,12 @@ class OperationsWorkflowHttpTest {
             var fresh = ok(send(creator, "POST", DISTRIBUTION, channelOrder(work.id(), asset.id(), "spotify", 1),
                     "X-XSRF-TOKEN", csrf));
             assertEquals(7300, fresh.path("totalMinor").asInt());
+            assertEquals(625, fresh.path("platforms").get(0).path("usdPriceMinor").asInt());
             var retry = ok(send(creator, "POST", DISTRIBUTION, oldRequest, "X-XSRF-TOKEN", csrf));
             assertEquals(id, retry.path("id").asText());
-            assertEquals(4000, retry.path("totalMinor").asInt());
-            assertEquals(4000, retry.path("platforms").get(0).path("priceMinor").asInt());
+            assertEquals(3355, retry.path("totalMinor").asInt());
+            assertEquals(3355, retry.path("platforms").get(0).path("priceMinor").asInt());
+            assertEquals(500, retry.path("platforms").get(0).path("usdPriceMinor").asInt());
 
             var paid = ok(send(creator, "POST", DISTRIBUTION + "/" + id + "/simulate-payment", null, "X-XSRF-TOKEN", csrf));
             long submitted = submit(creator, csrf, DISTRIBUTION + "/" + id, paid.path("revision").asLong(), "停用前已下单");

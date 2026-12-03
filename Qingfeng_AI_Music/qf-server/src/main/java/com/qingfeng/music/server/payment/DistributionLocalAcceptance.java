@@ -81,7 +81,7 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
             var catalog = new DistributionService.Catalog(defaults.currency(), localOffers, defaults.paymentTermsVersion(),
                     defaults.authorizationVersion(), defaults.paymentTermsUrl(), defaults.authorizationUrl(), defaults.revision());
             var channels = new DistributionChannels(new JdbcDistributionChannels(db, tx), Clock.systemUTC(),
-                    catalog.platforms().stream().map(offer -> new DistributionChannels.Channel(offer.id(), true, offer.priceMinor(), "")).toList());
+                    catalog.platforms().stream().map(offer -> new DistributionChannels.Channel(offer.id(), true, offer.priceMinor(), "", offer.usdPriceMinor())).toList());
             distribution = new DistributionService(new JdbcDistributionRepository(db, tx), works, generations, media, covers,
                     Clock.systemUTC(), catalog, channels, false);
 

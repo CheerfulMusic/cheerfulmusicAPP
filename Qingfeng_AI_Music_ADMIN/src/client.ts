@@ -1,4 +1,5 @@
 import { publicSongMediaUrl } from './model'
+import { sessionExpiredEvent } from './session-activity'
 import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
 import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
 import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, PendingTextReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, SongUploadProgress, Track, Version } from './model'
@@ -55,6 +56,7 @@ export function serverClient(): OperationsClient {
       body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
     })
     if (!response.ok) {
+      if (response.status === 401) window.dispatchEvent(new Event(sessionExpiredEvent))
       const error = await response.json().catch(() => null)
       throw requestError(response.status, error)
     }
@@ -88,12 +90,15 @@ export function serverClient(): OperationsClient {
   }
   const previewAudience = (audience: AudienceReview | null) =>
     audience && { ...audience, entries: audience.entries.map(previewMedia) }
+  async function readSession(active = false) {
+    const session = await call<{ employee: Employee; csrfToken: string; distributionAcceptance?: boolean }>(
+      active ? '/session/activity' : '/session', active ? 'POST' : 'GET')
+    csrf = session.csrfToken
+    return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
+  }
   return {
-    async session() {
-      const session = await call<{ employee: Employee; csrfToken: string; distributionAcceptance?: boolean }>('/session')
-      csrf = session.csrfToken
-      return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
-    },
+    session: () => readSession(),
+    renewSession: () => readSession(true),
     logout: () => call<void>('/auth/logout', 'POST'),
     userEntitlements: {
       search: (q, page) => call('/user-entitlements/users?' + new URLSearchParams({ q, page: String(page) })),

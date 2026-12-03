@@ -105,6 +105,29 @@ it('browses published tracks without exposing the invited editorial catalog', as
   expect(mocks.invite).toHaveBeenCalledOnce()
 })
 
+it.each(['prayer-beneath-the-stars', 'body-language'])('renders published featured and jazz tracks for guests with the configured cover of %s', async id => {
+  mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
+  const cover='11111111-1111-4111-8111-111111111111'
+  const featured={ ref: { source: 'UPLOADED', id: 'public-featured', version: 0 },
+    title: '正式发布的青风推荐', artist: '运营艺人', audio: '/api/public/editorial/uploads/public-featured/audio', cover: '/cover.jpg' }
+  const jazz={ ref: { source: 'SAMPLE', id, version: 0, group: 'square', coverImage: cover, displayTitle: '正式发布的爵士歌名' },
+    title: '原爵士歌名', artist: '运营艺人', audio: '/media/jazz.mp3', cover: '/old.jpg' }
+  mocks.editorial.mockResolvedValue({
+    'discover.featured': { enabled: true, version: 2, tracks: [featured] },
+    'discover.genre.jazz-soul': { enabled: true, version: 3, tracks: [jazz] },
+  })
+  const wrapper=await open(true)
+  expect(mocks.editorial).toHaveBeenCalledWith('discover',true)
+  expect(wrapper.get('#discover-featured').text()).toContain(featured.title)
+  const shelf=wrapper.get('#discover-jazz-soul')
+  expect(shelf.text()).toContain('正式发布的爵士歌名')
+  expect(shelf.findAll('img').some(image=>image.attributes('src')?.endsWith('/public/editorial/banner-images/'+cover))).toBe(true)
+  await wrapper.get('#discover-featured .shelf-track-play').trigger('click')
+  expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack)=>track.id)).toEqual(['public-featured'])
+  expect(mocks.player.current?.audio).toBe(featured.audio)
+  expect(wrapper.text()).not.toContain('CHRISTMAS FEELS LIKE HOME')
+})
+
 it('shows up to 32 public summit songs in the compact shelf with a dedicated playback queue', async () => {
   setLocale('zh-CN')
   mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
@@ -671,6 +694,18 @@ describe('Discover editorial layout with real content', () => {
 
     await wrapper.get('#discover-latest .shelf-track-play').trigger('click')
     expect(mocks.toggle.mock.lastCall![0].id).toBe(release.song.id)
+  })
+
+  it('shows public cumulative plays on hot cards and the sidebar while preserving the server ranking', async () => {
+    mocks.shelves.mockResolvedValue(shelfData([song('每日第一', 202), song('每日第二', 300)]))
+    const wrapper = await open()
+    expect(wrapper.findAll('#discover-today .track-title').map(row => row.text()))
+      .toEqual(['歌曲每日第一', '歌曲每日第二'])
+    expect(wrapper.findAll('.discover-ranking-info strong').map(row => row.text()))
+      .toEqual(['歌曲每日第一', '歌曲每日第二'])
+    const counts = ['202', '300']
+    expect(wrapper.findAll('#discover-today .track-count').map(row => row.text())).toEqual(counts)
+    expect(wrapper.findAll('.discover-ranking-count').map(row => row.text())).toEqual(counts)
   })
 
   it('plays the selected ranking queue and updates matching play counts across sections once', async () => {

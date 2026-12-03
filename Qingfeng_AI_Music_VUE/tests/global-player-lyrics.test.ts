@@ -13,7 +13,7 @@ import { vocalPerformanceRows } from '../src/modules/artist/model/vocal-performa
 import { discoverJazzRows, discoverRockRows } from '../src/modules/artist/model/discover-genre-tracks'
 const api = vi.hoisted(() => ({ get: vi.fn(), sync: vi.fn(), public: vi.fn() }))
 vi.mock('../src/modules/works/api/detail', () => ({ getPlaybackLyrics: api.get, syncPlaybackLyrics: api.sync }))
-vi.mock('../src/shared/http/api-client', () => ({ requestJson: api.public, apiUrl: (path: string) => '/api/' + path }))
+vi.mock('../src/shared/http/api-client', () => ({ currentCreatorId: () => 'owner', requestJson: api.public, apiUrl: (path: string) => '/api/' + path }))
 vi.mock('../src/shared/player/store', () => ({ usePlayer: () => player }))
 let player: any, app: App | undefined
 const lines = [{ text: '第一句唱词', start: 10, end: 15 }, { text: '第二句唱词', start: 18, end: 24 }]

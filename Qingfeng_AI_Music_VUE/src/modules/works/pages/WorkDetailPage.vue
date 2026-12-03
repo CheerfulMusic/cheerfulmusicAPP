@@ -163,8 +163,8 @@ const finalizationReplaces = computed(() => finalizationPrevious.value && finali
 function canFinalize(target?: AudioAsset | null) {
   if (!target || !awaitingFinalization(target) || !target.versionNumber || finalizing.value || submitting.value) return false
   const task = songSettings(target, tasks.value)
-  return task?.status === 'SUCCEEDED' || (!target.sectionEdit &&
-    (task?.status === 'SAVING' || (task?.status === 'FAILED' && task.errorCode === 'AUDIO_ARCHIVE_FAILED')))
+  return (task?.status === 'SUCCEEDED' || (!target.sectionEdit &&
+    (task?.status === 'SAVING' || (task?.status === 'FAILED' && task.errorCode === 'AUDIO_ARCHIVE_FAILED'))))
     && (asset.value?.id!==target.id || !unsavedLine.value && !sectionOpen.value && !remake.value)
 }
 function versionTitle(target:AudioAsset) {
@@ -306,11 +306,15 @@ async function openSongPublication(intent: 'private' | 'publish', target = asset
     }
     updatePublicationState(state)
     const title = versionTitle(target)
+    const coverId = covers.value?.currentCoverId || null
+    const previous = discoverRelease(state)
+    // A stale library link must not reopen publishing for the same public version.
+    if (previous?.assetId === target.id && previous.title === title && previous.coverId === coverId) return
     publication.value={
-      song: { workId: currentWork, assetId: target.id, coverId: covers.value?.currentCoverId || null, title },
+      song: { workId: currentWork, assetId: target.id, coverId, title },
       target, requestId:crypto.randomUUID(),
       version: versionNumbers.value.get(target.id) ?? target.versionNumber ?? (target.id === asset.value?.id ? songVersion.value : undefined),
-      previous: discoverRelease(state),
+      previous,
     }
     stageName.value=''
     await nextTick()

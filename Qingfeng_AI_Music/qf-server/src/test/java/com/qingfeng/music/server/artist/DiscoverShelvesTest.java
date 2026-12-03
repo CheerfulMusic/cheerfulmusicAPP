@@ -62,7 +62,7 @@ class DiscoverShelvesTest {
         var shelves = profiles.discoverShelves();
         assertTrue(shelves.listeningDataAvailable());
         assertEquals(List.of("jazz", "pop"), shelves.today().stream().map(row -> row.song().id()).toList());
-        assertEquals(List.of(2L, 1L), shelves.today().stream().map(ArtistProfileService.DiscoverSong::plays).toList());
+        assertEquals(List.of(2L, 100L), shelves.today().stream().map(ArtistProfileService.DiscoverSong::plays).toList());
         assertEquals(List.of("jazz"), shelves.vocal().stream().map(row -> row.song().id()).toList());
         assertEquals("jazz", shelves.genres().get("jazz-soul").get(0).song().id());
         assertEquals("pop", shelves.genres().get("global-pop").get(0).song().id());
@@ -73,7 +73,7 @@ class DiscoverShelvesTest {
         profiles.setDiscoverVocal("jazz", 1, true);
         db.update("UPDATE artist_song_release SET version=2 WHERE id='jazz'");
         assertTrue(profiles.discoverShelves().vocal().isEmpty());
-        assertEquals(0L, profiles.discoverShelves().today().stream()
+        assertEquals(2L, profiles.discoverShelves().today().stream()
                 .filter(row -> row.song().id().equals("jazz")).findFirst().orElseThrow().plays());
         db.update("UPDATE artist_song_release SET discover_published_at=NULL WHERE id='jazz'");
         assertEquals(List.of("pop"), chartIds(profiles));
@@ -117,7 +117,47 @@ class DiscoverShelvesTest {
         var updated = chartIds(profiles);
         assertEquals(List.of("new", "second"), updated.subList(0, 2));
         assertEquals(oldIds.subList(0, 10), updated.subList(2, 12));
-        assertEquals(2L, profiles.discoverShelves().today().get(0).plays());
+        assertEquals(0L, profiles.discoverShelves().today().get(0).plays());
+    }
+
+    @Test
+    void displaysAdjustedCumulativePlaysWithoutChangingPublicationDayRankingOrRawMetrics() {
+        var db = discoverShelfDatabase();
+        migrate((JdbcDataSource) db.getDataSource(), "V3__generation_snapshot.sql");
+        db.execute("ALTER TABLE media_asset ADD COLUMN generation_task_id VARCHAR(36)");
+        db.execute("ALTER TABLE media_asset ADD COLUMN duration_s DOUBLE");
+        new ResourceDatabasePopulator(new ClassPathResource("db/operations/V5__song_metric_adjustments.sql"))
+                .execute(java.util.Objects.requireNonNull(db.getDataSource()));
+        var metrics = new com.qingfeng.music.server.operations.SongMetricAdjustments(db, true);
+        var profiles = new ArtistProfileService(db, null, null, null, null, null, null, metrics);
+        var publicationDay = LocalDate.of(2026, 12, 1);
+        for (String id : List.of("leader", "runner-up", "clamped", "unadjusted")) {
+            addSong(db, id, "folk");
+            setDiscoverPublishedAt(db, id, Instant.parse("2026-12-01T02:00:00Z"));
+        }
+        db.update("INSERT INTO discover_daily_play VALUES (?,'leader',1,2), (?,'runner-up',1,1)",
+                publicationDay, publicationDay);
+        db.update("INSERT INTO hot_song_metric(track_id,plays) VALUES ('discover:leader',2),"
+                + "('discover:runner-up',100),('discover:clamped',5),('discover:unadjusted',8)");
+        db.update("INSERT INTO ops_song_metric_adjustment VALUES ('RELEASE','leader',200,0,1),"
+                + "('RELEASE','runner-up',900,0,1),('RELEASE','clamped',-10,0,1)");
+
+        var chart = profiles.discoverShelves().today();
+        assertEquals(List.of("leader", "runner-up", "unadjusted", "clamped"), chartIds(profiles));
+        assertEquals(List.of(202L, 1000L, 8L, 0L), chart.stream().map(ArtistProfileService.DiscoverSong::plays).toList());
+        for (var entry : chart) {
+            assertEquals(profiles.discover(false, false, "", entry.song().id(), 0).songs().get(0).plays(), entry.plays());
+            assertEquals(profiles.discoverRecording(entry.song().id(), 1).release().plays(), entry.plays());
+        }
+        assertEquals(2L, db.queryForObject("SELECT plays FROM hot_song_metric WHERE track_id='discover:leader'", Long.class));
+        assertEquals(2L, db.queryForObject("SELECT plays FROM discover_daily_play WHERE release_id='leader'", Long.class));
+
+        // Subsequent real plays still accumulate on top of the operator's adjustment.
+        profiles.recordDiscoverPlay("leader", 1);
+        assertEquals(203L, profiles.discoverShelves().today().get(0).plays());
+        assertEquals(3L, db.queryForObject("SELECT plays FROM hot_song_metric WHERE track_id='discover:leader'", Long.class));
+        db.update("DELETE FROM ops_song_metric_adjustment WHERE song_id='leader'");
+        assertEquals(3L, profiles.discoverShelves().today().get(0).plays());
     }
 
     private static List<String> chartIds(ArtistProfileService profiles) {

@@ -129,8 +129,8 @@ class DistributionCheckoutHttpTest {
             assertEquals(1, options.size());
             assertEquals(method, options.get(0).path("method").asString());
             assertEquals("USD", options.get(0).path("currency").asString());
-            assertEquals(447, options.get(0).path("amountMinor").asInt());
-            assertEquals(403, post(owner, normalOrder + "/checkout", choice(method, 447)).statusCode());
+            assertEquals(500, options.get(0).path("amountMinor").asInt());
+            assertEquals(403, post(owner, normalOrder + "/checkout", choice(method, 500)).statusCode());
 
             var order = ok(post(owner, ORDERS, pilotOrder(owner)));
             String id = order.path("id").asString();
@@ -138,11 +138,11 @@ class DistributionCheckoutHttpTest {
             assertEquals(id, ok(post(owner, ORDERS, pilotOrder(owner))).path("id").asString());
             assertEquals(403, post(owner, path, choice("WECHAT_PAY", 500)).statusCode());
             assertEquals(409, post(owner, path, choice(method, 1)).statusCode());
-            var checkout = ok(post(owner, path, choice(method, 447)));
+            var checkout = ok(post(owner, path, choice(method, 500)));
             assertEquals(method, checkout.path("attempt").path("method").asString());
-            assertEquals(447, checkout.path("attempt").path("amountMinor").asInt());
+            assertEquals(500, checkout.path("attempt").path("amountMinor").asInt());
             if ("PAYPAL".equals(method))
-                assertEquals("4.47", paypal.checkoutAmounts.get(checkout.path("attempt").path("id").asString()));
+                assertEquals("5.00", paypal.checkoutAmounts.get(checkout.path("attempt").path("id").asString()));
         } finally {
             org.springframework.test.util.ReflectionTestUtils.setField(payments, "pilot", null);
             org.springframework.test.util.ReflectionTestUtils.setField(payments, "accepting", true);
@@ -242,7 +242,16 @@ class DistributionCheckoutHttpTest {
         String ref = "distpay_" + attempt;
         assertEquals("weixin://wxpay/bizpayurl?pr=" + ref, first.path("wechatQrData").asString());
         assertTrue(first.path("checkoutUrl").isNull());
-        assertEquals(first.path("wechatQrData"), ok(post(owner, checkout, wechat)).path("wechatQrData"));
+        var otherAccount = creator();
+        assertEquals(404, get(otherAccount.client(), order + "/payment").statusCode());
+        var denied = post(otherAccount, checkout, wechat);
+        assertEquals(404, denied.statusCode());
+        assertFalse(denied.body().contains("weixin://"));
+        var resumed = ok(post(owner, checkout, wechat));
+        assertEquals(first.path("wechatQrData"), resumed.path("wechatQrData"));
+        assertEquals(attempt, resumed.path("attempt").path("id").asString());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM distribution_payment_attempt WHERE order_id=?",
+                Integer.class, first.path("order").path("id").asString()));
         assertEquals(409, post(owner, checkout, choice("CARD", 1700)).statusCode());
 
         stripe.qrState(ref, "processing");

@@ -76,7 +76,8 @@ public class DistributionReviewController {
 
     record ChannelEdit(@NotBlank String id, @NotNull Boolean enabled,
                        @NotNull @Min(1) @Max(DistributionChannels.MAX_PRICE_MINOR) Integer priceMinor,
-                       @Email @Size(max = 320) String recipient) {}
+                       @Email @Size(max = 320) String recipient,
+                       @Min(1) @Max(DistributionChannels.MAX_PRICE_MINOR) Integer usdPriceMinor) {}
     record ChannelSettings(@NotNull @PositiveOrZero Long expectedRevision,
                            @NotEmpty @Size(max = DistributionService.MAX_PLATFORMS) List<@NotNull @Valid ChannelEdit> channels) {}
 
@@ -90,7 +91,7 @@ public class DistributionReviewController {
     DistributionChannels.Settings saveChannels(Authentication authentication, @Valid @RequestBody ChannelSettings settings) {
         var employee = requireChannelManager(authentication);
         var channels = settings.channels().stream().map(channel -> new DistributionChannels.Channel(
-                channel.id(), channel.enabled(), channel.priceMinor(), channel.recipient())).toList();
+                channel.id(), channel.enabled(), channel.priceMinor(), channel.recipient(), channel.usdPriceMinor())).toList();
         return distributions.channels().save(settings.expectedRevision(), channels, employee.id());
     }
 

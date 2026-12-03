@@ -28,6 +28,7 @@ public final class PayPalCheckoutGateway {
     public record WebhookHeaders(String authAlgo, String certUrl, String transmissionId,
                                  String transmissionSig, String transmissionTime) {}
     public static final class CreationRejected extends RuntimeException {}
+    static final class AmountLimit extends RuntimeException {}
     @org.springframework.web.bind.annotation.ResponseStatus(value=org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,reason="支付通道繁忙，请稍后再试")
     public static final class ProviderBusy extends RuntimeException {}
     static final class ProviderHttpException extends RuntimeException {
@@ -93,6 +94,7 @@ public final class PayPalCheckoutGateway {
     public Created create(String reference,String title,BigDecimal amount,String currency,String returnUrl,String cancelUrl) {
         requireReference(reference);
         if(title==null || title.isBlank() || amount==null || amount.signum()<=0 || amount.scale()>2 || !"USD".equals(currency)) throw new IllegalArgumentException("Invalid order");
+        if (amount.compareTo(PayPalMoney.MAX_ORDER)>0) throw new AmountLimit();
         requireReturnUrl(returnUrl); requireReturnUrl(cancelUrl);
         var purchase=Map.of("reference_id",reference,"custom_id",reference,"description",title,
                 "amount",Map.of("currency_code",currency,"value",amount.setScale(2).toPlainString()));
@@ -156,8 +158,8 @@ public final class PayPalCheckoutGateway {
         JsonNode capture=captures.size()==1?captures.get(0):null;
         String currency=capture==null?unit.path("amount").path("currency_code").asString():capture.path("amount").path("currency_code").asString();
         String amount=capture==null?unit.path("amount").path("value").asString():capture.path("amount").path("value").asString();
-        if(!List.of("GBP","USD").contains(currency) || !amount.matches("[0-9]{1,12}\\.[0-9]{2}")) throw new IllegalStateException("Invalid PayPal amount");
-        return new Snapshot(expectedId,unit.path("custom_id").asString(),order.path("status").asString(),merchantId,capture==null?"":capture.path("id").asString(),capture==null?"":capture.path("status").asString(),new BigDecimal(amount),currency);
+        if(!List.of("GBP","USD").contains(currency)) throw new IllegalStateException("Invalid PayPal amount");
+        return new Snapshot(expectedId,unit.path("custom_id").asString(),order.path("status").asString(),merchantId,capture==null?"":capture.path("id").asString(),capture==null?"":capture.path("status").asString(),PayPalMoney.read(amount,false),currency);
     }
     private static boolean valid(String s){return s!=null && !s.isBlank() && s.length()<=4096;}
     private static void requireReference(String s){if(s==null || !s.matches("[A-Za-z0-9_-]{1,38}"))throw new IllegalArgumentException("Invalid request reference");}
@@ -215,13 +217,26 @@ public final class PayPalCheckoutGateway {
                 token=new Token(access,clock.millis()+lifetime*1000);return token;
             }
         }
+        static boolean amountLimit(String response) {
+            try {
+                for (JsonNode detail:JSON.readTree(response).path("details")) {
+                    String issue=detail.path("issue").asString("");
+                    if (java.util.Set.of("MAX_VALUE_EXCEEDED","TRANSACTION_LIMIT_EXCEEDED","TRANSACTION_RECEIVING_LIMIT_EXCEEDED").contains(issue)) return true;
+                }
+            } catch (RuntimeException malformed) { return false; }
+            return false;
+        }
         private JsonNode request(String method,String path,Map<String,String> headers,String body){
             try {
                 var request=HttpRequest.newBuilder(URI.create(base+path)).timeout(Duration.ofSeconds(25));headers.forEach(request::header);
                 request.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body));
                 var response=CLIENT.send(request.build(),HttpResponse.BodyHandlers.ofString());
-                if(response.statusCode()<200 || response.statusCode()>=300)
+                if(response.statusCode()<200 || response.statusCode()>=300) {
+                    if (response.statusCode()==422 && response.body().length()<=65536 &&
+                            ("POST".equals(method) && (path.equals("/v2/checkout/orders") || path.matches("/v2/checkout/orders/[A-Za-z0-9]+/capture"))) &&
+                            amountLimit(response.body())) throw new AmountLimit();
                     throw ProviderHttpException.fromResponse(method,path,response.statusCode(),response.body());
+                }
                 return JSON.readTree(response.body());
             } catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException("PayPal request interrupted",e);}catch(IOException e){throw new IllegalStateException("PayPal request failed",e);}
         }

@@ -1,6 +1,5 @@
 package com.qingfeng.music.server.payment;
 
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -212,8 +211,8 @@ final class PayPalFundsProof {
         return node.toString();
     }
     private static long money(JsonNode node,String currency) {
-        object(node);String value=text(node.path("value"));require(currency.equals(text(node.path("currency_code")))&&value.matches("-?[0-9]{1,12}\\.[0-9]{2}"),"exact same-currency money required");
-        return new BigDecimal(value).movePointRight(2).longValueExact();
+        object(node);String value=text(node.path("value"));require(currency.equals(text(node.path("currency_code"))),"exact same-currency money required");
+        return PayPalMoney.read(value,true).movePointRight(2).longValueExact();
     }
     private static String id(JsonNode row) {String id=text(row.path("transaction_id"));require(validId(id),"native transaction identity required");return id;}
     private static boolean validId(String id) {return id!=null&&id.matches("[A-Za-z0-9]{1,32}");}

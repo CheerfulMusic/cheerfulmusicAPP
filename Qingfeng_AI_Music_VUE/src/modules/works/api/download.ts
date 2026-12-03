@@ -1,6 +1,7 @@
 import { needsExternalDownloadBrowser, showBrowserDownloadHelp } from '../../../shared/browser-download'
 import { currentCreatorId, ensureCreator, requestJson, ApiError } from '../../../shared/http/api-client'
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
+import { musicAccessNotice, promptIfMusicLocked } from '../../../shared/identity/music-membership'
 import { t } from '../../../shared/i18n'
 import { loadCredits } from '../../../shared/identity/credit-balance'
 
@@ -11,6 +12,7 @@ export async function downloadStatus(path: string): Promise<DownloadStatus> {
 }
 const pendingDownloads = new Map<string, Promise<boolean>>()
 export function downloadSong(path: string, url: string, filename: string): Promise<boolean> {
+  if (path.startsWith('app/works/') && promptIfMusicLocked()) return Promise.resolve(false)
   // WeChat can block attachment delivery after unlock. Guide before any paid operation.
   if (needsExternalDownloadBrowser()) { showBrowserDownloadHelp(); return Promise.resolve(false) }
   const pending = pendingDownloads.get(path)
@@ -72,6 +74,7 @@ async function startDownload(path: string, url: string, filename: string): Promi
   } catch (error) {
     if (error instanceof ApiError && error.code === 'INVITE_REQUIRED') return false
     if (error instanceof ApiError && error.code === 'DOWNLOAD_LOGIN_REQUIRED') showLoginDialog()
+    else if (error instanceof ApiError && error.code === 'MEMBERSHIP_REQUIRED') musicAccessNotice.value = 'subscription'
     else window.alert(error instanceof Error ? error.message : t('下载失败，请稍后重试。'))
     return false
   }

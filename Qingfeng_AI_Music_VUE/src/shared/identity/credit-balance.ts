@@ -1,4 +1,4 @@
-import { updateMusicMembership } from './music-membership'
+import { resetMusicMembership, updateMusicMembership } from './music-membership'
 import { readonly, ref } from 'vue'
 import { currentCreatorId, ensureCreator, requestJson } from '../http/api-client'
 
@@ -58,11 +58,12 @@ function apply(view: CreditsView | null, newWorkQuote = true) {
 export async function refreshCreditBalance(authenticated: boolean): Promise<number | null> {
   const turn = ++loadTurn
   signedIn = authenticated
-  if (!authenticated) { updateMusicMembership(false); apply(null); return null }
+  if (!authenticated) { resetMusicMembership(); apply(null); return null }
   try {
     await ensureCreator()
+    const owner = currentCreatorId()
     const data = await requestJson<CreditBalanceResponse>('app/credits')
-    if (turn !== loadTurn) return state.value
+    if (turn !== loadTurn || owner !== currentCreatorId()) return state.value
     const view = normalize(data)
     applyMusicMembership(data)
     apply(view)

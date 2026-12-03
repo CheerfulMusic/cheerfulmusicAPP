@@ -82,7 +82,9 @@ public final class DistributionCheckoutAttempts {
         this.enabledMethods = Set.copyOf(Arrays.stream(methods.split(",")).map(String::strip)
                 .filter(value -> !value.isEmpty()).map(Method::valueOf).toList());
         var legacyPrices = new LinkedHashMap<>(parsePrices(prices));
-        DistributionService.standardOffers().forEach(offer -> legacyPrices.putIfAbsent(offer.id(), offer.usdPriceMinor()));
+        // Older orders without a USD snapshot retain the pre-existing fallback prices.
+        DistributionService.DOMESTIC_PLATFORM_IDS.forEach(id -> legacyPrices.putIfAbsent(id, 447));
+        DistributionService.OVERSEAS_PLATFORM_IDS.forEach(id -> legacyPrices.putIfAbsent(id, 596));
         this.usdPrices = Map.copyOf(legacyPrices);
     }
 

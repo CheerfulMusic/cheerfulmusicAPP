@@ -37,8 +37,8 @@ public final class DistributionService {
             java.util.stream.Stream.concat(DOMESTIC_PLATFORM_IDS.stream(), OVERSEAS_PLATFORM_IDS.stream()).toList();
 
     public static List<Offer> standardOffers() {
-        return AVAILABLE_PLATFORM_IDS.stream().map(id -> DOMESTIC_PLATFORM_IDS.contains(id)
-                ? new Offer(id, 3_000, 447) : new Offer(id, 4_000, 596)).toList();
+        // WeChat uses a CNY quote at the existing catalog conversion of about 6.71 CNY per USD.
+        return AVAILABLE_PLATFORM_IDS.stream().map(id -> new Offer(id, 3_355, 500)).toList();
     }
 
     private final DistributionRepository repository;
@@ -86,7 +86,7 @@ public final class DistributionService {
         baseCatalog.platforms().forEach(offer -> defaults.put(offer.id(), offer));
         var offers = settings.channels().stream().filter(DistributionChannels.Channel::enabled)
                 .filter(channel -> defaults.containsKey(channel.id()) && AVAILABLE_PLATFORM_IDS.contains(channel.id()))
-                .map(channel -> new Offer(channel.id(), channel.priceMinor(), defaults.get(channel.id()).usdPriceMinor())).toList();
+                .map(channel -> new Offer(channel.id(), channel.priceMinor(), channel.usdPriceMinor())).toList();
         return new Catalog(baseCatalog.currency(), offers, baseCatalog.paymentTermsVersion(),
                 baseCatalog.authorizationVersion(), baseCatalog.paymentTermsUrl(), baseCatalog.authorizationUrl(),
                 settings.revision());

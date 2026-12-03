@@ -59,7 +59,7 @@ class DistributionConfiguration {
     static DistributionChannels channels(JdbcTemplate jdbc, TransactionTemplate transactions, Environment environment,
                                          DistributionService.Catalog catalog) {
         var defaults = catalog.platforms().stream().map(offer -> new DistributionChannels.Channel(offer.id(), true,
-                offer.priceMinor(), environment.getProperty("qingfeng.distribution.delivery." + offer.id() + ".recipient", "").strip()))
+                offer.priceMinor(), environment.getProperty("qingfeng.distribution.delivery." + offer.id() + ".recipient", "").strip(), offer.usdPriceMinor()))
                 .toList();
         return new DistributionChannels(new JdbcDistributionChannels(jdbc, transactions), Clock.systemUTC(), defaults);
     }

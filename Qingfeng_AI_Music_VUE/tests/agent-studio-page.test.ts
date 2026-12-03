@@ -4,6 +4,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick } from 'vue'
 import type { Window as HappyWindow } from 'happy-dom'
+import { musicAccessNotice, resetMusicMembership, updateMusicMembership } from '../src/shared/identity/music-membership'
 import { readFileSync } from 'node:fs'
 const avatarRefs = vi.hoisted(() => ({ account: null as null | { value: string }, profile: null as null | { value: string } }))
 vi.mock('../src/modules/agent/api/events', () => ({ observeConversation: (_id: string, _seq: number, _epoch: number | undefined, _receive: unknown, signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })) }))
@@ -55,12 +56,23 @@ beforeEach(() => {
   api.current.mockResolvedValue({ id: 'c1', currentWorkId: null })
   api.state.mockResolvedValue(state()); api.send.mockResolvedValue(state()); api.loadWork.mockReset().mockResolvedValue({ story: '' })
 })
-afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.useRealTimers() })
+afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); resetMusicMembership(); vi.useRealTimers() })
 
 describe('真实 Agent 对话与作品', () => {
+  it('已生成歌曲的非会员点击精修会收到订阅提示，创作菜单隐藏 MV', async () => {
+    updateMusicMembership(true,null)
+    const { wrapper } = await page(state({ songCard: song }))
+    const tools = wrapper.findAll('.producer-tools > button')
+    expect(tools.some(button => button.text().includes('MV'))).toBe(false)
+    await tools.find(button => button.text().includes('歌曲精修'))!.trigger('click')
+    expect(musicAccessNotice.value).toBe('subscription')
+    expect(wrapper.find('.creation-choices[aria-label="歌曲精修"]').exists()).toBe(false)
+    expect(api.send).not.toHaveBeenCalled()
+  })
   it.each([
-    ['歌曲精修', 'POLISH_LYRICS'], ['音乐制作', 'GENERATE_SONG'], ['MV 制作', 'PREVIEW_MV'],
+    ['歌曲精修', 'POLISH_LYRICS'], ['音乐制作', 'GENERATE_SONG'],
   ])('从%s发送时分别保留动作、目标版本与手写限制', async (label, action) => {
+    updateMusicMembership(true, new Date(Date.now()+86400000).toISOString())
     const { wrapper } = await page(state({ songCard: song }))
     await wrapper.findAll('.producer-tools > button').find(button => button.text().includes(label))!.trigger('click')
     const choice = wrapper.get('.creation-choices button')

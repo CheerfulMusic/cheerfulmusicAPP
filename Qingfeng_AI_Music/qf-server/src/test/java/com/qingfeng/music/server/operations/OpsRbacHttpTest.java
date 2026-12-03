@@ -39,6 +39,9 @@ class OpsRbacHttpTest {
         var adminSession = ok(get(admin, SESSION));
         assertTrue(adminSession.path("employee").path("canManageStaff").asBoolean());
         String csrf = adminSession.path("csrfToken").asText();
+        assertEquals(403, request(admin, "POST", "/api/admin/session/activity", null, null).statusCode());
+        var renewed = ok(request(admin, "POST", "/api/admin/session/activity", null, csrf));
+        assertEquals(adminSession.path("employee").path("id").asText(), renewed.path("employee").path("id").asText());
         var role = ok(request(admin, "POST", ACCESS + "/roles",
                 Map.of("name", "Draft editor", "permissions", List.of("CONTENT_EDIT")), csrf));
         String roleId = role.path("id").asText();

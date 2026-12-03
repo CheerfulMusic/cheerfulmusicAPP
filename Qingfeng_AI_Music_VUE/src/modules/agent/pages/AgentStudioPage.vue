@@ -26,6 +26,7 @@ import { analyzeAudioFile, cancelAnalysis, forgetAnalysis, MAX_REFERENCE_BYTES }
 import { BPM_CONFIDENCE_THRESHOLD } from '../model/audio-features'
 import { requestReferenceAnalysis } from '../api/reference'
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
+import { allowMusicAdjustment } from '../../../shared/identity/music-membership'
 import { loadWork } from '../../studio/api/works'
 import { assistantResult, latestAssistantTurn, uploadTarget, featureTarget, type AgentFeatureTarget, type AgentCommand } from '../model/assistant-result'
 import AgentResultCard from '../components/AgentResultCard.vue'
@@ -129,6 +130,10 @@ function setCreationView(view: CreationView | null) {
   selectedChoice.value = null
 }
 async function openCreationPanel(view: CreationView) {
+  const recording = songCard.value?.assetId
+  if (recording && (view === 'refine' || view === 'music' || view === 'vocals')) {
+    if (!await allowMusicAdjustment() || songCard.value?.assetId !== recording) return
+  }
   if (view !== creationView.value) setCreationView(view)
   await nextTick()
   choicePanel.value?.focus({ preventScroll: true })
@@ -163,10 +168,6 @@ function addInspiration(idea: string) {
   input.value = [input.value.trimEnd(), idea].filter(Boolean).join('\n')
   if (creationView.value === 'menu') setCreationView(null)
   composerInput.value?.focus()
-}
-function openVideoEditor() {
-  const card = songCard.value
-  if (card?.songId && card.assetId) featurePanel.value = { feature: 'mv', workId: card.songId, assetId: card.assetId }
 }
 const prompts = computed(() => [
   tr('你好，你可以帮我做什么？', 'Hi, what can you help me with?'),
@@ -385,7 +386,7 @@ onBeforeUnmount(() => { avatarDisposed = true; window.removeEventListener('qingf
     </nav>
     <section class="agent-conversation" :aria-label="tr('音乐创作对话', 'Music conversation')">
       <header class="agent-conversation-head">
-        <button type="button" class="agent-conversation-pill creation-menu-trigger" aria-haspopup="dialog" :aria-expanded="creationView !== null" @click="openCreationPanel('menu')"><NavIcon name="create"/><span>{{ tr('有灵感？写词、编曲、制作 MV 都可以问我', 'Have an idea? Ask me about lyrics, music or videos') }}</span><span aria-hidden="true">⌄</span></button>
+        <button type="button" class="agent-conversation-pill creation-menu-trigger" aria-haspopup="dialog" :aria-expanded="creationView !== null" @click="openCreationPanel('menu')"><NavIcon name="create"/><span>{{ tr('有灵感？可以问我怎么写词、编曲', 'Have an idea? Ask me about lyrics or music') }}</span><span aria-hidden="true">⌄</span></button>
         <ChatAppearance v-model="appearance" @reset="resetAppearance"/><button type="button" class="agent-reset-trigger" :disabled="loading || sending" @click="confirmingReset = !confirmingReset">{{ tr('清空对话', 'Clear chat') }}</button>
       </header>
       <div v-if="confirmingReset" class="agent-reset-confirm" role="alert">
@@ -395,7 +396,7 @@ onBeforeUnmount(() => { avatarDisposed = true; window.removeEventListener('qingf
       </div>
       <div v-if="!messages.length" class="producer-welcome">
         <img class="producer-mascot" :src="producerMascot" alt="" width="212" height="190"/>
-        <div><h1>{{ tr('你的 AI 专属音乐制作人', 'Your personal AI music producer') }}</h1><p>{{ tr('写歌词 · 创作旋律 · 制作歌曲 · 生成 MV', 'Lyrics · Melodies · Songs · Music videos') }} <span aria-hidden="true">♡</span></p></div>
+        <div><h1>{{ tr('你的 AI 专属音乐制作人', 'Your personal AI music producer') }}</h1><p>{{ tr('写歌词 · 创作旋律 · 制作歌曲', 'Lyrics · Melodies · Songs') }} <span aria-hidden="true">♡</span></p></div>
       </div>
       <div v-if="songCard?.songId" class="agent-current-context" role="status">
         <div><strong>{{ songCard.title || tr('当前作品', 'Current song') }}</strong><span>{{ songCard.audioUrl ? tr('已选音频，可继续创作', 'Audio selected · continue creating') : tr('当前歌词尚无匹配音频', 'No matching audio for these lyrics') }}</span></div>
@@ -433,7 +434,6 @@ onBeforeUnmount(() => { avatarDisposed = true; window.removeEventListener('qingf
                     @click="selectedChoice = selectedChoice === index ? null : index">
               {{ tr(...choice) }}
             </button>
-            <button v-if="activeTool.id === 'mv' && songCard?.assetId" type="button" :disabled="blocked" @click="openVideoEditor">{{ tr('打开 MV 编辑器', 'Open video editor') }} ›</button>
           </div>
           <div v-else class="creation-choices" role="group" :aria-label="tr('创作方向', 'Creative tools')">
             <button v-for="tool in creationTools" :key="tool.id" type="button" :disabled="blocked" @click="openCreationPanel(tool.id)">

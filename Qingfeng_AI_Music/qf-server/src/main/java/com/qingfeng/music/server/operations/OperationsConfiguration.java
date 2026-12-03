@@ -7,6 +7,7 @@ import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.payment.PaymentOperationsView;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Optional;
 import com.qingfeng.music.media.application.MediaFileStore;
 import com.qingfeng.music.server.web.MediaCdnSigner;
@@ -25,20 +26,29 @@ import org.springframework.security.oauth2.client.registration.ClientRegistratio
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Configuration(proxyBeanMethods = false)
 @Profile({"mysql", "test"})
 @ConditionalOnProperty(name = "qingfeng.operations.enabled", havingValue = "true")
 class OperationsConfiguration {
+    @Bean OperationsSessionPolicy operationsSessionPolicy(Environment env) {
+        return new OperationsSessionPolicy(Clock.systemUTC(),
+                Duration.ofHours(env.getProperty("qingfeng.operations.session.idle-hours", Long.class, 8L)),
+                Duration.ofHours(env.getProperty("qingfeng.operations.session.maximum-hours", Long.class, 24L)));
+    }
+
     @Bean @Order(0)
     SecurityFilterChain operationsSecurity(HttpSecurity http, ObjectProvider<ClientRegistrationRepository> registrations,
                                            ObjectProvider<LocalOperationsLogin> localLogins,
-                                           ObjectProvider<StaffPasswords> staffPasswords)
+                                           ObjectProvider<StaffPasswords> staffPasswords,
+                                           OperationsSessionPolicy sessions)
             throws Exception {
         var passwords = staffPasswords.getIfAvailable();
         var local = passwords == null ? localLogins.getIfAvailable() : null;
         http.securityMatcher("/api/admin/**")
+                .addFilterAfter(sessions.filter(), AnonymousAuthenticationFilter.class)
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers(HttpMethod.GET, OperationsLoginEntry.PATH, "/api/admin/auth/start/operations",
                             "/api/admin/auth/callback/operations").permitAll();
@@ -57,7 +67,7 @@ class OperationsConfiguration {
                     .clientRegistrationRepository(id -> "operations".equals(id) ? clients.findByRegistrationId(id) : null)
                     .authorizationEndpoint(endpoint -> endpoint.baseUri("/api/admin/auth/start"))
                     .redirectionEndpoint(endpoint -> endpoint.baseUri("/api/admin/auth/callback/*"))
-                    .defaultSuccessUrl("/", true)
+                    .successHandler(sessions.loginSuccess())
                     .failureHandler((request, response, error) -> response.sendRedirect("/?signIn=failed")));
         }
         if (passwords != null) {
@@ -65,7 +75,7 @@ class OperationsConfiguration {
                     .authenticationProvider(passwords.provider())
                     .formLogin(form -> form.loginPage(StaffPasswords.PATH)
                             .loginProcessingUrl(StaffPasswords.PATH)
-                            .defaultSuccessUrl("/", true)
+                            .successHandler(sessions.loginSuccess())
                             .failureUrl(StaffPasswords.PATH + "?error=true"));
         }
         if (local != null) {
@@ -73,7 +83,7 @@ class OperationsConfiguration {
                     .authenticationProvider(local.provider())
                     .formLogin(form -> form.loginPage(LocalOperationsLogin.PATH)
                             .loginProcessingUrl(LocalOperationsLogin.PATH)
-                            .defaultSuccessUrl("/", true)
+                            .successHandler(sessions.loginSuccess())
                             .failureUrl(LocalOperationsLogin.PATH + "?error=true"));
         }
         return http.build();
