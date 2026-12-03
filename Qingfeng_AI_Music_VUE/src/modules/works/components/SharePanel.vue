@@ -52,6 +52,8 @@ function localizedSongLink(address: string) {
   return english.value && address ? address + '?lang=en' : address
 }
 const youtubeConnection = ref<YoutubeAccount>()
+const youtubeLoading = ref(false), youtubeError = ref(false)
+let youtubeRequest = 0
 const youtubeOpen = ref(false), youtubeInput = ref<HTMLInputElement>()
 const youtubeCopyStatus = ref<'copied' | 'manual'>()
 const brandLogo = '/brand/logo-symbol.svg'
@@ -83,7 +85,9 @@ const shareClient = platform.kind === 'web'
   ? internationalShareClient(navigator.userAgent, navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   : platform.kind
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
-const videoVisible = computed(() => videoMode.value || (mobileYoutube && videoTarget.value === 'youtube'))
+const desktopYoutube = platform.kind === 'web' && !mobileYoutube
+const videoVisible = computed(() => videoMode.value || (videoTarget.value === 'youtube'
+  && (mobileYoutube || (desktopYoutube && youtubeConnection.value?.enabled))))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
   && /Chrome\//i.test(navigator.userAgent) && !insideWechat
 const channelRoutes = computed(() => internationalShareChannels.map(channel => ({
@@ -292,14 +296,30 @@ watch([() => props.open, context], async ([open]) => {
   }
   await prepareOpenedShare()
 }, { immediate: true, flush: 'sync' })
+async function loadYoutubeAccount() {
+  if (!props.open || !desktopYoutube || insideWechat || youtubeLoading.value) return
+  const request = ++youtubeRequest
+  youtubeLoading.value = true
+  youtubeError.value = false
+  try {
+    const account = await youtubeAccount()
+    if (request === youtubeRequest && props.open) youtubeConnection.value = account
+  } catch (error) {
+    if (request !== youtubeRequest) return
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 404)
+      youtubeConnection.value = { enabled: false, channelId: null, channelTitle: null }
+    else youtubeError.value = true
+  } finally {
+    if (request === youtubeRequest) youtubeLoading.value = false
+  }
+}
 watch(() => props.open, (open, _, onCleanup) => {
+  ++youtubeRequest
   youtubeConnection.value = undefined
-  if (!open || platform.kind !== 'web' || insideWechat || mobileYoutube) return
-  let active = true
-  onCleanup(() => { active = false })
-  void youtubeAccount().then(account => {
-    if (active && account.enabled) youtubeConnection.value = account
-  }).catch(() => { /* The regular YouTube upload link is available without integration. */ })
+  youtubeLoading.value = false
+  youtubeError.value = false
+  onCleanup(() => { ++youtubeRequest })
+  if (open) void loadYoutubeAccount()
 }, { immediate: true })
 watch([() => props.open, () => props.youtubeResume, youtubeConnection, song], ([open, resume, account, card]) => {
   if (!open || !resume || !account?.enabled || !card || videoMode.value) return
@@ -505,6 +525,17 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
     if (!videoComposer.value?.send('youtube')) void nextTick(() => videoComposer.value?.focusControls())
     return
   }
+  if (channel.id === 'youtube' && desktopYoutube) {
+    event.preventDefault()
+    clearDestination()
+    posterOpen.value = false
+    cardMode.value = 'share'
+    videoMode.value = false
+    videoTarget.value = 'youtube'
+    youtubeOpen.value = true
+    void nextTick(() => videoComposer.value?.focusControls())
+    return
+  }
   if (channel.id === 'youtube' && youtubeConnection.value?.enabled) {
     event.preventDefault()
     if (!videoMode.value) openVideoMode()
@@ -697,7 +728,7 @@ function revoke(all: boolean) {
     },
   })
 }
-onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearShareCard(); closeDialog() })
+onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clearPoster(); clearShareCard(); closeDialog() })
 </script>
 
 <template>
@@ -813,7 +844,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         </div>
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
-            <button v-if="channel.id === 'email' || channel.id === 'instagram'" type="button"
+            <button v-if="channel.id === 'email' || channel.id === 'instagram' || (channel.id === 'youtube' && platform.kind === 'web')" type="button"
               :aria-haspopup="channel.id === 'email' ? 'dialog' : undefined"
               :class="{ 'share-channel-selected': videoVisible && videoTarget === channel.id }"
               :aria-current="(videoVisible && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
@@ -842,7 +873,15 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           :youtube-account="youtubeConnection" :youtube-resume="youtubeResume" @youtube-disconnected="clearYoutubeConnection" />
         <button v-if="canUseMobileShareSheet && !wechatGuideOpen" class="wechat-qr-entry"
           type="button" :disabled="sharing" @click="showWechatGuide()">{{ t('微信扫码发送歌曲卡片') }}</button>
-        <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">
+        <div v-if="youtubeOpen && desktopYoutube && !youtubeConnection?.enabled" class="destination-guide youtube-share-guide" aria-live="polite">
+          <p v-if="insideWechat">{{ t('请用电脑浏览器打开此页面，再连接 YouTube 频道。') }}</p>
+          <p v-else-if="youtubeLoading" role="status">{{ t('正在检查 YouTube 频道…') }}</p>
+          <template v-else>
+            <p role="status">{{ t(youtubeError ? '暂时无法读取 YouTube 频道，请重试。' : 'YouTube 直接上传暂未启用，请稍后重试。') }}</p>
+            <button type="button" class="international-secondary" @click="loadYoutubeAccount">{{ t('重试') }}</button>
+          </template>
+        </div>
+        <div v-else-if="youtubeOpen && !desktopYoutube" class="destination-guide youtube-share-guide">
           <div>
             <p>{{ t('选择要上传的视频，再把歌曲链接粘贴到视频简介里。') }}</p>
             <div class="youtube-share-actions">

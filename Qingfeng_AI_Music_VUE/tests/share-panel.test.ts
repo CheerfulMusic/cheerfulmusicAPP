@@ -48,7 +48,7 @@ function button(text: string, root: ParentNode = document) {
   })!
 }
 function channel(target: string) {
-  return document.querySelector<HTMLImageElement>('.international-share-channels a img[src*="/share-channels/' + target + '."]')!.closest('a')!
+  return document.querySelector<HTMLImageElement>('.international-share-channels img[src*="/share-channels/' + target + '."]')!.closest('a, button')! as HTMLAnchorElement
 }
 function clickChannel(target: string) {
   return clickAnchor(channel(target))
@@ -225,7 +225,7 @@ describe('share panel state and poster lifecycle', () => {
     await flush()
     expect(share).not.toHaveBeenCalled()
     expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(url, undefined)
-    expect(clickChannel('youtube')).toBe(true)
+    expect(clickChannel('youtube')).toBe(false)
     await flush()
     expect(mocks.qr).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.youtube-share-guide')).not.toBeNull()
@@ -350,32 +350,57 @@ describe('share panel state and poster lifecycle', () => {
     expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
   })
-  it.each(['zh-CN', 'en'] as const)('opens the YouTube upload workflow and copies the song link in %s', async language => {
+  it.each(['zh-CN', 'en'] as const)('keeps desktop YouTube inside the site until the channel is ready in %s', async language => {
     setLocale(language)
-    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
-    vi.stubGlobal('navigator', { clipboard: { writeText } })
-    mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    let resolve!: (account: { enabled: boolean; channelId: null; channelTitle: null }) => void
+    mocks.youtubeAccount.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    const launcher = channel('youtube')
-    expect(launcher.textContent?.trim()).toBe(language === 'en' ? 'YouTube' : '油管')
-    expect(launcher.href).toBe('https://www.youtube.com/upload')
-    expect(launcher.target).toBe('_blank')
-    expect(clickChannel('youtube')).toBe(true)
+    expect(channel('youtube').tagName).toBe('BUTTON')
+    expect(clickChannel('youtube')).toBe(false)
     await flush()
+    expect(document.querySelector('.youtube-share-guide')?.textContent).toContain(language === 'en' ? 'Checking your YouTube channel' : '正在检查 YouTube 频道')
+    expect(mocks.createVideo).not.toHaveBeenCalled()
+    resolve({ enabled: true, channelId: null, channelTitle: null })
+    await flush()
+    expect(button(language === 'en' ? 'Connect YouTube channel' : '连接 YouTube 频道')).toBeDefined()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, true)
+    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).toBeNull()
+    expect(document.querySelector('input[type="file"]')).toBeNull()
+  })
+  it('explains a disabled server endpoint without sending the user to a file picker', async () => {
+    mocks.youtubeAccount.mockRejectedValueOnce({ status: 404 })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    clickChannel('youtube'); await flush()
+    expect(document.querySelector('.youtube-share-guide')?.textContent).toContain('YouTube 直接上传暂未启用')
+    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).toBeNull()
+  })
+  it('retries a failed channel check in the selected YouTube workflow', async () => {
+    mocks.youtubeAccount.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ enabled: true, channelId: null, channelTitle: null })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    clickChannel('youtube'); await flush()
     const guide = document.querySelector('.youtube-share-guide')!
-    const upload = guide.querySelector<HTMLAnchorElement>('a')!
-    expect(upload.href).toBe('https://www.youtube.com/upload')
-    expect(upload.target).toBe('_blank')
-    expect(upload.textContent?.trim()).toBe(language === 'en' ? 'Open YouTube upload' : '打开 YouTube 上传页面')
-    const url = new URL('/s/' + shortCode + (language === 'en' ? '?lang=en' : ''), location.origin).href
-    const copy = guide.querySelector<HTMLButtonElement>('button')!
-    copy.click(); await flush()
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
-    expect(guide.querySelector('p[role="status"]')?.textContent).toBe(language === 'en' ? 'Copy successful' : '复制成功')
-    copy.click(); await flush()
-    const input = guide.querySelector<HTMLInputElement>('input')!
-    expect(input.value).toBe(url)
-    expect(input.selectionEnd! - input.selectionStart!).toBe(url.length)
+    expect(guide.textContent).toContain('暂时无法读取 YouTube 频道')
+    guide.querySelector('button')!.click()
+    await flush()
+    expect(button('连接 YouTube 频道')).toBeDefined()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, true)
+  })
+  it('ignores a previous channel response after close and reopen', async () => {
+    let resolve!: (account: { enabled: boolean; channelId: null; channelTitle: null }) => void
+    mocks.youtubeAccount.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      .mockResolvedValueOnce({ enabled: false })
+    mocks.get.mockResolvedValue(active())
+    const props = mount(); await flush()
+    props.open = false; await flush()
+    props.open = true; await flush()
+    clickChannel('youtube'); await flush()
+    resolve({ enabled: true, channelId: null, channelTitle: null }); await flush()
+    expect(document.querySelector('.youtube-share-guide')?.textContent).toContain('YouTube 直接上传暂未启用')
+    expect(mocks.createVideo).not.toHaveBeenCalled()
+    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).toBeNull()
   })
   it.each(['iPhone', 'Android'])('hands the prepared MP4 to the system picker on the original %s tap and allows retry after cancellation', async userAgent => {
     const share = vi.fn().mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError')).mockResolvedValue(undefined)
@@ -435,16 +460,17 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
   })
 
-  it('keeps the upload link available alongside the video composer', async () => {
+  it('replaces the short clip composer with full-song rendering for desktop YouTube', async () => {
     mocks.get.mockResolvedValue(active())
+    mocks.youtubeAccount.mockResolvedValue({ enabled: true, channelId: null, channelTitle: null })
     mount(); await flush()
     button('有声封面').click()
     await flush()
-
-    expect(clickChannel('youtube')).toBe(true)
+    expect(clickChannel('youtube')).toBe(false)
     await flush()
     expect(document.querySelector('#share-video-composer')).not.toBeNull()
-    expect(document.querySelector<HTMLAnchorElement>('.youtube-share-guide a')?.href).toBe('https://www.youtube.com/upload')
+    expect(mocks.createVideo).toHaveBeenLastCalledWith('work-a', 'audio-a', 0, true)
+    expect(document.querySelector<HTMLAnchorElement>('.youtube-share-guide a')).toBeNull()
   })
 
   it('shares the real image and full short link when More Options is used', async () => {
@@ -601,20 +627,19 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
       : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '邮件'])
     const baseUrl = new URL('/s/' + shortCode, location.origin).href
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
-    expect(channels).toHaveLength(6)
+    expect(channels).toHaveLength(5)
     expect(channel('wechat').hash).toBe('#wechat-friend-guide')
-    expect(channels[1]?.href).toBe('https://www.youtube.com/upload')
-    expect(channels[1]?.target).toBe('_blank')
+    expect(entries[1]?.tagName).toBe('BUTTON')
     expect(entries[3]?.tagName).toBe('BUTTON')
-    expect(channels[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
-    expect(channels[2]?.href).toMatch(/^https:\/\/wa\.me\/\?text=/)
-    expect(channels[2]?.target).toBe('_blank')
-    expect(new URL(channels[2]!.href).searchParams.get('text')).toContain(expectedUrl)
-    expect(new URL(channels[3]!.href).searchParams.get('u')).toBe(expectedUrl)
-    expect(channels[4]?.href).toMatch(/^https:\/\/t\.me\/share\/url\?url=/)
-    expect(channels[4]?.target).toBe('_blank')
-    expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl)
-    expect(new URL(channels[5]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
+    expect(entries[1]?.querySelector('img')?.getAttribute('src')).toBe('/brand/share-channels/youtube.png')
+    expect(channels[1]?.href).toMatch(/^https:\/\/wa\.me\/\?text=/)
+    expect(channels[1]?.target).toBe('_blank')
+    expect(new URL(channels[1]!.href).searchParams.get('text')).toContain(expectedUrl)
+    expect(new URL(channels[2]!.href).searchParams.get('u')).toBe(expectedUrl)
+    expect(channels[3]?.href).toMatch(/^https:\/\/t\.me\/share\/url\?url=/)
+    expect(channels[3]?.target).toBe('_blank')
+    expect(new URL(channels[3]!.href).searchParams.get('url')).toBe(expectedUrl)
+    expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
     expect(entries.at(-1)?.tagName).toBe('BUTTON')
     expect(entries.at(-1)?.getAttribute('aria-haspopup')).toBe('dialog')
     const xPreview = panel.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!

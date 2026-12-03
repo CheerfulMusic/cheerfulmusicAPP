@@ -270,7 +270,7 @@ onBeforeUnmount(() => {
       <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
-      :video="serverVideo" :song-title="track.title" :link="link" :resume="youtubeResume"
+      :video="serverVideo" :render-failed="generationFailed && !serverVideo" :song-title="track.title" :link="link" :resume="youtubeResume"
       @disconnected="emit('youtubeDisconnected')" />
     <p v-if="preview && insideWechat && !youtubeHandoff">{{ t('微信未显示保存入口时，请用系统浏览器打开后再保存视频。') }}</p>
     <p v-if="status" role="status">{{ t(status) }}</p>
