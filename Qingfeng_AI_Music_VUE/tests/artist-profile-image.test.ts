@@ -14,7 +14,7 @@ vi.mock('../src/shared/media/image-upload', async importOriginal => ({
 }))
 vi.mock('../src/platform', () => ({ platform: { kind: 'web' } }))
 vi.mock('../src/shared/i18n', () => ({ t: (message: string) => message }))
-vi.mock('../src/shared/http/api-client', () => ({ ApiError: class ApiError extends Error {} }))
+vi.mock('../src/shared/http/api-client', () => ({ ApiError: class ApiError extends Error {}, currentCreatorId: () => '11111111-1111-4111-8111-111111111111' }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
 vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 vi.mock('../src/modules/artist/api/artist', () => ({
@@ -112,6 +112,25 @@ afterEach(() => {
 })
 
 describe('profile image cropping and save lifecycle', () => {
+  it('shows the account ID below the stage name as non-editable text rather than the artist public ID', async () => {
+    mocks.load.mockResolvedValueOnce({ ...profile(), publicId: '22222222-2222-4222-8222-222222222222' })
+    const wrapper = mount(MyArtistProfilePage, { global: { stubs: { RouterLink: true, Teleport: true } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    const readOnly = wrapper.get('.profile-user-id')
+    expect(readOnly.text()).toContain('11111111-1111-4111-8111-111111111111')
+    expect(readOnly.text()).not.toContain('22222222-2222-4222-8222-222222222222')
+    expect(readOnly.element.previousElementSibling?.textContent).toContain('艺名')
+    expect(readOnly.find('input, textarea, [contenteditable="true"]').exists()).toBe(false)
+    await button(wrapper, '编辑资料').trigger('click')
+    expect(wrapper.get('.profile-user-id').text()).toContain('11111111-1111-4111-8111-111111111111')
+    expect(wrapper.get('.profile-user-id').find('input, textarea, [contenteditable="true"]').exists()).toBe(false)
+    await wrapper.get('input[maxlength="30"]').setValue('新的艺名')
+    await wrapper.get('form.profile-form').trigger('submit')
+    await flushPromises()
+    expect(mocks.save.mock.lastCall?.[0]).toBe('新的艺名')
+    expect(JSON.stringify(mocks.save.mock.lastCall)).not.toContain('11111111-1111-4111-8111-111111111111')
+  })
   it.each(['avatar', 'cover'] as const)('saves the cropped JPEG only after confirmation for %s', async kind => {
     const original = inputFile(), converted = jpeg()
     mocks.encode.mockResolvedValueOnce(converted)

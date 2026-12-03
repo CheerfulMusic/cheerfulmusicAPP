@@ -2,7 +2,7 @@
 import { getProfileTextReviews, textReviewMessage, type TextReview, type TextReviewKind } from '../../../shared/http/text-reviews'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ApiError } from '../../../shared/http/api-client'
+import { ApiError, currentCreatorId } from '../../../shared/http/api-client'
 import { getImageReviews, imageReviewMessage, type ImageReviewKind, type ImageReviewStatus } from '../../../shared/http/image-reviews'
 import { t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
@@ -35,6 +35,7 @@ async function refreshTextReviews() {
   if (reviews) textReviews.value = Object.fromEntries(reviews.map(review => [review.kind, review]))
 }
 const stageName = ref('')
+const userId = ref('')
 const tagline = ref('')
 const avatar = ref<ImageDraft>()
 const cover = ref<ImageDraft>()
@@ -108,6 +109,7 @@ function updateDiscoverRelease(song: ArtistRelease) {
 }
 function apply(value: ArtistProfile) {
   profile.value = value
+  userId.value = currentCreatorId()
   stageName.value = value.stageName
   tagline.value = value.tagline
   removeAvatar.value = false
@@ -345,6 +347,10 @@ onBeforeUnmount(clearImageDrafts)
                 <span>{{ t('艺名') }}</span>
                 <input ref="nameInput" v-model="stageName" maxlength="30" :required="profile.published" :placeholder="t('填写你想在主页显示的名字')">
               </label>
+              <div class="profile-form-row profile-user-id">
+                <span>{{ t('用户编号') }}</span>
+                <span class="profile-user-id-value">{{ userId || '—' }}</span>
+              </div>
               <label class="profile-form-row profile-tagline">
                 <span>{{ t('个人简介') }}</span>
                 <span class="profile-signature-input">
@@ -387,6 +393,10 @@ onBeforeUnmount(clearImageDrafts)
                 <dd :class="{ empty: !profile.stageName }">{{ profile.stageName || '—' }}
                   <small v-if="textReviewMessage(textReviews.ARTIST_NAME)" class="profile-field-hint" role="status">{{ t(textReviewMessage(textReviews.ARTIST_NAME)) }}</small>
                 </dd>
+              </div>
+              <div class="profile-form-row profile-user-id">
+                <dt>{{ t('用户编号') }}</dt>
+                <dd class="profile-user-id-value">{{ userId || '—' }}</dd>
               </div>
               <div class="profile-form-row">
                 <dt>{{ t('个人简介') }}</dt>
@@ -505,6 +515,7 @@ onBeforeUnmount(clearImageDrafts)
 .profile-values .profile-form-row { align-items: start; padding-block: 5px; }
 .profile-values dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .profile-values .empty { color: var(--muted); }
+.profile-user-id-value { min-width: 0; overflow-wrap: anywhere; user-select: text; font-variant-numeric: tabular-nums; }
 .profile-form-row input, .profile-form-row textarea, .profile-form-row select {
   width: 100%; min-width: 0; padding: 7px 11px; border: 1px solid #e9dbdf; border-radius: 9px;
   background: #fffafb; color: var(--ink); font: inherit; line-height: 1.45;
