@@ -15,7 +15,7 @@ const id = useId()
 
 async function toggleMenu() {
   open.value = !open.value
-  if (!open.value) return
+  if (!open.value) { trigger.value?.focus(); return }
   await nextTick()
   options.value?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus()
 }
@@ -51,10 +51,11 @@ watch(open, (visible, _, cleanup) => {
 
 <template>
   <div ref="root" class="playback-mode" :class="{ 'in-playlist': inPlaylist }" @keydown.esc="onEscape" @focusout="onFocusOut">
+    <!-- Safari can blur the focused option before delivering a click inside this control. -->
     <button ref="trigger" type="button" class="mode-trigger" :class="{ 'is-active': player.repeatMode === 'one' || player.repeatMode === 'list' }"
       :disabled="disabled" :aria-expanded="open" :aria-controls="open ? id : undefined"
       :aria-label="t('播放模式：{mode}', { mode: t(labels[player.repeatMode]) })"
-      :title="disabled ? t('播放此歌单后可切换模式') : t(labels[player.repeatMode])" @click="toggleMenu">
+      :title="disabled ? t('播放此歌单后可切换模式') : t(labels[player.repeatMode])" @mousedown.prevent @click="toggleMenu">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
         <path d="M17 2.5 21 6.5l-4 4M21 6.5H7a4 4 0 0 0-4 4M7 21.5l-4-4 4-4M3 17.5h14a4 4 0 0 0 4-4" />
         <path v-if="player.repeatMode === 'one'" d="m11 11 1.5-1v4" />
@@ -63,7 +64,7 @@ watch(open, (visible, _, cleanup) => {
     </button>
     <div v-if="open" :id="id" ref="options" class="mode-options" role="group" :aria-label="t('播放模式')">
       <button v-for="mode in modes" :key="mode" type="button" :aria-pressed="player.repeatMode === mode"
-        :disabled="mode === 'list' && !player.hasQueue" @click="choose(mode)">
+        :disabled="mode === 'list' && !player.hasQueue" @mousedown.prevent @click="choose(mode)">
         {{ t(labels[mode]) }}
         <span v-if="player.repeatMode === mode" aria-hidden="true">✓</span>
       </button>
