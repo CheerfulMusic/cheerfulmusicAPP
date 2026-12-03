@@ -66,6 +66,8 @@ sudo -u qfsingerapi python3 scripts/check-distribution-audio.py \
 
 财务账号可按支付结果待核对、退款失败和退款处理中满 24 小时查看相关订单。超时按仍处于处理中的退款记录时间计算。工作台实时查询已有订单与退款表，这部分无需新建表。
 
+发布发行微信扫码收款前，先应用发行模块迁移 `db/distribution/V8__wechat_qr_checkout.sql`，再部署后端和前端。给现有签名回调端点 `/api/public/stripe/webhook` 增订 `payment_intent.succeeded`、`payment_intent.payment_failed`、`payment_intent.canceled` 事件，保留原事件订阅。核对沙箱订单的 CNY 金额、支付方式、重复回调和退款归属。旧收银台订单仍可按原付款记录核对。
+
 ## 发行渠道管理
 
 「全球发行 → 渠道管理」支持调整已有平台的显示顺序、启停、人民币单价和默认投递邮箱。保存后，创作者重新选择渠道时会读到新配置。如果确认页使用了旧报价，下单会返回更新提示并要求重新确认。
@@ -126,7 +128,7 @@ sudo -u qfsingerapi python3 scripts/check-distribution-audio.py \
 
 ## 专项发布与数据库升级
 
-发行 SQL 位于 `db/distribution`（V1–V6），运营 SQL 位于 `db/operations`（V1–V8）。发布校验将两组 SQL 的 SHA-256 记录在制品契约的 `moduleMigrations` 中。主库的 Flyway 只扫描 `db/migration`，其中 V62 是峰会签到迁移。三组脚本分别核对，日常发布遇到任一组变化时转专项流程。
+发行 SQL 位于 `db/distribution`（V1–V8），运营 SQL 位于 `db/operations`（V1–V10）。发布校验将两组 SQL 的 SHA-256 记录在制品契约的 `moduleMigrations` 中。主库的 Flyway 只扫描 `db/migration`，其中 V62 是峰会签到迁移。三组脚本分别核对，日常发布遇到任一组变化时转专项流程。
 
 - 先保存深圳主库备份并演练恢复，核对实际表、列、索引、种子行和 Flyway 历史。全新模块按各目录从 V1 起顺序执行。已有数据只补齐确认缺失的步骤；已经存在的 V5 运营计数表保留。发现单个脚本只执行了一部分时，按实际结构处理后再继续。
 - 对于已有发行 V1–V4、已有运营 V1/V2/V5 的基线，应用发行 V5（审核详情）、V6（对账与逐渠道退款），再应用运营 V3（上传曲库）、V4（峰会歌单种子行）及 V6（曲库封面与媒体版本）。保留已有订单、员工权限、发布版本和计数。

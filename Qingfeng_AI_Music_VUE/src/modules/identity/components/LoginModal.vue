@@ -20,7 +20,8 @@ const route = useRoute()
 const dialog = ref<HTMLDialogElement>(), closeButton = ref<HTMLButtonElement>(), form = ref<HTMLFormElement>()
 const method = ref<'email' | 'phone'>('email'), emailMode = ref<EmailMode>('sign-in')
 const email = ref(''), phone = ref(''), country = ref<PhoneCountry>('CN'), password = ref(''), code = ref('')
-const showPassword = ref(false), statusLoading = ref(false), googleReady = ref(false), statusFailed = ref(false)
+const showPassword = ref(false), nativeLoading = ref(false), nativeFailed = ref(false)
+const googleReady = ref(false), googleLoading = ref(false), googleFailed = ref(false)
 const nativeStatus = ref<NativeLoginStatus>(), busy = ref(false), sending = ref(false), openingGoogle = ref(false)
 const error = ref(''), notice = ref(''), fieldError = ref<Field>(''), sentCodeKey = ref('')
 const now = ref(Date.now()), resendAt = ref<Record<string, number>>({})
@@ -53,40 +54,59 @@ const summitLogin = computed(() => route.name === 'music-event')
 const title = computed(() => emailMode.value === 'reset' && needsPassword.value ? '重设密码'
   : summitLogin.value ? '登录纽约 AI 峰会' : '欢迎来到 Cheerful Music')
 
-watch(codeKey, () => { code.value = ''; sentCodeKey.value = '' })
+// Editing or closing the dialog clears the typed code. The server keeps the last issued challenge.
+watch(codeKey, () => { code.value = '' })
 watch(loginDialogOpen, async open => {
   if (!open) { if (dialog.value?.open) dialog.value.close(); return }
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   method.value = 'email'; emailMode.value = 'sign-in'
   email.value = ''; phone.value = ''; password.value = ''; code.value = ''; country.value = 'CN'
-  showPassword.value = false; error.value = ''; notice.value = ''; fieldError.value = ''; sentCodeKey.value = ''
+  showPassword.value = false; error.value = ''; notice.value = ''; fieldError.value = ''
   const version = ++epoch
   await nextTick()
   if (!loginDialogOpen.value || version !== epoch || !dialog.value) return
   dialog.value.showModal(); closeButton.value?.focus()
   now.value = Date.now()
   ticker = setInterval(() => { now.value = Date.now() }, 1000)
-  await loadStatus(version)
-})
+  void loadNativeStatus(version)
+  void loadGoogleStatus(version)
+}, { immediate: true })
 watch(() => route.fullPath, () => { if (loginDialogOpen.value) hideLoginDialog() })
-onBeforeUnmount(() => { if (ticker) clearInterval(ticker) })
+onBeforeUnmount(() => { epoch++; if (ticker) clearInterval(ticker) })
 
-async function loadStatus(version = epoch) {
-  statusLoading.value = true; statusFailed.value = false; nativeStatus.value = undefined; googleReady.value = false
-  const results = await Promise.allSettled([readNativeLoginStatus(), refreshAccountState()])
-  if (version !== epoch || !loginDialogOpen.value) return
-  const [native, google] = results
-  if (native.status === 'fulfilled') nativeStatus.value = native.value
-  if (google.status === 'fulfilled') googleReady.value = google.value.enabled
-  statusFailed.value = results.some(result => result.status === 'rejected')
-  statusLoading.value = false
+function currentDialog(version: number) { return version === epoch && loginDialogOpen.value }
+async function loadNativeStatus(version: number) {
+  nativeLoading.value = true; nativeFailed.value = false; nativeStatus.value = undefined
+  try {
+    const status = await readNativeLoginStatus()
+    if (currentDialog(version)) nativeStatus.value = status
+  } catch {
+    if (currentDialog(version)) nativeFailed.value = true
+  } finally {
+    if (currentDialog(version)) nativeLoading.value = false
+  }
+}
+async function loadGoogleStatus(version: number) {
+  googleReady.value = false; googleLoading.value = true; googleFailed.value = false
+  try {
+    const status = await refreshAccountState()
+    if (currentDialog(version)) googleReady.value = status.enabled
+  } catch {
+    if (currentDialog(version)) googleFailed.value = true
+  } finally {
+    if (currentDialog(version)) googleLoading.value = false
+  }
+}
+function retryStatus() {
+  if (!nativeLoading.value && (nativeFailed.value || !channelReady.value)) void loadNativeStatus(epoch)
+  if (googleFailed.value && !googleLoading.value) void loadGoogleStatus(epoch)
 }
 function close() { hideLoginDialog() }
 function onClosed() {
   epoch++
   if (ticker) { clearInterval(ticker); ticker = undefined }
   password.value = ''; code.value = ''; email.value = ''; phone.value = ''
-  error.value = ''; notice.value = ''; sentCodeKey.value = ''; fieldError.value = ''
+  error.value = ''; notice.value = ''; fieldError.value = ''
   hideLoginDialog()
   if (returnFocus?.isConnected) returnFocus.focus()
   returnFocus = null
@@ -101,7 +121,7 @@ function changeMode(next: EmailMode) {
   emailMode.value = next; clearSensitive()
 }
 function clearSensitive() {
-  password.value = ''; code.value = ''; sentCodeKey.value = ''; showPassword.value = false
+  password.value = ''; code.value = ''; showPassword.value = false
   error.value = ''; notice.value = ''; fieldError.value = ''
 }
 function clearError() { error.value = ''; fieldError.value = '' }
@@ -129,8 +149,8 @@ async function sendCode() {
     const result = await sendLoginCode(method.value, identifier, codePurpose.value)
     resendAt.value = { ...resendAt.value, [key]: Date.now() + Math.max(1, result.resendAfter) * 1000 }
     now.value = Date.now()
-    if (version !== epoch || !loginDialogOpen.value || key !== codeKey.value) return
     sentCodeKey.value = key
+    if (!currentDialog(version) || key !== codeKey.value) return
     notice.value = method.value === 'phone' ? '验证码已发送，请查收短信。' : '验证码已发送，请查收邮箱（包括垃圾邮件）。'
     await nextTick(); form.value?.querySelector<HTMLInputElement>('#login-code')?.focus()
   } catch (failure) { if (version === epoch && loginDialogOpen.value) showFailure(failure) }
@@ -162,11 +182,13 @@ async function submit() {
     else if (emailUsesCode.value) await signInWithEmailCode(identifier, code.value.trim())
     else if (emailMode.value === 'reset') {
       await resetEmailPassword(identifier, password.value, code.value.trim())
+      sentCodeKey.value = ''
       await refreshAccountAfterSessionChange()
       if (version === epoch && loginDialogOpen.value) { emailMode.value = 'sign-in'; clearSensitive(); notice.value = '密码已重设，请使用新密码登录。' }
       return
     } else if (emailMode.value === 'register') await registerWithEmail(identifier, password.value, code.value.trim())
     else await signInWithEmail(identifier, password.value)
+    sentCodeKey.value = ''
     // The session cookie has already changed. Refresh shared state even if the dialog was closed meanwhile.
     await refreshAccountAfterSessionChange()
     if (version === epoch && loginDialogOpen.value) close()
@@ -174,7 +196,7 @@ async function submit() {
   finally { busy.value = false; password.value = '' }
 }
 async function continueWithGoogle() {
-  if (locked.value || statusLoading.value || !googleReady.value) return
+  if (locked.value || googleLoading.value || !googleReady.value) return
   openingGoogle.value = true; error.value = ''
   const version = epoch
   try {
@@ -201,7 +223,7 @@ async function continueWithGoogle() {
         <p id="login-bonus" class="login-bonus"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 11h16v10H4zM2 7h20v4H2zM12 7v14M12 7H8.5A2.5 2.5 0 1 1 11 4.5L12 7Zm0 0h3.5A2.5 2.5 0 1 0 13 4.5L12 7Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ t('新用户首次注册赠送19积分，每个账号限领一次。') }}</span></p>
 
         <div class="social-options" :aria-label="t('社交账号登录')">
-          <button class="social-button" type="button" :disabled="statusLoading || !googleReady || locked" :aria-busy="openingGoogle" @click="continueWithGoogle"><GoogleMark/><span>{{ t(openingGoogle ? '正在前往 Google…' : '使用 Google 继续') }}</span><small v-if="statusLoading">{{ t('检查中…') }}</small><small v-else-if="!googleReady">{{ t('暂不可用') }}</small></button>
+          <button class="social-button" type="button" :disabled="googleLoading || !googleReady || locked" :aria-busy="openingGoogle" @click="continueWithGoogle"><GoogleMark/><span>{{ t(openingGoogle ? '正在前往 Google…' : '使用 Google 继续') }}</span><small v-if="googleLoading">{{ t('检查中…') }}</small><small v-else-if="!googleReady">{{ t('暂不可用') }}</small></button>
         </div>
 
         <div class="divider"><span>{{ t('或使用邮箱 / 手机号登录') }}</span></div>
@@ -222,7 +244,7 @@ async function continueWithGoogle() {
 
           <template v-if="needsCode">
             <label class="field-heading" for="login-code">{{ t('验证码') }}</label>
-            <div class="pill-input code-input"><input id="login-code" v-model="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" :disabled="locked" :aria-invalid="fieldError === 'code'" aria-describedby="login-feedback" :placeholder="t('请输入6位验证码')" @input="clearError"><button type="button" class="send-code" :disabled="locked || remaining > 0 || !channelReady || statusLoading" :aria-busy="sending" @click="sendCode">{{ sending ? t('发送中…') : remaining > 0 ? t('{seconds}秒后重发', {seconds: remaining}) : t('发送验证码') }}</button></div>
+            <div class="pill-input code-input"><input id="login-code" v-model="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" :disabled="locked" :aria-invalid="fieldError === 'code'" aria-describedby="login-feedback" :placeholder="t('请输入6位验证码')" @input="clearError"><button type="button" class="send-code" :disabled="locked || remaining > 0 || !channelReady || nativeLoading" :aria-busy="sending" @click="sendCode">{{ sending ? t('发送中…') : remaining > 0 ? t('{seconds}秒后重发', {seconds: remaining}) : t('发送验证码') }}</button></div>
           </template>
 
           <template v-if="needsPassword">
@@ -230,12 +252,12 @@ async function continueWithGoogle() {
             <div class="pill-input"><input id="login-password" v-model="password" :type="showPassword ? 'text' : 'password'" :autocomplete="emailMode === 'sign-in' ? 'current-password' : 'new-password'" maxlength="128" :disabled="locked" :aria-invalid="fieldError === 'password'" :aria-describedby="emailMode === 'sign-in' ? 'login-feedback' : 'password-hint login-feedback'" :placeholder="t(emailMode === 'sign-in' ? '请输入密码' : '8至128位，可使用纯数字或英文')" @input="clearError"><button class="password-visibility" type="button" :aria-label="t(showPassword ? '隐藏密码' : '显示密码')" :aria-pressed="showPassword" @click="showPassword = !showPassword"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.6"/><path v-if="!showPassword" d="m4 3 16 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
             <p v-if="emailMode !== 'sign-in'" id="password-hint" class="password-hint">{{ t('使用8至128位字符，可使用纯数字、纯英文或混合字符。') }}</p>
           </template>
-          <div id="login-feedback" class="form-feedback" :class="{'has-error':error}" :role="error ? 'alert' : 'status'" aria-live="polite"><p v-if="error">{{ t(error) }}</p><p v-else-if="statusLoading">{{ t('正在检查登录服务…') }}</p><p v-else-if="phoneRegionUnavailable">{{ t('该地区短信暂未开通，请使用邮箱登录。') }}</p><p v-else-if="!channelReady">{{ t('当前登录方式暂不可用，请稍后重试。') }}</p><p v-else-if="notice">{{ t(notice) }}</p><p v-else-if="method === 'phone' || emailUsesCode">{{ t('未注册的账号验证后将自动创建。') }}</p></div>
-          <button class="continue-button" type="submit" :disabled="locked || statusLoading || !channelReady">{{ t(busy ? '正在处理…' : submitLabel) }}</button>
+          <div id="login-feedback" class="form-feedback" :class="{'has-error':error}" :role="error ? 'alert' : 'status'" aria-live="polite"><p v-if="error">{{ t(error) }}</p><p v-else-if="nativeLoading">{{ t('正在检查登录服务…') }}</p><p v-else-if="nativeFailed">{{ t('登录服务状态加载失败，请重新检查。') }}</p><p v-else-if="method === 'phone' && nativeStatus && !nativeStatus.phoneEnabled">{{ t('短信登录暂未开通，请选择其他登录方式。') }}</p><p v-else-if="phoneRegionUnavailable">{{ t('该地区短信暂未开通，请使用邮箱登录。') }}</p><p v-else-if="!channelReady">{{ t('当前登录方式暂不可用，请稍后重试。') }}</p><p v-else-if="notice">{{ t(notice) }}</p><p v-else-if="method === 'phone' || emailUsesCode">{{ t('未注册的账号验证后将自动创建。') }}</p></div>
+          <button class="continue-button" type="submit" :disabled="locked || nativeLoading || !channelReady">{{ t(busy ? '正在处理…' : submitLabel) }}</button>
         </form>
         <div v-if="method === 'email'" class="register-option"><template v-if="emailMode === 'sign-in' && passwordAvailable"><span>{{ t('还没有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('register')">{{ t('立即注册') }} <span aria-hidden="true">→</span></button></template><template v-else-if="passwordAvailable"><span>{{ t('已有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('sign-in')">{{ t('返回登录') }} <span aria-hidden="true">→</span></button></template></div>
         <button v-if="method === 'email' && passwordAvailable && emailMode === 'sign-in' && nativeStatus?.emailCodeEnabled" type="button" class="alternate-mode" :disabled="locked" @click="changeMode('code')">{{ t('使用验证码登录') }}</button>
-        <button v-if="statusFailed" type="button" class="retry-status" :disabled="statusLoading || locked" @click="loadStatus()">{{ t('重新检查登录服务') }}</button>
+        <button v-if="nativeFailed || googleFailed || (nativeStatus && method === 'phone' && !nativeStatus.phoneEnabled)" type="button" class="retry-status" :disabled="locked" @click="retryStatus">{{ t('重新检查登录服务') }}</button>
         <p class="legal-note">{{ locale === 'en' ? 'By continuing, you agree to our' : '继续即表示你同意' }} <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Terms of Service' : '服务条款' }}</a> {{ locale === 'en' ? 'and' : '与' }} <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Privacy Policy' : '隐私政策' }}</a></p>
       </div>
     </div>

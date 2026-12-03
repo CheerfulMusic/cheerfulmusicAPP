@@ -146,7 +146,7 @@ describe('wallet choices in the actual recharge component',()=>{
     oldPaid=true
     const root=await mount(CreditsPanel)
     expect(root.querySelector('.history .order-amount')?.textContent).toContain('CNY ¥178.80')
-    expect(root.querySelector('.history .order-amount')?.textContent).toContain('微信支付')
+    expect(root.querySelector('.history .orders li')?.textContent).toContain('微信支付')
     expect(root.querySelector('.recharge-link')?.getAttribute('href')).toBe('/recharge')
     expect(submitted).toEqual([])
   })

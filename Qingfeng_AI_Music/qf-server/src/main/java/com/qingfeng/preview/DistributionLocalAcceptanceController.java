@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -46,6 +47,7 @@ class DistributionLocalAcceptanceController extends DistributionController {
     @Override
     @PostMapping("/orders/{id}/checkout")
     public DistributionCheckoutAttempts.Checkout checkout(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String id,
+                                                           @RequestParam(defaultValue = "false") boolean wechatQr,
                                                            @RequestBody @Valid CheckoutRequest request) {
         if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return acceptance.complete(creator.id(), id, request.method(), request.amountMinor());

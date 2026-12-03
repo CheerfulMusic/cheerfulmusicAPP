@@ -71,6 +71,17 @@ class AgentChatServiceTest {
         verify(app).execute(anyString(),anyString(),eq("list_audio"),eq(Map.of("workId","owned")),anyString(),anyString(),any());
         verifyNoInteractions(model);
     }
+    @Test void legacyOrderButtonUsesTheOriginalItemAndMerchant() {
+        var app = app("get_order");
+        String id = key(), label = "核对订单 " + id;
+        var item = Map.of("id", id, "data", Map.of("orderId", id, "provider", "stripe"));
+        var command = Map.of("label", label, "kind", "send", "text", "查询订单 " + id + "，渠道 stripe");
+        var row = conversations.appendMessage("owner", "conversation", "assistant", "TEXT", "DONE",
+            new ObjectMapper().writeValueAsString(Map.of("kind", "orders", "items", List.of(item), "commands", List.of(command))), null);
+        service.send("owner", "conversation", "#command:" + row.id() + ":" + row.seq() + ":0 " + label, key(), "zh-CN");
+        verify(app).execute(anyString(), anyString(), eq("get_order"), eq(Map.of("orderId", id, "provider", "stripe")), anyString(), anyString(), any());
+        verifyNoInteractions(model);
+    }
     @Test void forgedResultReferenceCannotBecomeAnAction() {
         var app=app("list_audio");
         service.send("owner","conversation","#command:"+key()+":1:0 查看音频版本",key(),"zh-CN");

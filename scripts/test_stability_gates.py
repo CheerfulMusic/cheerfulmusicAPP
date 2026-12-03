@@ -291,7 +291,9 @@ class GateTests(unittest.TestCase):
 
     def test_module_migrations_require_complete_pinned_set_and_bound_contract(self):
         resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
-        scripts = {name: (resources / name).read_bytes() for name in gate.MODULE_MIGRATION_SHA256}
+        scripts = {path.relative_to(resources).as_posix(): path.read_bytes()
+                   for directory in gate.MODULE_MIGRATION_DIRS for path in (resources / directory).rglob("*.sql")}
+        self.assertEqual(set(gate.MODULE_MIGRATION_SHA256), set(scripts))
         jar = self.jar(module_sql=scripts)
         contract, pin, value = self.contract(jar)
         self.assertEqual({name: gate.sha(data) for name, data in scripts.items()}, value["moduleMigrations"])
@@ -306,6 +308,9 @@ class GateTests(unittest.TestCase):
             ({name: data for name, data in scripts.items() if name != path}, "Incomplete module"),
             ({**scripts, "db/operations/V7__extra.sql": b"SELECT 1;"}, "Unexpected module"),
             ({**scripts, gate.DIAGNOSTIC_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, gate.USER_ENTITLEMENT_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, gate.WECHAT_QR_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({name: data for name, data in scripts.items() if name != gate.ARTWORK_MODULE_MIGRATION}, "Incomplete module"),
             ({**scripts, gate.SUMMIT_REWARD_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
             ({name: data for name, data in scripts.items() if name != gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION}, "Incomplete module"),
             ({**scripts, "db/observability/V2__extra.sql": b"SELECT 1;"}, "Unexpected module"),
@@ -317,13 +322,15 @@ class GateTests(unittest.TestCase):
     def test_previous_module_set_remains_valid_for_approved_rollback(self):
         resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
         for previous in (
+            gate.PRE_WECHAT_QR_MODULE_MIGRATIONS,
+            gate.PRE_ENTITLEMENT_MODULE_MIGRATIONS,
             gate.LEGACY_MODULE_MIGRATIONS,
             gate.LEGACY_MODULE_MIGRATIONS | {gate.DIAGNOSTIC_MODULE_MIGRATION},
             gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION},
             gate.LEGACY_MODULE_MIGRATIONS | {gate.EMPLOYEE_RBAC_MODULE_MIGRATION, gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
-            frozenset(gate.MODULE_MIGRATION_SHA256) - {gate.SUMMIT_REWARD_MODULE_MIGRATION},
-            frozenset(gate.MODULE_MIGRATION_SHA256) - {gate.ARTWORK_MODULE_MIGRATION},
-            frozenset(gate.MODULE_MIGRATION_SHA256) - {gate.ARTWORK_MODULE_MIGRATION, gate.SUMMIT_REWARD_MODULE_MIGRATION},
+            gate.PRE_ENTITLEMENT_MODULE_MIGRATIONS - {gate.SUMMIT_REWARD_MODULE_MIGRATION},
+            gate.PRE_ENTITLEMENT_MODULE_MIGRATIONS - {gate.ARTWORK_MODULE_MIGRATION},
+            gate.PRE_ENTITLEMENT_MODULE_MIGRATIONS - {gate.ARTWORK_MODULE_MIGRATION, gate.SUMMIT_REWARD_MODULE_MIGRATION},
         ):
             with self.subTest(module_count=len(previous)):
                 scripts = {name: (resources / name).read_bytes() for name in previous}
@@ -367,6 +374,8 @@ class GateTests(unittest.TestCase):
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V72__member_pack_cent_carry.sql", "72", "memberPackRemainderVersion"),
+            ("V71__manual_user_entitlements.sql", "71", "manualUserEntitlementsVersion"),
             ("V70__member_credit_pack_orders.sql", "70", "memberCreditPackOrderVersion"),
             ("V69__stripe_membership_checkout.sql", "69", "stripeMembershipCheckoutVersion"),
             ("V68__membership_credit_periods.sql", "68", "membershipCreditPeriodVersion"),

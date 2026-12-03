@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applePayGuidance, currentPaymentEnvironment, paymentEnvironment, readRechargePreference, recommendedPayment, saveRechargePreference } from '../src/modules/identity/model/recharge-experience'
+import { applePayGuidance, currentPaymentEnvironment, customMemberPack, paymentEnvironment, readRechargePreference, recommendedPayment, saveRechargePreference } from '../src/modules/identity/model/recharge-experience'
 import type { StripePaymentMethod } from '../src/modules/identity/model/stripe-payment-methods'
 
 const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'
@@ -10,6 +10,26 @@ const methods=(): StripePaymentMethod[] => (['card','apple_pay','wechat_pay'] as
   id,enabled:true,reason:'',currencies:['USD'],currencyOptions:[{currency:'USD',enabled:true,reason:''}],packages:[offer],requiresCompatibleDevice:id==='apple_pay',
 }))
 afterEach(()=>vi.unstubAllGlobals())
+
+it('quotes member credits from whole cents exactly across the supported storage range',()=>{
+  for (const [input,credits] of [['1','7'],['1.03','7'],['1.04','8'],['12.99','99'],['13','100'],
+    ['13.01','100'],['26.00','200'],['9999999999999999.99','76923076923076923']]) {
+    expect(customMemberPack(input!, 'paypal')?.credits).toBe(credits)
+  }
+  for(const input of ['0','0.99','-1','1e3','1.005','NaN','10000000000000000']) {
+    expect(customMemberPack(input,'card')).toBeUndefined()
+  }
+  let carry = 0, total = 0
+  for (let i=0; i<13; i++) {
+    const quote=customMemberPack('1.00','card',carry)!
+    carry=quote.remainingCents
+    total+=Number(quote.credits)
+  }
+  expect([total,carry]).toEqual([100,0])
+  expect(customMemberPack('9999999999999999.99','paypal',12)).toMatchObject({
+    credits:'76923076923076923',remainingCents:12,id:'member-pack-v1-999999999999999999-r12-USD',
+  })
+})
 
 describe('payment recommendations and browser guidance',()=>{
   it('explains the Mac Chrome scan path even if a wallet API is exposed',()=>{

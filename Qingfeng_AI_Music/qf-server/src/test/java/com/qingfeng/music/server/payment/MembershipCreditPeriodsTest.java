@@ -70,6 +70,157 @@ class MembershipCreditPeriodsTest {
         db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",period.invoice());
     }
 
+    @Test void upgradedStripeAndPayPalCatalogsOnlyAcceptCustomNewOrders() {
+        var settings = new MockEnvironment().withProperty("qingfeng.membership.packs-enabled","true")
+            .withProperty("qingfeng.stripe.business-country","US").withProperty("qingfeng.stripe.payment-methods.wechat-pay.enabled","true");
+        var tx = new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+        var catalog = new PaymentCatalog(settings);
+        var gateway = mock(StripeCheckoutGateway.class);
+        var stripe = spy(new StripePaymentService(db,tx,ledger,catalog,gateway,new ObjectMapper(),new PaymentInbox(db,tx),settings));
+        var paypal = spy(new PayPalPaymentService(db,tx,ledger,catalog,settings));
+        var packs = spy(new MemberPackOrders(db,ledger));
+        doReturn(true).when(packs).schemaReady();
+        doReturn(true).when(packs).customReady();
+        doReturn(true).when(stripe).schemaReady();
+        doReturn(true).when(paypal).ready();
+        ReflectionTestUtils.setField(paypal,"environment","sandbox");
+        for (Object service : java.util.List.of(paypal,stripe)) {
+            ReflectionTestUtils.setField(service,"packs",packs);
+            ReflectionTestUtils.setField(service,"acceptingNewOrders",true);
+        }
+        var principal = new CreatorPrincipal("a");
+        periods.open("a",period);
+        var json = new ObjectMapper();
+        var stripeCatalog = json.valueToTree(stripe.catalog(principal));
+        var paypalCatalog = json.valueToTree(paypal.catalog(principal));
+        for (var quotes : java.util.List.of(stripeCatalog,paypalCatalog)) {
+            assertEquals(1,quotes.path("packages").size());
+            assertEquals("member-pack-v1-1300-r0-USD",quotes.at("/packages/0/id").asString());
+        }
+        for (var method : stripeCatalog.path("paymentMethods")) {
+            String name = method.path("id").asString();
+            String suffix = "wechat_pay".equals(name) ? "-wechat_pay" : "";
+            assertTrue(method.path("enabled").asBoolean());
+            assertEquals("member-pack-v1-1300-r0-USD"+suffix,method.at("/packages/0/id").asString());
+            for (int legacy : new int[]{100,200}) {
+                String id = "member-pack-" + legacy + "-USD" + suffix;
+                assertEquals(409,assertThrows(ResponseStatusException.class,() -> stripe.create(principal,id,name,period.invoice())).getStatusCode().value());
+            }
+        }
+        for (int legacy : new int[]{100,200}) {
+            String id = "member-pack-" + legacy + "-USD";
+            assertEquals(409,assertThrows(ResponseStatusException.class,() -> paypal.create("a",id,period.invoice())).getStatusCode().value());
+        }
+        verify(gateway,never()).verifyNewPurchase(anyString(),anyString());
+    }
+
+    @Test void customCreditsRequireAPaidPeriodAndSettleOnceIntoItsExpiringBatch() throws Exception {
+        var packs = new MemberPackOrders(db,ledger);
+        assertEquals(403, assertThrows(ResponseStatusException.class, () ->
+            packs.requireQuote("a",period.invoice(),java.time.Duration.ZERO)).getStatusCode().value());
+        periods.open("a",period);
+        db.execute("""
+            CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(80),credits BIGINT,
+               amount DECIMAL(18,2),currency VARCHAR(3),provider VARCHAR(24),provider_link_id VARCHAR(64),provider_capture_id VARCHAR(64),
+               status VARCHAR(24),topup_period_ref VARCHAR(120),topup_ends_at TIMESTAMP(6),failure_code VARCHAR(64))
+            """);
+        db.execute("CREATE TABLE p0_credit_payment_binding(order_id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant VARCHAR(36),environment VARCHAR(16),owner_id VARCHAR(36),capture_id VARCHAR(64))");
+        db.execute("CREATE TABLE payment_risk_case(id VARCHAR(36),order_id VARCHAR(36),owner_id VARCHAR(36),provider VARCHAR(24),status VARCHAR(24))");
+        // H2 keeps the creating session for constant-set CHECK expressions until the test ends.
+        try (var connection = db.getDataSource().getConnection(); var ddl = connection.createStatement()) {
+            String financialSchema = new ClassPathResource("db/migration/V45__credit_entitlement_integration.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            for (String table : java.util.List.of("refund","dispute","return","financial_audit","refund_terminal","refund_return","native_identity")) {
+                int start = financialSchema.indexOf("CREATE TABLE p0_credit_" + table + " (");
+                String create = financialSchema.substring(start,financialSchema.indexOf(") ENGINE=InnoDB;",start)+1);
+                ddl.execute(create.replace(" CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",""));
+            }
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V72__member_pack_cent_carry.sql")).execute(db.getDataSource());
+            db.execute("CREATE TABLE flyway_schema_history(version VARCHAR(10),success INTEGER,script VARCHAR(120))");
+            db.execute("INSERT INTO flyway_schema_history VALUES('72',1,'V72__member_pack_cent_carry.sql')");
+            var quote = PaymentCatalog.customPack("member-pack-v1-105-r0-USD").orElseThrow();
+            db.update("INSERT INTO creator_oidc_identity VALUES('a')");
+            db.update("""
+                INSERT INTO payment_order(id,creator_id,package_id,credits,amount,currency,provider,provider_link_id,status)
+                VALUES('custom','a',?,?,?,'USD','PAYPAL_SANDBOX','remote','PENDING')
+                """,quote.id(),quote.credits(),quote.amount());
+            packs.reserve("a","custom",quote.id(),period.invoice(),java.time.Duration.ZERO);
+            var env = new MockEnvironment().withProperty("qingfeng.membership.packs-enabled","true");
+            var payments = new PayPalPaymentService(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),ledger,new PaymentCatalog(env),env);
+            ReflectionTestUtils.setField(payments,"environment","sandbox");
+            ReflectionTestUtils.setField(payments,"merchantId","merchant");
+            var wrong = new PayPalCheckoutGateway.Snapshot("remote","custom","COMPLETED","merchant","cap","COMPLETED",new java.math.BigDecimal("1.04"),"USD");
+            assertThrows(ResponseStatusException.class,() -> payments.settle("custom",wrong));
+            assertEquals(20,ledger.balance("a"));
+            var receipt = new PayPalCheckoutGateway.Snapshot("remote","custom","COMPLETED","merchant","cap","COMPLETED",quote.amount(),"USD");
+            payments.settle("custom",receipt);
+            payments.settle("custom",receipt);
+            assertEquals("PAID",db.queryForObject("SELECT status FROM payment_order WHERE id='custom'",String.class));
+            assertEquals(28,ledger.balance("a"));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch WHERE reference='payment:custom'",Integer.class));
+            assertEquals(1,periods.packRemainder("a",period.invoice(),false));
+            for (int i=0; i<13; i++) {
+                int prior=periods.packRemainder("a",period.invoice(),false);
+                var next=PaymentCatalog.customPack("member-pack-v1-100-r" + prior + "-USD").orElseThrow();
+                String id="dollar" + i;
+                db.update("""
+                    INSERT INTO payment_order(id,creator_id,package_id,credits,amount,currency,provider,provider_link_id,status)
+                    VALUES(?,'a',?,?,?,'USD','PAYPAL_SANDBOX',?,'PENDING')
+                    """,id,next.id(),next.credits(),next.amount(),id);
+                packs.reserve("a",id,next.id(),period.invoice(),java.time.Duration.ZERO);
+                var paid = new PayPalCheckoutGateway.Snapshot(id,id,"COMPLETED","merchant",id,"COMPLETED",next.amount(),"USD");
+                payments.settle(id,paid);
+                payments.settle(id,paid);
+            }
+            assertEquals(128,ledger.balance("a"));
+            assertEquals(1,periods.packRemainder("a",period.invoice(),false));
+            ledger.paymentRefund("PAYPAL","merchant","sandbox","partial","a","dollar5","dollar5",11,"USD");
+            assertEquals(127,ledger.balance("a"));
+            assertEquals(3,periods.packRemainder("a",period.invoice(),false));
+            ledger.paymentRefund("PAYPAL","merchant","sandbox","remainder","a","dollar5","dollar5",89,"USD");
+            ledger.paymentRefund("PAYPAL","merchant","sandbox","remainder","a","dollar5","dollar5",89,"USD");
+            assertEquals(120,ledger.balance("a"));
+            assertEquals(5,periods.packRemainder("a",period.invoice(),false));
+            ledger.paymentDispute("PAYPAL","merchant","sandbox","claim","a","dollar1","dollar1",100,"USD",1,"OPEN",null);
+            assertEquals(112,ledger.balance("a"));
+            ledger.paymentDispute("PAYPAL","merchant","sandbox","claim","a","dollar1","dollar1",100,"USD",2,"WON",null);
+            assertEquals(120,ledger.balance("a"));
+            // Reserve at five cents, then receive an authoritative refund reversal before this checkout's capture.
+            var late=PaymentCatalog.customPack("member-pack-v1-100-r5-USD").orElseThrow();
+            db.update("""
+                INSERT INTO payment_order(id,creator_id,package_id,credits,amount,currency,provider,provider_link_id,status)
+                VALUES('late','a',?,?,?,'USD','PAYPAL_SANDBOX','late','PENDING')
+                """,late.id(),late.credits(),late.amount());
+            assertThrows(ResponseStatusException.class,() -> packs.reserve("a","late","member-pack-v1-100-r0-USD",period.invoice(),java.time.Duration.ZERO));
+            packs.reserve("a","late",late.id(),period.invoice(),java.time.Duration.ZERO);
+            for (int replay=0;replay<2;replay++) ledger.compensateRefundReturnedFunds("PAYPAL","merchant","sandbox","movement","remainder",
+                "a","dollar5","dollar5",89,"USD","canceled","test-authoritative-return");
+            assertEquals(127,ledger.balance("a"));
+            assertEquals(3,periods.packRemainder("a",period.invoice(),false));
+            var delayed = new PayPalCheckoutGateway.Snapshot("late","late","COMPLETED","merchant","late","COMPLETED",late.amount(),"USD");
+            var workers=Executors.newFixedThreadPool(2);
+            var start=new CountDownLatch(1);
+            try {
+                Callable<Void> deliver=() -> { start.await(); payments.settle("late",delayed); return null; };
+                var callback=workers.submit(deliver);
+                var reconciliation=workers.submit(deliver);
+                start.countDown();
+                callback.get(10,TimeUnit.SECONDS);
+                reconciliation.get(10,TimeUnit.SECONDS);
+            } finally {
+                workers.shutdownNow();
+            }
+            assertEquals(134,ledger.balance("a"));
+            assertEquals(12,periods.packRemainder("a",period.invoice(),false));
+            var view=new java.util.LinkedHashMap<String,Object>();
+            packs.describe(view,db.queryForMap("SELECT * FROM payment_order WHERE id='late'"));
+            assertEquals(7L,view.get("credits"));
+            expire();
+            assertEquals(0,ledger.balance("a"));
+            assertEquals(0,periods.packRemainder("a","next-paid-invoice",false));
+        }
+    }
+
     @Nested class PendingCheckoutCancellation {
         final CreatorPrincipal owner=new CreatorPrincipal("a");
         final UUID id=UUID.randomUUID();
@@ -132,6 +283,7 @@ class MembershipCreditPeriodsTest {
         @Test void giftTimeIsVisibleWithoutPaymentConfigurationAndBlocksCheckoutWithoutCallingStripe() {
             new ResourceDatabasePopulator(new ClassPathResource("db/migration/V71__manual_user_entitlements.sql")).execute(db.getDataSource());
             Instant end=insertGift();
+            assertNull(new MemberPackOrders(db,ledger).quote("a",java.time.Duration.ZERO));
             when(gateway.configured()).thenReturn(false);
             var status=service.status(owner,false);
             assertEquals(false,status.get("available"));assertEquals(end.toString(),status.get("paidUntil"));

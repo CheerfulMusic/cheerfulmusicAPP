@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 70, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 72, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -622,6 +622,18 @@ public final class CreditHistoricalCutover {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
                     require("V70__member_credit_pack_orders.sql".equals(name) && (int) crc.getValue() == -1056449104
                             && "cb8cf8e157f1ec88da68d0f28bd63569084a8b9be989c5e7bf0f2250abed11f3".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 71) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V71__manual_user_entitlements.sql".equals(name) && (int) crc.getValue() == -1826829161
+                            && "f4448352b143ed579e3fdd455dfb301d7774532a14b4466977f5dd1895d99c2e".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 72) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V72__member_pack_cent_carry.sql".equals(name) && (int) crc.getValue() == 1241238522
+                            && "530979c04e75b505f79cb6c4d349ad8c49fc0fbeeff938392efff2c73ee1f566".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

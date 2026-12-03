@@ -6,6 +6,7 @@ import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Job;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Lane;
 import com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs;
 import com.qingfeng.music.infrastructure.provider.GeminiLyricsWriter;
+import com.qingfeng.music.infrastructure.provider.LyricsWireJournal;
 import com.qingfeng.music.infrastructure.provider.OpenAiLyricsWriter;
 import com.qingfeng.music.infrastructure.provider.RetryAfter;
 import com.qingfeng.music.lyrics.application.LyricsDispatchSignal;
@@ -27,6 +28,9 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.transaction.TransactionExecution;
+import org.springframework.transaction.TransactionExecutionListener;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
@@ -92,6 +96,9 @@ class SummitModelsMySqlTest {
         return queue.find(Lane.LYRICS,old.owner(),old.scope(),old.requestKey()).orElseThrow();
     }
     private SummitLyrics node(String account,int primaryBudget,int backupBudget) {
+        return node(account,primaryBudget,backupBudget,db,manager);
+    }
+    private SummitLyrics node(String account,int primaryBudget,int backupBudget,JdbcTemplate jdbc,DataSourceTransactionManager transactions) {
         var env=new StandardEnvironment();
         var props=new HashMap<String,Object>();
         for (String name : new String[]{"openai","gemini"}) {
@@ -106,7 +113,7 @@ class SummitModelsMySqlTest {
         // The journal is a storage boundary. No provider credential, transport or completion is needed.
         var a=new SummitLyrics.Route("openai","model",GPT,new OpenAiLyricsWriter("","model"),100,40);
         var b=new SummitLyrics.Route("gemini","model",GEMINI,new GeminiLyricsWriter("","model"),100,40);
-        return new SummitLyrics(db,manager,new AiTextQuota(db,new TransactionTemplate(manager),env),a,b,0,3,true);
+        return new SummitLyrics(jdbc,transactions,new AiTextQuota(jdbc,new TransactionTemplate(transactions),env),a,b,0,3,true);
     }
     private long sum(String query,Object... args) { return db.queryForObject(query,Long.class,args); }
     private String provider(Job job) { return db.queryForObject("SELECT provider FROM summit_lyric_run WHERE job_id=?",String.class,job.id()); }
@@ -192,6 +199,83 @@ class SummitModelsMySqlTest {
         assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND response_body IS NOT NULL",second.id()));
         assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE attempt_key=? AND state='UNKNOWN'",review.key()));
         assertEquals(70,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",accounts+"openai"));
+    }
+
+    @Test void receivedDraftSurvivesLockTimeoutWithoutAnotherProviderCall() throws Exception {
+        knownReplySurvivesLockTimeout(200);
+    }
+
+    @Test void rateLimitReceiptSurvivesLockTimeoutWithoutSpendingAnotherAttempt() throws Exception {
+        knownReplySurvivesLockTimeout(429);
+    }
+
+    private void knownReplySurvivesLockTimeout(int status) throws Exception {
+        var job=leased();
+        String account=id(), scope=account+"openai";
+        String request="{\"model\":\"model\",\"max_tokens\":8}";
+        boolean success=status==200;
+        var reply=success ? new LyricsWireJournal.Reply(200,"{\"usage\":{\"total_tokens\":3}}","receipt-1",null)
+                          : new LyricsWireJournal.Reply(429,"","limited-1",Duration.ofSeconds(60));
+        if (!success) db.update("""
+            INSERT INTO summit_text_gate(account_scope,next_send_at) VALUES(?,TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)))
+            """,scope);
+        var sends=new java.util.concurrent.atomic.AtomicInteger();
+        var rollbacks=new java.util.concurrent.atomic.AtomicInteger();
+        try (var blocked=new SingleConnectionDataSource(pool.getJdbcUrl(),"root","",true);
+             var blocker=new SingleConnectionDataSource(pool.getJdbcUrl(),"root","",true)) {
+            var workerDb=new JdbcTemplate(blocked);
+            workerDb.execute("SET SESSION innodb_lock_wait_timeout=1");
+            var lockDb=new JdbcTemplate(blocker);
+            var transactions=new DataSourceTransactionManager(blocked);
+            var service=node(account,500,500,workerDb,transactions);
+            var stage=service.open(job);
+            transactions.addListener(new TransactionExecutionListener() {
+                @Override public void afterRollback(TransactionExecution tx,Throwable failure) {
+                    rollbacks.incrementAndGet();
+                    lockDb.execute("ROLLBACK");
+                }
+            });
+            var result=assertThrows(LyricsDispatchSignal.class,()->stage.exchange(GPT,request,()->{
+                sends.incrementAndGet();
+                lockDb.execute("START TRANSACTION");
+                String lock=success ? "SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY' FOR UPDATE"
+                                    : "SELECT next_send_at FROM summit_text_gate WHERE account_scope=? FOR UPDATE";
+                assertEquals(1,lockDb.queryForList(lock,scope).size());
+                return reply;
+            }));
+            assertEquals(success ? LyricsDispatchSignal.Reason.REVIEW : LyricsDispatchSignal.Reason.RETRY,result.reason());
+            assertEquals(1,rollbacks.get());
+            assertEquals(1,sends.get());
+            assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=?",job.id()));
+            assertEquals(1,sum("SELECT SUM(requests) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='MINUTE'",scope));
+            if (!success) {
+                assertEquals(1,sum("""
+                    SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND state='REJECTED' AND http_status=429 AND receipt_id='limited-1'
+                    """,job.id()));
+                assertEquals(1,sum("""
+                    SELECT COUNT(*) FROM summit_text_gate WHERE account_scope=? AND next_send_at>TIMESTAMPADD(SECOND,55,CURRENT_TIMESTAMP(6))
+                    """,scope));
+                return;
+            }
+            var next=node(account,500,500).open(replaceLease(job));
+            assertEquals(reply,next.exchange(GPT,request,()->fail("a stored draft must replay locally")));
+            assertEquals(3,sum("SELECT actual_tokens FROM summit_lyric_call WHERE job_id=? AND state='SAVED'",job.id()));
+            long held=sum("SELECT held_tokens FROM summit_lyric_run WHERE job_id=?",job.id());
+            assertEquals(held+3,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+        }
+    }
+
+    @Test void missingProviderReplyStillPreventsASecondTransmission() throws Exception {
+        var job=leased();
+        var service=node(id(),500,500);
+        String request="{\"model\":\"model\",\"max_tokens\":8}";
+        var first=service.open(job);
+        assertEquals(LyricsDispatchSignal.Reason.UNKNOWN,assertThrows(LyricsDispatchSignal.class,
+            ()->first.exchange(GPT,request,()->{ throw new java.io.IOException("reply unavailable"); })).reason());
+        var next=service.open(replaceLease(job));
+        assertEquals(LyricsDispatchSignal.Reason.UNKNOWN,assertThrows(LyricsDispatchSignal.class,
+            ()->next.exchange(GPT,request,()->fail("the first attempt may already have reached the provider"))).reason());
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND state='SENDING'",job.id()));
     }
 
     @Test void confirmedUnsentCanChangeAccountsWhileSavedReviewStaysPinned() {

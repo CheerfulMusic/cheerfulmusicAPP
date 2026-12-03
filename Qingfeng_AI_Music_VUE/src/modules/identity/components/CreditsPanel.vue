@@ -37,7 +37,13 @@ const filters = [
 const orderFilter = ref<typeof filters[number]['id']>('all')
 const expandedOrder = ref('')
 const orderKey = (order: Order) => `${order.provider}:${order.orderId}`
-const providerName = (order: Order) => order.provider === 'paypal' ? 'PayPal' : order.provider === 'stripe' ? 'Stripe' : 'Airwallex'
+function paymentMethodLabel(order: Order) {
+  if (order.provider === 'paypal') return 'PayPal'
+  if (order.paymentMethod === 'wechat_pay') return t('微信支付')
+  if (order.paymentMethod === 'apple_pay') return 'Apple Pay'
+  if (order.paymentMethod === 'card') return t('银行卡')
+  return t('付款方式未记录')
+}
 const visibleOrders = computed(() => {
   if (ordersOnly) {
     const filter = orderFilter.value
@@ -190,7 +196,7 @@ async function resumeStripe(order: Order) {
     if (result.checkoutUrl) { window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe')); return }
     if (result.status === 'PAID') { announceCreditsChanged(); await load(); return }
     orderNotice.value = '订单结果仍待核对，请勿重复付款。'
-  } catch { orderNotice.value = '暂时无法恢复 Stripe 支付，请稍后刷新并核对订单状态。' }
+  } catch { orderNotice.value = '暂时无法恢复支付，请稍后刷新并核对订单状态。' }
   finally { busy.value = false }
   if (currentCreatorId() === creatorId) await load()
 }
@@ -305,8 +311,8 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
         </div>
         <ul class="orders"><li v-for="order in visibleOrders" :key="orderKey(order)">
           <div v-if="ordersOnly" class="order-title"><strong>{{ t(order.topupEndsAt ? '会员增量包' : '积分充值') }}</strong><span v-if="order.topupEndsAt">{{ t('积分到期时间') }} · {{ orderTime(order.topupEndsAt) }}</span><span v-if="order.lateTopupReceipt">{{ t(order.topupRefundStatus === 'REFUNDED' ? '已核实全额退款' : order.topupRefundStatus === 'PARTIAL' ? '已核实部分退款，剩余款项待核对' : '此款在原周期结束后确认，请凭订单号查询退款处理。') }}</span><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
-          <div v-else><strong>{{ t(order.paymentReviewRequired ? orderBadge(order).label : orderStatus(order.status)) }}</strong> · {{ providerName(order) }}<template v-if="order.credits != null"> · {{ order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
-          <div v-if="ordersOnly || orderAmount(order)" class="order-amount"><span v-if="ordersOnly" class="order-mobile-label">{{ t('金额') }}</span>{{ orderAmount(order) || '—' }}<span v-if="order.paymentMethod==='wechat_pay' && !ordersOnly"> · {{ t('微信支付') }}</span></div>
+          <div v-else><strong>{{ t(order.paymentReviewRequired ? orderBadge(order).label : orderStatus(order.status)) }}</strong> · {{ paymentMethodLabel(order) }}<template v-if="order.credits != null"> · {{ order.creditsExact ?? order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
+          <div v-if="ordersOnly || orderAmount(order)" class="order-amount"><span v-if="ordersOnly" class="order-mobile-label">{{ t('金额') }}</span>{{ orderAmount(order) || '—' }}</div>
           <div v-if="ordersOnly" class="order-badge" :data-tone="orderBadge(order).tone">{{ t(orderBadge(order).label) }}</div>
           <div v-else class="order-number">{{ t('订单号') }}：<code>{{ order.orderId }}</code></div>
           <div v-if="isPendingOrder(order.status) && order.provider === 'paypal'" class="order-actions">
@@ -324,7 +330,7 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
           </div>
           <div v-if="isPendingOrder(order.status) && order.provider === 'stripe'" class="order-actions">
             <button v-if="ordersOnly && order.status !== 'PENDING'" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
-            <button v-else type="button" class="order-action primary" :disabled="busy" @click="resumeStripe(order)">{{ t(ordersOnly ? '继续支付' : '继续核对 Stripe 订单') }}</button>
+            <button v-else type="button" class="order-action primary" :disabled="busy" @click="resumeStripe(order)">{{ t(ordersOnly ? '继续支付' : '继续核对订单') }}</button>
             <button v-if="order.status === 'PENDING'" type="button" class="order-action cancel-order" :disabled="busy" @click="cancelStripe(order)">{{ t('取消订单') }}</button>
             <p v-else-if="!ordersOnly" class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
           </div>
@@ -335,8 +341,8 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
           </div>
           <dl v-if="ordersOnly && expandedOrder === orderKey(order) && !isPendingOrder(order.status)" class="order-details">
             <div><dt>{{ t('状态') }}</dt><dd>{{ t(orderStatus(order.status)) }}</dd></div>
-            <div><dt>{{ t('支付方式') }}</dt><dd>{{ order.paymentMethod === 'wechat_pay' ? t('微信支付') : providerName(order) }}</dd></div>
-            <div v-if="order.credits != null"><dt>{{ t('积分') }}</dt><dd>{{ order.credits }}</dd></div>
+            <div><dt>{{ t('支付方式') }}</dt><dd>{{ paymentMethodLabel(order) }}</dd></div>
+            <div v-if="order.credits != null"><dt>{{ t('积分') }}</dt><dd>{{ order.creditsExact ?? order.credits }}</dd></div>
             <div v-if="orderTime(order.createdAt)"><dt>{{ t('下单时间') }}</dt><dd>{{ orderTime(order.createdAt) }}</dd></div>
           </dl>
         </li></ul>
