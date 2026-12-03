@@ -63,7 +63,11 @@ beforeEach(()=>{
     if(path==='app/paypal/orders')return response({orders:otherPending?[{...order,orderId:'66666666-6666-4666-8666-666666666666',status:'CREATION_UNKNOWN'}]:[]})
     if(path==='app/payments/orders')return response({orders:[]})
     if(path===`app/stripe/orders/${id}/cancel`){if(offline)throw new Error('offline');state=cancelResult;if(state==='PAID')balance=400;return response({...order,status:state})}
-    if(path===`app/stripe/orders/${id}/resume`){if(resumeResult.status==='PAID'){state='PAID';balance=400}return response(resumeResult)}
+    if(path===`app/stripe/orders/${id}/resume`){
+      if(resumeResult.status==='PAID'){state='PAID';balance=400}
+      if(resumeResult.status==='FAILED') state='FAILED'
+      return response(resumeResult)
+    }
     if(path===`app/stripe/orders/${id}`){if(offline)throw new Error('offline');if(verified)state=verified;return response({...order,orderId:verifiedId,status:state})}
     throw new Error('Unexpected recharge request '+method+' '+path)
   }))
@@ -163,6 +167,20 @@ it('gives a verified paid result priority over a stale resume destination',async
   expect(root.textContent).toContain('已确认付款')
   expect(root.querySelector('.balance strong')?.textContent).toBe('400')
   expect(root.querySelector('[role="alert"]')).toBeNull()
+  expect(submitted).toEqual([])
+})
+
+it.each([
+  ['zh-CN','原订单支付失败。'],
+  ['en','Payment for the original order failed.'],
+] as const)('shows the failed original payment after the pending order disappears (%s)',async(language,message)=>{
+  setLocale(language)
+  state='PENDING';resumeResult={orderId:id,status:'FAILED',credits:300}
+  const root=await mount()
+  root.querySelector<HTMLButtonElement>('.resume-payment')!.click();await drain()
+  expect(calls).toContain(`POST app/stripe/orders/${id}/resume`)
+  expect(root.querySelector('[data-testid="recharge-pending-orders"]')).toBeNull()
+  expect(root.querySelector('[role="status"]')?.textContent).toBe(message)
   expect(submitted).toEqual([])
 })
 

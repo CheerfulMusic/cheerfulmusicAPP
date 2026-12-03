@@ -316,7 +316,9 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
     }
     await refresh()
     assertOwner(owner)
-    recoveryMessage.value=result.status==='PAID'
+    recoveryMessage.value=result.status==='FAILED'
+      ? (en.value?'Payment for the original order failed.':'原订单支付失败。')
+      : result.status==='PAID'
       ? (en.value?'Payment confirmed. Check your current credit balance above.':'已确认付款，可查看上方当前积分余额。')
       : result.status==='CANCELLED'
         ? (en.value?'This unpaid order is closed. Review your selection below.':'此未付款订单已关闭，套餐选择已保留，请核对后继续。')
