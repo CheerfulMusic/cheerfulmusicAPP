@@ -12,13 +12,14 @@ interface Membership {
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
 }
 defineProps<{ downloadCost?: number | null }>()
-const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string }] }>()
+const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string } | undefined] }>()
 const en = computed(() => locale.value === 'en')
 const info = ref<Membership>()
 const busy = ref(false)
 const error = ref(false)
 const cancelled = ref(false)
 const loading = ref(true)
+const statusConfirmed = ref(false)
 const returning = new URLSearchParams(window.location.search).get('membership') === 'return'
 const labels: Record<string, [string, string]> = {
   basic: ['基础', 'Basic'], standard: ['创作', 'Standard'], premium: ['进阶', 'Premium']
@@ -38,22 +39,23 @@ const planDescriptions: Record<string, [string, string]> = {
 const canSubscribe = computed(() => info.value?.available && !info.value.gift
   && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
 const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
-watch([info, en], ([value]) => {
-  if (value) emit('state', { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil })
-})
+watch([info, en, statusConfirmed], ([value, , confirmed]) => {
+  emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil } : undefined)
+}, { immediate: true })
 function label(key: string, items: typeof labels) {
   return items[key]?.[en.value ? 1 : 0] ?? key
 }
 function updateMembership(updated: Membership) {
   const previousEnd = info.value?.paidUntil
   info.value = updated
+  statusConfirmed.value = true
   if (updated.paidUntil && previousEnd !== updated.paidUntil) emit('paid')
 }
 async function refresh() {
   busy.value = true
   error.value = false
   try { updateMembership(await requestJson<Membership>('app/stripe/membership')) }
-  catch { error.value = true }
+  catch { error.value = true; statusConfirmed.value = false }
   finally { busy.value = false; loading.value = false }
 }
 async function subscribe(plan: string) {
