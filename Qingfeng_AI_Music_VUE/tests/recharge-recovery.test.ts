@@ -505,51 +505,23 @@ it('keeps fixed packages usable with servers offering only fixed quotes',async()
   expect(submitted).toEqual([{packageId:'member-pack-200-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
 
-it('confirms the exact custom price, whole credits and paid period before checkout',async()=>{
-  packMode='member';customPacks=true
-  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
-  const root=await mount()
-  const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
-  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
-  input.value='';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true)
-  expect(root.querySelector('.custom-pack [aria-live="polite"]')).toBeNull()
-  input.value='0.99';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true)
-  expect(root.querySelector('.custom-pack [aria-live="polite"]')).toBeNull()
-  input.value='1000000';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true)
-  expect(root.querySelector('.custom-pack')!.textContent).toContain('当前支付方式的单笔限额')
-  input.value='1.05';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(root.querySelector('.summary-total')!.textContent).toContain('$1.05')
-  expect(root.querySelector('.custom-pack')!.textContent).toContain('8 积分')
-  pay.click();await drain()
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1\.05.*预计到账 8 积分.*2099/))
-  expect(submitted).toEqual([{packageId:'member-pack-v1-105-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
-})
-
-it.each(['zh-CN','en'])('previews custom top-ups from one dollar without showing the conversion rate (%s)',async language=>{
+it.each(['zh-CN','en'])('uses ten discrete $13 steps and confirms credits and expiry (%s)',async language=>{
   packMode='member';customPacks=true;setLocale(language as 'zh-CN'|'en')
   const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
   const root=await mount()
   const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
-  const preview=root.querySelector('.custom-pack [aria-live="polite"]')!
-  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
-  expect(input.value).toBe('1.00')
-  expect(preview.textContent).toBe(language==='en'?'Estimated credits: 7':'预计到账 7 积分')
-  expect(pay.disabled).toBe(false)
-  expect(root.querySelector('#member-pack-hint')?.textContent).toContain(language==='en'?'$1.00':'1 美元')
-  expect(root.textContent).not.toMatch(/13\s*(?:¢|美分)|0\.13|Every 13/i)
-  for(const [amount,credits] of [['1.04','8'],['26.00','200'],['1.00','7']]) {
-    input.value=amount!;input.dispatchEvent(new Event('input'));await nextTick()
-    expect(preview.textContent).toBe(language==='en'?`Estimated credits: ${credits}`:`预计到账 ${credits} 积分`)
+  expect(input.type).toBe('range')
+  expect([input.min,input.max,input.step,input.value]).toEqual(['1','10','1','1'])
+  expect(root.querySelector('.summary-total')?.textContent).toContain('$13.00')
+  expect(root.querySelector('.pack-expiry-notice')?.textContent).toContain(language==='en'?'do not roll over':'不结转至下一订阅周期')
+  for(const [unit,amount,credits] of [['3','39.00','300'],['10','130.00','1000'],['2','26.00','200']]) {
+    input.value=unit!;input.dispatchEvent(new Event('input'));await nextTick()
     expect(root.querySelector('.summary-total')?.textContent).toContain('$'+amount)
+    expect(root.querySelector('.pack-selection')?.textContent).toContain(credits!)
   }
-  pay.click();await drain()
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(
-    language==='en' ? /1\.00.*Estimated credits: 7.*confirmed.*2099/ : /1\.00.*预计到账 7 积分.*付款确认.*2099/))
-  expect(confirm.mock.calls[0]![0]).not.toMatch(/13\s*(?:¢|美分)|0\.13|Every 13/i)
-  expect(submitted).toEqual([{packageId:'member-pack-v1-100-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
+  root.querySelector<HTMLButtonElement>('button.pay-button')!.click();await drain()
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/26\.00.*200.*2099/))
+  expect(submitted).toEqual([{packageId:'member-pack-v1-2600-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
 
 it.each([true,false])('keeps a definite PayPal limit separate from an unknown order outcome (%s)',async definitive=>{
@@ -569,9 +541,7 @@ it.each([true,false])('keeps a definite PayPal limit separate from an unknown or
   await choose(root,'paypal');await drain()
   const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
   const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
-  input.value='1000000000000000.00';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true);pay.click();expect(createCalls).toBe(0)
-  input.value='999999999999999.99';input.dispatchEvent(new Event('input'));await nextTick()
+  input.value='10';input.dispatchEvent(new Event('input'));await nextTick()
   expect(pay.disabled).toBe(false);pay.click();await drain()
   expect(createCalls).toBe(1)
   expect(root.textContent).toContain(definitive?'请调低金额或更换支付方式':'避免重复付款')

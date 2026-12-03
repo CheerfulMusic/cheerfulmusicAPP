@@ -16,7 +16,8 @@ import org.springframework.stereotype.Service;
 @Service
 @Profile({"mysql", "test"})
 public class DownloadEntitlements {
-    public static final long PRICE = 19;
+    public static final long PRICE = 15;
+    private static final long PREVIOUS_RECORDING_PRICE = 19;
     private static final long PREVIOUS_PRICE = 15;
     private static final long LEGACY_PRICE = 10;
     private final JdbcTemplate jdbc;
@@ -38,8 +39,8 @@ public class DownloadEntitlements {
         // Preserve download rights purchased before the price change.
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE entry_type='DEBIT' AND reference_id=? AND owner_id=? AND amount IN (?, ?)", Integer.class, reference(owner, work), owner, -LEGACY_PRICE, -PREVIOUS_PRICE);
         if (count != null && count > 0) return true;
-        Integer recording=jdbc.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE entry_type='DEBIT' AND reference_id=? AND owner_id=? AND amount=?",
-                Integer.class,assetReference(owner,asset),owner,-PRICE);
+        Integer recording=jdbc.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE entry_type='DEBIT' AND reference_id=? AND owner_id=? AND amount IN (?, ?)",
+                Integer.class,assetReference(owner,asset),owner,-PRICE,-PREVIOUS_RECORDING_PRICE);
         return recording != null && recording>0;
     }
 

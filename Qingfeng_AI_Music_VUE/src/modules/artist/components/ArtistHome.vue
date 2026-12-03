@@ -47,6 +47,7 @@ function play(track: PlayableTrack) {
       <ArtistAvatar :name="name" :src="avatar" />
       <div class="artist-identity">
         <h1>{{ name || t('你的艺名') }}</h1>
+        <slot name="honors" />
         <div v-if="featured || $slots.actions" class="artist-hero-actions">
           <button v-if="featured" type="button" class="artist-action artist-action-primary" @click="play(featured)">
             <PlaybackIcon :playing="active(featured)" />

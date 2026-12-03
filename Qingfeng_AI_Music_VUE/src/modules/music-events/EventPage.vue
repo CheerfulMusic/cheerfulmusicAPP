@@ -15,7 +15,6 @@ import { hotStat, loadHotSongs } from '../home/model/hot-songs'
 import { getDiscoverShelves } from '../artist/api/artist'
 import { publicDiscoverTrack } from '../artist/model/discover-shelves'
 import { useSummitAccess } from './use-summit-access'
-import SummitRewardCard from './SummitRewardCard.vue'
 import EventArtists from './EventArtists.vue'
 import { eventPublicUrl, type MusicEvent } from './event'
 import { eventPlaylistReferences, loadEventPlaylist, publishedEventPlaylist, type EventTrack } from './playlist'
@@ -162,7 +161,6 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
     </section>
 
     <div class="event-collections">
-      <SummitRewardCard v-if="canCreate || canResume" :celebrate="false" />
       <ul class="event-highlights">
         <li v-for="{ icon, title, detail } in highlights" :key="title">
           <NavIcon :name="icon" />

@@ -116,6 +116,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/summit/work')return work(value)
  const [endpoint,query]=path.split('?')
  path=endpoint!
+ if(/^public\/artists\/[^/]+\/summit-certificate$/.test(path))return obj(value)&&(value.certificate===null||obj(value.certificate)&&text(value.certificate.creatorName)&&text(value.certificate.issuedAt))
  if(path==='app/summit/reward/certificate')return obj(value)&&(value.certificate===null||obj(value.certificate)
    &&['id','number','creatorName','songTitle','workId','issuedAt'].every(key=>text((value.certificate as Row)[key]))
    &&typeof value.certificate.acknowledged==='boolean')

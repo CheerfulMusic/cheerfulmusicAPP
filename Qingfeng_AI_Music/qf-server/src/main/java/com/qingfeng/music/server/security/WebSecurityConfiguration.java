@@ -95,6 +95,7 @@ public class WebSecurityConfiguration {
                 .requestMatchers(HttpMethod.HEAD,"/gift/*","/song/*","/api/songs/*/public","/api/songs/*/community","/api/songs/*/audio","/api/songs/*/cover","/api/songs/*/thumbnail.png","/api/songs/*/whatsapp-cover.jpg","/brand/share-default-cover.png","/brand/logo-mark.svg").permitAll()
                 .requestMatchers(HttpMethod.HEAD,"/brand/x-player.css","/brand/x-player.js","/brand/logo-symbol.svg").permitAll()
                 .requestMatchers(request -> "HEAD".equals(request.getMethod()) && com.qingfeng.music.server.web.RecommendationOssRedirect.isSamplePath(request.getServletPath())).permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/public/artists/*/summit-certificate").permitAll()
                 .requestMatchers("/api/public/system/info", "/api/public/csrf", "/api/public/session", "/actuator/health").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/events","/api/wechat/jssdk-error").permitAll()
                 .requestMatchers(HttpMethod.GET, WechatSelfCardController.AVAILABILITY, WechatSelfCardController.CALLBACK).permitAll()
