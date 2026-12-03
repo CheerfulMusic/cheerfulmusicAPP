@@ -26,6 +26,7 @@ final class StripeMembershipScenario {
     private boolean completed, stopped, nextPeriod, externalPayment;
     private final List<JsonNode> refunds=new ArrayList<>();
     private ObjectNode dispute;
+    private int invoiceReads;
     private ObjectNode independentDispute;
     StripeMembershipScenario(JdbcTemplate db,JdbcFencedCreditsLedger ledger) { this.db=db; this.ledger=ledger; }
 
@@ -77,6 +78,7 @@ final class StripeMembershipScenario {
         return json.valueToTree(Map.of("object","list","has_more",false,"data",entries));
     }
     private JsonNode transport(String method,String path,Map<String,String> fields) {
+        if (path.startsWith("/invoice")) invoiceReads++;
         switch(path) {
             case "/account": return json.createObjectNode().put("id","acct_offline12345678");
             case "/prices/price_Basic": {
@@ -111,6 +113,8 @@ final class StripeMembershipScenario {
             case "/disputes": return list(dispute==null?List.of():independentDispute==null?List.of(dispute):List.of(dispute,independentDispute));
             case "/disputes/du_membership": return dispute;
             case "/balance_transactions/txn_original": return movement("txn_original","ch_in_first","charge",990,"available");
+            case "/balance_transactions/txn_full_debit": return movement("txn_full_debit","re_full","refund",-990,"available");
+            case "/balance_transactions/txn_full_return": return movement("txn_full_return","re_full","refund_failure",990,"available");
             case "/balance_transactions/txn_refund_debit": return movement("txn_refund_debit","re_final","refund",-790,"available");
             case "/balance_transactions/txn_refund_return": return movement("txn_refund_return","re_final","refund_failure",790,"available");
             case "/balance_transactions/txn_partial_debit": return movement("txn_partial_debit","re_partial","refund",-200,"available");
@@ -338,7 +342,7 @@ final class StripeMembershipScenario {
         assertEquals(100,ledger.balance("a"));
     }
 
-    void signedFinancialCallbacks(boolean disputeEvent) throws Exception {
+    void signedFinancialCallbacks(boolean disputeEvent, boolean expired) throws Exception {
         db.execute("CREATE TABLE payment_webhook_inbox(provider VARCHAR(24),merchant_scope VARCHAR(128) DEFAULT 'LEGACY_UNKNOWN',env_scope VARCHAR(16) DEFAULT 'LEGACY_UNKNOWN',event_id VARCHAR(128),event_type VARCHAR(96),payload VARCHAR(30000),payload_hash VARCHAR(64),status VARCHAR(24),attempts INT,next_attempt_at TIMESTAMP,created_at TIMESTAMP,updated_at TIMESTAMP,lease_token VARCHAR(36),lease_until TIMESTAMP,last_error VARCHAR(128),PRIMARY KEY(provider,merchant_scope,env_scope,event_id))");
         db.execute("CREATE TABLE payment_inbox_attempt(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),attempt INT,result VARCHAR(24),evidence_id VARCHAR(512),created_at TIMESTAMP)");
         db.execute("CREATE TABLE payment_inbox_review(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),reviewer VARCHAR(128),reason VARCHAR(1000),action VARCHAR(24),created_at TIMESTAMP)");
@@ -375,6 +379,11 @@ final class StripeMembershipScenario {
             assertEquals(0L, ledger.balance("a"));
             assertEquals(990L, db.queryForObject("SELECT refund_minor FROM stripe_membership_payment", Long.class));
             assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+            if (expired) renewBeforeFundsReturn(http,payments);
+            refund.put("status","failed").put("balance_transaction","txn_full_debit")
+                    .put("failure_balance_transaction","txn_full_return");
+            signed(http,payments,"evt_refundreturn","refund.failed",refund);
+            assertEquals(100L,ledger.balance("a"));
         } else {
             signed(http, payments, "evt_paidinvoice", "invoice.paid", invoice("in_first"));
             assertEquals(100L, ledger.balance("a"));
@@ -389,22 +398,36 @@ final class StripeMembershipScenario {
             signed(http, payments, "evt_verifiedloss", "charge.dispute.closed", dispute);
             assertEquals(5L, ledger.balance("a"));
             assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+            if (expired) renewBeforeFundsReturn(http,payments);
             dispute.put("status", "won");
             movements.add(movement("txn_returned", "du_membership", "adjustment", 990, "available"));
             signed(http, payments, "evt_fundsreturn", "charge.dispute.funds_reinstated", dispute);
             signed(http, payments, "evt_repeatedwin", "charge.dispute.closed", dispute);
-            assertEquals(75L, ledger.balance("a"));
+            assertEquals(expired ? 100L : 75L, ledger.balance("a"));
             assertTrue(ledger.membershipPeriods().active("a").isPresent());
         }
-        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM stripe_membership_payment", Integer.class));
-        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM membership_period", Integer.class));
+        int expectedPeriods = expired ? 2 : 1;
+        assertEquals(SCOPE + (expired ? "in_second" : "in_first"), ledger.membershipPeriods().active("a").orElseThrow().invoice());
+        assertEquals(expectedPeriods, db.queryForObject("SELECT COUNT(*) FROM stripe_membership_payment", Integer.class));
+        assertEquals(expectedPeriods, db.queryForObject("SELECT COUNT(*) FROM membership_period", Integer.class));
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM payment_order", Integer.class));
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM distribution_payment", Integer.class));
         db.update("INSERT INTO payment_order VALUES('ordinary','STRIPE_SANDBOX','pi_credit','PAID','b','USD')");
+        int beforeOrdinaryRefund = invoiceReads;
         long originalBalance = ledger.balance("a");
         signed(http, payments, "evt_regularcredit", "refund.updated", json.createObjectNode().put("id", "re_credit"), true);
+        assertEquals(beforeOrdinaryRefund,invoiceReads);
         assertEquals(originalBalance, ledger.balance("a"));
-        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM stripe_membership_payment", Integer.class));
+        assertEquals(expectedPeriods, db.queryForObject("SELECT COUNT(*) FROM stripe_membership_payment", Integer.class));
+    }
+
+    private void renewBeforeFundsReturn(org.springframework.test.web.servlet.MockMvc http, StripePaymentService payments) throws Exception {
+        long boundary = Instant.now().getEpochSecond() - 2;
+        start = boundary - 86400;
+        db.update("UPDATE membership_period SET ends_at=? WHERE invoice_ref=?",
+                java.sql.Timestamp.from(Instant.ofEpochSecond(boundary)), SCOPE + "in_first");
+        signed(http,payments,"evt_renewalinvoice","invoice.paid",invoice("in_second"));
+        assertEquals(100L,ledger.balance("a"));
     }
 
     private void signed(org.springframework.test.web.servlet.MockMvc http, StripePaymentService payments,

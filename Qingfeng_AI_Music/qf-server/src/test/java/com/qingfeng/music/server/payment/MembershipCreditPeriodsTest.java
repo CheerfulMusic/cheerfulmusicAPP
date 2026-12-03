@@ -446,15 +446,15 @@ class MembershipCreditPeriodsTest {
         var original = new StripeMembershipFunds.Payment(period.invoice(), "a", "customer", "first_intent", "first_charge", 990L);
         var paid = StripeMembershipFunds.Snapshot.funded();
         var refunded = new StripeMembershipFunds.Snapshot(990, 0, "none", true, false, false,
-                new StripeMembershipFunds.Evidence(java.util.Map.of("part", 198L, "rest", 792L), java.util.Set.of("part","rest"), java.util.Map.of(), "", null, java.util.Map.of(), java.util.Map.of()));
+                new StripeMembershipFunds.Evidence(java.util.Map.of("part", 198L, "rest", 792L), java.util.Map.of(), java.util.Set.of("part","rest"), java.util.Map.of(), "", null, java.util.Map.of(), java.util.Map.of()));
         var proof = new StripePrincipalProof.Loss(990, "debit", "original", "USD", 990, "verified-full-principal");
         var lost = new StripeMembershipFunds.Snapshot(0, 0, "lost", true, false, false,
-                new StripeMembershipFunds.Evidence(java.util.Map.of(), java.util.Set.of(), java.util.Map.of("case", "lost"), "case", proof, java.util.Map.of(), java.util.Map.of()));
+                new StripeMembershipFunds.Evidence(java.util.Map.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of("case", "lost"), "case", proof, java.util.Map.of(), java.util.Map.of()));
         var loss = dispute ? lost : refunded;
         var partial = new StripeMembershipFunds.Snapshot(198, 0, "none", false, true, false,
-                new StripeMembershipFunds.Evidence(java.util.Map.of("part", 198L), java.util.Set.of(), java.util.Map.of(), "", null, java.util.Map.of(), java.util.Map.of()));
+                new StripeMembershipFunds.Evidence(java.util.Map.of("part", 198L), java.util.Map.of(), java.util.Set.of(), java.util.Map.of(), "", null, java.util.Map.of(), java.util.Map.of()));
         var pendingDispute = new StripeMembershipFunds.Snapshot(0, 0, "under_review", false, true, true,
-                new StripeMembershipFunds.Evidence(java.util.Map.of(), java.util.Set.of(), java.util.Map.of("case", "under_review"), "", null, java.util.Map.of(), java.util.Map.of()));
+                new StripeMembershipFunds.Evidence(java.util.Map.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of("case", "under_review"), "", null, java.util.Map.of(), java.util.Map.of()));
         var review = dispute ? pendingDispute : partial;
         funding.recordInvoice(period, original, paid, false);
         ledger.debit("a", 3, "monthly-consumption-before-funds-event");
@@ -497,9 +497,9 @@ class MembershipCreditPeriodsTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
-    void signedFinancialCallbacksUpdateOnlyTheirOriginalMembership(boolean dispute) throws Exception {
-        new StripeMembershipScenario(db, ledger).signedFinancialCallbacks(dispute);
+    @org.junit.jupiter.params.provider.CsvSource({"true,false", "true,true", "false,false", "false,true"})
+    void signedFinancialCallbacksUpdateOnlyTheirOriginalMembership(boolean dispute, boolean expired) throws Exception {
+        new StripeMembershipScenario(db, ledger).signedFinancialCallbacks(dispute, expired);
     }
 
     @Test void stripeSubscriptionLifecycle() {
