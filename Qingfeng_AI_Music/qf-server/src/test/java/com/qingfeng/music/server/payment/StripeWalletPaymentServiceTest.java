@@ -280,11 +280,11 @@ class StripeWalletPaymentServiceTest {
         var owner=owner();String order=order(service.create(owner,"starter-CNY-wechat_pay","wechat_pay"));fact(order,"complete","paid");service.order(owner,order);clearInvocations(ledger);
         String intent=(String)stored(order).get("provider_capture_id"),refund="re_walletfixture12345678";
         when(gateway.retrieveRefund(refund)).thenReturn(json.valueToTree(Map.of("id",refund,"status","pending","payment_intent",intent,"amount",1376,"currency","cny")));
-        StripePaymentService.Resolution pending=ReflectionTestUtils.invokeMethod(service,"reconcileRefund",refund);assertTrue(pending.pending());pending.apply().run();verifyNoInteractions(ledger);
+        StripePaymentService.Resolution pending=ReflectionTestUtils.invokeMethod(service,"reconcileRefund","refund.updated",refund);assertTrue(pending.pending());pending.apply().run();verifyNoInteractions(ledger);
         when(gateway.retrieveRefund(refund)).thenReturn(json.valueToTree(Map.of("id",refund,"status","succeeded","payment_intent",intent,"amount",1376,"currency","usd")));
-        assertThrows(IllegalStateException.class,()->ReflectionTestUtils.invokeMethod(service,"reconcileRefund",refund));verifyNoInteractions(ledger);
+        assertThrows(IllegalStateException.class,()->ReflectionTestUtils.invokeMethod(service,"reconcileRefund","refund.updated",refund));verifyNoInteractions(ledger);
         when(gateway.retrieveRefund(refund)).thenReturn(json.valueToTree(Map.of("id",refund,"status","succeeded","payment_intent",intent,"amount",1376,"currency","cny")));
-        StripePaymentService.Resolution success=ReflectionTestUtils.invokeMethod(service,"reconcileRefund",refund);assertFalse(success.pending());success.apply().run();
+        StripePaymentService.Resolution success=ReflectionTestUtils.invokeMethod(service,"reconcileRefund","refund.updated",refund);assertFalse(success.pending());success.apply().run();
         verify(ledger).paymentRefund("STRIPE",MERCHANT,"sandbox",refund,owner.id(),order,intent,1376L,"CNY");
         verify(ledger,never()).credit(anyString(),anyLong(),anyString());assertEquals(new BigDecimal("68.80"),stored(order).get("amount"));
     }
@@ -336,7 +336,7 @@ class StripeWalletPaymentServiceTest {
         // The next deployment can remove the entire acceptance configuration.
         service=service(walletEnvironment("GB",false));String intent=(String)stored(id).get("provider_capture_id"),refund="re_acceptance12345678";
         when(gateway.retrieveRefund(refund)).thenReturn(json.valueToTree(Map.of("id",refund,"status","succeeded","payment_intent",intent,"amount",300,"currency","cny")));
-        StripePaymentService.Resolution resolution=ReflectionTestUtils.invokeMethod(service,"reconcileRefund",refund);resolution.apply().run();
+        StripePaymentService.Resolution resolution=ReflectionTestUtils.invokeMethod(service,"reconcileRefund","refund.updated",refund);resolution.apply().run();
         verify(ledger).paymentRefund("STRIPE",MERCHANT,"sandbox",refund,chosen.id(),id,intent,300L,"CNY");
         assertEquals(new BigDecimal("3.00"),stored(id).get("amount"));assertEquals(1,((Number)stored(id).get("credits")).longValue());
     }

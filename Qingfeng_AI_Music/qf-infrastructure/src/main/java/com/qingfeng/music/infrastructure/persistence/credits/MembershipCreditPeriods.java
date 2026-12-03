@@ -31,10 +31,12 @@ public final class MembershipCreditPeriods {
     private final JdbcFencedCreditsLedger ledger;
     private final JdbcTemplate db;
     private final String readLock;
+    private final MembershipPaymentFunding funding;
 
     MembershipCreditPeriods(JdbcFencedCreditsLedger ledger, JdbcTemplate db, boolean mysql) {
         this.ledger = ledger;
         this.db = db;
+        this.funding = new MembershipPaymentFunding(db);
         // The creator row already serializes writes. MySQL only requires SELECT for a shared current read.
         this.readLock = mysql ? " FOR SHARE" : " FOR UPDATE";
     }
@@ -45,9 +47,19 @@ public final class MembershipCreditPeriods {
 
     public Optional<Period> active(String owner) {
         return db.query("""
-            SELECT * FROM membership_period WHERE owner_id=?
-            AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at
-            """, PERIOD, owner).stream().findFirst();
+            SELECT p.* FROM membership_period p WHERE p.owner_id=?
+            AND p.starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<p.ends_at
+            """ + funding.eligiblePeriodFilter(), PERIOD, owner).stream().findFirst();
+    }
+
+    public MembershipPaymentFunding funding() { return funding; }
+
+    /** The existing calendar exclusion also applies to periods whose funds were later withdrawn. */
+    public Optional<Instant> nextNonOverlappingStart(String owner) {
+        var end = db.queryForObject("""
+            SELECT MAX(ends_at) FROM membership_period WHERE owner_id=? AND ends_at>CURRENT_TIMESTAMP(6)
+            """, Timestamp.class, owner);
+        return Optional.ofNullable(end).map(Timestamp::toInstant);
     }
 
     public boolean customPacksInstalled() { return ledger.packCarry.installed(); }
@@ -98,10 +110,25 @@ public final class MembershipCreditPeriods {
                 return;
             }
             if (db.queryForList("""
-                SELECT invoice_ref FROM membership_period WHERE invoice_ref=? AND owner_id=?
-                AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at
-                """ + readLock, invoice, owner).isEmpty()) throw new IllegalStateException("Membership period is not active");
+                SELECT p.invoice_ref FROM membership_period p WHERE p.invoice_ref=? AND p.owner_id=?
+                AND p.starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<p.ends_at
+                """ + funding.eligiblePeriodFilter() + readLock, invoice, owner).isEmpty())
+                throw new IllegalStateException("Membership period is not active");
             grant(owner, invoice, kind.name(), order, amount);
+        });
+    }
+
+    public void setStripePaymentUnfunded(String owner, String invoice, boolean unfunded) {
+        ledger.write(owner, () -> {
+            String reference = "member:invoice:" + invoice;
+            String status = db.queryForObject("""
+                SELECT status FROM p0_credit_batch WHERE reference=? AND owner_id=?
+                  AND membership_period_ref=? AND source_type='MONTHLY' FOR UPDATE
+                """, String.class, reference, owner, invoice);
+            if (!"ACTIVE".equals(status) && !"UNFUNDED".equals(status))
+                throw new IllegalStateException("Unexpected monthly credit batch state");
+            String next = unfunded ? "UNFUNDED" : "ACTIVE";
+            if (!next.equals(status)) db.update("UPDATE p0_credit_batch SET status=? WHERE reference=?", next, reference);
         });
     }
 

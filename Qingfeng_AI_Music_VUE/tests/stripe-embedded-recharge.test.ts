@@ -55,7 +55,7 @@ describe('real Stripe recharge inside the Agent native dialog contract', () => {
     ;(accountState as unknown as { value: { authenticated: boolean } }).value.authenticated = false
     const { root, login, orders } = await mount(true)
     const button = root.querySelector<HTMLButtonElement>('button.pay-button')
-    expect(button?.textContent).toContain('登录后继续'); button!.click(); await drain()
+    expect(button?.textContent).toContain('登录查看会员方案'); button!.click(); await drain()
     expect(login).toHaveBeenCalledTimes(1); expect(orders).not.toHaveBeenCalled()
     expect(root.querySelector('a.pay-button')).toBeNull()
     expect(calls.filter(call => call.startsWith('POST '))).toEqual(['POST public/session'])
@@ -69,18 +69,18 @@ describe('real Stripe recharge inside the Agent native dialog contract', () => {
     expect(orders).toHaveBeenCalledTimes(1); expect(root.querySelector('a.order-entry')).toBeNull()
     expect(calls.filter(call => call.startsWith('POST '))).toEqual(['POST public/session'])
   })
-  it('preserves the embedded footer order entry even when no order needs recovery', async () => {
+  it('opens embedded order management even when no order needs recovery', async () => {
     const { root, orders } = await mount(true)
-    const action = root.querySelector<HTMLButtonElement>('.footnote button')
-    expect(action?.textContent).toContain('查看我的订单'); action!.click()
-    expect(orders).toHaveBeenCalledTimes(1); expect(root.querySelector('.footnote a')).toBeNull()
+    const action = root.querySelector<HTMLButtonElement>('button.order-management')
+    expect(action?.textContent).toContain('订单管理'); action!.click()
+    expect(orders).toHaveBeenCalledTimes(1); expect(root.querySelector('a.order-management')).toBeNull()
     expect(root.querySelector<HTMLButtonElement>('button.pay-button')?.disabled).toBe(false)
   })
   it('retains standalone account navigation without emitting embedded actions', async () => {
     ;(accountState as unknown as { value: { authenticated: boolean } }).value.authenticated = false
     const { root, login, orders } = await mount(false)
     expect(root.querySelector('a.pay-button')?.getAttribute('href')).toBe('/account')
-    expect(root.querySelector('.footnote a')?.getAttribute('href')).toBe('/account/orders')
+    expect(root.querySelector('a.order-management')?.getAttribute('href')).toBe('/account/orders')
     expect(login).not.toHaveBeenCalled(); expect(orders).not.toHaveBeenCalled()
   })
 })

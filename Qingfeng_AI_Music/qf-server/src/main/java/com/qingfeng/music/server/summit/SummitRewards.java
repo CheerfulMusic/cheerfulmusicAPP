@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -135,8 +136,7 @@ public class SummitRewards {
     public PickupCode issueCode(String creator) {
         requireEnabled();
         return transactions.execute(tx -> {
-            lockCampaign();
-            Row row = byCreator(creator);
+            Row row = byCreator(creator, true);
             if (row == null || row.serial() == null) throw failure("SUMMIT_REWARD_MISSING", "当前账号没有挂件领取资格");
             if (row.claimed() != null) throw failure("SUMMIT_REWARD_CLAIMED", "挂件已领取");
             requirePickupOpen();
@@ -147,8 +147,12 @@ public class SummitRewards {
                     continue;
                 Instant expires = clock.instant().plus(CODE_LIFETIME);
                 if (expires.isAfter(claimClosesAt)) expires = claimClosesAt;
-                db.update("INSERT INTO summit_reward_code(token_hash,reward_id,expires_at) VALUES (?,?,?)",
-                        hash, row.id(), Timestamp.from(expires));
+                try {
+                    db.update("INSERT INTO summit_reward_code(token_hash,reward_id,expires_at) VALUES (?,?,?)",
+                            hash, row.id(), Timestamp.from(expires));
+                } catch (DuplicateKeyException collision) {
+                    continue;
+                }
                 db.update("UPDATE summit_reward SET code_hash=?,code_expires_at=? WHERE id=?",
                         hash, Timestamp.from(expires), row.id());
                 return new PickupCode(code, expires, badgeNumber(row));
@@ -161,7 +165,7 @@ public class SummitRewards {
         requireEnabled();
         return transactions.execute(tx -> {
             // One committed snapshot supplies the rows and every total below.
-            // Readers need no campaign write lock; all mutation paths keep theirs.
+            // Allocation locks the campaign; pickup mutations lock their own reward or staff budget.
             int capacity = db.queryForObject("SELECT voucher_capacity FROM summit_reward_campaign WHERE id='new-york-2026'", Integer.class);
             var rewards = db.query("SELECT * FROM summit_reward WHERE serial_no IS NOT NULL ORDER BY serial_no",
                     this::row).stream().map(this::view).toList();
@@ -181,8 +185,7 @@ public class SummitRewards {
         requireEnabled();
         limit(staff);
         return transactions.execute(tx -> {
-            lockCampaign();
-            Row row = byId(rewardId);
+            Row row = byId(rewardId, true);
             if (row == null) throw failure("SUMMIT_CODE_INVALID", "领取码无效或已过期，请让用户重新出示");
             if (row.claimed() != null) {
                 if (requestId.equals(row.request()) && staff.equals(row.staff())) return view(row);
@@ -193,9 +196,13 @@ public class SummitRewards {
             requirePickupOpen();
             if (db.queryForObject("SELECT COUNT(*) FROM summit_reward WHERE claim_request=?", Integer.class, requestId) != 0)
                 throw failure("SUMMIT_REQUEST_CONFLICT", "本次操作标识已使用，请重新查询");
-            db.update("""
-                    UPDATE summit_reward SET claimed_at=?,claimed_by=?,claim_request=? WHERE id=? AND claimed_at IS NULL
-                    """, Timestamp.from(clock.instant()), staff, requestId, rewardId);
+            try {
+                db.update("""
+                        UPDATE summit_reward SET claimed_at=?,claimed_by=?,claim_request=? WHERE id=? AND claimed_at IS NULL
+                        """, Timestamp.from(clock.instant()), staff, requestId, rewardId);
+            } catch (DuplicateKeyException reusedRequest) {
+                throw failure("SUMMIT_REQUEST_CONFLICT", "本次操作标识已使用，请重新查询");
+            }
             return view(byId(rewardId));
         });
     }
@@ -205,15 +212,14 @@ public class SummitRewards {
         var budget = new TransactionTemplate(transactions.getTransactionManager());
         budget.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         boolean allowed = Boolean.TRUE.equals(budget.execute(tx -> {
-            lockCampaign();
-            long minute = clock.instant().getEpochSecond() / 60;
-            var rows = db.queryForList("SELECT window_start,attempts FROM summit_reward_staff_limit WHERE staff_id=?", staff);
-            if (rows.isEmpty()) {
-                db.update("INSERT INTO summit_reward_staff_limit(staff_id,window_start,attempts) VALUES (?,?,1)", staff, minute);
-                return true;
-            }
-            var previous = rows.get(0);
-            int attempts = ((Number) previous.get("window_start")).longValue() == minute
+            db.update("""
+                    INSERT INTO summit_reward_staff_limit(staff_id,window_start,attempts) VALUES (?,0,0)
+                    ON DUPLICATE KEY UPDATE attempts=attempts
+                    """, staff);
+            var previous = db.queryForMap("SELECT window_start,attempts FROM summit_reward_staff_limit WHERE staff_id=? FOR UPDATE", staff);
+            long window = ((Number) previous.get("window_start")).longValue();
+            long minute = Math.max(window, clock.instant().getEpochSecond() / 60);
+            int attempts = window == minute
                     ? ((Number) previous.get("attempts")).intValue() : 0;
             if (attempts >= 60) return false;
             db.update("UPDATE summit_reward_staff_limit SET window_start=?,attempts=? WHERE staff_id=?", minute, attempts + 1, staff);
@@ -246,12 +252,18 @@ public class SummitRewards {
                 (rs, n) -> new Inventory(rs.getInt("voucher_capacity"), rs.getInt("issued")));
     }
 
-    private Row byCreator(String creator) {
-        return db.query("SELECT * FROM summit_reward WHERE creator_id=?", this::row, creator).stream().findFirst().orElse(null);
+    private Row byCreator(String creator) { return byCreator(creator, false); }
+
+    private Row byCreator(String creator, boolean lock) {
+        return db.query("SELECT * FROM summit_reward WHERE creator_id=?" + (lock ? " FOR UPDATE" : ""),
+                this::row, creator).stream().findFirst().orElse(null);
     }
 
-    private Row byId(String id) {
-        return db.query("SELECT * FROM summit_reward WHERE id=?", this::row, id).stream().findFirst().orElse(null);
+    private Row byId(String id) { return byId(id, false); }
+
+    private Row byId(String id, boolean lock) {
+        return db.query("SELECT * FROM summit_reward WHERE id=?" + (lock ? " FOR UPDATE" : ""),
+                this::row, id).stream().findFirst().orElse(null);
     }
 
     private Row row(ResultSet rs, int index) throws SQLException {

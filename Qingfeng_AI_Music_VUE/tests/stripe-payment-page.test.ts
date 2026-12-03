@@ -47,6 +47,7 @@ beforeEach(() => {
       return reply({ enabled: true, balance: stripeCurrent === 'PAID' ? 300 : 0, musicCost, lyricsCost: 2, rewriteCost: 1, downloadCost: 10 })
     }
     if (path === 'app/stripe/catalog') return reply({ enabled: true, packages: [pack] })
+    if (path === 'app/stripe/membership') return reply({ available: false, plans: [] })
     if (path === 'app/paypal/catalog') return reply({ enabled: paypalEnabled, packages: paypalEnabled ? [pack] : [] })
     if (path === 'app/payments/catalog') return reply({ enabled: false, packages: [] })
     if (path === 'app/paypal/sdk-config') return reply({ enabled: false, clientId: '', environment: 'production' })
@@ -56,6 +57,7 @@ beforeEach(() => {
       return reply({ orders: [] })
     }
     if (path === `app/stripe/orders/${id}`) return reply({ ...order, status: stripeCurrent })
+    if (path === `app/stripe/orders/${id}/resume` && method === 'POST') return reply({ ...order, status: stripeCurrent })
     if (path === 'app/stripe/orders' && method === 'POST') {
       if (failCreate) throw new TypeError('result unknown')
       if (switchOwnerOnCreate) { creator = 'other-owner'; resetCreatorSession(); await ensureCreator() }
@@ -104,7 +106,7 @@ describe('Stripe recharge and account with the real HTTP decoder', () => {
   it('shows the server song price of five and derives all generation estimates without changing USD package snapshots', async () => {
     musicCost = 5
     const root = await mount(RechargePage)
-    expect(root.textContent).toContain('每次生成歌曲消耗 5 积分')
+    expect(root.querySelector('.credit-usage')?.textContent).toContain('生成音乐：5 积分 / 次')
     expect([...root.querySelectorAll('.plan-info')].map(element => element.textContent?.trim())).toEqual([
       '约可生成 20 次歌曲', '约可生成 60 次歌曲', '约可生成 140 次歌曲',
     ])
@@ -215,6 +217,23 @@ describe('Stripe recharge and account with the real HTTP decoder', () => {
     expect(cards[0]?.textContent).toContain('支付已确认')
     expect(cards[0]?.textContent).toContain('300')
     expect(calls.some(call => call.includes('/capture'))).toBe(false)
+    expect(calls).not.toContain('POST app/stripe/orders')
+  })
+
+  it.each([
+    { page: 'recharge', component: RechargePage, button: '.resume-payment' },
+    { page: 'account', component: CreditsPanel, button: '.order-action.primary' },
+  ])('keeps the original order visible while its payment is being checked on $page', async ({ component, button }) => {
+    stripeStatus = stripeCurrent = 'PENDING'
+    const root = await mount(component)
+    root.querySelector<HTMLButtonElement>(button)!.click()
+    await drain()
+
+    expect(calls).toContain(`POST app/stripe/orders/${id}/resume`)
+    expect([...root.querySelectorAll('[role="status"]')].map(status => status.textContent))
+      .toContain('原订单仍在核对中，请勿重复付款。')
+    expect(root.querySelector(button)).not.toBeNull()
+    expect(root.querySelector('[role="alert"]')).toBeNull()
     expect(calls).not.toContain('POST app/stripe/orders')
   })
 })

@@ -1,13 +1,41 @@
 // @vitest-environment jsdom
 import { createApp, nextTick } from 'vue'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import MonthlyMembership from '../src/modules/identity/pages/MonthlyMembership.vue'
 import { requestJson } from '../src/shared/http/api-client'
+import { setLocale } from '../src/shared/i18n'
 
 vi.mock('../src/shared/http/api-client', () => ({ requestJson: vi.fn() }))
 const request = vi.mocked(requestJson)
 const settle = async () => { await Promise.resolve(); await nextTick() }
+beforeEach(() => setLocale('zh-CN'))
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
+
+it('shows the quoted monthly plans with actual member permissions and download charges', async () => {
+  request.mockResolvedValue({ available: true, plans: [
+    {code: 'basic', priceMinor: 1290, credits: 120},
+    {code: 'standard', priceMinor: 2890, credits: 320},
+    {code: 'premium', priceMinor: 5290, credits: 720},
+  ] })
+  const root = document.createElement('div'), app = createApp(MonthlyMembership, {downloadCost: 19})
+  app.mount(root)
+  await settle()
+  const cards = [...root.querySelectorAll('.membership-plan')]
+  expect(cards).toHaveLength(3)
+  expect(cards[0]?.textContent).toContain('12.90')
+  expect(cards[0]?.textContent).toContain('120')
+  expect(cards[1]?.classList.contains('featured')).toBe(true)
+  for (const card of cards) {
+    expect(card.textContent).toContain('音乐调整与歌词修改')
+    expect(card.textContent).toContain('19 积分 / 首')
+    expect(card.textContent).toContain('会员积分加购')
+  }
+  expect(root.textContent).toContain('按月自动续费')
+  expect(root.textContent).toContain('付费周期结束时清零')
+  expect(root.textContent).not.toContain('购买 1 年')
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  app.unmount()
+})
 
 it('shows an administrative time-only membership gift without offering automatic renewal', async () => {
   request.mockResolvedValue({ available: true, paidUntil: '2027-01-02T00:00:00Z',
@@ -62,6 +90,19 @@ const plans = [
 const pending = {available: true, plan: 'basic', status: 'open', pendingCheckoutId: checkoutId, plans}
 const cancelButton = (root: Element) => Array.from(root.querySelectorAll('button'))
   .find(button => /^(取消订单|Cancel order)$/.test(button.textContent?.trim() ?? ''))
+
+it('shows the next eligible start without opening checkout or implying paid benefits', async () => {
+  request.mockResolvedValue({available: true, plans, nextPurchaseAt: '2027-09-02T12:00:00Z'})
+  const root = document.createElement('div')
+  const app = createApp(MonthlyMembership)
+  app.mount(root)
+  await settle()
+  expect(root.querySelector('[role="status"]')?.textContent).toMatch(/可开通时间|start a new membership period/)
+  expect(root.querySelector('[role="status"]')?.textContent).toContain('2027')
+  expect(root.querySelector('.monthly-plans')).toBeNull()
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  app.unmount()
+})
 
 it('cancels the displayed unpaid checkout once and makes all three plans selectable again', async () => {
   request.mockResolvedValueOnce(pending)

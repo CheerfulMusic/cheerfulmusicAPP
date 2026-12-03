@@ -56,6 +56,7 @@ class MembershipCreditPeriodsTest {
         db.execute("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql")).execute(ds);
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),
+            new ClassPathResource("db/migration/V75__stripe_membership_payment.sql"),
             new ClassPathResource("db/migration/V14__google_identity.sql")).execute(ds);
         db.execute("CREATE TABLE creator_oidc_identity(creator_id VARCHAR(36))");
         db.execute("CREATE TABLE creator_authing_identity(creator_id VARCHAR(36))");
@@ -437,8 +438,98 @@ class MembershipCreditPeriodsTest {
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE reference_id LIKE 'download-v2:%'",Integer.class));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void independentFundingReversalRespectsOriginalInvoiceCreditSourceAndExpiry(boolean dispute) {
+        var tx = new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+        var funding = new StripeMembershipPayments(db, tx, periods, "acct_fixture001", "sandbox");
+        var original = new StripeMembershipFunds.Payment(period.invoice(), "a", "customer", "first_intent", "first_charge", 990L);
+        var paid = StripeMembershipFunds.Snapshot.funded();
+        var refunded = new StripeMembershipFunds.Snapshot(990, 0, "none", true, false, false,
+                new StripeMembershipFunds.Evidence(java.util.Map.of("part", 198L, "rest", 792L), java.util.Map.of(), java.util.Set.of("part","rest"), java.util.Map.of(), "", null, java.util.Map.of(), java.util.Map.of()));
+        var proof = new StripePrincipalProof.Loss(990, "debit", "original", "USD", 990, "verified-full-principal");
+        var lost = new StripeMembershipFunds.Snapshot(0, 0, "lost", true, false, false,
+                new StripeMembershipFunds.Evidence(java.util.Map.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of("case", "lost"), "case", proof, java.util.Map.of(), java.util.Map.of()));
+        var loss = dispute ? lost : refunded;
+        var partial = new StripeMembershipFunds.Snapshot(198, 0, "none", false, true, false,
+                new StripeMembershipFunds.Evidence(java.util.Map.of("part", 198L), java.util.Map.of(), java.util.Set.of(), java.util.Map.of(), "", null, java.util.Map.of(), java.util.Map.of()));
+        var pendingDispute = new StripeMembershipFunds.Snapshot(0, 0, "under_review", false, true, true,
+                new StripeMembershipFunds.Evidence(java.util.Map.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of("case", "under_review"), "", null, java.util.Map.of(), java.util.Map.of()));
+        var review = dispute ? pendingDispute : partial;
+        funding.recordInvoice(period, original, paid, false);
+        ledger.debit("a", 3, "monthly-consumption-before-funds-event");
+        periods.supplement("a", period.invoice(), Supplement.TOPUP, "other-payment", 4);
+        funding.recordFinancial(funding.find(original.intent()), review);
+        assertEquals(dispute ? 0L : 198L, funding.find(original.intent()).refunded());
+        assertTrue(funding.find(original.intent()).review());
+        assertEquals(21L, ledger.balance("a")); // 17 unused monthly credits and 4 separately purchased credits.
+        assertEquals(period, periods.active("a").orElseThrow());
+
+        var beforeLoss = funding.find(original.intent());
+        funding.recordFinancial(beforeLoss, loss);
+        funding.recordFinancial(beforeLoss, loss);
+        assertEquals(4L, ledger.balance("a"));
+        assertTrue(periods.active("a").isEmpty());
+        assertThrows(IllegalStateException.class, () -> funding.recordFinancial(beforeLoss, review));
+        ledger.debit("a", 2, "already-paid-independent-pack");
+        assertEquals(2L, ledger.balance("a"));
+
+        var beforeReturn = funding.find(original.intent());
+        funding.recordFinancial(beforeReturn, paid);
+        funding.recordFinancial(beforeReturn, paid);
+        assertEquals(19L, ledger.balance("a")); // 17 monthly and 2 independently purchased credits remain.
+        assertEquals(period, periods.active("a").orElseThrow());
+
+        funding.recordFinancial(funding.find(original.intent()), loss);
+        expire();
+        funding.recordFinancial(funding.find(original.intent()), paid);
+        assertEquals(0L, ledger.balance("a"));
+        assertTrue(periods.active("a").isEmpty());
+        var nextStart = db.queryForObject("SELECT ends_at FROM membership_period WHERE invoice_ref='invoice'", java.sql.Timestamp.class).toInstant();
+        var renewal = new Period("other-invoice", "subscription", "basic", nextStart, nextStart.plusSeconds(3600), 30, 990, "USD");
+        var next = new StripeMembershipFunds.Payment(renewal.invoice(), "a", "customer", "second_intent", "second_charge", 990L);
+        funding.recordInvoice(renewal, next, paid, false);
+        funding.recordFinancial(funding.find(original.intent()), loss);
+        funding.recordFinancial(funding.find(original.intent()), paid);
+        assertEquals(30L, ledger.balance("a"));
+        assertEquals(renewal, periods.active("a").orElseThrow());
+        assertFalse(funding.find(next.intent()).unfunded());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,false", "true,true", "false,false", "false,true"})
+    void signedFinancialCallbacksUpdateOnlyTheirOriginalMembership(boolean dispute, boolean expired) throws Exception {
+        new StripeMembershipScenario(db, ledger).signedFinancialCallbacks(dispute, expired);
+    }
+
     @Test void stripeSubscriptionLifecycle() {
         new StripeMembershipScenario(db,ledger).exercise();
+    }
+
+    @Test void provesHistoricalRefundsAndKeepsTheIndependentAddOnAndRenewal() {
+        new StripeMembershipScenario(db,ledger).refundLifecycle();
+    }
+
+    @Test void resolvesOutOfOrderDisputesAndRequiresEvidenceToRestoreAWithdrawal() {
+        new StripeMembershipScenario(db,ledger).disputeLifecycle();
+    }
+
+    @Test void aFullyRefundedChargeDoesNotActivateAnInvoiceDeliveredLater() {
+        new StripeMembershipScenario(db,ledger).refundBeforeInvoice();
+    }
+
+    @Test void paidRenewalsStillOpenOnThePreviousMembershipSchema() {
+        db.execute("DROP TABLE stripe_membership_payment_review");
+        db.execute("DROP TABLE stripe_membership_payment");
+        new StripeMembershipScenario(db,ledger).exercise();
+    }
+
+    @Test void aDisputeWonBeforeAnyLossDoesNotLoseRightsAfterAStaleSnapshot() {
+        new StripeMembershipScenario(db,ledger).earlyWinDoesNotBecomeLateLoss();
+    }
+
+    @Test void scansACancelledUnexpiredLegacyPeriodUntilItsOwnPaymentIsBound() {
+        new StripeMembershipScenario(db,ledger).backfillAfterCancellation();
     }
 
     @Test void expiryAppliesToAllSourcesEvenWithoutWorker() {

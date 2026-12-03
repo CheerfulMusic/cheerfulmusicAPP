@@ -87,6 +87,10 @@ describe('Stripe browser payment boundaries', () => {
     expect(validResponse(`app/stripe/orders/${id}/resume`, 'POST', { orderId: id, status: 'PENDING' })).toBe(false)
   })
 
+  it.each(['PENDING', 'CREATION_UNKNOWN', 'FAILED'])('accepts a complete resume snapshot without a checkout link in state %s', status => {
+    expect(validResponse(`app/stripe/orders/${id}/resume`, 'POST', { orderId: id, status, credits: 300 })).toBe(true)
+  })
+
   it('requires a finite priced package and explicit availability in a Stripe catalog', () => {
     expect(validResponse('app/stripe/catalog', 'GET', { enabled: false, packages: [] })).toBe(true)
     const pack = { id: 'standard-USD', title: '300 Credits', amount: 25.9, currency: 'USD', credits: 300 }

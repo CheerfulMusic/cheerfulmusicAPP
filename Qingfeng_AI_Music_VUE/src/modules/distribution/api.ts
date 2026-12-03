@@ -28,7 +28,7 @@ export interface Catalog {
   currency: 'CNY' | 'USD'; platforms: Offer[]; paymentTermsVersion: string; authorizationVersion: string; revision?: number
   paymentTermsUrl?: string | null; authorizationUrl?: string | null
 }
-export type Payment = 'PENDING' | 'SIMULATED_PAID' | 'CANCELLED' | 'PAID' | 'FAILED' | 'EXPIRED' | 'PARTIALLY_REFUNDED' | 'REFUNDED'
+export type Payment = 'PENDING' | 'SIMULATED_PAID' | 'CANCELLED' | 'PAID' | 'FAILED' | 'EXPIRED' | 'PARTIALLY_REFUNDED' | 'REFUNDED' | 'PAYMENT_REVIEW' | 'FUNDS_LOST'
 export interface Draft {
   title: string; artist: string; language: string; genre: string; lyricist: string; composer: string
   explicit: boolean | null; requestedDate: string; applicant: string; email: string; country: string
@@ -226,6 +226,8 @@ export function paymentLabel(payment: Payment) {
     case 'EXPIRED': return copy('支付已过期', 'Payment expired')
     case 'PARTIALLY_REFUNDED': return copy('已部分退款', 'Partially refunded')
     case 'REFUNDED': return copy('已退款', 'Refunded')
+    case 'PAYMENT_REVIEW': return copy('付款待核对', 'Payment under review')
+    case 'FUNDS_LOST': return copy('款项已撤回，发行已暂停', 'Payment reversed, release paused')
   }
 }
 

@@ -23,6 +23,7 @@ public final class DistributionPaymentFinance {
                    reviewed_by,reviewed_at,review_note,receipt_id,receipt_by,receipt_at,resolved_at
             FROM distribution_channel_refund WHERE order_id=?
             """;
+    private static final Set<String> REVIEWABLE = Set.of("REQUESTED", "CLAIM_REQUESTED");
     private static final Set<String> RETRYABLE = Set.of("REJECTED", "FAILED", "REVERSED");
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
@@ -41,13 +42,16 @@ public final class DistributionPaymentFinance {
                           String failureCode, String transactionId, Instant createdAt, Instant checkedAt) {}
     public record Check(String attemptId, String source, String result, String failureCode, Instant at) {}
     public record Receipt(String id, String provider, long amountMinor, String status, Instant at) {}
-    public record Channel(String platform, long amountMinor, boolean refunded, boolean canRequest) {}
+    public record Channel(String platform, long amountMinor, boolean refunded, boolean canRequest, boolean canAllocate) {}
     public record Request(String id, String platform, long amountMinor, String currency, String status, String reason,
                           String requestedBy, Instant requestedAt, String reviewedBy, Instant reviewedAt, String reviewNote,
                           String receiptId, String receiptBy, Instant receiptAt, Instant resolvedAt) {}
     public record Detail(String orderId, String currency, long paidMinor, long refundedMinor, long unallocatedMinor, String refundStatus,
                          List<Attempt> attempts, List<Check> checks, List<Receipt> receipts, List<Channel> channels,
-                         List<Request> requests, String employeeId, boolean canReview, boolean localAcceptance) {}
+                         List<Request> requests, String employeeId, boolean canReview, boolean localAcceptance,
+                         List<FundsEvent> fundsEvents, String fundsStatus) {}
+    public record FundsEvent(String kind, String resourceId, String captureId, String currency, long affectedMinor,
+                             String state, long lossMinor, String withdrawalId, String returnId, Instant updatedAt) {}
     private record Balance(long refunded, long reserved, long unallocated) {}
     private record Allocation(String request, String platform, long amount, String status, String providerStatus) {}
 
@@ -61,56 +65,127 @@ public final class DistributionPaymentFinance {
         var requests = requests(orderId);
         Balance balance = balance(orderId, requests);
         Map<String, Integer> prices = capturedPrices(payment, order);
+        var availableReceipts = unclaimedReceipts(payment);
         var channels = order.platforms().stream().map(platform -> {
             long amount = prices.getOrDefault(platform.id(), 0);
-            return new Channel(platform.id(), amount, platform.refunded(), mayRequest && amount > 0
-                    && balance.unallocated() == 0 && amount <= payment.amount() - balance.refunded() - balance.reserved()
-                    && requests.stream().noneMatch(request -> request.platform().equals(platform.id()) && !RETRYABLE.contains(request.status())));
+            boolean available = mayRequest && amount > 0 && !platform.refunded()
+                    && requests.stream().noneMatch(request -> request.platform().equals(platform.id()) && !RETRYABLE.contains(request.status()));
+            return new Channel(platform.id(), amount, platform.refunded(), available
+                    && newRefundsAllowed(payment) && balance.unallocated() == 0 && amount <= payment.amount() - balance.refunded() - balance.reserved(),
+                    available && availableReceipts.stream().anyMatch(receipt -> receipt.amountMinor() == amount));
         }).toList();
         return new Detail(orderId, payment.currency(), "PAID".equals(payment.status()) ? payment.amount() : 0,
                 balance.refunded(), balance.unallocated(), db.queryForObject(
                         "SELECT refund_status FROM distribution_payment WHERE order_id=?", String.class, orderId),
                 attempts(payment), checks(payment), receipts(orderId), channels,
-                requests, employeeId, mayReview, localAcceptance);
+                requests, employeeId, mayReview, localAcceptance, fundsEvents(payment), order.payment().name());
     }
 
     public void request(String orderId, String platform, String reason, String employee) {
+        request(orderId, platform, reason, employee, false);
+    }
+
+    public void request(String orderId, String platform, String reason, String employee, boolean claimOnly) {
+        var payment = payments.financeOrder(orderId);
         tx.executeWithoutResult(transaction -> {
-            var parent = payments.lockOrder(payments.financeOrder(orderId));
+            var parent = payments.lockOrder(payment);
             var order = distribution.get(parent.owner(), orderId);
             var requests = requests(orderId);
             if (requests.stream().anyMatch(item -> item.platform().equals(platform) && !RETRYABLE.contains(item.status())))
                 throw conflict("该发行渠道已有退款申请。");
             long amount = capturedPrices(parent, order).getOrDefault(platform, 0);
             Balance balance = balance(orderId, requests);
-            if (amount <= 0 || balance.unallocated() != 0 || amount > parent.amount() - balance.refunded() - balance.reserved())
+            boolean canAllocate = unclaimedReceipts(parent).stream().anyMatch(receipt -> receipt.amountMinor() == amount);
+            if (amount <= 0 || order.platforms().stream().anyMatch(channel -> channel.id().equals(platform) && channel.refunded())
+                    || (claimOnly ? !canAllocate
+                        : !newRefundsAllowed(parent) || balance.unallocated() != 0 || amount > parent.amount() - balance.refunded() - balance.reserved()))
                 throw conflict("请先核对原支付记录与可退金额。");
             db.update("""
                     INSERT INTO distribution_channel_refund
                     (id,order_id,platform_id,amount_minor,currency,provider,merchant,environment,status,request_reason,requested_by,requested_at)
-                    VALUES (?,?,?,?,?,?,?,?,'REQUESTED',?,?,CURRENT_TIMESTAMP(6))
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP(6))
                     """, UUID.randomUUID().toString(), orderId, platform, amount, parent.currency(), parent.provider(),
-                    parent.merchant(), parent.environment(), reason.strip(), employee);
+                    parent.merchant(), parent.environment(), claimOnly ? "CLAIM_REQUESTED" : "REQUESTED", reason.strip(), employee);
         });
     }
 
     public record ReviewAccess(String employee, boolean mayReview, boolean localAdmin) {}
 
     public void review(String orderId, String refundId, boolean approve, String note, ReviewAccess access) {
-        String employee = access.employee();
+        review(orderId, refundId, approve, note, access, null);
+    }
+
+    public void review(String orderId, String refundId, boolean approve, String note, ReviewAccess access, String receiptId) {
         if (!access.mayReview()) throw forbidden();
-        tx.executeWithoutResult(transaction -> {
-            var parent = payments.lockOrder(payments.financeOrder(orderId));
-            var request = requireRequest(orderId, refundId);
-            if (!"REQUESTED".equals(request.status())) throw conflict("退款申请已处理，请刷新。");
-            if (!access.localAdmin() && employee.equals(request.requestedBy())) throw forbidden();
-            if (approve && balance(orderId, requests(orderId)).unallocated() != 0) throw conflict("请先分配已核验的退款回执。");
-            if (!request.currency().equals(parent.currency())) throw conflict("申请币种与实付不一致。");
-            db.update("""
-                    UPDATE distribution_channel_refund SET status=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP(6),review_note=?
-                    WHERE order_id=? AND id=?
-                    """, approve ? "APPROVED" : "REJECTED", employee, note.strip(), orderId, refundId);
-        });
+        var request = requireRequest(orderId, refundId);
+        if (!access.localAdmin() && access.employee().equals(request.requestedBy())) throw forbidden();
+        if (!REVIEWABLE.contains(request.status())) throw conflict("退款申请已处理，请刷新。");
+        var parent = payments.financeOrder(orderId);
+        boolean allocate = approve && receiptId != null && !receiptId.isBlank();
+        if (approve && "CLAIM_REQUESTED".equals(request.status()) && !allocate)
+            throw conflict("认领申请必须选择成功的原退款回执，请重新核对。");
+        // Supplier reads stay outside the order lock. The verified fact and its allocation commit together.
+        var proof = allocate ? payments.verifiedRefund(parent, receiptId) : null;
+        if (allocate && !proof.succeeded()) {
+            // A proven funds return is an independent financial fact even when allocation is refused.
+            proof.apply().run();
+            throw conflict("支付渠道尚未确认退款成功，当前无法认领此回执。");
+        }
+        if (allocate && proof.amount() != request.amountMinor())
+            throw conflict("回执金额与该渠道的实付分摊不一致。");
+        try {
+            tx.executeWithoutResult(transaction -> {
+                var current = payments.lockOrder(parent);
+                var locked = requireRequest(orderId, refundId);
+                if (!REVIEWABLE.contains(locked.status())) throw conflict("退款申请已处理，请刷新。");
+                if (!access.localAdmin() && access.employee().equals(locked.requestedBy())) throw forbidden();
+                if (!locked.currency().equals(current.currency())) throw conflict("申请币种与实付不一致。");
+                if (approve) {
+                    var order = distribution.get(current.owner(), orderId);
+                    long amount = capturedPrices(current, order).getOrDefault(locked.platform(), 0);
+                    if (amount != locked.amountMinor() || order.platforms().stream()
+                            .anyMatch(channel -> channel.id().equals(locked.platform()) && channel.refunded()))
+                        throw conflict("请核对该渠道的实付与退款状态。");
+                    if (allocate) {
+                        requireUnclaimedReceipt(current, receiptId, locked.amountMinor());
+                        proof.apply().run();
+                        requireUnclaimedReceipt(current, receiptId, locked.amountMinor());
+                    } else {
+                        Balance balance = balance(orderId, requests(orderId));
+                        if (!newRefundsAllowed(current) || balance.unallocated() != 0 || balance.refunded() + balance.reserved() > current.amount())
+                            throw conflict("请先选择已核验的退款回执，或核对其他申请与净可退金额。");
+                    }
+                }
+                db.update("""
+                        UPDATE distribution_channel_refund SET status=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP(6),review_note=?
+                        WHERE order_id=? AND id=?
+                        """, approve ? "APPROVED" : "REJECTED", access.employee(), note.strip(), orderId, refundId);
+                if (allocate) {
+                    db.update("""
+                            UPDATE distribution_channel_refund SET status='AWAITING_RECEIPT',receipt_id=?,receipt_by=?,
+                              receipt_at=CURRENT_TIMESTAMP(6) WHERE order_id=? AND id=?
+                            """, receiptId, access.employee(), orderId, refundId);
+                    refresh(current);
+                }
+            });
+        } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+            throw conflict("这张退款回执已经关联其他申请。");
+        }
+    }
+
+    private void requireUnclaimedReceipt(DistributionPayments.Order payment, String receiptId, long amount) {
+        if (unclaimedReceipts(payment).stream().noneMatch(receipt -> receipt.id().equals(receiptId) && receipt.amountMinor() == amount))
+            throw conflict("此回执已撤回、已被认领或与原支付不匹配，请重新核对。");
+    }
+
+    private List<Receipt> unclaimedReceipts(DistributionPayments.Order payment) {
+        return db.query("""
+                SELECT v.refund_id,v.provider,v.amount_minor,v.status,v.updated_at FROM distribution_refund v
+                WHERE v.order_id=? AND v.provider=? AND v.merchant=? AND v.environment=? AND v.status='SUCCEEDED'
+                  AND NOT EXISTS (SELECT 1 FROM distribution_channel_refund r
+                    WHERE r.provider=v.provider AND r.merchant=v.merchant AND r.environment=v.environment AND r.receipt_id=v.refund_id)
+                """, (row, n) -> new Receipt(row.getString(1), row.getString(2), row.getLong(3), row.getString(4),
+                row.getTimestamp(5).toInstant()), payment.id(), payment.provider(), payment.merchant(), payment.environment());
     }
 
     public Request receiptRequest(String orderId, String refundId, ReviewAccess access) {
@@ -130,10 +205,20 @@ public final class DistributionPaymentFinance {
         var proof = payments.verifiedRefund(parent, receiptId);
         if (proof.amount() != request.amountMinor() || !parent.currency().equals(request.currency()))
             throw conflict("回执金额或币种与该渠道的实付分摊不一致。");
+        String priorState = receiptState(parent, receiptId);
+        if (!proof.succeeded()) {
+            proof.apply().run();
+            if ("SUCCEEDED".equals(priorState) || !"PENDING".equals(receiptState(parent, receiptId)))
+                throw conflict("支付渠道尚未确认退款成功，请重新核对已有回执。");
+        }
         try {
             tx.executeWithoutResult(transaction -> {
                 var current = payments.lockOrder(parent);
                 var locked = receiptRequest(orderId, refundId, access);
+                String currentState = receiptState(current, receiptId);
+                if (!proof.succeeded() && !"PENDING".equals(currentState)
+                        || "SUCCEEDED".equals(priorState) && !"SUCCEEDED".equals(currentState))
+                    throw conflict("回执状态已变更，请重新核对。");
                 if (locked.receiptId() != null && !locked.receiptId().equals(receiptId)) throw conflict("此申请已关联另一张回执。");
                 if (!"CONFIRMED".equals(locked.status())) {
                     db.update("""
@@ -141,12 +226,19 @@ public final class DistributionPaymentFinance {
                               receipt_at=COALESCE(receipt_at,CURRENT_TIMESTAMP(6)) WHERE order_id=? AND id=?
                             """, receiptId, access.employee(), orderId, refundId);
                 }
-                proof.apply().run();
+                if (proof.succeeded()) proof.apply().run();
                 refresh(current);
             });
         } catch (org.springframework.dao.DuplicateKeyException duplicate) {
             throw conflict("这张退款回执已经关联其他申请。");
         }
+    }
+
+    private String receiptState(DistributionPayments.Order payment, String receiptId) {
+        return db.queryForList("""
+                SELECT status FROM distribution_refund WHERE order_id=? AND provider=? AND merchant=? AND environment=? AND refund_id=?
+                """, String.class, payment.id(), payment.provider(), payment.merchant(), payment.environment(), receiptId)
+                .stream().findFirst().orElse("");
     }
 
     void refresh(DistributionPayments.Order payment) {
@@ -183,7 +275,23 @@ public final class DistributionPaymentFinance {
         String summary = state == DistributionOrder.Payment.REFUNDED ? "REFUNDED" : pending ? "PENDING"
                 : settled > 0 ? "PARTIALLY_REFUNDED" : receipts(id).isEmpty() ? "NONE" : "FAILED";
         db.update("UPDATE distribution_payment SET refund_status=?,refunded_minor=? WHERE order_id=?", summary, settled, id);
-        distribution.recordVerifiedRefunds(payment.owner(), id, state, Set.copyOf(channels), settled > 0 && settled == allocated);
+        distribution.recordVerifiedRefunds(payment.owner(), id, new DistributionFundsJournal(db).project(payment, state),
+                Set.copyOf(channels), settled > 0 && settled == allocated);
+    }
+
+    private List<FundsEvent> fundsEvents(DistributionPayments.Order payment) {
+        if (!new DistributionFundsJournal(db).installed()) return List.of();
+        return db.query("""
+                SELECT kind,resource_id,capture_id,currency,affected_minor,state,loss_minor,withdrawal_id,return_id,updated_at
+                FROM distribution_payment_financial_event WHERE order_id=? AND provider=? AND merchant=? AND environment=?
+                ORDER BY updated_at,kind,resource_id
+                """, (r,n) -> new FundsEvent(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getLong(5),
+                r.getString(6),r.getLong(7),r.getString(8),r.getString(9),r.getTimestamp(10).toInstant()),
+                payment.id(),payment.provider(),payment.merchant(),payment.environment());
+    }
+
+    private boolean newRefundsAllowed(DistributionPayments.Order payment) {
+        return new DistributionFundsJournal(db).project(payment, DistributionOrder.Payment.PAID) == DistributionOrder.Payment.PAID;
     }
 
     private Map<String, Integer> capturedPrices(DistributionPayments.Order payment, DistributionOrder order) {
