@@ -55,6 +55,14 @@ class PublicSongXCardTest {
         assertTrue(shortGuide.contains("property=\"og:url\" content=\"" + ORIGIN + "/s/" + code + "\""));
         assertTrue(shortGuide.contains(ORIGIN + "/api/songs/" + ID + "/thumbnail.png"));
         assertFalse(shortGuide.contains("<audio"));
+
+        var menu = new MockHttpServletRequest("GET", "/s/" + code);
+        menu.addParameter("wechatShare", "1");
+        String menuGuide = controller.shortPage(code, menu).getBody();
+        assertTrue(menuGuide.contains("<h1>分享到微信</h1>"));
+        assertTrue(menuGuide.contains("选择「发送给朋友」或「分享到朋友圈」"));
+        assertTrue(menuGuide.contains("property=\"og:url\" content=\"" + ORIGIN + "/s/" + code + "\""));
+        assertFalse(menuGuide.contains("<audio"));
     }
 
     @Test void thumbnailRejectsOversizedSourceBytesAndDimensions() throws Exception {
