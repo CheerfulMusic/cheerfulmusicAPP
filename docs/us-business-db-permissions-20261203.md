@@ -6,10 +6,10 @@
 
 ## 清单与保护范围
 
-`scripts/us-business-db-policy.json` 显式列出当前 157 张表。
+`scripts/us-business-db-policy.json` 首次执行覆盖 157 张表，收尾检查纳入新增峰会证书表后显式列出 158 张表。
 71 张普通业务表通过锁定、无登录凭据的角色 `qf_us_business_rw_v1` 获得
 SELECT / INSERT / UPDATE / DELETE；没有库级、全局权限或转授权权限。
-86 张支付、积分、会员、身份权限、审核审计等关键表保留原来的表级及字段级授权。
+87 张支付、积分、会员、身份权限、审核审计及峰会证书等关键表保留专门的表级及字段级授权。
 数据库复制账号、本机账号、触发器和主从只读设置未调整。
 
 角色被设为三个账号的默认角色。现有连接池不会自动激活新角色，
@@ -52,3 +52,6 @@ python3 scripts/us-business-db-permissions.py --policy scripts/us-business-db-po
 
 MySQL 8.0 官方参考：[角色](https://dev.mysql.com/doc/refman/8.0/en/roles.html)、
 [授权生效时机](https://dev.mysql.com/doc/refman/8.0/en/privilege-changes.html)。
+
+收尾检查检测到其他数据库变更新增 `summit_creator_certificate`，因未分类而正确失败。
+核对其颁发/查看字段后归入保护清单，保留已有专门授权，未向共同角色增加证书表权限。
