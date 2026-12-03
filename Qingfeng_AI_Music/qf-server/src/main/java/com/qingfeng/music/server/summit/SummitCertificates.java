@@ -93,14 +93,11 @@ public class SummitCertificates {
 
     public record PublicCertificate(String creatorName, Instant issuedAt) {}
 
-    public PublicCertificate publicCertificate(String artist) {
+    public PublicCertificate publicCertificate(String creatorId, String publicName) {
         if (!readable) return null;
-        return db.query("""
-            SELECT p.stage_name,c.issued_at FROM summit_creator_certificate c
-            JOIN artist_profile p ON p.creator_id=c.creator_id
-            WHERE p.public_id=? AND p.published=TRUE
-            """, (rs, n) -> new PublicCertificate(rs.getString(1), rs.getTimestamp(2).toInstant()),
-            artist).stream().findFirst().orElse(null);
+        return db.query("SELECT issued_at FROM summit_creator_certificate WHERE creator_id=?",
+                (rs, row) -> new PublicCertificate(publicName, rs.getTimestamp(1).toInstant()),
+                creatorId).stream().findFirst().orElse(null);
     }
 
     public boolean acknowledge(String creator) {

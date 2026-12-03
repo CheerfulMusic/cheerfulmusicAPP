@@ -693,6 +693,14 @@ public class ArtistProfileService {
         }
     }
 
+    public record PublishedIdentity(String creatorId, String stageName) {}
+
+    public PublishedIdentity publishedIdentity(String publicId) {
+        return db.query("SELECT creator_id,stage_name FROM artist_profile WHERE public_id=? AND published=TRUE",
+                (rs, row) -> new PublishedIdentity(rs.getString(1), rs.getString(2)), publicId)
+                .stream().findFirst().orElseThrow(ArtistProfileService::missing);
+    }
+
     @Transactional(readOnly = true)
     public PublicProfile publishedProfile(String publicId) {
         var profile = db.query("SELECT " + PROFILE_COLUMNS + " FROM artist_profile WHERE public_id=? AND published=TRUE",
