@@ -142,16 +142,20 @@ class CreditHistoricalCutoverTest {
         assertEquals("HISTORY_SCRIPT_OR_CHECKSUM_MISMATCH", assertThrows(IllegalStateException.class, () -> verifyHistory(reordered, resources)).getMessage());
     }
     @Test void approvedExtensionsMayCoexistWithoutChangingHistoricalSourceVersions() throws Exception {
-        var resources = classpathMigrations(); assertEquals(74, resources.size());
+        var resources = classpathMigrations(); assertEquals(75, resources.size());
         var optional = resources.stream().filter(item -> V47.equals(item.getFilename())).findFirst().orElseThrow();
         try (var stream = optional.getInputStream()) { assertEquals(-48314744, checksum(stream.readAllBytes())); }
         for (int limit : List.of(44, 45)) {
             var actual = history(resources, limit); assertEquals(limit, actual.size());
-            assertDoesNotThrow(() -> verifyHistory(actual, resources));
+            for (int last = 45; last <= 75; last++) {
+                int lastVersion = last;
+                var prefix = resources.stream().filter(r -> version(r) <= lastVersion).toList();
+                assertDoesNotThrow(() -> verifyHistory(actual, prefix));
+            }
         }
     }
     @Test void lateFeatureResourcesRejectChangesWithTheSameFlywayChecksum() throws Exception {
-        for (int version : List.of(55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74)) {
+        for (int version : List.of(55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75)) {
             var resources = classpathMigrations();
             var actual = history(resources, 45);
             var reference = resources.stream().filter(r -> version(r) == version).findFirst().orElseThrow();
@@ -164,6 +168,25 @@ class CreditHistoricalCutoverTest {
             assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",
                     assertThrows(IllegalStateException.class, () -> verifyHistory(actual, resources)).getMessage());
         }
+    }
+    @Test void membershipPaymentMigrationRequiresItsExactPositionAndDoesNotExtendHistoricalInput() throws Exception {
+        var resources = classpathMigrations();
+        var actual = history(resources, 45);
+        var membership = resources.stream().filter(r -> version(r) == 75).findFirst().orElseThrow();
+        var renamed = new ArrayList<>(resources);
+        renamed.remove(membership);
+        renamed.add(resource("V75__unapproved.sql", membership.getContentAsByteArray()));
+        assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",
+                assertThrows(IllegalStateException.class, () -> verifyHistory(actual, renamed)).getMessage());
+        var gap = resources.stream().filter(r -> version(r) != 74).toList();
+        assertEquals("HISTORY_RESOURCE_CHAIN_INCOMPLETE",
+                assertThrows(IllegalStateException.class, () -> verifyHistory(actual, gap)).getMessage());
+        var future = new ArrayList<>(resources);
+        future.add(resource("V76__unapproved.sql", membership.getContentAsByteArray()));
+        assertEquals("HISTORY_UNAPPROVED_RESOURCE_EXTENSION",
+                assertThrows(IllegalStateException.class, () -> verifyHistory(actual, future)).getMessage());
+        assertEquals("HISTORY_CHAIN_LENGTH_MISMATCH",
+                assertThrows(IllegalStateException.class, () -> verifyHistory(history(resources, 75), resources)).getMessage());
     }
     @Test void mainV47MustKeepItsOriginalNameAndBothContentPins() throws Exception {
         var original = classpathMigrations(); var actual = history(original, 44);

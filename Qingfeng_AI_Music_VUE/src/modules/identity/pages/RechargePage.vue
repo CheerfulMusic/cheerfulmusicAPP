@@ -52,7 +52,7 @@ const provider = computed(() => paymentChoice.value === 'paypal' ? 'paypal' : 's
 const memberPackMode = computed(() => stripeCatalog.value.memberPacks === true || paypalQuote.value?.memberPacks === true)
 const isMemberOffer = (pack: CreditPack) => pack.currency === 'USD' && pack.id.startsWith('member-pack-')
 const selectedQuote = computed(() => provider.value === 'paypal' ? paypalQuote.value : stripeCatalog.value)
-const amountInput = ref('13.00')
+const amountInput = ref('1.00')
 const customPackMode = computed(() => selectedQuote.value?.memberPacks === true
   && selectedQuote.value.customPackV1?.minCents === 100 && selectedQuote.value.customPackV1.centsPerCredit === 13)
 const displayPackQuote = computed(() => [selectedQuote.value, stripeCatalog.value, paypalQuote.value]
@@ -315,13 +315,19 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
       window.location.assign(url)
       return
     }
+    if (action==='resume' && result.status && isPendingOrder(result.status)) {
+      recoveryMessage.value=en.value?'We are still checking the original order. Please do not pay again.':'原订单仍在核对中，请勿重复付款。'
+      return
+    }
     if (terminal) {
       rememberOrder(owner,order.orderId,'stripe',true)
       if (result.status==='PAID') announceCreditsChanged()
     }
     await refresh()
     assertOwner(owner)
-    recoveryMessage.value=result.status==='PAID'
+    recoveryMessage.value=result.status==='FAILED'
+      ? (en.value?'Payment for the original order failed.':'原订单支付失败。')
+      : result.status==='PAID'
       ? (en.value?'Payment confirmed. Check your current credit balance above.':'已确认付款，可查看上方当前积分余额。')
       : result.status==='CANCELLED'
         ? (en.value?'This unpaid order is closed. Review your selection below.':'此未付款订单已关闭，套餐选择已保留，请核对后继续。')
@@ -335,13 +341,14 @@ async function checkout() {
   try {
     const owner=currentCreatorId(), pack=purchase.value
     const periodRef = memberPackMode.value ? topupPeriod.value?.reference : undefined
-    const carryMessage = customQuote.value ? (en.value
-      ? ` Your estimated remaining carry is ${customQuote.value.remainingCents}¢ for this period.`
-      : `按当前报价，剩余 ${customQuote.value.remainingCents} 美分可在本期下次加购时使用。`) : ''
+    const confirmation = customQuote.value ? (en.value
+      ? `Pay USD ${pack.amount}? Estimated credits: ${pack.credits}. When payment is confirmed, we recalculate using any leftover cents from this subscription period. Unused credits and leftover cents expire on ${periodDate.value}.`
+      : `确认支付 ${pack.amount} 美元？预计到账 ${pack.credits} 积分。付款确认时，将结合本期尚未折算为积分的金额重新计算。未使用积分和未折算金额将于 ${periodDate.value} 随本期会员到期清零。`)
+      : (en.value
+        ? `Pay USD ${pack.amount} for ${pack.credits} credits? Unused credits expire on ${periodDate.value}.`
+        : `确认支付 ${pack.amount} 美元购买 ${pack.credits} 积分？未使用积分将于 ${periodDate.value} 随本期会员到期清零。`)
     if (memberPackMode.value && (!periodRef || !pack.id.startsWith('member-pack-') ||
-      !window.confirm(en.value
-        ? `Pay USD ${pack.amount} for ${pack.credits} credits? Unused credits expire on ${periodDate.value}.${carryMessage}`
-        : `确认支付 ${pack.amount} 美元购买 ${pack.credits} 积分？未使用积分将于 ${periodDate.value} 随本期会员到期清零。${carryMessage}`))) return
+      !window.confirm(confirmation))) return
     assertOwner(loadedOwner.value)
     if(provider.value==='stripe') {
       const selection = customPackMode.value
@@ -466,11 +473,11 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
             </div>
             <div v-if="customPackMode" class="custom-pack">
               <label for="member-pack-usd">{{ en ? 'Top-up amount (USD)' : '充值金额（美元）' }}</label>
-              <input id="member-pack-usd" v-model="amountInput" type="text" inputmode="decimal" :disabled="busy" aria-describedby="member-pack-rate" />
-              <p id="member-pack-rate">{{ en ? 'From $1.00. Every 13¢ buys one credit. Any remaining cents count toward your next top-up in this paid period and expire with it.' : '最低 1 美元，每满 13 美分到账 1 积分。余下美分在本付费周期内累加，下次加购时抵算积分，到期清零。' }}</p>
+              <input id="member-pack-usd" v-model="amountInput" type="text" inputmode="decimal" :disabled="busy" aria-describedby="member-pack-hint" />
+              <p id="member-pack-hint">{{ en ? 'Minimum top-up: $1.00. Credits are calculated automatically. Amounts below one whole credit accumulate within this subscription period and expire with it.' : '最低充值 1 美元，到账积分自动计算。不足 1 积分的金额将在本订阅周期内累计，到期清零。' }}</p>
               <p v-if="purchase && customQuote" aria-live="polite">{{ en
-                ? `Including your ${topupPeriod?.remainderCents ?? 0}¢ carry, you will receive ${purchase.credits} credits with ${customQuote.remainingCents}¢ left for your next top-up.`
-                : `计入本期已结转的 ${topupPeriod?.remainderCents ?? 0} 美分，本次预计到账 ${purchase.credits} 积分，余下 ${customQuote.remainingCents} 美分。 ` }}</p>
+                ? `Estimated credits: ${purchase.credits}`
+                : `预计到账 ${purchase.credits} 积分` }}</p>
               <p v-else-if="exceedsPaymentLimit" role="status">{{ en ? 'This amount exceeds the limit for this payment method. Choose another method or lower the amount.' : '金额超过当前支付方式的单笔限额，请更换支付方式或调整金额。' }}</p>
               <p v-else-if="/^\d{17,}/.test(amountInput.trim())" role="status">{{ en ? 'This amount cannot be processed. Enter a smaller amount.' : '此金额超出可处理范围，请调低金额。' }}</p>
               <p v-else role="status">{{ en ? 'Enter at least $1.00 with up to two decimal places.' : '请输入至少 1 美元的金额，最多保留两位小数。' }}</p>

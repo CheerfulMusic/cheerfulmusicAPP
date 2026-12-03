@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class GenerationWorker implements AutoCloseable {
     private static final java.util.logging.Logger LOG=java.util.logging.Logger.getLogger(GenerationWorker.class.getName());
     private final ExecutionRepository repository;
-    private final MusicProvider provider;
     private final MusicAccounts accounts;
     private final java.util.concurrent.atomic.AtomicIntegerArray cursors =
         new java.util.concurrent.atomic.AtomicIntegerArray(2 * ExecutionRepository.Phase.values().length);
@@ -56,7 +55,7 @@ public final class GenerationWorker implements AutoCloseable {
     public GenerationWorker(ExecutionRepository repository, MusicProvider provider,
                             AudioDownloader downloader, GeneratedAudioArchive archive,
                             Clock clock, Duration lease, int maxArchiveAttempts) {
-        this.repository=repository; this.provider=provider; this.downloader=downloader;
+        this.repository=repository; this.downloader=downloader;
         this.archive=archive; this.clock=clock; this.lease=lease; this.maxArchiveAttempts=maxArchiveAttempts;
         this.accounts=MusicAccounts.of(provider);
         heartbeats.setRemoveOnCancelPolicy(true);
@@ -75,8 +74,10 @@ public final class GenerationWorker implements AutoCloseable {
     }
 
     private boolean runPhase(ExecutionRepository.Phase phase, boolean vocal) {
-        if (!provider.isConfigured()) return false;
-        var routes = accounts.queues();
+        var routes = accounts.queues().stream()
+            .filter(queue -> !vocal || !MusicAccounts.ACE.equals(queue))
+            .filter(queue -> accounts.provider(queue).isConfigured()).toList();
+        if (routes.isEmpty()) return false;
         var cooling = phase==ExecutionRepository.Phase.SUBMIT || phase==ExecutionRepository.Phase.ANY
             ? accounts.coolingQueues() : java.util.Set.<String>of();
         int lane = phase.ordinal() + (vocal ? ExecutionRepository.Phase.values().length : 0);

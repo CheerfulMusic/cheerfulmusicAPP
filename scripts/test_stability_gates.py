@@ -310,6 +310,9 @@ class GateTests(unittest.TestCase):
             ({**scripts, gate.DIAGNOSTIC_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
             ({**scripts, gate.USER_ENTITLEMENT_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
             ({**scripts, gate.WECHAT_QR_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, gate.DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({name: data for name, data in scripts.items() if name != gate.WECHAT_QR_MODULE_MIGRATION}, "Incomplete module"),
+            ({**scripts, "db/distribution/V9__unreviewed.sql": b"SELECT 1;"}, "Unexpected module"),
             ({name: data for name, data in scripts.items() if name != gate.ARTWORK_MODULE_MIGRATION}, "Incomplete module"),
             ({**scripts, gate.SUMMIT_REWARD_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
             ({name: data for name, data in scripts.items() if name != gate.EMPLOYEE_PASSWORDS_MODULE_MIGRATION}, "Incomplete module"),
@@ -322,6 +325,7 @@ class GateTests(unittest.TestCase):
     def test_previous_module_set_remains_valid_for_approved_rollback(self):
         resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
         for previous in (
+            gate.PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS,
             gate.PRE_WECHAT_QR_MODULE_MIGRATIONS,
             gate.PRE_ENTITLEMENT_MODULE_MIGRATIONS,
             gate.LEGACY_MODULE_MIGRATIONS,
@@ -374,6 +378,7 @@ class GateTests(unittest.TestCase):
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V75__stripe_membership_payment.sql", "75", "stripeMembershipPaymentVersion"),
             ("V74__summit_panda_inventory.sql", "74", "summitPandaInventoryVersion"),
             ("V73__summit_creator_certificates.sql", "73", "summitCreatorCertificatesVersion"),
             ("V72__member_pack_cent_carry.sql", "72", "memberPackRemainderVersion"),

@@ -278,8 +278,9 @@ public class OperationsController {
     }
 
     record RefundApplication(@NotBlank @Pattern(regexp="[a-z0-9-]{1,32}") String platform,
-                             @NotBlank @Size(max=300) String reason) {}
-    record RefundReview(@NotNull Boolean approve, @NotBlank @Size(max=300) String note) {}
+                             @NotBlank @Size(max=300) String reason, Boolean claimOnly) {}
+    record RefundReview(@NotNull Boolean approve, @NotBlank @Size(max=300) String note,
+                        @Size(max=128) @Pattern(regexp="[A-Za-z0-9_]{1,128}") String receiptId) {}
     record RefundReceipt(@Size(max=128) @Pattern(regexp="[A-Za-z0-9_]{1,128}") String receiptId, Boolean simulate) {}
 
     @GetMapping("/distribution/payments/{id}")
@@ -295,7 +296,7 @@ public class OperationsController {
                                                      @Valid @RequestBody RefundApplication request) {
         var employee = staff.require(auth);
         if (!employee.canReviewDistribution()) throw forbidden();
-        requireDistributionFinance(auth).finance().request(id, request.platform(), request.reason(), employee.id());
+        requireDistributionFinance(auth).finance().request(id, request.platform(), request.reason(), employee.id(), Boolean.TRUE.equals(request.claimOnly()));
         return paymentDetail(auth, id);
     }
 
@@ -304,7 +305,7 @@ public class OperationsController {
                                                     @Valid @RequestBody RefundReview review) {
         var employee = staff.require(auth);
         var finance = requireDistributionFinance(auth).finance();
-        finance.review(id, refund, review.approve(), review.note(), refundAccess(finance, auth, employee));
+        finance.review(id, refund, review.approve(), review.note(), refundAccess(finance, auth, employee), review.receiptId());
         return paymentDetail(auth, id);
     }
 

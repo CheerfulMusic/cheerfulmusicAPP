@@ -54,7 +54,7 @@ public class GenerationService implements GenerationApi {
  }
  public boolean audioReferenceAvailable(String owner,String work){
   var item=works.get(owner,work);
-  return enabled&&provider.isConfigured()&&provider.supportsAudioReference()&&references.selected(item.referenceTrackId()).isPresent();
+  return enabled&&MusicAccounts.of(provider).supportsAudioReference()&&references.selected(item.referenceTrackId()).isPresent();
  }
  @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
  public Task submit(String owner,String work,String revisionId,String key,boolean useReference,java.util.function.Consumer<Task> onCreated){
@@ -74,16 +74,19 @@ public class GenerationService implements GenerationApi {
   if(approval!=null)approval.checkTarget(owner,work,revisionId,w.version());
   if(!revision.confirmed())throw new DomainException("LYRICS_NOT_CONFIRMED","请先确认歌词");
   if((approval==null||arrangement==null)&&revision.workVersion()!=w.version())throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请保存并确认当前版本歌词");
-  available();
-  var clip=useReference?(provider.supportsAudioReference()?references.selected(w.referenceTrackId()):Optional.<AudioReferenceClips.Clip>empty())
+  if(!enabled||(!useReference&&!provider.isConfigured()))throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","音乐生成暂不可用，内容已保留，尚未提交生成。");
+  var accounts=MusicAccounts.of(provider);
+  String id=UUID.randomUUID().toString();
+  String queue=useReference?accounts.selectWithAudioReference(id):accounts.select(id);
+  var clip=useReference?references.selected(w.referenceTrackId())
    .orElseThrow(()->new DomainException("AUDIO_REFERENCE_UNAVAILABLE","这首歌的参考片段暂不可用，可以取消勾选后重新确认生成。")):null;
   // 与局部编辑保持准入锁→作品锁顺序；后续校验失败会随整个事务回滚占额。
   budget.reserve(owner,work,key,com.qingfeng.music.usage.UsageBudget.Kind.MUSIC);
   var direction=arrangement!=null?arrangement:settings==null?null:settings.forGeneration(owner,w);
   String voice=direction==null?w.vocalGender():direction.effectiveVoice(arrangement==null?w.vocalGender():arrangement.preferences().vocalGender());
-  provider.validate(direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),w.style(),voice):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),voice,direction.negativeTags(),true));
+  accounts.provider(queue).validate(direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),w.style(),voice):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),voice,direction.negativeTags(),true));
   Instant now=Instant.now();
-  String id=UUID.randomUUID().toString();var task=checked(repository.insertOrRead(new Task(id,work,revisionId,w.version(),key,revision.title(),revision.lyrics(),w.style(),MusicAccounts.of(provider).select(id),GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),voice)),revisionId);
+  var task=checked(repository.insertOrRead(new Task(id,work,revisionId,w.version(),key,revision.title(),revision.lyrics(),w.style(),queue,GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),voice)),revisionId);
   if(task.id().equals(id)){
    if(clip!=null)references.freeze(id,clip);
    if(settings!=null)settings.snapshot(id,direction);

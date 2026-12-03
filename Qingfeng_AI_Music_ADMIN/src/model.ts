@@ -64,24 +64,40 @@ const paymentMethods: Record<string, string> = {
   PAYPAL: 'PayPal', PAYPAL_LIVE: 'PayPal', PAYPAL_SANDBOX: 'PayPal',
 }
 export const paymentMethodName = (method: string) => paymentMethods[method.toUpperCase()] ?? '付款方式未记录'
-export type Payment = { orderId: string; userId: string; channel: string; paymentMethod?: string | null; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
+export type Payment = { orderId: string; userId: string; channel: string; paymentMethod?: string | null; fundsStatus?: string | null; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
 export type DistributionFinance = {
   orderId: string; currency: string; paidMinor: number; refundedMinor: number; unallocatedMinor: number; refundStatus: string
+  fundsStatus?: string
+  fundsEvents?: { kind: string; resourceId: string; captureId: string; currency: string; affectedMinor: number; state: string
+    lossMinor: number; withdrawalId: string | null; returnId: string | null; updatedAt: string }[]
   employeeId: string; canReview: boolean; localAcceptance: boolean
   attempts: { id: string; method: string; provider: string; currency: string; amountMinor: number; status: string
     failureCode: string | null; transactionId: string | null; createdAt: string; checkedAt: string | null }[]
   checks: { attemptId: string; source: string; result: string; failureCode: string | null; at: string }[]
   receipts: { id: string; provider: string; amountMinor: number; status: string; at: string }[]
-  channels: { platform: string; amountMinor: number; refunded: boolean; canRequest: boolean }[]
+  channels: { platform: string; amountMinor: number; refunded: boolean; canRequest: boolean; canAllocate?: boolean }[]
   requests: { id: string; platform: string; amountMinor: number; currency: string; status: string; reason: string
     requestedBy: string; requestedAt: string; reviewedBy: string | null; reviewedAt: string | null; reviewNote: string | null
     receiptId: string | null; receiptBy: string | null; receiptAt: string | null; resolvedAt: string | null }[]
 }
 export interface DistributionFinanceClient {
   detail(orderId: string): Promise<DistributionFinance>
-  request(orderId: string, platform: string, reason: string): Promise<DistributionFinance>
-  review(orderId: string, refundId: string, approve: boolean, note: string): Promise<DistributionFinance>
+  request(orderId: string, platform: string, reason: string, claimOnly?: boolean): Promise<DistributionFinance>
+  review(orderId: string, refundId: string, approve: boolean, note: string, receiptId?: string): Promise<DistributionFinance>
   confirm(orderId: string, refundId: string, receiptId: string | null, simulate: boolean): Promise<DistributionFinance>
+}
+export type MembershipFinanceReview = { revision: number; employee: string; note: string; reviewedAt: string }
+export type MembershipFinanceCase = {
+  invoice: string; owner: string; intent: string; charge: string; environment: string; amountMinor: number
+  refundMinor: number; refundReviewMinor: number; currency: string; disputeStatus: string; unfunded: boolean
+  needsReview: boolean; revision: number; checkedAt: string; latestReview: MembershipFinanceReview | null
+  disputes: { id: string; status: string; amountMinor: number }[]
+}
+export type MembershipFinancePage = { items: MembershipFinanceCase[]; hasMore: boolean }
+export interface MembershipFinanceClient {
+  list(page: number, reviewed: boolean): Promise<MembershipFinancePage>
+  history(invoice: string): Promise<MembershipFinanceReview[]>
+  review(invoice: string, revision: number, note: string): Promise<void>
 }
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
@@ -94,10 +110,10 @@ export type DistributionTodos = { queues: Partial<Record<DistributionTodoStage, 
 export type FailedDelivery = { orderId: string; title: string; platform: string; reason: string | null; failedAt: string | null }
 export type FailedDeliveryPage = { items: FailedDelivery[]; hasMore: boolean }
 export const paymentIssueLabels = {
-  CHECKOUT_UNKNOWN: '支付结果待核对', REFUND_FAILED: '退款失败', REFUND_OVERDUE: '退款处理中满 24 小时',
+  CHECKOUT_UNKNOWN: '支付结果待核对', FUNDS_REVIEW: '资金事件待核对', FUNDS_LOST: '已核实本金损失', REFUND_FAILED: '退款失败', REFUND_OVERDUE: '退款处理中满 24 小时',
 } as const
 export type PaymentIssue = keyof typeof paymentIssueLabels
-export type PaymentTodos = Record<PaymentIssue, number>
+export type PaymentTodos = { CHECKOUT_UNKNOWN: number; REFUND_FAILED: number; REFUND_OVERDUE: number; FUNDS_REVIEW?: number; FUNDS_LOST?: number }
 
 export type DistributionFilters = { q: string; stage: DistributionStage | ''; platform: string }
 export type DistributionSummary = {
@@ -210,6 +226,7 @@ export interface OperationsClient {
   history(key: string, page?: number): Promise<Release[]>
   payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string, issue?: PaymentIssue | ''): Promise<Payment[]>
   distributionFinance?: DistributionFinanceClient
+  membershipFinance?: MembershipFinanceClient
   distributionTodos(): Promise<DistributionTodos>
   failedDeliveries(page: number): Promise<FailedDeliveryPage>
   paymentTodos(): Promise<PaymentTodos>

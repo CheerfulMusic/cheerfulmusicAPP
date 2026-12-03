@@ -8,7 +8,7 @@ import NavIcon from '../../../shared/ui/NavIcon.vue'
 interface Plan { code: string; priceMinor: number; credits: number }
 interface Membership {
   available: boolean; plans?: Plan[]; plan?: string; status?: string
-  paidUntil?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
+  paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
 }
 defineProps<{ downloadCost?: number | null }>()
@@ -36,7 +36,7 @@ const planDescriptions: Record<string, [string, string]> = {
   premium: ['为更多音乐灵感而来', 'More room to create'],
 }
 const canSubscribe = computed(() => info.value?.available && !info.value.gift
-  && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil)
+  && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
 const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
 watch([info, en], ([value]) => {
   if (value) emit('state', { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil })
@@ -57,13 +57,13 @@ async function refresh() {
   finally { busy.value = false; loading.value = false }
 }
 async function subscribe(plan: string) {
-  if (busy.value) return
+  if (busy.value || info.value?.nextPurchaseAt) return
   cancelled.value = false
   busy.value = true
   try {
     const result = await requestJson<{checkoutUrl: string}>('app/stripe/membership/checkout', 'POST', { plan }, 30000)
     window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe'))
-  } catch { await refresh(); error.value = true }
+  } catch { await refresh(); error.value = !info.value?.nextPurchaseAt }
   finally { busy.value = false }
 }
 async function cancelCheckout() {
@@ -105,11 +105,14 @@ onMounted(refresh)
     <div v-if="info?.plan || info?.paidUntil" class="membership-current">
       <div>
         <span class="current-label">{{ en ? 'Your membership' : '当前会员' }}</span>
-        <strong v-if="info?.plan">{{ label(info.plan, labels) }}{{ en ? ' membership' : '会员' }} <span>{{ label(info.status ?? '', states) }}</span></strong>
+        <strong v-if="info?.plan">{{ label(info.plan, labels) }}{{ en ? ' membership' : '会员' }} <span>{{ info.nextPurchaseAt ? (en ? 'No active paid period' : '当前没有可用的付费周期') : label(info.status ?? '', states) }}</span></strong>
         <strong v-else>{{ en ? 'Membership benefits' : '会员权益' }}</strong>
       </div>
       <p v-if="info?.paidUntil">{{ en ? 'Benefits until ' : '权益有效期至 ' }}{{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
     </div>
+    <p v-if="info?.nextPurchaseAt" role="status">
+      {{ en ? 'You can start a new membership period from ' : '新的会员周期可开通时间 ' }}{{ new Date(info.nextPurchaseAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}
+    </p>
     <div v-if="info?.gift" class="gift-membership" role="status">
       <strong>{{ en ? 'Membership gift' : '后台赠送会员' }} · {{ label(info.gift.plan, labels) }}</strong>
       <p>{{ info.gift.active ? (en ? 'Active' : '已生效') : (en ? 'Scheduled' : '待生效') }}：{{ new Date(info.gift.startsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }} — {{ new Date(info.gift.endsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>

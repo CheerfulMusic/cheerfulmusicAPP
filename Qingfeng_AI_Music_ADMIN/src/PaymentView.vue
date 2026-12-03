@@ -4,6 +4,7 @@ import { RequestError } from './client'
 import { orderLink, paymentIssueLabels, paymentMethodName } from './model'
 import type { DistributionFinance, OperationsClient, Payment, PaymentIssue } from './model'
 import DistributionFinancePanel from './DistributionFinancePanel.vue'
+import MembershipFinancePanel from './MembershipFinancePanel.vue'
 
 const props = defineProps<{
   client: OperationsClient; orderId?: string; initialIssue?: PaymentIssue | ''; canReview: boolean; distributionAcceptance?: boolean
@@ -15,7 +16,8 @@ const query = ref(props.orderId ?? '')
 const status = ref('')
 const refund = ref('')
 const issue = ref<PaymentIssue | ''>(props.initialIssue ?? '')
-const purpose = ref<'credits' | 'distribution'>(props.orderId || props.initialIssue ? 'distribution' : 'credits')
+type Purpose = 'credits' | 'distribution' | 'membership'
+const purpose = ref<Purpose>(props.orderId || props.initialIssue ? 'distribution' : 'credits')
 const page = ref(0)
 const error = ref('')
 const pending = ref(false)
@@ -29,12 +31,14 @@ const failureReasons: Record<string, string> = { CHECKOUT_EXPIRED: '未在支付
   processing_error: '渠道处理失败', insufficient_funds: '余额不足' }
 const code = (value: string) => labels[value] ?? value
 const refundLabel = (value?: string | null) => value ? refunds[value] ?? value : '—'
+const fundsLabels: Record<string,string> = { PAID: '无资金异常', PAYMENT_REVIEW: '付款待核对', FUNDS_LOST: '本金损失已核实' }
+const fundsLabel = (value?: string | null) => value ? fundsLabels[value] ?? code(value) : '—'
 const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const money = (row: Payment, amount = row.amount) =>
   new Intl.NumberFormat('zh-CN', { style: 'currency', currency: row.currency }).format(amount)
 
 async function load(nextPage: number, focusOrder?: string) {
-  if (pending.value) return
+  if (pending.value || purpose.value === 'membership') return
   pending.value = true; error.value = ''
   rows.value = []; detail.value = undefined
   try {
@@ -48,10 +52,10 @@ async function load(nextPage: number, focusOrder?: string) {
     else error.value = cause instanceof Error ? cause.message : '无法读取支付订单'
   } finally { pending.value = false }
 }
-function switchPurpose(next: 'credits' | 'distribution') {
+function switchPurpose(next: Purpose) {
   if (pending.value || next === purpose.value) return
   purpose.value = next; status.value = ''; refund.value = ''; issue.value = ''
-  void load(0)
+  if (next !== 'membership') void load(0)
 }
 function syncRefund(finance: DistributionFinance) {
   if (detail.value?.orderId !== finance.orderId) return
@@ -71,7 +75,10 @@ onMounted(() => void load(0, props.orderId))
         :disabled="pending" @click="switchPurpose('credits')">积分充值</button>
       <button type="button" class="button" :class="{ primary: purpose === 'distribution' }" :aria-pressed="purpose === 'distribution'"
         :disabled="pending" @click="switchPurpose('distribution')">全球发行订单</button>
+      <button v-if="client.membershipFinance" type="button" class="button" :class="{ primary: purpose === 'membership' }"
+        :aria-pressed="purpose === 'membership'" :disabled="pending" @click="switchPurpose('membership')">月会员资金复核</button>
     </div>
+    <template v-if="purpose !== 'membership'">
     <form class="tools" @submit.prevent="load(0)">
       <input v-model="query" maxlength="64" aria-label="订单号或用户编号" placeholder="订单号或用户编号">
       <select v-model="status" aria-label="支付状态"><option value="">全部状态</option>
@@ -84,16 +91,20 @@ onMounted(() => void load(0, props.orderId))
       <button class="button" :disabled="pending">查询</button>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <div class="table-wrap"><table><thead><tr><th>订单</th><th>用户编号</th><th>渠道</th><th>金额</th><th>支付状态</th><th v-if="purpose === 'distribution'">退款状态</th><th>创建时间</th><th>操作</th></tr></thead>
+    <div class="table-wrap"><table><thead><tr><th>订单</th><th>用户编号</th><th>渠道</th><th>金额</th><th>支付状态</th><th v-if="purpose === 'distribution'">退款状态</th><th v-if="purpose === 'distribution'">资金状态</th><th>创建时间</th><th>操作</th></tr></thead>
       <tbody><tr v-for="row in rows" :key="row.orderId"><td class="identifier">{{ row.orderId }}</td><td class="identifier">{{ row.userId }}</td>
         <td>{{ paymentMethodName(row.paymentMethod ?? row.channel) }}</td><td>{{ money(row) }}</td><td><span class="tag" :class="row.status.toLowerCase()">{{ code(row.status) }}</span></td>
         <td v-if="purpose === 'distribution'">{{ refundLabel(row.refundStatus) }}</td>
+        <td v-if="purpose === 'distribution'">{{ fundsLabel(row.fundsStatus) }}</td>
         <td>{{ date(row.createdAt) }}</td><td><button class="plain link" @click="detail = row">查看</button></td></tr></tbody></table></div>
     <p v-if="!rows.length && !error" class="empty">{{ pending ? '正在读取…' : '暂无符合条件的支付订单。' }}</p>
     <footer class="pager"><button class="button" :disabled="!page || pending" @click="load(page - 1)">上一页</button>
       <span>第 {{ page + 1 }} 页</span><button class="button" :disabled="rows.length < 20 || pending" @click="load(page + 1)">下一页</button></footer>
+    </template>
   </section>
-  <section v-if="detail" class="panel summary">
+  <MembershipFinancePanel v-if="purpose === 'membership' && client.membershipFinance"
+    :client="client.membershipFinance" @expired="emit('expired')" />
+  <section v-if="detail && purpose !== 'membership'" class="panel summary">
     <div class="panel-head"><h2>支付详情</h2><button class="plain" @click="detail = undefined">关闭</button></div>
     <dl>
       <dt>订单号</dt><dd>{{ detail.orderId }}</dd>
@@ -106,6 +117,7 @@ onMounted(() => void load(0, props.orderId))
         <dt>渠道交易号</dt><dd>{{ detail.transactionId || '—' }}</dd>
         <dt>退款状态</dt><dd>{{ refundLabel(detail.refundStatus) }}</dd>
         <dt>已退金额</dt><dd>{{ money(detail, detail.refundedAmount ?? 0) }}</dd>
+        <dt>资金状态</dt><dd>{{ fundsLabel(detail.fundsStatus) }}</dd>
       </template>
     </dl>
     <a v-if="purpose === 'distribution' && canReview" class="button link" :href="orderLink('distribution', detail.orderId)">查看发行申请</a>

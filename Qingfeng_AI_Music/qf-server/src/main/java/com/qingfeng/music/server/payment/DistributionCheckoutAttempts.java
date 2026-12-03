@@ -407,12 +407,30 @@ public final class DistributionCheckoutAttempts {
                 row.owner(), "OPEN".equals(facts.state()));
     }
 
+    boolean paypalReceiptKnown(PayPalCheckoutGateway.Snapshot snapshot) {
+        if (!snapshot.reference().matches(PAYPAL_PREFIX + "[0-9a-f]{32}")
+                || !Set.of("REFUNDED","PARTIALLY_REFUNDED").contains(snapshot.captureStatus())) return false;
+        var row=byReference(snapshot.reference(),PAYPAL_PREFIX);
+        verifyPayPal(row,snapshot);
+        return "PAID".equals(row.status()) && snapshot.captureId().equals(row.transaction());
+    }
+
     boolean paypalEvent(PaymentInbox inbox, PaymentInbox.Delivery event, PayPalCheckoutGateway.Snapshot snapshot) {
         String reference = snapshot.reference();
         if (!reference.matches(PAYPAL_PREFIX + "[0-9a-f]{32}")) return false;
         var row = byReference(reference, PAYPAL_PREFIX);
         verifyPayPal(row, snapshot);
-        if (!isPayPalPaid(snapshot)) throw conflict("PayPal 付款待核对。");
+        if (!isPayPalPaid(snapshot)) {
+            if (!paypalReceiptKnown(snapshot)) throw conflict("PayPal 付款待核对。");
+            inbox.completeOwned(event,row.owner(),()->{
+                var parent=lock(row.owner(),row.orderId());
+                var current=byReference(row.id(),"");
+                if (!"PAID".equals(parent.status()) || !"PAID".equals(current.status())
+                        || !snapshot.captureId().equals(current.transaction())) throw mismatch();
+                payments.finance().refresh(payments.financeOrder(row.orderId()));
+            },"distribution-original-receipt:"+row.id());
+            return true;
+        }
         inbox.completeOwned(event, row.owner(), () -> {
             String result = paypalResult(row, snapshot);
             checked(row.id(), "WEBHOOK", result, failureCode(result));
@@ -523,6 +541,7 @@ public final class DistributionCheckoutAttempts {
                         WHERE order_id=?
                         """, remote, transaction, row.orderId());
                 releases.recordVerifiedPayment(row.owner(), row.orderId(), DistributionOrder.Payment.PAID);
+                payments.finance().refresh(payments.financeOrder(row.orderId()));
             } else {
                 db.update("UPDATE distribution_payment SET failure_code=? WHERE order_id=?", failure, row.orderId());
             }

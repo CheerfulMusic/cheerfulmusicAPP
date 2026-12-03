@@ -25,6 +25,9 @@ public final class StripePrincipalProof {
     public record Loss(long lossMinor,String withdrawalId,String chargeBalanceId,
                        String settlementCurrency,long settlementPrincipalMinor,String evidenceSummary) {}
     public record Returned(long returnedMinor,String transactionId,boolean available) {}
+    record ReturnParts(long availableMinor, long originalMinor, String currency, Map<String, Long> transactions) {
+        boolean complete() { return availableMinor == originalMinor; }
+    }
     private record Context(String disputeId,String chargeId,String settlement,long principal,
                            String chargeBalanceId,JsonNode dispute,JsonNode chargeBalance) {}
 
@@ -44,10 +47,7 @@ public final class StripePrincipalProof {
      */
     public static Returned returned(Scope expectedScope,Order order,Evidence evidence,Loss recordedLoss) {
         Context context=validate(expectedScope,order,evidence,"won");
-        require(recordedLoss!=null&&recordedLoss.lossMinor()==order.paidMinor()
-            &&recordedLoss.settlementPrincipalMinor()==context.principal()
-            &&Objects.equals(recordedLoss.settlementCurrency(),context.settlement())
-            &&Objects.equals(recordedLoss.chargeBalanceId(),context.chargeBalanceId()),"recorded full loss evidence mismatch");
+        validateRecordedLoss(order,context,recordedLoss);
         JsonNode balances=array(context.dispute(),"balance_transactions");
         require(balances.size()==2,"complete native withdrawal/return pair required");
         JsonNode negative=null,positive=null;
@@ -67,7 +67,52 @@ public final class StripePrincipalProof {
         return new Returned(order.paidMinor(),returnId,"available".equals(text(positive.path("status"))));
     }
 
+    /** Memberships may recover their original entitlement after multiple separately proven return movements. */
+    static ReturnParts membershipReturnParts(Scope expectedScope, Order order, Evidence evidence, Loss recordedLoss) {
+        Context context = validate(expectedScope,order,evidence,"won",true);
+        validateRecordedLoss(order,context,recordedLoss);
+        JsonNode balances = array(context.dispute(),"balance_transactions");
+        require(balances.size() <= 100,"too many native movements");
+        var available = new java.util.TreeMap<String,Long>();
+        boolean seenWithdrawal = false;
+        long positive = 0;
+        long settled = 0;
+        for (JsonNode value : balances) {
+            long amount = integer(value.path("amount"));
+            if (amount < 0) {
+                require(!seenWithdrawal && recordedLoss.withdrawalId().equals(withdrawal(context,value)),
+                        "recorded withdrawal identity mismatch");
+                seenWithdrawal = true;
+                continue;
+            }
+            String id = movement(value,"adjustment",context.disputeId(),context.settlement());
+            require(amount > 0 && amount <= context.principal()-positive
+                    && !id.equals(recordedLoss.withdrawalId()) && !id.equals(context.chargeBalanceId()),
+                    "invalid native return principal");
+            if ("USD".equals(context.settlement()))
+                require(value.path("exchange_rate").isNull(),"same-currency return exchange evidence is ambiguous");
+            positive += amount;
+            if ("available".equals(text(value.path("status")))) {
+                available.put(id,amount);
+                settled += amount;
+            }
+        }
+        require(seenWithdrawal,"recorded withdrawal not found");
+        return new ReturnParts(settled,context.principal(),context.settlement(),available);
+    }
+
+    private static void validateRecordedLoss(Order order, Context context, Loss recordedLoss) {
+        require(recordedLoss!=null&&recordedLoss.lossMinor()==order.paidMinor()
+            &&recordedLoss.settlementPrincipalMinor()==context.principal()
+            &&Objects.equals(recordedLoss.settlementCurrency(),context.settlement())
+            &&Objects.equals(recordedLoss.chargeBalanceId(),context.chargeBalanceId()),"recorded full loss evidence mismatch");
+    }
+
     private static Context validate(Scope expected,Order order,Evidence evidence,String finalState) {
+        return validate(expected,order,evidence,finalState,false);
+    }
+
+    private static Context validate(Scope expected,Order order,Evidence evidence,String finalState,boolean originalWithdrawalReturn) {
         require(expected!=null&&expected.merchant()!=null&&expected.merchant().matches("acct_[A-Za-z0-9]{8,64}"),"merchant scope required");
         require(("sandbox".equals(expected.environment())&&!expected.live())
             ||("live".equals(expected.environment())&&expected.live()),"consistent environment required");
@@ -86,13 +131,17 @@ public final class StripePrincipalProof {
         require(integer(charge.path("amount"))==order.paidMinor()&&integer(charge.path("amount_captured"))==order.paidMinor()
             &&integer(dispute.path("amount"))==order.paidMinor(),"full original principal required");
         require(order.currency().equals(currency(charge.path("currency")))&&order.currency().equals(currency(dispute.path("currency"))),"presentment currency mismatch");
-        require(charge.path("refunded").isBoolean()&&!charge.path("refunded").asBoolean()
-            &&integer(charge.path("amount_refunded"))==0,"refund overlap requires separate resolution");
         JsonNode refunds=completeList(evidence.refundList());
-        require(refunds.isEmpty(),"any refund requires separate resolution");
         JsonNode disputes=completeList(evidence.disputeList());
-        require(disputes.size()==1,"multiple or missing disputes require separate resolution");
-        JsonNode listed=object(disputes.get(0),"dispute");mode(listed,expected.live());
+        if (!originalWithdrawalReturn) require(charge.path("refunded").isBoolean()&&!charge.path("refunded").asBoolean()
+            &&integer(charge.path("amount_refunded"))==0&&refunds.isEmpty()&&disputes.size()==1,
+            "refund overlap or multiple disputes require separate resolution");
+        JsonNode listed=null;
+        for (JsonNode candidate : disputes) if (disputeId.equals(reference(candidate))) {
+            require(listed==null,"duplicate dispute listing");
+            listed=candidate;
+        }
+        listed=object(listed,"dispute");mode(listed,expected.live());
         require(disputeId.equals(id(listed,"du_","dp_"))&&chargeId.equals(reference(listed.path("charge")))
             &&order.paymentIntentId().equals(reference(listed.path("payment_intent")))
             &&order.currency().equals(currency(listed.path("currency")))&&integer(listed.path("amount"))==order.paidMinor()

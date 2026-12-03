@@ -42,6 +42,12 @@ class MemberPackPurchaseMySqlTest {
     private final MockEnvironment settings=new MockEnvironment().withProperty("qingfeng.membership.packs-enabled","true");
     private final long firstEnd=clock.get()+7200;
 
+    @Test void membershipFinancialTrackingSurvivesFullMySqlMigrationAndReturnsOnlyTheOriginalPeriod() {
+        initialize("75");
+        db.update("INSERT INTO creator(id,created_at) VALUES ('a',CURRENT_TIMESTAMP),('b',CURRENT_TIMESTAMP)");
+        new StripeMembershipScenario(db,ledger).refundLifecycle();
+    }
+
     private void initialize(String version) {
         String url="jdbc:mysql://127.0.0.1:57346/";
         String options="?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";

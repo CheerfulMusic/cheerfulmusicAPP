@@ -103,6 +103,7 @@ FEATURE_MIGRATION_SHA256 = {
     "V72__member_pack_cent_carry.sql": "530979c04e75b505f79cb6c4d349ad8c49fc0fbeeff938392efff2c73ee1f566",
     "V73__summit_creator_certificates.sql": "f9605aa39521593f0e9e41f89691378e029c7e0a6370b1c5b00c85c9e6ac805c",
     "V74__summit_panda_inventory.sql": "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8",
+    "V75__stripe_membership_payment.sql": "4dfd6dc161c3975171b7854d3ae3e6c9f2fd74d2cd33449437ed2bb830b288cf",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
     "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
@@ -118,6 +119,7 @@ MODULE_MIGRATION_SHA256 = {
     "db/distribution/V6__channel_refunds_and_payment_checks.sql": "ec46663117ff19f67cccea3798e9b8d18b2ce3573597f62f0a1f1adc09551d02",
     "db/distribution/V7__cover_sources.sql": "0275a5eaf78656260a5833fbeaa76618c418426929c370b137607bab067efde1",
     "db/distribution/V8__wechat_qr_checkout.sql": "c087855fbe459456dc9453ced61d7b525110a3aadf6c4f4bdc469e6cf8b656f6",
+    "db/distribution/V9__payment_financial_events.sql": "f560502f95e5e6b01dd3f729d07d5a19a6c4c2e06dc0a4071afa8fad1572fcdb",
     "db/distribution/backfill_workbench.mysql.sql": "7d3531e67cd8842062e081084516686bf52d72a67c1aa9b0d8a819bf158b64f9",
     "db/operations/V1__editorial.sql": "492a7ec994a4c83921b55a32eab447aeec7a1218e78c8a07c544a267b9eea6e1",
     "db/operations/V2__carousel_banner_images.sql": "967bd425f94d5a0413a5a9bbac343a935b266eadfe1ba0f007525382e5307f25",
@@ -138,7 +140,9 @@ SUMMIT_REWARD_MODULE_MIGRATION = "db/operations/V9__summit_reward_permission.sql
 USER_ENTITLEMENT_MODULE_MIGRATION = "db/operations/V10__user_entitlement_permissions.sql"
 ARTWORK_MODULE_MIGRATION = "db/distribution/V7__cover_sources.sql"
 WECHAT_QR_MODULE_MIGRATION = "db/distribution/V8__wechat_qr_checkout.sql"
-PRE_WECHAT_QR_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {WECHAT_QR_MODULE_MIGRATION}
+DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION = "db/distribution/V9__payment_financial_events.sql"
+PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION}
+PRE_WECHAT_QR_MODULE_MIGRATIONS = PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS - {WECHAT_QR_MODULE_MIGRATION}
 PRE_ENTITLEMENT_MODULE_MIGRATIONS = PRE_WECHAT_QR_MODULE_MIGRATIONS - {USER_ENTITLEMENT_MODULE_MIGRATION}
 LEGACY_MODULE_MIGRATIONS = PRE_ENTITLEMENT_MODULE_MIGRATIONS - {
     DIAGNOSTIC_MODULE_MIGRATION, EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION,
@@ -154,6 +158,7 @@ APPROVED_MODULE_MIGRATION_SETS = {
     PRE_ENTITLEMENT_MODULE_MIGRATIONS - {SUMMIT_REWARD_MODULE_MIGRATION},
     PRE_ENTITLEMENT_MODULE_MIGRATIONS,
     PRE_WECHAT_QR_MODULE_MIGRATIONS,
+    PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS,
     frozenset(MODULE_MIGRATION_SHA256),
 }
 
@@ -262,6 +267,7 @@ def verify_migration_set(normalized):
         ("V72__member_pack_cent_carry.sql", "memberPackRemainderVersion"),
         ("V73__summit_creator_certificates.sql", "summitCreatorCertificatesVersion"),
         ("V74__summit_panda_inventory.sql", "summitPandaInventoryVersion"),
+        ("V75__stripe_membership_payment.sql", "stripeMembershipPaymentVersion"),
     ):
         if name not in normalized:
             break

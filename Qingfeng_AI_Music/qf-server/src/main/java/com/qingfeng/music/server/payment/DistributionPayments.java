@@ -121,6 +121,8 @@ public final class DistributionPayments {
     public enum PaymentIssue {
         CHECKOUT_UNKNOWN("p.status='PENDING' AND p.failure_code='CHECKOUT_RESULT_UNKNOWN'"),
         REFUND_FAILED("p.refund_status='FAILED'"),
+        FUNDS_REVIEW("EXISTS (SELECT 1 FROM distribution_payment_financial_event f WHERE f.order_id=p.order_id AND f.provider=p.provider AND f.merchant=p.merchant AND f.environment=p.environment AND f.state<>'WON')"),
+        FUNDS_LOST("EXISTS (SELECT 1 FROM distribution_payment_financial_event f WHERE f.order_id=p.order_id AND f.provider=p.provider AND f.merchant=p.merchant AND f.environment=p.environment AND f.loss_minor>0)"),
         REFUND_OVERDUE("""
                 p.refund_status='PENDING' AND EXISTS (
                     SELECT 1 FROM distribution_refund r WHERE r.order_id=p.order_id AND r.status='PENDING'
@@ -133,7 +135,7 @@ public final class DistributionPayments {
 
     record Order(String id, String owner, String provider, String merchant, String environment, String currency,
                  long amount, String status, String session, String intent, Instant createdAt, String failure, boolean wechatQr) {}
-    record RefundCheck(long amount, Runnable apply) {}
+    record RefundCheck(long amount, boolean succeeded, Runnable apply) {}
 
     Order financeOrder(String id) {
         return db.query(SELECT + "order_id=?", DistributionPayments::readOrder, id).stream().findFirst()
@@ -392,7 +394,10 @@ public final class DistributionPayments {
                     WHERE order_id=?
                     """, sessionId, intent, status.name(), failure, current.id());
             if (status == Payment.CANCELLED) distribution.cancelUnpaidOrder(current.owner(), current.id());
-            else if (status != Payment.PENDING) distribution.recordVerifiedPayment(current.owner(), current.id(), status);
+            else if (status != Payment.PENDING) {
+                distribution.recordVerifiedPayment(current.owner(), current.id(), status);
+                if (status == Payment.PAID) finance.refresh(financeOrder(current.id()));
+            }
         });
         return new StripePaymentService.Resolution(true, "distribution-session:" + sessionId + ":" + status,
                 write, row.owner(), pending);
@@ -450,7 +455,7 @@ public final class DistributionPayments {
                 if (!id.equals(text(proof.path("id"))) || !order.intent().equals(intent))
                     throw DistributionPaymentFinance.conflict("回执与原支付交易不一致。");
                 var result = reconcileRefund(proof, intent);
-                if (result != null) return new RefundCheck(proof.path("amount").asLong(), result.apply());
+                if (result != null) return new RefundCheck(proof.path("amount").asLong(), "succeeded".equals(text(proof.path("status"))), result.apply());
             } else if (order.provider().startsWith("PAYPAL_") && id.matches("[A-Za-z0-9]{1,32}")
                     && attempts != null && attempts.getIfAvailable() != null) {
                 var proof = attempts.getObject().verifiedPayPalRefund(order.owner(), order.id(), id);
@@ -461,7 +466,7 @@ public final class DistributionPayments {
                     default -> throw mismatch();
                 };
                 if (proof.amount() <= 0 || proof.amount() > order.amount()) throw mismatch();
-                return new RefundCheck(proof.amount(), () -> applyRefund(order, id, proof.amount(), status, false));
+                return new RefundCheck(proof.amount(), "SUCCEEDED".equals(status), () -> applyRefund(order, id, proof.amount(), status, false));
             }
         } catch (ResponseStatusException failure) {
             throw failure;
@@ -472,6 +477,36 @@ public final class DistributionPayments {
     }
 
     private static String reference(JsonNode value) { return text(value.isObject() ? value.path("id") : value); }
+
+    void applyVerifiedRefund(Order order, String receipt, long amount, String state, boolean verifiedReturn) {
+        applyRefund(order, receipt, amount, state, verifiedReturn);
+    }
+
+    /** Original receipt is independently verified before this owner-locked operation. */
+    void recoverFinancialReceipt(Order order, String capture, String remote) {
+        if ("PAID".equals(order.status())) {
+            if (!capture.equals(order.intent()) || !remote.equals(order.session())) throw mismatch();
+            return;
+        }
+        if (!"PENDING".equals(order.status()) || remote==null) throw mismatch();
+        var attempts=db.queryForList("""
+                SELECT a.id,a.remote_id,a.transaction_id,a.status FROM distribution_payment p
+                JOIN distribution_payment_attempt a ON a.id=p.active_attempt_id
+                WHERE p.order_id=? AND a.order_id=p.order_id AND a.provider=p.provider AND a.merchant=p.merchant
+                  AND a.environment=p.environment AND a.currency=p.currency AND a.amount_minor=p.amount_minor FOR UPDATE
+                """, order.id());
+        if (!attempts.isEmpty()) {
+            var attempt=attempts.get(0);
+            if (Set.of("CLOSED","EXPIRED","FAILED").contains(attempt.get("status"))
+                    || attempt.get("remote_id")!=null && !remote.equals(attempt.get("remote_id"))
+                    || attempt.get("transaction_id")!=null && !capture.equals(attempt.get("transaction_id"))) throw mismatch();
+            db.update("UPDATE distribution_payment_attempt SET status='PAID',remote_id=?,transaction_id=?,checked_at=CURRENT_TIMESTAMP(6) WHERE id=?",
+                remote,capture,attempt.get("id"));
+        } else if (order.session()==null || !remote.equals(order.session())) throw mismatch();
+        db.update("UPDATE distribution_payment SET status='PAID',session_id=?,intent_id=?,failure_code=NULL WHERE order_id=?",
+            remote,capture,order.id());
+        distribution.recordVerifiedPayment(order.owner(),order.id(),Payment.PAID);
+    }
 
     private void applyRefund(Order row, String id, long amount, String status, boolean verifiedReversal) {
         tx.executeWithoutResult(transaction -> {
@@ -499,7 +534,7 @@ public final class DistributionPayments {
     public java.util.Map<PaymentIssue, Long> todoCounts() {
         var issues = PaymentIssue.values();
         String columns = java.util.Arrays.stream(issues)
-                .map(issue -> "COUNT(CASE WHEN " + issue.predicate + " THEN 1 END)")
+                .map(issue -> "COUNT(CASE WHEN " + issuePredicate(issue) + " THEN 1 END)")
                 .collect(java.util.stream.Collectors.joining(", "));
         return db.queryForObject("SELECT " + columns + " FROM distribution_payment p", (row, n) -> {
             var counts = new java.util.EnumMap<PaymentIssue, Long>(PaymentIssue.class);
@@ -509,12 +544,15 @@ public final class DistributionPayments {
     }
 
     public List<PaymentOperationsView.Order> search(String q, String status, String refund, PaymentIssue issue, int page) {
-        String problem = issue == null ? "" : " AND (" + issue.predicate + ") ";
+        String problem = issue == null ? "" : " AND (" + issuePredicate(issue) + ") ";
         boolean multi = attempts != null && attempts.getIfAvailable() != null;
-        String select = multi
-                ? "SELECT p.*, COALESCE(a.actual_method,a.method) AS checkout_method FROM distribution_payment p"
-                    + " LEFT JOIN distribution_payment_attempt a ON a.id=p.active_attempt_id"
-                : "SELECT p.* FROM distribution_payment p";
+        String fundsStatus = new DistributionFundsJournal(db).installed()
+                ? "CASE WHEN " + PaymentIssue.FUNDS_LOST.predicate + " THEN 'FUNDS_LOST' WHEN "
+                    + PaymentIssue.FUNDS_REVIEW.predicate + " THEN 'PAYMENT_REVIEW' ELSE p.status END"
+                : "p.status";
+        String select = "SELECT p.*, " + fundsStatus + " AS funds_status"
+                + (multi ? ", COALESCE(a.actual_method,a.method) AS checkout_method FROM distribution_payment p"
+                    + " LEFT JOIN distribution_payment_attempt a ON a.id=p.active_attempt_id" : " FROM distribution_payment p");
         return db.query(select + """
                  WHERE (?='' OR p.order_id=? OR p.creator_id=?) AND (?='' OR p.status=?) AND (?='' OR p.refund_status=?)
                 """ + problem + """
@@ -522,8 +560,15 @@ public final class DistributionPayments {
                 """, (rs, n) -> new PaymentOperationsView.Order(rs.getString("order_id"), rs.getString("creator_id"),
                 channel(multi ? rs.getString("checkout_method") : null), rs.getString("status"), BigDecimal.valueOf(rs.getLong("amount_minor"), 2),
                 rs.getString("currency"), rs.getString("failure_code"), rs.getTimestamp("created_at").toInstant(),
-                rs.getString("refund_status"), BigDecimal.valueOf(rs.getLong("refunded_minor"), 2), rs.getString("intent_id")),
+                rs.getString("refund_status"), BigDecimal.valueOf(rs.getLong("refunded_minor"), 2), rs.getString("intent_id"), null,
+                rs.getString("funds_status")),
                 q, q, q, status, status, refund, refund, page * 20);
+    }
+
+    private String issuePredicate(PaymentIssue issue) {
+        if ((issue==PaymentIssue.FUNDS_REVIEW || issue==PaymentIssue.FUNDS_LOST) && !new DistributionFundsJournal(db).installed()) return "1=0";
+        if (issue==PaymentIssue.FUNDS_REVIEW) return issue.predicate + " AND NOT (" + PaymentIssue.FUNDS_LOST.predicate + ")";
+        return issue.predicate;
     }
 
     private static String channel(String method) {

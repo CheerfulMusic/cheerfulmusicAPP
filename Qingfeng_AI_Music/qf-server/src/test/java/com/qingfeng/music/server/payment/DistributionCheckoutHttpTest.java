@@ -40,7 +40,7 @@ import static org.mockito.Mockito.doReturn;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:formal_distribution_contract_multichannel;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.operations.enabled=true", "qingfeng.distribution.enabled=true",
+        "qingfeng.operations.enabled=true", "qingfeng.distribution.enabled=true", "qingfeng.distribution.financial-events-enabled=true",
         "qingfeng.distribution.accepting-new-payments=true", "qingfeng.distribution.prices=spotify=5000,apple=7500,qq=3000",
         "qingfeng.distribution.multichannel.enabled=true", "qingfeng.distribution.multichannel.methods=WECHAT_PAY,CARD,APPLE_PAY,PAYPAL",
         "qingfeng.distribution.multichannel.usd-prices=spotify=700,apple=1000",
@@ -354,6 +354,129 @@ class DistributionCheckoutHttpTest {
         assertEquals(0L, db.queryForObject("SELECT COUNT(*) FROM payment_order WHERE creator_id=?", Long.class, creator.id()));
     }
 
+    @Test void duplicateConfirmedCardReturnKeepsReleasePaidAndPrincipalHistoryIntact() throws Exception {
+        var creator = creator();
+        String path = create(creator);
+        String order = path.substring(ORDERS.length() + 1);
+        var checkout = ok(post(creator, path + "/checkout", choice("CARD", 1700)));
+        String attempt = checkout.path("attempt").path("id").asString();
+        stripe.attemptState(attempt, "complete", "paid", false);
+        notifyStripe(attempt);
+        var payment = payments.financeOrder(order);
+        String chargeId = "ch_finance123", caseId = "du_finance123", captureId = payment.intent();
+        var charge = json.createObjectNode().put("id", chargeId).put("object", "charge").put("payment_intent", captureId)
+                .put("status", "succeeded").put("livemode", false).put("paid", true).put("captured", true)
+                .put("amount", 1700).put("amount_captured", 1700).put("currency", "usd").put("amount_refunded", 0)
+                .put("refunded", false).put("balance_transaction", "txn_original");
+        var dispute = json.createObjectNode().put("id", caseId).put("object", "dispute").put("charge", chargeId)
+                .put("payment_intent", captureId).put("status", "lost").put("livemode", false)
+                .put("amount", 1700).put("currency", "usd");
+        var movements = dispute.putArray("balance_transactions");
+        movements.add(principalMovement("txn_withdrawal", "adjustment", caseId, -1700));
+        var financial = org.mockito.Mockito.mock(StripeCheckoutGateway.class);
+        org.mockito.Mockito.when(financial.provider()).thenReturn(payment.provider());
+        org.mockito.Mockito.when(financial.environment()).thenReturn(payment.environment());
+        org.mockito.Mockito.when(financial.merchantId()).thenReturn(payment.merchant());
+        org.mockito.Mockito.when(financial.retrieveCharge(chargeId)).thenReturn(charge);
+        org.mockito.Mockito.when(financial.retrieveBalanceTransaction("txn_original"))
+                .thenReturn(principalMovement("txn_original", "charge", chargeId, 1700));
+        org.mockito.Mockito.when(financial.refundsForCharge(chargeId)).thenReturn(
+                json.valueToTree(Map.of("object", "list", "has_more", false, "data", List.of())));
+        org.mockito.Mockito.when(financial.disputesForCharge(chargeId)).thenAnswer(call ->
+                json.valueToTree(Map.of("object", "list", "has_more", false, "data", List.of(dispute))));
+        var tx = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.support.JdbcTransactionManager(db.getDataSource()));
+        var funds = new DistributionFinancialEvents(db, tx, payments, financial, paypalService, true);
+        funds.stripeDispute(dispute, captureId).apply().run();
+        assertEquals("FUNDS_LOST", ok(get(creator.client(), path)).path("payment").asString());
+        assertEquals(1700L, db.queryForObject(
+                "SELECT loss_minor FROM distribution_payment_financial_event WHERE order_id=?", Long.class, order));
+        dispute.put("status", "won");
+        movements.add(principalMovement("txn_returned", "adjustment", caseId, 1700));
+        funds.stripeDispute(dispute, captureId).apply().run();
+        assertEquals("PAID", ok(get(creator.client(), path)).path("payment").asString());
+        funds.stripeDispute(dispute, captureId).apply().run();
+        assertEquals("PAID", ok(get(creator.client(), path)).path("payment").asString());
+        assertEquals("txn_returned", db.queryForObject(
+                "SELECT return_id FROM distribution_payment_financial_event WHERE order_id=?", String.class, order));
+        assertEquals(0, payments.finance().detail(order, "reviewer", true, true, false).refundedMinor());
+    }
+
+    private JsonNode principalMovement(String id, String type, String source, long amount) {
+        return json.createObjectNode().put("object", "balance_transaction").put("id", id).put("type", type)
+                .put("source", source).put("currency", "usd").put("amount", amount).put("fee", 0)
+                .put("net", amount).put("status", "available").putNull("exchange_rate");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void financialRefundAndCompletionConvergeOnOnePayPalRelease(boolean refundBeforeCompletion) throws Exception {
+        var creator = creator();
+        String path = create(creator);
+        String order = path.substring(ORDERS.length() + 1);
+        var opened = ok(post(creator, path + "/checkout", choice("PAYPAL", 1700)));
+        String attempt = opened.path("attempt").path("id").asString();
+        String capture = paypal.captureId(attempt);
+        String refund = "R" + attempt.substring(1);
+        paypal.state.put(attempt, "COMPLETED"); // Supplier collected $17 independently of delivery order.
+        if (!refundBeforeCompletion) notifyPayPal(attempt);
+        var captureState = new java.util.concurrent.atomic.AtomicReference<>("PARTIALLY_REFUNDED");
+        var resource = Map.of("id", refund, "status", "COMPLETED",
+                "amount", Map.of("value", "7.00", "currency_code", "USD"),
+                "supplementary_data", Map.of("related_ids", Map.of("capture_id", capture)));
+        var scoped = new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX, "FIXTUREMERCHANT", "fixture-webhook",
+                (method, url, headers, body) -> {
+                    if (url.equals("/v2/payments/refunds/" + refund)) return json.valueToTree(resource);
+                    if (url.equals("/v2/payments/captures/" + capture))
+                        return json.valueToTree(Map.of("id", capture, "status", captureState.get(), "final_capture", true,
+                                "payee", Map.of("merchant_id", "FIXTUREMERCHANT"),
+                                "amount", Map.of("value", "17.00", "currency_code", "USD"),
+                                "create_time", "2026-11-11T00:00:00Z", "update_time", "2026-11-12T01:00:00Z",
+                                "supplementary_data", Map.of("related_ids", Map.of("order_id", paypal.orderId(attempt)))));
+                    var nativeResponse = paypal.send(method, url, headers, body);
+                    if (url.equals("/v2/checkout/orders/" + paypal.orderId(attempt)))
+                        ((tools.jackson.databind.node.ObjectNode) nativeResponse.path("purchase_units").get(0)
+                                .path("payments").path("captures").get(0)).put("status", captureState.get());
+                    return nativeResponse;
+                });
+        doReturn(scoped).when(paypalService).gateway();
+        processMoneyEvent("PAYMENT.CAPTURE.REFUNDED", Map.of("id", refund));
+        processMoneyEvent("PAYMENT.CAPTURE.REFUNDED", Map.of("id", refund));
+        assertEquals("PARTIALLY_REFUNDED", ok(get(creator.client(), path)).path("payment").asString());
+        var finance = payments.finance().detail(order, "finance-reviewer", true, true, false);
+        assertEquals(1700, finance.paidMinor());
+        assertEquals(700, finance.refundedMinor());
+        assertEquals(700, finance.unallocatedMinor());
+        assertEquals(1, finance.receipts().size());
+        assertEquals(0L, db.queryForObject("SELECT COUNT(*) FROM payment_order WHERE creator_id=?", Long.class, creator.id()));
+
+        if (refundBeforeCompletion) {
+            String late = processMoneyEvent("PAYMENT.CAPTURE.COMPLETED",
+                    Map.of("id", capture, "supplementary_data", Map.of("related_ids", Map.of("order_id", paypal.orderId(attempt)))));
+            assertEquals("PARTIALLY_REFUNDED", ok(get(creator.client(), path)).path("payment").asString());
+            assertEquals("DONE", db.queryForObject("SELECT status FROM payment_webhook_inbox WHERE event_id=?", String.class, late));
+        }
+        captureState.set("REVERSED");
+        processMoneyEvent("PAYMENT.CAPTURE.REVERSED", Map.of("id", capture));
+        assertEquals("PAYMENT_REVIEW", ok(get(creator.client(), path)).path("payment").asString());
+        assertEquals(700, payments.finance().detail(order, "finance-reviewer", true, true, false).refundedMinor());
+        assertEquals(0L, db.queryForObject(
+                "SELECT COALESCE(SUM(loss_minor),0) FROM distribution_payment_financial_event WHERE order_id=?", Long.class, order));
+    }
+
+    private String processMoneyEvent(String type, Map<String, ?> pointer) throws Exception {
+        String eventId = "PP" + compactId();
+        String event = json.writeValueAsString(Map.of("id", eventId, "event_type", type, "resource", pointer));
+        var request = HttpRequest.newBuilder(uri("/api/public/paypal/webhook")).header("Content-Type", "application/json")
+                .header("PAYPAL-AUTH-ALGO", "SHA256withRSA").header("PAYPAL-CERT-URL", "https://api-m.sandbox.paypal.com/cert")
+                .header("PAYPAL-TRANSMISSION-ID", "fixture-event").header("PAYPAL-TRANSMISSION-SIG", "fixture-signature")
+                .header("PAYPAL-TRANSMISSION-TIME", Instant.now().toString()).POST(HttpRequest.BodyPublishers.ofString(event)).build();
+        int status = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+        assertTrue(status == 200 || status == 204);
+        assertTrue(paypalService.processNextEvent());
+        return eventId;
+    }
+
     @Test void completedButUnpaidStripeSessionPreventsSwitchingUntilItIsResolved() throws Exception {
         var creator = creator();
         String order = create(creator);
@@ -364,6 +487,41 @@ class DistributionCheckoutHttpTest {
         assertEquals("PENDING", waiting.path("order").path("payment").asString());
         assertEquals("OPEN", waiting.path("attempt").path("status").asString());
         assertEquals(409, post(creator, order + "/checkout", choice("PAYPAL", 1700)).statusCode());
+    }
+
+    @Test void verifiedPayPalFinancialCallbacksStayOnTheReleaseAndPreserveCashAndDisputeFacts() throws Exception {
+        var creator=creator();String order=create(creator);
+        var opened=ok(post(creator,order+"/checkout",choice("PAYPAL",1700)));
+        String attempt=opened.path("attempt").path("id").asString(),id=opened.path("order").path("id").asString();
+        paypal.state.put(attempt,"COMPLETED");
+        paypal.captureStates.put(attempt,"PARTIALLY_REFUNDED");
+        String receipt="REFUND"+attempt.substring(6);
+        paypal.financialResources.put("/v2/payments/refunds/"+receipt,json.valueToTree(Map.of("id",receipt,"status","COMPLETED",
+            "amount",Map.of("value","6.00","currency_code","USD"),"supplementary_data",Map.of("related_ids",Map.of("capture_id",paypal.captureId(attempt))))));
+        notifyPayPalFinancial("PAYMENT.CAPTURE.REFUNDED",receipt);
+        notifyPayPalFinancial("PAYMENT.CAPTURE.REFUNDED",receipt);
+        assertEquals("PARTIALLY_REFUNDED",ok(get(creator.client(),order)).path("payment").asString());
+        assertEquals(600,db.queryForObject("SELECT refunded_minor FROM distribution_payment WHERE order_id=?",Integer.class,id));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM distribution_refund WHERE order_id=?",Integer.class,id));
+        String dispute="PP-D-"+compactId();
+        paypal.financialResources.put("/v1/customer/disputes/"+dispute,json.valueToTree(Map.of("dispute_id",dispute,"status","UNDER_REVIEW",
+            "update_time","2026-11-12T01:00:00Z","dispute_amount",Map.of("value","11.00","currency_code","USD"),
+            "disputed_transactions",List.of(Map.of("seller_transaction_id",paypal.captureId(attempt))))));
+        notifyPayPalFinancial("CUSTOMER.DISPUTE.UPDATED",dispute);
+        assertEquals("PAYMENT_REVIEW",ok(get(creator.client(),order)).path("payment").asString());
+        assertEquals(600,db.queryForObject("SELECT refunded_minor FROM distribution_payment WHERE order_id=?",Integer.class,id));
+        assertEquals(0,db.queryForObject("SELECT SUM(loss_minor) FROM distribution_payment_financial_event WHERE order_id=?",Long.class,id));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order WHERE id=?",Integer.class,id));
+    }
+
+    private void notifyPayPalFinancial(String type,String resource) throws Exception {
+        String event=json.writeValueAsString(Map.of("id","PP"+compactId(),"event_type",type,"resource",Map.of("id",resource)));
+        var request=HttpRequest.newBuilder(uri("/api/public/paypal/webhook")).header("Content-Type","application/json")
+            .header("PAYPAL-AUTH-ALGO","SHA256withRSA").header("PAYPAL-CERT-URL","https://api.sandbox.paypal.com/fixture-cert")
+            .header("PAYPAL-TRANSMISSION-ID","fixture-event").header("PAYPAL-TRANSMISSION-SIG","fixture-signature")
+            .header("PAYPAL-TRANSMISSION-TIME",Instant.now().toString()).POST(HttpRequest.BodyPublishers.ofString(event)).build();
+        ok(HttpClient.newHttpClient().send(request,HttpResponse.BodyHandlers.ofString()));
+        assertTrue(paypalService.processNextEvent());
     }
 
     private void notifyStripe(String attempt) throws Exception {
@@ -440,6 +598,8 @@ class DistributionCheckoutHttpTest {
         final CountDownLatch captureFinish = new CountDownLatch(1);
         final Map<String, String> captureKeys = new ConcurrentHashMap<>();
         private final Map<String, String> state = new ConcurrentHashMap<>();
+        final Map<String, String> captureStates = new ConcurrentHashMap<>();
+        final Map<String, JsonNode> financialResources = new ConcurrentHashMap<>();
         String orderId(String attempt) { return attempt; }
         String captureId(String attempt) { return "C" + attempt.substring(1); }
 
@@ -463,6 +623,15 @@ class DistributionCheckoutHttpTest {
                 state.putIfAbsent(attempt, "CREATED");
                 return snapshot(attempt);
             }
+            if (financialResources.containsKey(path)) return financialResources.get(path);
+            if (path.startsWith("/v2/payments/captures/")) {
+                String capture=path.substring(path.lastIndexOf('/')+1);
+                String attempt=checkoutAmounts.keySet().stream().filter(id -> captureId(id).equals(capture)).findFirst().orElseThrow();
+                return json.valueToTree(Map.of("id",capture,"status",captureStates.getOrDefault(attempt,"COMPLETED"),
+                    "amount",Map.of("value",checkoutAmounts.get(attempt),"currency_code","USD"),"final_capture",true,
+                    "payee",Map.of("merchant_id","FIXTUREMERCHANT"),"supplementary_data",Map.of("related_ids",Map.of("order_id",orderId(attempt))),
+                    "create_time","2026-11-11T00:00:00Z","update_time","2026-11-12T01:00:00Z"));
+            }
             String attempt = path.split("/")[4];
             if (path.endsWith("/capture")) {
                 captureKeys.put(attempt, headers.get("PayPal-Request-Id"));
@@ -478,7 +647,7 @@ class DistributionCheckoutHttpTest {
             String status = state.get(attempt);
             var amount = Map.of("value", checkoutAmounts.get(attempt), "currency_code", "USD");
             List<?> captures = "COMPLETED".equals(status)
-                    ? List.of(Map.of("id", captureId(attempt), "status", "COMPLETED", "amount", amount)) : List.of();
+                    ? List.of(Map.of("id", captureId(attempt), "status", captureStates.getOrDefault(attempt,"COMPLETED"), "amount", amount)) : List.of();
             return json.valueToTree(Map.of("id", orderId(attempt), "status", status,
                     "purchase_units", List.of(Map.of("custom_id", "dp" + attempt, "amount", amount,
                             "payee", Map.of("merchant_id", "FIXTUREMERCHANT"), "payments", Map.of("captures", captures))),

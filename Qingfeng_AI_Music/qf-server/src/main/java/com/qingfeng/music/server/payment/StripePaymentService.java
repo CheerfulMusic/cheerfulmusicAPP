@@ -49,6 +49,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     void releaseAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
         this.releaseAttempts = attempts;
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<DistributionFinancialEvents> releaseFunds;
     private java.time.Clock reconciliationClock=java.time.Clock.systemUTC();
     @Value("${qingfeng.stripe.initial-reconcile-delay-seconds:0}") private int initialReconcileDelaySeconds;
     @Value("${qingfeng.stripe.enabled:false}") private boolean enabled;
@@ -425,8 +427,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             else if ("invoice.paid".equals(kind) && memberships != null) result=memberships.verifyInvoice(resource);
             else if (kind.startsWith("checkout.session.")) result=reconcileSession(kind,resource,delivery.eventId());
             else if (kind.startsWith("payment_intent.")) result=reconcileDistributionQr(resource);
-            else if (kind.startsWith("refund.")) result=reconcileRefund(resource);
-            else if (kind.startsWith("charge.dispute.")) result=reconcileDispute(resource);
+            else if (kind.startsWith("refund.")) result=reconcileRefund(kind, resource);
+            else if (kind.startsWith("charge.dispute.")) result=reconcileDispute(kind, resource);
             else throw new IllegalStateException("Unsupported Stripe event");
             if(result==null||!result.verified()||result.evidenceId()==null||result.evidenceId().isBlank()||result.apply()==null||result.ownerId()==null||result.ownerId().isBlank())throw new IllegalStateException("AUTHORITATIVE_STATE_UNKNOWN");
             if(result.pending())inbox.waitForProvider(delivery,result.ownerId(),result.apply(),result.evidenceId());
@@ -459,7 +461,14 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             // explicit evidence review rather than manufacture that missing snapshot.
             enqueueOrderReconciliation(row,false);
         }
-        if (memberships != null) memberships.reconcileDue(invoice -> recordPointer("membership-invoice-"+UUID.nameUUIDFromBytes(invoice.getBytes(java.nio.charset.StandardCharsets.UTF_8)),"invoice.paid",invoice));
+        if (memberships != null) {
+            memberships.reconcileDue(invoice -> {
+                // A completed pre-migration grant does not prove the invoice has a financial binding.
+                String prefix = memberships.financialTrackingInstalled() ? "membership-funding-invoice-" : "membership-invoice-";
+                var key = UUID.nameUUIDFromBytes(invoice.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                recordPointer(prefix + key, "invoice.paid", invoice);
+            });
+        }
     }
     private static String orderReconcileId(String order){return "reconcile-order-"+order;}
     private void enqueueOrderReconciliation(Map<String,Object> row,boolean originalScope){
@@ -698,7 +707,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         return new Resolution(false,null,null);
     }
 
-    private Resolution reconcileRefund(String refundId) {
+    private Resolution reconcileRefund(String kind, String refundId) {
         JsonNode refund=gateway.retrieveRefund(refundId);
         if (!refundId.equals(text(refund.path("id")))) throw new IllegalStateException("Stripe refund identity mismatch");
         String refundStatus=text(refund.path("status"));
@@ -716,7 +725,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             var distributionRefund = distributionPayments.reconcileRefund(refund, intent);
             if (distributionRefund != null) return distributionRefund;
         }
-        var row=paymentByIntent(intent);
+        var row=findPaymentByIntent(intent);
+        if (row == null) return reconcileMembershipFunds(kind, refund, intent);
         long amount=exactInteger(refund.path("amount"));
         String currency=text(refund.path("currency")).toUpperCase(Locale.ROOT);
         if (amount<=0||!currency.equals(row.get("currency"))) throw new IllegalStateException("Stripe refund amount/currency mismatch");
@@ -745,7 +755,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         return new Resolution(true,"stripe-refund:"+refundId,()->fencedLedger().paymentRefund("STRIPE",gateway.merchantId(),gateway.environment(),refundId,owner,orderId,paymentIntent,amount,currency),owner);
     }
 
-    private Resolution reconcileDispute(String disputeId) {
+    private Resolution reconcileDispute(String kind, String disputeId) {
         JsonNode dispute=gateway.retrieveDispute(disputeId);
         if (!disputeId.equals(text(dispute.path("id")))) throw new IllegalStateException("Stripe dispute identity mismatch");
         String intent=idOf(dispute.path("payment_intent"));
@@ -754,7 +764,13 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             if (charge.isBlank()) throw new IllegalStateException("Stripe dispute payment identity missing");
             intent=idOf(gateway.retrieveCharge(charge).path("payment_intent"));
         }
-        var row=paymentByIntent(intent);
+        var release = releaseFunds == null ? null : releaseFunds.getIfAvailable();
+        if (release != null) {
+            var result = release.stripeDispute(dispute, intent);
+            if (result != null) return result;
+        }
+        var row=findPaymentByIntent(intent);
+        if (row == null) return reconcileMembershipFunds(kind, dispute, intent);
         long amount=exactInteger(dispute.path("amount"));
         String currency=text(dispute.path("currency")).toUpperCase(Locale.ROOT);
         if (amount<=0||!currency.equals(row.get("currency"))) throw new IllegalStateException("Stripe dispute amount/currency mismatch");
@@ -911,11 +927,20 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         return result<=exactInteger(dispute.path("amount"))?result:null;
     }
 
-    private Map<String,Object> paymentByIntent(String intent) {
+    private Map<String,Object> findPaymentByIntent(String intent) {
         if (intent==null||intent.isBlank()) throw new IllegalStateException("Stripe PaymentIntent unresolved");
         var rows=db.queryForList("SELECT * FROM payment_order WHERE provider=? AND provider_capture_id=?",gateway.provider(),intent);
+        if (rows.isEmpty()) return null;
         if (rows.size()!=1||!"PAID".equals(rows.get(0).get("status"))) throw new IllegalStateException("Stripe payment order unresolved");
         return rows.get(0);
+    }
+
+    private Resolution reconcileMembershipFunds(String kind, JsonNode resource, String intent) {
+        if (memberships != null) {
+            var result = memberships.verifyFinancial(kind, resource, intent);
+            if (result != null) return result;
+        }
+        throw new IllegalStateException("Stripe payment order unresolved");
     }
 
     private void settleIfPaid(String orderId,String sessionId,JsonNode session) {

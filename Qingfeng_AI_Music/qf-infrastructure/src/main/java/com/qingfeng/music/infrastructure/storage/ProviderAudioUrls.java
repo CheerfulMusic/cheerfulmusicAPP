@@ -6,6 +6,10 @@ import java.util.LinkedHashMap;
 
 /** 仅供已认证的供应商查询适配器登记结果；不向Web层提供登记入口。 */
 public final class ProviderAudioUrls {
+    public static boolean isAceDownload(URI uri) {
+        return "https".equalsIgnoreCase(uri.getScheme()) && "api.acemusic.ai".equalsIgnoreCase(uri.getRawAuthority())
+            && uri.getRawPath().matches("/v1/dl/[A-Za-z0-9._~-]+") && uri.getRawQuery()==null && uri.getFragment()==null;
+    }
     private final LinkedHashMap<String,Instant> approved=new LinkedHashMap<>();
     public synchronized void approve(String value) {
         URI uri=URI.create(value);

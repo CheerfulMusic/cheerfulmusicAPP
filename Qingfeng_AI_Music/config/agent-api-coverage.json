@@ -1264,6 +1264,21 @@
       ]
     },
     {
+      "controller": "MembershipFinanceController",
+      "source": "com/qingfeng/music/server/operations/MembershipFinanceController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/membership-payment-reviews\")",
+        "@GetMapping",
+        "@GetMapping(\"/{invoice}/history\")",
+        "@PutMapping(\"/{invoice}\")"
+      ],
+      "mode": "protocol",
+      "flows": [
+        "staff-only list of pending and previously reviewed membership payment cases",
+        "append-only review notes with expected financial revision and per-action finance permissions; MembershipFinanceControllerTest"
+      ]
+    },
+    {
       "controller": "UserEntitlementController",
       "source": "com/qingfeng/music/server/operations/UserEntitlementController.java",
       "mappingDeclarations": [
