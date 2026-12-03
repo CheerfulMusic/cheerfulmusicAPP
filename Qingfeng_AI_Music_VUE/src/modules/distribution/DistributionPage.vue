@@ -9,7 +9,7 @@ import DistributionDraft from './DistributionDraft.vue'
 import DistributionAgreement from './DistributionAgreement.vue'
 import { embedsServiceAgreement } from './service-agreement'
 import NavIcon from '../../shared/ui/NavIcon.vue'
-import { domesticPlatforms, overseasPlatforms } from './platforms'
+import { overseasPlatforms } from './platforms'
 import PlatformMark from './PlatformMark.vue'
 import { readAccountRecordings, readAccountWorkRecordings } from './account-recordings'
 import {
@@ -83,14 +83,7 @@ const requestStorageKey = computed(() => 'qingfeng.distribution.pending-checkout
   + (distributionLocalAcceptance.value ? '.acceptance' : distributionLocalBackend ? '.local-backend' : ''))
 
 const intake = computed(() => screen.value === 'apply' && step.value < 2)
-const platformGroups = computed(() => {
-  const offers = catalog.value?.platforms ?? []
-  const offersById = new Map(offers.map(offer => [offer.id, offer]))
-  return [
-    { title: c('国内平台', 'China platforms'), offers: domesticPlatforms.flatMap(id => offersById.get(id) ?? []) },
-    { title: c('海外平台', 'International platforms'), offers: overseasPlatforms.flatMap(id => offersById.get(id) ?? []) },
-  ].filter(group => group.offers.length)
-})
+const availableOffers = computed(() => catalog.value?.platforms ?? [])
 
 const currentSong = computed(() => order.value?.recording ?? selected.value)
 const selectedOffers = computed(() => order.value?.platforms ?? catalog.value?.platforms.filter(row => platforms.value.includes(row.id)) ?? [])
@@ -741,16 +734,13 @@ function eventName(type: string) {
           <p v-if="!catalog.platforms.length" class="distribution-subtitle" role="status">
             {{ c('目前没有开放的发行渠道。已有订单仍可在「我的发行」查看。', 'No distribution platforms are currently available. Existing orders are still in My releases.') }}
           </p>
-          <fieldset v-for="group in platformGroups" :key="group.title" class="distribution-platform-group">
-            <legend>{{ group.title }}</legend>
-            <div class="distribution-platforms">
-              <label v-for="row in group.offers" :key="row.id" class="distribution-platform">
-                <PlatformMark :id="row.id"/>
-                <span><strong>{{ platformLabel(row.id) }}</strong><small>{{ checkoutMoney(...listedPrice(row)) }}</small></span>
-                <input v-model="platforms" type="checkbox" :value="row.id">
-              </label>
-            </div>
-          </fieldset>
+          <div class="distribution-platforms">
+            <label v-for="row in availableOffers" :key="row.id" class="distribution-platform">
+              <PlatformMark :id="row.id"/>
+              <span><strong>{{ platformLabel(row.id) }}</strong><small>{{ checkoutMoney(...listedPrice(row)) }}</small></span>
+              <input v-model="platforms" type="checkbox" :value="row.id">
+            </label>
+          </div>
           <button type="button" class="distribution-back-to-songs" @click="advance(0)">
             <NavIcon name="arrow"/> {{ c('返回选曲', 'Back to songs') }}
           </button>
@@ -888,10 +878,10 @@ function eventName(type: string) {
           </template>
         </aside>
       </div>
-      <div v-if="step === 0 && platformGroups.length" class="distribution-supported">
+      <div v-if="step === 0 && availableOffers.length" class="distribution-supported">
         <strong>{{ c('支持平台', 'Supported platforms') }}</strong>
         <ul>
-          <li v-for="offer in platformGroups.flatMap(group => group.offers)" :key="offer.id">
+          <li v-for="offer in availableOffers" :key="offer.id">
             <PlatformMark :id="offer.id"/> {{ platformLabel(offer.id) }}
           </li>
         </ul>

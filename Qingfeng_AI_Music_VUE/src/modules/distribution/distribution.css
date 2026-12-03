@@ -221,21 +221,6 @@
 .distribution-duration { color: var(--release-muted); font-size: clamp(12px, 1.2vw, 16px); font-variant-numeric: tabular-nums; }
 .distribution-intake .distribution-play { width: 38px; height: 38px; justify-self: end; }
 
-.distribution-platform-group { border: 0; margin: 20px 0 0; padding: 0; min-inline-size: 0; }
-.distribution-platform-group legend {
-  padding: 0 0 0 12px;
-  position: relative;
-  font-weight: 750;
-  font-size: clamp(16px, 1.65vw, 23px);
-}
-.distribution-platform-group legend::before {
-  content: '';
-  position: absolute;
-  inset: 4px auto 4px 0;
-  width: 4px;
-  border-radius: 2px;
-  background: var(--release-red);
-}
 .distribution-intake .distribution-platforms { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 11px 0 0; gap: 10px; }
 .distribution-intake .distribution-platform {
   grid-template-columns: 35px minmax(0, 1fr) 16px;
