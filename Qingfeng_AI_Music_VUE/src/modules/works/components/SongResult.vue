@@ -12,6 +12,7 @@ import SyncedLyrics from './SyncedLyrics.vue'
 import type { EditHint } from '../model/section-edit'
 import { songVersionTitle } from '../model/song-title'
 import { awaitingFinalization } from '../model/song-finalization'
+import { distributionFormal, distributionPublicEntry, distributionServerPreview } from '../../distribution/api'
 const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
 const emit=defineEmits<{gift:[];premium:[];publish:[];replacePublication:[];regenerate:[];cover:[];edit:[hint?:EditHint];finalize:[];unsaved:[dirty:boolean]}>()
 const player=usePlayer()
@@ -37,6 +38,8 @@ watch(() => props.asset.id, () => {
 })
 const versionTitle = computed(() => songVersionTitle(props.title, props.version))
 const draft = computed(() => awaitingFinalization(props.asset))
+const distributionEntry = computed(() => distributionPublicEntry && (distributionFormal || distributionServerPreview)
+  && props.asset.origin === 'GENERATED' && props.asset.byteSize > 0)
 async function withMusicAccess(action: () => void) {
   const assetId = props.asset.id
   if (await allowMusicAdjustment() && props.asset.id === assetId) action()
@@ -138,8 +141,14 @@ async function saveTitle() {
           <button v-else class="button" type="button" @click="$emit('gift')">{{ t('分享歌曲') }}</button>
           <button class="button secondary premium-studio-entry" type="button" aria-haspopup="dialog" @click="$emit('premium')">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v7m0 4v7M12 3v12m0 4v2M19 3v2m0 4v12M2 10h6v4H2zm7 5h6v4H9zm7-10h6v4h-6z"/></svg>
-            <span>{{ t('定制化音乐制作') }}</span>
+            <span>{{ t('定制音乐') }}</span>
           </button>
+          <template v-if="distributionEntry">
+            <button v-if="draft" class="button secondary song-distribution-entry" type="button" disabled
+              :title="t('请先确认这个歌曲版本定稿。')">{{ t('全球发行') }}</button>
+            <RouterLink v-else class="button secondary song-distribution-entry"
+              :to="{ name: 'distribution', query: { work: work.id, asset: asset.id } }">{{ t('全球发行') }}</RouterLink>
+          </template>
         </div>
         <div class="song-secondary-actions">
           <button class="button secondary" type="button" :disabled="busy && (pending || checking || !memberMusicLocked)" @click="adjustMusic">{{ t(pending ? '查看生成进度' : checking ? '核对生成进度' : asset.finalizedTitle ? (hasContinuation ? '打开新版草稿' : '基于此版本新建草稿') : asset.origin==='GENERATED' ? '调整音乐' : '重新制作一首') }}</button>
@@ -166,6 +175,7 @@ async function saveTitle() {
 <style scoped>
 .song-actions { display: grid; gap: 10px; margin: 22px 0 10px; }
 .song-primary-actions, .song-secondary-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.song-primary-actions > .button { padding-inline: 14px; white-space: nowrap; }
 .song-more-actions { position: relative; }
 .song-more-actions summary { gap: 6px; list-style: none; cursor: pointer; }
 .song-more-actions summary::-webkit-details-marker { display: none; }

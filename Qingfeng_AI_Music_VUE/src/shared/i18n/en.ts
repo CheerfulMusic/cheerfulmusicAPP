@@ -685,6 +685,7 @@ export const english: Record<string, string> = {
   "全球音乐发行": "Worldwide music distribution",
   "真人视频拍摄": "Live-action video production",
   "定制化音乐制作": "Custom music production",
+  "定制音乐": "Custom music",
   "你的歌诞生了": "Your song is here",
   "AI原创歌曲": "AI original",
   "我的音乐作品": "My song",
