@@ -11,6 +11,9 @@
   const friendTitle = titleMeta.dataset.songCredit || timelineTitle
   const wechat = /MicroMessenger|WindowsWechat|MacWechat|\bWeChat\//i.test(navigator.userAgent)
   const windowsWechat = wechat && /Windows NT|WindowsWechat/i.test(navigator.userAgent)
+  const tablet = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1
+  const harmonyPc = /\b(?:OpenHarmony|HarmonyOS|ArkWeb)\b/i.test(navigator.userAgent) && /\bPC\b/i.test(navigator.userAgent)
+  const desktopBrowser = !wechat && !tablet && (harmonyPc || !/Android|iPhone|iPad|iPod|Mobile|Phone|Tablet/i.test(navigator.userAgent))
   const shareSheet = byId('share-sheet')
   const status = byId('status')
   const guide = byId('wechat-guide'), qr = byId('wechat-qr')
@@ -21,7 +24,7 @@
   const handoff = desktopDraft && typeof window.cheerfulWechat?.draft === 'function' ? window.cheerfulWechat : undefined
   const friendData = { title: friendTitle, url: wechatUrl, text: wechatDescription }
   const timelineData = { ...friendData, title: timelineTitle }
-  const clientMode = destination => !wechat && handoff?.mode(destination) === 'client'
+  const clientMode = destination => !wechat && !desktopBrowser && handoff?.mode(destination) === 'client'
   const timelineHint = byId('timeline-menu-hint')
   const clientHint = handoff?.isWindows ? '发网页卡片' : '打开微信'
   if (clientMode('friend')) {
@@ -134,7 +137,8 @@
       if (request !== qrRequest) return
       qr.src = data
       qr.hidden = false
-      feedback.textContent = windowsHandoff ? '也可用手机微信扫码打开歌曲。' : '同一部手机上可截图，再从微信扫一扫的相册打开。'
+      feedback.textContent = windowsHandoff ? '也可用手机微信扫码打开歌曲。'
+        : desktopBrowser ? '' : '同一部手机上可截图，再从微信扫一扫的相册打开。'
     } catch {
       if (request === qrRequest) feedback.textContent = '二维码暂时无法生成，可重新点选分享方式。'
     }
