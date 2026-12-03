@@ -91,3 +91,15 @@ it('offers device rendering on a slow server and keeps its result after the serv
   await settle()
   expect(wrapper.get('video').attributes('src')).toBe('blob:local-video')
 })
+
+it('renders the full song from its start for YouTube without changing the short-clip default', async () => {
+  api.create.mockResolvedValue({ id: 'job', state: 'READY' })
+  wrapper = mount(ShareVideoComposer, {
+    props: { ...props, target: 'youtube', youtubeAccount: { enabled: true, channelId: null, channelTitle: null } },
+  })
+  await settle()
+  expect(api.lyrics).not.toHaveBeenCalled()
+  expect(api.create).toHaveBeenCalledWith('work', 'asset', 0, true)
+  expect(wrapper.get('video').attributes('src')).toBe('/clip/file')
+  expect(wrapper.text()).toContain('连接 YouTube 频道')
+})

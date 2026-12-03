@@ -14,10 +14,11 @@ import { internationalShareChannels, internationalAppShareRoute, internationalSh
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
 import ShareVideoComposer from './ShareVideoComposer.vue'
+import { youtubeAccount, type YoutubeAccount } from '../api/youtube'
 import WechatSelfCard from './WechatSelfCard.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 
-const props = defineProps<{ open: boolean; workId: string; revision: Revision | null; asset: AudioAsset | null; coverId?: string | null; workTitle?: string; loadError?: string }>()
+const props = defineProps<{ open: boolean; workId: string; revision: Revision | null; asset: AudioAsset | null; coverId?: string | null; workTitle?: string; loadError?: string; youtubeResume?: string }>()
 const emit = defineEmits<{ created: []; revoked: []; close: []; retry: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const fallbackOpen = ref(false)
@@ -50,6 +51,7 @@ const xPlayerLink = computed(() => {
 function localizedSongLink(address: string) {
   return english.value && address ? address + '?lang=en' : address
 }
+const youtubeConnection = ref<YoutubeAccount>()
 const youtubeOpen = ref(false), youtubeInput = ref<HTMLInputElement>()
 const youtubeCopyStatus = ref<'copied' | 'manual'>()
 const brandLogo = '/brand/logo-symbol.svg'
@@ -278,6 +280,23 @@ watch([() => props.open, context], async ([open]) => {
   }
   await prepareOpenedShare()
 }, { immediate: true, flush: 'sync' })
+watch(() => props.open, (open, _, onCleanup) => {
+  youtubeConnection.value = undefined
+  if (!open || platform.kind !== 'web' || insideWechat) return
+  let active = true
+  onCleanup(() => { active = false })
+  void youtubeAccount().then(account => {
+    if (active && account.enabled) youtubeConnection.value = account
+  }).catch(() => { /* The regular YouTube upload link is available without integration. */ })
+}, { immediate: true })
+watch([() => props.open, () => props.youtubeResume, youtubeConnection, song], ([open, resume, account, card]) => {
+  if (!open || !resume || !account?.enabled || !card || videoMode.value) return
+  openVideoMode()
+  videoTarget.value = 'youtube'
+})
+function clearYoutubeConnection() {
+  youtubeConnection.value = { enabled: true, channelId: null, channelTitle: null }
+}
 function closeDialog() {
   const element = dialog.value
   if (!element?.hasAttribute('open')) return
@@ -462,6 +481,14 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
   if (!checkLink()) { event.preventDefault(); return }
   if (channel.id === 'wechat') {
     void chooseWechat(event)
+    return
+  }
+  if (channel.id === 'youtube' && youtubeConnection.value?.enabled) {
+    event.preventDefault()
+    if (!videoMode.value) openVideoMode()
+    else clearDestination()
+    videoTarget.value = 'youtube'
+    void nextTick(() => videoComposer.value?.focusControls())
     return
   }
   clearDestination()
@@ -780,8 +807,9 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           </a>
         </p>
         <ShareVideoComposer v-if="videoMode && asset && track" id="share-video-composer"
-          :key="song.songId" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
-          :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat" />
+          :key="song.songId + (videoTarget === 'youtube' && youtubeConnection?.enabled ? ':youtube' : '')" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
+          :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
+          :youtube-account="youtubeConnection" :youtube-resume="youtubeResume" @youtube-disconnected="clearYoutubeConnection" />
         <button v-if="(canUseMobileShareSheet || desktopWechatClient) && wechatAction !== 'qr'" class="wechat-qr-entry"
           type="button" :disabled="sharing" @click="showWechatGuide">{{ t('微信扫码发送歌曲卡片') }}</button>
         <div v-if="youtubeOpen" class="destination-guide youtube-share-guide">

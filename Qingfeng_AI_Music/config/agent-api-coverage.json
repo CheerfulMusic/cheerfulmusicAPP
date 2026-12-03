@@ -802,6 +802,8 @@
         "@PostMapping(\"/{asset}/video\")",
         "@GetMapping(\"/{asset}/video/{video}\")",
         "@GetMapping(\"/{asset}/video/{video}/file\")",
+        "@PostMapping(\"/{asset}/video/{video}/youtube\")",
+        "@GetMapping(\"/{asset}/video/{video}/youtube\")",
         "@GetMapping(\"/{asset}\")",
         "@DeleteMapping(\"/{asset}\")",
         "@DeleteMapping"
@@ -809,7 +811,8 @@
       "mode": "tool",
       "flows": [
         "share",
-        "revoke_share"
+        "revoke_share",
+        "Creator confirms YouTube upload and checks its status in the share panel"
       ]
     },
     {
@@ -1175,6 +1178,22 @@
       "mode": "native",
       "flows": [
         "open_feature:gift"
+      ]
+    },
+    {
+      "controller": "YoutubeAccountController",
+      "source": "com/qingfeng/music/server/web/app/YoutubeAccountController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/youtube\")",
+        "@GetMapping(\"/account\")",
+        "@PostMapping(\"/authorize\")",
+        "@GetMapping(\"/callback\")",
+        "@PostMapping(\"/disconnect\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "Creator connects or disconnects their YouTube channel from the share panel",
+        "Google OAuth callback consumes owner-bound state"
       ]
     },
     {

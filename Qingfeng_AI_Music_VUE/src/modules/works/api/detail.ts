@@ -138,8 +138,8 @@ export const createShare = (work: string, assetId: string, revisionId?: string, 
 const versionSharesPath = (work: string, asset: string) => `app/works/${encodeURIComponent(work)}/shares/${encodeURIComponent(asset)}`
 export const getSongShareStatus = (work: string, asset: string) => call<SongShareStatus>(versionSharesPath(work, asset))
 export interface SongShareVideoStatus { id: string; state: 'PENDING' | 'READY' | 'FAILED' | 'MISSING' }
-export const createSongShareVideo = (work: string, asset: string, startMillis: number) =>
-  call<SongShareVideoStatus>(versionSharesPath(work, asset) + '/video', 'POST', { startMillis })
+export const createSongShareVideo = (work: string, asset: string, startMillis: number, full = false) =>
+  call<SongShareVideoStatus>(versionSharesPath(work, asset) + '/video', 'POST', { startMillis, ...(full ? { full } : {}) })
 export const getSongShareVideo = (work: string, asset: string, id: string) =>
   call<SongShareVideoStatus>(versionSharesPath(work, asset) + '/video/' + encodeURIComponent(id))
 export const songShareVideoFile = (work: string, asset: string, id: string) =>

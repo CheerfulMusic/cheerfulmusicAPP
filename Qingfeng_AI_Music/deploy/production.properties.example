@@ -101,3 +101,10 @@ qingfeng.agent.retrieval.scheduler-enabled=false
 # qingfeng.image-review.aliyun.cover-service=baselineCheck
 # qingfeng.image-review.aliyun.access-key-id=
 # qingfeng.image-review.aliyun.access-key-secret=
+
+# Optional YouTube upload. Requires Redis shared authentication state and a separate Google OAuth web client.
+# Register this exact callback URL in Google Cloud. Store the OAuth secret only in private configuration.
+# qingfeng.sharing.youtube.enabled=false
+# qingfeng.sharing.youtube.client-id=
+# qingfeng.sharing.youtube.client-secret=
+# qingfeng.sharing.youtube.redirect-uri=https://cheerfulmusic.com/api/app/youtube/callback
