@@ -1,0 +1,5 @@
+__pycache__/
+synthetic-tmp/
+*.sqlite
+*.sqlite-*
+*.dispatch.lock
