@@ -56,6 +56,7 @@ class MembershipCreditPeriodsTest {
         db.execute("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql")).execute(ds);
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),
+            new ClassPathResource("db/migration/V75__stripe_membership_payment.sql"),
             new ClassPathResource("db/migration/V14__google_identity.sql")).execute(ds);
         db.execute("CREATE TABLE creator_oidc_identity(creator_id VARCHAR(36))");
         db.execute("CREATE TABLE creator_authing_identity(creator_id VARCHAR(36))");
@@ -439,6 +440,32 @@ class MembershipCreditPeriodsTest {
 
     @Test void stripeSubscriptionLifecycle() {
         new StripeMembershipScenario(db,ledger).exercise();
+    }
+
+    @Test void provesHistoricalRefundsAndKeepsTheIndependentAddOnAndRenewal() {
+        new StripeMembershipScenario(db,ledger).refundLifecycle();
+    }
+
+    @Test void resolvesOutOfOrderDisputesAndRequiresEvidenceToRestoreAWithdrawal() {
+        new StripeMembershipScenario(db,ledger).disputeLifecycle();
+    }
+
+    @Test void aFullyRefundedChargeDoesNotActivateAnInvoiceDeliveredLater() {
+        new StripeMembershipScenario(db,ledger).refundBeforeInvoice();
+    }
+
+    @Test void paidRenewalsStillOpenOnThePreviousMembershipSchema() {
+        db.execute("DROP TABLE stripe_membership_payment_review");
+        db.execute("DROP TABLE stripe_membership_payment");
+        new StripeMembershipScenario(db,ledger).exercise();
+    }
+
+    @Test void aDisputeWonBeforeAnyLossDoesNotLoseRightsAfterAStaleSnapshot() {
+        new StripeMembershipScenario(db,ledger).earlyWinDoesNotBecomeLateLoss();
+    }
+
+    @Test void scansACancelledUnexpiredLegacyPeriodUntilItsOwnPaymentIsBound() {
+        new StripeMembershipScenario(db,ledger).backfillAfterCancellation();
     }
 
     @Test void expiryAppliesToAllSourcesEvenWithoutWorker() {

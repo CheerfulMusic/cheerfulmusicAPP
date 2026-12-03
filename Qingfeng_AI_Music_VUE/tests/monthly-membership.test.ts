@@ -63,6 +63,19 @@ const pending = {available: true, plan: 'basic', status: 'open', pendingCheckout
 const cancelButton = (root: Element) => Array.from(root.querySelectorAll('button'))
   .find(button => /^(取消订单|Cancel order)$/.test(button.textContent?.trim() ?? ''))
 
+it('shows the next eligible start without opening checkout or implying paid benefits', async () => {
+  request.mockResolvedValue({available: true, plans, nextPurchaseAt: '2027-09-02T12:00:00Z'})
+  const root = document.createElement('div')
+  const app = createApp(MonthlyMembership)
+  app.mount(root)
+  await settle()
+  expect(root.querySelector('[role="status"]')?.textContent).toMatch(/可开通时间|start a new membership period/)
+  expect(root.querySelector('[role="status"]')?.textContent).toContain('2027')
+  expect(root.querySelector('.monthly-plans')).toBeNull()
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  app.unmount()
+})
+
 it('cancels the displayed unpaid checkout once and makes all three plans selectable again', async () => {
   request.mockResolvedValueOnce(pending)
   let resolveCancellation!: (result: unknown) => void

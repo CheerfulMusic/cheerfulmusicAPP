@@ -2,6 +2,7 @@ import { publicSongMediaUrl } from './model'
 import { sessionExpiredEvent } from './session-activity'
 import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
 import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
+import type { MembershipFinancePage, MembershipFinanceReview } from './model'
 import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, PendingTextReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, SongUploadProgress, Track, Version } from './model'
 
 export class RequestError extends Error {
@@ -69,6 +70,8 @@ export function serverClient(): OperationsClient {
   const delivery = (id: string, platform: string) => order(id) + '/platforms/' + encodeURIComponent(platform)
   const distributionPayment = (id: string) => '/distribution/payments/' + encodeURIComponent(id)
   const refundRequest = (id: string, refundId: string) => distributionPayment(id) + '/refunds/' + encodeURIComponent(refundId)
+  const membershipReviews = '/membership-payment-reviews'
+  const membershipReview = (invoice: string) => membershipReviews + '/' + encodeURIComponent(invoice)
   const metric = (source: string, id: string) => '/song-metrics/' + source + '/' + encodeURIComponent(id)
   const review = (id: string) => '/image-reviews/' + encodeURIComponent(id)
   const librarySong = (id: string) => '/catalog/library/' + encodeURIComponent(id)
@@ -226,6 +229,13 @@ export function serverClient(): OperationsClient {
       request: (id, platform, reason, claimOnly) => call<DistributionFinance>(distributionPayment(id) + '/refunds', 'POST', { platform, reason, claimOnly }),
       review: (id, refundId, approve, note, receiptId) => call<DistributionFinance>(refundRequest(id, refundId) + '/review', 'PUT', { approve, note, receiptId }),
       confirm: (id, refundId, receiptId, simulate) => call<DistributionFinance>(refundRequest(id, refundId) + '/receipt', 'PUT', { receiptId, simulate }),
+    },
+    membershipFinance: {
+      list: (page, reviewed) => call<MembershipFinancePage>(membershipReviews + '?' + new URLSearchParams({
+        page: String(page), reviewed: String(reviewed),
+      })),
+      history: invoice => call<MembershipFinanceReview[]>(membershipReview(invoice) + '/history'),
+      review: (invoice, revision, note) => call<void>(membershipReview(invoice), 'PUT', { revision, note }),
     },
     failedDeliveries: page => call<FailedDeliveryPage>('/distribution/failed-deliveries?page=' + page),
     paymentTodos: () => call<PaymentTodos>('/distribution/payment-todos'),

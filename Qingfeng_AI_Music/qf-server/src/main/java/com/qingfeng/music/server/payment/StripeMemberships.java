@@ -31,6 +31,8 @@ final class StripeMemberships {
     private final com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts gifts;
     @Value("${qingfeng.stripe.memberships.enabled:false}") private boolean selling;
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeMemberships.class);
+    private static final int MEMBERSHIP_BACKFILL_PAGE = 10;
+    private String lastBackfillInvoice = "";
 
     StripeMemberships(JdbcTemplate db, TransactionTemplate tx, StripeCheckoutGateway gateway,
                       CreditsLedger ledger, Environment env) {
@@ -44,6 +46,16 @@ final class StripeMemberships {
     private boolean available() {
         return selling && PLANS.stream().allMatch(plan -> price(plan).matches("price_[A-Za-z0-9]+"))
                 && PLANS.stream().map(this::price).distinct().count()==PLANS.size();
+    }
+
+    boolean financialTrackingInstalled() {
+        return ledger instanceof JdbcFencedCreditsLedger fenced && fenced.hasMembershipPeriods()
+                && fenced.membershipPeriods().funding().installed();
+    }
+
+    private StripeMembershipPayments payments() {
+        return new StripeMembershipPayments(db, tx, ((JdbcFencedCreditsLedger)ledger).membershipPeriods(),
+                gateway.merchantId(), gateway.environment());
     }
     private String user(CreatorPrincipal principal) {
         if (principal == null || principal.id() == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
@@ -118,8 +130,11 @@ final class StripeMemberships {
             if (a.subscription==null && Set.of("creating","open",CANCEL_REQUESTED).contains(a.state))
                 view.put("pendingCheckoutId",a.id);
         });
-        ((JdbcFencedCreditsLedger)ledger).membershipPeriods().active(owner).ifPresent(
-                period -> view.put("paidUntil",period.end().toString()));
+        var periods = ((JdbcFencedCreditsLedger)ledger).membershipPeriods();
+        var activePeriod = periods.active(owner);
+        activePeriod.ifPresent(period -> view.put("paidUntil",period.end().toString()));
+        if (activePeriod.isEmpty()) periods.nextNonOverlappingStart(owner).ifPresent(
+                start -> view.put("nextPurchaseAt", start.toString()));
         var until=gifts.effectiveUntil(owner,now,view.containsKey("paidUntil")?Instant.parse((String)view.get("paidUntil")):null);
         if(until!=null)view.put("paidUntil",until.toString());
         return view;
@@ -149,8 +164,9 @@ final class StripeMemberships {
                     throw new ResponseStatusException(HttpStatus.CONFLICT,"Membership checkout already exists");
                 return previous;
             }
-            if (((JdbcFencedCreditsLedger)ledger).membershipPeriods().active(owner).isPresent())
-                throw new ResponseStatusException(HttpStatus.CONFLICT,"Current paid period is still active");
+            var calendarEnd = ((JdbcFencedCreditsLedger)ledger).membershipPeriods().nextNonOverlappingStart(owner);
+            if (calendarEnd.isPresent())
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"A new membership period can start after " + calendarEnd.get());
             String id=UUID.randomUUID().toString();
             db.update("""
                 INSERT INTO stripe_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,
@@ -303,8 +319,10 @@ final class StripeMemberships {
                 && sub.path("livemode").asBoolean()==gateway.isLive());
     }
 
-    StripePaymentService.Resolution verifyInvoice(String id) {
-        var invoice=gateway.membershipInvoice(id);
+    private record PaidInvoice(Period period, StripeMembershipFunds.Payment payment, JsonNode charge) {}
+
+    /** The invoice, exact payment allocation and captured charge all identify the same period. */
+    private PaidInvoice readPaidInvoice(String id, JsonNode invoice) {
         check(id.equals(str(invoice,"id")));
         var parent=invoice.path("parent").path("subscription_details");
         Attempt a=rows("id=?",attempt(parent)).stream().findFirst().orElseThrow();
@@ -322,8 +340,90 @@ final class StripeMemberships {
         check(intentId.equals(str(intent,"id")));
         Period period=paidPeriod(invoice,payment,intent,a.id,a.subscription,a.customer,a.price,a.plan,a.amount,a.credits,
                 gateway.merchantId()+":"+gateway.environment()+":",gateway.isLive());
+        var charge = intent.path("latest_charge");
+        String chargeId = str(charge,"id");
+        check(chargeId.matches("ch_[A-Za-z0-9_]{1,125}"));
+        var original = new StripeMembershipFunds.Payment(period.invoice(), owner, a.customer, intentId, chargeId, a.amount);
+        new StripeMembershipFunds(gateway).verifyCharge(original, charge);
+        return new PaidInvoice(period, original, charge);
+    }
+
+    StripePaymentService.Resolution verifyInvoice(String id) {
+        var invoice = readPaidInvoice(id, gateway.membershipInvoice(id));
+        var p = invoice.payment();
+        var charge = invoice.charge();
+        boolean originalFundsIntact = charge.path("amount_refunded").asLong() == 0 && !charge.path("disputed").asBoolean();
+        if (!financialTrackingInstalled()) {
+            check(originalFundsIntact);
+            var periods = ((JdbcFencedCreditsLedger)ledger).membershipPeriods();
+            return new StripePaymentService.Resolution(true,"stripe-membership:"+id,
+                    () -> periods.open(p.owner(),invoice.period()),p.owner());
+        }
+        var store = payments();
+        var existing = store.find(p.intent());
+        if (existing != null) {
+            check(existing.payment().equals(p));
+            if (!originalFundsIntact || existing.unfunded() || existing.review() || !existing.evidence().disputes().isEmpty()
+                    || !existing.evidence().refunds().isEmpty()) {
+                var snapshot = new StripeMembershipFunds(gateway).inspect(p, gateway.retrieveCharge(p.charge()),
+                        existing.evidence(), "", charge);
+                return financialResolution(p, snapshot, () -> store.recordFinancial(existing, snapshot));
+            }
+            return new StripePaymentService.Resolution(true,"stripe-membership:"+id,()->{},p.owner());
+        }
+        var snapshot = originalFundsIntact
+                ? StripeMembershipFunds.Snapshot.funded()
+                : new StripeMembershipFunds(gateway).inspect(p, charge, StripeMembershipFunds.Evidence.empty(), "", charge);
         return new StripePaymentService.Resolution(true,"stripe-membership:"+id,
-                ()->((JdbcFencedCreditsLedger)ledger).membershipPeriods().open(owner,period),owner);
+                ()->store.recordInvoice(invoice.period(), p, snapshot, false),p.owner(),snapshot.pending());
+    }
+
+    /** Returns null for transactions that are not identifiable as membership invoices. */
+    StripePaymentService.Resolution verifyFinancial(String eventType, JsonNode resource, String intent) {
+        if (!financialTrackingInstalled()) return null;
+        check(intent.matches("pi_[A-Za-z0-9_]{1,125}") &&
+                (eventType.startsWith("refund.") || eventType.startsWith("charge.dispute.")));
+        var store = payments();
+        var existing = store.find(intent);
+        if (existing != null) {
+            var p = existing.payment();
+            check(p.intent().equals(intent) && p.charge().equals(StripeMembershipFunds.ref(resource.path("charge"))));
+            var snapshot = new StripeMembershipFunds(gateway).inspect(p, gateway.retrieveCharge(p.charge()),
+                    existing.evidence(), eventType, resource);
+            return financialResolution(p, snapshot, () -> store.recordFinancial(existing, snapshot));
+        }
+
+        // Older invoices and out-of-order callbacks can be recovered only from Stripe's authenticated invoice allocations.
+        var allocations = StripeMembershipFunds.entries(gateway.paidInvoicesForIntent(intent));
+        if (allocations.isEmpty()) return null;
+        if (allocations.size() != 1) throw new FinancialReview("MEMBERSHIP_INVOICE_ALLOCATION_AMBIGUOUS");
+        var allocation = allocations.get(0);
+        check("invoice_payment".equals(str(allocation, "object")) && intent.equals(paymentIntent(allocation))
+                && "paid".equals(str(allocation, "status")) && allocation.path("livemode").isBoolean()
+                && allocation.path("livemode").asBoolean() == gateway.isLive());
+        String id = str(allocation, "invoice");
+        check(id.matches("in_[A-Za-z0-9_]{1,125}"));
+        var original = gateway.membershipInvoice(id);
+        if (attempt(original.path("parent").path("subscription_details")).isBlank()) return null;
+        var invoice = readPaidInvoice(id, original);
+        var p = invoice.payment();
+        check(intent.equals(p.intent()) && p.charge().equals(StripeMembershipFunds.ref(resource.path("charge")))
+                && allocation.path("amount_paid").isIntegralNumber() && p.amount() == allocation.path("amount_paid").asLong(-1)
+                && "usd".equals(str(allocation, "currency")));
+        var snapshot = new StripeMembershipFunds(gateway).inspect(p, invoice.charge(),
+                StripeMembershipFunds.Evidence.empty(), eventType, resource);
+        return financialResolution(p, snapshot, () -> store.recordInvoice(invoice.period(), p, snapshot, true));
+    }
+
+    private StripePaymentService.Resolution financialResolution(StripeMembershipFunds.Payment p,
+                                                                StripeMembershipFunds.Snapshot snapshot, Runnable apply) {
+        String state = snapshot.unfunded() ? "unfunded" : snapshot.reviewRequired() ? "review" : "funded";
+        String evidence = "stripe-membership:" + p.intent() + ":" + state + ":" + snapshot.refundMinor() + ":" + snapshot.disputeStatus();
+        return new StripePaymentService.Resolution(true, evidence, apply, p.owner(), snapshot.pending());
+    }
+
+    static final class FinancialReview extends IllegalStateException {
+        FinancialReview(String reason) { super(reason); }
     }
 
     private static JsonNode only(JsonNode page) {
@@ -371,8 +471,8 @@ final class StripeMemberships {
             && amount==intent.path("amount_received").asLong(-1)
             && str(intent,"id").equals(str(charge,"payment_intent")) && "succeeded".equals(str(charge,"status"))
             && customer.equals(str(charge,"customer")) && amount==charge.path("amount_captured").asLong(-1)
-            && charge.path("amount_refunded").asLong(-1)==0 && charge.path("disputed").isBoolean()
-            && !charge.path("disputed").asBoolean());
+            && charge.path("amount_refunded").isIntegralNumber() && charge.path("amount_refunded").asLong(-1)>=0
+            && charge.path("amount_refunded").asLong(-1)<=amount && charge.path("disputed").isBoolean());
         for (var node:List.of(invoice,payment,intent,charge)) {
             check(node.path("livemode").isBoolean() && node.path("livemode").asBoolean()==live && "usd".equals(str(node,"currency")));
         }
@@ -392,6 +492,26 @@ final class StripeMemberships {
             try { refresh(a,enqueueInvoice); }
             catch (RuntimeException e) { log.warn("Membership reconciliation pending for {} ({})",a.id,e.getClass().getSimpleName()); }
         }
+        if (financialTrackingInstalled()) reconcileUnboundPeriods(enqueueInvoice);
+    }
+
+    private void reconcileUnboundPeriods(java.util.function.Consumer<String> enqueueInvoice) {
+        String prefix = gateway.merchantId()+":"+gateway.environment()+":";
+        var invoices = db.queryForList("""
+            SELECT p.invoice_ref FROM membership_period p
+            JOIN stripe_membership_checkout c ON c.owner_id=p.owner_id
+              AND p.subscription_ref=CONCAT(c.merchant,':',c.environment,':',c.subscription_id)
+            WHERE c.merchant=? AND c.environment=? AND p.ends_at>CURRENT_TIMESTAMP(6)
+              AND p.invoice_ref>? AND LEFT(p.invoice_ref,?)=?
+              AND NOT EXISTS (SELECT 1 FROM stripe_membership_payment f WHERE f.invoice_ref=p.invoice_ref)
+            ORDER BY p.invoice_ref LIMIT ?
+            """,String.class,gateway.merchantId(),gateway.environment(),lastBackfillInvoice,prefix.length(),prefix,MEMBERSHIP_BACKFILL_PAGE);
+        for (String value : invoices) {
+            lastBackfillInvoice = value;
+            String invoice = value.substring(prefix.length());
+            if (invoice.matches("in_[A-Za-z0-9_]{1,125}")) enqueueInvoice.accept(invoice);
+        }
+        if (invoices.size()<MEMBERSHIP_BACKFILL_PAGE) lastBackfillInvoice="";
     }
     private void refreshCheckout(Attempt a) {
         if (a.session!=null) {
@@ -440,11 +560,14 @@ final class StripeMemberships {
         var page=gateway.membershipInvoices(a.subscription,a.cursor);
         var data=page.path("data");
         check(data.isArray() && page.path("has_more").isBoolean());
+        var membershipPayments = financialTrackingInstalled() ? payments() : null;
         for (var summary:data) {
             String invoice=str(summary,"id");
             String scoped=gateway.merchantId()+":"+gateway.environment()+":"+invoice;
-            if (db.queryForList("SELECT invoice_ref FROM membership_period WHERE owner_id=? AND invoice_ref=?",a.owner,scoped).isEmpty())
-                enqueueInvoice.accept(invoice);
+            boolean delivered = membershipPayments == null
+                    ? !db.queryForList("SELECT invoice_ref FROM membership_period WHERE owner_id=? AND invoice_ref=?",a.owner,scoped).isEmpty()
+                    : membershipPayments.hasInvoice(a.owner,scoped);
+            if (!delivered) enqueueInvoice.accept(invoice);
         }
         boolean more=page.path("has_more").asBoolean();
         if (more) check(data.size()>0);
