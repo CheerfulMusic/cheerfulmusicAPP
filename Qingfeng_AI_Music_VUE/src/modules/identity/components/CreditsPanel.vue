@@ -201,14 +201,23 @@ async function resumeStripe(order: Order) {
   if (!creatorId) return
   busy.value = true; error.value = ''; orderNotice.value = ''
   try {
-    const result = await requestJson<{orderId:string;status:string;checkoutUrl?:string}>(`app/stripe/orders/${encodeURIComponent(order.orderId)}/resume`, 'POST', undefined, 60000)
+    const result = await requestJson<Pick<Order, 'orderId' | 'status'> & {checkoutUrl?:string}>(`app/stripe/orders/${encodeURIComponent(order.orderId)}/resume`, 'POST', undefined, 60000)
     if (creatorId !== currentCreatorId() || result.orderId !== order.orderId) throw new Error('Identity or order changed')
+    if (result.status === 'PAID' || result.status === 'CANCELLED' || result.status === 'FAILED') {
+      if (result.status === 'PAID') announceCreditsChanged()
+      await load()
+      if (currentCreatorId() === creatorId) {
+        orderNotice.value = result.status === 'PAID' ? '付款已确认。'
+          : result.status === 'CANCELLED' ? '订单已取消，原支付链接已关闭。' : '原订单支付失败。'
+      }
+      return
+    }
     if (result.checkoutUrl) { window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe')); return }
-    if (result.status === 'PAID') { announceCreditsChanged(); await load(); return }
-    orderNotice.value = '订单结果仍待核对，请勿重复付款。'
-  } catch { orderNotice.value = '暂时无法恢复支付，请稍后刷新并核对订单状态。' }
+    if (isPendingOrder(result.status)) orderNotice.value = '原订单仍在核对中，请勿重复付款。'
+  } catch {
+    if (currentCreatorId() === creatorId) orderNotice.value = '暂时无法恢复支付，请稍后刷新并核对订单状态。'
+  }
   finally { busy.value = false }
-  if (currentCreatorId() === creatorId) await load()
 }
 async function cancelStripe(order: Order) {
   if (isPreview || busy.value || order.provider !== 'stripe' || order.status !== 'PENDING') return

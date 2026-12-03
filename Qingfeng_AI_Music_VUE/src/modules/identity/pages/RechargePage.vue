@@ -306,6 +306,10 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
       window.location.assign(url)
       return
     }
+    if (action==='resume' && result.status && isPendingOrder(result.status)) {
+      recoveryMessage.value=en.value?'We are still checking the original order. Please do not pay again.':'原订单仍在核对中，请勿重复付款。'
+      return
+    }
     if (terminal) {
       rememberOrder(owner,order.orderId,'stripe',true)
       if (result.status==='PAID') announceCreditsChanged()
@@ -326,13 +330,14 @@ async function checkout() {
   try {
     const owner=currentCreatorId(), pack=purchase.value
     const periodRef = memberPackMode.value ? topupPeriod.value?.reference : undefined
-    const carryMessage = customQuote.value ? (en.value
-      ? ' Amounts below one whole credit accumulate within this subscription period and expire with it.'
-      : '不足 1 积分的金额将在本订阅周期内自动累计，到期清零。') : ''
+    const confirmation = customQuote.value ? (en.value
+      ? `Pay USD ${pack.amount}? Estimated credits: ${pack.credits}. When payment is confirmed, we recalculate using any leftover cents from this subscription period. Unused credits and leftover cents expire on ${periodDate.value}.`
+      : `确认支付 ${pack.amount} 美元？预计到账 ${pack.credits} 积分。付款确认时，将结合本期尚未折算为积分的金额重新计算。未使用积分和未折算金额将于 ${periodDate.value} 随本期会员到期清零。`)
+      : (en.value
+        ? `Pay USD ${pack.amount} for ${pack.credits} credits? Unused credits expire on ${periodDate.value}.`
+        : `确认支付 ${pack.amount} 美元购买 ${pack.credits} 积分？未使用积分将于 ${periodDate.value} 随本期会员到期清零。`)
     if (memberPackMode.value && (!periodRef || !pack.id.startsWith('member-pack-') ||
-      !window.confirm(en.value
-        ? `Pay USD ${pack.amount} for ${pack.credits} credits? Unused credits expire on ${periodDate.value}.${carryMessage}`
-        : `确认支付 ${pack.amount} 美元购买 ${pack.credits} 积分？未使用积分将于 ${periodDate.value} 随本期会员到期清零。${carryMessage}`))) return
+      !window.confirm(confirmation))) return
     assertOwner(loadedOwner.value)
     if(provider.value==='stripe') {
       const selection = customPackMode.value

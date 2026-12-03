@@ -312,7 +312,7 @@ it('confirms the exact custom price, whole credits and paid period before checko
   expect(root.querySelector('.summary-total')!.textContent).toContain('$1.05')
   expect(root.querySelector('.custom-pack')!.textContent).toContain('8 积分')
   pay.click();await drain()
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1\.05.*8 积分.*2099/))
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1\.05.*预计到账 8 积分.*2099/))
   expect(submitted).toEqual([{packageId:'member-pack-v1-105-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
 
@@ -334,7 +334,8 @@ it.each(['zh-CN','en'])('previews custom top-ups from one dollar without showing
     expect(root.querySelector('.summary-total')?.textContent).toContain('$'+amount)
   }
   pay.click();await drain()
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(language==='en'?/1\.00.*7 credits.*2099/:/1\.00.*7 积分.*2099/))
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(
+    language==='en' ? /1\.00.*Estimated credits: 7.*confirmed.*2099/ : /1\.00.*预计到账 7 积分.*付款确认.*2099/))
   expect(confirm.mock.calls[0]![0]).not.toMatch(/13\s*(?:¢|美分)|0\.13|Every 13/i)
   expect(submitted).toEqual([{packageId:'member-pack-v1-100-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
