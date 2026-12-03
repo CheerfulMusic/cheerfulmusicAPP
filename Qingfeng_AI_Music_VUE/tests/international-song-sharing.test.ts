@@ -5,6 +5,7 @@ import {
   copyInternationalShareLink, internationalAppShareRoute, internationalShareClient, internationalShareChannels, internationalShareHref, shareInternationalPoster, shareInternationalSong, webmailShareLinks,
 } from '../src/modules/works/model/international-song-sharing'
 import { renderInternationalSongPoster, textLines } from '../src/modules/works/model/song-poster'
+import { wechatShareEntry } from '../src/modules/works/model/song-sharing'
 
 const payload = {
   title: '夜 & Day 🎵',
@@ -19,6 +20,11 @@ afterEach(() => {
 })
 
 describe('international share destinations', () => {
+  it('builds distinct handoff addresses for desktop and keeps the mobile QR on the song page', () => {
+    expect(wechatShareEntry(payload.url, 'friend', 'guide')).toBe(payload.url + '&wechatShare=friend')
+    expect(wechatShareEntry(payload.url, 'timeline', 'guide')).toBe(payload.url + '&wechatShare=timeline')
+    expect(wechatShareEntry(payload.url, 'friend')).toBe(payload.url + '#share-friend')
+  })
   it('provides a direct destination for each channel and keeps the song link in supported composers', () => {
     const ios = Object.fromEntries(internationalShareChannels.map(({ id }) => [id, internationalAppShareRoute(id, payload, 'ios').href]))
     expect(ios.wechat).toBe('weixin://')

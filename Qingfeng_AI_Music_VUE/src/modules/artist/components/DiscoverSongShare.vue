@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { isWechatBrowser, wechatShareEntry, type WechatCardState, type WechatDestination } from '../../works/model/song-sharing'
-import { copyInternationalShareLink, shareInternationalSong } from '../../works/model/international-song-sharing'
+import { copyInternationalShareLink, internationalShareClient, shareInternationalSong } from '../../works/model/international-song-sharing'
 
 const props = defineProps<{ url: string; name: string; artist: string; description?: string; cover: string; thumbnail: string }>()
 const dialog = ref<HTMLDialogElement>()
@@ -13,6 +13,8 @@ const destination = ref<WechatDestination>()
 const qr = ref(''), qrError = ref(false)
 const sdkState = ref<WechatCardState>('loading')
 const inWechat = isWechatBrowser(navigator.userAgent)
+const desktopQr = !inWechat && internationalShareClient(navigator.userAgent,
+  navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) === 'desktop'
 const hasSystemShare = !inWechat && typeof navigator.share === 'function'
 const status = ref(''), sharing = ref(false)
 let qrRequest = 0, shareRequest = 0
@@ -24,6 +26,7 @@ const description = computed(() => props.description?.trim() || t('在青风音�
 const brandCover = '/brand/share-default-cover.png'
 const cover = ref(props.cover)
 const guide = computed(() => {
+  if (desktopQr) return '用手机微信扫一扫打开对应的分享页。'
   if (destination.value === 'friend') return inWechat
     ? '点微信右上角「…」，选择「发送给朋友」。'
     : '用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。'
@@ -120,7 +123,7 @@ async function choose(target: WechatDestination) {
   }
   try {
     const { wechatShareQr } = await import('../../works/model/song-poster')
-    const image = await wechatShareQr(link.href, target)
+    const image = await wechatShareQr(link.href, target, desktopQr ? 'guide' : 'song')
     if (request === qrRequest) qr.value = image
   } catch {
     if (request === qrRequest) qrError.value = true
@@ -173,7 +176,7 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
           <p v-if="inWechat && sdkState === 'loading'">{{ t('正在准备歌曲卡片…') }}</p>
           <p v-if="inWechat && sdkState === 'failed'">{{ t('歌曲卡片暂时无法准备，请稍后重试。') }}</p>
           <p v-if="!inWechat && !qr && !qrError">{{ t('正在生成二维码…') }}</p>
-          <p v-if="qr">{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
+          <p v-if="qr && !desktopQr">{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
           <p v-if="qrError">{{ t('二维码暂时无法生成，可重新点选分享方式。') }}</p>
         </div>
       </div>

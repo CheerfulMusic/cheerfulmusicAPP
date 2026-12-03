@@ -599,7 +599,7 @@ async function showWechatGuide(destination: WechatDestination = 'friend') {
     const address = shareLink.value
     const renderer = await import('../model/song-poster')
     if (request !== qrRequest || !valid()) return
-    const image = await renderer.wechatShareQr(address, destination)
+    const image = await renderer.wechatShareQr(address, destination, desktopWechatQr ? 'guide' : 'song')
     if (request === qrRequest && valid()) qr.value = image
   } catch { if (request === qrRequest) qrError.value = true }
 }
@@ -837,7 +837,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         </div>
         <div v-if="wechatAction" id="wechat-friend-guide" class="destination-guide" tabindex="-1"
           role="region" :aria-label="t('微信扫码发送歌曲卡片')">
-          <img v-if="qr" :src="qr" width="144" height="144" :alt="t('在微信中打开歌曲的二维码')">
+          <img v-if="qr" :src="qr" width="144" height="144" :alt="t(desktopWechatQr ? '微信分享二维码' : '在微信中打开歌曲的二维码')">
           <div>
             <div v-if="desktopWechatQr" class="wechat-qr-destinations" role="group" :aria-label="t('选择微信分享去向')">
               <button type="button" class="international-secondary" :aria-pressed="wechatDestination === 'friend'"
@@ -845,7 +845,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
               <button type="button" class="international-secondary" :aria-pressed="wechatDestination === 'timeline'"
                 @click="showWechatGuide('timeline')">{{ t('发到朋友圈') }}</button>
             </div>
-            <p v-if="wechatDestination">{{ t(wechatDestination === 'timeline'
+            <p v-if="wechatDestination && desktopWechatQr">{{ t('用手机微信扫一扫打开对应的分享页。') }}</p>
+            <p v-else-if="wechatDestination">{{ t(wechatDestination === 'timeline'
               ? '用微信扫一扫打开歌曲，再点右上角「…」选择「分享到朋友圈」。'
               : '用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。') }}</p>
             <template v-if="!desktopWechatQr && client">
