@@ -12,8 +12,11 @@ import java.time.Clock;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 /** PayPal Orders v2 adapter. Not registered as a bean until the application flow is wired and verified. */
 public final class PayPalCheckoutGateway {
@@ -28,9 +31,47 @@ public final class PayPalCheckoutGateway {
     static final class AmountLimit extends RuntimeException {}
     @org.springframework.web.bind.annotation.ResponseStatus(value=org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,reason="支付通道繁忙，请稍后再试")
     public static final class ProviderBusy extends RuntimeException {}
-    static final class ProviderHttpException extends RuntimeException { final int status; ProviderHttpException(int status){super("PayPal HTTP failure");this.status=status;} }
+    static final class ProviderHttpException extends RuntimeException {
+        final int status;
+        private final boolean invalidOrderResource;
+
+        ProviderHttpException(int status) {
+            this(status, false);
+        }
+
+        private ProviderHttpException(int status, boolean invalidOrderResource) {
+            super("PayPal HTTP failure");
+            this.status = status;
+            this.invalidOrderResource = invalidOrderResource;
+        }
+
+        boolean invalidOrderResource() { return invalidOrderResource; }
+
+        static ProviderHttpException fromResponse(String method, String path, int status, String responseBody) {
+            if (status == 404 && "GET".equals(method) && path.matches("/v2/checkout/orders/" + ORDER_ID)
+                    && responseBody != null && responseBody.length() <= 16384) {
+                try {
+                    JsonNode body = ERROR_READER.readTree(responseBody);
+                    if (body != null && "RESOURCE_NOT_FOUND".equals(body.path("name").asString(""))
+                            && body.path("details").isArray()) {
+                        for (JsonNode detail : body.path("details")) {
+                            if ("INVALID_RESOURCE_ID".equals(detail.path("issue").asString(""))) {
+                                return new ProviderHttpException(status, true);
+                            }
+                        }
+                    }
+                } catch (JacksonException ignored) {
+                    // Keep only the HTTP status when the error envelope cannot be trusted.
+                }
+            }
+            return new ProviderHttpException(status);
+        }
+    }
     interface Transport { JsonNode send(String method, String path, Map<String,String> headers, String body); }
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader ERROR_READER = JSON.reader().with(
+            DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final String ORDER_ID = "[A-Za-z0-9]{1,32}";
     private final Environment environment;
     private final String merchantId;
     private final String webhookId;
@@ -122,7 +163,7 @@ public final class PayPalCheckoutGateway {
     }
     private static boolean valid(String s){return s!=null && !s.isBlank() && s.length()<=4096;}
     private static void requireReference(String s){if(s==null || !s.matches("[A-Za-z0-9_-]{1,38}"))throw new IllegalArgumentException("Invalid request reference");}
-    private static void requireOrderId(String s){if(s==null || !s.matches("[A-Za-z0-9]{1,32}"))throw new IllegalArgumentException("Invalid PayPal order ID");}
+    private static void requireOrderId(String s){if(s==null || !s.matches(ORDER_ID))throw new IllegalArgumentException("Invalid PayPal order ID");}
     private void requireReturnUrl(String s){
         URI u=URI.create(s);
         boolean production="https".equalsIgnoreCase(u.getScheme()) && "cheerfulmusic.com".equalsIgnoreCase(u.getHost()) && (u.getPort()==-1 || u.getPort()==443);
@@ -194,7 +235,7 @@ public final class PayPalCheckoutGateway {
                     if (response.statusCode()==422 && response.body().length()<=65536 &&
                             ("POST".equals(method) && (path.equals("/v2/checkout/orders") || path.matches("/v2/checkout/orders/[A-Za-z0-9]+/capture"))) &&
                             amountLimit(response.body())) throw new AmountLimit();
-                    throw new ProviderHttpException(response.statusCode());
+                    throw ProviderHttpException.fromResponse(method,path,response.statusCode(),response.body());
                 }
                 return JSON.readTree(response.body());
             } catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException("PayPal request interrupted",e);}catch(IOException e){throw new IllegalStateException("PayPal request failed",e);}

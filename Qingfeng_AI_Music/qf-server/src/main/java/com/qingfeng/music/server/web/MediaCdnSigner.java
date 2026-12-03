@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.web;
 
+import com.qingfeng.music.media.application.ImportedAudioKey;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -56,11 +57,11 @@ public final class MediaCdnSigner {
     public String audioPrefix(){return audioPrefix;}
     public String coverPrefix(){return coverPrefix;}
 
-    /** 音频 storageKey 为 {@code oss:{uuid}.mp3}，对象名不含 prefix，需显式拼 audioPrefix。 */
+    /** Both flat and versioned import keys are relative to the configured audio prefix. */
     public Optional<URI> audio(String storageKey){
         if(!enabled)return Optional.empty();
         String value=objectKey(storageKey);
-        if(value==null||!value.matches(AUDIO_OBJECT))return Optional.empty();
+        if(value==null||(!value.matches(AUDIO_OBJECT)&&!ImportedAudioKey.matches(value)))return Optional.empty();
         return sign("/"+audioPrefix+value,primaryKey);
     }
 

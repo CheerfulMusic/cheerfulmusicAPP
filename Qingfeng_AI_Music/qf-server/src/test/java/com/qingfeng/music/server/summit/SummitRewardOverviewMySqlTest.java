@@ -26,7 +26,7 @@ class SummitRewardOverviewMySqlTest {
     @Test void selectOnlyOverviewReadsCommittedTotalsWithoutBlockingAwardOrRedemption() throws Exception {
         String expected=System.getProperty("qf.summit.rewards.mysql-uuid", "");
         assertFalse(expected.isBlank(),"An isolated MySQL UUID is required");
-        String address="jdbc:mysql://127.0.0.1:57266/";
+        String address=SummitRewardsMySqlTest.isolatedMysqlAddress();
         String options="?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";
         var admin=new JdbcTemplate(new DriverManagerDataSource(address+options,"root",""));
         assertEquals(expected,admin.queryForObject("SELECT @@server_uuid",String.class));

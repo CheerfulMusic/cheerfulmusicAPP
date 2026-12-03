@@ -42,7 +42,8 @@ public class StorageConfiguration {
                     env.getProperty("qingfeng.oss.audio-multipart-bytes",Integer.class,0),
                     env.getProperty("qingfeng.oss.audio-verify-upload-crc",Boolean.class,false));
         }
-        return new RoutingMediaFileStore(local,oss,mode.equals("oss"));
+        boolean separateImportWrites=env.getProperty("qingfeng.oss.separate-import-writes",Boolean.class,false);
+        return new RoutingMediaFileStore(local,oss,mode.equals("oss"),separateImportWrites);
     }
     private String setting(Environment env,String name){String value=env.getProperty(name,"");return value.isBlank()?env.getProperty(name.replace("qingfeng.oss.","OSS_").replace('-','_').toUpperCase(java.util.Locale.ROOT),""):value;}
     @Bean @DependsOn("mediaFileStore") com.qingfeng.music.cover.application.CoverFileStore coverFileStore(Environment env)throws IOException{
