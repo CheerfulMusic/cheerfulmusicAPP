@@ -101,16 +101,17 @@ describe('public song listener page', () => {
     }
   })
 
-  it.each(['Windows NT 10.0', 'Macintosh; Intel Mac OS X'])('shows the selected desktop QR on %s', async agent => {
+  it.each(['Windows NT 10.0', 'Macintosh; Intel Mac OS X'])('shows a single desktop QR on %s', async agent => {
     const { fields, navigator, assign, qr } = openSong('song-desktop', false, agent)
-    for (const target of ['friend', 'timeline']) {
-      clickDestination(target)
-      await vi.waitFor(() => expect(qr).toHaveBeenLastCalledWith(fields.url, target, 'guide'))
-      await vi.waitFor(() => expect((document.getElementById('wechat-qr') as HTMLImageElement).hidden).toBe(false))
-      expect(button(target).getAttribute('aria-pressed')).toBe('true')
-      expect(document.getElementById('channel-instruction')?.textContent).toContain('用手机微信扫一扫打开对应的分享页')
-      expect(document.getElementById('desktop-draft')?.hidden).toBe(true)
-    }
+    expect(button('wechat').hidden).toBe(false)
+    expect(button('friend').hidden).toBe(true)
+    expect(button('timeline').hidden).toBe(true)
+    clickDestination('wechat')
+    await vi.waitFor(() => expect(qr).toHaveBeenCalledExactlyOnceWith(fields.url, undefined))
+    await vi.waitFor(() => expect((document.getElementById('wechat-qr') as HTMLImageElement).hidden).toBe(false))
+    expect(button('wechat').getAttribute('aria-pressed')).toBe('true')
+    expect(document.getElementById('channel-instruction')?.textContent).toContain('「发送给朋友」或「分享到朋友圈」')
+    expect(document.getElementById('desktop-draft')?.hidden).toBe(true)
     expect(assign).not.toHaveBeenCalled()
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
     expect(navigator.share).not.toHaveBeenCalled()
@@ -263,8 +264,8 @@ describe('public song listener page', () => {
     expect(document.querySelector('script[src*="jweixin"]')).toBeNull()
     expect(document.getElementById('wechat-actions')?.hidden).toBe(false)
     expect(button('copy').closest('details')?.open).toBe(false)
-    button('timeline').click()
-    expect(document.getElementById('channel-instruction')?.textContent).toContain('微信扫一扫')
+    button('wechat').click()
+    expect(document.getElementById('channel-instruction')?.textContent).toContain('微信扫描二维码')
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
     expect(navigator.share).not.toHaveBeenCalled()
     button('copy').closest('details')!.open = true

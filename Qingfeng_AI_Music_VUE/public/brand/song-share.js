@@ -17,6 +17,13 @@
   const shareSheet = byId('share-sheet')
   const status = byId('status')
   const guide = byId('wechat-guide'), qr = byId('wechat-qr')
+  const desktopButton = byId('wechat')
+  if (desktopBrowser && desktopButton) {
+    desktopButton.hidden = false
+    byId('friend').hidden = true
+    byId('timeline').hidden = true
+    guide.classList.add('wechat-scan-guide')
+  }
   const instruction = byId('channel-instruction'), feedback = byId('wechat-feedback')
   const launch = byId('open-desktop-wechat'), handoffStatus = byId('handoff-status'), handoffLink = byId('handoff-link')
   const desktopDraft = byId('desktop-draft'), copyDraft = byId('copy-draft'), format = byId('friend-format')
@@ -75,6 +82,7 @@
     qr.removeAttribute('src')
     byId('friend').setAttribute('aria-pressed', 'false')
     byId('timeline').setAttribute('aria-pressed', 'false')
+    desktopButton?.setAttribute('aria-pressed', 'false')
     feedback.textContent = ''
     instruction.textContent = ''
     if (desktopDraft) {
@@ -101,6 +109,7 @@
   }
   async function choose(destination, userClicked) {
     resetDestination()
+    if (desktopBrowser && desktopButton) destination = 'wechat'
     const request = qrRequest
     selected = destination
     byId(destination).setAttribute('aria-pressed', 'true')
@@ -128,13 +137,15 @@
       launch.hidden = false
       if (userClicked) void handoff.open(destination, data).then(result => showFeedback(result, request))
     }
-    instruction.textContent = desktopBrowser ? '用手机微信扫一扫打开对应的分享页。'
+    instruction.textContent = desktopBrowser ? (englishShare
+      ? 'Scan the QR code with WeChat, then tap … and choose Send to Chat or Share to Moments.'
+      : '用手机微信扫描二维码，再点右上角「…」，选择「发送给朋友」或「分享到朋友圈」。')
       : windowsHandoff ? handoff.windowsInstruction
       : '用微信扫一扫打开歌曲，再点右上角「…」选择「' + menuItem + '」即可分享歌曲卡片。'
     feedback.textContent = '正在生成二维码…'
     try {
       const renderer = await import('/brand/song-poster.js')
-      const data = await renderer.wechatShareQr(wechatUrl, destination, desktopBrowser ? 'guide' : 'song')
+      const data = await renderer.wechatShareQr(wechatUrl, desktopBrowser ? undefined : destination)
       if (request !== qrRequest) return
       qr.src = data
       qr.hidden = false
@@ -147,6 +158,7 @@
   // The player previews destinations from the URL hash with a synthetic click.
   byId('friend').onclick = event => choose('friend', event.isTrusted)
   byId('timeline').onclick = event => choose('timeline', event.isTrusted)
+  if (desktopButton && desktopBrowser) desktopButton.onclick = event => choose('wechat', event.isTrusted)
   byId('open-share').addEventListener('click', () => {
     resetDestination()
     byId('more-share').open = false

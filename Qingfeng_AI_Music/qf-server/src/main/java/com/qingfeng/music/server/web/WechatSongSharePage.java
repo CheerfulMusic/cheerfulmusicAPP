@@ -12,7 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.util.HtmlUtils;
 
 public final class WechatSongSharePage {
-    public enum Destination { FRIEND, TIMELINE }
+    public enum Destination { MENU, FRIEND, TIMELINE }
 
     private static final ClassPathResource TEMPLATE = new ClassPathResource("wechat-song-share.html");
 
@@ -20,6 +20,7 @@ public final class WechatSongSharePage {
 
     public static Optional<Destination> destination(HttpServletRequest request) {
         String value = request.getParameter("wechatShare");
+        if ("1".equals(value)) return Optional.of(Destination.MENU);
         if ("friend".equals(value)) return Optional.of(Destination.FRIEND);
         if ("timeline".equals(value)) return Optional.of(Destination.TIMELINE);
         return Optional.empty();
@@ -27,11 +28,17 @@ public final class WechatSongSharePage {
 
     public static String render(Destination destination, boolean english, String title, String creator,
             String url, String cover, String description) throws IOException {
-        boolean friend = destination == Destination.FRIEND;
-        String heading = friend ? (english ? "Send to WeChat friends" : "发给微信好友")
-                : (english ? "Share to WeChat Moments" : "分享到朋友圈");
-        String instruction = friend ? (english ? "Tap … in WeChat, then choose Send to Chat." : "点微信右上角「…」，选择「发送给朋友」。")
-                : (english ? "Tap … in WeChat, then choose Share to Moments." : "点微信右上角「…」，选择「分享到朋友圈」。");
+        String heading = switch (destination) {
+            case MENU -> english ? "Share to WeChat" : "分享到微信";
+            case FRIEND -> english ? "Send to WeChat friends" : "发给微信好友";
+            case TIMELINE -> english ? "Share to WeChat Moments" : "分享到朋友圈";
+        };
+        String instruction = switch (destination) {
+            case MENU -> english ? "Tap … in WeChat, then choose Send to Chat or Share to Moments."
+                    : "点微信右上角「…」，选择「发送给朋友」或「分享到朋友圈」。";
+            case FRIEND -> english ? "Tap … in WeChat, then choose Send to Chat." : "点微信右上角「…」，选择「发送给朋友」。";
+            case TIMELINE -> english ? "Tap … in WeChat, then choose Share to Moments." : "点微信右上角「…」，选择「分享到朋友圈」。";
+        };
         String credit = creator == null ? "" : creator.strip();
         String friendTitle = credit.isEmpty() ? title : title + " · " + credit;
         String summary = description == null || description.isBlank()

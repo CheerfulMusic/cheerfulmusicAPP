@@ -53,11 +53,11 @@ declare global {
     }
   }
 }
-export function wechatShareEntry(link: string, destination: WechatDestination, page: 'song' | 'guide' = 'song'): string {
+export function wechatShareEntry(link: string, destination?: WechatDestination): string {
   const entry = new URL(link)
-  if (page === 'guide') {
+  if (!destination) {
     entry.hash = ''
-    entry.searchParams.set('wechatShare', destination)
+    entry.searchParams.set('wechatShare', '1')
   } else entry.hash = 'share-' + destination
   return entry.href
 }
