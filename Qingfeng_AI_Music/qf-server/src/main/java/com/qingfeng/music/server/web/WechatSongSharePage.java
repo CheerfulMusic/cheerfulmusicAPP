@@ -14,7 +14,7 @@ import org.springframework.web.util.HtmlUtils;
 public final class WechatSongSharePage {
     public enum Destination { MENU, FRIEND, TIMELINE }
 
-    private static final ClassPathResource TEMPLATE = new ClassPathResource("wechat-song-share.html");
+    private static final ClassPathResource TEMPLATE = new ClassPathResource("/wechat-song-share.html", WechatSongSharePage.class);
 
     private WechatSongSharePage() {}
 
