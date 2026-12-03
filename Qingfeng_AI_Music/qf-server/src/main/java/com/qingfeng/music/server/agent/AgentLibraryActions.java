@@ -133,7 +133,7 @@ public final class AgentLibraryActions implements AgentApplicationActions {
                 var selected=asset==null?null:media.get(owner,id,asset);
                 String revision=asset==null?null:media.generatedRevision(owner,id,asset).orElse(null);
                 point(owner,conversation,id,revision,selected==null?null:selected.generationTaskId(),asset);
-                yield ok(action,"已打开《"+displayTitle(owner,work)+"》。"+(asset==null?"尚未选择音频，可查看音频列表后选择。":"已恢复这首作品选用的音频，可继续制作 MV。"));
+                yield ok(action,"已打开《"+displayTitle(owner,work)+"》。"+(asset==null?"尚未选择音频，可查看音频列表后选择。":"已恢复这首作品选用的音频。"));
             }
             case "rename_work" -> {
                 String title=required(args,"title",100);
