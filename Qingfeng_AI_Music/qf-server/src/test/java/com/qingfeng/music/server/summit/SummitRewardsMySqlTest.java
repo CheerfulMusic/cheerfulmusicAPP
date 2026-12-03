@@ -111,7 +111,9 @@ class SummitRewardsMySqlTest extends SummitRewardsTest {
     protected DataSource source() {
         String expected = System.getProperty("qf.summit.rewards.mysql-uuid", "");
         if (expected.isBlank()) throw new IllegalStateException("An isolated MySQL UUID is required");
-        String address = "jdbc:mysql://127.0.0.1:57266/";
+        int port = Integer.getInteger("qf.summit.rewards.mysql-port", 57266);
+        if (port != 57266 && port != 57346) throw new IllegalStateException("An isolated fixture port is required");
+        String address = "jdbc:mysql://127.0.0.1:" + port + "/";
         String options = "?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";
         var admin = new JdbcTemplate(new DriverManagerDataSource(address + options, "root", ""));
         if (!expected.equals(admin.queryForObject("SELECT @@server_uuid", String.class)))
