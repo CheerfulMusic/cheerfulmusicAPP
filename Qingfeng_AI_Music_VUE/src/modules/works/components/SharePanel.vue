@@ -86,8 +86,8 @@ const shareClient = platform.kind === 'web'
   : platform.kind
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
 const desktopYoutube = platform.kind === 'web' && !mobileYoutube
-const videoVisible = computed(() => videoMode.value || (videoTarget.value === 'youtube'
-  && (mobileYoutube || (desktopYoutube && youtubeConnection.value?.enabled))))
+const videoVisible = computed(() => videoMode.value || videoTarget.value === 'instagram'
+  || (videoTarget.value === 'youtube' && (mobileYoutube || (desktopYoutube && !insideWechat && !youtubeLoading.value))))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
   && /Chrome\//i.test(navigator.userAgent) && !insideWechat
 const channelRoutes = computed(() => internationalShareChannels.map(channel => ({
@@ -509,20 +509,27 @@ function toggleVideoMode() {
     videoTarget.value = undefined
   } else openVideoMode()
 }
+function openInstagramStoryImage() {
+  videoMode.value = false
+  videoTarget.value = undefined
+  changeCardMode('instagram')
+  if (cardShareData.value) void sendShareCard()
+  else focusCardControls()
+}
 function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.value)[number]) {
   if (!checkLink()) { event.preventDefault(); return }
   if (channel.id === 'wechat') {
     void chooseWechat(event)
     return
   }
-  if (channel.id === 'youtube' && mobileYoutube) {
+  if (channel.id === 'instagram' || (channel.id === 'youtube' && mobileYoutube)) {
     event.preventDefault()
     clearDestination()
     posterOpen.value = false
     cardMode.value = 'share'
-    videoTarget.value = 'youtube'
-    // File sharing must start inside the tap, before Vue's next render.
-    if (!videoComposer.value?.send('youtube')) void nextTick(() => videoComposer.value?.focusControls())
+    videoTarget.value = channel.id
+    // Use the original tap when the preloaded file is ready.
+    if (!videoComposer.value?.send(channel.id)) void nextTick(() => videoComposer.value?.focusControls())
     return
   }
   if (channel.id === 'youtube' && desktopYoutube) {
@@ -547,17 +554,6 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
   clearDestination()
   posterOpen.value = false
   notice.value = ''
-  if (channel.id === 'instagram') {
-    if (videoMode.value) {
-      videoTarget.value = 'instagram'
-      if (!videoComposer.value?.send('instagram')) videoComposer.value?.focusControls()
-    } else {
-      changeCardMode('instagram')
-      if (cardShareData.value) void sendShareCard()
-      else focusCardControls()
-    }
-    return
-  }
   if (videoMode.value) videoTarget.value = channel.id
   else if (cardMode.value === 'instagram') changeCardMode('share')
   youtubeOpen.value = channel.id === 'youtube'
@@ -870,7 +866,13 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
           :hidden="!videoVisible" :mobile-youtube="mobileYoutube"
           :key="song.songId + (videoTarget === 'youtube' && youtubeConnection?.enabled ? ':youtube' : '')" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
-          :youtube-account="youtubeConnection" :youtube-resume="youtubeResume" @youtube-disconnected="clearYoutubeConnection" />
+          :youtube-account="youtubeConnection" :youtube-resume="youtubeResume"
+          :instagram-href="instagramHref" @youtube-disconnected="clearYoutubeConnection" />
+        <div v-if="videoVisible && videoTarget === 'instagram'" class="destination-guide">
+          <button type="button" class="international-secondary" @click="openInstagramStoryImage">
+            {{ t('分享快拍图片') }}
+          </button>
+        </div>
         <button v-if="canUseMobileShareSheet && !wechatGuideOpen" class="wechat-qr-entry"
           type="button" :disabled="sharing" @click="showWechatGuide()">{{ t('微信扫码发送歌曲卡片') }}</button>
         <div v-if="youtubeOpen && desktopYoutube && !youtubeConnection?.enabled" class="destination-guide youtube-share-guide" aria-live="polite">
@@ -881,7 +883,8 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             <button type="button" class="international-secondary" @click="loadYoutubeAccount">{{ t('重试') }}</button>
           </template>
         </div>
-        <div v-else-if="youtubeOpen && !desktopYoutube" class="destination-guide youtube-share-guide">
+        <div v-if="youtubeOpen && (!desktopYoutube || (!insideWechat && !youtubeLoading && !youtubeConnection?.enabled))"
+          class="destination-guide youtube-upload-fallback">
           <div>
             <p>{{ t('选择要上传的视频，再把歌曲链接粘贴到视频简介里。') }}</p>
             <div class="youtube-share-actions">

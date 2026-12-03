@@ -12,7 +12,7 @@ import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
-  link: string; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
+  link: string; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
 const emit = defineEmits<{ youtubeDisconnected: [] }>()
 const youtubeHandoff = computed(() => props.mobileYoutube && props.target === 'youtube')
 const youtubeIntegrated = computed(() => !props.mobileYoutube && props.target === 'youtube' && props.youtubeAccount?.enabled)
@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="(readingLyrics || busy) && youtubeIntegrated" role="status">{{ t('正在生成完整歌曲视频…') }}</p>
     <p v-else-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : '正在生成有声封面…') }}</p>
-    <p v-else-if="youtubeHandoff && preparingFile" role="status">{{ t('正在准备分享用的视频文件…') }}</p>
+    <p v-else-if="(youtubeHandoff || target === 'instagram') && preparingFile" role="status">{{ t('正在准备分享用的视频文件…') }}</p>
     <div class="share-video-actions">
       <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>
       <button v-if="generationFailed" type="button" @click="generate">{{ t(pendingJob ? '查看进度' : '重试') }}</button>
@@ -265,6 +265,8 @@ onBeforeUnmount(() => {
         {{ t(youtubeHandoff ? '继续分享到 YouTube' : target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
       <a v-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">{{ t('保存视频') }}</a>
+      <a v-if="videoDownload && target === 'instagram' && !canSend && instagramHref"
+        :href="instagramHref" target="_blank" rel="noopener noreferrer">{{ t('打开 Instagram') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
       <a v-if="audioDownload" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
