@@ -82,6 +82,8 @@ const insideWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = platform.kind === 'web'
   ? internationalShareClient(navigator.userAgent, navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   : platform.kind
+const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
+const videoVisible = computed(() => videoMode.value || (mobileYoutube && videoTarget.value === 'youtube'))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
   && /Chrome\//i.test(navigator.userAgent) && !insideWechat
 const channelRoutes = computed(() => internationalShareChannels.map(channel => ({
@@ -93,12 +95,14 @@ const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') 
   ? window.cheerfulWechat : undefined
 const desktopWechatQr = platform.kind === 'web' && shareClient === 'desktop' && !insideWechat
 function channelHref(channel: (typeof channelRoutes.value)[number]) {
+  if (mobileYoutube && channel.id === 'youtube') return '#share-video-composer'
   if (channel.id !== 'wechat') return channel.href
   if (insideWechat) return wechatShareEntry(shareLink.value, 'friend')
   return '#wechat-friend-guide'
 }
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
+const prepareMobileVideo = mobileYoutube && hasSystemShare && typeof navigator.canShare === 'function'
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
@@ -173,6 +177,7 @@ function clearPoster() {
   posterUrl.value = ''; posterError.value = ''
 }
 function clearDestination() {
+  if (!videoMode.value) videoTarget.value = undefined
   closeEmailDialog(false)
   qrRequest++
   if (wechatDialog.value?.open) {
@@ -289,7 +294,7 @@ watch([() => props.open, context], async ([open]) => {
 }, { immediate: true, flush: 'sync' })
 watch(() => props.open, (open, _, onCleanup) => {
   youtubeConnection.value = undefined
-  if (!open || platform.kind !== 'web' || insideWechat) return
+  if (!open || platform.kind !== 'web' || insideWechat || mobileYoutube) return
   let active = true
   onCleanup(() => { active = false })
   void youtubeAccount().then(account => {
@@ -479,7 +484,7 @@ function openVideoMode() {
 }
 function toggleVideoMode() {
   if (!checkLink()) return
-  if (videoMode.value) {
+  if (videoVisible.value) {
     videoMode.value = false
     videoTarget.value = undefined
   } else openVideoMode()
@@ -488,6 +493,16 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
   if (!checkLink()) { event.preventDefault(); return }
   if (channel.id === 'wechat') {
     void chooseWechat(event)
+    return
+  }
+  if (channel.id === 'youtube' && mobileYoutube) {
+    event.preventDefault()
+    clearDestination()
+    posterOpen.value = false
+    cardMode.value = 'share'
+    videoTarget.value = 'youtube'
+    // File sharing must start inside the tap, before Vue's next render.
+    if (!videoComposer.value?.send('youtube')) void nextTick(() => videoComposer.value?.focusControls())
     return
   }
   if (channel.id === 'youtube' && youtubeConnection.value?.enabled) {
@@ -792,7 +807,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         <p v-if="player.current?.id === track?.id && player.error" class="notice error" role="alert">{{ t(player.error) }}</p>
         <div class="share-video-mode">
           <h3 id="international-channel-heading" class="international-channel-heading">{{ t('分享到') }}</h3>
-          <button type="button" :aria-pressed="videoMode" aria-controls="share-video-composer" @click="toggleVideoMode">
+          <button type="button" :aria-pressed="videoVisible" aria-controls="share-video-composer" @click="toggleVideoMode">
             {{ t('有声封面') }}
           </button>
         </div>
@@ -800,14 +815,14 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           <template v-for="channel in channelRoutes" :key="channel.id">
             <button v-if="channel.id === 'email' || channel.id === 'instagram'" type="button"
               :aria-haspopup="channel.id === 'email' ? 'dialog' : undefined"
-              :class="{ 'share-channel-selected': videoMode && videoTarget === channel.id }"
-              :aria-current="(videoMode && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
+              :class="{ 'share-channel-selected': videoVisible && videoTarget === channel.id }"
+              :aria-current="(videoVisible && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
               {{ english ? channel.label : channel.chineseLabel }}
             </button>
             <a v-else :href="channelHref(channel)"
-              :class="{ 'international-wechat': channel.id === 'wechat', 'share-channel-selected': videoMode && videoTarget === channel.id }"
-              :aria-current="(videoMode ? videoTarget === channel.id : channel.id === 'wechat' && wechatGuideOpen) || undefined"
+              :class="{ 'international-wechat': channel.id === 'wechat', 'share-channel-selected': videoVisible && videoTarget === channel.id }"
+              :aria-current="(videoVisible ? videoTarget === channel.id : channel.id === 'wechat' && wechatGuideOpen) || undefined"
               :target="shareClient === 'desktop' && /^https?:/.test(channelHref(channel)) && channel.id !== 'wechat' ? '_blank' : undefined"
               rel="noopener noreferrer" @click="chooseShareChannel($event, channel)">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
@@ -820,7 +835,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
           </a>
         </p>
-        <ShareVideoComposer v-if="videoMode && asset && track" id="share-video-composer"
+        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track" id="share-video-composer"
+          :hidden="!videoVisible" :mobile-youtube="mobileYoutube"
           :key="song.songId + (videoTarget === 'youtube' && youtubeConnection?.enabled ? ':youtube' : '')" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
           :youtube-account="youtubeConnection" :youtube-resume="youtubeResume" @youtube-disconnected="clearYoutubeConnection" />

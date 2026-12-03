@@ -12,9 +12,10 @@ import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
-  link: string; target?: Channel; insideWechat: boolean; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
+  link: string; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
 const emit = defineEmits<{ youtubeDisconnected: [] }>()
-const youtubeIntegrated = computed(() => props.target === 'youtube' && props.youtubeAccount?.enabled)
+const youtubeHandoff = computed(() => props.mobileYoutube && props.target === 'youtube')
+const youtubeIntegrated = computed(() => !props.mobileYoutube && props.target === 'youtube' && props.youtubeAccount?.enabled)
 const serverVideo = ref<string>()
 const panel = ref<HTMLElement>()
 const copyInput = ref<HTMLInputElement>()
@@ -24,6 +25,7 @@ const generationFailed = ref(false)
 const status = ref('')
 const busy = ref(false)
 const sending = ref(false)
+const preparingFile = ref(false)
 const video = ref<File>()
 const preview = ref('')
 const audioDownload = ref('')
@@ -68,6 +70,7 @@ onMounted(async () => {
 })
 function clearVideo() {
   transfer?.abort()
+  preparingFile.value = false
   if (preview.value.startsWith('blob:')) URL.revokeObjectURL(preview.value)
   preview.value = ''
   serverVideo.value = undefined
@@ -122,6 +125,7 @@ async function generate() {
     if (props.insideWechat || typeof navigator.canShare !== 'function' || typeof navigator.share !== 'function') return
     const controller = new AbortController()
     transfer = controller
+    preparingFile.value = true
     const timeout = setTimeout(() => controller.abort(), 20_000)
     try {
       const response = await fetch(fileUrl, {
@@ -133,7 +137,10 @@ async function generate() {
         video.value = new File([blob], filename.value, { type: 'video/mp4' })
       }
     } catch { /* The authorized streaming and download URLs remain usable. */ }
-    finally { clearTimeout(timeout) }
+    finally {
+      clearTimeout(timeout)
+      if (current()) preparingFile.value = false
+    }
   } catch {
     if (current()) {
       generationFailed.value = true
@@ -182,7 +189,8 @@ function previewFailed() {
   status.value = '视频预览未能加载，可重试或下载视频。'
 }
 function shareData(target: Channel | undefined) {
-  return videoShareData(video.value, props.track.title, props.link, target === 'instagram')
+  const filesOnly = target === 'instagram' || (target === 'youtube' && !!props.mobileYoutube)
+  return videoShareData(video.value, props.track.title, props.link, filesOnly)
 }
 const canSend = computed(() => !props.insideWechat && !!shareData(props.target))
 function send(target = props.target) {
@@ -222,12 +230,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section ref="panel" class="share-video-composer" aria-labelledby="share-video-title" :aria-busy="readingLyrics || busy">
+  <section v-if="!hidden" ref="panel" class="share-video-composer" aria-labelledby="share-video-title" :aria-busy="readingLyrics || busy">
     <div class="share-video-text">
       <h3 id="share-video-title" tabindex="-1">{{ t(youtubeIntegrated ? 'YouTube 完整歌曲视频' : '有声封面') }}</h3>
       <p v-if="youtubeIntegrated">{{ t('完整音轨 · 16:9 · 1280 × 720') }}</p>
       <p v-else>{{ t(hasChorus ? '15 秒副歌 · 9:16 · 1080 × 1920' : '15 秒试听 · 9:16 · 1080 × 1920') }}</p>
     </div>
+    <p v-if="youtubeHandoff && insideWechat">{{ t('请用手机系统浏览器打开此页面，再分享到 YouTube。') }}</p>
     <div v-if="preview" class="share-video-result" :class="{ landscape: youtubeIntegrated }">
       <video :src="preview" controls playsinline preload="metadata" :aria-label="t('有声封面预览')" @error="previewFailed"></video>
       <div class="share-video-result-info">
@@ -238,17 +247,22 @@ onBeforeUnmount(() => {
           : '保存视频后，在微信聊天中发送，好友可直接播放。') }}</p>
         <p v-if="target === 'wechat'">{{ t('如果微信只带入了视频，请一并发送完整歌曲链接。') }}</p>
         <p v-else-if="target === 'instagram'">{{ t('上传到 Instagram 快拍后，用链接贴纸添加歌曲短链。') }}</p>
+        <template v-else-if="youtubeHandoff">
+          <p v-if="canSend">{{ t('在系统分享菜单中选择 YouTube。') }}</p>
+          <p v-if="!insideWechat && !preparingFile">{{ t('也可以保存视频，再打开 YouTube 选择该视频上传。') }}</p>
+        </template>
         <p v-else-if="targetName && !youtubeIntegrated">{{ t('保存视频后，在{platform}上传，并在支持的链接位置粘贴歌曲短链。', { platform: targetName }) }}</p>
         <p v-else>{{ t('保存视频后，在目标应用上传。') }}</p>
       </div>
     </div>
     <p v-if="(readingLyrics || busy) && youtubeIntegrated" role="status">{{ t('正在生成完整歌曲视频…') }}</p>
     <p v-else-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : '正在生成有声封面…') }}</p>
+    <p v-else-if="youtubeHandoff && preparingFile" role="status">{{ t('正在准备分享用的视频文件…') }}</p>
     <div class="share-video-actions">
       <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>
       <button v-if="generationFailed" type="button" @click="generate">{{ t(pendingJob ? '查看进度' : '重试') }}</button>
       <button v-if="canSend && !youtubeIntegrated" type="button" class="primary" :disabled="sending" @click="send()">
-        {{ t(target === 'wechat' ? '分享到微信' : '分享视频') }}
+        {{ t(youtubeHandoff ? '继续分享到 YouTube' : target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
       <a v-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">{{ t('保存视频') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
@@ -258,7 +272,7 @@ onBeforeUnmount(() => {
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
       :video="serverVideo" :song-title="track.title" :link="link" :resume="youtubeResume"
       @disconnected="emit('youtubeDisconnected')" />
-    <p v-if="preview && insideWechat">{{ t('微信未显示保存入口时，请用系统浏览器打开后再保存视频。') }}</p>
+    <p v-if="preview && insideWechat && !youtubeHandoff">{{ t('微信未显示保存入口时，请用系统浏览器打开后再保存视频。') }}</p>
     <p v-if="status" role="status">{{ t(status) }}</p>
     <input v-if="status === '请选中链接手动复制。'" ref="copyInput" :value="link" readonly
       :aria-label="t('歌曲分享链接')" @focus="($event.target as HTMLInputElement).select()">
