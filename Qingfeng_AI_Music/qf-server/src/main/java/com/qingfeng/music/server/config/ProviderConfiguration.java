@@ -1,6 +1,9 @@
 package com.qingfeng.music.server.config;
 
 import com.qingfeng.music.generation.application.port.MusicProvider;
+import com.qingfeng.music.generation.application.MusicAccounts;
+import com.qingfeng.music.generation.application.ResilientMusicProvider;
+import com.qingfeng.music.infrastructure.provider.AceMusicProvider;
 import com.qingfeng.music.infrastructure.provider.UnavailableMusicProvider;
 import com.qingfeng.music.infrastructure.provider.KieSunoMusicProvider;
 import com.qingfeng.music.infrastructure.provider.KieRequestLimiter;
@@ -27,18 +30,26 @@ public class ProviderConfiguration {
 
     @Bean MusicProvider musicProvider(Environment environment,ProviderAudioUrls audioUrls,
             org.springframework.beans.factory.ObjectProvider<KieMusicAccounts> configured) {
-        if (!"kie-suno".equals(environment.getProperty("qingfeng.generation.provider","unconfigured"))) return new UnavailableMusicProvider();
-        var registry=configured.getObject();
+        String selected = environment.getProperty("qingfeng.generation.provider","unconfigured");
+        boolean aceDefault = AceMusicProvider.NAME.equals(selected);
+        if (!aceDefault && !"kie-suno".equals(selected)) return new UnavailableMusicProvider();
+        var ace = new ResilientMusicProvider(
+            new AceMusicProvider(environment.getProperty("ACE_API_KEY"), audioUrls), java.time.Clock.systemUTC());
+        var registry = configured.getIfAvailable();
+        if (registry == null) return aceDefault ? ace : new UnavailableMusicProvider();
         var accounts=registry.all();
-        var primary=musicClient(accounts.get(0),environment,audioUrls).onCooldown(seconds->registry.cooldown("kie-suno",seconds));
+        var suno=musicClient(accounts.get(0),environment,audioUrls).onCooldown(seconds->registry.cooldown("kie-suno",seconds));
+        var primary = aceDefault ? ace : suno;
         var extra=new java.util.LinkedHashMap<String,MusicProvider>();
         var drainOnly=new java.util.HashSet<String>();
+        if (aceDefault && suno.isConfigured()) extra.put(suno.name(),suno);
+        if (!aceDefault && ace.isConfigured()) extra.put(ace.name(),ace);
         for (var account:accounts) {
             if (!account.acceptNew()) drainOnly.add(account.queue());
-            if (!account.queue().equals(primary.name())) extra.put(account.queue(),musicClient(account,environment,audioUrls)
+            if (!account.queue().equals(suno.name())) extra.put(account.queue(),musicClient(account,environment,audioUrls)
                 .onCooldown(seconds->registry.cooldown(account.queue(),seconds)));
         }
-        return primary.withAccounts(new com.qingfeng.music.generation.application.MusicAccounts(primary,extra,drainOnly,registry::cooling));
+        return primary.withAccounts(new MusicAccounts(primary,extra,drainOnly,registry::cooling));
     }
 
     private com.qingfeng.music.generation.application.ResilientMusicProvider musicClient(

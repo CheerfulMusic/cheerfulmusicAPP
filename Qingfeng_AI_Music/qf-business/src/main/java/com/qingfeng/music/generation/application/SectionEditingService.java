@@ -40,7 +40,7 @@ public final class SectionEditingService {
         works.get(owner,work);var audio=media.get(owner,work,asset);
         if(!audio.origin().equals("GENERATED"))return unavailable("局部改词目前仅支持本站生成的歌曲。");
         if(audio.finalizedTitle()!=null)return unavailable("此版本已定稿，请基于此版本新建草稿。");
-        if(!enabled||!provider.isConfigured()||!provider.supportsSectionEditing())return unavailable("局部改词服务暂不可用，请稍后再试。");
+        if(!enabled)return unavailable("局部改词服务暂不可用，请稍后再试。");
         var original=edits.source(work,asset).orElse(null);
         if(original==null||!supportsSource(original)||original.providerTaskId()==null)return unavailable("这首歌曲缺少可编辑的原曲信息。");
         if(original.audioId()==null||original.duration()==null){
@@ -76,8 +76,7 @@ public final class SectionEditingService {
             }
             if(current.version()!=request.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","故事已更新，请重新打开局部改词。");
             if(adjustVocals&&!vocalAdjustmentEnabled)throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","调整唱法暂不可用，请稍后再试。");
-            if(!enabled||!provider.isConfigured()||!provider.supportsSectionEditing())throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","局部改词服务暂不可用，请稍后再试。");
-            provider.checkAdmission();
+            if(!enabled)throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","局部改词服务暂不可用，请稍后再试。");
             if(media.get(owner,work,request.sourceAssetId()).finalizedTitle()!=null)
                 throw new DomainException("SONG_ALREADY_FINALIZED","此版本已定稿，请基于此版本新建草稿。");
             var source=edits.source(work,request.sourceAssetId()).orElseThrow(()->new DomainException("SECTION_SOURCE_UNAVAILABLE","这首歌曲缺少可编辑的原曲信息。"));
@@ -96,7 +95,7 @@ public final class SectionEditingService {
             String full=adjustVocals?original:original.substring(0,from)+replacement+original.substring(to);
             if(full.length()>5000)throw new DomainException("INVALID_SECTION_LYRICS","修改后的完整歌词不能超过5000字，请缩短后重试。");
             var direction=settings==null?null:settings.frozen(work,source.taskId()).orElse(null);
-            provider.validate(direction==null||direction.style()==null?new MusicProvider.Request(source.title(),full,source.style(),source.vocalGender()):new MusicProvider.Request(source.title(),full,direction.style(),source.vocalGender(),direction.negativeTags(),true));
+            MusicAccounts.of(provider).provider(source.provider()).validate(direction==null||direction.style()==null?new MusicProvider.Request(source.title(),full,source.style(),source.vocalGender()):new MusicProvider.Request(source.title(),full,direction.style(),source.vocalGender(),direction.negativeTags(),true));
             budget.reserve(owner,work,request.requestKey(),UsageBudget.Kind.MUSIC);
             var replay=tasks.findRequest(work,request.requestKey());
             if(replay.isPresent()){
@@ -129,7 +128,9 @@ public final class SectionEditingService {
         });
     }
     private boolean supportsSource(SectionEditRepository.Source source){
-        return MusicAccounts.of(provider).queues().contains(MusicAccounts.musicQueue(source.provider()));
+        var accounts=MusicAccounts.of(provider);
+        return accounts.queues().contains(MusicAccounts.musicQueue(source.provider()))
+            && accounts.provider(source.provider()).isConfigured() && accounts.provider(source.provider()).supportsSectionEditing();
     }
     private boolean seconds(double value){return Double.isFinite(value)&&Math.abs(value*100-Math.rint(value*100))<1e-6;}
     private DomainException invalid(){return new DomainException("INVALID_SECTION_EDIT","请选择完整的歌词行并检查修改内容和时间范围。");}

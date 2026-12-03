@@ -17,7 +17,9 @@ public final class JdbcAudioCandidates implements AudioCandidates {
             LEFT JOIN generation_audio_candidates c ON c.task_id=g.id
             WHERE g.id=? AND g.status='SAVING' AND g.provider_task_id IS NOT NULL
             """,(rs,n)->{
-                if (!com.qingfeng.music.generation.application.MusicAccounts.isSuno(rs.getString(1))) return false;
+                String provider = rs.getString(1);
+                if (!com.qingfeng.music.generation.application.MusicAccounts.isSuno(provider)
+                    && !("ace-music".equals(provider) && com.qingfeng.music.infrastructure.storage.ProviderAudioUrls.isAceDownload(java.net.URI.create(url)))) return false;
                 String tracks=rs.getString(3);
                 if (tracks==null) return "primary".equals(candidate) && url.equals(rs.getString(2));
                 return Arrays.stream(json.readValue(tracks,Candidate[].class))

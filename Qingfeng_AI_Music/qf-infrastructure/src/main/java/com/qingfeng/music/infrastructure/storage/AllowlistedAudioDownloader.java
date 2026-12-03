@@ -95,7 +95,12 @@ public final class AllowlistedAudioDownloader implements AudioDownloader {
                 if (status<300 || status>=400) return connection;
                 String location=connection.getHeaderField("Location");
                 if (location==null) throw new DownloadFailure(Problem.INVALID_URL);
-                try { uri=uri.resolve(location); }
+                try {
+                    URI target=uri.resolve(location);
+                    // The authenticated ACE result authorizes its first signed CDN redirect only.
+                    if (ProviderAudioUrls.isAceDownload(uri) && providerUrls.contains(uri)) providerUrls.approve(target.toString());
+                    uri=target;
+                }
                 catch(IllegalArgumentException invalid) { throw new DownloadFailure(Problem.INVALID_URL); }
             } catch(IOException|RuntimeException failure) { connection.disconnect(); throw failure; }
             connection.disconnect();
