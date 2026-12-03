@@ -190,6 +190,7 @@
       "mappingDeclarations": [
         "@RequestMapping(\"/api/admin\")",
         "@GetMapping(\"/session\")",
+        "@PostMapping(\"/session/activity\")",
         "@PostMapping(value=\"/carousel/banner-images\", consumes=\"multipart/form-data\")",
         "@GetMapping(\"/carousel/banner-images/{id}\")",
         "@GetMapping(\"/placements\")",
@@ -219,7 +220,8 @@
       ],
       "mode": "native",
       "flows": [
-        "Employee-only editorial and payment views with staff permissions, including private media preview, library updates and publication review"
+        "Employee-only editorial and payment views with staff permissions, including private media preview, library updates and publication review",
+        "Authenticated employee activity renews the admin session with CSRF protection"
       ]
     },
     {
