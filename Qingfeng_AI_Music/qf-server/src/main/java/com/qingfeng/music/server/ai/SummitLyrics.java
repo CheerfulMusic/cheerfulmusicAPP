@@ -21,7 +21,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongConsumer;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -241,7 +243,7 @@ public final class SummitLyrics {
         }
         void saveReceipt(int phase,Dispatch dispatch,String body,String receiptId) {
             long actual=reported(body);
-            guarded(()->{
+            recordProviderOutcome(()->{
                     if(db.update("""
                         UPDATE summit_lyric_call SET state='SAVED',response_body=?,actual_tokens=?,receipt_id=?,
                         http_status=200,resolved_at=CURRENT_TIMESTAMP(6) WHERE job_id=? AND step_no=? AND attempt_key=? AND state='SENDING'
@@ -255,6 +257,23 @@ public final class SummitLyrics {
                         }
                     }
             });
+        }
+        // The transport has finished. Retry only the transaction recording its known outcome.
+        private void recordProviderOutcome(Runnable write) {
+            for (int attempt=1;;attempt++) {
+                try {
+                    guarded(write);
+                    return;
+                } catch (PessimisticLockingFailureException contention) {
+                    if (attempt>=3 || Thread.currentThread().isInterrupted()) throw contention;
+                    try {
+                        Thread.sleep(ThreadLocalRandom.current().nextLong(10,35)*attempt);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw contention;
+                    }
+                }
+            }
         }
         private Reply handleRejection(int phase,Dispatch dispatch,Reply reply) {
             int code=reply.statusCode();
@@ -308,7 +327,7 @@ public final class SummitLyrics {
             return new Dispatch(key,null,day,minute,estimate,plan.scope());
         }
         void rejected(Dispatch dispatch,String id,int code,Duration cooldown) {
-            guarded(()->{
+            recordProviderOutcome(()->{
                 int changed=db.update("""
                     UPDATE summit_lyric_call SET state='REJECTED',http_status=?,receipt_id=?,resolved_at=CURRENT_TIMESTAMP(6)
                     WHERE job_id=? AND attempt_key=? AND state='SENDING'
