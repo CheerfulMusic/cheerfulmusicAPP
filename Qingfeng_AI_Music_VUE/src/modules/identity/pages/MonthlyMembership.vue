@@ -14,13 +14,14 @@ interface Membership {
   upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; pendingOffer?: UpgradeOffer}
 }
 defineProps<{ downloadCost?: number | null }>()
-const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; canUpgrade: boolean }] }>()
+const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; canUpgrade: boolean } | undefined] }>()
 const en = computed(() => locale.value === 'en')
 const info = ref<Membership>()
 const busy = ref(false)
 const error = ref(false)
 const cancelled = ref(false)
 const loading = ref(true)
+const statusConfirmed = ref(false)
 const upgradeOffer = ref<UpgradeOffer>()
 const upgradeDialog = ref<HTMLDialogElement>()
 const upgradeMessage = ref('')
@@ -43,10 +44,10 @@ const planDescriptions: Record<string, [string, string]> = {
 const canSubscribe = computed(() => info.value?.available && !info.value.gift
   && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
 const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
-watch([info, en], ([value]) => {
-  if (value) emit('state', { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil,
-    canUpgrade: !!(value.upgrade?.offers.length || value.upgrade?.pendingOffer) })
-})
+watch([info, en, statusConfirmed], ([value, , confirmed]) => {
+  emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil,
+    canUpgrade: !!(value.upgrade?.offers.length || value.upgrade?.pendingOffer) } : undefined)
+}, { immediate: true })
 function label(key: string, items: typeof labels) {
   return items[key]?.[en.value ? 1 : 0] ?? key
 }
@@ -54,6 +55,7 @@ function updateMembership(updated: Membership) {
   const previousEnd = info.value?.paidUntil
   const previousPlan = info.value?.plan
   info.value = updated
+  statusConfirmed.value = true
   if (updated.paidUntil && (previousEnd !== updated.paidUntil || previousPlan !== updated.plan)) emit('paid')
 }
 async function openUpgrade(offer: UpgradeOffer) {
@@ -99,7 +101,7 @@ async function refresh() {
   busy.value = true
   error.value = false
   try { updateMembership(await requestJson<Membership>('app/stripe/membership')) }
-  catch { error.value = true }
+  catch { error.value = true; statusConfirmed.value = false }
   finally { busy.value = false; loading.value = false }
 }
 async function subscribe(plan: string) {

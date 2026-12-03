@@ -80,6 +80,169 @@ async function mount(){
 }
 async function choose(root:HTMLElement,method:string){root.querySelector<HTMLButtonElement>(`[data-method="${method}"]`)!.click();await nextTick()}
 
+function overrideRead(path: string, value: unknown, status = 200) {
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/' + path) && (!init?.method || init.method === 'GET')) {
+      return Promise.resolve(new Response(JSON.stringify(value), { status }))
+    }
+    return original(input, init)
+  })
+}
+
+it('labels a missing paid period as an eligibility requirement instead of an unopened payment channel', async () => {
+  packMode = 'expired'
+  const root = await mount()
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('需有效会员')
+  expect(root.querySelector('.credit-purchase .notice')?.textContent).not.toContain('支付暂未开通')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(submitted).toEqual([])
+})
+
+it('keeps failed catalog reads distinct from disabled channels and allows a read-only retry', async () => {
+  let unavailable = true
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (unavailable && /\/app\/(stripe|paypal)\/catalog$/.test(String(input))) {
+      return Promise.resolve(new Response('{}', { status: 503 }))
+    }
+    return original(input, init)
+  })
+  const root = await mount()
+  expect(root.querySelector('.credit-purchase .notice')?.textContent).toContain('报价暂不可用')
+  expect(root.querySelector('.credit-purchase .notice')?.textContent).not.toContain('支付暂未开通')
+  expect(root.querySelector('.pay-button')?.textContent).toContain('报价暂不可用')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  unavailable = false
+  root.querySelector<HTMLButtonElement>('[data-testid="quote-retry"]')!.click()
+  await drain()
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(false)
+  expect(root.querySelector('[data-testid="quote-retry"]')).toBeNull()
+  expect(submitted).toEqual([])
+})
+
+it('does not label an unconfirmed membership lookup as a free account', async () => {
+  overrideRead('app/stripe/membership', {}, 503)
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('会员状态待确认')
+  expect(root.querySelector('.membership-badge')?.textContent).not.toContain('普通用户')
+  expect(root.querySelector('.membership [role="alert"]')?.textContent).toContain('无法确认订阅状态')
+  expect(submitted).toEqual([])
+})
+
+it('continues to distinguish confirmed free and active memberships', async () => {
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('普通用户')
+  app!.unmount()
+  overrideRead('app/stripe/membership', { available: true, plan: 'standard', status: 'active', paidUntil: '2099-04-10T10:00:00Z' })
+  app = undefined
+  const member = await mount()
+  expect(member.querySelector('.membership-badge')?.textContent).toContain('创作会员')
+  expect(submitted).toEqual([])
+})
+
+it('keeps a healthy card quote usable when only the PayPal quote fails', async () => {
+  overrideRead('app/paypal/catalog', {}, 503)
+  const root = await mount()
+  expect(root.querySelector('[data-method="paypal"] .method-status')?.textContent).toContain('报价暂不可用')
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('可用')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(false)
+  await choose(root, 'paypal')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(root.querySelector('.pay-button')?.textContent).toContain('报价暂不可用')
+  expect(submitted).toEqual([])
+})
+
+it('preserves the disabled-channel state for a paid member with PayPal explicitly unavailable', async () => {
+  packMode = 'member'
+  const root = await mount()
+  await choose(root, 'paypal')
+  expect(root.querySelector('[data-method="paypal"] .method-status')?.textContent).toContain('暂未开通')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  await choose(root, 'card')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(false)
+  expect(submitted).toEqual([])
+})
+
+it('reports the closed member purchase window without claiming the channel is unopened', async () => {
+  packMode = 'member'
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const result = await original(input, init)
+    if (String(input).endsWith('/app/stripe/catalog')) {
+      const quote = await result.json()
+      return response({ ...quote, topupPeriod: { ...quote.topupPeriod, salesUntil: '2000-01-01T00:00:00Z' } })
+    }
+    return result
+  })
+  const root = await mount()
+  expect(root.querySelector('.pay-button')?.textContent).toContain('本期购买已结束')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(submitted).toEqual([])
+})
+
+it('invalidates a previously confirmed member badge when status refresh fails and recovers on the next read', async () => {
+  let unavailable = false
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/app/stripe/membership')) {
+      return Promise.resolve(new Response(JSON.stringify({available: true, plan: 'standard', status: 'active', paidUntil: '2099-04-10T10:00:00Z'}), {status: unavailable ? 503 : 200}))
+    }
+    return original(input, init)
+  })
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('创作会员')
+  unavailable = true
+  root.querySelector<HTMLButtonElement>('.membership-actions button:last-child')!.click()
+  await drain()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('会员状态待确认')
+  unavailable = false
+  root.querySelector<HTMLButtonElement>('.membership-actions button:last-child')!.click()
+  await drain()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('创作会员')
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
+it('keeps an explicit canBuy refusal separate from channel activation even before salesUntil', async () => {
+  packMode = 'member'
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const result = await original(input, init)
+    if (String(input).endsWith('/app/stripe/catalog')) {
+      const quote = await result.json()
+      return response({ ...quote, topupPeriod: { ...quote.topupPeriod, canBuy: false } })
+    }
+    return result
+  })
+  const root = await mount()
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('本期购买已结束')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
+it('uses the same eligibility distinction in English', async () => {
+  packMode = 'expired'
+  setLocale('en')
+  const root = await mount()
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('Active membership required')
+  expect(root.querySelector('.pay-button')?.textContent).toContain('Active membership required')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
+it('reports unknown membership and quote reads in English without implying a closed channel', async () => {
+  setLocale('en')
+  overrideRead('app/stripe/membership', {}, 503)
+  overrideRead('app/stripe/catalog', {}, 503)
+  overrideRead('app/paypal/catalog', {}, 503)
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('Membership status unconfirmed')
+  expect(root.querySelector('.pay-button')?.textContent).toContain('Quote unavailable')
+  expect(root.querySelector('[data-testid="quote-retry"]')?.textContent).toContain('Refresh quote')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
 it('opens credit purchases from the member overview and keeps a selection when switching views', async () => {
   const root = await mount()
   const purchase = root.querySelector<HTMLElement>('.credit-purchase')!
