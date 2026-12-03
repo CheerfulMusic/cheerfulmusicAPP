@@ -24,11 +24,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SummitRewardsTest {
-    private JdbcTemplate db;
+    JdbcTemplate db;
     private TransactionTemplate transactions;
     private SummitRewards rewards;
     private final EventClock clock = new EventClock();
-    private record Song(String owner, String work, String task, String asset) {}
+    record Song(String owner, String work, String task, String asset) {}
 
     @BeforeEach
     void database() {
@@ -67,7 +67,7 @@ class SummitRewardsTest {
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V74__summit_panda_inventory.sql")).execute(source);
     }
 
-    private Song song(String owner, boolean summit, String status, String origin) {
+    Song song(String owner, boolean summit, String status, String origin) {
         if (db.queryForObject("SELECT COUNT(*) FROM creator WHERE id=?", Integer.class, owner) == 0) {
             db.update("INSERT INTO creator(id,created_at) VALUES (?,?)", owner, Timestamp.from(clock.now));
             if (summit) db.update("INSERT INTO summit_participant VALUES (?,?)", owner, Timestamp.from(clock.now));
@@ -264,7 +264,7 @@ class SummitRewardsTest {
         assertEquals("AWARDED", rewards.status(song.owner(), null).state());
     }
 
-    private SummitCertificates migrateCertificates() {
+    SummitCertificates migrateCertificates() {
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V73__summit_creator_certificates.sql"))
                 .execute(db.getDataSource());
         return new SummitCertificates(db, transactions, clock, true);
