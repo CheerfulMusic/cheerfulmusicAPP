@@ -107,6 +107,7 @@ function channelHref(channel: (typeof channelRoutes.value)[number]) {
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
 const prepareMobileVideo = mobileYoutube && hasSystemShare && typeof navigator.canShare === 'function'
+const instagramVideoPreparing = computed(() => prepareMobileVideo && (videoComposer.value?.preparingShare ?? true))
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
@@ -841,6 +842,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
             <button v-if="channel.id === 'email' || channel.id === 'instagram' || (channel.id === 'youtube' && platform.kind === 'web')" type="button"
+              :disabled="channel.id === 'instagram' && instagramVideoPreparing"
               :aria-haspopup="channel.id === 'email' ? 'dialog' : undefined"
               :class="{ 'share-channel-selected': videoVisible && videoTarget === channel.id }"
               :aria-current="(videoVisible && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
@@ -857,6 +859,9 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             </a>
           </template>
         </div>
+        <p v-if="instagramVideoPreparing" class="international-story-guide" role="status">
+          {{ t('正在准备分享用的视频文件…') }}
+        </p>
         <p v-if="webFallback?.fallback" class="international-story-guide">
           <a :href="webFallback.fallback" target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
@@ -1089,4 +1094,5 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
 .share-video-mode button { border: 1px solid #cbd9ca; border-radius: 999px; padding: 6px 12px; background: #e8f1e5; color: #164b33; font: inherit; font-weight: 650; }
 .share-video-mode button[aria-pressed="true"] { border-color: #117342; background: #117342; color: white; }
 .international-share-channels .share-channel-selected .international-channel-icon { outline: 2px solid #117342; outline-offset: 3px; }
+.international-share-channels > button:disabled { opacity: .55; cursor: wait; }
 </style>

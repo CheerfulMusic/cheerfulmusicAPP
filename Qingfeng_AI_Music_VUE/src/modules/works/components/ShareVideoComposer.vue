@@ -26,6 +26,7 @@ const status = ref('')
 const busy = ref(false)
 const sending = ref(false)
 const preparingFile = ref(false)
+const preparingShare = computed(() => readingLyrics.value || busy.value || preparingFile.value)
 const video = ref<File>()
 const preview = ref('')
 const audioDownload = ref('')
@@ -221,7 +222,7 @@ function focusControls() {
   panel.value?.scrollIntoView?.({ block: 'nearest' })
   panel.value?.querySelector('h3')?.focus({ preventScroll: true })
 }
-defineExpose({ focusControls, send })
+defineExpose({ focusControls, send, preparingShare })
 onBeforeUnmount(() => {
   alive = false
   ++turn

@@ -923,23 +923,51 @@ describe('share panel system actions', () => {
     expect(share).toHaveBeenCalledOnce()
   })
 
-  it.each(['iPhone', 'Android'])('hands the preloaded MP4 to the original Instagram tap on %s', async userAgent => {
+  it.each(['iPhone', 'Android'])('enables Instagram after preloading and shares the MP4 on one tap on %s', async userAgent => {
     const share = vi.fn().mockResolvedValue(undefined)
+    let finishRender!: (value: { id: string; state: 'READY' }) => void
+    let finishDownload!: (value: Blob) => void
     vi.stubGlobal('navigator', { userAgent, share, canShare: () => true })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
-      blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
+      blob: () => new Promise<Blob>(resolve => { finishDownload = resolve }),
     }))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockImplementation(() => new Promise(resolve => { finishRender = resolve }))
+
+    mount(); await flush()
+    const instagram = button('Instagram')
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0)
+    expect(instagram.disabled).toBe(true)
+    expect(document.querySelector('.international-share-dialog')?.textContent).toContain('Preparing the video file for sharing')
+    instagram.click()
+    expect(share).not.toHaveBeenCalled()
+    expect(document.querySelector('#share-video-composer')).toBeNull()
+
+    finishRender({ id: 'rendered-clip', state: 'READY' }); await flush()
+    expect(instagram.disabled).toBe(true)
+    finishDownload(new Blob(['video data'], { type: 'video/mp4' })); await flush()
+    expect(instagram.disabled).toBe(false)
+    expect(share).not.toHaveBeenCalled()
+    instagram.click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({
+      files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })],
+    })
+  })
+
+  it('enables the manual Instagram path when preparing the share file fails', async () => {
+    const share = vi.fn()
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Video download failed')))
     mocks.get.mockResolvedValue(active())
     mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
 
     mount(); await flush()
-    expect(document.querySelector('#share-video-composer')).toBeNull()
-    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0)
-    button('Instagram').click()
-    expect(share).toHaveBeenCalledExactlyOnceWith({
-      files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })],
-    })
+    const instagram = button('Instagram')
+    expect(instagram.disabled).toBe(false)
+    instagram.click(); await flush()
+    expect(document.querySelector('#share-video-composer a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    expect(share).not.toHaveBeenCalled()
   })
 
   it('discards an exported PNG that still belonged to the previous song', async () => {
