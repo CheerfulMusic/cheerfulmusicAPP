@@ -63,6 +63,12 @@ class PublicSongXCardTest {
         assertTrue(menuGuide.contains("选择「发送给朋友」或「分享到朋友圈」"));
         assertTrue(menuGuide.contains("property=\"og:url\" content=\"" + ORIGIN + "/s/" + code + "\""));
         assertFalse(menuGuide.contains("<audio"));
+
+        menu.addParameter("lang", "en");
+        String englishGuide = controller.shortPage(code, menu).getBody();
+        assertTrue(englishGuide.contains("<h1>Share to WeChat</h1>"));
+        assertTrue(englishGuide.contains("choose Send to Chat or Share to Moments"));
+        assertTrue(englishGuide.contains("property=\"og:url\" content=\"" + ORIGIN + "/s/" + code + "?lang=en\""));
     }
 
     @Test void thumbnailRejectsOversizedSourceBytesAndDimensions() throws Exception {
