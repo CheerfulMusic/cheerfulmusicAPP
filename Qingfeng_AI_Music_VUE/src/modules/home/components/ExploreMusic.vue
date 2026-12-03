@@ -10,7 +10,7 @@ import { loadHouseRecommendations } from '../model/published-recommendations'
 import { discoverInspirationPlaylists, inspirationGenres } from '../model/inspiration-genres'
 import { getDiscoverShelves, type DiscoverShelves } from '../../artist/api/artist'
 import { readInviteStatus } from '../../beta-access/api'
-import { captureRef, editorialCapture } from '../../../shared/http/editorial-capture'
+import { captureRef, editorialCapture, editorialPublicationReporter } from '../../../shared/http/editorial-capture'
 import PlaylistCard from './PlaylistCard.vue'
 import PlaylistDetails from './PlaylistDetails.vue'
 const originalPlaylists=usePreviewPlaylists(),filter=ref('all'),more=ref(false),gallery=ref<HTMLElement>(),selectedPlaylist=ref('')
@@ -66,6 +66,8 @@ async function togglePlaylists() {
 }
 async function choose(id:string){filter.value=id;more.value=false;playlistsExpanded.value=false;await nextTick();gallery.value?.scrollTo({left:0,behavior:'instant'});if(extraFilters.some(option=>option.id===id))moreToggle.value?.focus({preventScroll:true})}
 onMounted(async()=>{
+  const report=editorialPublicationReporter('home')
+  if(report){await report();return}
   void loadEditorialPage('discover').then(value=>{discoverPlacements.value=value})
   void getDiscoverShelves().then(value=>{discoverShelves.value=value}).catch(()=>{})
   void readInviteStatus().then(value=>{discoverAdmitted.value=value.admitted}).catch(()=>{})

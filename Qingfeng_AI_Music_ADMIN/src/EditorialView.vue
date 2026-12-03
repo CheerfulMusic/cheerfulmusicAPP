@@ -57,7 +57,8 @@ const items = computed(() => draft.value.items.map(item => ({
   track: known.value[refKey(item)],
 })))
 const checkedPlacement = computed(() => !!props.client.publicationCheck
-  && (key.value === 'discover.carousel' || key.value === 'summit.new-york'))
+  && ['discover.carousel', 'summit.new-york', 'discover.featured', 'discover.genre.jazz-soul',
+    'home.trending.mandopop', 'home.trending.electronic', 'home.trending.global-pop', 'home.trending.hip-hop-rnb'].includes(key.value))
 const audiences = computed<EditorialAudience[]>(() => key.value === 'discover.carousel' ? ['invited', 'guest'] : ['guest'])
 const audienceLabel = (audience: EditorialAudience) => key.value === 'summit.new-york' ? '公开峰会页'
   : audience === 'guest' ? '无邀请码' : '有邀请码'

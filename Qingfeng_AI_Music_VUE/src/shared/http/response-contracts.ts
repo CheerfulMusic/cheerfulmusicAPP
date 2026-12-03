@@ -116,6 +116,10 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/summit/work')return work(value)
  const [endpoint,query]=path.split('?')
  path=endpoint!
+ if(path==='app/summit/reward/certificate')return obj(value)&&(value.certificate===null||obj(value.certificate)
+   &&['id','number','creatorName','songTitle','workId','issuedAt'].every(key=>text((value.certificate as Row)[key]))
+   &&typeof value.certificate.acknowledged==='boolean')
+ if(path==='app/summit/reward/certificate-acknowledge')return obj(value)&&typeof value.show==='boolean'
  if(path==='app/summit/reward')return obj(value)&&['HIDDEN','PENDING','CLOSED','SOLD_OUT','AWARDED','CLAIMED'].includes(String(value.state))
    &&typeof value.acknowledged==='boolean'&&typeof value.claimOpen==='boolean'
    &&(!['AWARDED','CLAIMED'].includes(String(value.state))||text(value.id)&&text(value.badgeNumber))

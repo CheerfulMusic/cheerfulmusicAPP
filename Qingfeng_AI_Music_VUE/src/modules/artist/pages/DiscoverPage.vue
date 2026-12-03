@@ -191,7 +191,7 @@ const genreShelves = computed(() => discoverGenres.map(section => {
   if (slot) {
     const tracks = slot.tracks.map(item => {
       const row = editorialRow(item)
-      return { ...row, track: useEditorialCover && !row.song && previewTracks.value.some(track => track.id === row.track.id)
+      return { ...row, track: useEditorialCover && !item.ref.coverImage && !row.song && previewTracks.value.some(track => track.id === row.track.id)
         ? withDiscoverEditorialCover(row.track) : row.track,
         wideCoverPosition: section.id === 'global-pop' ? globalPopWideCoverPositions[row.track.id] : undefined }
     })

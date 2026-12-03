@@ -22,13 +22,16 @@ public class ExecutionConfiguration {
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.lyrics.LyricsPreparation> lyrics,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.summit.SummitRewards> summitRewards,
+            org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.summit.SummitCertificates> summitCertificates,
             org.springframework.core.env.Environment env,
             @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts){
         var repository = new MyBatisExecutionRepository(mapper).shareVocalAccountLimits(!extraAccounts.isBlank())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
                 .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits).withWorkflowEvents(events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
         coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
-        repository.withCompletedMusic(task -> summitRewards.getObject().musicCompleted(task));
+        repository.withCompletedMusic(task -> {
+            if (summitCertificates.getObject().issueForFirstSong(task)) summitRewards.getObject().musicCompleted(task);
+        });
         if(env.getProperty("qingfeng.lyrics.preparation.enabled",Boolean.class,false)
                 &&env.getProperty("qingfeng.lyrics.preparation.scheduler-enabled",Boolean.class,false)
                 &&env.getProperty("qingfeng.lyrics.timing.enabled",Boolean.class,true)

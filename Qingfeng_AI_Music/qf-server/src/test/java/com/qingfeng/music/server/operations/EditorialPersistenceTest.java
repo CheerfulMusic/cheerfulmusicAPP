@@ -26,6 +26,8 @@ class EditorialPersistenceTest {
     private static final EditorialCatalog.TrackRef PUBLIC = new EditorialCatalog.TrackRef(EditorialCatalog.Source.PUBLIC_RELEASE, "public-song", 1);
     private static final EditorialCatalog.TrackRef PUBLIC_EXTRA =
             new EditorialCatalog.TrackRef(EditorialCatalog.Source.PUBLIC_RELEASE, "old-lane-lamp", 2, null, "slot-4", null);
+    private static final EditorialCatalog.TrackRef UPLOAD = new EditorialCatalog.TrackRef(
+            EditorialCatalog.Source.UPLOADED, "11111111-1111-4111-8111-111111111111", 0);
     private static final Instant NOW = Instant.parse("2026-11-25T08:00:00Z");
     private EditorialService service;
     private JdbcEditorialRepository repository;
@@ -42,7 +44,7 @@ class EditorialPersistenceTest {
         catalog = new EditorialCatalog() {
             @Override public List<Track> search(String query) { return find(SONG).stream().toList(); }
             @Override public Optional<Track> find(TrackRef ref) {
-                return available && (ref.id().equals(SONG.id()) || ref.id().equals(PUBLIC.id()) || ref.id().equals(PUBLIC_EXTRA.id()))
+                return available && (ref.id().equals(SONG.id()) || ref.id().equals(PUBLIC.id()) || ref.id().equals(PUBLIC_EXTRA.id()) || ref.id().equals(UPLOAD.id()))
                         ? Optional.of(new Track(ref, "song", "artist", "/media/test.mp3", "/media/test.jpg", null, null, "pop"))
                         : Optional.empty();
             }
@@ -52,6 +54,60 @@ class EditorialPersistenceTest {
 
     private EditorialService at(Instant now) {
         return new EditorialService(repository, catalog, Clock.fixed(now, ZoneOffset.UTC));
+    }
+
+    @Test void newlyPublicColumnsExposeOnlyTheirExplicitlyPublishedVersionIncludingItsCoverAndAudio() {
+        for (String key : List.of("discover.featured", "discover.genre.jazz-soul", "home.trending.mandopop",
+                "home.trending.electronic", "home.trending.global-pop", "home.trending.hip-hop-rnb")) {
+            String surface=key.startsWith("home.")?"home":"discover";
+            UUID cover=service.uploadBanner("employee",new byte[]{1,2,3});
+            var song=new EditorialCatalog.TrackRef(SONG.source(),SONG.id(),SONG.version(),null,null,null,"公开歌名",cover);
+            service.importBaseline(key,0,new EditorialService.Layout(true,List.of(SONG)),"employee");
+            var draft=service.save(key,1,0,new EditorialService.Layout(true,List.of(song,UPLOAD)));
+            assertFalse(service.published(surface,true).containsKey(key));
+            assertTrue(service.banner(cover,true,true).isEmpty());
+            var review=service.checkPublication(key,draft.revision(),0,null);
+            assertNotNull(review.guest());assertFalse(review.guest().fallback());
+            assertEquals(review.invited(),review.guest());
+            service.publish(key,draft.revision(),0,UUID.randomUUID(),"employee",null,false);
+            var published=service.published(surface,true).get(key);
+            assertEquals(1,published.version());assertEquals(2,published.tracks().size());
+            assertEquals("公开歌名",published.tracks().get(0).title());
+            assertTrue(published.tracks().get(0).cover().contains(cover.toString()));
+            assertFalse(published.tracks().get(1).audio().isBlank());
+            assertArrayEquals(new byte[]{1,2,3},service.banner(cover,true,true).orElseThrow());
+            assertTrue(service.uploadedTrackVisible(UUID.fromString(UPLOAD.id()),true));
+            UUID privateCover=service.uploadBanner("employee",new byte[]{4,5});
+            var nextSong=new EditorialCatalog.TrackRef(SONG.source(),SONG.id(),SONG.version(),null,null,null,"仅草稿歌名",privateCover);
+            var next=service.save(key,draft.revision()+1,1,new EditorialService.Layout(true,List.of(nextSong)));
+            assertEquals(published,service.published(surface,true).get(key));
+            assertTrue(service.banner(privateCover,true,true).isEmpty());
+            service.publish(key,next.revision(),1,UUID.randomUUID(),"employee",null,false);
+            assertEquals("仅草稿歌名",service.published(surface,true).get(key).tracks().get(0).title());
+            assertTrue(service.banner(cover,true,true).isEmpty());
+            assertArrayEquals(new byte[]{4,5},service.banner(privateCover,true,true).orElseThrow());
+        }
+    }
+
+    @Test void publicUploadsRequirePublicationAndDisappearOnDisableWhileOtherPrivateColumnsStayPrivate() {
+        String key="discover.genre.jazz-soul";
+        service.importBaseline(key,0,new EditorialService.Layout(true,List.of(SONG)),"employee");
+        var saved=service.save(key,1,0,new EditorialService.Layout(true,List.of(UPLOAD)));
+        assertFalse(service.uploadedTrackVisible(UUID.fromString(UPLOAD.id()),true));
+        service.publish(key,saved.revision(),0,UUID.randomUUID(),"employee",null,false);
+        assertTrue(service.uploadedTrackVisible(UUID.fromString(UPLOAD.id()),true));
+        var disabled=service.save(key,saved.revision()+1,1,new EditorialService.Layout(false,List.of(UPLOAD)));
+        assertTrue(service.uploadedTrackVisible(UUID.fromString(UPLOAD.id()),true));
+        service.publish(key,disabled.revision(),1,UUID.randomUUID(),"employee",null,true);
+        assertFalse(service.uploadedTrackVisible(UUID.fromString(UPLOAD.id()),true));
+        assertTrue(service.published("discover",true).get(key).tracks().isEmpty());
+        service.publish(key,disabled.revision()+1,2,UUID.randomUUID(),"employee",1L,false);
+        assertTrue(service.uploadedTrackVisible(UUID.fromString(UPLOAD.id()),true));
+        service.importBaseline("discover.genre.rock",0,new EditorialService.Layout(true,List.of(SONG)),"employee");
+        var privateDraft=service.save("discover.genre.rock",1,0,new EditorialService.Layout(true,List.of(SONG)));
+        service.publish("discover.genre.rock",privateDraft.revision(),0,UUID.randomUUID(),"employee",null,false);
+        assertFalse(service.published("discover",true).containsKey("discover.genre.rock"));
+        assertTrue(service.published("discover",false).containsKey("discover.genre.rock"));
     }
 
     @Test void bannerAvailabilityIsBoundToThePublishedVersionAndItsTimeWindow() {
