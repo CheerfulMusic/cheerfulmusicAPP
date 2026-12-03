@@ -2,6 +2,13 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "SummitCertificatePublicController",
+      "source": "com/qingfeng/music/server/summit/SummitCertificatePublicController.java",
+      "mappingDeclarations": ["@GetMapping(\"/api/public/artists/{artist}/summit-certificate\")"],
+      "mode": "native+protocol",
+      "flows": ["public artist honors without private songs or pickup credentials"]
+    },
+    {
       "controller": "SummitRewardController",
       "source": "com/qingfeng/music/server/summit/SummitRewardController.java",
       "mappingDeclarations": [
