@@ -180,6 +180,7 @@ export interface OperationsClient {
     redeem(rewardId: string, code: string, requestId: string): Promise<SummitReward>
   }
   session(): Promise<Employee>
+  renewSession?(): Promise<Employee>
   logout(): Promise<void>
   textReviews?(): Promise<PendingTextReview[]>
   decideTextReview?(id: string, approve: boolean, note: string): Promise<void>

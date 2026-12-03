@@ -33,6 +33,10 @@ server:
     enabled: true
     mime-types: text/html,text/css,application/javascript,application/json,image/svg+xml
 qingfeng:
+  operations:
+    session:
+      idle-hours: 8
+      maximum-hours: 24
   summit:
     new-york:
       # Venue QR URL: https://cheerfulmusic.com/newyork#join=<qr-key>
