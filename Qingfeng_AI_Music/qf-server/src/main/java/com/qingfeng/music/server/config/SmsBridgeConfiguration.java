@@ -11,12 +11,13 @@ public class SmsBridgeConfiguration {
     @Bean SmsDestinationPolicy smsDestinationPolicy(Environment env){
         String prefix="qingfeng.auth.sms-bridge.";
         boolean phone = env.getProperty("qingfeng.auth.logto.phone-enabled", Boolean.class, false);
+        boolean mainlandMas = env.getProperty("qingfeng.auth.logto.phone-mainland-mas-enabled", Boolean.class, false);
         boolean internationalLogin = env.getProperty("qingfeng.auth.logto.phone-international-enabled", Boolean.class, false);
         boolean bridge = env.getProperty(prefix + "enabled", Boolean.class, false);
         boolean mainland = env.getProperty(prefix + "cn.enabled", Boolean.class, false);
         boolean international = env.getProperty(prefix + "international.enabled", Boolean.class, false);
         String regions = value(env, prefix + "international.allowed-regions");
-        SmsDestinationPolicy policy = new SmsDestinationPolicy(phone, internationalLogin, bridge, mainland, international, regions);
+        SmsDestinationPolicy policy = new SmsDestinationPolicy(phone, internationalLogin, bridge, mainland, international, regions, mainlandMas);
         if (phone && policy.availableRegions(phone, internationalLogin).isEmpty()) {
             org.slf4j.LoggerFactory.getLogger(SmsBridgeConfiguration.class).warn(
                 "SMS sign-in has no available destinations: sms-bridge.enabled={}, cn.enabled={}, "
