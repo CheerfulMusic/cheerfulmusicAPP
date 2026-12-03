@@ -2312,6 +2312,7 @@ export const english: Record<string, string> = {
   '请检查邮箱、手机号及填写的信息。': 'Please check your email, phone number and the details you entered.',
   '当前登录方式暂不可用，请稍后重试。': 'This sign-in method is temporarily unavailable. Please try again later.',
   '该地区短信暂未开通，请使用邮箱登录。': 'SMS is not available in this region yet. Please sign in with email.',
+  '该地区短信暂未开通。': 'SMS is not available in this region yet.',
   '暂时无法完成操作，请检查网络后重试。': 'Could not complete this action. Check your connection and try again.',
   '验证码已发送，请查收短信。': 'Code sent. Please check your text messages.',
   '验证码已发送，请查收邮箱（包括垃圾邮件）。': 'Code sent. Check your inbox and spam folder.',

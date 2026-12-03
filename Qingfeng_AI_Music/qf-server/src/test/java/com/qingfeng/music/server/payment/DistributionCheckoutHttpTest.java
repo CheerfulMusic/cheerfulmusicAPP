@@ -242,7 +242,16 @@ class DistributionCheckoutHttpTest {
         String ref = "distpay_" + attempt;
         assertEquals("weixin://wxpay/bizpayurl?pr=" + ref, first.path("wechatQrData").asString());
         assertTrue(first.path("checkoutUrl").isNull());
-        assertEquals(first.path("wechatQrData"), ok(post(owner, checkout, wechat)).path("wechatQrData"));
+        var otherAccount = creator();
+        assertEquals(404, get(otherAccount.client(), order + "/payment").statusCode());
+        var denied = post(otherAccount, checkout, wechat);
+        assertEquals(404, denied.statusCode());
+        assertFalse(denied.body().contains("weixin://"));
+        var resumed = ok(post(owner, checkout, wechat));
+        assertEquals(first.path("wechatQrData"), resumed.path("wechatQrData"));
+        assertEquals(attempt, resumed.path("attempt").path("id").asString());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM distribution_payment_attempt WHERE order_id=?",
+                Integer.class, first.path("order").path("id").asString()));
         assertEquals(409, post(owner, checkout, choice("CARD", 1700)).statusCode());
 
         stripe.qrState(ref, "processing");

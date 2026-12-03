@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
+import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
 import { accountState } from '../../../shared/identity/account-state'
 import { announceCreditsChanged } from '../../../shared/identity/credit-balance'
 import { logtoState } from '../../../shared/identity/logto-state'
@@ -83,6 +83,7 @@ async function load() {
       let stillPending = false
       let recent: Order[] = []
       let paidAny = false
+      let paypalLimitOrder: string | undefined
       let failedHistory = false
       for (const provider of ['airwallex','paypal','stripe'] as const) {
         const base = provider === 'paypal' ? 'app/paypal/orders' : provider === 'stripe' ? 'app/stripe/orders' : 'app/payments/orders'
@@ -106,7 +107,8 @@ async function load() {
           // Remove the return hint before the POST: a network timeout must not trigger an automatic retry.
           const clean = new URL(window.location.href); clean.searchParams.delete('paypal_order'); clean.searchParams.delete('paypal_cancel'); clean.searchParams.delete('token'); clean.searchParams.delete('PayerID'); window.history.replaceState(window.history.state, '', clean.pathname + clean.search + clean.hash)
           if (!returnedNeedsReview) {
-            try { await requestJson(`${base}/${encodeURIComponent(returned.orderId)}/capture`, 'POST', undefined, 30000) } catch { /* The following lookup is authoritative. */ }
+            try { await requestJson(`${base}/${encodeURIComponent(returned.orderId)}/capture`, 'POST', undefined, 30000) }
+            catch (failure) { if (failure instanceof ApiError && failure.code === 'PAYPAL_AMOUNT_LIMIT') paypalLimitOrder = returned.orderId }
           }
         }
         const paid: string[] = []
@@ -133,6 +135,7 @@ async function load() {
       recentOrders.value = recent
       historyUnavailable.value = failedHistory
       if (failedHistory) orderNotice.value = '暂时无法核对全部订单，请稍后刷新再购买。'
+      else if (paypalLimitOrder && recent.some(order => order.orderId === paypalLimitOrder && isPendingOrder(order.status))) orderNotice.value = paypalLimitNotice()
       else if (stillPending) orderNotice.value = '有订单仍待确认，请稍后刷新；请先核对付款记录，避免重复支付。'
       else if (paidAny) orderNotice.value = '支付已确认，积分余额已更新。'
       if (ordersOnly && paidAny) announceCreditsChanged()
@@ -152,13 +155,20 @@ async function retryPaypal(order: Order) {
   const creatorId = currentCreatorId()
   if (!creatorId || !readPendingOrders(localStorage, creatorId, 'paypal-approved').includes(order.orderId)) return
   busy.value = true
+  let limitReached = false
   try {
     const result = await requestJson<Pick<Order, 'status'>>(`app/paypal/orders/${encodeURIComponent(order.orderId)}/capture`, 'POST', undefined, 30000)
     if (result.status === 'PAID' && currentCreatorId() === creatorId) announceCreditsChanged()
-  } catch { /* Keep the order pending for later verification. */ }
+  } catch (failure) { limitReached = failure instanceof ApiError && failure.code === 'PAYPAL_AMOUNT_LIMIT' }
   finally { busy.value = false }
-  if (currentCreatorId() === creatorId) await load()
+  if (currentCreatorId() === creatorId) {
+    await load()
+    if (limitReached && recentOrders.value.some(item => item.orderId === order.orderId && isPendingOrder(item.status))) orderNotice.value = paypalLimitNotice()
+  }
 }
+const paypalLimitNotice = () => locale.value === 'en'
+  ? 'PayPal declined this amount. Check or close this order before changing the amount or payment method.'
+  : 'PayPal 拒绝了本次金额。请先核对或关闭原订单，再调整金额或更换支付方式。'
 const paypalReviewNotice = 'PayPal 订单待核对，请先查看付款记录。'
 async function resumePaypal(order: Order) {
   if (isPreview || busy.value || order.provider !== 'paypal' || order.status !== 'PENDING' || order.paymentReviewRequired || order.legacyReadOnly) return

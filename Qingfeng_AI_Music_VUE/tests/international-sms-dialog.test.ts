@@ -128,6 +128,23 @@ describe('international SMS sign-in', () => {
     expect(auth.send).not.toHaveBeenCalled()
   })
 
+  it('lets the user recheck a closed SMS region without recommending an unavailable email sign-in', async () => {
+    setLocale('en')
+    auth.status.mockResolvedValueOnce({
+      phoneEnabled: true, phoneAllowedRegions: ['GB'], emailPasswordEnabled: false, emailCodeEnabled: false,
+    })
+    const dialog = await phoneDialog()
+    await dialog.get('#login-phone').setValue('13800123456')
+    expect(dialog.get('#login-feedback').text()).toContain('SMS is not available in this region')
+    expect(dialog.get('#login-feedback').text()).not.toContain('email')
+    expect(dialog.get('.send-code').attributes('disabled')).toBeDefined()
+    await dialog.get('.retry-status').trigger('click')
+    await flushPromises()
+    expect((dialog.get('#login-phone').element as HTMLInputElement).value).toBe('13800123456')
+    expect(dialog.get('.send-code').attributes('disabled')).toBeUndefined()
+    expect(auth.send).not.toHaveBeenCalled()
+  })
+
   it('discards the local challenge when the server reports expiry', async () => {
     auth.signIn.mockRejectedValueOnce(new ApiError('expired', 409, 'LOGIN_FLOW_EXPIRED'))
     const dialog = await phoneDialog()

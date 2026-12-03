@@ -93,7 +93,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             result.put("popupOnly",localLive());
             result.put("memberPacks",true);
             boolean custom = schemaReady && packs.customReady();
-            if (custom) result.put("customPackV1", PaymentCatalog.CUSTOM_RATE);
+            if (custom) {
+                result.put("customPackV1", PaymentCatalog.CUSTOM_RATE);
+                result.put("customPackChannelMaxCents", PayPalMoney.MAX_ORDER.movePointRight(2).toPlainString());
+            }
             result.put("memberPackSchemaReady",schemaReady);
             result.put("packages",custom ? List.of(PaymentCatalog.customMemberExample(quote == null ? 0 : quote.remainderCents()).asMap())
                 : catalog.purchasePackages().stream().map(PaymentCatalog.Package::asMap).toList());
@@ -140,6 +143,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         }
         var p=PaymentAcceptanceOffers.isAcceptance(packageId)?acceptanceOffers.select(owner,packageId,"paypal")
             :catalog.purchasePackage(packageId).orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"套餐不存在"));
+        if (p.amount().compareTo(PayPalMoney.MAX_ORDER)>0) throw new PayPalCheckoutGateway.AmountLimit();
         String id=UUID.randomUUID().toString(), type=provider();
         tx.executeWithoutResult(s->{
             if(db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
@@ -163,6 +167,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         catch(PayPalCheckoutGateway.ProviderBusy busy){
             db.update("UPDATE payment_order SET status='FAILED',failure_code='CREATE_NOT_STARTED' WHERE id=? AND status='CREATING' AND provider_link_id IS NULL",id);
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"支付通道繁忙，本次尚未创建支付单，请稍后重试");
+        }
+        catch(PayPalCheckoutGateway.AmountLimit limited) {
+            db.update("UPDATE payment_order SET status='FAILED',failure_code='PAYPAL_AMOUNT_LIMIT' WHERE id=? AND status='CREATING' AND provider_link_id IS NULL",id);
+            throw limited;
         }
         catch(PayPalCheckoutGateway.CreationRejected rejected){
             db.update("UPDATE payment_order SET status='FAILED',failure_code='CREATE_REJECTED' WHERE id=? AND status='CREATING' AND provider_link_id IS NULL",id);

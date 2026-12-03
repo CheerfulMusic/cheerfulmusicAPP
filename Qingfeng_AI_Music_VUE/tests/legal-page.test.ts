@@ -9,9 +9,9 @@ const documents = [
   {
     page: 'terms',
     pdf: 'terms-of-service-2026-12-03.pdf',
-    sha256: '0eff7a8e0ba37325c005c94903c9604d6a889d7bb531fb9acc300e203fc4d2f6',
+    sha256: '0a6e124eaa092513c7ed21a9fcf8ee74646375256e889c4cfc1d792cb65e5dc2',
     date: 'Effective Date: 3rd December 2026',
-    bodySha256: '74423657e1d241e97b983119de4cdcfec9ff3f60a093cd8275b4d6ed2f75f6fd',
+    bodySha256: '5528a9881de07b7a1ccd9a5ea80ceb66fb7228db8fae907b74ed601727ecf062',
     sections: 22,
   },
   {

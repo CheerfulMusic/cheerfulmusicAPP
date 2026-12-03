@@ -13,6 +13,32 @@ class PayPalCheckoutGatewayTest {
     private final ArrayList<Map<String,String>> headers=new ArrayList<>();
     private String response;
     private final PayPalCheckoutGateway gateway=new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,"MERCHANT1","WEBHOOK1",(method,path,h,body)->{headers.add(h);return json.readTree(response);});
+    @Test void newOrderUsesTheOrdersV2CeilingAndCaptureCanReadTheFullStoredPrecision() {
+        String address="https://cheerfulmusic.com/account";
+        String max="999999999999999.99";
+        var sent=new ArrayList<String>();
+        var large=new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,"MERCHANT1","WEBHOOK1",(method,path,h,body)->{
+            if(path.endsWith("/orders")) {
+                sent.add(json.readTree(body).at("/purchase_units/0/amount/value").asString());
+                return json.valueToTree(Map.of("id","ORDER123","links",java.util.List.of(Map.of("rel","payer-action","href","https://www.sandbox.paypal.com/checkoutnow?token=ORDER123"))));
+            }
+            var amount=Map.of("currency_code","USD","value","9999999999999999.99");
+            var capture=Map.of("id","CAP123","status","COMPLETED","amount",amount);
+            var unit=Map.of("custom_id","reference-123","amount",amount,"payee",Map.of("merchant_id","MERCHANT1"),"payments",Map.of("captures",java.util.List.of(capture)));
+            return json.valueToTree(Map.of("id","ORDER123","status","COMPLETED","purchase_units",java.util.List.of(unit)));
+        });
+        large.create("reference-123","Credits",new BigDecimal(max),"USD",address,address);
+        assertThrows(PayPalCheckoutGateway.AmountLimit.class,()->large.create("reference-123","Credits",new BigDecimal(max).add(new BigDecimal("0.01")),"USD",address,address));
+        assertEquals(java.util.List.of(max),sent);
+        assertEquals(new BigDecimal("9999999999999999.99"),large.retrieve("ORDER123").amount());
+    }
+    @Test void onlyExplicitProviderAmountIssuesAreClassifiedAsLimits() {
+        for(String issue:java.util.List.of("MAX_VALUE_EXCEEDED","TRANSACTION_LIMIT_EXCEEDED","TRANSACTION_RECEIVING_LIMIT_EXCEEDED")) {
+            assertTrue(PayPalCheckoutGateway.HttpTransport.amountLimit(json.writeValueAsString(Map.of("details",java.util.List.of(Map.of("issue",issue))))));
+        }
+        assertFalse(PayPalCheckoutGateway.HttpTransport.amountLimit(json.writeValueAsString(Map.of("details",java.util.List.of(Map.of("issue","ORDER_ALREADY_CAPTURED"))))));
+        assertFalse(PayPalCheckoutGateway.HttpTransport.amountLimit("bad response"));
+    }
     @Test void createUsesStableRequestIdAndRejectsOtherHosts() {
         response="{\"id\":\"ORDER123\",\"links\":[{\"rel\":\"payer-action\",\"href\":\"https://www.sandbox.paypal.com/checkoutnow?token=ORDER123\"}]}";
         var created=gateway.create("reference-123","Credits",new BigDecimal("5.00"),"USD","https://cheerfulmusic.com/account","https://cheerfulmusic.com/account");

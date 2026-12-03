@@ -36,8 +36,8 @@ final class PayPalCaptureRecoveryProof {
             &&merchant.equals(snapshot.payeeId())&&merchant.equals(text(capture.path("payee").path("merchant_id"))),"authoritative capture/order/payee agreement");
         String currency=text(capture.path("amount").path("currency_code"));
         String value=text(capture.path("amount").path("value"));
-        require(Set.of("USD","GBP").contains(currency)&&value.matches("[0-9]{1,12}\\.[0-9]{2}"),"exact original capture amount");
-        BigDecimal amount=new BigDecimal(value);
+        require(Set.of("USD","GBP").contains(currency),"exact original capture amount");
+        BigDecimal amount=PayPalMoney.read(value,false);
         require(amount.signum()>0&&snapshot.amount()!=null&&amount.compareTo(snapshot.amount())==0
             &&currency.equals(snapshot.currency())&&Objects.equals(local.get("id"),snapshot.reference())
             &&local.get("creator_id") instanceof String owner&&!owner.isBlank()

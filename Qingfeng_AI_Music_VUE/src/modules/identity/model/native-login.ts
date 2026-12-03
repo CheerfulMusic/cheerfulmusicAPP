@@ -16,7 +16,7 @@ export function nativeLoginError(code?: string, status?: number): string {
   if (code === 'LOGIN_FLOW_EXPIRED') return '验证已过期，请重新发送验证码。'
   if (code === 'LOGIN_PASSWORD_REJECTED') return '认证服务未接受此密码，请确认长度为8至128位后重试。'
   if (code === 'LOGIN_ACCOUNT_CONFLICT') return '该账号已有登录记录，请使用原有方式登录。'
-  if (code === 'LOGIN_REGION_UNAVAILABLE') return '该地区短信暂未开通，请使用邮箱登录。'
+  if (code === 'LOGIN_REGION_UNAVAILABLE') return '该地区短信暂未开通。'
   if (code === 'LOGIN_RATE_LIMITED' || status === 429) return '操作过于频繁，请稍后重试。'
   if (code === 'INVALID_LOGIN_INPUT') return '请检查邮箱、手机号及填写的信息。'
   if (code === 'LOGIN_UNAVAILABLE' || status === 503) return '当前登录方式暂不可用，请稍后重试。'
