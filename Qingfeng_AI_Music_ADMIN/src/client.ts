@@ -223,8 +223,8 @@ export function serverClient(): OperationsClient {
     distributionTodos: () => call<DistributionTodos>('/distribution/todos'),
     distributionFinance: {
       detail: id => call<DistributionFinance>(distributionPayment(id)),
-      request: (id, platform, reason) => call<DistributionFinance>(distributionPayment(id) + '/refunds', 'POST', { platform, reason }),
-      review: (id, refundId, approve, note) => call<DistributionFinance>(refundRequest(id, refundId) + '/review', 'PUT', { approve, note }),
+      request: (id, platform, reason, claimOnly) => call<DistributionFinance>(distributionPayment(id) + '/refunds', 'POST', { platform, reason, claimOnly }),
+      review: (id, refundId, approve, note, receiptId) => call<DistributionFinance>(refundRequest(id, refundId) + '/review', 'PUT', { approve, note, receiptId }),
       confirm: (id, refundId, receiptId, simulate) => call<DistributionFinance>(refundRequest(id, refundId) + '/receipt', 'PUT', { receiptId, simulate }),
     },
     failedDeliveries: page => call<FailedDeliveryPage>('/distribution/failed-deliveries?page=' + page),

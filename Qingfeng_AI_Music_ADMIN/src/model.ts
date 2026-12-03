@@ -72,15 +72,15 @@ export type DistributionFinance = {
     failureCode: string | null; transactionId: string | null; createdAt: string; checkedAt: string | null }[]
   checks: { attemptId: string; source: string; result: string; failureCode: string | null; at: string }[]
   receipts: { id: string; provider: string; amountMinor: number; status: string; at: string }[]
-  channels: { platform: string; amountMinor: number; refunded: boolean; canRequest: boolean }[]
+  channels: { platform: string; amountMinor: number; refunded: boolean; canRequest: boolean; canAllocate?: boolean }[]
   requests: { id: string; platform: string; amountMinor: number; currency: string; status: string; reason: string
     requestedBy: string; requestedAt: string; reviewedBy: string | null; reviewedAt: string | null; reviewNote: string | null
     receiptId: string | null; receiptBy: string | null; receiptAt: string | null; resolvedAt: string | null }[]
 }
 export interface DistributionFinanceClient {
   detail(orderId: string): Promise<DistributionFinance>
-  request(orderId: string, platform: string, reason: string): Promise<DistributionFinance>
-  review(orderId: string, refundId: string, approve: boolean, note: string): Promise<DistributionFinance>
+  request(orderId: string, platform: string, reason: string, claimOnly?: boolean): Promise<DistributionFinance>
+  review(orderId: string, refundId: string, approve: boolean, note: string, receiptId?: string): Promise<DistributionFinance>
   confirm(orderId: string, refundId: string, receiptId: string | null, simulate: boolean): Promise<DistributionFinance>
 }
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
