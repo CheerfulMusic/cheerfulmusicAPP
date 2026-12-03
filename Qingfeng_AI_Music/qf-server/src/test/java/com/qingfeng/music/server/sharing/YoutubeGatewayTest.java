@@ -25,9 +25,9 @@ class YoutubeGatewayTest {
     @Test
     void uploadsTheGeneratedFileToTheAuthorizedGoogleSession() throws Exception {
         var http = mock(HttpClient.class);
-        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-                .thenReturn(response(200, "", Map.of("Location", List.of(SESSION))))
-                .thenReturn(response(201, "{\"id\":\"aBc123_-XyZ\"}", Map.of()));
+        var session = response(200, "", Map.of("Location", List.of(SESSION)));
+        var complete = response(201, "{\"id\":\"aBc123_-XyZ\"}", Map.of());
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(session, complete);
         var gateway = new YoutubeGateway(http, new ObjectMapper(), "client", "secret", "https://example.test/callback");
         var video = new MediaApi.Content(3, "video/mp4", "song.mp4", () -> new ByteArrayInputStream(new byte[3]));
 

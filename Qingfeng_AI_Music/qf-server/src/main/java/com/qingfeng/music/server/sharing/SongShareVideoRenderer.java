@@ -56,7 +56,7 @@ final class SongShareVideoRenderer {
             horizontalFrame(directory.resolve("cover.png"), artwork, title, artist);
             run(directory, 90, "-loop", "1", "-framerate", "2", "-protocol_whitelist", "file", "-i", "cover.png",
                     "-protocol_whitelist", "file", "-i", "source-audio", "-map", "0:v:0", "-map", "1:a:0",
-                    "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage",
+                    "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage,zerolatency",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
                     "-shortest", "-movflags", "+faststart", "video.mp4");
             exportAudio(directory);
