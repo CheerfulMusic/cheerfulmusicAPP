@@ -105,10 +105,10 @@ describe('public song listener page', () => {
     const { fields, navigator, assign, qr } = openSong('song-desktop', false, agent)
     for (const target of ['friend', 'timeline']) {
       clickDestination(target)
-      await vi.waitFor(() => expect(qr).toHaveBeenLastCalledWith(fields.url, target))
+      await vi.waitFor(() => expect(qr).toHaveBeenLastCalledWith(fields.url, target, 'guide'))
       await vi.waitFor(() => expect((document.getElementById('wechat-qr') as HTMLImageElement).hidden).toBe(false))
       expect(button(target).getAttribute('aria-pressed')).toBe('true')
-      expect(document.getElementById('channel-instruction')?.textContent).toContain('用微信扫一扫')
+      expect(document.getElementById('channel-instruction')?.textContent).toContain('用手机微信扫一扫打开对应的分享页')
       expect(document.getElementById('desktop-draft')?.hidden).toBe(true)
     }
     expect(assign).not.toHaveBeenCalled()

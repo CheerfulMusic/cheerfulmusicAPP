@@ -6,6 +6,7 @@ import com.qingfeng.music.lyrics.application.LyricsFormatting;
 import com.qingfeng.music.lyrics.playback.PlaybackLyrics;
 import com.qingfeng.music.lyrics.playback.PlaybackLyricsRepository;
 import com.qingfeng.music.server.web.AudioResponse;
+import com.qingfeng.music.server.web.WechatSongSharePage;
 import com.qingfeng.music.server.web.publicapi.PublicSongAccess.Grant;
 import com.qingfeng.music.server.web.util.SongShareTitle;
 import jakarta.servlet.http.HttpServletRequest;
@@ -104,10 +105,15 @@ public class PublicSongController {
 
     private ResponseEntity<String> renderSongPage(String id, String publicUrl, HttpServletRequest request) throws IOException {
         Grant gift = access.require(id);
+        boolean englishShare = "en".equals(request.getParameter("lang"));
+        var destination = WechatSongSharePage.destination(request);
+        if (destination.isPresent()) {
+            return WechatSongSharePage.response(WechatSongSharePage.render(destination.get(), englishShare,
+                    gift.title(), gift.creator(), publicUrl, origin + "/api/songs/" + id + "/thumbnail.png", DESCRIPTION));
+        }
         Song song = song(id,gift);
         Double duration = song.durationSeconds();
         boolean knownDuration = duration != null && Double.isFinite(duration) && duration > 0;
-        boolean englishShare = "en".equals(request.getParameter("lang"));
         String requestedCard = request.getParameter("card");
         boolean xCard = "x".equals(requestedCard) && origin.startsWith("https://");
         boolean whatsappCard = "whatsapp".equals(requestedCard);

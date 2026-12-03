@@ -2572,6 +2572,8 @@ export const english: Record<string, string> = {
   '浏览器未能打开微信。请复制下方内容，再手动打开微信。': 'The browser could not open WeChat. Copy the message below, then open WeChat.',
   '系统分享': 'System share',
   '在微信中打开歌曲的二维码': 'QR code to open this song in WeChat',
+  '微信分享二维码': 'WeChat sharing QR code',
+  '用手机微信扫一扫打开对应的分享页。': 'Scan with WeChat on your phone to open the sharing page.',
   '在青风音乐广场收听这首歌。': 'Listen to this song on Cheerful Music.',
   '点微信右上角「…」，选择「发送给朋友」。': 'Tap the top-right menu in WeChat and choose Send to Chat.',
   '点微信右上角「…」，选择「分享到朋友圈」。': 'Tap the top-right menu in WeChat and choose Share on Moments.',

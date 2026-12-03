@@ -128,12 +128,13 @@
       launch.hidden = false
       if (userClicked) void handoff.open(destination, data).then(result => showFeedback(result, request))
     }
-    instruction.textContent = windowsHandoff ? handoff.windowsInstruction
+    instruction.textContent = desktopBrowser ? '用手机微信扫一扫打开对应的分享页。'
+      : windowsHandoff ? handoff.windowsInstruction
       : '用微信扫一扫打开歌曲，再点右上角「…」选择「' + menuItem + '」即可分享歌曲卡片。'
     feedback.textContent = '正在生成二维码…'
     try {
       const renderer = await import('/brand/song-poster.js')
-      const data = await renderer.wechatShareQr(wechatUrl, destination)
+      const data = await renderer.wechatShareQr(wechatUrl, destination, desktopBrowser ? 'guide' : 'song')
       if (request !== qrRequest) return
       qr.src = data
       qr.hidden = false

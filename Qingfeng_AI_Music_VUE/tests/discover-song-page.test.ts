@@ -87,6 +87,7 @@ describe('Discover song detail', () => {
   })
 
   it('lets guests scan the song for WeChat friends or Moments', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0')
     mocks.detail.mockResolvedValue(detail(false))
     mocks.qr.mockResolvedValue('data:image/png;base64,dGVzdA==')
     const view = await open()
@@ -98,13 +99,12 @@ describe('Discover song detail', () => {
     expect(buttons[0].textContent).toContain('微信好友')
     buttons[0].click()
     await flushPromises()
-    expect(mocks.qr).toHaveBeenLastCalledWith(url, 'friend')
-    expect(panel.querySelector('[role="status"]')?.textContent).toContain('发送给朋友')
+    expect(mocks.qr).toHaveBeenLastCalledWith(url, 'friend', 'guide')
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain('用手机微信扫一扫打开对应的分享页')
     buttons[1].click()
     await flushPromises()
-    expect(mocks.qr).toHaveBeenLastCalledWith(url, 'timeline')
+    expect(mocks.qr).toHaveBeenLastCalledWith(url, 'timeline', 'guide')
     expect(panel.querySelector('[role="status"] img')?.getAttribute('src')).toBe('data:image/png;base64,dGVzdA==')
-    expect(panel.querySelector('[role="status"]')?.textContent).toContain('分享到朋友圈')
     expect(mocks.login).not.toHaveBeenCalled()
   })
 

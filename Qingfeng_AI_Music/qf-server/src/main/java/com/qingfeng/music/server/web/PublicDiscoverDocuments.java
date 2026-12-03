@@ -84,8 +84,7 @@ final class PublicDiscoverDocuments {
         String artistPath = "/artist/" + song.artistId();
         String media = "/api/public" + path(song, false);
         String image = origin + (song.hasCover() ? media + "/cover" : "/brand/share-default-cover.png");
-        String thumbnail = origin + "/api/public" + path(song, false) + "/thumbnail.png"
-                + (song.coverVersion() == null ? "" : "?v=" + song.coverVersion());
+        String thumbnail = thumbnail(song);
         String shareTitle = SongShareTitle.forTimeline(song.title(), song.stageName());
         String schema = JSON.writeValueAsString(Map.of("@context", "https://schema.org", "@type", "MusicRecording",
                 "name", song.title(), "url", canonical, "image", image, "description", description,
@@ -122,6 +121,20 @@ final class PublicDiscoverDocuments {
                 .replace("</head>", head + "</head>")
                 .replace("<div id=\"app\"></div>", "<div id=\"app\">" + body + "</div>");
         return Optional.of(html);
+    }
+
+    Optional<String> shareGuide(String id, String version, boolean english, WechatSongSharePage.Destination destination)
+            throws IOException {
+        var page = songs.publicPage(id, Long.parseLong(version));
+        if (page.isEmpty()) return Optional.empty();
+        CatalogSong song = page.get().song();
+        return Optional.of(WechatSongSharePage.render(destination, english, song.title(), song.stageName(),
+                origin + path(song, english), thumbnail(song), page.get().description()));
+    }
+
+    private String thumbnail(CatalogSong song) {
+        return origin + "/api/public" + path(song, false) + "/thumbnail.png"
+                + (song.coverVersion() == null ? "" : "?v=" + song.coverVersion());
     }
 
     private static String path(CatalogSong song, boolean english) {
