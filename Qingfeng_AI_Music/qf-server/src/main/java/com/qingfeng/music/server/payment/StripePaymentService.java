@@ -459,7 +459,14 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             // explicit evidence review rather than manufacture that missing snapshot.
             enqueueOrderReconciliation(row,false);
         }
-        if (memberships != null) memberships.reconcileDue(invoice -> recordPointer("membership-invoice-"+UUID.nameUUIDFromBytes(invoice.getBytes(java.nio.charset.StandardCharsets.UTF_8)),"invoice.paid",invoice));
+        if (memberships != null) {
+            memberships.reconcileDue(invoice -> {
+                // A completed pre-migration grant does not prove the invoice has a financial binding.
+                String prefix = memberships.financialTrackingInstalled() ? "membership-funding-invoice-" : "membership-invoice-";
+                var key = UUID.nameUUIDFromBytes(invoice.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                recordPointer(prefix + key, "invoice.paid", invoice);
+            });
+        }
     }
     private static String orderReconcileId(String order){return "reconcile-order-"+order;}
     private void enqueueOrderReconciliation(Map<String,Object> row,boolean originalScope){
