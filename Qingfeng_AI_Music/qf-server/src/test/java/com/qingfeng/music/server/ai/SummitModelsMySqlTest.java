@@ -202,10 +202,23 @@ class SummitModelsMySqlTest {
     }
 
     @Test void receivedDraftSurvivesLockTimeoutWithoutAnotherProviderCall() throws Exception {
+        knownReplySurvivesLockTimeout(200);
+    }
+
+    @Test void rateLimitReceiptSurvivesLockTimeoutWithoutSpendingAnotherAttempt() throws Exception {
+        knownReplySurvivesLockTimeout(429);
+    }
+
+    private void knownReplySurvivesLockTimeout(int status) throws Exception {
         var job=leased();
         String account=id(), scope=account+"openai";
         String request="{\"model\":\"model\",\"max_tokens\":8}";
-        var reply=new LyricsWireJournal.Reply(200,"{\"usage\":{\"total_tokens\":3}}","receipt-1",null);
+        boolean success=status==200;
+        var reply=success ? new LyricsWireJournal.Reply(200,"{\"usage\":{\"total_tokens\":3}}","receipt-1",null)
+                          : new LyricsWireJournal.Reply(429,"","limited-1",Duration.ofSeconds(60));
+        if (!success) db.update("""
+            INSERT INTO summit_text_gate(account_scope,next_send_at) VALUES(?,TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)))
+            """,scope);
         var sends=new java.util.concurrent.atomic.AtomicInteger();
         var rollbacks=new java.util.concurrent.atomic.AtomicInteger();
         try (var blocked=new SingleConnectionDataSource(pool.getJdbcUrl(),"root","",true);
@@ -222,20 +235,30 @@ class SummitModelsMySqlTest {
                     lockDb.execute("ROLLBACK");
                 }
             });
-            var review=assertThrows(LyricsDispatchSignal.class,()->stage.exchange(GPT,request,()->{
+            var result=assertThrows(LyricsDispatchSignal.class,()->stage.exchange(GPT,request,()->{
                 sends.incrementAndGet();
                 lockDb.execute("START TRANSACTION");
-                assertEquals(1,lockDb.queryForList("""
-                    SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY' FOR UPDATE
-                    """,Long.class,scope).size());
+                String lock=success ? "SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY' FOR UPDATE"
+                                    : "SELECT next_send_at FROM summit_text_gate WHERE account_scope=? FOR UPDATE";
+                assertEquals(1,lockDb.queryForList(lock,scope).size());
                 return reply;
             }));
-            assertEquals(LyricsDispatchSignal.Reason.REVIEW,review.reason());
+            assertEquals(success ? LyricsDispatchSignal.Reason.REVIEW : LyricsDispatchSignal.Reason.RETRY,result.reason());
             assertEquals(1,rollbacks.get());
             assertEquals(1,sends.get());
+            assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=?",job.id()));
+            assertEquals(1,sum("SELECT SUM(requests) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='MINUTE'",scope));
+            if (!success) {
+                assertEquals(1,sum("""
+                    SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND state='REJECTED' AND http_status=429 AND receipt_id='limited-1'
+                    """,job.id()));
+                assertEquals(1,sum("""
+                    SELECT COUNT(*) FROM summit_text_gate WHERE account_scope=? AND next_send_at>TIMESTAMPADD(SECOND,55,CURRENT_TIMESTAMP(6))
+                    """,scope));
+                return;
+            }
             var next=node(account,500,500).open(replaceLease(job));
             assertEquals(reply,next.exchange(GPT,request,()->fail("a stored draft must replay locally")));
-            assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=?",job.id()));
             assertEquals(3,sum("SELECT actual_tokens FROM summit_lyric_call WHERE job_id=? AND state='SAVED'",job.id()));
             long held=sum("SELECT held_tokens FROM summit_lyric_run WHERE job_id=?",job.id());
             assertEquals(held+3,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
