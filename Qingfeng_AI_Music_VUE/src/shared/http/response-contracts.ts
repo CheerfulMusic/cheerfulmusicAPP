@@ -15,7 +15,10 @@ const logtoAuthorizationUrl=(v:unknown)=>{
  try{const url=new URL(v as string);return ['http://localhost:3001','https://auth.cheerfulmusic.com'].includes(url.origin)&&url.pathname==='/oidc/auth'&&!url.username&&!url.password&&!url.hash}catch{return false}
 }
 const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)
-const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_UNKNOWN','PENDING','PAID','CANCELLED','FAILED','UNKNOWN'].includes(String(v.status))&&num(v.credits)&&(v.paymentReviewRequired===undefined||typeof v.paymentReviewRequired==='boolean')
+const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_UNKNOWN','PENDING','PAID','CANCELLED','FAILED','UNKNOWN'].includes(String(v.status))&&num(v.credits)
+ && (v.paymentReviewRequired===undefined||typeof v.paymentReviewRequired==='boolean')
+ && (v.cancellationRequested===undefined||typeof v.cancellationRequested==='boolean')
+ && (v.legacyReadOnly===undefined||typeof v.legacyReadOnly==='boolean')
  &&(v.amount===undefined&&v.currency===undefined||num(v.amount)&&Number(v.amount)>0&&text(v.currency))
  &&(v.packageId===undefined||text(v.packageId))&&(v.paymentMethod===undefined||isStripeMethod(v.paymentMethod))
 const list=(v:unknown,check:(v:unknown)=>boolean)=>Array.isArray(v)&&v.every(check)
@@ -198,6 +201,8 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/referrals')return method==='GET'&&obj(value)&&text(value.code)
  if(path==='app/referrals/accept')return method==='POST'&&obj(value)&&value.accepted===true
  if(path==='app/payments/catalog'||path==='app/paypal/catalog'||path==='app/stripe/catalog')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&list(value.packages,validCreditPack)&&(path!=='app/stripe/catalog'||value.paymentMethods===undefined||validStripeMethods(value.paymentMethods))
+ if(/^app\/stripe\/membership\/checkout\/[^/]+\/cancel$/.test(path))
+  return method==='POST'&&obj(value)&&typeof value.cancelled==='boolean'&&obj(value.membership)&&typeof value.membership.available==='boolean'
  if(path==='app/paypal/sdk-config')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&str(value.clientId)&&['sandbox','production'].includes(String(value.environment))&&(!value.enabled||text(value.clientId))
  if(path==='app/payments/orders'||path==='app/paypal/orders'||path==='app/stripe/orders')return method==='POST'?obj(value)&&text(value.orderId)&&text(value.checkoutUrl)&&(path!=='app/paypal/orders'||value.paypalOrderId===undefined||text(value.paypalOrderId)):method==='GET'&&obj(value)&&list(value.orders,o=>paymentOrder(o)&&obj(o)&&text(o.createdAt))
  if(/^app\/(payments|paypal|stripe)\/orders\/[^/]+$/.test(path))return method==='GET'&&paymentOrder(value)

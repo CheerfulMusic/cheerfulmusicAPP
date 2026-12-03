@@ -95,6 +95,15 @@ export function serverClient(): OperationsClient {
       return { ...session.employee, distributionAcceptance: session.distributionAcceptance }
     },
     logout: () => call<void>('/auth/logout', 'POST'),
+    userEntitlements: {
+      search: (q, page) => call('/user-entitlements/users?' + new URLSearchParams({ q, page: String(page) })),
+      detail: owner => call('/user-entitlements/users/' + encodeURIComponent(owner)),
+      preview: (owner, input) => call('/user-entitlements/users/' + encodeURIComponent(owner) + '/preview', 'POST', input),
+      grant: (owner, input) => call('/user-entitlements/users/' + encodeURIComponent(owner) + '/grant', 'POST',
+        { requestId: input.requestId, input: input.input, stateKey: input.stateKey }),
+      receipt: (owner, requestId) => call('/user-entitlements/users/' + encodeURIComponent(owner) + '/operations/' + encodeURIComponent(requestId)),
+      history: (owner, page) => call('/user-entitlements/history?' + new URLSearchParams({ ...(owner ? { owner } : {}), page: String(page) })),
+    },
     summitRewards: {
       overview: () => call<import('./model').SummitRewardOverview>('/summit-rewards'),
       lookup: code => call<import('./model').SummitReward>('/summit-rewards/lookup', 'POST', { code }),

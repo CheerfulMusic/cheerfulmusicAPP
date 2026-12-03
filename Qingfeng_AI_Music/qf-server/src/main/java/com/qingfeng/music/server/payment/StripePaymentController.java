@@ -33,6 +33,12 @@ public class StripePaymentController {
         return memberships.status(creator,payments.membershipSalesAllowed(creator));
     }
 
+    @PostMapping("/api/app/stripe/membership/checkout/{id}/cancel")
+    public Map<String,Object> cancelCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id) {
+        boolean cancelled=memberships.cancelCheckout(creator,id);
+        return Map.of("cancelled",cancelled,"membership",memberships.status(creator,payments.membershipSalesAllowed(creator)));
+    }
+
     @PostMapping("/api/app/stripe/membership/payment-page")
     public Map<String,String> paymentPage(@AuthenticationPrincipal CreatorPrincipal creator) {
         return memberships.paymentPage(creator);

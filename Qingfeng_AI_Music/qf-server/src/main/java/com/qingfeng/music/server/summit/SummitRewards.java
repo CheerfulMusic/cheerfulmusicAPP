@@ -155,7 +155,8 @@ public class SummitRewards {
     public Overview overview() {
         requireEnabled();
         return transactions.execute(tx -> {
-            lockCampaign();
+            // One committed snapshot supplies the rows and every total below.
+            // Readers need no campaign write lock; all mutation paths keep theirs.
             var rewards = db.query("SELECT * FROM summit_reward WHERE serial_no IS NOT NULL ORDER BY serial_no",
                     this::row).stream().map(this::view).toList();
             int issued = rewards.size();

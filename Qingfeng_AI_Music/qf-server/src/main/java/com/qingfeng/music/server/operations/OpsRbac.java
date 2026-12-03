@@ -19,7 +19,8 @@ final class OpsRbac {
     private static final int AUDIT_PAGE_SIZE = 40;
     enum Permission {
         CONTENT_VIEW, CONTENT_EDIT, CONTENT_PUBLISH, PAYMENTS_VIEW, DISTRIBUTION_REVIEW, CHANNEL_MANAGE,
-        REFUND_REVIEW, IMAGE_REVIEW, SONG_METRICS_ADJUST, SUMMIT_REWARDS_REDEEM, STAFF_MANAGE
+        REFUND_REVIEW, IMAGE_REVIEW, SONG_METRICS_ADJUST, SUMMIT_REWARDS_REDEEM, STAFF_MANAGE,
+        USER_ENTITLEMENTS_VIEW, USER_CREDITS_GRANT, USER_MEMBERSHIP_GRANT, USER_ENTITLEMENTS_AUDIT
     }
     record Employee(String id, String name, boolean active, Long revision, List<String> roles, List<Permission> direct,
                     String username) {}

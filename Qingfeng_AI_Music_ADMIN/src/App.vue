@@ -14,6 +14,7 @@ import SongMetricsView from './SongMetricsView.vue'
 import ImageReviewView from './ImageReviewView.vue'
 import TextReviewView from './TextReviewView.vue'
 import SummitRewardView from './SummitRewardView.vue'
+import UserEntitlementView from './UserEntitlementView.vue'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
@@ -64,6 +65,10 @@ const groups = [
     { key: 'channels', name: '渠道管理', icon: '◇' },
   ] },
   { label: '财务管理', links: [{ key: 'payments', name: '支付订单', icon: '▭' }] },
+  { label: '用户权益', links: [
+    { key: 'user-credits', name: '积分管理', icon: '＋' },
+    { key: 'user-memberships', name: '会员管理', icon: '♧' },
+  ] },
   { label: '系统', links: [
     { key: 'staff', name: '员工管理', icon: '◎' },
     { key: 'roles', name: '角色管理', icon: '◇' },
@@ -124,11 +129,12 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
     <aside class="sidebar">
       <a class="brand" href="#workspace"><span class="wave" aria-hidden="true"><i/><i/><i/><i/><i/></span><span>Cheerful Music<small>运营后台</small></span></a>
       <nav aria-label="后台导航">
-        <section v-for="group in groups" :key="group.label">
+        <section v-for="group in groups" :key="group.label" v-show="group.label !== '用户权益' || employee.canViewUserEntitlements">
           <p v-if="group.label" class="group-label">{{ group.label }}</p>
           <template v-for="link in group.links" :key="link.key">
             <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'song-metrics' || canAdjustMetrics)
               && (link.key !== 'summit-rewards' || employee.canRedeemSummitRewards)
+              && (!['user-credits', 'user-memberships'].includes(link.key) || employee.canViewUserEntitlements)
               && (link.key !== 'song-library' || client.songLibrary)
               && (!['roles', 'access-audit'].includes(link.key) || canManageAccess)
               && (link.key !== 'channels' || !employee.rbacManaged || employee.canManageChannels)
@@ -159,6 +165,8 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
       <ImageReviewView v-else-if="active.key === 'image-reviews' && canReviewImages" :client="client" @expired="sessionExpired" />
       <TextReviewView v-else-if="active.key === 'text-reviews' && canReviewTexts" :client="client" @expired="sessionExpired" />
+      <UserEntitlementView v-else-if="['user-credits', 'user-memberships'].includes(active.key) && employee.canViewUserEntitlements && client.userEntitlements"
+        :key="active.key" :api="client.userEntitlements" :employee="employee" :mode="active.key === 'user-credits' ? 'CREDITS' : 'MEMBERSHIP'" @expired="sessionExpired" />
       <PaymentView v-else-if="active.key === 'payments' && employee.canViewPayments" :key="hash"
         :client="client" :order-id="focusedOrder" :initial-issue="issue" :can-review="employee.canReviewDistribution"
         :distribution-acceptance="employee.distributionAcceptance" @expired="sessionExpired" />

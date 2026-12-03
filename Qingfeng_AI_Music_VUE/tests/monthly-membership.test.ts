@@ -9,6 +9,20 @@ const request = vi.mocked(requestJson)
 const settle = async () => { await Promise.resolve(); await nextTick() }
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
 
+it('shows an administrative time-only membership gift without offering automatic renewal', async () => {
+  request.mockResolvedValue({ available: true, paidUntil: '2027-01-02T00:00:00Z',
+    gift: { plan: 'basic', startsAt: '2026-12-03T00:00:00Z', endsAt: '2027-01-02T00:00:00Z', active: true } })
+  const root = document.createElement('div'), app = createApp(MonthlyMembership)
+  app.mount(root)
+  await settle()
+  expect(root.textContent).toMatch(/后台赠送会员|Membership gift/)
+  expect(root.textContent).toMatch(/不含积分|without credits/)
+  expect(root.textContent).toMatch(/不自动续费|without credits or automatic renewal/)
+  expect(root.querySelector('.monthly-plans')).toBeNull()
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  app.unmount()
+})
+
 it('waits for the paid period on return and never starts another purchase automatically', async () => {
   history.replaceState({}, '', '/recharge?membership=return')
   request.mockResolvedValue({available: true, status: 'processing', plan: 'basic'})
@@ -36,5 +50,74 @@ it('reports end-of-period cancellation while continuing to display the paid peri
   expect(request.mock.calls[1]?.slice(0, 2)).toEqual(['app/stripe/membership/stop-renewal','POST'])
   expect(root.textContent).toMatch(/已关闭自动续费|Automatic renewal is off/)
   expect(root.textContent).toContain('2027')
+  app.unmount()
+})
+
+const checkoutId = 'a4517657-bd04-42fe-85d2-c547af164d63'
+const plans = [
+  {code: 'basic', priceMinor: 990, credits: 100}, {code: 'standard', priceMinor: 2590, credits: 300},
+  {code: 'premium', priceMinor: 4990, credits: 700},
+]
+const pending = {available: true, plan: 'basic', status: 'open', pendingCheckoutId: checkoutId, plans}
+const cancelButton = (root: Element) => Array.from(root.querySelectorAll('button'))
+  .find(button => /^(取消订单|Cancel order)$/.test(button.textContent?.trim() ?? ''))
+
+it('cancels the displayed unpaid checkout once and makes all three plans selectable again', async () => {
+  request.mockResolvedValueOnce(pending)
+  let resolveCancellation!: (result: unknown) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { resolveCancellation = resolve }))
+  const root = document.createElement('div')
+  const app = createApp(MonthlyMembership)
+  app.mount(root)
+  await settle()
+  expect(root.querySelectorAll('.monthly-plans button')).toHaveLength(1)
+  const cancel = cancelButton(root)!
+  cancel.click()
+  cancel.click()
+  await nextTick()
+  expect(cancel.disabled).toBe(true)
+  expect(request.mock.calls).toEqual([
+    ['app/stripe/membership'], [`app/stripe/membership/checkout/${checkoutId}/cancel`, 'POST', undefined, 30000],
+  ])
+  resolveCancellation({cancelled: true, membership: {available: true, plans}})
+  await settle()
+  expect(root.querySelector('[role="status"]')?.textContent).toMatch(/已取消|cancelled/)
+  expect(cancelButton(root)).toBeUndefined()
+  expect([...root.querySelectorAll<HTMLButtonElement>('.monthly-plans button')].filter(button => !button.disabled)).toHaveLength(3)
+  app.unmount()
+})
+
+it('keeps an unconfirmed cancellation visible with new purchases blocked even with sales off', async () => {
+  request.mockResolvedValueOnce({...pending, available: false}).mockResolvedValueOnce({
+    cancelled: false, membership: {...pending, available: false, status: 'cancel_requested'},
+  })
+  const root = document.createElement('div')
+  const app = createApp(MonthlyMembership)
+  app.mount(root)
+  await settle()
+  cancelButton(root)!.click()
+  await settle()
+  expect(root.querySelector('.monthly-plans')).toBeNull()
+  expect(root.textContent).toMatch(/核对取消结果|Confirming cancellation/)
+  expect(root.querySelector('[role="status"]')).toBeNull()
+  expect(root.querySelector('[role="alert"]')).toBeNull()
+  app.unmount()
+})
+
+it('shows the actual paid state if payment completes while cancelling', async () => {
+  const paid = vi.fn()
+  request.mockResolvedValueOnce(pending).mockResolvedValueOnce({
+    cancelled: false, membership: {available: true, plan: 'basic', status: 'active', paidUntil: '2027-01-02T00:00:00Z', canStop: true},
+  })
+  const root = document.createElement('div')
+  const app = createApp(MonthlyMembership, {onPaid: paid})
+  app.mount(root)
+  await settle()
+  cancelButton(root)!.click()
+  await settle()
+  expect(root.textContent).toMatch(/订阅有效|Active/)
+  expect(root.querySelector('[role="status"]')).toBeNull()
+  expect(cancelButton(root)).toBeUndefined()
+  expect(paid).toHaveBeenCalledOnce()
   app.unmount()
 })

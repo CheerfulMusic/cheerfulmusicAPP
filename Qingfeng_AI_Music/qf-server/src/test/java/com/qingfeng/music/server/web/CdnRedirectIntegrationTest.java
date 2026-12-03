@@ -60,7 +60,7 @@ class CdnRedirectIntegrationTest {
         verify(media,never()).open(anyString(),anyString(),anyString());
     }
 
-    @Test void memberOnlyPreviewChecksThePeriodOnEveryRangeEvenWithCdnEnabled() {
+    @Test void privatePreviewKeepsOwnerChecksAtTheOriginWithCdnAndMemberPricingEnabled() {
         var media = mock(MediaApi.class);
         var downloads = mock(DownloadEntitlements.class);
         when(downloads.memberPricing()).thenReturn(true);
@@ -70,10 +70,10 @@ class CdnRedirectIntegrationTest {
         assertEquals(HttpStatus.PARTIAL_CONTENT,response.getStatusCode());
         assertNull(response.getHeaders().getLocation());
         assertEquals("no-store",response.getHeaders().getCacheControl());
-        doThrow(new DomainException("MEMBERSHIP_REQUIRED","expired")).when(downloads).requireMember("creator-1");
-        assertThrows(DomainException.class, () -> controller.audio(OWNER,"w1","a1",false,"bytes=2-3"));
-        verify(media,times(1)).open("creator-1","w1","a1");
+        verify(media).open("creator-1","w1","a1");
         verify(media,never()).locate(anyString(),anyString(),anyString());
+        verify(downloads).memberPricing();
+        verifyNoMoreInteractions(downloads);
     }
 
     @Test void downloadAndLocalKeysFallBackToOriginalStreaming(){

@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView, type RouteLocationRaw } from 'vue-router'
 import DraftStudioPage from '../src/modules/studio/pages/DraftStudioPage.vue'
 import { loadSongReference, songCreationRoute, type SongReference } from '../src/modules/studio/model/song-reference'
-import { saveWork } from '../src/modules/studio/api/works'
+import { loadWork, saveWork } from '../src/modules/studio/api/works'
 import { generateLyrics, getLyricsRequest, getUsage, submitTask } from '../src/modules/works/api/detail'
-import { loadMusicCatalog, saveMusicSettings } from '../src/modules/works/api/music-settings'
+import { loadMusicCatalog, loadMusicSettings, saveMusicSettings } from '../src/modules/works/api/music-settings'
 import { ApiError } from '../src/shared/http/api-client'
 
 vi.mock('../src/shared/http/api-client', async importOriginal => ({
@@ -26,8 +26,8 @@ vi.mock('../src/modules/studio/model/song-reference', async importOriginal => ({
   ...await importOriginal<typeof import('../src/modules/studio/model/song-reference')>(),
   loadSongReference: vi.fn(),
 }))
-vi.mock('../src/modules/studio/api/works', () => ({ saveWork: vi.fn() }))
-vi.mock('../src/modules/works/api/music-settings', () => ({ loadMusicCatalog: vi.fn(), saveMusicSettings: vi.fn() }))
+vi.mock('../src/modules/studio/api/works', () => ({ loadWork: vi.fn(), saveWork: vi.fn() }))
+vi.mock('../src/modules/works/api/music-settings', () => ({ loadMusicCatalog: vi.fn(), loadMusicSettings: vi.fn(), saveMusicSettings: vi.fn() }))
 vi.mock('../src/modules/works/api/detail', () => ({
   generateLyrics: vi.fn(), getLyricsRequest: vi.fn(), getUsage: vi.fn(), submitTask: vi.fn(),
 }))
@@ -63,17 +63,44 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
-async function open(id?: string) {
+async function open(route: RouteLocationRaw = '/create?mode=quick') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/create', component: DraftStudioPage },
     { path: '/works/:id', component: { template: '<div />' } },
   ] })
-  await router.push(id ? songCreationRoute({ id }) : '/create?mode=quick')
+  await router.push(route)
   const mountPage = () => mount(RouterView, { global: { plugins: [router] } })
   const page = mountPage()
   await flushPromises()
   return { router, page, mountPage }
 }
+
+it.each([
+  { name: 'a summit draft with no genre', style: '', composing: false, expectedStyle: '自动推荐' },
+  { name: 'visible IME text before compositionend', style: '独立摇滚', composing: true, expectedStyle: '独立摇滚' },
+])('submits $name once with the visible story', async ({ style, composing, expectedStyle }) => {
+  const work = { ...saved, recipient: '', occasion: 'New York AI Summit', story: '', message: '', style, title: '', vocalGender: 'AUTO' as const }
+  vi.mocked(loadWork).mockResolvedValue(work)
+  vi.mocked(loadMusicSettings).mockResolvedValue({ work, direction: null })
+  vi.mocked(saveMusicSettings).mockImplementation(async () => ({ work: { ...work, ...vi.mocked(saveWork).mock.lastCall![0], version: 1 }, direction: null }))
+  const { page, router } = await open({ path: '/create', query: { work: work.id, mode: 'custom' } })
+  try {
+    const form = page.get('form')
+    const input = page.get<HTMLTextAreaElement>('#inspiration-input')
+    await form.trigger('submit')
+    expect(page.get('#story-validation').text()).toBe('请先写下一点创作灵感。')
+    expect(saveWork).not.toHaveBeenCalled()
+    const story = '第一次在纽约的街头听到这首歌'
+    if (composing) await input.trigger('compositionstart')
+    input.element.value = story
+    await input.trigger('input')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(saveWork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ story, style: expectedStyle }), work, expect.any(String), undefined)
+    expect(generateLyrics).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.query.revision).toBe('new-lyrics')
+  } finally { page.unmount() }
+})
 
 it('retains a custom language when switching from quick mode to custom composition and refreshing the draft', async () => {
   const { page, mountPage, router } = await open()
@@ -116,7 +143,7 @@ it.each([
     direction: { preferences: reference.preferences, style: reference.preferences.freeText, negativeTags: '', summaryZh: '', summaryEn: '', catalogVersion: 1 },
   }))
 
-  const { page, mountPage, router } = await open(id)
+  const { page, mountPage, router } = await open(songCreationRoute({ id }))
   expect(loadSongReference).toHaveBeenCalledExactlyOnceWith(id)
   expect(router.currentRoute.value.query).toMatchObject({ mode: 'custom', reference: id, draft: expect.any(String) })
   expect(page.get('.studio-song-reference').text()).toContain(title)
@@ -179,7 +206,7 @@ it('checks the original custom lyric request on repeated clicks and opens a late
 
 it('lets the user remove a failed reference and continue with a manual story', async () => {
   vi.mocked(loadSongReference).mockRejectedValue(new Error('unavailable'))
-  const { page, router } = await open('red-guofeng')
+  const { page, router } = await open(songCreationRoute({ id: 'red-guofeng' }))
   try {
     expect(page.get('.studio-song-reference').text()).toContain('参考歌曲暂时无法读取')
     expect(page.get('button[type=submit]').attributes()).toHaveProperty('disabled')

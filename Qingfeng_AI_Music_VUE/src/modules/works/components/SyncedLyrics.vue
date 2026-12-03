@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../../shared/i18n'
 import { usePlayer } from '../../../shared/player/store'
 import { ApiError } from '../../../shared/http/api-client'
+import { memberMusicLocked } from '../../../shared/identity/music-membership'
 import { lyricPosition, plainLyricLines, playbackLyricStatus } from '../../../shared/player/lyric-timeline'
 import { getPlaybackLyrics, rewriteLyricLine, syncPlaybackLyrics, type LyricRewriteAction, type PlaybackLyrics } from '../api/detail'
 import { comparableLyric, hintedLine, lyricSlices, type EditHint } from '../model/section-edit'
@@ -19,7 +20,7 @@ const position=computed(()=>lyricPosition(rows.value,isCurrent.value?player.time
 const active=computed(()=>isCurrent.value?position.value.active:-1)
 const timed=computed(()=>data.value?.status==='READY'&&rows.value.length>0)
 const phase=computed(()=>!isCurrent.value?'播放歌曲，歌词会随歌声滚动。':player.time<(rows.value[0]?.start||0)?'前奏':player.time>=(rows.value.at(-1)?.end||Infinity)?'尾奏':active.value<0?'间奏':player.playing?'正在演唱':'已暂停')
-const canSync=computed(()=>data.value?.canSync&&['NOT_REQUESTED','FAILED'].includes(data.value.status))
+const canSync=computed(()=>!memberMusicLocked.value&&data.value?.canSync&&['NOT_REQUESTED','FAILED'].includes(data.value.status))
 const lineDraft=ref<{hint:EditHint;index:number;text:string;context:string}>()
 watch(() => !!lineDraft.value && lineDraft.value.text !== lineDraft.value.hint.text, dirty => emit('unsaved', dirty))
 const validDraft=computed(()=>{

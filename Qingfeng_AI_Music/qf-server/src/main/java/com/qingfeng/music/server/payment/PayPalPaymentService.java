@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service @Profile({"mysql","test"})
 public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private static final String ORDER_REVIEW_REQUIRED = "PAYPAL_ORDER_LOOKUP_UNCONFIRMED";
+    private static final String CANCEL_REQUESTED = "PAYPAL_CANCEL_REQUESTED";
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(PayPalPaymentService.class);
     private final JdbcTemplate db; private final TransactionTemplate tx; private final CreditsLedger ledger; private final PaymentCatalog catalog;
     @Value("${qingfeng.paypal.enabled:false}") private boolean enabled;
@@ -216,11 +217,28 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private Map<String,Object> order(String owner,String id,Map<String,Integer> scanWarnings){
         var r=row(owner,id);
         String remote=(String)r.get("provider_link_id");
-        if(!legacyBoundary().readOnly(r) && ready() && !"PAID".equals(r.get("status")) && remote!=null){
+        if (legacyBoundary().readOnly(r)) {
+            var view = orderView(id,r);
+            view.put("legacyReadOnly",true);
+            return view;
+        }
+        if(ready() && !"PAID".equals(r.get("status")) && remote!=null){
             PayPalCheckoutGateway.Snapshot snapshot;
             try { snapshot=gateway().retrieve(remote); }
             catch (RuntimeException ex) {
                 if(scanWarnings!=null)reconciliationWarning(scanWarnings,"ORDER_LOOKUP",ex);
+                if (scanWarnings != null && ex instanceof PayPalCheckoutGateway.ProviderHttpException http
+                        && http.status == 404) {
+                    // Missing historical provider resources cannot prove non-payment.
+                    // Retain their status/review and retry daily; recent checkouts keep
+                    // the normal five-minute cadence for provider propagation delays.
+                    db.update("""
+                        UPDATE payment_order SET reconcile_after=TIMESTAMPADD(HOUR,24,CURRENT_TIMESTAMP)
+                        WHERE id=? AND provider=? AND provider_link_id=?
+                          AND status IN ('PENDING','CANCELLED') AND provider_capture_id IS NULL
+                          AND created_at<TIMESTAMPADD(HOUR,-24,CURRENT_TIMESTAMP)
+                        """, id, provider(), remote);
+                }
                 if (ex instanceof PayPalCheckoutGateway.ProviderHttpException http
                         && Set.of(401, 403, 404).contains(http.status)) {
                     return requireOrderReview(owner, id, remote);
@@ -235,7 +253,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             } else if (expiredUncapturedPack(r,snapshot)) {
                 return closeVerifiedOrder(owner,id,remote);
             } else if (needsOrderReview(r) && noCapture(snapshot)) {
-                if ("VOIDED".equals(snapshot.orderStatus())) return closeVerifiedOrder(owner, id, remote);
+                if ("VOIDED".equals(snapshot.orderStatus()) || (cancellationRequested(r) && isOpenCheckout(snapshot)))
+                    return closeVerifiedOrder(owner, id, remote);
                 if (isOpenCheckout(snapshot)) r = clearOrderReview(owner, id, remote);
             }
         }
@@ -243,15 +262,22 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     }
 
     private static boolean needsOrderReview(Map<String,Object> row) {
-        return "PENDING".equals(row.get("status")) && ORDER_REVIEW_REQUIRED.equals(row.get("failure_code"));
+        return cancellationRequested(row) || ("PENDING".equals(row.get("status")) && ORDER_REVIEW_REQUIRED.equals(row.get("failure_code")));
+    }
+
+    private static boolean cancellationRequested(Map<String,Object> row) {
+        return "PENDING".equals(row.get("status")) && CANCEL_REQUESTED.equals(row.get("failure_code"));
     }
 
     private Map<String,Object> orderView(String id, Map<String,Object> row) {
         var view=new LinkedHashMap<String,Object>(Map.of("orderId",id,"status",row.get("status"),"credits",row.get("credits"),
-                "paymentReviewRequired",needsOrderReview(row)));
+                "paymentReviewRequired",needsOrderReview(row),"cancellationRequested",cancellationRequested(row)));
+        if (row.get("amount") instanceof BigDecimal amount && amount.signum() > 0
+                && row.get("currency") instanceof String currency && !currency.isBlank()) {
+            view.put("amount", amount);
+            view.put("currency", currency);
+        }
         if (MemberPackOrders.isPack(row)) {
-            view.put("amount",row.get("amount"));
-            view.put("currency",row.get("currency"));
             view.put("packageId",row.get("package_id"));
             packs.describe(view,row);
         }
@@ -307,17 +333,19 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         legacyBoundary().requireMutable(r);
         if("PAID".equals(r.get("status")) || "CANCELLED".equals(r.get("status"))) return order(owner,id);
         String remote=(String)r.get("provider_link_id");
-        if(!ready() || remote==null) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单待核对");
-        PayPalCheckoutGateway.Snapshot snapshot;
-        try { snapshot = gateway().retrieve(remote); }
-        catch (PayPalCheckoutGateway.ProviderHttpException failure) { return requireOrderReview(owner, id, remote); }
-        check(r,snapshot);
-        if("COMPLETED".equals(snapshot.orderStatus()) && "COMPLETED".equals(snapshot.captureStatus())) {settle(id,snapshot);return order(owner,id);}
-        if(expiredUncapturedPack(r,snapshot)) return closeVerifiedOrder(owner,id,remote);
-        if("APPROVED".equals(snapshot.orderStatus())) throw new ResponseStatusException(HttpStatus.CONFLICT,"付款已授权，订单待核对");
-        if (!noCapture(snapshot) || !(isOpenCheckout(snapshot) || "VOIDED".equals(snapshot.orderStatus())))
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"订单状态待核对");
-        return closeVerifiedOrder(owner, id, remote);
+        if (!"PENDING".equals(r.get("status")) || remote == null || remote.isBlank())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"订单待核对");
+        // Save the user's intent before contacting PayPal so timeouts and retries cannot lose it.
+        db.update("""
+                UPDATE payment_order SET failure_code=?
+                WHERE id=? AND creator_id=? AND provider=? AND provider_link_id=?
+                  AND status='PENDING' AND provider_capture_id IS NULL
+                  AND (failure_code IS NULL OR failure_code=?)
+                """, CANCEL_REQUESTED, id, owner, provider(), remote, ORDER_REVIEW_REQUIRED);
+        var current = order(owner,id);
+        if ("PENDING".equals(current.get("status")) && !Boolean.TRUE.equals(current.get("cancellationRequested")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"订单待核对");
+        return current;
     }
 
     private Map<String,Object> closeVerifiedOrder(String owner, String id, String remote) {
@@ -334,6 +362,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         legacyBoundary().requireMutable(r);
         if("PAID".equals(r.get("status"))) return Map.of("orderId",id,"status","PAID");
         if("CANCELLED".equals(r.get("status"))) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已取消");
+        if(cancellationRequested(r)) return order(owner,id);
         String remote=(String)r.get("provider_link_id");
         if(remote==null) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单待核对");
         PayPalCheckoutGateway.CheckoutView view;
@@ -346,12 +375,14 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         if(expiredUncapturedPack(r,snapshot)) return closeVerifiedOrder(owner,id,remote);
         if (needsOrderReview(r) && noCapture(snapshot) && "VOIDED".equals(snapshot.orderStatus()))
             return closeVerifiedOrder(owner, id, remote);
+        r = row(owner,id);
+        if (!"PENDING".equals(r.get("status")) || cancellationRequested(r)) return orderView(id,r);
         if("APPROVED".equals(snapshot.orderStatus()))
             return needsOrderReview(r) ? orderView(id, r) : Map.of("orderId",id,"status","APPROVED");
         if (isOpenCheckout(snapshot) && noCapture(snapshot) && !view.approvalUrl().isBlank()) {
             if (needsOrderReview(r)) {
                 var current = clearOrderReview(owner, id, remote);
-                if (!"PENDING".equals(current.get("status")) || !remote.equals(current.get("provider_link_id")))
+                if (!"PENDING".equals(current.get("status")) || cancellationRequested(current) || !remote.equals(current.get("provider_link_id")))
                     return orderView(id, current);
             }
             return Map.of("orderId",id,"status","CHECKOUT","checkoutUrl",view.approvalUrl());
@@ -364,6 +395,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     public Map<String,Object> capture(String owner,String id){
         if(!ready()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         var r=row(owner,id);legacyBoundary().requireMutable(r); if("PAID".equals(r.get("status"))) return order(owner,id);
+        if(cancellationRequested(r)) return order(owner,id);
         String remote=(String)r.get("provider_link_id"); if(remote==null) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单待核对");
         var gateway=gateway();
         PayPalCheckoutGateway.Snapshot before;
@@ -374,6 +406,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         if("CANCELLED".equals(r.get("status"))) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已取消");
         if(expiredUncapturedPack(r,before)) return closeVerifiedOrder(owner,id,remote);
         if(!"APPROVED".equals(before.orderStatus())) throw new ResponseStatusException(HttpStatus.CONFLICT,"付款尚未授权");
+        var current = row(owner,id);
+        if (cancellationRequested(current) || !"PENDING".equals(current.get("status"))) return orderView(id,current);
         var captured=gateway.capture(remote,"c"+id); check(r,captured); settle(id,captured); return order(owner,id);
     }
     void settle(String id,PayPalCheckoutGateway.Snapshot s){
@@ -386,6 +420,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             legacyBoundary().requireMutable(row);
             if(!"COMPLETED".equals(s.orderStatus()) || !"COMPLETED".equals(s.captureStatus()) || s.captureId()==null || s.captureId().isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT,"PayPal 付款尚未完成");
             Object old=row.get("provider_capture_id"); if(old!=null&&!old.equals(s.captureId())) throw new ResponseStatusException(HttpStatus.CONFLICT,"支付记录不匹配");
+            if (needsOrderReview(row)) db.update("UPDATE payment_order SET failure_code=NULL WHERE id=? AND failure_code=?",id,row.get("failure_code"));
             packs.credit(row);
             db.update("UPDATE payment_order SET status='PAID',provider_capture_id=? WHERE id=?",s.captureId(),id);
             if(ledger instanceof com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger fenced){
@@ -880,6 +915,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private static void reconciliationWarning(Map<String,Integer> warnings,String stage,RuntimeException failure){
         String type=failure.getClass().getSimpleName();
         if(!type.matches("[A-Za-z0-9_$]{1,80}"))type="RuntimeException";
+        if(failure instanceof PayPalCheckoutGateway.ProviderHttpException http)
+            type += "/HTTP_" + (http.status >= 100 && http.status <= 599 ? http.status : "UNKNOWN");
         warnings.merge(stage+"/"+type,1,Integer::sum);
     }
 }

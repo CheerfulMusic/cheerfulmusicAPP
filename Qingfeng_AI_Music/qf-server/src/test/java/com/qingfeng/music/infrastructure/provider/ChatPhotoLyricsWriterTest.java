@@ -36,7 +36,7 @@ class ChatPhotoLyricsWriterTest {
     void refinesPhotoLyricsSeparatelyAndKeepsTheirMetadataAndRepairInput(String provider) throws Exception {
         try (var model = new PhotoModel(SONG, new Reply(200, REFINED_LYRICS), new Reply(200, "{\"6\":\"海风吹过沙滩\"}"))) {
             var writer = model.writer(provider);
-            var draft = writer.writeValidated(WORK, "zh-CN", PHOTOS, DIRECTION, (selected, candidate) -> {
+            var draft = writer.writeValidated(WORK, "zh-CN", PHOTOS, DIRECTION, PhotoLyricsWriter.DEFAULT_STRUCTURE, (selected, candidate) -> {
                 assertSame(writer, selected);
                 assertEquals(REFINED_LYRICS, candidate.lyrics());
                 return candidate;
@@ -84,7 +84,7 @@ class ChatPhotoLyricsWriterTest {
     @ParameterizedTest @ValueSource(ints = {200, 503, 504})
     void failedRefinementNeitherReturnsTheInitialDraftNorRestartsPhotoGeneration(int status) throws Exception {
         try (var model = new PhotoModel(SONG, new Reply(status, "{\"title\":\"格式错误\"}"))) {
-            var route = new FallbackPhotoLyricsWriter(model.writer("DOUBAO"), (work, language, photos, direction) -> {
+            var route = new FallbackPhotoLyricsWriter(model.writer("DOUBAO"), (work, language, photos, direction, structure) -> {
                 throw new AssertionError("A failed refinement must not start generation on the backup");
             });
             var failure = assertThrows(DomainException.class, () -> route.write(WORK, "zh-CN", PHOTOS, DIRECTION));
@@ -107,12 +107,25 @@ class ChatPhotoLyricsWriterTest {
         }
     }
 
+    @org.junit.jupiter.api.Test
+    void chosenStructureReachesBothPhotoWritingPasses() throws Exception {
+        var structure = new com.qingfeng.music.lyrics.application.LyricsStructure("ABB", true);
+        try (var model = new PhotoModel(SONG, new Reply(200, REFINED_LYRICS))) {
+            model.writer("DOUBAO").write(WORK, "zh-CN", PHOTOS, DIRECTION, structure);
+            String prompt = model.calls.get(0).at("/messages/0/content").asText();
+            assertTrue(prompt.contains(structure.instruction()));
+            assertFalse(prompt.contains(PhotoLyricsWriter.DEFAULT_STRUCTURE.instruction()));
+            var review = JSON.readTree(model.calls.get(1).at("/messages/1/content").asText());
+            assertEquals(structure.instruction(), review.at("/originalMaterial/revisionInstructions").asText());
+        }
+    }
+
     @ParameterizedTest @ValueSource(ints = {429, 502, 503, 504})
     void geminiPhotoSwitchesOnlyAfterAnExplicitRejection(int status) throws Exception {
         try (var model = new PhotoModel(new Reply(status, ""))) {
             var backup = new LyricsWriter.Draft("海边", FIRST_LYRICS);
             var route = FallbackPhotoLyricsWriter.beforeAcceptance(model.writer("GEMINI"),
-                (work, language, photos, direction) -> {
+                (work, language, photos, direction, structure) -> {
                     assertEquals(429, status);
                     return backup;
                 });

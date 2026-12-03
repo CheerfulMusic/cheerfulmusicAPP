@@ -63,7 +63,9 @@ class PayPalNewPurchaseGateTest {
             callback.accept(mock(TransactionStatus.class));return null;
         }).when(tx).executeWithoutResult(any());
         when(db.update(anyString(),any(Object[].class))).thenAnswer(inv->{
-            if (inv.getArgument(0,String.class).contains("status='CANCELLED'")) row.put("status","CANCELLED");
+            String sql = inv.getArgument(0,String.class);
+            if (sql.contains("SET failure_code=?")) row.put("failure_code",inv.getArgument(1,String.class));
+            else if (sql.contains("status='CANCELLED'")) row.put("status","CANCELLED");
             else {row.put("status","PAID"); row.put("provider_capture_id","CAP1");}
             return 1;
         });

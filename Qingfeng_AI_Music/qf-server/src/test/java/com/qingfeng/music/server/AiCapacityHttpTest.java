@@ -98,7 +98,13 @@ class AiCapacityHttpTest {
 
         eventually(() -> send(writer, lyrics(writer) + "/requests/" + textKey, null).path("status").asText().equals("SUCCEEDED"));
         assertThat(raw(writer, textRoute, textInput, false).statusCode()).isEqualTo(200);
-        eventually(() -> send(photographer, lyrics(photographer) + "/requests/" + photoKey, null).path("status").asText().equals("SUCCEEDED"));
+        String photoStatus = lyrics(photographer) + "/requests/" + photoKey;
+        eventually(() -> send(photographer, photoStatus, null).path("status").asText().equals("SUCCEEDED"));
+        String revision = send(photographer, photoStatus, null).path("revisionId").asText();
+        var savedPhoto = send(photographer, lyrics(photographer) + "/" + revision, null);
+        assertThat(savedPhoto.path("templateId").asText()).isEqualTo("ABB");
+        assertThat(savedPhoto.path("chorusFirst").asBoolean()).isTrue();
+        assertThat(savedPhoto.path("lyrics").asText()).startsWith("[Chorus]");
         eventually(() -> queue.find(Lane.COVER, artist.id(), artist.work(), coverKey).orElseThrow().state()
             == JdbcAiWorkQueue.State.WAITING);
         URI notice = stubs.notification.get();
@@ -213,7 +219,8 @@ class AiCapacityHttpTest {
 
     private HttpResponse<String> rawPhoto(Creator owner, String path, String key) throws Exception {
         var body = new ByteArrayOutputStream();
-        var fields = Map.of("workVersion", "0", "requestKey", key, "language", "zh-CN");
+        var fields = Map.of("workVersion", "0", "requestKey", key, "language", "zh-CN",
+            "templateId", "ABB", "chorusFirst", "true");
         for (var field : fields.entrySet()) {
             body.write(("--offline\r\nContent-Disposition: form-data; name=\"" + field.getKey() + "\"\r\n\r\n" + field.getValue()
                 + "\r\n").getBytes(StandardCharsets.UTF_8));
@@ -282,10 +289,12 @@ class AiCapacityHttpTest {
         }
 
         @Bean @Primary PhotoLyricsWriter capacityPhotoWriter(Stubs stubs) {
-            return (work, language, photos, direction) -> {
+            return (work, language, photos, direction, structure) -> {
                 assertThat(photos).hasSize(1);
                 stubs.photoCalls.incrementAndGet();
-                return new LyricsWriter.Draft("照片", "[Verse]\n照片里留下一束光\n[Pre-Chorus]\n清风穿过了窗\n[Chorus]\n让欢乐继续流淌\n[Interlude]\n[Pre-Chorus]\n记忆轻轻回响\n[Chorus]\n让欢乐继续流淌\n[Bridge]\n我们都在路上\n[Chorus]\n让欢乐继续流淌");
+                assertThat(structure.templateId()).isEqualTo("ABB");
+                assertThat(structure.chorusFirst()).isTrue();
+                return new LyricsWriter.Draft("照片", "[Chorus]\n让欢乐继续流淌\n[Verse]\n照片里留下一束光\n[Chorus 2]\n清风穿过了窗\n[Interlude]\n[Verse]\n记忆轻轻回响\n[Chorus]\n让欢乐继续流淌\n[Chorus 2]\n我们都在路上");
             };
         }
 

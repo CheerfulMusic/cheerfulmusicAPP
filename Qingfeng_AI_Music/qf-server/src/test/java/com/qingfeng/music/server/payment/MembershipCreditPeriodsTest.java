@@ -4,20 +4,28 @@ import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.infrastructure.persistence.credits.*;
 import com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Period;
 import com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement;
+import com.qingfeng.music.server.security.CreatorPrincipal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class MembershipCreditPeriodsTest {
     private JdbcTemplate db;
@@ -60,6 +68,182 @@ class MembershipCreditPeriodsTest {
 
     private void expire() {
         db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",period.invoice());
+    }
+
+    @Nested class PendingCheckoutCancellation {
+        final CreatorPrincipal owner=new CreatorPrincipal("a");
+        final UUID id=UUID.randomUUID();
+        final ObjectMapper json=new ObjectMapper();
+        final StripeCheckoutGateway gateway=mock(StripeCheckoutGateway.class);
+        StripeMemberships service;
+        ObjectNode session;
+
+        @BeforeEach void prepareMembership() {
+            db.update("INSERT INTO creator_oidc_identity(creator_id) VALUES('a'),('b')");
+            when(gateway.merchantId()).thenReturn("acct_test");
+            when(gateway.environment()).thenReturn("sandbox");
+            when(gateway.configured()).thenReturn(true);
+            var settings=new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
+                    .withProperty("qingfeng.stripe.memberships.standard-price-id","price_Standard")
+                    .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium");
+            service=new StripeMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),gateway,ledger,settings);
+            session=openSession(id.toString(),"cs_pending");
+            when(gateway.retrieveSession("cs_pending")).thenAnswer(call->session.deepCopy());
+            when(gateway.expireSession("cs_pending")).thenAnswer(call->session.put("status","expired").deepCopy());
+        }
+
+        ObjectNode openSession(String attempt,String sessionId) {
+            var s=json.createObjectNode().put("id",sessionId).put("mode","subscription").put("livemode",false)
+                    .put("client_reference_id",attempt).put("status","open").put("payment_status","unpaid")
+                    .putNull("subscription").put("url","https://checkout.stripe.com/c/pay/"+sessionId);
+            s.putObject("metadata").put("qf_membership",attempt);
+            return s;
+        }
+
+        void reserve(String status,String sessionId) {
+            db.update("""
+                INSERT INTO stripe_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,
+                    price_id,monthly_credits,price_minor,status,session_id)
+                VALUES(?,'a','a','acct_test','sandbox','basic','price_Basic',100,990,?,?)
+                """,id.toString(),status,sessionId);
+        }
+
+        void enablePremium() {
+            ReflectionTestUtils.setField(service,"selling",true);
+            var price=json.createObjectNode().put("id","price_Premium").put("active",true).put("livemode",false)
+                    .put("currency","usd").put("unit_amount",4990);
+            price.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed");
+            when(gateway.membershipPrice("price_Premium")).thenReturn(price);
+        }
+
+        Instant insertGift() {
+            Instant now=Instant.now().truncatedTo(ChronoUnit.SECONDS),end=now.plus(30,ChronoUnit.DAYS);
+            String operation=UUID.randomUUID().toString();
+            db.update("""
+                INSERT INTO ops_user_entitlement_operation(request_id,actor_id,actor_name,owner_id,kind,amount,plan_code,days,
+                    reason,note,payload_hash,balance_before,balance_after,starts_at,ends_at)
+                VALUES(?,'staff','fixture','a','MEMBERSHIP',0,'basic',30,'OPERATIONS','fixture',?,0,0,?,?)
+                """,operation,"a".repeat(64),Timestamp.from(now),Timestamp.from(end));
+            db.update("INSERT INTO membership_gift(operation_id,owner_id,plan_code,starts_at,ends_at) VALUES(?,'a','basic',?,?)",
+                    operation,Timestamp.from(now),Timestamp.from(end));
+            return end;
+        }
+
+        @Test void giftTimeIsVisibleWithoutPaymentConfigurationAndBlocksCheckoutWithoutCallingStripe() {
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V71__manual_user_entitlements.sql")).execute(db.getDataSource());
+            Instant end=insertGift();
+            when(gateway.configured()).thenReturn(false);
+            var status=service.status(owner,false);
+            assertEquals(false,status.get("available"));assertEquals(end.toString(),status.get("paidUntil"));
+            assertEquals("basic",((JdbcMembershipGifts.Gift)status.get("gift")).plan());
+            enablePremium();when(gateway.configured()).thenReturn(true);
+            clearInvocations(gateway);
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.create(owner,"premium")).getStatusCode().value());
+            verifyNoInteractions(gateway);
+            assertEquals(0,ledger.balance("a"));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
+        }
+
+        @Test void aGiftCommittedDuringThePriceLookupAlsoBlocksCheckoutAtTheOwnerLock() {
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V71__manual_user_entitlements.sql")).execute(db.getDataSource());
+            enablePremium();
+            var quotation=gateway.membershipPrice("price_Premium");
+            when(gateway.membershipPrice("price_Premium")).thenAnswer(call->{insertGift();return quotation;});
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.create(owner,"premium")).getStatusCode().value());
+            verify(gateway,never()).membershipCheckout(anyString(),anyString(),anyLong());
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
+        }
+
+        @Test void closesTheOldCheckoutWhileSalesAreOffAndAStaleTabCannotCancelTheNewPlan() {
+            reserve("open","cs_pending");
+            assertEquals(id.toString(),service.status(owner,false).get("pendingCheckoutId"));
+            assertTrue(service.cancelCheckout(owner,id));
+            assertNull(service.status(owner,false).get("status"));
+            assertEquals(0,ledger.balance("a"));
+            enablePremium();
+            when(gateway.membershipCheckout(anyString(),eq("price_Premium"),anyLong()))
+                    .thenAnswer(call->openSession(call.getArgument(0),"cs_new"));
+            assertEquals("https://checkout.stripe.com/c/pay/cs_new",service.create(owner,"premium").get("checkoutUrl"));
+            assertTrue(service.cancelCheckout(owner,id));
+            var latest=service.status(owner,true);
+            assertEquals("premium",latest.get("plan"));
+            assertNotEquals(id.toString(),latest.get("pendingCheckoutId"));
+            verify(gateway,times(1)).expireSession("cs_pending");
+            verify(gateway,never()).expireSession("cs_new");
+        }
+
+        @Test void paymentWinsTheRaceWithExpirationAndKeepsItsSubscription() {
+            reserve("open","cs_pending");
+            doAnswer(call->{
+                session.put("status","complete").put("payment_status","paid").put("subscription","sub_paid").put("customer","cus_paid");
+                throw new StripeCheckoutGateway.StripeRemoteException(400);
+            }).when(gateway).expireSession("cs_pending");
+            assertFalse(service.cancelCheckout(owner,id));
+            assertEquals("processing",service.status(owner,true).get("status"));
+            assertNull(service.status(owner,true).get("pendingCheckoutId"));
+            assertFalse(service.cancelCheckout(owner,id));
+            verify(gateway,times(1)).expireSession("cs_pending");
+            verify(gateway,never()).stopRenewal(anyString());
+            assertEquals(0,ledger.balance("a"));
+        }
+
+        @Test void verifiesBothOwnerAndStripeOrderBeforeClosingAnything() {
+            reserve("open","cs_pending");
+            assertEquals(404,assertThrows(ResponseStatusException.class,
+                    ()->service.cancelCheckout(new CreatorPrincipal("b"),id)).getStatusCode().value());
+            verify(gateway,never()).retrieveSession(anyString());
+            session.withObject("/metadata").put("qf_membership",UUID.randomUUID().toString());
+            assertThrows(IllegalStateException.class,()->service.cancelCheckout(owner,id));
+            verify(gateway,never()).expireSession(anyString());
+            assertEquals("cancel_requested",service.status(owner,false).get("status"));
+        }
+
+        @Test void anUnknownExpiryResponseKeepsTheOrderPendingUntilStripeConfirms() {
+            reserve("open","cs_pending");
+            doThrow(new StripeCheckoutGateway.StripeRemoteException(0)).when(gateway).expireSession("cs_pending");
+            assertFalse(service.cancelCheckout(owner,id));
+            assertEquals("cancel_requested",service.status(owner,false).get("status"));
+            session.put("status","expired").put("payment_status","paid");
+            assertThrows(IllegalStateException.class,()->service.cancelCheckout(owner,id));
+            session.put("payment_status","unpaid");
+            assertTrue(service.cancelCheckout(owner,id));
+            assertNull(service.status(owner,false).get("status"));
+        }
+
+        @Test void cancellationDuringCreationRetainsTheSessionAndNeverReturnsItsPaymentLink() {
+            enablePremium();
+            var empty=json.createObjectNode().put("object","list").put("has_more",false);
+            empty.putArray("data");
+            when(gateway.sessionsCreatedBetween(any(),isNull())).thenReturn(empty);
+            when(gateway.membershipCheckout(anyString(),eq("price_Premium"),anyLong())).thenAnswer(call->{
+                String attempt=call.getArgument(0);
+                assertFalse(service.cancelCheckout(owner,UUID.fromString(attempt)));
+                session=openSession(attempt,"cs_pending");
+                return session.deepCopy();
+            });
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.create(owner,"premium")).getStatusCode().value());
+            assertEquals("cs_pending",db.queryForObject("SELECT session_id FROM stripe_membership_checkout WHERE active_owner='a'",String.class));
+            service.reconcileDue(invoice->fail("Unpaid order"));
+            assertNull(service.status(owner,true).get("status"));
+            verify(gateway,times(1)).expireSession("cs_pending");
+        }
+
+        @Test void missingSessionIsReleasedOnlyAfterExhaustingThePostDeadlineSearch() {
+            reserve("creating",null);
+            var first=json.createObjectNode().put("object","list").put("has_more",true);
+            first.putArray("data").add(openSession(UUID.randomUUID().toString(),"cs_other"));
+            var end=json.createObjectNode().put("object","list").put("has_more",false);
+            end.putArray("data");
+            when(gateway.sessionsCreatedBetween(any(),isNull())).thenReturn(end,first);
+            when(gateway.sessionsCreatedBetween(any(),eq("cs_other"))).thenReturn(end);
+            assertFalse(service.cancelCheckout(owner,id));
+            db.update("UPDATE stripe_membership_checkout SET created_at=TIMESTAMPADD(HOUR,-3,CURRENT_TIMESTAMP) WHERE id=?",id.toString());
+            assertFalse(service.cancelCheckout(owner,id));
+            assertEquals("cancel_requested",service.status(owner,false).get("status"));
+            assertTrue(service.cancelCheckout(owner,id));
+            verify(gateway,never()).expireSession(anyString());
+        }
     }
 
     @Test void memberDownloadPerRecordingAndRenewal() throws Exception {

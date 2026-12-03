@@ -8,6 +8,7 @@ const emit = defineEmits<{ expired: []; changed: [] }>()
 const labels: Record<string, string> = {
   CONTENT_VIEW: '查看运营内容', CONTENT_EDIT: '内容编辑', CONTENT_PUBLISH: '内容发布', PAYMENTS_VIEW: '查看支付',
   DISTRIBUTION_REVIEW: '发行审核', CHANNEL_MANAGE: '渠道管理', REFUND_REVIEW: '财务复核', IMAGE_REVIEW: '图片审核', SONG_METRICS_ADJUST: '调整歌曲公开数据', SUMMIT_REWARDS_REDEEM: '峰会礼品核销', STAFF_MANAGE: '管理员工权限',
+  USER_ENTITLEMENTS_VIEW: '查看用户权益', USER_CREDITS_GRANT: '增加用户积分', USER_MEMBERSHIP_GRANT: '赠送用户会员', USER_ENTITLEMENTS_AUDIT: '查看权益发放记录',
 }
 const actions: Record<string,string> = {
   BOOTSTRAP: '初始化管理员', CREATE_EMPLOYEE: '新增员工', SAVE_EMPLOYEE: '更新员工授权',

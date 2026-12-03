@@ -11,17 +11,20 @@ import org.springframework.stereotype.Component;
 public final class MusicMembershipAccess {
     private final JdbcTemplate db;
     private final boolean enabled;
+    private final com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts gifts;
 
     public MusicMembershipAccess(JdbcTemplate db, @Value("${qingfeng.membership.access-enabled:false}") boolean enabled) {
         this.db=db;
         this.enabled=enabled;
+        this.gifts=new com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts(db);
     }
 
     public boolean enabled() { return enabled; }
 
+    public boolean allowsMemberActions(String owner) { return !enabled || paidUntil(owner)!=null; }
+
     public void requireMember(String owner) {
-        if (!enabled) return;
-        if (paidUntil(owner)==null) throw required();
+        if (!allowsMemberActions(owner)) throw required();
     }
 
     public java.time.Instant paidUntil(String owner) {
@@ -30,7 +33,7 @@ public final class MusicMembershipAccess {
             SELECT MAX(ends_at) FROM membership_period WHERE owner_id=?
               AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at
             """,java.sql.Timestamp.class,owner);
-        return end==null?null:end.toInstant();
+        return gifts.effectiveUntil(owner,java.time.Instant.now(),end==null?null:end.toInstant());
     }
 
     public void requireAdjustmentAccess(String owner,String work) {
@@ -44,6 +47,6 @@ public final class MusicMembershipAccess {
     }
 
     private static DomainException required() {
-        return new DomainException("MEMBERSHIP_REQUIRED","请先开通或续订月会员，再试听、调整或下载歌曲。");
+        return new DomainException("MEMBERSHIP_REQUIRED","请先开通或续订月会员，再调整或下载歌曲。");
     }
 }

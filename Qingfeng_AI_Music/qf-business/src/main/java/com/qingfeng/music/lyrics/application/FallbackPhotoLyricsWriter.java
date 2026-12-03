@@ -34,18 +34,19 @@ public final class FallbackPhotoLyricsWriter implements PhotoLyricsWriter {
     }
 
     @Override
-    public LyricsWriter.Draft write(WorkApi.Work work, String language, List<byte[]> photos, LyricsWriter.Direction direction) {
-        return writeValidated(work, language, photos, direction, (provider, draft) -> draft);
+    public LyricsWriter.Draft write(WorkApi.Work work, String language, List<byte[]> photos, LyricsWriter.Direction direction,
+                                    LyricsStructure structure) {
+        return writeValidated(work, language, photos, direction, structure, (provider, draft) -> draft);
     }
 
     @Override
     public LyricsWriter.Draft writeValidated(WorkApi.Work work, String language, List<byte[]> photos,
-                                             LyricsWriter.Direction direction,
+                                             LyricsWriter.Direction direction, LyricsStructure structure,
                                              BiFunction<PhotoLyricsWriter, LyricsWriter.Draft, LyricsWriter.Draft> validate) {
         boolean[] receivedDraft = {false};
         try (var ignored = LyricsRequestBudget.enter(Duration.ofSeconds(110), beforeAcceptanceOnly)) {
             try {
-                return primary.writeValidated(work, language, photos, direction, (source, draft) -> {
+                return primary.writeValidated(work, language, photos, direction, structure, (source, draft) -> {
                     receivedDraft[0] = true;
                     return validate.apply(source, draft);
                 });
@@ -55,7 +56,7 @@ public final class FallbackPhotoLyricsWriter implements PhotoLyricsWriter {
                     : CONFIRMED_FAILURES.contains(failure.code());
                 if (!eligible || !LyricsRequestBudget.hasRemaining(MINIMUM_BACKUP_TIME)) throw failure;
                 LOG.log(System.Logger.Level.WARNING, "Switching to backup photo lyrics provider: {0}", failure.code());
-                return backup.writeValidated(work, language, photos, direction, validate);
+                return backup.writeValidated(work, language, photos, direction, structure, validate);
             }
         }
     }

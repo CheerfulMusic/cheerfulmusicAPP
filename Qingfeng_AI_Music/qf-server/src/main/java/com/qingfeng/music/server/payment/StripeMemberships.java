@@ -19,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 @Service
 @Profile({"mysql","test"})
 final class StripeMemberships {
+    private static final String CANCEL_REQUESTED="cancel_requested";
     record Plan(String code, int priceMinor, int credits) {}
     static final List<Plan> PLANS = List.of(new Plan("basic",990,100), new Plan("standard",2590,300),
             new Plan("premium",4990,700));
@@ -27,12 +28,14 @@ final class StripeMemberships {
     private final StripeCheckoutGateway gateway;
     private final CreditsLedger ledger;
     private final Environment env;
+    private final com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts gifts;
     @Value("${qingfeng.stripe.memberships.enabled:false}") private boolean selling;
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeMemberships.class);
 
     StripeMemberships(JdbcTemplate db, TransactionTemplate tx, StripeCheckoutGateway gateway,
                       CreditsLedger ledger, Environment env) {
         this.db=db; this.tx=tx; this.gateway=gateway; this.ledger=ledger; this.env=env;
+        this.gifts=new com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts(db);
     }
 
     private String price(Plan plan) {
@@ -55,6 +58,10 @@ final class StripeMemberships {
     }
     private static void check(boolean condition) {
         if (!condition) throw new IllegalStateException("Stripe membership evidence mismatch");
+    }
+    private void requireNoGift(String owner) {
+        if(!gifts.unexpired(owner,Instant.now()).isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"当前有赠送会员权益，请在到期后再开通自动续费会员");
     }
     static String str(JsonNode obj,String key) { return obj.path(key).asString(""); }
     private static String attempt(JsonNode object) {
@@ -93,21 +100,34 @@ final class StripeMemberships {
     }
     Map<String,Object> status(CreatorPrincipal principal,boolean allowSale) {
         String owner=user(principal);
-        if (!installed()) return Map.of("available",false);
         var view=new LinkedHashMap<String,Object>();
+        var now=Instant.now();
+        var gift=gifts.summary(owner,now);
+        gift.ifPresent(value->view.put("gift",value));
+        if (!installed()) {
+            view.put("available",false);
+            var until=gifts.effectiveUntil(owner,now,null);
+            if(until!=null)view.put("paidUntil",until.toString());
+            return view;
+        }
         view.put("available",allowSale && available());
         view.put("plans",PLANS);
         rows("active_owner=?",owner).stream().findFirst().ifPresent(a->{
             view.put("plan",a.plan); view.put("status",a.state); view.put("cancelAtEnd",a.stopping);
             view.put("canStop",a.subscription!=null && !a.stopping);
+            if (a.subscription==null && Set.of("creating","open",CANCEL_REQUESTED).contains(a.state))
+                view.put("pendingCheckoutId",a.id);
         });
         ((JdbcFencedCreditsLedger)ledger).membershipPeriods().active(owner).ifPresent(
                 period -> view.put("paidUntil",period.end().toString()));
+        var until=gifts.effectiveUntil(owner,now,view.containsKey("paidUntil")?Instant.parse((String)view.get("paidUntil")):null);
+        if(until!=null)view.put("paidUntil",until.toString());
         return view;
     }
 
     Map<String,String> create(CreatorPrincipal principal,String code) {
         String owner=user(principal);
+        requireNoGift(owner);
         if (!available() || !installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         Plan plan=PLANS.stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(
                 ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
@@ -121,10 +141,11 @@ final class StripeMemberships {
                 && quotation.path("recurring").path("interval_count").asInt(0)==1);
         Attempt a=tx.execute(t->{
             db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner);
+            requireNoGift(owner);
             var existing=rows("active_owner=?",owner);
             if (!existing.isEmpty()) {
                 Attempt previous=existing.get(0);
-                if (!previous.plan.equals(code) || previous.subscription!=null)
+                if (!previous.plan.equals(code) || previous.subscription!=null || !Set.of("creating","open").contains(previous.state))
                     throw new ResponseStatusException(HttpStatus.CONFLICT,"Membership checkout already exists");
                 return previous;
             }
@@ -145,26 +166,87 @@ final class StripeMemberships {
             session=gateway.membershipCheckout(a.id,a.price,a.created+7200);
         }
         applySession(a,session);
-        if (!"open".equals(str(session,"status"))) throw new ResponseStatusException(HttpStatus.CONFLICT,"Refresh membership status");
+        Attempt current=rows("id=?",a.id).get(0);
+        if (CANCEL_REQUESTED.equals(current.state) && current.session==null)
+            applySession(current,session); // Retain a late creation response for the pending cancellation.
+        if (!"open".equals(str(session,"status")) || !"open".equals(current.state) || !str(session,"id").equals(current.session))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Refresh membership status");
         return Map.of("checkoutUrl",str(session,"url"));
     }
 
-    private void applySession(Attempt a, JsonNode session) {
-        String id=str(session,"id"), subscription=str(session,"subscription"), customer=str(session,"customer");
+    private void verifySessionIdentity(Attempt a, JsonNode session) {
+        String id=str(session,"id");
         check(id.startsWith("cs_") && (a.session==null || a.session.equals(id))
             && a.id.equals(attempt(session)) && a.id.equals(str(session,"client_reference_id"))
             && "subscription".equals(str(session,"mode")) && session.path("livemode").isBoolean()
             && session.path("livemode").asBoolean()==gateway.isLive());
+    }
+
+    private void applySession(Attempt a, JsonNode session) {
+        verifySessionIdentity(a,session);
+        String id=str(session,"id"), subscription=str(session,"subscription"), customer=str(session,"customer");
         String state=str(session,"status");
         boolean complete="complete".equals(state), expired="expired".equals(state);
         check(complete || expired || "open".equals(state));
         if (complete) check(subscription.startsWith("sub_") && customer.startsWith("cus_"));
+        if (expired) check(unpaidCheckout(session));
+        String nextState=complete?"processing":state;
+        if ("open".equals(state) && CANCEL_REQUESTED.equals(a.state)) nextState=CANCEL_REQUESTED;
         db.update("""
             UPDATE stripe_membership_checkout SET session_id=?,subscription_id=?,customer_id=?,status=?,
               active_owner=?,scan_cursor=NULL,revision=revision+1,next_check=CURRENT_TIMESTAMP
-            WHERE id=? AND revision=? AND subscription_id IS NULL
-            """,id,complete?subscription:null,complete?customer:null,complete?"processing":state,
-                expired?null:a.owner,a.id,a.revision);
+            WHERE id=? AND revision=? AND active_owner=? AND subscription_id IS NULL
+            """,id,complete?subscription:null,complete?customer:null,nextState,
+                expired?null:a.owner,a.id,a.revision,a.owner);
+    }
+
+    private static boolean unpaidCheckout(JsonNode session) {
+        return "unpaid".equals(str(session,"payment_status")) && session.path("subscription").isNull();
+    }
+
+    boolean cancelCheckout(CreatorPrincipal principal,UUID checkoutId) {
+        String owner=user(principal), id=checkoutId.toString();
+        if (!installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        Attempt original=rows("id=? AND owner_id=?",id,owner).stream().findFirst().orElseThrow(
+                ()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (original.subscription!=null) return false;
+        if (Set.of("creating","open").contains(original.state)) {
+            db.update("""
+                UPDATE stripe_membership_checkout SET status=?,next_check=CURRENT_TIMESTAMP,revision=revision+1
+                WHERE id=? AND active_owner=? AND subscription_id IS NULL AND status IN ('creating','open')
+                """,CANCEL_REQUESTED,id,owner);
+        }
+        Attempt current=rows("id=?",id).get(0);
+        if (CANCEL_REQUESTED.equals(current.state) && current.subscription==null) {
+            try { refreshCheckout(current); }
+            catch (StripeCheckoutGateway.StripeRemoteException unavailable) {
+                // The recorded request stays with this attempt for the next reconciliation.
+                return false;
+            }
+            current=rows("id=?",id).get(0);
+        }
+        return "expired".equals(current.state);
+    }
+
+    private void reconcileSession(Attempt a,JsonNode session) {
+        if (CANCEL_REQUESTED.equals(a.state) && "open".equals(str(session,"status"))) {
+            verifySessionIdentity(a,session);
+            check(unpaidCheckout(session));
+            String id=str(session,"id");
+            try { session=gateway.expireSession(id); }
+            catch (StripeCheckoutGateway.StripeRemoteException uncertain) {
+                session=gateway.retrieveSession(id); // A simultaneous payment or expiration may have won.
+            }
+            check(id.equals(str(session,"id")));
+        }
+        applySession(a,session);
+        if ("open".equals(str(session,"status"))) {
+            boolean cancelling=CANCEL_REQUESTED.equals(a.state);
+            db.update("""
+                UPDATE stripe_membership_checkout SET next_check=TIMESTAMPADD(MINUTE,?,CURRENT_TIMESTAMP)
+                WHERE id=? AND revision=? AND status=?
+                """,cancelling?2:5,a.id,a.revision+1,cancelling?CANCEL_REQUESTED:"open");
+        }
     }
 
     void signal(String type,JsonNode object) {
@@ -311,22 +393,44 @@ final class StripeMemberships {
             catch (RuntimeException e) { log.warn("Membership reconciliation pending for {} ({})",a.id,e.getClass().getSimpleName()); }
         }
     }
+    private void refreshCheckout(Attempt a) {
+        if (a.session!=null) {
+            reconcileSession(a,gateway.retrieveSession(a.session));
+            return;
+        }
+        long now=Instant.now().getEpochSecond(), deadline=a.created+7200;
+        boolean finalScan=now>deadline+300;
+        if (!finalScan && !CANCEL_REQUESTED.equals(a.state)) return;
+        // An early scan can find and close a lost Checkout. Only a completed post-deadline scan can prove absence.
+        long from=finalScan?deadline-86400:a.created-60, until=Math.min(now,deadline);
+        if (from>until) return;
+        var page=gateway.sessionsCreatedBetween(new StripeCheckoutGateway.InstantRange(from,until),finalScan?a.cursor:null);
+        var data=page.path("data");
+        check("list".equals(str(page,"object")) && data.isArray() && data.size()<=100 && page.path("has_more").isBoolean());
+        for (var session:data) {
+            check(str(session,"id").startsWith("cs_") && session.path("livemode").isBoolean()
+                    && session.path("livemode").asBoolean()==gateway.isLive());
+            check(session.path("metadata").isObject() || session.path("metadata").isNull());
+            check(!session.path("metadata").has("qf_membership") || session.path("metadata").path("qf_membership").isString());
+            check(session.path("client_reference_id").isString() || session.path("client_reference_id").isNull());
+            if (a.id.equals(attempt(session)) || a.id.equals(str(session,"client_reference_id"))) {
+                reconcileSession(a,session);
+                return;
+            }
+        }
+        if (!finalScan) return;
+        boolean more=page.path("has_more").asBoolean();
+        String cursor=more && !data.isEmpty()?str(data.get(data.size()-1),"id"):null;
+        if (more) check(cursor!=null && cursor.startsWith("cs_") && !cursor.equals(a.cursor));
+        db.update("""
+            UPDATE stripe_membership_checkout SET scan_cursor=?,active_owner=?,status=?,revision=revision+1
+            WHERE id=? AND revision=? AND active_owner=? AND subscription_id IS NULL
+            """,cursor,more?a.owner:null,more?a.state:"expired",a.id,a.revision,a.owner);
+    }
+
     private void refresh(Attempt a,java.util.function.Consumer<String> enqueueInvoice) {
         if (a.subscription==null) {
-            if (a.session!=null) {
-                applySession(a,gateway.retrieveSession(a.session));
-                db.update("UPDATE stripe_membership_checkout SET next_check=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP) WHERE id=? AND status='open' AND revision=?",
-                        a.id,a.revision+1);
-            } else if (Instant.now().getEpochSecond()>a.created+7500) {
-                var page=gateway.sessionsCreatedBetween(new StripeCheckoutGateway.InstantRange(a.created-60,a.created+7200),a.cursor);
-                var data=page.path("data");
-                check(data.isArray() && page.path("has_more").isBoolean());
-                for (var s:data) if (a.id.equals(attempt(s))) { applySession(a,s); return; }
-                boolean more=page.path("has_more").asBoolean();
-                if (more) check(data.size()>0);
-                db.update("UPDATE stripe_membership_checkout SET scan_cursor=?,active_owner=?,status=?,revision=revision+1 WHERE id=? AND revision=?",
-                    more?str(data.get(data.size()-1),"id"):null,more?a.owner:null,more?"creating":"expired",a.id,a.revision);
-            }
+            refreshCheckout(a);
             return;
         }
         var sub=gateway.subscription(a.subscription);
