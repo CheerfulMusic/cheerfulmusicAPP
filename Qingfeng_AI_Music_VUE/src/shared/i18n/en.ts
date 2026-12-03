@@ -1,5 +1,6 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '用户编号': 'User ID',
   '鼓点力度': 'Drum intensity',
   '速度': 'Tempo',
   '主唱声音': 'Lead vocals',
