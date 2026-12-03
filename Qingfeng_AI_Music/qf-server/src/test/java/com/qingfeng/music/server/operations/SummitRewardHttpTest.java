@@ -91,6 +91,21 @@ class SummitRewardHttpTest {
         var certificate = ok(get(creator, "/api/app/summit/reward/certificate")).path("certificate");
         assertEquals(work.id(), certificate.path("workId").asText());
         assertEquals("Fixture song", certificate.path("songTitle").asText());
+        String publicArtist = UUID.randomUUID().toString();
+        db.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES (?,?,?,'',FALSE)",
+                owner.creatorId(), publicArtist, "Public stage name");
+        String honorPath = "/api/public/artists/" + publicArtist + "/summit-certificate";
+        assertEquals(404, get(anonymous, honorPath).statusCode());
+        db.update("UPDATE artist_profile SET published=TRUE WHERE creator_id=?", owner.creatorId());
+        var publicHonor = ok(get(anonymous, honorPath)).path("certificate");
+        assertEquals(2, publicHonor.size());
+        assertEquals("Public stage name", publicHonor.path("creatorName").asText());
+        assertFalse(publicHonor.path("issuedAt").asText().isBlank());
+        assertFalse(publicHonor.has("workId"));
+        assertFalse(publicHonor.has("songTitle"));
+        assertFalse(publicHonor.has("badgeNumber"));
+        db.update("UPDATE artist_profile SET published=FALSE WHERE creator_id=?", owner.creatorId());
+        assertEquals(404, get(anonymous, honorPath).statusCode());
         assertTrue(ok(post(creator,"/api/app/summit/reward/certificate-acknowledge",Map.of(),csrf)).path("show").asBoolean());
         var reward = ok(get(creator, "/api/app/summit/reward?work=" + work.id()));
         assertEquals("AWARDED", reward.path("state").asText());

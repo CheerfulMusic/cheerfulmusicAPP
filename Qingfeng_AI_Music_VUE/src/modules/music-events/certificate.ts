@@ -52,7 +52,9 @@ const waveform = Array.from({ length: 75 }, (_, index) => {
   return `<path d="M${80 + index * 10} ${1040 - height / 2}v${height}"/>`
 }).join('')
 
-export function certificateSvg(certificate: CreatorCertificate) {
+export type CertificateArtwork = Pick<CreatorCertificate, 'creatorName' | 'issuedAt'> & { number?: string; songTitle?: string }
+
+export function certificateSvg(certificate: CertificateArtwork) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${certificateWidth}" height="${certificateHeight}" viewBox="0 0 900 1580">
     <rect width="900" height="1580" rx="30" fill="#fff"/>
     <rect x="3" y="3" width="894" height="1574" rx="30" fill="none" stroke="#e6e5e3" stroke-width="3"/>
@@ -66,14 +68,13 @@ export function certificateSvg(certificate: CreatorCertificate) {
       <text x="450" y="578" font-size="30" fill="#5f5f5f">音乐创作者纪念证书</text>
       <text x="450" y="660" font-size="34" fill="#747474">Presented to</text>
       ${personalText(certificate.creatorName, 752, 57)}
-      <text x="450" y="845" font-size="34" fill="#5f5f5f">Original Creation</text>
-      ${personalText(certificate.songTitle, 937, 44)}
+      ${certificate.songTitle ? '<text x="450" y="845" font-size="34" fill="#5f5f5f">Original Creation</text>' + personalText(certificate.songTitle, 937, 44) : ''}
       <g stroke="#e94a32" stroke-width="6" stroke-linecap="round">${waveform}</g>
       <text x="450" y="1160" font-size="37">I Created My Song in New York.</text>
       <text x="450" y="1229" font-size="30" fill="#606060">${month.format(new Date(certificate.issuedAt))} · New York</text>
       <text x="450" y="1380" font-size="40" fill="#e64932">Everyone Can Be a Creator.</text>
       <text x="450" y="1459" font-size="34" fill="#565656">cheerfulmusic.com</text>
-      <text x="450" y="1528" font-size="13" letter-spacing="1" fill="#747474">${escapeXml(certificate.number)}</text>
+      <text x="450" y="1528" font-size="13" letter-spacing="1" fill="#747474">${escapeXml(certificate.number ?? '')}</text>
     </g>
   </svg>`
 }
