@@ -7,6 +7,7 @@ import java.sql.Timestamp;
 import java.time.*;
 import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** 用数据库行锁串行化准入，跨进程及重启后仍有效。锁只覆盖短事务，不覆盖模型 HTTP 调用。 */
@@ -23,8 +24,12 @@ public final class JdbcUsageBudget implements UsageBudget {
     private final Map<Kind, Limits> limits;
     private final Clock clock;
     private final ZoneId zone;
+    private final String sessionLock;
     public JdbcUsageBudget(JdbcTemplate jdbc, TransactionTemplate transactions, Map<Kind, Limits> limits, Clock clock, ZoneId zone) {
         this.jdbc=jdbc;this.transactions=transactions;this.limits=Map.copyOf(limits);this.clock=clock;this.zone=zone;
+        boolean mysql = Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                "MySQL".equals(connection.getMetaData().getDatabaseProductName())));
+        sessionLock = mysql ? " FOR SHARE" : " FOR UPDATE";
     }
     private MusicAdmissionPermits musicPermits;
     public JdbcUsageBudget enableMusicPermits() {
@@ -78,7 +83,9 @@ public final class JdbcUsageBudget implements UsageBudget {
         transactions.executeWithoutResult(tx -> {
             // Serialize with guest migration before charging or creating an owner-scoped reservation.
             if(jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).isEmpty()
-                ||jdbc.queryForList("SELECT token_hash FROM creator_session WHERE creator_id=? AND expires_at>CURRENT_TIMESTAMP FOR UPDATE",owner).isEmpty())
+                // The creator lock serializes ownership changes. A shared session lock also
+                // fences expiry/revocation while supporting the worker's SELECT-only account.
+                ||jdbc.queryForList("SELECT token_hash FROM creator_session WHERE creator_id=? AND expires_at>CURRENT_TIMESTAMP"+sessionLock,owner).isEmpty())
                 throw new DomainException("CREATOR_SESSION_CHANGED","登录身份已改变，请刷新后重试；本机草稿已保留");
             var owners=jdbc.query("SELECT owner_id FROM music_work WHERE id=? AND deleted_at IS NULL",(rs,n)->rs.getString(1),work);
             if(owners.isEmpty()||!owner.equals(owners.get(0)))throw new DomainException("CREATOR_SESSION_CHANGED","作品归属已改变，请刷新后重试");
