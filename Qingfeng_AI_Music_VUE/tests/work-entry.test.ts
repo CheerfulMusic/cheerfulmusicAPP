@@ -353,3 +353,27 @@ it.each([false,true])('publishes a version card without switching selection, rec
  expect(document.querySelector<HTMLInputElement>('input[value="audio-a"]')?.checked).toBe(true)
  expect(api.paid).not.toHaveBeenCalled()
 })
+
+it('ignores a stale publication link when the exact song is already public',async()=>{
+ api.authenticated=true
+ api.route.query={show:'publication'}
+ api.publication.mockResolvedValue({...privateState,published:true,song:{
+  assetId:audio.id,title:confirmed.title,coverId:null,onDiscover:true,
+ }})
+ mount();await flush()
+ expect(document.querySelector<HTMLDialogElement>('.song-publication-dialog')?.open).not.toBe(true)
+ expect(api.publish).not.toHaveBeenCalled()
+ expect(document.querySelector('#song-result')?.textContent).toContain('已公开 · 广场和歌手主页')
+ expect(api.replace).toHaveBeenCalledWith({query:{},hash:undefined})
+})
+it.each(['title','cover','withdrawn'])('still confirms intentional publication changes: %s',async change=>{
+ api.authenticated=true
+ api.route.query={show:'publication'}
+ api.publication.mockResolvedValue({...privateState,published:true,song:{
+  assetId:audio.id,title:change==='title'?'原来的歌名':confirmed.title,
+  coverId:change==='cover'?'previous-cover':null,onDiscover:change!=='withdrawn',
+ }})
+ mount();await flush()
+ expect(document.querySelector<HTMLDialogElement>('.song-publication-dialog')?.open).toBe(true)
+ expect(api.publish).not.toHaveBeenCalled()
+})

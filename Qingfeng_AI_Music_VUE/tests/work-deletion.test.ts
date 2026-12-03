@@ -4,17 +4,20 @@ import {createApp,h,nextTick,type App} from 'vue'
 import WorkLibraryPage from '../src/modules/works/pages/WorkLibraryPage.vue'
 import {deleteWork} from '../src/modules/works/api/works'
 import {requestJson,resetCreatorSession} from '../src/shared/http/api-client'
+import {setLocale} from '../src/shared/i18n'
 const player=vi.hoisted(()=>({current:null as null|{audio:string},stopSegment:vi.fn(),reset:vi.fn(),setQueue:vi.fn(),toggle:vi.fn(),updateCover:vi.fn(),playing:false}))
 vi.mock('../src/shared/player/store',()=>({usePlayer:()=>player}))
 const work={id:'11111111-1111-4111-8111-111111111111',version:0,recipient:'',occasion:'',story:'晚风里的故事',message:'',style:'民谣',title:'我的歌',vocalGender:'AUTO',createdAt:'2026-11-10T00:00:00Z',updatedAt:'2026-11-10T00:00:00Z'}
 const row={work,status:'LYRICS_DRAFT',audioId:null,audioOrigin:null,songTitle:null,coverId:null}
 const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
+const profile=(published:boolean,songs:unknown[]=[])=>({publicId:'artist',stageName:'测试歌手',tagline:'',avatarKey:null,coverKey:null,featuredReleaseId:null,published,songs})
 let app:App|undefined,list:unknown[],deleteResult:()=>Promise<Response>,listReads:number,deleted:number
 const flush=async()=>{for(let i=0;i<10;i++){await nextTick();await new Promise(r=>setTimeout(r,0))}}
 function mount(){app=createApp({render:()=>h(WorkLibraryPage)});app.component('RouterLink',{props:['to'],template:'<a :href="to"><slot/></a>'});app.mount(document.body.appendChild(document.createElement('div')))}
 function button(label:string){const value=[...document.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.trim()===label);expect(value).toBeTruthy();return value!}
 async function ask(){button('删除作品').click();await flush()}
 beforeEach(()=>{
+ setLocale('zh-CN')
  vi.clearAllMocks();resetCreatorSession();localStorage.clear();sessionStorage.clear();player.current=null;list=[row];listReads=0;deleted=0
  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.open=true}})
  Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value(){this.open=false}})
@@ -24,11 +27,12 @@ beforeEach(()=>{
   if(path.endsWith('/csrf'))return reply({token:'csrf'})
   if(path.endsWith('/session'))return reply({creatorId:'owner'})
   if(path.includes('/works/library')){listReads++;return reply(list)}
+  if(path.endsWith('/artist-profile'))return reply(profile(false))
   if(method==='DELETE'){deleted++;return deleteResult()}
   throw new Error('Unexpected request '+path)
  }))
 })
-afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';vi.unstubAllGlobals();resetCreatorSession();vi.restoreAllMocks()})
+afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';vi.unstubAllGlobals();resetCreatorSession();vi.restoreAllMocks();setLocale('zh-CN')})
 it('filters lyric drafts and songs that can continue creation into separate tabs',async()=>{
  const statuses=[
   ['LYRICS_DRAFT','待完善歌词的作品'],
@@ -192,4 +196,56 @@ it('opens a finalized song in its owner detail without starting a share from the
  expect(document.querySelector('.library-song-title')?.getAttribute('href')).toBe('/works/'+work.id)
  expect(document.querySelector('.song-share-dialog')).toBeNull()
  expect(vi.mocked(fetch).mock.calls.some(([path])=>/\/shares(?:\/|$)/.test(String(path)))).toBe(false)
+})
+
+const finalizedRow={...row,status:'COMPLETED',audioId:'published-audio',audioOrigin:'GENERATED',awaitingFinalization:false}
+const publishedRelease={id:'release',workId:work.id,assetId:'published-audio',title:work.title,version:1,coverId:null,onDiscover:true}
+function profileReply(read:()=>Promise<Response>){
+ const original=vi.mocked(fetch).getMockImplementation()!
+ vi.mocked(fetch).mockImplementation((input,options)=>String(input).endsWith('/artist-profile')?read():original(input,options))
+}
+it.each(['zh-CN','en'] as const)('disables publication for the exact public recording in %s',async language=>{
+ setLocale(language);list=[finalizedRow]
+ profileReply(async()=>reply(profile(true,[publishedRelease])))
+ mount();await flush()
+ const action=document.querySelector<HTMLButtonElement>('button.library-publish')!
+ expect(action.disabled).toBe(true)
+ expect(action.textContent).toBe(language==='en'?'On Discover':'已发布到广场')
+ expect(document.querySelector('a.library-publish')).toBeNull()
+ expect(document.querySelector('.library-work-actions a')?.getAttribute('href')).toBe('/works/'+work.id)
+})
+it.each([
+ {published:true,song:{...publishedRelease,assetId:'older-version'}},
+ {published:true,song:{...publishedRelease,onDiscover:false}},
+ {published:false,song:publishedRelease},
+])('allows publishing a new version or a withdrawn song: %j',async({published,song})=>{
+ list=[finalizedRow];profileReply(async()=>reply(profile(published,[song])))
+ mount();await flush()
+ expect(document.querySelector('a.library-publish')).toBeTruthy()
+ expect(document.querySelector('button.library-publish')).toBeNull()
+})
+it('does not enable publishing before the profile lookup completes',async()=>{
+ list=[finalizedRow]
+ let resolve!:(value:Response)=>void
+ profileReply(()=>new Promise<Response>(done=>{resolve=done}))
+ mount();await flush()
+ expect(document.querySelector<HTMLButtonElement>('button.library-publish')?.disabled).toBe(true)
+ expect(document.body.textContent).toContain('正在读取发布状态')
+ resolve(reply(profile(true,[publishedRelease])));await flush()
+ expect(document.querySelector('button.library-publish')?.textContent).toBe('已发布到广场')
+ expect(document.querySelector('a.library-publish')).toBeNull()
+})
+it('keeps an unread publication state disabled and lets refresh recover after withdrawal',async()=>{
+ list=[finalizedRow]
+ let fail=true
+ profileReply(async()=>fail?reply({message:'offline'},503):reply(profile(true,[publishedRelease])))
+ mount();await flush()
+ expect(document.querySelector('a.library-publish')).toBeNull()
+ expect(document.body.textContent).toContain('暂时无法读取发布状态，请重试。')
+ fail=false;button('刷新作品').click();await flush()
+ expect(document.querySelector('button.library-publish')?.textContent).toBe('已发布到广场')
+ profileReply(async()=>reply(profile(true)))
+ button('刷新作品').click();await flush()
+ expect(document.querySelector('a.library-publish')).toBeTruthy()
+ expect(document.body.textContent).not.toContain('暂时无法读取发布状态')
 })
