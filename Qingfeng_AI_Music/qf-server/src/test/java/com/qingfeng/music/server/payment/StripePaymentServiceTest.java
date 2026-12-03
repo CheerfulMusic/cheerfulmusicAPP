@@ -39,12 +39,12 @@ class StripePaymentServiceTest {
     private Resolution refund(String amount,String currency,String status) {
         when(gateway.retrieveRefund("re_offline12345678")).thenReturn(node("{\"id\":\"re_offline12345678\",\"status\":\""+status+"\",\"payment_intent\":\"pi_offline12345678\",\"amount\":"+amount+",\"currency\":\""+currency+"\"}"));
         when(db.queryForList("SELECT * FROM payment_order WHERE provider=? AND provider_capture_id=?","STRIPE_SANDBOX","pi_offline12345678")).thenReturn(List.of(row));
-        return ReflectionTestUtils.invokeMethod(service,"reconcileRefund","re_offline12345678");
+        return ReflectionTestUtils.invokeMethod(service,"reconcileRefund","refund.updated","re_offline12345678");
     }
     private Resolution dispute(String status,String balances) {
         when(gateway.retrieveDispute("dp_offline12345678")).thenReturn(node("{\"id\":\"dp_offline12345678\",\"payment_intent\":\"pi_offline12345678\",\"status\":\""+status+"\",\"amount\":198,\"currency\":\"usd\",\"balance_transactions\":"+balances+"}"));
         when(db.queryForList("SELECT * FROM payment_order WHERE provider=? AND provider_capture_id=?","STRIPE_SANDBOX","pi_offline12345678")).thenReturn(List.of(row));
-        return ReflectionTestUtils.invokeMethod(service,"reconcileDispute","dp_offline12345678");
+        return ReflectionTestUtils.invokeMethod(service,"reconcileDispute","charge.dispute.updated","dp_offline12345678");
     }
     @Test void successfulRefundUsesAuthoritativeMinorUnitsAndBoundOrderIdentity() {
         var result=refund("198","usd","succeeded");assertTrue(result.verified());result.apply().run();
@@ -69,7 +69,7 @@ class StripePaymentServiceTest {
     @Test void duplicateCaptureIdentityAcrossOrdersRequiresManualResolution() {
         when(gateway.retrieveRefund("re_offline12345678")).thenReturn(node("{\"id\":\"re_offline12345678\",\"status\":\"succeeded\",\"payment_intent\":\"pi_offline12345678\",\"amount\":198,\"currency\":\"usd\"}"));
         when(db.queryForList("SELECT * FROM payment_order WHERE provider=? AND provider_capture_id=?","STRIPE_SANDBOX","pi_offline12345678")).thenReturn(List.of(row,new HashMap<>(row)));
-        assertThrows(IllegalStateException.class,()->ReflectionTestUtils.invokeMethod(service,"reconcileRefund","re_offline12345678"));verifyNoInteractions(ledger);
+        assertThrows(IllegalStateException.class,()->ReflectionTestUtils.invokeMethod(service,"reconcileRefund","refund.updated","re_offline12345678"));verifyNoInteractions(ledger);
     }
     @Test void onlyFinalLossWithAttributableNativeStripeBalanceArrayMayRevokeCredits() {
         var result=dispute("lost","[{\"id\":\"txn_loss12345678\",\"source\":\"dp_offline12345678\",\"type\":\"adjustment\",\"currency\":\"usd\",\"amount\":-198}]");

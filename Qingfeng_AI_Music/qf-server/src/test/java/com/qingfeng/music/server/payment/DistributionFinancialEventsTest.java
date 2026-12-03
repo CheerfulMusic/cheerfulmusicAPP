@@ -168,10 +168,18 @@ class DistributionFinancialEventsTest {
         assertEquals(0,count("SELECT COUNT(*) FROM distribution_refund"));
     }
 
-    @Test void paypalFinalNativeLossAndItsExactReturnPreserveTheCashRefundLedger() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void paypalFinalNativeLossAndItsExactReturnPreserveTheCashRefundLedger(boolean partial) {
         String attempt="1234567890abcdef1234567890abcdef";
         preparePayPal(attempt,"COMPLETED",true);
         var facts=new PayPalFundsProofTest().new Facts().withdrawal();
+        String movementAmount = partial ? "3.30" : "9.90";
+        long expectedLoss = partial ? 330 : 10000;
+        if (partial) {
+            facts.nativeRow(1).set("transaction_amount", json.valueToTree(PayPalFundsProofTest.money("-3.30")));
+            facts.dispute.set("fund_movements", json.valueToTree(List.of(PayPalFundsProofTest.movement("DEBIT", movementAmount))));
+        }
         java.util.function.Function<JsonNode,JsonNode> scoped=value -> json.readTree(value.toString().replace("CAPTURE1","CAPTURE0001")
             .replace("REMOTE1","REMOTE0001").replace("MERCHANT123","FIXTUREMERCHANT")
             .replace("local-order","dp"+attempt).replace("9.90","100.00"));
@@ -182,12 +190,12 @@ class DistributionFinancialEventsTest {
         var loss=funds.paypal("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");
         assertFalse(loss.pending());loss.apply().run();
         assertEquals(DistributionOrder.Payment.FUNDS_LOST,releases.get("owner","release").payment());
-        assertEquals(10000,count("SELECT SUM(loss_minor) FROM distribution_payment_financial_event"));
+        assertEquals(expectedLoss,count("SELECT SUM(loss_minor) FROM distribution_payment_financial_event"));
         facts.won();
         facts.dispute.put("update_time","2026-11-12T01:00:01Z");
         ((tools.jackson.databind.node.ObjectNode)facts.list.path("items").get(0)).put("update_time","2026-11-12T01:00:01Z");
-        facts.dispute.set("fund_movements",json.valueToTree(List.of(PayPalFundsProofTest.movement("DEBIT","9.90"),PayPalFundsProofTest.movement("CREDIT","9.90"))));
-        facts.add(PayPalFundsProofTest.row("RETURN1","T1202","9.90","S","WITHDRAWAL1"));
+        facts.dispute.set("fund_movements",json.valueToTree(List.of(PayPalFundsProofTest.movement("DEBIT",movementAmount),PayPalFundsProofTest.movement("CREDIT",movementAmount))));
+        facts.add(PayPalFundsProofTest.row("RETURN1","T1202",movementAmount,"S","WITHDRAWAL1"));
         var returned=funds.paypal("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");
         assertFalse(returned.pending());returned.apply().run();
         var repeated=funds.paypal("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");
