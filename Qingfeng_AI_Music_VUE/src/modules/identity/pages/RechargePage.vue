@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import MonthlyMembership from './MonthlyMembership.vue'
+import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { locale } from '../../../shared/i18n'
 import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
 import { accountState, refreshAccountState } from '../../../shared/identity/account-state'
@@ -17,6 +18,14 @@ const emit = defineEmits<{ login: []; orders: [] }>()
 
 const en = computed(() => locale.value === 'en')
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
+const returnParams = new URLSearchParams(window.location.search)
+const creditPaymentReturn = ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
+const activeView = ref<'membership' | 'credits'>(creditPaymentReturn ? 'credits' : 'membership')
+const membershipState = ref<{ planLabel: string; paidUntil?: string }>()
+const displayName = computed(() => logtoState.value.name || accountState.value.name || (en.value ? 'Music creator' : '音乐创作者'))
+const avatarInitial = computed(() => [...displayName.value.trim()].slice(0, 2).join(''))
+const membershipLabel = computed(() => membershipState.value?.paidUntil && Date.parse(membershipState.value.paidUntil) > quoteNow.value
+  ? membershipState.value.planLabel + (en.value ? ' member' : '会员') : (en.value ? 'Free account' : '普通用户'))
 const currency = ref<PaymentCurrency>('USD'), selected = ref(300), busy = ref(false), error = ref(''), paymentChoice = ref<PaymentChoice>('paypal')
 const loading = ref(true), paypalAvailable = ref(false), paypalCatalog = ref<CreditPack[]>([]), stripeCatalog = ref<StripeCatalog>({ enabled:false, packages:[] }), blocked = ref(false), balance = ref<number|null>(null), musicCost = ref<number|null>(null)
 const paypalQuote = ref<PaymentCatalog>()
@@ -376,102 +385,135 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 </script>
 <template>
   <div class="recharge">
-    <div class="recharge-intro">
-      <div><p class="eyebrow">{{ en ? 'CREDITS FOR YOUR CREATIVITY' : '为每一个灵感，留一首歌' }}</p><h1>{{ memberPackMode ? (en ? 'Member credit packs' : '会员增量包') : (en ? 'Recharge credits' : '充值创作积分') }}</h1><p v-if="customPackMode">{{ en ? 'Add credits for the rest of your current paid subscription period.' : '按需加购本期付费订阅内可用的创作积分。' }}</p><p v-else>{{ en ? 'Choose a credit pack and turn your stories into songs.' : '选择适合你的积分套餐，让每个故事都有自己的旋律。' }}</p></div>
-      <div class="balance"><span>{{ en ? 'Available credits' : '当前可用积分' }}</span><strong>{{ balance === null ? '—' : balance }}</strong><small v-if="musicCost !== null">{{ en ? `${musicCost} credits per song generation` : `每次生成歌曲消耗 ${musicCost} 积分` }}</small></div>
-    </div>
-    <MonthlyMembership v-if="signedIn" :key="currentCreatorId() ?? undefined" @paid="refreshMembershipBalance" />
-    <p v-if="memberPackMode" class="notice" data-testid="member-pack-period">
-      <template v-if="packSchemaUnavailable">{{ en ? 'Member pack purchases are temporarily unavailable. Prices are shown below.' : '增量包暂未开放购买，可先查看下方价格。' }}</template>
-      <template v-else-if="!selectedQuote?.memberPacks">{{ en ? 'The quote for this payment method is unavailable. You can still view pack prices.' : '当前支付方式的报价暂不可用，可先查看下方套餐价格。' }}</template>
-      <template v-else-if="topupPeriod">
-        {{ en ? `Credits expire on ${periodDate} with your current paid period. Unused credits do not roll over. This is a one-time purchase.` : `增量包仅在本期有效，未使用积分将于 ${periodDate} 清零。增量包为单次付款，不会自动续购。` }}
-        <span v-if="quoteNow >= Date.parse(topupPeriod.salesUntil)">{{ en ? 'This checkout window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。' }}</span>
-      </template>
-      <template v-else>{{ en ? 'You can buy extra credits during a paid subscription period. Gift and trial access do not include top-ups.' : '仅有效月会员的付费周期可加购积分。赠送或试用会员可在开通付费订阅后加购。' }}</template>
-    </p>
-    <div class="recharge-body">
-      <div class="main-column">
-        <section class="section methods">
-          <div class="section-head"><div><span class="step">01</span><h2>{{ en?'Payment method':'支付方式' }}</h2><p>{{ en?'Choose a method to view its available currencies and prices.':'先选择支付方式，查看对应币种与报价。' }}</p></div></div>
-          <button v-for="method in paymentOptions" :key="method.id" type="button" class="method" :data-method="method.id" :class="{selected:paymentChoice===method.id,muted:!method.enabled}" :aria-pressed="paymentChoice===method.id" :disabled="busy" @click="selectPayment(method.id)">
-            <span class="method-logo" :class="method.id==='paypal'?'paypal':method.id==='wechat_pay'?'wechat':method.id==='apple_pay'?'apple':'card'">{{ method.id==='paypal'?'P':method.id==='wechat_pay'?'●':method.id==='apple_pay'?'Pay':'▤' }}</span>
-            <div><strong>{{ methodName(method.id) }}</strong><small>{{ methodDescription(method.id) }}</small></div><span class="method-status"><span v-if="recommendation===method.id" class="recommendation" data-testid="payment-recommendation">{{ en?'Recommended':'推荐' }}</span>{{ method.enabled?(en?'Available':'可用'):(en?'Not available yet':'暂未开通') }}</span>
-          </button>
-        </section>
-        <section class="section">
-          <div class="section-head">
-            <div><span class="step">02</span><h2>{{ customPackMode ? (en ? 'Choose an amount' : '选择充值金额') : (en ? 'Choose a credit pack' : '选择积分套餐') }}</h2><p v-if="!customPackMode">{{ en ? 'The order amount comes from the server. No currency conversion is applied here.' : '套餐按服务端固定报价下单，此处不自动换汇。' }}</p></div>
-            <div class="currency-switch" :aria-label="en?'Payment currency':'支付币种'">
-              <button v-for="option in currencyOptions" :key="option.currency" type="button" :data-currency="option.currency" :aria-pressed="currency===option.currency" :disabled="busy||!option.enabled" @click="selectCurrency(option.currency)">{{ option.currency }} {{ paymentCurrencySymbol(option.currency) }}</button>
-            </div>
-          </div>
-          <p v-if="paymentChoice==='wechat_pay' && currencyOptions.some(option=>option.currency==='USD'&&!option.enabled)" class="currency-note" data-testid="wechat-usd-unavailable">{{ memberPackMode ? (en?'WeChat Pay cannot process these USD packs for this merchant. Choose another available method.':'当前商户不支持微信美元付款，请选择其他已开放的方式。') : (en?'WeChat Pay in USD is not supported for this merchant account. Choose an available CNY or GBP quote instead.':'当前商户账户不支持微信美元付款，可选择已开放的人民币或英镑报价；美元套餐仍可使用银行卡或 Apple Pay。') }}</p>
-          <div v-if="!available" class="notice">{{ loading ? (en?'Checking payment availability…':'正在检查支付状态…') : availabilityMessage(currentMethod?.reason) }}</div>
-          <div v-if="acceptancePack" class="notice" data-testid="acceptance-offer">
-            <strong>{{ en?'Temporary payment verification':'临时收款验收套餐' }}</strong>
-            <p>{{ en?'Only available to this account: 1 credit, one purchase per payment method.':'仅当前账号可用：1 积分，每个支付渠道限购一次。' }}</p>
-            <p>{{ en?'Expires at':'到期时间' }} {{ acceptancePack.expiresAt }}</p>
-            <button type="button" data-testid="select-acceptance-offer" :disabled="busy||acceptanceExpired||!available" :aria-pressed="selected===1" @click="selected=1">{{ acceptanceExpired?(en?'Offer expired':'报价已过期'):symbol+acceptancePack.amount.toFixed(2) }}</button>
-          </div>
-          <div class="credit-usage" data-testid="credit-usage-rules">
-            <h3>{{ en ? 'How credits are used' : '积分如何扣除' }}</h3>
-            <ul>
-              <li>{{ en ? 'The first lyric generation for each song is free. Each successful music generation gives that song one more free lyric generation.' : '每首歌首次生成歌词免费；每成功生成一次音乐，该歌曲可再免费生成一次歌词。' }}</li>
-              <li>{{ en ? 'Rewrite the whole song’s lyrics: ' : '整首歌词重写：' }}{{ costLabel(lyricsRewriteCost) }}{{ en ? ' each' : ' / 次' }}</li>
-              <li>{{ en ? 'Generate music: ' : '生成音乐：' }}{{ costLabel(musicCost) }}{{ en ? ' each' : ' / 次' }}</li>
-              <li v-if="perAudioDownload">{{ en ? 'First download of each recording costs ' : '每个音频版本首次下载扣 ' }}{{ costLabel(downloadCost) }}{{ en ? '. Repeat downloads are free during an active membership.' : '；会员有效期内重复下载该版本免费。' }}</li>
-              <li v-else>{{ en ? 'First download of each work: ' : '每首作品首次下载：' }}{{ costLabel(downloadCost) }}{{ en ? '; later downloads of the same work are free.' : '；同一作品后续下载免费。' }}</li>
-              <li>{{ en ? 'AI description rewrites: the first 5 each day are free, then ' : 'AI 改写描述：每天前 5 次免费，之后每次 ' }}{{ costLabel(descriptionRewriteCost) }}{{ en ? ' each. Selected lyric rewrites share this daily free allowance.' : '；歌词选段改写共用这 5 次免费额度。' }}</li>
-            </ul>
-          </div>
-          <div v-if="customPackMode" class="custom-pack">
-            <label for="member-pack-usd">{{ en ? 'Top-up amount (USD)' : '充值金额（美元）' }}</label>
-            <input id="member-pack-usd" v-model="amountInput" type="text" inputmode="decimal" :disabled="busy" aria-describedby="member-pack-rate" />
-            <p id="member-pack-rate">{{ en ? 'From $1.00. Every 13¢ buys one credit. Any remaining cents count toward your next top-up in this paid period and expire with it.' : '最低 1 美元，每满 13 美分到账 1 积分。余下美分在本付费周期内累加，下次加购时抵算积分，到期清零。' }}</p>
-            <p v-if="purchase && customQuote" aria-live="polite">{{ en
-              ? `Including your ${topupPeriod?.remainderCents ?? 0}¢ carry, you will receive ${purchase.credits} credits with ${customQuote.remainingCents}¢ left for your next top-up.`
-              : `计入本期已结转的 ${topupPeriod?.remainderCents ?? 0} 美分，本次预计到账 ${purchase.credits} 积分，余下 ${customQuote.remainingCents} 美分。 ` }}</p>
-            <p v-else-if="exceedsPaymentLimit" role="status">{{ en ? 'This amount exceeds the limit for this payment method. Choose another method or lower the amount.' : '金额超过当前支付方式的单笔限额，请更换支付方式或调整金额。' }}</p>
-            <p v-else-if="/^\d{17,}/.test(amountInput.trim())" role="status">{{ en ? 'This amount cannot be processed. Enter a smaller amount.' : '此金额超出可处理范围，请调低金额。' }}</p>
-            <p v-else role="status">{{ en ? 'Enter at least $1.00 with up to two decimal places.' : '请输入至少 1 美元的金额，最多保留两位小数。' }}</p>
-          </div>
-          <div v-else class="plans" :class="{ 'plans-four': miniAvailable || memberPackMode }">
-            <button v-for="tier in tiers" :key="tier.credits" type="button" class="plan" :class="{selected:selected===tier.credits}" :aria-pressed="selected===tier.credits" :disabled="busy||!tier.real||!!acceptancePack" @click="selected=tier.credits">
-              <span v-if="tier.credits === 300" class="badge">{{ en?'POPULAR':'热门选择' }}</span><span class="plan-name">{{ en ? tier.en : tier.zh }}</span><strong>{{ tier.credits }} <small>{{ en?'credits':'积分' }}</small></strong>
-              <span class="plan-price">{{ tier.amount===null?'—':(memberPackMode?'$':symbol)+tier.amount.toFixed(2) }}</span><span v-if="tier.amount===null" class="quote-unavailable">{{ en?'No server quote':'暂无服务端报价' }}</span><span v-if="songCount(tier.credits) !== null" class="plan-info">{{ en?`About ${songCount(tier.credits)} song generations`:`约可生成 ${songCount(tier.credits)} 次歌曲` }}</span><span class="radio" aria-hidden="true"></span>
-            </button>
-          </div>
-        </section>
+    <div class="recharge-banner"><span>{{ en ? 'Create with music' : '创作灵感季' }}</span><p>{{ en ? 'A song for every inspiration' : '为每一个灵感，留一首歌' }}</p><NavIcon name="music" /></div>
+    <div class="recharge-account">
+      <div class="creator-identity">
+        <span class="creator-avatar" aria-hidden="true">{{ signedIn ? avatarInitial : '♪' }}</span>
+        <div class="creator-name"><strong>{{ signedIn ? displayName : (en ? 'Welcome to create' : '欢迎开启创作') }}</strong><span class="membership-badge">{{ signedIn ? membershipLabel : (en ? 'Guest' : '访客') }}</span></div>
       </div>
-      <aside class="summary">
-        <p class="explain"><RouterLink to="/legal/terms" target="_blank" rel="noopener">积分充值、使用与退款规则</RouterLink></p><p class="summary-label">{{ en?'ORDER SUMMARY':'订单概览' }}</p><h2>{{ en?'Your selection':'你的选择' }}</h2>
-        <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
-        <div class="summary-total"><span>{{ en?'Total':'合计' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
-        <section v-if="paymentChoice==='apple_pay'" class="apple-guidance" data-testid="apple-pay-compatibility" role="note" :aria-label="en?'Apple Pay instructions':'Apple Pay 付款说明'">
-          <h3>{{ appleGuide.title }}</h3><p>{{ appleGuide.detail }}</p>
-          <p v-if="appleGuide.scan" class="apple-region">{{ en?'This cross-device flow is unavailable in China mainland. Choose another available payment method there.':'中国大陆不支持此跨设备扫码流程，请选择其他已开通的支付方式。' }}</p>
-          <p class="explain">{{ en?'Apple Pay appears only on supported devices with an eligible wallet; you can also pay by card.':'Apple Pay 仅在兼容设备且钱包可用时显示，也可使用银行卡付款。' }}</p>
-          <div v-if="alternatives.length" class="payment-alternatives"><button v-for="method in alternatives" :key="method.id" type="button" :data-alternative="method.id" :disabled="busy" @click="selectPayment(method.id)">{{ en?'Use '+methodName(method.id):'改用'+methodName(method.id) }}</button></div>
-        </section>
-        <section v-if="pendingStripeOrders.length" class="pending-payments" data-testid="recharge-pending-orders" :aria-label="en?'Unfinished payments':'未完成的付款'">
-          <h3>{{ en?'Continue your unfinished payment':'继续未完成的付款' }}</h3>
-          <p>{{ en?'Continue the original order or close it before choosing another payment method.':'可继续原订单；如需更换支付方式，请先关闭未付款订单。' }}</p>
-          <div v-for="order in pendingStripeOrders" :key="order.orderId" class="pending-payment">
-            <strong>{{ en?'Original order':'原订单' }}<template v-if="order.credits"> · {{ order.creditsExact ?? order.credits }} {{ en?'credits':'积分' }}</template></strong><span v-if="orderAmount(order)" class="pending-amount">{{ orderAmount(order) }}</span>
-            <div v-if="order.status==='PENDING'" class="pending-actions"><button type="button" class="resume-payment" :disabled="busy||loading" @click="recoverOrder(order,'resume')">{{ en?'Continue original payment':'继续原订单付款' }}</button><button type="button" class="close-payment" :disabled="busy||loading" @click="recoverOrder(order,'cancel')">{{ en?'Close this unpaid order':'关闭此未付款订单' }}</button></div>
-            <button v-else type="button" class="check-payment" :disabled="busy||loading" @click="recoverOrder(order,'check')">{{ en?'Check payment status':'核对付款状态' }}</button>
-          </div>
-        </section>
-        <p v-if="recoveryMessage" class="recovery-message" role="status">{{ recoveryMessage }}</p>
-        <button v-if="props.embedded && available && !signedIn" type="button" class="pay-button" @click="emit('login')">{{ en?'Sign in to continue':'登录后继续' }}</button>
-        <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
-        <button v-else type="button" class="pay-button" :disabled="!available || !purchase || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?(needsMembership?(en?'Active membership required':'需有效会员'):(en?'Payment coming soon':'支付暂未开通')):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Pay by card':'使用银行卡支付') }}</button>
-        <p v-if="blocked" class="warning">{{ en?'An order needs checking. Resolve it before purchasing again.':'有订单需要核对，处理完成后可继续付款。' }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
-        <p v-if="error" class="warning" role="alert">{{ error }}</p>
-      </aside>
+      <div class="account-credits"><span>{{ en ? 'Available credits' : '当前积分' }}</span><strong>{{ balance === null ? '—' : balance }}</strong></div>
+      <div class="recharge-shortcuts">
+        <button type="button" class="topup-shortcut" @click="activeView = 'credits'"><span aria-hidden="true">＋</span>{{ en ? 'Buy extra credits' : '单独购买积分' }}</button>
+        <button v-if="props.embedded" class="order-management" type="button" @click="emit('orders')"><NavIcon name="orders" />{{ en ? 'My orders' : '订单管理' }}</button>
+        <RouterLink v-else class="order-management" to="/account/orders"><NavIcon name="orders" />{{ en ? 'My orders' : '订单管理' }}</RouterLink>
+      </div>
     </div>
-    <div class="footnote">{{ en?'Find recharge records and check payment status.':'查看充值记录和付款状态。' }} <button v-if="props.embedded" type="button" @click="emit('orders')">{{ en?'View my orders':'查看我的订单' }}</button><RouterLink v-else to="/account/orders">{{ en?'View my orders':'查看我的订单' }}</RouterLink></div>
+    <div class="recharge-heading">
+      <h1>{{ activeView === 'membership' ? (en ? 'Find your creative rhythm' : '选择适合你的创作节奏') : (en ? 'More credits for your next idea' : '为本期创作，加一点灵感') }}</h1>
+      <p>{{ activeView === 'membership' ? (en ? 'From your first song to your next collection' : '从第一首歌，到持续创作') : (memberPackMode ? (en ? 'One-time credit purchases for your current paid period' : '按需加购，积分在当前付费周期内有效') : (en ? 'Choose the credits you need for your music' : '选择适合你的创作积分套餐')) }}</p>
+      <div class="recharge-tabs" role="group" :aria-label="en ? 'Membership and credits' : '会员与积分'">
+        <button type="button" :aria-pressed="activeView === 'membership'" @click="activeView = 'membership'">{{ en ? 'Monthly membership' : '会员订阅' }}</button>
+        <button type="button" :aria-pressed="activeView === 'credits'" @click="activeView = 'credits'">{{ en ? 'Extra credits' : '积分加购' }}</button>
+      </div>
+    </div>
+    <section v-show="activeView === 'membership'" class="subscription-view">
+      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Monthly subscription · billed in USD' : '连续包月 · 美元结算' }}</p>
+      <MonthlyMembership v-if="signedIn" :key="currentCreatorId() ?? undefined" :download-cost="downloadCost" @state="membershipState = $event" @paid="refreshMembershipBalance" />
+      <div v-else class="membership-signin">
+        <NavIcon name="music" />
+        <h2>{{ en ? 'Your next song starts here' : '让下一个灵感，成为一首歌' }}</h2>
+        <p>{{ en ? 'Sign in to choose a monthly plan and manage your membership.' : '登录后即可查看会员方案，管理订阅与创作积分。' }}</p>
+        <button v-if="props.embedded" type="button" class="pay-button" @click="emit('login')">{{ en ? 'Sign in to view plans' : '登录查看会员方案' }}</button>
+        <RouterLink v-else class="pay-button" to="/account">{{ en ? 'Sign in to view plans' : '登录查看会员方案' }}</RouterLink>
+      </div>
+      <div class="free-benefits"><NavIcon name="headphones" /><p>{{ en ? 'Every creator can preview songs for free, finalize a version and publish it to Discover.' : '所有用户均可免费试听、确认定稿，并将歌曲发布到广场。' }}</p></div>
+      <p class="credit-action-note">{{ en ? 'Creation, adjustments and downloads use credits. Each action shows its cost before you continue.' : '创作、调整和下载按对应功能消耗积分，具体费用在操作前显示。' }}<template v-if="perAudioDownload">{{ en ? ' Once a recording is unlocked, repeat downloads are free during your active membership.' : '会员有效期内，同一音频版本解锁后重复下载免费。' }}</template></p>
+    </section>
+    <div v-show="activeView === 'credits'" class="credit-purchase">
+      <p v-if="memberPackMode" class="notice" data-testid="member-pack-period">
+        <template v-if="packSchemaUnavailable">{{ en ? 'Member pack purchases are temporarily unavailable. Prices are shown below.' : '增量包暂未开放购买，可先查看下方价格。' }}</template>
+        <template v-else-if="!selectedQuote?.memberPacks">{{ en ? 'The quote for this payment method is unavailable. You can still view pack prices.' : '当前支付方式的报价暂不可用，可先查看下方套餐价格。' }}</template>
+        <template v-else-if="topupPeriod">
+          {{ en ? `Credits expire on ${periodDate} with your current paid period. Unused credits do not roll over. This is a one-time purchase.` : `增量包仅在本期有效，未使用积分将于 ${periodDate} 清零。增量包为单次付款，不会自动续购。` }}
+          <span v-if="quoteNow >= Date.parse(topupPeriod.salesUntil)">{{ en ? 'This checkout window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。' }}</span>
+        </template>
+        <template v-else>{{ en ? 'You can buy extra credits during a paid subscription period. Gift and trial access do not include top-ups.' : '仅有效月会员的付费周期可加购积分。赠送或试用会员可在开通付费订阅后加购。' }}</template>
+      </p>
+      <div class="recharge-body">
+        <div class="main-column">
+          <section class="section methods">
+            <div class="section-head"><div><h2>{{ en?'Payment method':'支付方式' }}</h2><p>{{ en?'Choose a payment method to view prices.':'选择付款方式，查看对应价格。' }}</p></div></div>
+            <button v-for="method in paymentOptions" :key="method.id" type="button" class="method" :data-method="method.id" :class="{selected:paymentChoice===method.id,muted:!method.enabled}" :aria-pressed="paymentChoice===method.id" :disabled="busy" @click="selectPayment(method.id)">
+              <span class="method-logo" :class="method.id==='paypal'?'paypal':method.id==='wechat_pay'?'wechat':method.id==='apple_pay'?'apple':'card'">{{ method.id==='paypal'?'P':method.id==='wechat_pay'?'●':method.id==='apple_pay'?'Pay':'▤' }}</span>
+              <div><strong>{{ methodName(method.id) }}</strong><small>{{ methodDescription(method.id) }}</small></div><span class="method-status"><span v-if="recommendation===method.id" class="recommendation" data-testid="payment-recommendation">{{ en?'Recommended':'推荐' }}</span>{{ method.enabled?(en?'Available':'可用'):(en?'Not available yet':'暂未开通') }}</span>
+            </button>
+          </section>
+          <section class="section">
+            <div class="section-head">
+              <div><h2>{{ customPackMode ? (en ? 'Choose an amount' : '选择充值金额') : (en ? 'Choose a credit pack' : '选择积分套餐') }}</h2><p v-if="!customPackMode">{{ en ? 'Credits and the amount to pay are shown for each pack.' : '选择所需积分，按显示金额付款。' }}</p></div>
+              <div class="currency-switch" :aria-label="en?'Payment currency':'支付币种'">
+                <button v-for="option in currencyOptions" :key="option.currency" type="button" :data-currency="option.currency" :aria-pressed="currency===option.currency" :disabled="busy||!option.enabled" @click="selectCurrency(option.currency)">{{ option.currency }} {{ paymentCurrencySymbol(option.currency) }}</button>
+              </div>
+            </div>
+            <p v-if="paymentChoice==='wechat_pay' && currencyOptions.some(option=>option.currency==='USD'&&!option.enabled)" class="currency-note" data-testid="wechat-usd-unavailable">{{ memberPackMode ? (en?'WeChat Pay cannot process these USD packs for this merchant. Choose another available method.':'当前商户不支持微信美元付款，请选择其他已开放的方式。') : (en?'WeChat Pay in USD is not supported for this merchant account. Choose an available CNY or GBP quote instead.':'当前商户账户不支持微信美元付款，可选择已开放的人民币或英镑报价；美元套餐仍可使用银行卡或 Apple Pay。') }}</p>
+            <div v-if="!available" class="notice">{{ loading ? (en?'Checking payment availability…':'正在检查支付状态…') : availabilityMessage(currentMethod?.reason) }}</div>
+            <div v-if="acceptancePack" class="notice" data-testid="acceptance-offer">
+              <strong>{{ en?'Temporary payment verification':'临时收款验收套餐' }}</strong>
+              <p>{{ en?'Only available to this account: 1 credit, one purchase per payment method.':'仅当前账号可用：1 积分，每个支付渠道限购一次。' }}</p>
+              <p>{{ en?'Expires at':'到期时间' }} {{ acceptancePack.expiresAt }}</p>
+              <button type="button" data-testid="select-acceptance-offer" :disabled="busy||acceptanceExpired||!available" :aria-pressed="selected===1" @click="selected=1">{{ acceptanceExpired?(en?'Offer expired':'报价已过期'):symbol+acceptancePack.amount.toFixed(2) }}</button>
+            </div>
+            <div class="credit-usage" data-testid="credit-usage-rules">
+              <h3>{{ en ? 'How credits are used' : '积分如何扣除' }}</h3>
+              <ul>
+                <li>{{ en ? 'The first lyric generation for each song is free. Each successful music generation gives that song one more free lyric generation.' : '每首歌首次生成歌词免费；每成功生成一次音乐，该歌曲可再免费生成一次歌词。' }}</li>
+                <li>{{ en ? 'Rewrite the whole song’s lyrics: ' : '整首歌词重写：' }}{{ costLabel(lyricsRewriteCost) }}{{ en ? ' each' : ' / 次' }}</li>
+                <li>{{ en ? 'Generate music: ' : '生成音乐：' }}{{ costLabel(musicCost) }}{{ en ? ' each' : ' / 次' }}</li>
+                <li v-if="perAudioDownload">{{ en ? 'First download of each recording costs ' : '每个音频版本首次下载扣 ' }}{{ costLabel(downloadCost) }}{{ en ? '. Repeat downloads are free during an active membership.' : '；会员有效期内重复下载该版本免费。' }}</li>
+                <li v-else>{{ en ? 'First download of each work: ' : '每首作品首次下载：' }}{{ costLabel(downloadCost) }}{{ en ? '; later downloads of the same work are free.' : '；同一作品后续下载免费。' }}</li>
+                <li>{{ en ? 'AI description rewrites: the first 5 each day are free, then ' : 'AI 改写描述：每天前 5 次免费，之后每次 ' }}{{ costLabel(descriptionRewriteCost) }}{{ en ? ' each. Selected lyric rewrites share this daily free allowance.' : '；歌词选段改写共用这 5 次免费额度。' }}</li>
+              </ul>
+            </div>
+            <div v-if="customPackMode" class="custom-pack">
+              <label for="member-pack-usd">{{ en ? 'Top-up amount (USD)' : '充值金额（美元）' }}</label>
+              <input id="member-pack-usd" v-model="amountInput" type="text" inputmode="decimal" :disabled="busy" aria-describedby="member-pack-rate" />
+              <p id="member-pack-rate">{{ en ? 'From $1.00. Every 13¢ buys one credit. Any remaining cents count toward your next top-up in this paid period and expire with it.' : '最低 1 美元，每满 13 美分到账 1 积分。余下美分在本付费周期内累加，下次加购时抵算积分，到期清零。' }}</p>
+              <p v-if="purchase && customQuote" aria-live="polite">{{ en
+                ? `Including your ${topupPeriod?.remainderCents ?? 0}¢ carry, you will receive ${purchase.credits} credits with ${customQuote.remainingCents}¢ left for your next top-up.`
+                : `计入本期已结转的 ${topupPeriod?.remainderCents ?? 0} 美分，本次预计到账 ${purchase.credits} 积分，余下 ${customQuote.remainingCents} 美分。 ` }}</p>
+              <p v-else-if="exceedsPaymentLimit" role="status">{{ en ? 'This amount exceeds the limit for this payment method. Choose another method or lower the amount.' : '金额超过当前支付方式的单笔限额，请更换支付方式或调整金额。' }}</p>
+              <p v-else-if="/^\d{17,}/.test(amountInput.trim())" role="status">{{ en ? 'This amount cannot be processed. Enter a smaller amount.' : '此金额超出可处理范围，请调低金额。' }}</p>
+              <p v-else role="status">{{ en ? 'Enter at least $1.00 with up to two decimal places.' : '请输入至少 1 美元的金额，最多保留两位小数。' }}</p>
+            </div>
+            <div v-else class="plans" :class="{ 'plans-four': miniAvailable || memberPackMode }">
+              <button v-for="tier in tiers" :key="tier.credits" type="button" class="plan" :class="{selected:selected===tier.credits}" :aria-pressed="selected===tier.credits" :disabled="busy||!tier.real||!!acceptancePack" @click="selected=tier.credits">
+                <span v-if="tier.credits === 300" class="badge">{{ en?'POPULAR':'热门选择' }}</span><span class="plan-name">{{ en ? tier.en : tier.zh }}</span><strong>{{ tier.credits }} <small>{{ en?'credits':'积分' }}</small></strong>
+                <span class="plan-price">{{ tier.amount===null?'—':(memberPackMode?'$':symbol)+tier.amount.toFixed(2) }}</span><span v-if="tier.amount===null" class="quote-unavailable">{{ en?'No server quote':'暂无服务端报价' }}</span><span v-if="songCount(tier.credits) !== null" class="plan-info">{{ en?`About ${songCount(tier.credits)} song generations`:`约可生成 ${songCount(tier.credits)} 次歌曲` }}</span><span class="radio" aria-hidden="true"></span>
+              </button>
+            </div>
+          </section>
+        </div>
+        <aside class="summary">
+          <h2>{{ en?'Your selection':'订单概览' }}</h2>
+          <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
+          <div class="summary-total"><span>{{ en?'Total':'合计' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
+          <section v-if="paymentChoice==='apple_pay'" class="apple-guidance" data-testid="apple-pay-compatibility" role="note" :aria-label="en?'Apple Pay instructions':'Apple Pay 付款说明'">
+            <h3>{{ appleGuide.title }}</h3><p>{{ appleGuide.detail }}</p>
+            <p v-if="appleGuide.scan" class="apple-region">{{ en?'This cross-device flow is unavailable in China mainland. Choose another available payment method there.':'中国大陆不支持此跨设备扫码流程，请选择其他已开通的支付方式。' }}</p>
+            <p class="explain">{{ en?'Apple Pay appears only on supported devices with an eligible wallet; you can also pay by card.':'Apple Pay 仅在兼容设备且钱包可用时显示，也可使用银行卡付款。' }}</p>
+            <div v-if="alternatives.length" class="payment-alternatives"><button v-for="method in alternatives" :key="method.id" type="button" :data-alternative="method.id" :disabled="busy" @click="selectPayment(method.id)">{{ en?'Use '+methodName(method.id):'改用'+methodName(method.id) }}</button></div>
+          </section>
+          <section v-if="pendingStripeOrders.length" class="pending-payments" data-testid="recharge-pending-orders" :aria-label="en?'Unfinished payments':'未完成的付款'">
+            <h3>{{ en?'Continue your unfinished payment':'继续未完成的付款' }}</h3>
+            <p>{{ en?'Continue the original order or close it before choosing another payment method.':'可继续原订单；如需更换支付方式，请先关闭未付款订单。' }}</p>
+            <div v-for="order in pendingStripeOrders" :key="order.orderId" class="pending-payment">
+              <strong>{{ en?'Original order':'原订单' }}<template v-if="order.credits"> · {{ order.creditsExact ?? order.credits }} {{ en?'credits':'积分' }}</template></strong><span v-if="orderAmount(order)" class="pending-amount">{{ orderAmount(order) }}</span>
+              <div v-if="order.status==='PENDING'" class="pending-actions"><button type="button" class="resume-payment" :disabled="busy||loading" @click="recoverOrder(order,'resume')">{{ en?'Continue original payment':'继续原订单付款' }}</button><button type="button" class="close-payment" :disabled="busy||loading" @click="recoverOrder(order,'cancel')">{{ en?'Close this unpaid order':'关闭此未付款订单' }}</button></div>
+              <button v-else type="button" class="check-payment" :disabled="busy||loading" @click="recoverOrder(order,'check')">{{ en?'Check payment status':'核对付款状态' }}</button>
+            </div>
+          </section>
+          <p v-if="recoveryMessage" class="recovery-message" role="status">{{ recoveryMessage }}</p>
+          <button v-if="props.embedded && available && !signedIn" type="button" class="pay-button" @click="emit('login')">{{ en?'Sign in to continue':'登录后继续' }}</button>
+          <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
+          <button v-else type="button" class="pay-button" :disabled="!available || !purchase || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?(needsMembership?(en?'Active membership required':'需有效会员'):(en?'Payment coming soon':'支付暂未开通')):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Pay by card':'使用银行卡支付') }}</button>
+          <p v-if="blocked" class="warning">{{ en?'An order needs checking. Resolve it before purchasing again.':'有订单需要核对，处理完成后可继续付款。' }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
+          <p v-if="error" class="warning" role="alert">{{ error }}</p>
+        </aside>
+      </div>
+    </div>
+    <footer class="recharge-footer"><p>{{ memberPackMode
+      ? (en ? 'Extra credits are a one-time purchase and expire with the current paid period.' : '会员加购积分为单次购买，随当前付费周期到期清零。')
+      : (en ? 'Review the credit and refund rules before payment.' : '付款前请阅读积分使用与退款规则。') }}</p><nav :aria-label="en ? 'Membership information' : '会员服务说明'"><RouterLink to="/legal/terms" target="_blank" rel="noopener">{{ en ? 'Membership terms' : '会员服务协议' }}</RouterLink><a href="/legal/terms.html#section-9" target="_blank" rel="noopener">{{ en ? 'Credit rules' : '积分使用规则' }}</a><RouterLink to="/help#faq">{{ en ? 'FAQ' : '常见问题' }}</RouterLink></nav></footer>
   </div>
 </template>
 <style scoped>
@@ -480,6 +522,163 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 .currency-switch{display:flex;gap:4px;padding:4px;border-radius:20px;background:#f8f3f0}.currency-switch button{border:0;background:transparent;border-radius:16px;padding:7px 11px;cursor:pointer;color:#897c73}.currency-switch button[aria-pressed=true]{background:#fff;color:#d8755c}.currency-switch button:disabled{opacity:.45;cursor:not-allowed}.currency-note{font-size:12px;line-height:1.7;color:#897c73}.apple{background:#f0eeed;color:#292420}.plan:disabled{cursor:not-allowed}.method{border:0}.plan-price{font-variant-numeric:tabular-nums}
 .order-entry{display:inline-flex;align-items:center;min-height:44px;padding:10px 16px;margin-top:10px;background:#f2634d;border-radius:10px;color:white!important;font-weight:700;text-decoration:none}
 .credit-usage{margin-bottom:22px;padding:17px 20px;border:1px solid #f4dfd5;border-radius:14px;background:#fff9f5}.credit-usage h3{margin:0 0 11px;font-size:15px;color:#594438}.credit-usage ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 22px;margin:0;padding-left:18px}.credit-usage li{font-size:12px;line-height:1.65;color:#78675d}.credit-usage li:first-child{grid-column:1/-1}
-
-.recharge{max-width:1180px;margin:0 auto;padding:56px 24px 100px;color:#292420}.recharge-intro{display:flex;justify-content:space-between;gap:30px;align-items:end;margin-bottom:38px}.eyebrow,.summary-label{font-size:11px;letter-spacing:.16em;font-weight:700;color:#d8755c}.recharge h1{font-size:clamp(30px,4vw,44px);letter-spacing:-.04em;margin:10px 0}.recharge-intro p:not(.eyebrow),.section-head p{color:#887d76;font-size:14px}.balance{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid #efe5df;border-radius:18px;padding:17px 22px;min-width:235px}.balance span,.balance small{color:#897c73;font-size:12px}.balance strong{color:#f05a45;font-size:28px}.balance small{flex-basis:100%}.recharge-body{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:24px;align-items:start}.main-column{display:grid;gap:20px}.section,.summary{background:#fff;border:1px solid #f0e6df;border-radius:20px;padding:27px;box-shadow:0 14px 40px #8b59470a}.section-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}.section-head h2{display:inline;font-size:19px;margin:0}.section-head p{margin:9px 0 0}.step{font-size:12px;color:#ed8067;font-weight:700;margin-right:10px}.switch{display:flex;padding:4px;background:#f8f3f0;border-radius:99px}.switch button{border:0;background:none;padding:8px 13px;border-radius:99px;color:#8a7d75;font-size:12px;font-weight:700;cursor:pointer}.switch button[aria-pressed=true]{background:#fff;color:#f04e39;box-shadow:0 2px 10px #47352a14}.notice{background:#fff8f2;border-radius:10px;color:#a26f56;font-size:12px;padding:11px 14px;margin-bottom:16px}.plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.plans-four{grid-template-columns:repeat(2,minmax(0,1fr))}.plan{text-align:left;cursor:pointer;position:relative;min-height:185px;padding:20px;border:1px solid #efe5df;border-radius:15px;background:#fff;display:flex;flex-direction:column;color:inherit}.plan.selected{border:2px solid #f2634d;background:#fff8f5;padding:19px}.plan-name{font-size:12px;color:#a18e82;font-weight:700;margin-bottom:15px}.plan strong{font-size:25px}.plan strong small{font-size:12px;font-weight:500}.plan-price{font-size:17px;font-weight:700;margin-top:12px}.plan-info{color:#a29891;font-size:11px;margin-top:7px}.badge{position:absolute;right:10px;top:-10px;color:#fff;background:#f16b51;padding:4px 8px;border-radius:8px;font-size:10px}.radio{position:absolute;right:15px;bottom:16px;width:15px;height:15px;border:1px solid #d7c9bf;border-radius:50%}.selected .radio{border:5px solid #ef654e}.method{display:flex;align-items:center;gap:13px;padding:15px 0;border-top:1px solid #f4eeea;width:100%;text-align:left;color:inherit;background:transparent;cursor:pointer}.method:disabled{cursor:not-allowed}.method.selected{background:#fff8f5}.method-logo{width:37px;height:37px;border-radius:11px;display:grid;place-items:center;font-size:20px;font-weight:800}.paypal{color:#1556a2;background:#e9f2fb}.card{color:#e2674e;background:#fff0e9}.wechat{color:#2b9f5a;background:#e9f8ef}.method div{display:grid;gap:5px;flex:1}.method strong{font-size:13px}.method small{color:#a0958e;font-size:11px}.method-status{font-size:11px;color:#a19084}.muted{opacity:.72}.summary{position:sticky;top:100px}.summary h2{font-size:20px;margin:8px 0 24px}.summary-line{display:flex;justify-content:space-between;padding:10px 0;color:#8c8078;font-size:13px}.summary-line strong{color:#37302b}.summary-total{display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid #f0e7e1;margin-top:17px;padding-top:20px;font-size:13px}.summary-total strong{font-size:27px;color:#f05b45}.explain,.footnote{font-size:12px;color:#a09288;line-height:1.8}.pay-button{display:block;width:100%;text-align:center;border:0;border-radius:12px;background:#f5533f;color:#fff;font-weight:700;padding:14px;margin:20px 0 10px;text-decoration:none;cursor:pointer}.pay-button:disabled{background:#e3d9d3;cursor:not-allowed}.warning{font-size:12px;color:#b65d43}.footnote{margin-top:28px;text-align:center}.footnote a,.warning a{color:#df604c}.recharge button:focus-visible,.recharge a:focus-visible{outline:3px solid #ffb4a3;outline-offset:3px}@media(max-width:800px){.recharge{padding:35px 16px 70px}.recharge-intro{align-items:start;flex-direction:column}.balance{width:100%}.recharge-body{grid-template-columns:1fr}.summary{position:static}.section,.summary{padding:21px}.section-head{align-items:start;flex-direction:column}.credit-usage ul{grid-template-columns:1fr}.credit-usage li:first-child{grid-column:auto}.plans{grid-template-columns:1fr}.plan{min-height:0;display:grid;grid-template-columns:1fr auto;gap:5px 10px}.plan-name{margin:0}.plan strong{grid-row:2}.plan-price{margin:0;grid-column:2;grid-row:2}.plan-info{grid-column:1/-1}.radio{right:15px;bottom:15px}}
+.recharge {
+  max-width: 1364px;
+  margin: 24px auto 60px;
+  padding: 24px 30px 20px;
+  border: 1px solid #f1e5e5;
+  border-radius: 25px;
+  background: #fffdfd;
+  box-shadow: 0 8px 32px #70434008;
+  color: #292323;
+  font-family: var(--font-sans, "Microsoft YaHei", "PingFang SC", sans-serif);
+}
+.recharge h1, .recharge h2, .recharge h3 { font-family: inherit; }
+.recharge-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  min-height: 62px;
+  padding: 13px 28px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: linear-gradient(110deg, #fa886d 0%, #ef726a 48%, #f8af9b 100%);
+  color: #fff;
+}
+.recharge-banner::after { content: ''; position: absolute; right: -40px; top: 10px; width: 350px; height: 120px; border: 1px solid #ffffff35; border-radius: 50%; transform: rotate(-14deg); }
+.recharge-banner > span { z-index: 1; flex: none; padding: 4px 16px; border-radius: 22px; background: #fff; color: #cd483c; font-size: 13px; font-weight: 700; }
+.recharge-banner p { z-index: 1; margin: 0; padding-left: 24px; border-left: 1px solid #ffffff90; color: #fff; font-size: 19px; font-weight: 650; line-height: 1.4; }
+.recharge-banner > svg { width: 35px; height: 35px; margin-left: auto; opacity: .8; flex: none; }
+.recharge-account { display: flex; align-items: center; flex-wrap: wrap; gap: 18px 26px; padding: 22px 6px; border-bottom: 1px solid #eee7e5; }
+.creator-identity { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.creator-avatar { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: #ef8b78; color: #fff; font-size: 16px; }
+.creator-name { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; min-width: 0; }
+.creator-name > strong { font-size: 15px; max-width: 150px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.membership-badge { border-radius: 5px; background: #f3f0ef; padding: 3px 9px; color: #7b706b; font-size: 11px; }
+.account-credits { display: flex; align-items: center; gap: 13px; padding-left: 26px; border-left: 1px solid #e8dedb; font-size: 13px; color: #847670; }
+.account-credits strong { color: #ed604d; font-size: 28px; line-height: 1.2; font-variant-numeric: tabular-nums; font-weight: 700; }
+.recharge-shortcuts { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-left: auto; }
+.recharge-shortcuts button, .recharge-shortcuts a { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 7px 17px; border: 1px solid #ddd5d2; border-radius: 22px; background: #fff; color: #5f534d; font-size: 12px; font-weight: 650; text-decoration: none; cursor: pointer; }
+.recharge-shortcuts .topup-shortcut { color: #cd4b3c; border-color: #ea8e7d; }
+.recharge-shortcuts .topup-shortcut > span { font-size: 19px; line-height: 1; }
+.recharge-shortcuts svg { width: 16px; height: 16px; }
+.recharge-heading { text-align: center; padding: 32px 0 0; }
+.recharge-heading h1 { margin: 0; color: #292323; font-size: clamp(25px, 2.5vw, 32px); font-weight: 750; line-height: 1.35; letter-spacing: -.025em; }
+.recharge-heading > p { margin: 8px 0 21px; color: #857975; font-size: 14px; line-height: 1.6; }
+.recharge-tabs { display: inline-flex; max-width: 100%; gap: 5px; padding: 4px; border-radius: 30px; background: #f6eeee; }
+.recharge-tabs button { min-height: 38px; min-width: 155px; padding: 8px 28px; border: 0; border-radius: 24px; background: transparent; color: #88736c; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.recharge-tabs button[aria-pressed=true] { background: #fff; color: #d84c3d; box-shadow: 0 2px 7px #62443b14; }
+.subscription-view { margin-top: 12px; }
+.billing-cycle { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0 0 22px; color: #8a7871; font-size: 11px; }
+.billing-cycle svg { width: 13px; height: 13px; }
+.free-benefits { display: flex; justify-content: center; align-items: center; gap: 9px; margin-top: 22px; padding: 15px 18px; border-radius: 10px; background: #faf7f6; }
+.free-benefits svg { flex: none; width: 20px; height: 20px; color: #c96d59; }
+.free-benefits p { margin: 0; color: #695b55; font-size: 12px; line-height: 1.6; }
+.credit-action-note { margin: 10px 0 0; text-align: center; color: #8d7d76; font-size: 11px; }
+.membership-signin { padding: 32px; border: 1px solid #e6dfde; border-radius: 20px; text-align: center; }
+.membership-signin > svg { width: 38px; height: 38px; color: #ed7058; }
+.membership-signin h2 { margin: 15px 0 5px; font-size: 23px; font-weight: 650; }
+.membership-signin p { color: #7d6c65; font-size: 14px; }
+.membership-signin .pay-button { max-width: 270px; margin: 20px auto 0; }
+.credit-purchase { margin-top: 28px; }
+.recharge-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 22px; align-items: start; }
+.main-column { display: grid; gap: 20px; min-width: 0; }
+.section, .summary { background: #fff; border: 1px solid #e9e1de; border-radius: 16px; padding: 24px; min-width: 0; }
+.section-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
+.section-head h2 { font-size: 18px; font-weight: 650; margin: 0; }
+.section-head p { color: #8a7972; font-size: 12px; margin: 7px 0 0; }
+.notice { background: #fff5ee; border: 1px solid #f2d6c6; border-radius: 10px; color: #8c5b45; font-size: 12px; line-height: 1.8; padding: 11px 14px; margin: 0 0 16px; }
+.plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.plans-four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.plan { display: flex; flex-direction: column; position: relative; min-width: 0; text-align: left; min-height: 170px; padding: 18px; border: 1px solid #e8ddda; border-radius: 12px; background: #fff; color: inherit; cursor: pointer; }
+.plan.selected { border-color: #ec755d; background: #fff5ef; box-shadow: inset 0 0 0 1px #ec755d; }
+.plan-name { margin-bottom: 13px; color: #8b7468; font-size: 12px; font-weight: 650; }
+.plan strong { font-size: 25px; line-height: 1.4; }
+.plan strong small { font-size: 12px; font-weight: 500; }
+.plan-price { margin-top: 10px; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.plan-info { margin-top: 7px; padding-right: 15px; color: #8d7f77; font-size: 11px; }
+.badge { position: absolute; right: 10px; top: -10px; padding: 3px 8px; border-radius: 6px; background: #e86850; color: #fff; font-size: 10px; }
+.radio { position: absolute; right: 15px; bottom: 16px; width: 15px; height: 15px; border: 1px solid #d7c9bf; border-radius: 50%; }
+.selected .radio { border: 5px solid #e66b52; }
+.method { display: flex; align-items: center; gap: 12px; padding: 13px 10px; border: 0; border-bottom: 1px solid #f1eae7; width: 100%; text-align: left; color: inherit; background: transparent; cursor: pointer; border-radius: 9px; }
+.method.selected { background: #fff5ef; }
+.method-logo { flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-size: 19px; font-weight: 800; }
+.paypal { color: #1556a2; background: #e9f2fb; }
+.card { color: #b65c48; background: #fff0e9; }
+.wechat { color: #23894b; background: #e9f8ef; }
+.method > div { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.method strong { font-size: 13px; }
+.method small { color: #8c7e76; font-size: 11px; line-height: 1.6; }
+.method-status { font-size: 10px; color: #8f7768; }
+.muted { opacity: .7; }
+.summary { position: sticky; top: 100px; }
+.summary h2 { font-size: 20px; font-weight: 650; margin: 0 0 20px; }
+.summary-line { display: flex; justify-content: space-between; gap: 10px; padding: 10px 0; color: #84736a; font-size: 12px; }
+.summary-line strong { color: #3f332c; text-align: right; overflow-wrap: anywhere; }
+.summary-total { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: baseline; gap: 8px; border-top: 1px solid #eee2dc; margin-top: 14px; padding-top: 18px; font-size: 13px; }
+.summary-total strong { color: #e75841; font-size: 27px; }
+.explain { font-size: 12px; color: #8d7b70; line-height: 1.8; }
+.pay-button { display: block; width: 100%; text-align: center; border: 0; border-radius: 24px; background: #ef5747; color: #fff; font-weight: 700; padding: 13px 16px; margin: 20px 0 10px; text-decoration: none; cursor: pointer; }
+.pay-button:disabled { background: #d8ccc6; color: #675950; cursor: not-allowed; }
+.warning { font-size: 12px; color: #a34d34; }
+.warning a { color: #bf4b37; }
+.recharge-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 15px; max-width: none; margin-top: 22px; padding: 18px 2px 0; border-top: 1px solid #eee6e3; }
+.recharge-footer p { max-width: 540px; margin: 0; color: #95817a; font-size: 11px; line-height: 1.7; }
+.recharge-footer nav { display: flex; flex-wrap: wrap; gap: 18px; font-size: 11px; color: #79645c; }
+.recharge-footer a:hover { color: #c54a37; text-decoration: underline; }
+.recharge button:focus-visible, .recharge a:focus-visible { outline: 3px solid #ed9c84; outline-offset: 4px; }
+@media (max-width: 1000px) {
+  .recharge { padding: 20px; }
+  .recharge-account { column-gap: 18px; }
+  .account-credits { padding-left: 18px; }
+  .recharge-shortcuts { gap: 8px; }
+  .recharge-shortcuts button, .recharge-shortcuts a { padding-inline: 12px; }
+  .recharge-body { grid-template-columns: minmax(0, 1fr) 260px; gap: 15px; }
+  .section, .summary { padding: 20px; }
+}
+@media (max-width: 800px) {
+  .recharge-account { column-gap: 14px; }
+  .recharge-shortcuts { flex-basis: 100%; margin: 0; justify-content: flex-end; }
+  .recharge-body { grid-template-columns: 1fr; }
+  .summary { position: static; }
+  .section-head { align-items: start; flex-wrap: wrap; }
+  .plans { grid-template-columns: 1fr; }
+  .plan { min-height: 0; display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; }
+  .plan-name { margin: 0; }
+  .plan strong { grid-row: 2; }
+  .plan-price { margin: 0; grid-column: 2; grid-row: 2; }
+  .plan-info { grid-column: 1/-1; }
+  .credit-usage ul { grid-template-columns: 1fr; }
+  .credit-usage li:first-child { grid-column: auto; }
+}
+@media (max-width: 600px) {
+  .recharge { margin: 12px 0 30px; padding: 14px; border-radius: 18px; }
+  .recharge-banner { gap: 12px; padding: 14px; min-height: 58px; }
+  .recharge-banner > span { font-size: 10px; padding: 4px 10px; }
+  .recharge-banner p { padding-left: 12px; font-size: 12px; }
+  .recharge-banner > svg { display: none; }
+  .recharge-account { padding: 18px 0; }
+  .creator-identity { gap: 9px; }
+  .creator-avatar { width: 36px; height: 36px; font-size: 13px; }
+  .creator-name { flex-direction: column; align-items: flex-start; gap: 3px; }
+  .creator-name > strong { max-width: 120px; font-size: 13px; }
+  .membership-badge { font-size: 10px; padding: 1px 6px; }
+  .account-credits { margin-left: auto; flex-direction: column; gap: 4px; border: 0; padding: 0; font-size: 11px; }
+  .account-credits strong { font-size: 23px; }
+  .recharge-shortcuts { justify-content: stretch; }
+  .recharge-shortcuts button, .recharge-shortcuts a { flex: 1; padding: 7px 10px; font-size: 11px; }
+  .recharge-heading { padding-top: 25px; }
+  .recharge-heading h1 { font-size: 24px; }
+  .recharge-heading > p { font-size: 12px; }
+  .recharge-tabs { display: flex; }
+  .recharge-tabs button { min-width: 0; flex: 1; padding-inline: 20px; }
+  .free-benefits { align-items: flex-start; padding: 13px; }
+  .free-benefits p { font-size: 11px; }
+  .credit-action-note { font-size: 10px; line-height: 1.7; }
+  .membership-signin { padding: 25px 18px; }
+  .membership-signin h2 { font-size: 20px; }
+  .recharge-footer { padding-top: 15px; }
+  .recharge-footer nav { gap: 15px; }
+}
 </style>

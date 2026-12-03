@@ -104,7 +104,7 @@ describe('Stripe recharge and account with the real HTTP decoder', () => {
   it('shows the server song price of five and derives all generation estimates without changing USD package snapshots', async () => {
     musicCost = 5
     const root = await mount(RechargePage)
-    expect(root.textContent).toContain('每次生成歌曲消耗 5 积分')
+    expect(root.querySelector('.credit-usage')?.textContent).toContain('生成音乐：5 积分 / 次')
     expect([...root.querySelectorAll('.plan-info')].map(element => element.textContent?.trim())).toEqual([
       '约可生成 20 次歌曲', '约可生成 60 次歌曲', '约可生成 140 次歌曲',
     ])
