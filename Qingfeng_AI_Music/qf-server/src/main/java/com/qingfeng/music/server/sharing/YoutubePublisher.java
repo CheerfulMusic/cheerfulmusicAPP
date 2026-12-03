@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -51,10 +52,8 @@ public final class YoutubePublisher {
     public record Metadata(String title, String description, String privacy, boolean madeForKids, String channelId) {}
 
     public YoutubePublisher(SharedLoginState state, StringRedisTemplate redis, ObjectMapper json,
-            @Value("${qingfeng.sharing.youtube.client-id}") String clientId,
-            @Value("${qingfeng.sharing.youtube.client-secret}") String clientSecret,
-            @Value("${qingfeng.sharing.youtube.redirect-uri}") String redirect) {
-        if (clientId.isBlank() || clientSecret.isBlank()) throw new IllegalArgumentException("Missing YouTube OAuth configuration");
+            Environment environment, @Value("${qingfeng.sharing.youtube.redirect-uri}") String redirect) {
+        var client = oauthClient(environment);
         URI callback = URI.create(redirect);
         boolean loopback = "http".equals(callback.getScheme()) && "localhost".equals(callback.getHost());
         if (!(loopback || "https".equals(callback.getScheme())) || callback.getHost() == null
@@ -65,7 +64,28 @@ public final class YoutubePublisher {
         this.redis = redis;
         this.json = json;
         this.google = new YoutubeGateway(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(),
-                json, clientId, clientSecret, redirect);
+                json, client.id(), client.secret(), redirect);
+    }
+
+    record OAuthClient(String id, String secret) {
+        @Override public String toString() {
+            return "OAuthClient[redacted]";
+        }
+    }
+
+    static OAuthClient oauthClient(Environment environment) {
+        String id = environment.getProperty("qingfeng.sharing.youtube.client-id", "").trim();
+        String secret = environment.getProperty("qingfeng.sharing.youtube.client-secret", "").trim();
+        if (id.isBlank() != secret.isBlank())
+            throw new IllegalArgumentException("YouTube OAuth overrides must provide both client ID and client secret");
+        if (!id.isBlank()) return new OAuthClient(id, secret);
+
+        // Resolve the same settings as Google website sign-in. YouTube requests its own grants.
+        id = environment.resolvePlaceholders("${qingfeng.auth.google.client-id:${GOOGLE_CLIENT_ID:}}").trim();
+        secret = environment.resolvePlaceholders("${qingfeng.auth.google.client-secret:${GOOGLE_CLIENT_SECRET:}}").trim();
+        if (id.isBlank() || secret.isBlank())
+            throw new IllegalArgumentException("Missing configured Google OAuth client for YouTube");
+        return new OAuthClient(id, secret);
     }
 
     public Account account(String owner) {

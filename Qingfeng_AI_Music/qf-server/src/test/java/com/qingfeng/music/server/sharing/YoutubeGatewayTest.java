@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -57,6 +58,43 @@ class YoutubeGatewayTest {
                 "PENDING:" + Instant.now().minusSeconds(190).toEpochMilli()).state());
         assertEquals("PENDING", YoutubePublisher.parseState("PENDING:" + Instant.now().toEpochMilli()).state());
         assertEquals("aBc123_-XyZ", YoutubePublisher.parseState("READY:aBc123_-XyZ").videoId());
+    }
+
+    @Test
+    void usesTheConfiguredGoogleLoginClientWhenYoutubeOverridesAreBlank() {
+        var env = new MockEnvironment()
+                .withProperty("qingfeng.sharing.youtube.client-id", " ")
+                .withProperty("qingfeng.sharing.youtube.client-secret", "")
+                .withProperty("qingfeng.auth.google.client-id", "login-id")
+                .withProperty("qingfeng.auth.google.client-secret", "login-secret")
+                .withProperty("GOOGLE_CLIENT_ID", "env-id")
+                .withProperty("GOOGLE_CLIENT_SECRET", "env-secret");
+
+        var client = YoutubePublisher.oauthClient(env);
+        assertEquals("login-id", client.id());
+        assertEquals("login-secret", client.secret());
+        assertFalse(client.toString().contains("login-secret"));
+    }
+
+    @Test
+    void supportsTheSameEnvironmentFallbackAsGoogleLogin() {
+        var env = new MockEnvironment()
+                .withProperty("GOOGLE_CLIENT_ID", "env-id")
+                .withProperty("GOOGLE_CLIENT_SECRET", "env-secret");
+        assertEquals(new YoutubePublisher.OAuthClient("env-id", "env-secret"), YoutubePublisher.oauthClient(env));
+    }
+
+    @Test
+    void retainsCompleteYoutubeOverridesAndRejectsMixedOrMissingCredentials() {
+        var env = new MockEnvironment()
+                .withProperty("qingfeng.auth.google.client-id", "login-id")
+                .withProperty("qingfeng.auth.google.client-secret", "login-secret")
+                .withProperty("qingfeng.sharing.youtube.client-id", "youtube-id");
+
+        assertThrows(IllegalArgumentException.class, () -> YoutubePublisher.oauthClient(env));
+        env.setProperty("qingfeng.sharing.youtube.client-secret", "youtube-secret");
+        assertEquals(new YoutubePublisher.OAuthClient("youtube-id", "youtube-secret"), YoutubePublisher.oauthClient(env));
+        assertThrows(IllegalArgumentException.class, () -> YoutubePublisher.oauthClient(new MockEnvironment()));
     }
 
     @SuppressWarnings("unchecked")
