@@ -6,12 +6,14 @@
       "source": "com/qingfeng/music/server/summit/SummitRewardController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/summit/reward\")",
+        "@GetMapping(\"/certificate\")",
+        "@PostMapping(\"/certificate-acknowledge\")",
         "@GetMapping",
         "@PostMapping(\"/acknowledge\")",
         "@PostMapping(\"/code\")"
       ],
       "mode": "native+protocol",
-      "flows": ["owner-only summit badge and expiring pickup code", "one-time first-song celebration"]
+      "flows": ["personal first-song certificate and one-time celebration", "limited panda voucher and expiring pickup code"]
     },
     {
       "controller": "SummitRewardOperationsController",

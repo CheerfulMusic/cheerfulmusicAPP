@@ -36,7 +36,8 @@ class SummitRewardOverviewMySqlTest {
         admin.execute("CREATE DATABASE "+schema);
         var writerSource=new DriverManagerDataSource(address+schema+options,"root","");
         var writer=new JdbcTemplate(writerSource);
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V66__summit_panda_rewards.sql")).execute(writerSource);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V66__summit_panda_rewards.sql"),
+                new ClassPathResource("db/migration/V74__summit_panda_inventory.sql")).execute(writerSource);
         // The API may read campaign totals, but must not receive campaign UPDATE.
         admin.execute("CREATE USER '"+user+"'@'127.0.0.1' IDENTIFIED BY 'isolated-only'");
         for(String table:new String[]{"summit_reward_campaign","summit_reward"})
@@ -94,8 +95,8 @@ class SummitRewardOverviewMySqlTest {
     }
 
     private static void totals(SummitRewards.Overview value,int issued,int claimed) {
-        assertEquals(118,value.capacity());assertEquals(issued,value.issued());assertEquals(claimed,value.claimed());
-        assertEquals(issued-claimed,value.pending());assertEquals(118-issued,value.remaining());
+        assertEquals(110,value.capacity());assertEquals(issued,value.issued());assertEquals(claimed,value.claimed());
+        assertEquals(issued-claimed,value.pending());assertEquals(110-issued,value.remaining());
         assertEquals(issued,value.rewards().size());
     }
 }

@@ -13,7 +13,7 @@ import { useCredits } from '../../../shared/credits/useCredits'
 import { guardCredits } from '../../../shared/credits/credit-gate'
 import CreditCostHint from '../../../shared/credits/CreditCostHint.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
-import { saveWork } from '../api/works'
+import { loadWork, saveWork } from '../api/works'
 import { generatePhotoLyrics, getLyricsRequest } from '../../works/api/detail'
 import { canSelectPhoto, maxPhotoCount, preparePhoto } from '../model/photo-upload'
 
@@ -26,7 +26,7 @@ interface PhotoDraft {
   submitted: boolean
 }
 
-const props = defineProps<{ embedded?: boolean }>()
+const props = defineProps<{ embedded?: boolean; workId?: string }>()
 const emit = defineEmits<{ created: [result: { workId: string; revisionId: string; language: string }]; close: []; recharge: [] }>()
 const router = useRouter()
 const photos = ref<{ file: File; preview: string }[]>([])
@@ -53,7 +53,7 @@ const inspiration = [
   { label: '日常生活碎片', icon: 'cup', story: '下班回家，猫趴在窗边，夕阳照在桌上。那一刻，忙了一天的我终于慢了下来。' },
 ]
 const canEditPhotos = computed(() => ready.value && !busy.value && !preparing.value && !checking.value && !needsCheck.value)
-const draftWorkId = ref<string>()
+const draftWorkId = ref(props.workId)
 const { credits, refreshCredits } = useCredits(() => draftWorkId.value)
 let owner = ''
 let draft: PhotoDraft | undefined
@@ -73,7 +73,7 @@ function applyInspiration(story: string) {
   storyInput.value?.focus()
 }
 
-const storageKey = () => `qingfeng.photo-draft:${owner}`
+const storageKey = () => `qingfeng.photo-draft:${owner}${props.workId ? ':' + props.workId : ''}`
 function remember() {
   try {
     if (draft) sessionStorage.setItem(storageKey(), JSON.stringify(draft))
@@ -84,7 +84,7 @@ function remember() {
 function restore() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey()) || 'null') as PhotoDraft | null
-    if (!saved || !/^[a-f0-9-]{36}$/i.test(saved.id) || !/^[a-f0-9-]{36}$/i.test(saved.key)
+    if (!saved || (props.workId && saved.id !== props.workId) || !/^[a-f0-9-]{36}$/i.test(saved.id) || !/^[a-f0-9-]{36}$/i.test(saved.key)
       || typeof saved.note !== 'string' || saved.note.length > storyLimit
       || typeof saved.language !== 'string' || selectedLyricLanguage(saved.language) !== saved.language
       || typeof saved.submitted !== 'boolean') return
@@ -187,6 +187,21 @@ async function checkOriginal() {
   }
 }
 
+async function preparePhotoWork(pending: PhotoDraft) {
+  if (!props.workId) {
+    return saveWork({ recipient: '', occasion: '', story: pending.note, message: '',
+      style: '自动推荐', title: '照片创作', vocalGender: 'AUTO' }, undefined, pending.id)
+  }
+  const work = await loadWork(props.workId)
+  if (!alive || currentCreatorId() !== owner) throw new Error('账号已切换，请刷新后继续。')
+  const story = pending.note || work.story
+  const style = work.style || '自动推荐'
+  const title = work.title || '照片创作'
+  if (story === work.story && style === work.style && title === work.title) return work
+  return saveWork({ recipient: work.recipient, occasion: work.occasion, message: work.message,
+    vocalGender: work.vocalGender, story, style, title }, work)
+}
+
 async function submit(startNew = false) {
   if (!canEditPhotos.value || !photos.value.length) return
   if (outcomeUnknown.value && !startNew) { await checkOriginal(); return }
@@ -217,12 +232,11 @@ async function submit(startNew = false) {
       draft.submitted = false
       outcomeUnknown.value = false
     }
-    draft ??= { id: crypto.randomUUID(), key: crypto.randomUUID(), note: note.value.trim(), language: requestedLanguage,
+    draft ??= { id: props.workId ?? crypto.randomUUID(), key: crypto.randomUUID(), note: note.value.trim(), language: requestedLanguage,
       structure: normalizeLyricsStructure(structure.value), submitted: false }
     locked.value = true
     remember()
-    const work = await saveWork({ recipient: '', occasion: '', story: draft.note, message: '',
-      style: '自动推荐', title: '照片创作', vocalGender: 'AUTO' }, undefined, draft.id)
+    const work = await preparePhotoWork(draft)
     if (!alive || currentCreatorId() !== owner) return
     draftWorkId.value = work.id
     draft.submitted = true
@@ -243,7 +257,7 @@ async function submit(startNew = false) {
 
 function reset() {
   draft = undefined
-  draftWorkId.value = undefined
+  draftWorkId.value = props.workId
   locked.value = false
   needsCheck.value = false
   outcomeUnknown.value = false
@@ -276,7 +290,7 @@ onBeforeUnmount(() => {
     <div v-if="!props.embedded" class="photo-waves" aria-hidden="true"></div>
     <header class="photo-intro">
       <button v-if="props.embedded" type="button" class="detail-back" @click="emit('close')">{{ t('返回对话') }}</button>
-      <RouterLink v-else class="detail-back" to="/create">{{ t('← 返回开始创作') }}</RouterLink>
+      <RouterLink v-else class="detail-back" :to="{ path: '/create', query: props.workId ? { work: props.workId } : {} }">{{ t('← 返回开始创作') }}</RouterLink>
       <div class="photo-title">
         <h1 id="photo-studio-title">{{ t('用照片写一首歌') }}</h1>
         <span class="photo-title-flourish" aria-hidden="true"></span>
