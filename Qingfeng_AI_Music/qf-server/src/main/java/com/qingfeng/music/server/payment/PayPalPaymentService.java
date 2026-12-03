@@ -475,6 +475,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             fenced.holdPaymentForReview("PAYPAL",merchantId,environment,proof.owner(),proof.order(),proof.capture(),proof.currency(),proof.evidence());
         });
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<DistributionFinancialEvents> releaseFunds;
     public void webhook(PayPalCheckoutGateway.WebhookHeaders headers,byte[] body){
         if(!ready() || webhookId.isBlank()||!inboxEnabled||inbox==null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         var gateway=gateway();
@@ -525,7 +527,18 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
                 if(!resource.equals(snapshot.captureId()))throw new IllegalStateException("Capture correlation mismatch");
                 String order=snapshot.reference();
                 if (order.matches(DistributionCheckoutAttempts.PAYPAL_PREFIX + "[0-9a-f]{32}")) {
+                    correlatedNewOrder=true;
+                    var financial = releaseFunds == null ? null : releaseFunds.getIfAvailable();
                     var attempts = releaseAttempts == null ? null : releaseAttempts.getIfAvailable();
+                    if (financial != null && !"COMPLETED".equals(snapshot.captureStatus())
+                            && (attempts == null || !attempts.paypalReceiptKnown(snapshot))) {
+                        var result=financial.paypal("PAYMENT.CAPTURE.STATUS_RISK",snapshot.captureId());
+                        if (result != null) {
+                            if (result.pending()) inbox.waitForProvider(event,result.ownerId(),result.apply(),result.evidenceId());
+                            else inbox.completeOwned(event,result.ownerId(),result.apply(),result.evidenceId());
+                            return true;
+                        }
+                    }
                     if (attempts == null) throw new IllegalStateException("Distribution checkout settlement unavailable");
                     return attempts.paypalEvent(inbox, event, snapshot);
                 }
@@ -579,6 +592,13 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
                         var uri=java.net.URI.create(link.path("href").asString());String prefix="/v2/payments/captures/";
                         if("https".equals(uri.getScheme())&&Set.of("api-m.paypal.com","api-m.sandbox.paypal.com","api.paypal.com","api.sandbox.paypal.com").contains(uri.getHost())&&uri.getPath().startsWith(prefix))captures.add(uri.getPath().substring(prefix.length()));
                     }
+                }
+                var release = releaseFunds == null ? null : releaseFunds.getIfAvailable();
+                var releaseResult = release == null ? null : release.paypal(event.type(), resource);
+                if (releaseResult != null) {
+                    if (releaseResult.pending()) inbox.waitForProvider(event, releaseResult.ownerId(), releaseResult.apply(), releaseResult.evidenceId());
+                    else inbox.completeOwned(event, releaseResult.ownerId(), releaseResult.apply(), releaseResult.evidenceId());
+                    return true;
                 }
                 if(captures.isEmpty()||captures.size()>20)throw new IllegalStateException("Risk resource has no bounded payment correlation");
                 if(fencedMode&&captures.size()!=1)throw new IllegalStateException("One financial identity cannot span multiple original payments");

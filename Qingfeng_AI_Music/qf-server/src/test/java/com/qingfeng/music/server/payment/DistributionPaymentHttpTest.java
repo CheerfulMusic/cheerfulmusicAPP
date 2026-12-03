@@ -49,7 +49,7 @@ import static org.mockito.Mockito.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:formal_distribution_contract;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.operations.enabled=true", "qingfeng.distribution.enabled=true",
+        "qingfeng.operations.enabled=true", "qingfeng.distribution.enabled=true", "qingfeng.distribution.financial-events-enabled=true",
         "qingfeng.distribution.accepting-new-payments=true", "qingfeng.distribution.prices=spotify=5000,apple=7500",
         "qingfeng.distribution.payment-terms-version=release-terms-v1", "qingfeng.distribution.authorization-version=release-rights-v1",
         "qingfeng.distribution.payment-terms-url=https://example.test/release-terms",
@@ -251,6 +251,34 @@ class DistributionPaymentHttpTest {
         stripe.setRefund(receipt, id, 5000, "succeeded");
         finance.confirm(id, requestId, receipt, reviewer);
         assertEquals("CONFIRMED", finance.detail(id, "employee", true, true, false).requests().get(0).status());
+    }
+
+    @Test void signedDisputeCallbackUpdatesOwnedReleaseAndTheIndependentFundsFilter() throws Exception {
+        var creator=creator(true);String id=create(creator);
+        ok(post(creator,ORDERS+"/"+id+"/checkout",null));
+        stripe.setSession(id,stripe.fact(id,"complete","paid",12500,""));
+        notifyAndProcess("checkout.session.completed",stripe.sessionId(id));
+        String capture=db.queryForObject("SELECT intent_id FROM distribution_payment WHERE order_id=?",String.class,id);
+        String dispute="dp_"+UUID.randomUUID().toString().replace("-","");
+        var resource=json.valueToTree(Map.of("id",dispute,"object","dispute","payment_intent",capture,"charge","ch_original",
+            "livemode",false,"currency","cny","amount",12500,"status","under_review","balance_transactions",List.of()));
+        stripe.financialResources.put("/v1/disputes/"+dispute,json.writeValueAsString(resource));
+        String callback=notifyAndProcess("charge.dispute.created",dispute);
+        ok(signedCallback(callback));
+        var staff=loginStaff();
+        var held=ok(get(creator.http(),ORDERS+"/"+id));
+        assertEquals("PAYMENT_REVIEW",held.path("payment").asString());
+        var matches=ok(get(staff,ADMIN+"?q="+id+"&issue=FUNDS_REVIEW"));
+        assertEquals(1,matches.size());assertEquals("PAYMENT_REVIEW",matches.get(0).path("fundsStatus").asString());
+        assertEquals("PAID",matches.get(0).path("status").asString());assertEquals("NONE",matches.get(0).path("refundStatus").asString());
+        assertEquals(1,ok(get(staff,ADMIN+"/"+id)).path("fundsEvents").size());
+        assertTrue(ok(get(staff,ADMIN+"?q="+id+"&refund=REFUNDED")).isEmpty());
+        Thread.sleep(2);
+        ((tools.jackson.databind.node.ObjectNode)resource).put("status","won");
+        stripe.financialResources.put("/v1/disputes/"+dispute,json.writeValueAsString(resource));
+        notifyAndProcess("charge.dispute.closed",dispute);
+        assertEquals("PAID",ok(get(creator.http(),ORDERS+"/"+id)).path("payment").asString());
+        assertTrue(ok(get(staff,ADMIN+"?q="+id+"&issue=FUNDS_REVIEW")).isEmpty());
     }
 
     @Test void paymentTodosAndFiltersUseCurrentRefundAgeAndFinancePermission() throws Exception {
@@ -479,7 +507,8 @@ class DistributionPaymentHttpTest {
                         new ClassPathResource("db/distribution/V5__review_and_delivery_details.sql"),
                         new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql"),
                         new ClassPathResource("db/distribution/V7__cover_sources.sql"),
-                        new ClassPathResource("db/distribution/V8__wechat_qr_checkout.sql")).execute(source);
+                        new ClassPathResource("db/distribution/V8__wechat_qr_checkout.sql"),
+                        new ClassPathResource("db/distribution/V9__payment_financial_events.sql")).execute(source);
             };
         }
     }
@@ -488,6 +517,7 @@ class DistributionPaymentHttpTest {
         private final ObjectMapper json = new ObjectMapper();
         private final Map<String, String> sessions = new ConcurrentHashMap<>();
         private final Map<String, String> refunds = new ConcurrentHashMap<>();
+        final Map<String, String> financialResources = new ConcurrentHashMap<>();
         final Map<String, Map<String, String>> qrForms = new ConcurrentHashMap<>();
         final Map<String, String> qrIntents = new ConcurrentHashMap<>();
         final Map<String, String> created = new ConcurrentHashMap<>();
@@ -526,6 +556,7 @@ class DistributionPaymentHttpTest {
                     } else body = null;
                 } else if (path.startsWith("/v1/checkout/sessions/")) body = sessions.get(path.substring(path.lastIndexOf('/') + 1));
                 else if (path.startsWith("/v1/refunds/")) body = refunds.get(path.substring(path.lastIndexOf('/') + 1));
+                else if (financialResources.containsKey(path)) body = financialResources.get(path);
                 else throw new AssertionError("Unexpected Stripe operation: " + path);
                 HttpResponse<String> response = mock(HttpResponse.class);
                 when(response.statusCode()).thenReturn(body == null ? 404 : 200);

@@ -29,6 +29,8 @@ const failureReasons: Record<string, string> = { CHECKOUT_EXPIRED: '未在支付
   processing_error: '渠道处理失败', insufficient_funds: '余额不足' }
 const code = (value: string) => labels[value] ?? value
 const refundLabel = (value?: string | null) => value ? refunds[value] ?? value : '—'
+const fundsLabels: Record<string,string> = { PAID: '无资金异常', PAYMENT_REVIEW: '付款待核对', FUNDS_LOST: '本金损失已核实' }
+const fundsLabel = (value?: string | null) => value ? fundsLabels[value] ?? code(value) : '—'
 const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const money = (row: Payment, amount = row.amount) =>
   new Intl.NumberFormat('zh-CN', { style: 'currency', currency: row.currency }).format(amount)
@@ -84,10 +86,11 @@ onMounted(() => void load(0, props.orderId))
       <button class="button" :disabled="pending">查询</button>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <div class="table-wrap"><table><thead><tr><th>订单</th><th>用户编号</th><th>渠道</th><th>金额</th><th>支付状态</th><th v-if="purpose === 'distribution'">退款状态</th><th>创建时间</th><th>操作</th></tr></thead>
+    <div class="table-wrap"><table><thead><tr><th>订单</th><th>用户编号</th><th>渠道</th><th>金额</th><th>支付状态</th><th v-if="purpose === 'distribution'">退款状态</th><th v-if="purpose === 'distribution'">资金状态</th><th>创建时间</th><th>操作</th></tr></thead>
       <tbody><tr v-for="row in rows" :key="row.orderId"><td class="identifier">{{ row.orderId }}</td><td class="identifier">{{ row.userId }}</td>
         <td>{{ paymentMethodName(row.paymentMethod ?? row.channel) }}</td><td>{{ money(row) }}</td><td><span class="tag" :class="row.status.toLowerCase()">{{ code(row.status) }}</span></td>
         <td v-if="purpose === 'distribution'">{{ refundLabel(row.refundStatus) }}</td>
+        <td v-if="purpose === 'distribution'">{{ fundsLabel(row.fundsStatus) }}</td>
         <td>{{ date(row.createdAt) }}</td><td><button class="plain link" @click="detail = row">查看</button></td></tr></tbody></table></div>
     <p v-if="!rows.length && !error" class="empty">{{ pending ? '正在读取…' : '暂无符合条件的支付订单。' }}</p>
     <footer class="pager"><button class="button" :disabled="!page || pending" @click="load(page - 1)">上一页</button>
@@ -106,6 +109,7 @@ onMounted(() => void load(0, props.orderId))
         <dt>渠道交易号</dt><dd>{{ detail.transactionId || '—' }}</dd>
         <dt>退款状态</dt><dd>{{ refundLabel(detail.refundStatus) }}</dd>
         <dt>已退金额</dt><dd>{{ money(detail, detail.refundedAmount ?? 0) }}</dd>
+        <dt>资金状态</dt><dd>{{ fundsLabel(detail.fundsStatus) }}</dd>
       </template>
     </dl>
     <a v-if="purpose === 'distribution' && canReview" class="button link" :href="orderLink('distribution', detail.orderId)">查看发行申请</a>

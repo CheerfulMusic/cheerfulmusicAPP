@@ -64,9 +64,12 @@ const paymentMethods: Record<string, string> = {
   PAYPAL: 'PayPal', PAYPAL_LIVE: 'PayPal', PAYPAL_SANDBOX: 'PayPal',
 }
 export const paymentMethodName = (method: string) => paymentMethods[method.toUpperCase()] ?? '付款方式未记录'
-export type Payment = { orderId: string; userId: string; channel: string; paymentMethod?: string | null; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
+export type Payment = { orderId: string; userId: string; channel: string; paymentMethod?: string | null; fundsStatus?: string | null; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
 export type DistributionFinance = {
   orderId: string; currency: string; paidMinor: number; refundedMinor: number; unallocatedMinor: number; refundStatus: string
+  fundsStatus?: string
+  fundsEvents?: { kind: string; resourceId: string; captureId: string; currency: string; affectedMinor: number; state: string
+    lossMinor: number; withdrawalId: string | null; returnId: string | null; updatedAt: string }[]
   employeeId: string; canReview: boolean; localAcceptance: boolean
   attempts: { id: string; method: string; provider: string; currency: string; amountMinor: number; status: string
     failureCode: string | null; transactionId: string | null; createdAt: string; checkedAt: string | null }[]
@@ -94,10 +97,10 @@ export type DistributionTodos = { queues: Partial<Record<DistributionTodoStage, 
 export type FailedDelivery = { orderId: string; title: string; platform: string; reason: string | null; failedAt: string | null }
 export type FailedDeliveryPage = { items: FailedDelivery[]; hasMore: boolean }
 export const paymentIssueLabels = {
-  CHECKOUT_UNKNOWN: '支付结果待核对', REFUND_FAILED: '退款失败', REFUND_OVERDUE: '退款处理中满 24 小时',
+  CHECKOUT_UNKNOWN: '支付结果待核对', FUNDS_REVIEW: '资金事件待核对', FUNDS_LOST: '已核实本金损失', REFUND_FAILED: '退款失败', REFUND_OVERDUE: '退款处理中满 24 小时',
 } as const
 export type PaymentIssue = keyof typeof paymentIssueLabels
-export type PaymentTodos = Record<PaymentIssue, number>
+export type PaymentTodos = { CHECKOUT_UNKNOWN: number; REFUND_FAILED: number; REFUND_OVERDUE: number; FUNDS_REVIEW?: number; FUNDS_LOST?: number }
 
 export type DistributionFilters = { q: string; stage: DistributionStage | ''; platform: string }
 export type DistributionSummary = {

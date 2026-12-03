@@ -34,7 +34,8 @@ const statusNames: Record<string, string> = {
   CREATING: '创建中', OPEN: '待支付', PENDING: '处理中', CAPTURING: '确认扣款中', PAID: '支付成功', DONE: '已核验',
   FAILED: '失败', EXPIRED: '已过期', CLOSED: '已关闭', UNVERIFIED: '待核对', SUCCEEDED: '退款成功',
   REQUESTED: '待财务复核', CLAIM_REQUESTED: '待认领复核', APPROVED: '待退款回执', AWAITING_RECEIPT: '回执处理中', CONFIRMED: '退款已确认',
-  REJECTED: '复核驳回', REVERSED: '退款已冲回',
+  REJECTED: '复核驳回', REVERSED: '退款已冲回', UNKNOWN: '资金证据待核验', UNDER_REVIEW: '争议处理中',
+  LOST: '本金损失已核实', WON: '已核实恢复', PAYMENT_REVIEW: '付款待核对', FUNDS_LOST: '本金损失已核实',
 }
 const sources: Record<string, string> = { WEBHOOK: '支付渠道回调', RECONCILE: '主动对账', CHECKOUT: '支付请求' }
 const failures: Record<string, string> = {
@@ -102,6 +103,17 @@ onMounted(refresh)
         <div><span>已退</span><strong>{{ money(detail.refundedMinor, detail.currency) }}</strong></div>
         <div><span>尚未分配到渠道</span><strong>{{ money(detail.unallocatedMinor, detail.currency) }}</strong></div>
       </div>
+      <template v-if="detail.fundsEvents?.length">
+        <h3>资金事件 · {{ status(detail.fundsStatus ?? '') }}</h3>
+        <p class="quiet">资金事件按原支付交易核对。待核验或已确认本金损失时，新发行操作暂停。</p>
+        <div class="table-wrap"><table><thead><tr><th>事件 / 原交易</th><th>状态</th><th>涉及金额</th><th>已核实净本金损失</th><th>最后核验</th></tr></thead><tbody>
+          <tr v-for="event in detail.fundsEvents" :key="event.kind + ':' + event.resourceId">
+            <td class="identifier">{{ event.resourceId }}<small>{{ event.captureId }}</small></td>
+            <td>{{ status(event.state) }}</td><td>{{ money(event.affectedMinor, event.currency) }}</td>
+            <td>{{ money(event.lossMinor, event.currency) }}</td><td>{{ time(event.updatedAt) }}</td>
+          </tr>
+        </tbody></table></div>
+      </template>
       <h3>支付尝试</h3>
       <div v-if="detail.attempts.length" class="table-wrap">
         <table><thead><tr><th>尝试编号 / 渠道交易号</th><th>支付方式</th><th>金额</th><th>状态</th><th>失败原因</th><th>创建 / 最后核对</th></tr></thead>

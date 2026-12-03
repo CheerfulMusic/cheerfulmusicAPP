@@ -30,8 +30,8 @@ class DistributionPaymentFinanceTest {
     private static final String ORDER = "release", OWNER = "owner";
     private static final DistributionPaymentFinance.ReviewAccess FINANCE =
             new DistributionPaymentFinance.ReviewAccess("finance", true, false);
-    private JdbcTemplate db;
-    private DistributionService releases;
+    protected JdbcTemplate db;
+    protected DistributionService releases;
     private DistributionPayments payments;
     private DistributionPayments.Order payment;
     private DistributionPaymentFinance finance;

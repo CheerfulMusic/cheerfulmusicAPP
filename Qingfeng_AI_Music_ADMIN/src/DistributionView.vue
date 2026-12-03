@@ -67,7 +67,7 @@ async function downloadAudio(url: string, format: 'wav' | 'mp3') {
 }
 const paymentNames: Record<string, string> = {
   PENDING: '待支付', SIMULATED_PAID: '模拟已付', PAID: '支付成功', CANCELLED: '已取消', FAILED: '支付失败',
-  EXPIRED: '已过期', REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款',
+  EXPIRED: '已过期', REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款', PAYMENT_REVIEW: '付款待核对', FUNDS_LOST: '本金损失已核实',
 }
 const auditNames: Record<string, string> = { ...reviewNames, ...progressNames, CHECKING: '登记重试', RECEIPT: '补录平台回执' }
 const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value))

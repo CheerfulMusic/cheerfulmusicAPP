@@ -48,7 +48,10 @@ public final class DistributionPaymentFinance {
                           String receiptId, String receiptBy, Instant receiptAt, Instant resolvedAt) {}
     public record Detail(String orderId, String currency, long paidMinor, long refundedMinor, long unallocatedMinor, String refundStatus,
                          List<Attempt> attempts, List<Check> checks, List<Receipt> receipts, List<Channel> channels,
-                         List<Request> requests, String employeeId, boolean canReview, boolean localAcceptance) {}
+                         List<Request> requests, String employeeId, boolean canReview, boolean localAcceptance,
+                         List<FundsEvent> fundsEvents, String fundsStatus) {}
+    public record FundsEvent(String kind, String resourceId, String captureId, String currency, long affectedMinor,
+                             String state, long lossMinor, String withdrawalId, String returnId, Instant updatedAt) {}
     private record Balance(long refunded, long reserved, long unallocated) {}
     private record Allocation(String request, String platform, long amount, String status, String providerStatus) {}
 
@@ -68,14 +71,14 @@ public final class DistributionPaymentFinance {
             boolean available = mayRequest && amount > 0 && !platform.refunded()
                     && requests.stream().noneMatch(request -> request.platform().equals(platform.id()) && !RETRYABLE.contains(request.status()));
             return new Channel(platform.id(), amount, platform.refunded(), available
-                    && balance.unallocated() == 0 && amount <= payment.amount() - balance.refunded() - balance.reserved(),
+                    && newRefundsAllowed(payment) && balance.unallocated() == 0 && amount <= payment.amount() - balance.refunded() - balance.reserved(),
                     available && availableReceipts.stream().anyMatch(receipt -> receipt.amountMinor() == amount));
         }).toList();
         return new Detail(orderId, payment.currency(), "PAID".equals(payment.status()) ? payment.amount() : 0,
                 balance.refunded(), balance.unallocated(), db.queryForObject(
                         "SELECT refund_status FROM distribution_payment WHERE order_id=?", String.class, orderId),
                 attempts(payment), checks(payment), receipts(orderId), channels,
-                requests, employeeId, mayReview, localAcceptance);
+                requests, employeeId, mayReview, localAcceptance, fundsEvents(payment), order.payment().name());
     }
 
     public void request(String orderId, String platform, String reason, String employee) {
@@ -95,7 +98,7 @@ public final class DistributionPaymentFinance {
             boolean canAllocate = unclaimedReceipts(parent).stream().anyMatch(receipt -> receipt.amountMinor() == amount);
             if (amount <= 0 || order.platforms().stream().anyMatch(channel -> channel.id().equals(platform) && channel.refunded())
                     || (claimOnly ? !canAllocate
-                        : balance.unallocated() != 0 || amount > parent.amount() - balance.refunded() - balance.reserved()))
+                        : !newRefundsAllowed(parent) || balance.unallocated() != 0 || amount > parent.amount() - balance.refunded() - balance.reserved()))
                 throw conflict("请先核对原支付记录与可退金额。");
             db.update("""
                     INSERT INTO distribution_channel_refund
@@ -149,7 +152,7 @@ public final class DistributionPaymentFinance {
                         requireUnclaimedReceipt(current, receiptId, locked.amountMinor());
                     } else {
                         Balance balance = balance(orderId, requests(orderId));
-                        if (balance.unallocated() != 0 || balance.refunded() + balance.reserved() > current.amount())
+                        if (!newRefundsAllowed(current) || balance.unallocated() != 0 || balance.refunded() + balance.reserved() > current.amount())
                             throw conflict("请先选择已核验的退款回执，或核对其他申请与净可退金额。");
                     }
                 }
@@ -272,7 +275,23 @@ public final class DistributionPaymentFinance {
         String summary = state == DistributionOrder.Payment.REFUNDED ? "REFUNDED" : pending ? "PENDING"
                 : settled > 0 ? "PARTIALLY_REFUNDED" : receipts(id).isEmpty() ? "NONE" : "FAILED";
         db.update("UPDATE distribution_payment SET refund_status=?,refunded_minor=? WHERE order_id=?", summary, settled, id);
-        distribution.recordVerifiedRefunds(payment.owner(), id, state, Set.copyOf(channels), settled > 0 && settled == allocated);
+        distribution.recordVerifiedRefunds(payment.owner(), id, new DistributionFundsJournal(db).project(payment, state),
+                Set.copyOf(channels), settled > 0 && settled == allocated);
+    }
+
+    private List<FundsEvent> fundsEvents(DistributionPayments.Order payment) {
+        if (!new DistributionFundsJournal(db).installed()) return List.of();
+        return db.query("""
+                SELECT kind,resource_id,capture_id,currency,affected_minor,state,loss_minor,withdrawal_id,return_id,updated_at
+                FROM distribution_payment_financial_event WHERE order_id=? AND provider=? AND merchant=? AND environment=?
+                ORDER BY updated_at,kind,resource_id
+                """, (r,n) -> new FundsEvent(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getLong(5),
+                r.getString(6),r.getLong(7),r.getString(8),r.getString(9),r.getTimestamp(10).toInstant()),
+                payment.id(),payment.provider(),payment.merchant(),payment.environment());
+    }
+
+    private boolean newRefundsAllowed(DistributionPayments.Order payment) {
+        return new DistributionFundsJournal(db).project(payment, DistributionOrder.Payment.PAID) == DistributionOrder.Payment.PAID;
     }
 
     private Map<String, Integer> capturedPrices(DistributionPayments.Order payment, DistributionOrder order) {
