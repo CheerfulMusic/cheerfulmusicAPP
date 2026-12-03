@@ -99,6 +99,8 @@ FEATURE_MIGRATION_SHA256 = {
     "V68__membership_credit_periods.sql": "782e87f250a467159b5d765fcb96db64a26c34db48d9c7726ea5b720f286fe81",
     "V69__stripe_membership_checkout.sql": "81b835a47753f3881cbb0996f3c4a8f0d4665197e1946df4ba6ed58eb971f36d",
     "V70__member_credit_pack_orders.sql": "cb8cf8e157f1ec88da68d0f28bd63569084a8b9be989c5e7bf0f2250abed11f3",
+    "V71__manual_user_entitlements.sql": "f4448352b143ed579e3fdd455dfb301d7774532a14b4466977f5dd1895d99c2e",
+    "V72__member_pack_cent_carry.sql": "530979c04e75b505f79cb6c4d349ad8c49fc0fbeeff938392efff2c73ee1f566",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
     "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
@@ -113,6 +115,7 @@ MODULE_MIGRATION_SHA256 = {
     "db/distribution/V5__review_and_delivery_details.sql": "34a5dbf24ae0f53b95df0940a9554716dde53251671dd17bdf878cb12f1ef5fa",
     "db/distribution/V6__channel_refunds_and_payment_checks.sql": "ec46663117ff19f67cccea3798e9b8d18b2ce3573597f62f0a1f1adc09551d02",
     "db/distribution/V7__cover_sources.sql": "0275a5eaf78656260a5833fbeaa76618c418426929c370b137607bab067efde1",
+    "db/distribution/V8__wechat_qr_checkout.sql": "c087855fbe459456dc9453ced61d7b525110a3aadf6c4f4bdc469e6cf8b656f6",
     "db/distribution/backfill_workbench.mysql.sql": "7d3531e67cd8842062e081084516686bf52d72a67c1aa9b0d8a819bf158b64f9",
     "db/operations/V1__editorial.sql": "492a7ec994a4c83921b55a32eab447aeec7a1218e78c8a07c544a267b9eea6e1",
     "db/operations/V2__carousel_banner_images.sql": "967bd425f94d5a0413a5a9bbac343a935b266eadfe1ba0f007525382e5307f25",
@@ -123,14 +126,19 @@ MODULE_MIGRATION_SHA256 = {
     "db/operations/V7__employee_rbac.sql": "710f6280f5c04d85085f3f2debd5c848ea0cc736421b6e338dd4762204b804d5",
     "db/operations/V8__employee_passwords.sql": "9adb8c1ac3a7b3d21781d6d28362fe00705b318f2aca6d237250caef10d0fe23",
     "db/operations/V9__summit_reward_permission.sql": "7ee6f9bd0f5daba4d5d29b01364a435ea1310cd6e2b69dfa5a4550ed4019b4d6",
+    "db/operations/V10__user_entitlement_permissions.sql": "6501d78a0d00997c649688bf44d199526602cd12aa39b3d20d4309154c438aae",
     DIAGNOSTIC_MODULE_MIGRATION: "664b4a951baacbc3fd97e23736cbbe671c4f3d6095de2fb6bf28049e139c08d0",
 }
 MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/", "db/observability/")
 EMPLOYEE_RBAC_MODULE_MIGRATION = "db/operations/V7__employee_rbac.sql"
 EMPLOYEE_PASSWORDS_MODULE_MIGRATION = "db/operations/V8__employee_passwords.sql"
 SUMMIT_REWARD_MODULE_MIGRATION = "db/operations/V9__summit_reward_permission.sql"
+USER_ENTITLEMENT_MODULE_MIGRATION = "db/operations/V10__user_entitlement_permissions.sql"
 ARTWORK_MODULE_MIGRATION = "db/distribution/V7__cover_sources.sql"
-LEGACY_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {
+WECHAT_QR_MODULE_MIGRATION = "db/distribution/V8__wechat_qr_checkout.sql"
+PRE_WECHAT_QR_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {WECHAT_QR_MODULE_MIGRATION}
+PRE_ENTITLEMENT_MODULE_MIGRATIONS = PRE_WECHAT_QR_MODULE_MIGRATIONS - {USER_ENTITLEMENT_MODULE_MIGRATION}
+LEGACY_MODULE_MIGRATIONS = PRE_ENTITLEMENT_MODULE_MIGRATIONS - {
     DIAGNOSTIC_MODULE_MIGRATION, EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION,
     SUMMIT_REWARD_MODULE_MIGRATION, ARTWORK_MODULE_MIGRATION,
 }
@@ -139,9 +147,11 @@ APPROVED_MODULE_MIGRATION_SETS = {
     LEGACY_MODULE_MIGRATIONS | {DIAGNOSTIC_MODULE_MIGRATION},
     LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION},
     LEGACY_MODULE_MIGRATIONS | {EMPLOYEE_RBAC_MODULE_MIGRATION, EMPLOYEE_PASSWORDS_MODULE_MIGRATION},
-    frozenset(MODULE_MIGRATION_SHA256) - {ARTWORK_MODULE_MIGRATION, SUMMIT_REWARD_MODULE_MIGRATION},
-    frozenset(MODULE_MIGRATION_SHA256) - {ARTWORK_MODULE_MIGRATION},
-    frozenset(MODULE_MIGRATION_SHA256) - {SUMMIT_REWARD_MODULE_MIGRATION},
+    PRE_ENTITLEMENT_MODULE_MIGRATIONS - {ARTWORK_MODULE_MIGRATION, SUMMIT_REWARD_MODULE_MIGRATION},
+    PRE_ENTITLEMENT_MODULE_MIGRATIONS - {ARTWORK_MODULE_MIGRATION},
+    PRE_ENTITLEMENT_MODULE_MIGRATIONS - {SUMMIT_REWARD_MODULE_MIGRATION},
+    PRE_ENTITLEMENT_MODULE_MIGRATIONS,
+    PRE_WECHAT_QR_MODULE_MIGRATIONS,
     frozenset(MODULE_MIGRATION_SHA256),
 }
 
@@ -246,6 +256,8 @@ def verify_migration_set(normalized):
         ("V68__membership_credit_periods.sql", "membershipCreditPeriodVersion"),
         ("V69__stripe_membership_checkout.sql", "stripeMembershipCheckoutVersion"),
         ("V70__member_credit_pack_orders.sql", "memberCreditPackOrderVersion"),
+        ("V71__manual_user_entitlements.sql", "manualUserEntitlementsVersion"),
+        ("V72__member_pack_cent_carry.sql", "memberPackRemainderVersion"),
     ):
         if name not in normalized:
             break

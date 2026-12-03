@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RequestError } from './client'
-import { channelName, type DistributionFinance, type DistributionFinanceClient } from './model'
+import { channelName, paymentMethodName, type DistributionFinance, type DistributionFinanceClient } from './model'
 
 const props = defineProps<{ orderId: string; client: DistributionFinanceClient }>()
 const emit = defineEmits<{ expired: []; updated: [payment: DistributionFinance] }>()
@@ -23,7 +23,6 @@ const statusNames: Record<string, string> = {
   REQUESTED: '待财务复核', APPROVED: '待退款回执', AWAITING_RECEIPT: '回执处理中', CONFIRMED: '退款已确认',
   REJECTED: '复核驳回', REVERSED: '退款已冲回',
 }
-const methods: Record<string, string> = { WECHAT_PAY: '微信支付', CARD: '银行卡', APPLE_PAY: 'Apple Pay', PAYPAL: 'PayPal', LEGACY: '旧版支付' }
 const sources: Record<string, string> = { WEBHOOK: '支付渠道回调', RECONCILE: '主动对账', CHECKOUT: '支付请求' }
 const failures: Record<string, string> = {
   CHECKOUT_EXPIRED: '支付超时', PAYMENT_ATTEMPT_FAILED: '渠道返回支付失败',
@@ -31,7 +30,7 @@ const failures: Record<string, string> = {
   PROVIDER_CHECK_UNAVAILABLE: '支付渠道暂无法核对',
 }
 const status = (value: string) => statusNames[value] ?? value
-const failure = (code: string | null) => code ? failures[code] ?? code : '—'
+const failure = (code: string | null) => code ? failures[code] ?? '待核对失败原因' : '—'
 const time = (value: string | null) => value ? new Date(value).toLocaleString('zh-CN') : '—'
 const money = (amount: number, currency: string) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency }).format(amount / 100)
 
@@ -91,7 +90,7 @@ onMounted(refresh)
         <table><thead><tr><th>尝试编号 / 渠道交易号</th><th>支付方式</th><th>金额</th><th>状态</th><th>失败原因</th><th>创建 / 最后核对</th></tr></thead>
           <tbody><tr v-for="attempt in detail.attempts" :key="attempt.id">
             <td class="identifier">{{ attempt.id }}<small v-if="attempt.transactionId">{{ attempt.transactionId }}</small></td>
-            <td>{{ methods[attempt.method] ?? attempt.method }}</td><td>{{ money(attempt.amountMinor, attempt.currency) }}</td>
+            <td>{{ paymentMethodName(attempt.method) }}</td><td>{{ money(attempt.amountMinor, attempt.currency) }}</td>
             <td>{{ status(attempt.status) }}</td><td>{{ failure(attempt.failureCode) }}</td>
             <td>{{ time(attempt.createdAt) }}<small>{{ time(attempt.checkedAt) }}</small></td>
           </tr></tbody>
@@ -159,7 +158,7 @@ onMounted(refresh)
         <summary>支付渠道回执（{{ detail.receipts.length }}）</summary>
         <div class="table-wrap"><table><thead><tr><th>退款编号</th><th>支付渠道</th><th>金额</th><th>状态</th><th>时间</th></tr></thead>
           <tbody><tr v-for="receipt in detail.receipts" :key="receipt.provider + ':' + receipt.id">
-            <td class="identifier">{{ receipt.id }}</td><td>{{ receipt.provider }}</td>
+            <td class="identifier">{{ receipt.id }}</td><td>{{ paymentMethodName(detail.attempts.find(attempt => attempt.status === 'PAID' && attempt.provider === receipt.provider)?.method ?? receipt.provider) }}</td>
             <td>{{ money(receipt.amountMinor, detail.currency) }}</td><td>{{ status(receipt.status) }}</td><td>{{ time(receipt.at) }}</td>
           </tr></tbody>
         </table></div>

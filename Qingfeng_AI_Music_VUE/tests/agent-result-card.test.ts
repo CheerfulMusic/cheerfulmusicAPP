@@ -7,6 +7,12 @@ import type { Message } from '../src/modules/agent/model/conversation'
 const message = (body: unknown, role: Message['role'] = 'assistant'): Message => ({ id: 'm1', conversationId: 'c1', seq: 1, role, kind: 'TEXT', state: 'DONE', contentJson: JSON.stringify(body), taskId: null, createdAt: '' })
 const body = { kind: 'works', text: '找到这些作品', items: [{ id: 'w1', title: '给妈妈的歌', subtitle: 'COMPLETED · 作品版本 0', data: { workId: 'w1' } }], commands: [{ kind: 'send', label: '打开「给妈妈的歌」', text: '打开作品 w1' }] }
 describe('conversation result cards', () => {
+  it('checks legacy order buttons by persisted reference without echoing a processor in chat', () => {
+    const id = '13003f76-a63b-43b6-911d-b95282dae79e'
+    const old = { kind: 'send', label: `核对订单 ${id}`, text: `查询订单 ${id}，渠道 stripe` }
+    const row = { ...message({ kind: 'orders', commands: [old] }), id: '1c2fb6e0-42bd-4e34-83ef-30ebdf686f64' }
+    expect(assistantResult(row)?.commands).toEqual([{ kind: 'action', text: '', label: old.label, reference: `#command:${row.id}:1:0 ${old.label}` }])
+  })
   it('shows a copyable invitation only for the exact first-party invitation route', () => {
     const origin = window.location.origin
     expect(resultInviteUrl('/account?invite=abc-12345', origin)).toBe(`${origin}/account?invite=abc-12345`)

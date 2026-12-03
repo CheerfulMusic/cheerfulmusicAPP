@@ -59,14 +59,18 @@ export function assistantResult(message: Message): AssistantResult | null {
     const body: unknown = JSON.parse(message.contentJson || '{}')
     if (!object(body) || body.kind === 'progress') return null
     const storedCommands = Array.isArray(body.commands) ? body.commands : []
+    const validReference = uuid.test(message.id) && Number.isSafeInteger(message.seq) && message.seq > 0
     const commands = storedCommands.filter((c): c is AgentCommand =>
       object(c) && typeof c.kind === 'string' && kinds.includes(c.kind as AgentCommandKind)
       && typeof c.label === 'string' && c.label.trim().length > 0 && c.label.length <= 200
       && typeof c.text === 'string' && c.text.length <= 4000 && (c.kind !== 'send' || !!c.text.trim())
-      && (c.kind !== 'action' || uuid.test(message.id) && Number.isSafeInteger(message.seq) && message.seq > 0))
-      .slice(0, 50).map(c => c.kind === 'action'
-        ? { ...c, reference: '#command:' + message.id + ':' + message.seq + ':' + storedCommands.indexOf(c) + ' ' + c.label }
-        : c)
+      && (c.kind !== 'action' || validReference))
+      .slice(0, 50).flatMap(c => {
+        const oldOrder = body.kind === 'orders' && c.kind === 'send' && /^核对订单 [\da-f-]{36}$/i.test(c.label)
+        if (!oldOrder && c.kind !== 'action') return [c]
+        if (!validReference) return []
+        return [{ ...c, kind: 'action' as const, text: oldOrder ? '' : c.text, reference: `#command:${message.id}:${message.seq}:${storedCommands.indexOf(c)} ${c.label}` }]
+      })
     const items = (Array.isArray(body.items) ? body.items : []).filter(object).filter(i =>
       typeof i.id === 'string' && typeof i.title === 'string').slice(0, body.kind === 'capabilities' ? 200 : 100).map(i => ({
         id: i.id as string, title: i.title as string, subtitle: typeof i.subtitle === 'string' ? i.subtitle : '', data: object(i.data) ? i.data : {},

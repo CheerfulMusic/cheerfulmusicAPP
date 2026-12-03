@@ -23,7 +23,29 @@ final class MemberPackOrders {
         this.ledger = ledger;
     }
 
-    record Quote(String reference, Instant endsAt, Instant salesUntil, boolean canBuy) {}
+    record Quote(String reference, Instant endsAt, Instant salesUntil, boolean canBuy, int remainderCents) {}
+
+    boolean customReady() {
+        if (!(ledger instanceof JdbcFencedCreditsLedger fenced) || !fenced.hasMembershipPeriods()
+                || !fenced.membershipPeriods().customPacksInstalled()) return false;
+        try {
+            return Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM flyway_schema_history WHERE version='72' AND success=1
+                    AND script='V72__member_pack_cent_carry.sql')
+                """,Boolean.class));
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            return false;
+        }
+    }
+
+    void requireCurrentOffer(String sku) {
+        boolean ready = customReady();
+        boolean custom = com.qingfeng.music.credits.CustomMemberPack.fromSku(sku).isPresent();
+        if (ready && !custom)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"增量包报价已更新，请刷新后选择充值金额");
+        if (!ready && custom)
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"自定义增量包暂未开放");
+    }
 
     boolean schemaReady() {
         if (!(ledger instanceof JdbcFencedCreditsLedger fenced) || !fenced.hasMembershipPeriods()) return false;
@@ -46,7 +68,7 @@ final class MemberPackOrders {
     }
 
     Quote quote(String owner, Duration window) {
-        if (owner == null || !(ledger instanceof JdbcFencedCreditsLedger)) return null;
+        if (owner == null || !(ledger instanceof JdbcFencedCreditsLedger fenced)) return null;
         return db.query("""
             SELECT invoice_ref, ends_at, CURRENT_TIMESTAMP(6) AS checked_at
             FROM membership_period WHERE owner_id=? AND starts_at<=CURRENT_TIMESTAMP(6)
@@ -54,7 +76,9 @@ final class MemberPackOrders {
             """, (rs, n) -> {
                 Instant end = rs.getTimestamp("ends_at").toInstant();
                 Instant until = end.minus(window);
-                return new Quote(rs.getString("invoice_ref"), end, until, rs.getTimestamp("checked_at").toInstant().isBefore(until));
+                String invoice = rs.getString("invoice_ref");
+                int remainder = fenced.membershipPeriods().packRemainder(owner,invoice,false);
+                return new Quote(invoice, end, until, rs.getTimestamp("checked_at").toInstant().isBefore(until),remainder);
             }, owner).stream().findFirst().orElse(null);
     }
 
@@ -68,8 +92,15 @@ final class MemberPackOrders {
     }
 
     /** Called inside the order transaction, while the creator row is locked. */
-    void reserve(String owner, String id, String expectedPeriod, Duration window) {
+    void reserve(String owner, String id, String sku, String expectedPeriod, Duration window) {
         Quote quote = requireQuote(owner, expectedPeriod, window);
+        requireCurrentOffer(sku);
+        var custom = com.qingfeng.music.credits.CustomMemberPack.fromSku(sku);
+        if (custom.isPresent()) {
+            int remainder = ((JdbcFencedCreditsLedger)ledger).membershipPeriods().packRemainder(owner,quote.reference(),true);
+            if (custom.get().quotedRemainder()!=remainder)
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"本期结转余数已变更，请刷新报价后确认");
+        }
         Integer identities = db.queryForObject("""
             SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?)
                  + (SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)
@@ -126,6 +157,15 @@ final class MemberPackOrders {
     void describe(Map<String,Object> view, Map<String,Object> row) {
         if (!isPack(row)) return;
         Instant expires = end(row);
+        var custom = com.qingfeng.music.credits.CustomMemberPack.fromSku((String)row.get("package_id"));
+        if (custom.isPresent()) {
+            long credits = "PAID".equals(row.get("status"))
+                ? db.queryForObject("SELECT receipt_credits FROM membership_pack_payment WHERE order_id=?",Long.class,row.get("id"))
+                : custom.get().quotedCredits();
+            view.put("credits",credits);
+            view.put("creditsExact",Long.toString(credits));
+            view.put("amountExact",custom.get().amount().toPlainString());
+        }
         view.put("topupEndsAt", expires.toString());
         // Older PayPal recovery could clear the marker. The original credit batch retains its booking time.
         boolean late = LATE_RECEIPT.equals(row.get("failure_code"))

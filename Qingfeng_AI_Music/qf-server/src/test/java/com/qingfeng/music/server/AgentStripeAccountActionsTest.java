@@ -40,7 +40,11 @@ class AgentStripeAccountActionsTest {
         when(stripe.orders(new CreatorPrincipal("owner"))).thenReturn(Map.of("orders",List.of(order("s","PAID","2026-03-01"))));
         var result=run("list_orders",Map.of("owner","someone-else","environment","live"));assertEquals(3,result.items().size());assertEquals("s",result.items().get(0).id());
         assertEquals("stripe",result.items().get(0).data().get("provider"));assertEquals(Set.of("airwallex","paypal","stripe"),result.items().stream().map(i->i.data().get("provider")).collect(java.util.stream.Collectors.toSet()));
-        assertTrue(result.commands().stream().anyMatch(c->c.text().equals("查询订单 s，渠道 stripe")));
+        var action=result.commands().stream().filter(c->c.label().equals("核对订单 s")).findFirst().orElseThrow();
+        assertEquals("action",action.kind());
+        var payload=new tools.jackson.databind.ObjectMapper().readTree(action.text());
+        assertEquals("get_order",payload.path("action").asString());
+        assertEquals("stripe",payload.path("args").path("provider").asString());
         verify(stripe).orders(new CreatorPrincipal("owner"));verify(payments).orders(new CreatorPrincipal("owner"));verify(paypal).orders("owner");
         verifyNoInteractions(credits,db);
     }

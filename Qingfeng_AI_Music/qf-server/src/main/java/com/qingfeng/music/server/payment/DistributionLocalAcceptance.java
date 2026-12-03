@@ -71,7 +71,8 @@ public final class DistributionLocalAcceptance implements AutoCloseable, Distrib
                     "db/distribution/V1__orders_and_payments.sql", "db/distribution/V2__operations_workbench.sql",
                     "db/distribution/V3__channel_management.sql", "db/distribution/V4__checkout_attempts.sql",
                     "db/distribution/V5__review_and_delivery_details.sql",
-                    "db/distribution/V6__channel_refunds_and_payment_checks.sql", "db/distribution/V7__cover_sources.sql");
+                    "db/distribution/V6__channel_refunds_and_payment_checks.sql", "db/distribution/V7__cover_sources.sql",
+                    "db/distribution/V8__wechat_qr_checkout.sql");
             new ResourceDatabasePopulator(scripts.stream().map(ClassPathResource::new).toArray(ClassPathResource[]::new)).execute(source);
             var tx = new TransactionTemplate(new DataSourceTransactionManager(source));
             var defaults = DistributionService.previewCatalog();

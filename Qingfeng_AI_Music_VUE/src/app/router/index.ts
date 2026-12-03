@@ -60,6 +60,12 @@ export const router = createRouter({
 })
 
 router.beforeEach(to => {
+  if (to.name === 'recharge' && (to.query.stripe_session_id !== undefined || to.query.stripe_cancelled !== undefined)) {
+    const { stripe_session_id, stripe_cancelled, ...query } = to.query
+    if (stripe_session_id !== undefined) query.checkout_session_id ??= stripe_session_id
+    if (stripe_cancelled !== undefined) query.checkout_cancelled ??= stripe_cancelled
+    return { path: to.path, query, hash: to.hash, replace: true }
+  }
   if (to.name === 'identity' && (to.hash === '#payment-orders' || to.query.paypal_order !== undefined || to.query.paypal_cancel !== undefined)) {
     return { name: 'account-orders', query: to.query, replace: true }
   }

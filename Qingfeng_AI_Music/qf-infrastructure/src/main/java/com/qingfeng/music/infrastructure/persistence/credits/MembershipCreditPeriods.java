@@ -50,6 +50,9 @@ public final class MembershipCreditPeriods {
             """, PERIOD, owner).stream().findFirst();
     }
 
+    public boolean customPacksInstalled() { return ledger.packCarry.installed(); }
+    public int packRemainder(String owner, String invoice, boolean lock) { return ledger.packCarry.remainder(owner,invoice,lock); }
+
     public void open(String owner, Period period) {
         ledger.write(owner, () -> {
             List<Period> existing = db.query("""
@@ -108,19 +111,31 @@ public final class MembershipCreditPeriods {
         if (amount <= 0) throw new IllegalArgumentException("Invalid member pack credits");
         String reference = "payment:" + order;
         ledger.write(owner, () -> {
-            if (db.queryForList("""
-                SELECT id FROM payment_order WHERE id=? AND creator_id=? AND topup_period_ref=? AND credits=?
+            var orders = db.queryForList("""
+                SELECT * FROM payment_order WHERE id=? AND creator_id=? AND topup_period_ref=? AND credits=?
                 FOR UPDATE
-                """, order, owner, invoice, amount).size() != 1)
+                """, order, owner, invoice, amount);
+            if (orders.size() != 1)
                 throw new IllegalStateException("Member pack payment snapshot mismatch");
+            var snapshot = orders.get(0);
+            var custom = com.qingfeng.music.credits.CustomMemberPack.fromSku((String)snapshot.get("package_id"));
+            long base = amount;
+            if (custom.isPresent()) {
+                var p = custom.get();
+                if (p.quotedCredits() != amount || !"USD".equals(snapshot.get("currency"))
+                        || p.amount().compareTo((java.math.BigDecimal)snapshot.get("amount")) != 0)
+                    throw new IllegalStateException("Custom member pack price mismatch");
+                base = p.cents() / com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT;
+            }
             var existing = db.queryForList("SELECT owner_id,membership_period_ref,source_type,original FROM p0_credit_batch WHERE reference=? FOR UPDATE", reference);
             if (existing.isEmpty()) {
-                ledger.insertPeriodCredit(owner, invoice, "TOPUP", order, amount, reference);
+                ledger.insertPeriodCredit(owner, invoice, "TOPUP", order, base, reference);
+                if (custom.isPresent()) ledger.packCarry.register(owner,invoice,order,custom.get().cents());
                 return;
             }
             var row = existing.get(0);
             if (!owner.equals(row.get("owner_id")) || !invoice.equals(row.get("membership_period_ref"))
-                || !"TOPUP".equals(row.get("source_type")) || amount != ((Number)row.get("original")).longValue())
+                || !"TOPUP".equals(row.get("source_type")) || base != ((Number)row.get("original")).longValue())
                 throw new IllegalStateException("Conflicting paid member pack");
         });
     }

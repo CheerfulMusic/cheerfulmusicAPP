@@ -260,6 +260,43 @@ class DistributionPaymentHttpTest {
         return b.array();
     }
 
+    @Test void addressFreeWalletUsesBoundIntentForRepeatCallbacksAndRefunds() throws Exception {
+        var creator = creator(true);
+        String orderId = create(creator), order = ORDERS + "/" + orderId, reference = "dist_" + orderId;
+        var checkout = ok(post(creator, order + "/checkout?wechatQr=true", null));
+        assertEquals("weixin://wxpay/bizpayurl?pr=" + reference, checkout.path("wechatQrData").asString());
+        assertTrue(checkout.path("checkoutUrl").isNull());
+        assertEquals(checkout.path("wechatQrData"), ok(post(creator, order + "/checkout", null)).path("wechatQrData"));
+
+        stripe.qrState(reference, "processing");
+        assertEquals(409, post(creator, order + "/cancel-payment", null).statusCode());
+        stripe.qrState(reference, "succeeded");
+        String eventId = "evt_" + UUID.randomUUID().toString().replace("-", "");
+        String signed = json.writeValueAsString(Map.of("id", eventId, "object", "event", "api_version", "2025-03-31.basil",
+                "livemode", false, "type", "payment_intent.succeeded", "data", Map.of("object",
+                        Map.of("id", stripe.intentId(reference), "metadata", Map.of("distribution_wechat_qr", reference)))));
+        ok(signedCallback(signed));
+        assertTrue(settlement.processNextEvent());
+        var paid = ok(get(creator.http(), order));
+        assertEquals("PAID", paid.path("payment").asString());
+        ok(signedCallback(signed));
+        assertEquals(paid.path("revision"), ok(get(creator.http(), order)).path("revision"));
+
+        String refund = "re_" + UUID.randomUUID().toString().replace("-", "");
+        stripe.setRefund(refund, reference, 2000, "succeeded");
+        notifyAndProcess("refund.updated", refund);
+        assertEquals("PARTIALLY_REFUNDED", payment(loginStaff(), orderId).path("refundStatus").asString());
+
+        String cancelOrder = ORDERS + "/" + create(creator);
+        ok(post(creator, cancelOrder + "/checkout?wechatQr=true", null));
+        assertEquals("CANCELLED", ok(post(creator, cancelOrder + "/cancel-payment", null)).path("payment").asString());
+        String old = ORDERS + "/" + create(creator);
+        var hosted = ok(post(creator, old + "/checkout", null));
+        var resume = ok(post(creator, old + "/checkout?wechatQr=true", null));
+        assertEquals(hosted.path("checkoutUrl"), resume.path("checkoutUrl"));
+        assertTrue(resume.path("wechatQrData").isNull());
+    }
+
     @Test void expiresAnExistingLegacyCheckoutBeforeCancelingItsRelease() throws Exception {
         var creator = creator(true);
         String path = ORDERS + "/" + create(creator);
@@ -367,7 +404,8 @@ class DistributionPaymentHttpTest {
                         new ClassPathResource("db/distribution/V4__checkout_attempts.sql"),
                         new ClassPathResource("db/distribution/V5__review_and_delivery_details.sql"),
                         new ClassPathResource("db/distribution/V6__channel_refunds_and_payment_checks.sql"),
-                        new ClassPathResource("db/distribution/V7__cover_sources.sql")).execute(source);
+                        new ClassPathResource("db/distribution/V7__cover_sources.sql"),
+                        new ClassPathResource("db/distribution/V8__wechat_qr_checkout.sql")).execute(source);
             };
         }
     }
@@ -376,6 +414,8 @@ class DistributionPaymentHttpTest {
         private final ObjectMapper json = new ObjectMapper();
         private final Map<String, String> sessions = new ConcurrentHashMap<>();
         private final Map<String, String> refunds = new ConcurrentHashMap<>();
+        final Map<String, Map<String, String>> qrForms = new ConcurrentHashMap<>();
+        final Map<String, String> qrIntents = new ConcurrentHashMap<>();
         final Map<String, String> created = new ConcurrentHashMap<>();
         final Map<String, Map<String, String>> attempts = new ConcurrentHashMap<>();
 
@@ -388,6 +428,16 @@ class DistributionPaymentHttpTest {
                 String path = request.uri().getPath();
                 String body;
                 if (path.equals("/v1/account")) body = json.writeValueAsString(Map.of("id", ACCOUNT, "country", "GB", "charges_enabled", true));
+                else if (path.equals("/v1/payment_intents") && request.method().equals("POST")) body = createQr(request);
+                else if (path.startsWith("/v1/payment_intents/")) {
+                    String id = path.split("/")[3];
+                    if (path.endsWith("/cancel")) {
+                        assertEquals("distribution-qr-cancel:" + id, request.headers().firstValue("Idempotency-Key").orElseThrow());
+                        String reference = json.readTree(qrIntents.get(id)).path("metadata").path("distribution_wechat_qr").asString();
+                        qrState(reference, "canceled");
+                    }
+                    body = qrIntents.get(id);
+                }
                 else if (path.equals("/v1/checkout/sessions") && request.method().equals("POST")) body = createSession(request);
                 else if (path.endsWith("/expire") && path.startsWith("/v1/checkout/sessions/")) {
                     String id = path.split("/")[4].substring(3);
@@ -411,12 +461,40 @@ class DistributionPaymentHttpTest {
             return http;
         }
 
-        private String createSession(HttpRequest request) throws Exception {
+        private String createQr(HttpRequest request) throws Exception {
+            var form = fields(request);
+            String reference = form.get("metadata[distribution_wechat_qr]");
+            assertEquals("distribution-wechat-qr:" + reference, request.headers().firstValue("Idempotency-Key").orElseThrow());
+            assertEquals(Map.of("amount", "12500", "currency", "cny", "payment_method_types[0]", "wechat_pay",
+                    "payment_method_data[type]", "wechat_pay", "confirm", "true", "payment_method_options[wechat_pay][client]", "web",
+                    "metadata[distribution_wechat_qr]", reference), form);
+            if (qrForms.putIfAbsent(reference, Map.copyOf(form)) == null) qrState(reference, "requires_action");
+            return qrIntents.get(intentId(reference));
+        }
+
+        void qrState(String reference, String status) {
+            String id = intentId(reference);
+            long amount = Long.parseLong(qrForms.get(reference).get("amount"));
+            qrIntents.put(id, json.writeValueAsString(Map.ofEntries(Map.entry("id", id), Map.entry("object", "payment_intent"),
+                    Map.entry("status", status), Map.entry("livemode", false),
+                    Map.entry("metadata", Map.of("distribution_wechat_qr", reference)), Map.entry("amount", amount),
+                    Map.entry("amount_received", "succeeded".equals(status) ? amount : 0),
+                    Map.entry("currency", "cny"), Map.entry("payment_method_types", List.of("wechat_pay")),
+                    Map.entry("next_action", Map.of("type", "wechat_pay_display_qr_code",
+                            "wechat_pay_display_qr_code", Map.of("data", "weixin://wxpay/bizpayurl?pr=" + reference))))));
+        }
+
+        private static Map<String, String> fields(HttpRequest request) throws Exception {
             var form = new HashMap<String, String>();
             for (String entry : formBody(request).split("&")) {
                 var parts = entry.split("=", 2);
                 form.put(URLDecoder.decode(parts[0], StandardCharsets.UTF_8), URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
             }
+            return form;
+        }
+
+        private String createSession(HttpRequest request) throws Exception {
+            var form = fields(request);
             String ref = form.get("client_reference_id");
             if (ref.startsWith("distpay_")) {
                 String id = ref.substring(8);

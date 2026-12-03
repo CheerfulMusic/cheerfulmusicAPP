@@ -1,4 +1,8 @@
 # Private server configuration only. Keep enabled=false until both routes and the Logto HTTP connector are ready.
+# Deployment: use this schema in a private sms-bridge.properties, loaded by production.properties.example.
+# A custom service using an explicit Spring config list must include its private file on every API instance.
+# Before accepting traffic, inspect /api/public/auth/native/status in an admitted HTTPS session:
+# phoneEnabled must be true and phoneAllowedRegions must match the approved regions on every instance.
 # Delivery also requires qingfeng.auth.logto.phone-enabled=true; international delivery additionally requires
 # qingfeng.auth.logto.phone-international-enabled=true. Hosted Logto requests cannot bypass these flags.
 # Logto HTTP SMS connector: endpoint=https://cheerfulmusic.com/api/public/auth/sms/deliver

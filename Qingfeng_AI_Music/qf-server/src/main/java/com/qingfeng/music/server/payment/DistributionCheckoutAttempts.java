@@ -57,12 +57,16 @@ public final class DistributionCheckoutAttempts {
     public record Attempt(String id, String method, String currency, long amountMinor, String status,
                           String actualMethod, Map<String, Integer> platformAmounts) {}
     public record Checkout(DistributionOrder order, Attempt attempt, List<Option> options, String checkoutUrl,
-                           boolean captureReady) {}
+                           boolean captureReady, String wechatQrData) {
+        Checkout(DistributionOrder order, Attempt attempt, List<Option> options, String checkoutUrl, boolean captureReady) {
+            this(order, attempt, options, checkoutUrl, captureReady, null);
+        }
+    }
 
     private record Scope(String provider, String merchant, String environment) {}
     private record Row(String id, String orderId, String owner, Method method, Scope scope, String currency, long amount,
                        String status, String remote, String transaction, Instant created, Instant captureStarted,
-                       String actualMethod, String platformAmounts) {}
+                       String actualMethod, String platformAmounts, boolean wechatQr) {}
     private record Parent(String status, String legacySession, String activeId, String failure) {}
 
     DistributionCheckoutAttempts(JdbcTemplate db, TransactionTemplate tx, DistributionService releases,
@@ -138,6 +142,10 @@ public final class DistributionCheckoutAttempts {
     }
 
     public Checkout checkout(String owner, String id, String methodName, long expectedAmount) {
+        return checkout(owner, id, methodName, expectedAmount, false);
+    }
+
+    public Checkout checkout(String owner, String id, String methodName, long expectedAmount, boolean wechatQr) {
         var method = method(methodName);
         payments.requirePilotOwner(owner);
         if (payments.singleOrderPilot() && (!payments.pilotMethod(method) || !payments.pilotOrder(owner, id)))
@@ -145,14 +153,14 @@ public final class DistributionCheckoutAttempts {
         payments.requireVerifiedIdentity(owner);
         var current = releases.get(owner, id);
         if (current.payment() != DistributionOrder.Payment.PENDING) return view(owner, id, null, false);
-        var attempt = tx.execute(transaction -> reserve(owner, id, method, expectedAmount));
+        var attempt = tx.execute(transaction -> reserve(owner, id, method, expectedAmount, wechatQr));
         if (attempt == null) {
             if (active(owner, id) != null || releases.get(owner, id).payment() != DistributionOrder.Payment.PENDING)
                 return view(owner, id, null, false);
             if (method != Method.WECHAT_PAY || current.totalMinor() != expectedAmount)
                 throw conflict("请先核对原微信支付记录。");
-            var old = payments.checkout(owner, id);
-            return new Checkout(old.order(), null, optionsFor(owner, old.order().platforms()), old.checkoutUrl(), false);
+            var old = payments.checkout(owner, id, wechatQr);
+            return new Checkout(old.order(), null, optionsFor(owner, old.order().platforms()), old.checkoutUrl(), false, old.wechatQrData());
         }
         if ("CAPTURING".equals(attempt.status())) {
             checkLinked(attempt);
@@ -167,7 +175,7 @@ public final class DistributionCheckoutAttempts {
         }
     }
 
-    private Row reserve(String owner, String id, Method method, long expectedAmount) {
+    private Row reserve(String owner, String id, Method method, long expectedAmount, boolean wechatQr) {
         var parent = lock(owner, id);
         if (!"PENDING".equals(parent.status())) return null;
         if (parent.activeId() == null) {
@@ -196,10 +204,10 @@ public final class DistributionCheckoutAttempts {
         String attempt = UUID.randomUUID().toString().replace("-", "");
         db.update("""
                 INSERT INTO distribution_payment_attempt
-                (id,order_id,method,provider,merchant,environment,currency,amount_minor,platform_amounts,status,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,'CREATING',CURRENT_TIMESTAMP(6))
+                (id,order_id,method,provider,merchant,environment,currency,amount_minor,platform_amounts,wechat_qr,status,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'CREATING',CURRENT_TIMESTAMP(6))
                 """, attempt, id, method.name(), scope.provider(), scope.merchant(), scope.environment(), quote.currency(),
-                quote.amountMinor(), json.writeValueAsString(quote.platformAmounts()));
+                quote.amountMinor(), json.writeValueAsString(quote.platformAmounts()), method == Method.WECHAT_PAY && wechatQr);
         db.update("""
                 UPDATE distribution_payment SET active_attempt_id=?, provider=?, merchant=?, environment=?, currency=?,
                 amount_minor=?, failure_code=NULL WHERE order_id=?
@@ -208,6 +216,13 @@ public final class DistributionCheckoutAttempts {
     }
 
     private Checkout openStripe(Row row) {
+        if (row.wechatQr()) {
+            var intent = row.remote() == null ? stripe.createDistributionWeChatQr(STRIPE_PREFIX + row.id(), row.amount(), row.currency())
+                    : stripe.retrievePaymentIntent(row.remote());
+            var qr = verifyQr(row, intent);
+            applyQr(row, qr);
+            return view(row.owner(), row.orderId(), row.id(), null, false, qr.qrData());
+        }
         JsonNode session = row.remote() == null
                 ? stripe.createDistributionAttempt(row.orderId(), STRIPE_PREFIX + row.id(), row.amount(), row.currency(),
                         row.method() == Method.WECHAT_PAY ? "wechat_pay" : "card")
@@ -305,6 +320,14 @@ public final class DistributionCheckoutAttempts {
                     checked(attemptId, "CHECKOUT", "CLOSED", "USER_CLOSED");
                 });
             }
+        } else if (row.wechatQr()) {
+            var qr = verifyQr(row, stripe.retrievePaymentIntent(row.remote()));
+            if (qr.state() == WeChatQrPayment.State.OPEN) {
+                try { stripe.cancelWeChatQr(qr.id()); }
+                catch (StripeCheckoutGateway.StripeRemoteException ignored) { /* Check for concurrent confirmation. */ }
+                qr = verifyQr(row, stripe.retrievePaymentIntent(row.remote()));
+            }
+            applyQr(row, qr);
         } else {
             var session = stripe.retrieveSession(row.remote());
             stripeResult(row, session, "");
@@ -341,11 +364,34 @@ public final class DistributionCheckoutAttempts {
         try {
             requireScope(row);
             String result = row.method() == Method.PAYPAL ? paypalResult(row, paypal.gateway().retrieve(row.remote()))
+                    : row.wechatQr() ? applyQr(row, verifyQr(row, stripe.retrievePaymentIntent(row.remote())))
                     : stripeResult(row, stripe.retrieveSession(row.remote()), "");
             checked(row.id(), "RECONCILE", result, failureCode(result));
         } catch (RuntimeException ignored) {
             checked(row.id(), "RECONCILE", "UNVERIFIED", "PROVIDER_CHECK_UNAVAILABLE");
         }
+    }
+
+    private WeChatQrPayment verifyQr(Row row, JsonNode intent) {
+        requireScope(row);
+        if (!row.wechatQr() || row.method() != Method.WECHAT_PAY) throw mismatch();
+        return WeChatQrPayment.verify(intent, row.remote(), STRIPE_PREFIX + row.id(), row.amount(), row.currency(), stripe.isLive());
+    }
+
+    private String applyQr(Row row, WeChatQrPayment qr) {
+        String state = qr.state() == WeChatQrPayment.State.PROCESSING ? "CAPTURING" : qr.state().name();
+        boolean paid = qr.state() == WeChatQrPayment.State.PAID;
+        apply(row, qr.id(), paid ? qr.id() : null, state, paid ? Method.WECHAT_PAY.name() : null);
+        return state;
+    }
+
+    StripePaymentService.Resolution qrEvent(JsonNode intent, String reference) {
+        var row = byReference(reference, STRIPE_PREFIX);
+        var qr = verifyQr(row, intent);
+        return new StripePaymentService.Resolution(true, "distribution-wallet:" + qr.id() + ":" + qr.state(), () -> {
+            String state = applyQr(row, qr);
+            checked(row.id(), "WEBHOOK", state, failureCode(state));
+        }, row.owner(), qr.state() == WeChatQrPayment.State.OPEN || qr.state() == WeChatQrPayment.State.PROCESSING);
     }
 
     StripePaymentService.Resolution stripeEvent(String kind, JsonNode session, String reference) {
@@ -384,7 +430,7 @@ public final class DistributionCheckoutAttempts {
         requireScope(row);
         String reference = STRIPE_PREFIX + row.id();
         String remote = s.path("id").asString("");
-        if (row.method() == Method.PAYPAL || !remote.matches("cs_[A-Za-z0-9_]{1,124}")
+        if (row.wechatQr() || row.method() == Method.PAYPAL || !remote.matches("cs_[A-Za-z0-9_]{1,124}")
                 || !reference.equals(s.path("client_reference_id").asString(""))
                 || !reference.equals(s.path("metadata").path("order_id").asString(""))
                 || !row.currency().equalsIgnoreCase(s.path("currency").asString(""))
@@ -524,6 +570,10 @@ public final class DistributionCheckoutAttempts {
     }
 
     private Checkout view(String owner, String id, String expectedAttempt, String url, boolean captureReady) {
+        return view(owner, id, expectedAttempt, url, captureReady, null);
+    }
+
+    private Checkout view(String owner, String id, String expectedAttempt, String url, boolean captureReady, String qrData) {
         var order = releases.get(owner, id);
         var attempt = active(owner, id);
         boolean canResume = attempt != null && attempt.id().equals(expectedAttempt) && "OPEN".equals(attempt.status())
@@ -533,7 +583,7 @@ public final class DistributionCheckoutAttempts {
             options = List.of(quote(order.platforms(), Method.WECHAT_PAY));
         }
         return new Checkout(order, attempt == null ? null : viewAttempt(attempt), options,
-                canResume ? url : null, canResume && captureReady);
+                canResume ? url : null, canResume && captureReady, canResume ? qrData : null);
     }
 
     private Attempt viewAttempt(Row row) {
@@ -576,7 +626,7 @@ public final class DistributionCheckoutAttempts {
                 Method.valueOf(rs.getString("method")), new Scope(rs.getString("provider"), rs.getString("merchant"),
                 rs.getString("environment")), rs.getString("currency"), rs.getLong("amount_minor"), rs.getString("status"),
                 rs.getString("remote_id"), rs.getString("transaction_id"), rs.getTimestamp("created_at").toInstant(),
-                capture == null ? null : capture.toInstant(), rs.getString("actual_method"), rs.getString("platform_amounts"));
+                capture == null ? null : capture.toInstant(), rs.getString("actual_method"), rs.getString("platform_amounts"), rs.getBoolean("wechat_qr"));
     }
 
     private Scope scope(Method method) {

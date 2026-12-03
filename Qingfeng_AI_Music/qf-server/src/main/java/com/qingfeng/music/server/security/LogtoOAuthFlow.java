@@ -27,6 +27,7 @@ import org.springframework.security.web.context.NullSecurityContextRepository;
 public final class LogtoOAuthFlow {
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(LogtoOAuthFlow.class);
     public static final String CALLBACK="/api/public/auth/logto/callback";
+    private static final String SELF_HOSTED_ISSUER="https://id.cheerfulmusic.com/oidc";
     private static final String CONTEXT=LogtoOAuthFlow.class.getName()+".request";
     private static final String CREATOR="creator",TOKEN="token_hash",CREATED="started";
     private static final Pattern EMAIL=Pattern.compile("^[^\\s@\\p{Cntrl}]+@[^\\s@\\p{Cntrl}]+\\.[^\\s@\\p{Cntrl}]+$");
@@ -57,7 +58,8 @@ public final class LogtoOAuthFlow {
     private static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri,LogtoSubjectBridge bridge){
         URI url=URI.create(issuer);
         boolean localIssuer="http".equals(url.getScheme())&&Set.of("localhost","127.0.0.1").contains(url.getHost())&&url.getPort()==3001;
-        boolean productionIssuer="https".equals(url.getScheme())&&"auth.cheerfulmusic.com".equals(url.getHost())&&url.getPort()==-1;
+        boolean productionIssuer=SELF_HOSTED_ISSUER.equals(issuer) ||
+            ("https".equals(url.getScheme())&&"auth.cheerfulmusic.com".equals(url.getHost())&&url.getPort()==-1);
         boolean migrationIssuer=bridge!=null && bridge.explicitlyTrusts(issuer);
         if(!(localIssuer||productionIssuer||migrationIssuer)||!"/oidc".equals(url.getPath())||url.getQuery()!=null||url.getFragment()!=null||url.getUserInfo()!=null)
             throw new IllegalStateException("Invalid Logto issuer");

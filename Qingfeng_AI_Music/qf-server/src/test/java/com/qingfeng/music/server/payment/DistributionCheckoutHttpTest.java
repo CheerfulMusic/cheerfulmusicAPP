@@ -232,6 +232,49 @@ class DistributionCheckoutHttpTest {
                 "requestKey", UUID.randomUUID().toString(), "termsVersion", DistributionService.SERVICE_AGREEMENT);
     }
 
+    @Test void walletAttemptRetainsItsQrUntilConfirmedClosureAndSettlesOnceUnderTheChosenMethod() throws Exception {
+        var owner = creator();
+        String order = create(owner);
+        String checkout = order + "/checkout?wechatQr=true";
+        var wechat = choice("WECHAT_PAY", 12500);
+        var first = ok(post(owner, checkout, wechat));
+        String attempt = first.path("attempt").path("id").asString();
+        String ref = "distpay_" + attempt;
+        assertEquals("weixin://wxpay/bizpayurl?pr=" + ref, first.path("wechatQrData").asString());
+        assertTrue(first.path("checkoutUrl").isNull());
+        assertEquals(first.path("wechatQrData"), ok(post(owner, checkout, wechat)).path("wechatQrData"));
+        assertEquals(409, post(owner, checkout, choice("CARD", 1700)).statusCode());
+
+        stripe.qrState(ref, "processing");
+        assertTrue(ok(post(owner, checkout, wechat)).path("wechatQrData").isNull());
+        assertEquals(409, post(owner, order + "/cancel-payment", null).statusCode());
+        stripe.qrState(ref, "succeeded");
+        // Even when the browser closes, the signed event must settle the attempt.
+        String event = json.writeValueAsString(Map.of("id", "evt_" + compactId(), "object", "event",
+                "api_version", "2025-03-31.basil", "livemode", false, "type", "payment_intent.succeeded",
+                "data", Map.of("object", Map.of("id", stripe.intentId(ref), "metadata", Map.of("distribution_wechat_qr", ref)))));
+        String signature = StripeCheckoutGatewayTest.signature(event, "whsec_isolated_distribution", Instant.now().getEpochSecond());
+        var callback = HttpRequest.newBuilder(uri("/api/public/stripe/webhook")).header("Stripe-Signature", signature)
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(event)).build();
+        var client = HttpClient.newHttpClient();
+        ok(client.send(callback, HttpResponse.BodyHandlers.ofString()));
+        assertTrue(stripeService.processNextEvent());
+        ok(client.send(callback, HttpResponse.BodyHandlers.ofString()));
+        var paid = ok(get(owner.client(), order + "/payment"));
+        assertEquals("PAID", paid.path("order").path("payment").asString());
+        assertEquals(2, paid.path("order").path("events").size());
+        assertEquals("WECHAT_PAY", paid.path("attempt").path("actualMethod").asString());
+        assertTrue(paid.path("wechatQrData").isNull());
+
+        String second = create(owner);
+        var active = ok(post(owner, second + "/checkout?wechatQr=true", wechat)).path("attempt").path("id").asString();
+        var closed = ok(post(owner, second + "/checkout/close", Map.of("attemptId", active)));
+        assertEquals("CLOSED", closed.path("attempt").path("status").asString());
+        var card = ok(post(owner, second + "/checkout?wechatQr=true", choice("CARD", 1700)));
+        assertTrue(card.path("checkoutUrl").asString().startsWith("https://checkout.stripe.com/"));
+        assertTrue(card.path("wechatQrData").isNull());
+    }
+
     @Test void quotesAndSettlesEachStripeMethodAndRecordsTheWalletActuallyUsed() throws Exception {
         var creator = creator();
         var catalog = ok(get(creator.client(), "/api/app/distribution/catalog"));
