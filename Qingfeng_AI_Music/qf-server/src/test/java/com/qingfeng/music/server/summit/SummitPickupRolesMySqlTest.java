@@ -176,7 +176,25 @@ class SummitPickupRolesMySqlTest extends SummitRewardsMySqlTest {
             var awards = service(worker.jdbc());
             awards.musicCompleted(owner.task());
             awards.musicCompleted(other.task());
-            var firstApi = service(apiA.jdbc());
+            var firstLocked = new CountDownLatch(1);
+            var releaseFirst = new CountDownLatch(1);
+            var firstConnection = new JdbcTemplate(apiA.jdbc().getDataSource()) {
+                @Override
+                public <T> List<T> query(String sql, RowMapper<T> mapper, Object... args) {
+                    var rows = super.query(sql, mapper, args);
+                    if (sql.equals("SELECT * FROM summit_reward WHERE creator_id=? FOR UPDATE")) {
+                        firstLocked.countDown();
+                        try {
+                            assertTrue(releaseFirst.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(interrupted);
+                        }
+                    }
+                    return rows;
+                }
+            };
+            var firstApi = service(firstConnection);
             var secondApi = service(apiB.jdbc());
             var otherCode = secondApi.issueCode(other.owner());
             var otherBefore = creatorRows(other);
@@ -184,31 +202,29 @@ class SummitPickupRolesMySqlTest extends SummitRewardsMySqlTest {
             String rewardId = firstApi.status(owner.owner(), null).id();
             String otherRewardId = secondApi.status(other.owner(), null).id();
             var pool = Executors.newFixedThreadPool(2);
-            var start = new CountDownLatch(1);
             try {
-                var one = pool.submit(() -> {
-                    assertTrue(start.await(10, TimeUnit.SECONDS));
-                    return firstApi.issueCode(owner.owner()).code();
-                });
-                var two = pool.submit(() -> {
-                    assertTrue(start.await(10, TimeUnit.SECONDS));
-                    return secondApi.issueCode(owner.owner()).code();
-                });
-                start.countDown();
+                var one = pool.submit(() -> firstApi.issueCode(owner.owner()).code());
+                assertTrue(firstLocked.await(10, TimeUnit.SECONDS));
+                var two = pool.submit(() -> secondApi.issueCode(owner.owner()).code());
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                boolean waiting = false;
+                while (System.nanoTime() < deadline) {
+                    waiting = db.queryForObject("""
+                            SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+                            JOIN performance_schema.threads t ON t.THREAD_ID=w.REQUESTING_THREAD_ID
+                            WHERE t.PROCESSLIST_USER=?
+                            """, Long.class, apiB.name()) > 0;
+                    if (waiting) break;
+                    Thread.sleep(10);
+                }
+                assertTrue(waiting, "The second issuance must wait for the first API's reward lock");
+                releaseFirst.countDown();
                 String firstCode = one.get(15, TimeUnit.SECONDS);
                 String secondCode = two.get(15, TimeUnit.SECONDS);
                 assertNotEquals(firstCode, secondCode);
-                var activeCodes = new ArrayList<String>();
-                for (String code : List.of(firstCode, secondCode)) {
-                    try {
-                        assertEquals(rewardId, firstApi.inspect("rotation-staff", code).id());
-                        activeCodes.add(code);
-                    } catch (DomainException failure) {
-                        assertEquals("SUMMIT_CODE_INVALID", failure.code());
-                    }
-                }
-                assertEquals(1, activeCodes.size());
-                String liveCode = activeCodes.get(0);
+                domain("SUMMIT_CODE_INVALID", () -> firstApi.inspect("rotation-staff", firstCode));
+                assertEquals(rewardId, secondApi.inspect("rotation-staff", secondCode).id());
+                String liveCode = secondCode;
                 domain("SUMMIT_CODE_INVALID", () -> secondApi.redeem("rotation-staff", otherRewardId,
                         liveCode, UUID.randomUUID().toString()));
                 assertEquals(otherBefore, creatorRows(other));
@@ -220,6 +236,7 @@ class SummitPickupRolesMySqlTest extends SummitRewardsMySqlTest {
                 assertEquals(inventoryBefore, db.queryForMap("SELECT * FROM summit_reward_campaign"));
                 assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM summit_reward WHERE claimed_at IS NOT NULL", Integer.class));
             } finally {
+                releaseFirst.countDown();
                 pool.shutdownNow();
                 assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
             }
