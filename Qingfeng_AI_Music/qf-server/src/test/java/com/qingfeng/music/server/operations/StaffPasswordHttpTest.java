@@ -91,6 +91,8 @@ class StaffPasswordHttpTest {
         var editor = browser();
         assertEquals("/", URI.create(login(editor, "editor@company.example", initialPassword)).getPath());
         var editorSession = json(get(editor, SESSION));
+        String editorCsrf = editorSession.path("csrfToken").asText();
+        assertEquals(200, change(editor, "POST", "/api/admin/session/activity", Map.of(), editorCsrf).statusCode());
         assertEquals("Restricted editor", editorSession.path("employee").path("name").asText());
         assertEquals(200, get(editor, "/api/admin/placements").statusCode());
         assertEquals(403, get(editor, ACCESS).statusCode());
@@ -102,13 +104,16 @@ class StaffPasswordHttpTest {
                 "roles", List.of(), "direct", List.of("CONTENT_VIEW"), "newPassword", replacementPassword);
         json(change(admin, "PUT", edit, reset, csrf));
         assertEquals(401, get(editor, SESSION).statusCode());
+        assertEquals(401, change(editor, "POST", "/api/admin/session/activity", Map.of(), editorCsrf).statusCode());
         assertTrue(login(browser(), "editor@company.example", initialPassword).endsWith("?error=true"));
         var reauthenticated = browser();
         assertEquals("/", URI.create(login(reauthenticated, "editor@company.example", replacementPassword)).getPath());
+        String renewedCsrf = json(get(reauthenticated, SESSION)).path("csrfToken").asText();
 
         json(change(admin, "PUT", edit, Map.of("name", "Restricted editor", "active", false,
                 "revision", 1, "roles", List.of(), "direct", List.of()), csrf));
         assertEquals(401, get(reauthenticated, SESSION).statusCode());
+        assertEquals(401, change(reauthenticated, "POST", "/api/admin/session/activity", Map.of(), renewedCsrf).statusCode());
         assertTrue(login(browser(), "editor@company.example", replacementPassword).endsWith("?error=true"));
         json(change(admin, "PUT", edit, Map.of("name", "Restricted editor", "active", true,
                 "revision", 2, "roles", List.of(), "direct", List.of("CONTENT_VIEW")), csrf));

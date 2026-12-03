@@ -15,6 +15,8 @@ import ImageReviewView from './ImageReviewView.vue'
 import TextReviewView from './TextReviewView.vue'
 import SummitRewardView from './SummitRewardView.vue'
 import UserEntitlementView from './UserEntitlementView.vue'
+import SessionExpiredDialog from './SessionExpiredDialog.vue'
+import { sessionExpiredEvent, watchSessionActivity } from './session-activity'
 
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
@@ -22,6 +24,10 @@ const client = shallowRef<OperationsClient>(serverClient())
 const employee = ref<Employee>()
 const loading = ref(true)
 const error = ref('')
+const expired = ref(false)
+const resumeError = ref('')
+const resuming = ref(false)
+let stopActivity: (() => void) | undefined
 const hash = ref(location.hash.slice(1))
 const page = computed(() => hash.value.split('?', 1)[0] || 'workspace')
 const query = computed(() => {
@@ -105,13 +111,57 @@ async function load() {
   } finally { loading.value = false }
 }
 async function logout() {
-  try { await client.value.logout(); employee.value = undefined; error.value = '' }
+  try { await client.value.logout(); employee.value = undefined; expired.value = false; error.value = '' }
   catch (cause) { error.value = cause instanceof Error ? cause.message : '退出失败' }
 }
-function sessionExpired() { employee.value = undefined; error.value = '会话已过期，请重新登录' }
+function sessionExpired() {
+  if (employee.value) expired.value = true
+  else error.value = '会话已过期，请重新登录'
+}
 
-onMounted(() => { window.addEventListener('hashchange', syncPage); void load() })
-onUnmounted(() => window.removeEventListener('hashchange', syncPage))
+async function checkSession(active: boolean) {
+  let current: Employee
+  try {
+    current = active && client.value.renewSession ? await client.value.renewSession() : await client.value.session()
+  } catch (cause) {
+    if (!active || !client.value.renewSession || !(cause instanceof RequestError) || cause.status !== 403) throw cause
+    // An expired cookie or a login in another tab can invalidate the old CSRF token.
+    // Check identity and refresh CSRF first; only this harmless heartbeat may be retried.
+    await checkSession(false)
+    current = await client.value.renewSession()
+  }
+  if (employee.value && current.id !== employee.value.id) {
+    sessionExpired()
+    throw new Error('请使用原账号重新登录，以免将编辑内容提交到其他账号。')
+  }
+  return current
+}
+
+async function resumeSession() {
+  resuming.value = true
+  resumeError.value = ''
+  try {
+    employee.value = await checkSession(false)
+    expired.value = false
+    error.value = ''
+  } catch (cause) { resumeError.value = cause instanceof Error ? cause.message : '尚未恢复登录，请重试' }
+  finally { resuming.value = false }
+}
+
+onMounted(() => {
+  window.addEventListener('hashchange', syncPage)
+  window.addEventListener(sessionExpiredEvent, sessionExpired)
+  if (!demo) stopActivity = watchSessionActivity({
+    enabled: () => !!employee.value && !expired.value,
+    renew: () => checkSession(true), check: () => checkSession(false), expired: sessionExpired,
+  })
+  void load()
+})
+onUnmounted(() => {
+  window.removeEventListener('hashchange', syncPage)
+  window.removeEventListener(sessionExpiredEvent, sessionExpired)
+  stopActivity?.()
+})
 </script>
 
 <template>
@@ -125,7 +175,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       <a v-else class="button primary" href="/api/admin/auth/entry">使用员工账号登录 <span aria-hidden="true">→</span></a>
     </section>
   </main>
-  <div v-else class="shell">
+  <div v-else class="shell" :inert="expired">
     <aside class="sidebar">
       <a class="brand" href="#workspace"><span class="wave" aria-hidden="true"><i/><i/><i/><i/><i/></span><span>Cheerful Music<small>运营后台</small></span></a>
       <nav aria-label="后台导航">
@@ -206,4 +256,5 @@ onUnmounted(() => window.removeEventListener('hashchange', syncPage))
       </template>
     </main>
   </div>
+  <SessionExpiredDialog v-if="expired" :loading="resuming" :error="resumeError" @resume="resumeSession" />
 </template>
