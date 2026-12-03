@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import AgentVideoProgress from './AgentVideoProgress.vue'
 import { locale } from '../../../shared/i18n'
-import { resultMediaUrl, resultInviteUrl, sharedDownloadUrl, type AssistantResult, type AgentCommand, type AgentResultItem } from '../model/assistant-result'
+import { featureTarget, resultMediaUrl, resultInviteUrl, sharedDownloadUrl, type AssistantResult, type AgentCommand, type AgentResultItem } from '../model/assistant-result'
 const props = defineProps<{ result: AssistantResult; disabled: boolean; current: boolean }>()
 defineEmits<{ command: [command: AgentCommand] }>()
 function downloadLyrics(item:AgentResultItem){
@@ -77,7 +77,10 @@ function excerptLabel(item: AgentResultItem) {
 const isWorksList = computed(() => props.result.kind === 'works' && (openCommands.value.size > 0 || props.result.items.some(item => typeof item.data.status === 'string' && typeof item.data.createdAt === 'string')))
 const remainingCommands = computed(() => {
   const moved = new Set([...openCommands.value.values()].map(match => match.index))
-  return props.result.commands.filter((_, index) => !moved.has(index))
+  return props.result.commands.filter((command, index) => {
+    const feature = featureTarget(command)?.feature
+    return !moved.has(index) && feature !== 'mv' && feature !== 'mv_image'
+  })
 })
 const copyNotice = ref('')
 async function copyInvite(value: unknown) {

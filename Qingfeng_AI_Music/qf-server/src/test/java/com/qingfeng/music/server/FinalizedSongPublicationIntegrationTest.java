@@ -20,6 +20,8 @@ import java.io.ByteArrayOutputStream;
 import java.util.UUID;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -36,10 +38,11 @@ import static org.mockito.Mockito.when;
 @ActiveProfiles("test")
 @Import(GenerationSubmissionIntegrationTest.Providers.class)
 @Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V61__image_moderation.sql"},
+        statements = "CREATE TABLE membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))",
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:finalized_publication;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.generation.enabled=true", "qingfeng.image-review.enabled=true"
+        "qingfeng.generation.enabled=true", "qingfeng.image-review.enabled=true", "qingfeng.membership.access-enabled=true"
 })
 class FinalizedSongPublicationIntegrationTest {
     @MockitoBean ImageModerationGateway gateway;
@@ -163,8 +166,29 @@ class FinalizedSongPublicationIntegrationTest {
 
     private record Song(String owner, WorkApi.Work work, String revision) {}
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nonmemberCanPublishDirectlyOrAfterFinalizingPrivately(boolean finalizePrivatelyFirst) throws Exception {
+        var song = song();
+        db.update("DELETE FROM membership_period WHERE owner_id=?", song.owner());
+        var asset = recording(song);
+        assertEquals("MEMBERSHIP_REQUIRED", assertThrows(DomainException.class, () ->
+                lyrics.save(song.owner(), song.work().id(), song.work().version(), "Test title", "Edited lyrics")).code());
+        assertThrows(DomainException.class, () -> publications.finalizePrivately(identity.create().creatorId(),
+                song.work().id(), asset.id(), asset.versionNumber(), song.work().version(), "Test title"));
+        if (finalizePrivatelyFirst) {
+            assertEquals("Test title", publications.finalizePrivately(song.owner(), song.work().id(), asset.id(),
+                    asset.versionNumber(), song.work().version(), "Test title").finalizedTitle());
+            assertNull(artists.selection(song.owner(), song.work().id()).song());
+        }
+        var release = publish(song, asset, confirmation(null)).publication().song();
+        assertTrue(release.onDiscover());
+        assertEquals(asset.id(), release.assetId());
+    }
+
     private Song song() {
         String owner = identity.create().creatorId();
+        db.update("INSERT INTO membership_period(owner_id,starts_at,ends_at) VALUES(?,CURRENT_TIMESTAMP,DATEADD(DAY,1,CURRENT_TIMESTAMP))", owner);
         db.update("""
                 INSERT INTO creator_oidc_identity(subject_hash,creator_id,display_name,created_at,updated_at)
                 VALUES(?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)

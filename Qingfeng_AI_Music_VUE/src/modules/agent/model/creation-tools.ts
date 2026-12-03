@@ -2,7 +2,7 @@ import type { CreationAction } from './conversation'
 type BilingualText = readonly [zh: string, en: string]
 
 export interface CreationTool {
-  id: 'inspiration' | 'lyrics' | 'music' | 'vocals' | 'refine' | 'mv' | 'cover'
+  id: 'inspiration' | 'lyrics' | 'music' | 'vocals' | 'refine' | 'cover'
   icon: string
   title: BilingualText
   detail: BilingualText
@@ -12,7 +12,7 @@ export interface CreationTool {
 }
 
 export const creationAction: Partial<Record<CreationTool['id'], CreationAction>> = {
-  refine: 'POLISH_LYRICS', music: 'GENERATE_SONG', mv: 'PREVIEW_MV',
+  refine: 'POLISH_LYRICS', music: 'GENERATE_SONG',
 }
 
 export const creationTools: readonly CreationTool[] = [
@@ -50,13 +50,6 @@ export const creationTools: readonly CreationTool[] = [
     question: ['想怎么修改这首歌的歌词？', 'How would you like to revise the lyrics?'],
     prompt: ['帮我修改当前作品的歌词。', 'Rewrite the lyrics of my current song.'],
     choices: [['加强副歌', 'Strengthen the chorus'], ['让主歌更有画面感', 'Add imagery to the verses'], ['调整押韵', 'Refine the rhymes']],
-  },
-  {
-    id: 'mv', icon: 'play',
-    title: ['MV 制作', 'Create a music video'], detail: ['剧情分镜与动态镜头', 'Bring your song to life'],
-    question: ['想拍什么风格的 MV？', 'What style of music video do you want?'],
-    prompt: ['帮我设计当前歌曲的 MV，先给我分镜方案和费用，等我确认后再生成。', 'Plan a music video for my current song. Show me the storyboard and cost and wait for my approval before generating the video.'],
-    choices: [['剧情短片', 'A short story'], ['舞台现场', 'A live performance'], ['旅行影像', 'A travel film']],
   },
   {
     id: 'cover', icon: 'landscape',

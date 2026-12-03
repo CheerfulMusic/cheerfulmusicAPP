@@ -2,7 +2,7 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {createApp,h,nextTick,reactive,type App} from 'vue'
 import SyncedLyrics from '../src/modules/works/components/SyncedLyrics.vue'
-import { updateMusicMembership } from '../src/shared/identity/music-membership'
+import { musicAccessNotice, resetMusicMembership, updateMusicMembership } from '../src/shared/identity/music-membership'
 import type {PlaybackLyrics} from '../src/modules/works/api/detail'
 const api=vi.hoisted(()=>({get:vi.fn(),sync:vi.fn(),rewrite:vi.fn(),rhyme:vi.fn()}))
 let player:ReturnType<typeof reactive<{current:{id:string}|null;playing:boolean;time:number;seekVersion:number}>>
@@ -29,6 +29,7 @@ it('does not describe a read failure as a song with no lyrics', async () => {
  expect(document.querySelector('.lyric-fetch')?.textContent).toContain('刷新歌词')
 })
 beforeEach(()=>{
+ updateMusicMembership(false)
  vi.useFakeTimers();vi.clearAllMocks();sessionStorage.clear();player=reactive({current:null,playing:false,time:0,seekVersion:0})
  api.get.mockResolvedValue(snapshot());api.sync.mockResolvedValue(snapshot('READY'))
  Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'})
@@ -38,7 +39,17 @@ beforeEach(()=>{
  Object.defineProperty(HTMLElement.prototype,'clientHeight',{configurable:true,get(){return 200}})
  Object.defineProperty(HTMLElement.prototype,'offsetHeight',{configurable:true,get(){return 40}})
 })
-afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';updateMusicMembership(false);vi.restoreAllMocks();vi.useRealTimers()})
+afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';resetMusicMembership();vi.restoreAllMocks();vi.useRealTimers()})
+it('prompts before opening an inline lyric editor for an expired membership',async()=>{
+ api.get.mockResolvedValue(snapshot('READY'))
+ updateMusicMembership(true,null)
+ mount(true);await flush()
+ document.querySelector<HTMLButtonElement>('.lyric-edit-line')!.click();await flush()
+ expect(musicAccessNotice.value).toBe('subscription')
+ expect(document.querySelector('.playback-line-draft')).toBeNull()
+ expect(edit).not.toHaveBeenCalled()
+ expect(api.rewrite).not.toHaveBeenCalled()
+})
 it('shows the lyrics during free preview without submitting a sync job after expiry',async()=>{
  mount();await flush()
  updateMusicMembership(true,null)

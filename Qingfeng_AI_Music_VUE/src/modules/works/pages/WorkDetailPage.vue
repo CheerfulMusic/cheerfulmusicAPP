@@ -163,8 +163,8 @@ const finalizationReplaces = computed(() => finalizationPrevious.value && finali
 function canFinalize(target?: AudioAsset | null) {
   if (!target || !awaitingFinalization(target) || !target.versionNumber || finalizing.value || submitting.value) return false
   const task = songSettings(target, tasks.value)
-  return task?.status === 'SUCCEEDED' || (!target.sectionEdit &&
-    (task?.status === 'SAVING' || (task?.status === 'FAILED' && task.errorCode === 'AUDIO_ARCHIVE_FAILED')))
+  return (task?.status === 'SUCCEEDED' || (!target.sectionEdit &&
+    (task?.status === 'SAVING' || (task?.status === 'FAILED' && task.errorCode === 'AUDIO_ARCHIVE_FAILED'))))
     && (asset.value?.id!==target.id || !unsavedLine.value && !sectionOpen.value && !remake.value)
 }
 function versionTitle(target:AudioAsset) {

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import BrowserDownloadHelp from '../shared/BrowserDownloadHelp.vue'
+import MusicMembershipDialog from '../shared/identity/MusicMembershipDialog.vue'
+import { musicAccessNotice } from '../shared/identity/music-membership'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { platform } from '../platform'
@@ -42,4 +44,5 @@ const publicPreview = computed(() => platform.kind === 'web' && route.name === '
   </BetaAccessGate>
   <AnalyticsConsentBanner />
   <BrowserDownloadHelp />
+  <MusicMembershipDialog v-if="musicAccessNotice" />
 </template>
