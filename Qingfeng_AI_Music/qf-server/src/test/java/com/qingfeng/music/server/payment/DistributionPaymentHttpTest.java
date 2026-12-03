@@ -72,6 +72,7 @@ class DistributionPaymentHttpTest {
     @Autowired MediaApi media;
     @Autowired JdbcTemplate db;
     @Autowired StripeFixture stripe;
+    @Autowired DistributionPayments payments;
     @MockitoSpyBean StripePaymentService settlement;
     @Value("${local.server.port}") int port;
 
@@ -177,6 +178,79 @@ class DistributionPaymentHttpTest {
         assertEquals(125.0, refunded.get(0).path("refundedAmount").asDouble());
         assertEquals("REFUNDED", ok(get(creator.http(), order)).path("payment").asString());
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM payment_order WHERE id=?", Integer.class, orderId));
+    }
+
+    @Test void financeApprovalCanAllocateAnAlreadyVerifiedRefundThroughTheExistingHttpEndpoint() throws Exception {
+        var creator = creator(true);
+        String id = create(creator);
+        ok(post(creator, ORDERS + "/" + id + "/checkout", null));
+        stripe.setSession(id, stripe.fact(id, "complete", "paid", 12500, ""));
+        notifyAndProcess("checkout.session.completed", stripe.sessionId(id));
+        String receipt = "re_" + UUID.randomUUID().toString().replace("-", "");
+        stripe.setRefund(receipt, id, 5000, "succeeded");
+        notifyAndProcess("refund.updated", receipt);
+        var staff = loginStaff();
+        String csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asString();
+        String financePath = ADMIN + "/" + id;
+        var before = ok(get(staff, financePath));
+        assertEquals(5000, before.path("unallocatedMinor").asLong());
+        assertTrue(before.path("channels").get(0).path("canAllocate").asBoolean());
+        // Preserve the independent reviewer rule while exercising the real HTTP approval and supplier reread.
+        payments.finance().request(id, "spotify", "refund arrived before application", "another-employee", true);
+        String requestId = ok(get(staff, financePath)).path("requests").get(0).path("id").asString();
+        String reviewPath = financePath + "/refunds/" + requestId + "/review";
+        var review = Map.of("approve", true, "note", "original receipt and platform verified", "receiptId", receipt);
+        assertEquals(403, send(staff, "PUT", reviewPath, review, "X-CSRF-TOKEN", csrf).statusCode());
+        db.update("INSERT INTO distribution_refund_staff(staff_id) SELECT id FROM ops_staff");
+        try {
+            assertEquals(409, send(staff, "PUT", reviewPath, Map.of("approve", true, "note", "receipt required"), "X-CSRF-TOKEN", csrf).statusCode());
+            for (String state : List.of("failed", "pending")) {
+                stripe.setRefund(receipt, id, 5000, state);
+                assertEquals(409, send(staff, "PUT", reviewPath, review, "X-CSRF-TOKEN", csrf).statusCode());
+                var blocked = ok(get(staff, financePath));
+                assertEquals("CLAIM_REQUESTED", blocked.path("requests").get(0).path("status").asString());
+                assertEquals(5000, blocked.path("refundedMinor").asLong());
+            }
+            stripe.setRefund(receipt, id, 5000, "succeeded");
+            var allocated = ok(send(staff, "PUT", reviewPath, review, "X-CSRF-TOKEN", csrf));
+            assertEquals("CONFIRMED", allocated.path("requests").get(0).path("status").asString());
+            assertEquals(0, allocated.path("unallocatedMinor").asLong());
+            assertEquals(5000, allocated.path("refundedMinor").asLong());
+            var after = ok(get(creator.http(), ORDERS + "/" + id));
+            assertTrue(after.path("refundsAllocated").asBoolean());
+            assertEquals("PARTIALLY_REFUNDED", after.path("payment").asString());
+            ok(send(staff, "PUT", financePath + "/refunds/" + requestId + "/receipt", Map.of("receiptId", receipt), "X-CSRF-TOKEN", csrf));
+            notifyAndProcess("refund.updated", receipt);
+            assertEquals(1, ok(get(staff, financePath)).path("receipts").size());
+        } finally { db.update("DELETE FROM distribution_refund_staff"); }
+    }
+
+    @Test void originalReceiptEndpointRejectsStaleSuccessWhenTheGatewayNowReportsFailureOrPending() throws Exception {
+        var creator = creator(true);
+        String id = create(creator);
+        ok(post(creator, ORDERS + "/" + id + "/checkout", null));
+        stripe.setSession(id, stripe.fact(id, "complete", "paid", 12500, ""));
+        notifyAndProcess("checkout.session.completed", stripe.sessionId(id));
+        var finance = payments.finance();
+        var reviewer = new DistributionPaymentFinance.ReviewAccess("independent-finance", true, false);
+        finance.request(id, "spotify", "ordinary refund", "employee");
+        String requestId = finance.detail(id, "employee", true, true, false).requests().get(0).id();
+        finance.review(id, requestId, true, "approved before receipt", reviewer);
+        String receipt = "re_" + UUID.randomUUID().toString().replace("-", "");
+        stripe.setRefund(receipt, id, 5000, "succeeded");
+        notifyAndProcess("refund.updated", receipt);
+        for (String state : List.of("failed", "pending")) {
+            stripe.setRefund(receipt, id, 5000, state);
+            assertEquals(409, assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> finance.confirm(id, requestId, receipt, reviewer)).getStatusCode().value());
+            var detail = finance.detail(id, "employee", true, true, false);
+            assertEquals("APPROVED", detail.requests().get(0).status());
+            assertNull(detail.requests().get(0).receiptId());
+            assertEquals(5000, detail.refundedMinor());
+        }
+        stripe.setRefund(receipt, id, 5000, "succeeded");
+        finance.confirm(id, requestId, receipt, reviewer);
+        assertEquals("CONFIRMED", finance.detail(id, "employee", true, true, false).requests().get(0).status());
     }
 
     @Test void paymentTodosAndFiltersUseCurrentRefundAgeAndFinancePermission() throws Exception {

@@ -133,7 +133,7 @@ public final class DistributionPayments {
 
     record Order(String id, String owner, String provider, String merchant, String environment, String currency,
                  long amount, String status, String session, String intent, Instant createdAt, String failure, boolean wechatQr) {}
-    record RefundCheck(long amount, Runnable apply) {}
+    record RefundCheck(long amount, boolean succeeded, Runnable apply) {}
 
     Order financeOrder(String id) {
         return db.query(SELECT + "order_id=?", DistributionPayments::readOrder, id).stream().findFirst()
@@ -450,7 +450,7 @@ public final class DistributionPayments {
                 if (!id.equals(text(proof.path("id"))) || !order.intent().equals(intent))
                     throw DistributionPaymentFinance.conflict("回执与原支付交易不一致。");
                 var result = reconcileRefund(proof, intent);
-                if (result != null) return new RefundCheck(proof.path("amount").asLong(), result.apply());
+                if (result != null) return new RefundCheck(proof.path("amount").asLong(), "succeeded".equals(text(proof.path("status"))), result.apply());
             } else if (order.provider().startsWith("PAYPAL_") && id.matches("[A-Za-z0-9]{1,32}")
                     && attempts != null && attempts.getIfAvailable() != null) {
                 var proof = attempts.getObject().verifiedPayPalRefund(order.owner(), order.id(), id);
@@ -461,7 +461,7 @@ public final class DistributionPayments {
                     default -> throw mismatch();
                 };
                 if (proof.amount() <= 0 || proof.amount() > order.amount()) throw mismatch();
-                return new RefundCheck(proof.amount(), () -> applyRefund(order, id, proof.amount(), status, false));
+                return new RefundCheck(proof.amount(), "SUCCEEDED".equals(status), () -> applyRefund(order, id, proof.amount(), status, false));
             }
         } catch (ResponseStatusException failure) {
             throw failure;
