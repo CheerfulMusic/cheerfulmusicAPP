@@ -16,12 +16,13 @@ server.forward-headers-strategy=framework
 # qingfeng.auth.logto.client-secret=
 # qingfeng.auth.logto.redirect-uri=https://cheerfulmusic.com/api/public/auth/logto/callback
 # Put approved bridge settings in a private sms-bridge.properties beside this file.
-# Sites requiring SMS should set QF_SMS_BRIDGE_CONFIG=file:/absolute/path/sms-bridge.properties
+# Sites using the HTTP SMS bridge should set QF_SMS_BRIDGE_CONFIG=file:/absolute/path/sms-bridge.properties
 # in the service environment so a missing file fails startup. Existing inline-only configs need no sidecar.
 spring.config.import=${QF_SMS_BRIDGE_CONFIG:optional:sms-bridge.properties}
 # Enable only after each Logto delivery connector sends and verifies a real code.
 # qingfeng.auth.logto.email-enabled=false
 # qingfeng.auth.logto.phone-enabled=false
+# qingfeng.auth.logto.phone-mainland-mas-enabled=false
 # Enable only after an international SMS connector has been configured and verified.
 # Aliyun MAS supports mainland China (+86) only; leave false for that connector.
 # qingfeng.auth.logto.phone-international-enabled=false
