@@ -147,7 +147,7 @@ onMounted(refresh)
       <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '以美元按月自动续费，可随时关闭。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
     </template>
     <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
-      <h2>{{ en ? 'Your member benefits' : '你可使用的会员权益' }}</h2>
+      <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
       <ul>
         <li><NavIcon name="sliders" /><span>{{ en ? 'Adjust music' : '调整音乐' }}</span></li>
         <li><NavIcon name="pen" /><span>{{ en ? 'Edit lyrics' : '修改歌词' }}</span></li>

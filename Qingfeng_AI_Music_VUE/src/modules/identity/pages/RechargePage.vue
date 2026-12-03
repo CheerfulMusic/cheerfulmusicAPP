@@ -417,7 +417,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
         <RouterLink v-else class="pay-button" to="/account">{{ en ? 'Sign in to view plans' : '登录查看会员方案' }}</RouterLink>
       </div>
       <div class="free-benefits"><NavIcon name="headphones" /><p>{{ en ? 'Every creator can preview songs for free, finalize a version and publish it to Discover.' : '所有用户均可免费试听、确认定稿，并将歌曲发布到广场。' }}</p></div>
-      <p class="credit-action-note">{{ en ? 'Creation, adjustments and downloads use credits. Each action shows its cost before you continue.' : '创作、调整和下载按对应功能消耗积分，具体费用在操作前显示。' }}<template v-if="perAudioDownload"> {{ en ? 'Once a recording is unlocked, repeat downloads are free during your active membership.' : '会员有效期内，同一音频版本解锁后重复下载免费。' }}</template></p>
+      <p class="credit-action-note">{{ en ? 'Creation, adjustments and downloads use credits. Each action shows its cost before you continue.' : '创作、调整和下载按对应功能消耗积分，具体费用在操作前显示。' }}<template v-if="perAudioDownload">{{ en ? ' Once a recording is unlocked, repeat downloads are free during your active membership.' : '会员有效期内，同一音频版本解锁后重复下载免费。' }}</template></p>
     </section>
     <div v-show="activeView === 'credits'" class="credit-purchase">
       <p v-if="memberPackMode" class="notice" data-testid="member-pack-period">
