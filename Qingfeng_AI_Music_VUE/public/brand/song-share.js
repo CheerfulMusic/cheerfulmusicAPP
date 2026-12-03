@@ -142,17 +142,17 @@
       : '用手机微信扫描二维码，再点右上角「…」，选择「发送给朋友」或「分享到朋友圈」。')
       : windowsHandoff ? handoff.windowsInstruction
       : '用微信扫一扫打开歌曲，再点右上角「…」选择「' + menuItem + '」即可分享歌曲卡片。'
-    feedback.textContent = '正在生成二维码…'
+    feedback.textContent = englishShare ? 'Generating QR code…' : '正在生成二维码…'
     try {
       const renderer = await import('/brand/song-poster.js')
-      const data = await renderer.wechatShareQr(wechatUrl, desktopBrowser ? undefined : destination)
+      const data = await renderer.wechatShareQr(desktopBrowser ? url : wechatUrl, desktopBrowser ? undefined : destination)
       if (request !== qrRequest) return
       qr.src = data
       qr.hidden = false
       feedback.textContent = windowsHandoff ? '也可用手机微信扫码打开歌曲。'
         : desktopBrowser ? '' : '同一部手机上可截图，再从微信扫一扫的相册打开。'
     } catch {
-      if (request === qrRequest) feedback.textContent = '二维码暂时无法生成，可重新点选分享方式。'
+      if (request === qrRequest) feedback.textContent = englishShare ? 'The QR code could not be generated. Try again.' : '二维码暂时无法生成，请重试。'
     }
   }
   // The player previews destinations from the URL hash with a synthetic click.

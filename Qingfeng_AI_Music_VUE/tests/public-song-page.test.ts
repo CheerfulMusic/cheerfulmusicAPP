@@ -22,6 +22,8 @@ function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = tr
     lyricLines: '<p>第一句</p>', duration: '', durationLabel: '–:––', artistId: '',
     thumbnail: api + '/thumbnail.png', audio: api + '/audio',
     wechatUrl: url, wechatDescription: description,
+    wechatButtonLabel: englishShare ? 'WeChat' : '微信',
+    wechatQrAlt: englishShare ? 'WeChat sharing QR code' : '微信分享二维码',
     shareUrl: englishShare ? url + '?lang=en' : url,
     shareLocale: englishShare ? 'en_US' : 'zh_CN',
     description: englishShare ? 'Come listen to this song on Cheerful Music.' : description,
@@ -101,16 +103,20 @@ describe('public song listener page', () => {
     }
   })
 
-  it.each(['Windows NT 10.0', 'Macintosh; Intel Mac OS X'])('shows a single desktop QR on %s', async agent => {
-    const { fields, navigator, assign, qr } = openSong('song-desktop', false, agent)
+  it.each([['Windows NT 10.0', false], ['Macintosh; Intel Mac OS X', true]] as const)('shows a localized desktop QR on %s', async (agent, english) => {
+    const { fields, navigator, assign, qr } = openSong('song-desktop', false, agent, true, english)
     expect(button('wechat').hidden).toBe(false)
     expect(button('friend').hidden).toBe(true)
     expect(button('timeline').hidden).toBe(true)
     clickDestination('wechat')
-    await vi.waitFor(() => expect(qr).toHaveBeenCalledExactlyOnceWith(fields.url, undefined))
+    expect(button('wechat').textContent).toBe(english ? 'WeChat' : '微信')
+    expect(document.getElementById('wechat-feedback')?.textContent).toBe(english ? 'Generating QR code…' : '正在生成二维码…')
+    await vi.waitFor(() => expect(qr).toHaveBeenCalledExactlyOnceWith(fields.shareUrl, undefined))
     await vi.waitFor(() => expect((document.getElementById('wechat-qr') as HTMLImageElement).hidden).toBe(false))
     expect(button('wechat').getAttribute('aria-pressed')).toBe('true')
-    expect(document.getElementById('channel-instruction')?.textContent).toContain('「发送给朋友」或「分享到朋友圈」')
+    expect(document.getElementById('wechat-qr')?.getAttribute('alt')).toBe(fields.wechatQrAlt)
+    expect(document.getElementById('channel-instruction')?.textContent).toContain(english
+      ? 'Send to Chat or Share to Moments' : '「发送给朋友」或「分享到朋友圈」')
     expect(document.getElementById('desktop-draft')?.hidden).toBe(true)
     expect(assign).not.toHaveBeenCalled()
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
