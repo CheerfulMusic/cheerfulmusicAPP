@@ -4,6 +4,7 @@ import com.qingfeng.music.server.artist.ArtistProfileService;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -20,8 +21,10 @@ public class SummitCertificatePublicController {
     public record Result(SummitCertificates.PublicCertificate certificate) {}
 
     @GetMapping("/api/public/artists/{artist}/summit-certificate")
+    @Transactional(readOnly = true)
     public ResponseEntity<Result> certificate(@PathVariable String artist) {
-        artists.publishedProfile(artist);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Result(certificates.publicCertificate(artist)));
+        var profile = artists.publishedIdentity(artist);
+        var badge = certificates.publicCertificate(profile.creatorId(), profile.stageName());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Result(badge));
     }
 }

@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.summit;
 
+import com.qingfeng.music.server.artist.ArtistProfileService;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -22,6 +23,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfSystemProperty(named="qf.summit.rewards.mysql", matches="true")
 class SummitRewardsMySqlTest extends SummitRewardsTest {
+    @Test
+    void publicBadgeResolvesPublishedArtistsAcrossDifferentCreatorIdCollations() {
+        var certificates = migrateCertificates();
+        db.execute("ALTER TABLE summit_creator_certificate MODIFY creator_id VARCHAR(36) COLLATE utf8mb4_unicode_ci NOT NULL");
+        var song = song(UUID.randomUUID().toString(), true, "SUCCEEDED", "GENERATED");
+        String artist = UUID.randomUUID().toString();
+        db.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES (?,?,?,'',TRUE)",
+                song.owner(), artist, "Original name");
+        var profiles = new ArtistProfileService(db, null, null, null, null, null, null);
+        var publicPage = new SummitCertificatePublicController(certificates, profiles);
+
+        assertNull(publicPage.certificate(artist).getBody().certificate());
+        assertTrue(certificates.issueForFirstSong(song.task()));
+        db.update("UPDATE artist_profile SET stage_name=? WHERE creator_id=?", "Public name", song.owner());
+        assertEquals("Public name", publicPage.certificate(artist).getBody().certificate().creatorName());
+    }
+
     @Test
     void workerFinishesAudioAndIssuesFirstSongRewardsWithoutUpdatePrivilegeOnGiftRows() {
         var adminCertificates = migrateCertificates();
