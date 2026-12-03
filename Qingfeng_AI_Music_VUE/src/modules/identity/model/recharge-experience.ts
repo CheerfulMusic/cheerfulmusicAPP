@@ -14,9 +14,11 @@ function addRemainder(cents: string, carry: number) {
   return (carry ? String(carry) : '') + digits.join('')
 }
 
-export function exceedsCustomPaymentLimit(cents: string, channelMaxCents?: number) {
-  if (typeof channelMaxCents !== 'number' || !Number.isSafeInteger(channelMaxCents) || channelMaxCents <= 0) return false
+export function exceedsCustomPaymentLimit(cents: string, channelMaxCents?: number | string) {
+  if (channelMaxCents == null) return false
+  if (typeof channelMaxCents === 'number' && !Number.isSafeInteger(channelMaxCents)) return true
   const max = String(channelMaxCents)
+  if (!/^[1-9]\d*$/.test(max)) return true
   return cents.length > max.length || (cents.length === max.length && cents > max)
 }
 

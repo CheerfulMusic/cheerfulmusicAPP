@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applePayGuidance, currentPaymentEnvironment, customMemberPack, paymentEnvironment, readRechargePreference, recommendedPayment, saveRechargePreference } from '../src/modules/identity/model/recharge-experience'
+import { applePayGuidance, currentPaymentEnvironment, customMemberPack, exceedsCustomPaymentLimit, paymentEnvironment, readRechargePreference, recommendedPayment, saveRechargePreference } from '../src/modules/identity/model/recharge-experience'
 import type { StripePaymentMethod } from '../src/modules/identity/model/stripe-payment-methods'
 
 const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'
@@ -88,4 +88,13 @@ describe('owner-scoped selection recovery',()=>{
     expect(readRechargePreference({getItem(){throw new Error('denied')}},'owner')).toBeUndefined()
     expect(()=>saveRechargePreference({setItem(){throw new Error('denied')}},'owner',{method:'card',currency:'USD',credits:300})).not.toThrow()
   })
+})
+
+it('compares published payment method limits to the cent, beyond Number precision', () => {
+  const max = '99999999999999999'
+  expect(exceedsCustomPaymentLimit('99999999999999998',max)).toBe(false)
+  expect(exceedsCustomPaymentLimit(max,max)).toBe(false)
+  expect(exceedsCustomPaymentLimit('100000000000000000',max)).toBe(true)
+  expect(exceedsCustomPaymentLimit('99999999',99999999)).toBe(false)
+  expect(exceedsCustomPaymentLimit('100000000',99999999)).toBe(true)
 })

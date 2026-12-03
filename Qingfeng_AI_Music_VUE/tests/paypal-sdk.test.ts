@@ -41,4 +41,15 @@ describe('PayPal checkout adapter', () => {
     await mocks.session.mock.calls[0][0].onCancel()
     expect(cancel).toHaveBeenCalledWith('local-order')
   })
+  it('preserves a definitive order error wrapped by the PayPal popup and calls create only once', async () => {
+    mocks.start.mockImplementationOnce(async (_options: unknown, order: Promise<unknown>) => {
+      await order.catch(() => { throw new Error('Popup could not start') })
+    })
+    const failure=new Error('PayPal amount limit')
+    const create=vi.fn().mockRejectedValue(failure)
+    const checkout=await preparePaypalCheckout({enabled:true,clientId:'public-id',environment:'sandbox'}, {onApproved:vi.fn()})
+    await expect(checkout!.start(create)).rejects.toBe(failure)
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
 })
