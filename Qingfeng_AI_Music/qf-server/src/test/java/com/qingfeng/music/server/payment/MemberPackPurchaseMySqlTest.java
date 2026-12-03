@@ -42,7 +42,7 @@ class MemberPackPurchaseMySqlTest {
     private final MockEnvironment settings=new MockEnvironment().withProperty("qingfeng.membership.packs-enabled","true");
     private final long firstEnd=clock.get()+7200;
 
-    private void initialize() {
+    private void initialize(String version) {
         String url="jdbc:mysql://127.0.0.1:57346/";
         String options="?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";
         var bootstrap=new JdbcTemplate(new DriverManagerDataSource(url+options,"root",""));
@@ -60,7 +60,7 @@ class MemberPackPurchaseMySqlTest {
                 return connection;
             }
         };
-        Flyway.configure().dataSource(source).locations("classpath:db/migration").target("70").load().migrate();
+        Flyway.configure().dataSource(source).locations("classpath:db/migration").target(version).load().migrate();
         db=new JdbcTemplate(source);
         tx=new TransactionTemplate(new JdbcTransactionManager(source));
         db.update("UPDATE p0_credit_cutover_state SET status='ACTIVE',activated_at=CURRENT_TIMESTAMP,evidence='isolated new schema' WHERE id=1 AND status='PREPARING'");
@@ -113,15 +113,62 @@ class MemberPackPurchaseMySqlTest {
         return db.queryForObject("SELECT provider_link_id FROM payment_order WHERE id=?",String.class,id);
     }
 
-    @Test void paymentAndReplayUseTheReservedPeriodAcrossProviders() throws Exception {
-        initialize();
+    private StripeCheckoutGateway gateway() {
         var gateway=spy(new StripeCheckoutGateway(json,this::transport,account,"whsec_test_fixture"));
         // Only the transport is local. Exercise the normal MySQL financial-readiness checks.
         doReturn(false).when(gateway).acceptsLocalCallbacks();
-        var catalog=new PaymentCatalog(settings);
-        var stripe=new StripePaymentService(db,tx,ledger,catalog,gateway,json,new PaymentInbox(db,tx),settings);
+        return gateway;
+    }
+
+    private StripePaymentService stripe(StripeCheckoutGateway gateway) {
+        var stripe=new StripePaymentService(db,tx,ledger,new PaymentCatalog(settings),gateway,json,new PaymentInbox(db,tx),settings);
         ReflectionTestUtils.setField(stripe,"enabled",true);
         ReflectionTestUtils.setField(stripe,"acceptingNewOrders",true);
+        return stripe;
+    }
+
+    private PayPalPaymentService paypal(PayPalCheckoutGateway wallet) {
+        var paypal=spy(new PayPalPaymentService(db,tx,ledger,new PaymentCatalog(settings),settings));
+        doReturn(wallet).when(paypal).gateway(); doReturn(true).when(paypal).ready();
+        ReflectionTestUtils.setField(paypal,"environment","sandbox");
+        ReflectionTestUtils.setField(paypal,"merchantId","merchant");
+        return paypal;
+    }
+
+    @Test void songDebitOnlyNeedsReadAccessToMembershipDates() throws SQLException {
+        initialize("70");
+        open("current", clock.get() - 10, firstEnd);
+        String schema = db.queryForObject("SELECT DATABASE()", String.class);
+        assertTrue(schema.matches("qf_member_pack_[a-f0-9]{32}"));
+        String user = "qf_debit_" + UUID.randomUUID().toString().substring(0, 8);
+        String account = "'" + user + "'@'127.0.0.1'";
+        String password = UUID.randomUUID().toString();
+        db.execute("CREATE USER " + account + " IDENTIFIED BY '" + password + "'");
+        try (Connection fixture = db.getDataSource().getConnection()) {
+            for (String table : List.of("creator", "credit_account", "credit_ledger",
+                    "p0_credit_batch", "p0_credit_allocation")) {
+                db.execute("GRANT SELECT, INSERT, UPDATE ON " + schema + "." + table + " TO " + account);
+            }
+            for (String table : List.of("p0_credit_writer_policy", "p0_credit_cutover_state")) {
+                db.execute("GRANT SELECT ON " + schema + "." + table + " TO " + account);
+            }
+            db.execute("GRANT SELECT (invoice_ref, starts_at, ends_at) ON " + schema + ".membership_period TO " + account);
+            var source = new DriverManagerDataSource(fixture.getMetaData().getURL(), user, password);
+            var jdbc = new JdbcTemplate(source);
+            var transaction = new TransactionTemplate(new JdbcTransactionManager(source));
+            var api = new JdbcFencedCreditsLedger(new JdbcCreditsLedger(jdbc, transaction), jdbc, transaction);
+            assertTrue(api.hasMembershipPeriods());
+            api.debit(buyer.id(), 5, "music:work:same-request");
+            api.debit(buyer.id(), 5, "music:work:same-request");
+            assertEquals(95, ledger.balance(buyer.id()));
+        } finally {
+            db.execute("DROP USER " + account);
+        }
+    }
+
+    @Test void paymentAndReplayUseTheReservedPeriodAcrossProviders() throws Exception {
+        initialize("70");
+        var stripe=stripe(gateway());
         assertFalse((Boolean)stripe.catalog(buyer).get("enabled"));
         assertEquals(403,assertThrows(ResponseStatusException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one")).getStatusCode().value());
         open("one",clock.get()-10,firstEnd);
@@ -153,11 +200,8 @@ class MemberPackPurchaseMySqlTest {
         ledger.paymentRefund("STRIPE",account,"sandbox","re_half",buyer.id(),first,"pi_first",650,"USD");
         assertEquals(150,ledger.balance(buyer.id()));
 
-        var paypal=spy(new PayPalPaymentService(db,tx,ledger,catalog,settings));
         var wallet=mock(PayPalCheckoutGateway.class);
-        doReturn(wallet).when(paypal).gateway(); doReturn(true).when(paypal).ready();
-        ReflectionTestUtils.setField(paypal,"environment","sandbox");
-        ReflectionTestUtils.setField(paypal,"merchantId","merchant");
+        var paypal=paypal(wallet);
         when(wallet.create(anyString(),anyString(),eq(new BigDecimal("26.00")),eq("USD"),anyString(),anyString()))
             .thenReturn(new PayPalCheckoutGateway.Created("PP1","https://www.sandbox.paypal.com/checkoutnow?token=PP1"));
         String pp=(String)paypal.create(buyer.id(),"member-pack-200-USD","one").get("orderId");
@@ -182,6 +226,7 @@ class MemberPackPurchaseMySqlTest {
         assertEquals(Instant.ofEpochSecond(firstEnd).toString(),result.get("topupEndsAt"));
         assertEquals(100,ledger.balance(buyer.id()));
         assertEquals(false,stripe.order(buyer,first).get("lateTopupReceipt"));
+        assertEquals(false,paypal.order(buyer.id(),pp).get("lateTopupReceipt"));
         assertThrows(ResponseStatusException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one"));
         ledger.paymentRefund("STRIPE",account,"sandbox","re_late",buyer.id(),late,"pi_late",2600,"USD");
         assertEquals("REFUNDED",stripe.order(buyer,late).get("topupRefundStatus"));
@@ -194,6 +239,134 @@ class MemberPackPurchaseMySqlTest {
         when(wallet.retrieve("PP2")).thenReturn(new PayPalCheckoutGateway.Snapshot("PP2",unpaid,"APPROVED","merchant","","",new BigDecimal("13.00"),"USD"));
         assertEquals("CANCELLED",paypal.capture(buyer.id(),unpaid).get("status"));
         verify(wallet,never()).capture(anyString(),anyString());
+        assertEquals(0,ledger.balance(buyer.id()));
+    }
+
+    @Test void quotesRemainVisibleButNeitherChannelAcceptsOrdersBeforeV70() {
+        initialize("64");
+        var wallet=mock(PayPalCheckoutGateway.class);
+        var gateway=gateway();
+        var oldWriter=stripe(gateway);
+        for (String version : List.of("64","69")) {
+            if ("69".equals(version)) {
+                Flyway.configure().dataSource(db.getDataSource()).target(version).load().migrate();
+                ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+                open("one",clock.get()-10,firstEnd);
+            }
+            var stripe=stripe(gateway);
+            var paypal=paypal(wallet);
+            for (var quote : List.of(stripe.catalog(buyer),paypal.catalog(buyer))) {
+                assertEquals(false,quote.get("memberPackSchemaReady"));
+                assertEquals(false,quote.get("enabled"));
+                assertNull(quote.get("topupPeriod"));
+                var packages=json.valueToTree(quote.get("packages"));
+                assertEquals(2,packages.size());
+                assertEquals(13,packages.get(0).path("amount").asInt());
+                assertEquals(26,packages.get(1).path("amount").asInt());
+            }
+            assertEquals(503,assertThrows(ResponseStatusException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one")).getStatusCode().value());
+            assertEquals(503,assertThrows(ResponseStatusException.class,()->paypal.create(buyer.id(),"member-pack-100-USD","one")).getStatusCode().value());
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+        }
+        verifyNoInteractions(wallet);
+        Flyway.configure().dataSource(db.getDataSource()).target("70").load().migrate();
+        assertEquals(false,oldWriter.catalog(buyer).get("enabled"));
+        assertEquals(true,stripe(gateway).catalog(buyer).get("enabled"));
+        assertEquals(true,paypal(wallet).catalog(buyer).get("enabled"));
+    }
+
+    @Test void recoveringAnAlreadyPaidPaypalOrderRetainsRefundReviewAndVerifiedRefund() {
+        initialize("70");
+        open("one",clock.get()-10,firstEnd);
+        var wallet=mock(PayPalCheckoutGateway.class);
+        var paypal=paypal(wallet);
+        when(wallet.create(anyString(),anyString(),any(),eq("USD"),anyString(),anyString()))
+            .thenReturn(new PayPalCheckoutGateway.Created("PP1","https://www.sandbox.paypal.com/checkoutnow?token=PP1"));
+        String id=(String)paypal.create(buyer.id(),"member-pack-100-USD","one").get("orderId");
+        var receipt=new PayPalCheckoutGateway.Snapshot("PP1",id,"COMPLETED","merchant","PC1","COMPLETED",new BigDecimal("13.00"),"USD");
+        when(wallet.retrieve("PP1")).thenReturn(receipt);
+        clock.set(firstEnd);
+        paypal.settle(id,receipt);
+        assertEquals("REVIEW",paypal.recover(buyer.id(),id,"PP1").get("topupRefundStatus"));
+        assertEquals("REVIEW",paypal.recover(buyer.id(),id,"PP1").get("topupRefundStatus"));
+        assertEquals(MemberPackOrders.LATE_RECEIPT,db.queryForObject("SELECT failure_code FROM payment_order WHERE id=?",String.class,id));
+        db.update("UPDATE payment_order SET failure_code=NULL WHERE id=?",id);
+        assertEquals("REVIEW",paypal.order(buyer.id(),id).get("topupRefundStatus"));
+        assertEquals("REVIEW",json.valueToTree(paypal.orders(buyer.id())).at("/orders/0/topupRefundStatus").asString());
+        ledger.paymentRefund("PAYPAL","merchant","sandbox","RE1",buyer.id(),id,"PC1",1300,"USD");
+        assertEquals("REFUNDED",paypal.recover(buyer.id(),id,"PP1").get("topupRefundStatus"));
+        assertEquals(0,ledger.balance(buyer.id()));
+    }
+
+    @Test void onlyACompleteOriginalMerchantSearchCanCloseAnUnlinkedExpiredPack() {
+        initialize("70");
+        open("one",clock.get()-10,firstEnd);
+        var gateway=gateway();
+        var stripe=stripe(gateway);
+        // This interruption leaves the durable reservation without a provider session.
+        doThrow(new IllegalStateException("interrupted before Checkout")).when(gateway)
+            .createPackSession(anyString(),anyString(),any(),anyString(),anyString(),anyString(),anyLong());
+        assertThrows(IllegalStateException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one"));
+        String id=db.queryForObject("SELECT id FROM payment_order",String.class);
+        var page=json.createObjectNode().put("object","list").put("has_more",false);
+        page.putArray("data");
+        doReturn(page).when(gateway).sessionsCreatedBetween(any(),nullable(String.class));
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->stripe.cancel(buyer,id)).getStatusCode().value());
+        verify(gateway,never()).sessionsCreatedBetween(any(),any());
+        clock.set(firstEnd+1);
+        ReflectionTestUtils.setField(stripe,"reconciliationClock",java.time.Clock.fixed(Instant.ofEpochSecond(clock.get()),java.time.ZoneOffset.UTC));
+        open("two",firstEnd,firstEnd+86400);
+        var entry=page.withArray("data").addObject().put("id","cs_other");
+        // Missing identities cannot be used as proof that the order is absent.
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->stripe.cancel(buyer,id)).getStatusCode().value());
+        assertEquals("CREATING",db.queryForObject("SELECT status FROM payment_order WHERE id=?",String.class,id));
+        entry.put("livemode",false).putNull("client_reference_id").putObject("metadata");
+        assertEquals("CANCELLED",stripe.cancel(buyer,id).get("status"));
+        assertEquals("CANCELLED",stripe.order(buyer,id).get("status"));
+        var wallet=mock(PayPalCheckoutGateway.class);
+        when(wallet.create(anyString(),anyString(),any(),eq("USD"),anyString(),anyString()))
+            .thenReturn(new PayPalCheckoutGateway.Created("PP2","https://www.sandbox.paypal.com/checkoutnow?token=PP2"));
+        assertNotNull(paypal(wallet).create(buyer.id(),"member-pack-100-USD","two").get("orderId"));
+        assertEquals(100,ledger.balance(buyer.id()));
+    }
+
+    @Test void backgroundRecoveryRestartsAPartialScanAndSettlesALostPaidSession() {
+        initialize("70");
+        open("one",clock.get()-10,firstEnd);
+        var gateway=gateway();
+        var stripe=stripe(gateway);
+        doAnswer(call->{
+            call.callRealMethod();
+            throw new IllegalStateException("lost provider response");
+        }).when(gateway).createPackSession(anyString(),anyString(),any(),anyString(),anyString(),anyString(),anyLong());
+        assertThrows(IllegalStateException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one"));
+        String id=db.queryForObject("SELECT id FROM payment_order",String.class);
+        var session=sessions.values().iterator().next();
+        var pages=new java.util.concurrent.atomic.AtomicInteger();
+        doAnswer(call->{
+            var range=call.getArgument(0,StripeCheckoutGateway.InstantRange.class);
+            var page=json.createObjectNode().put("object","list");
+            var data=page.putArray("data");
+            if (range.until()<firstEnd) {
+                data.addObject().put("id","cs_page"+pages.incrementAndGet());
+                return page.put("has_more",true);
+            }
+            assertEquals(firstEnd-86400,range.from());
+            assertEquals(firstEnd,range.until());
+            assertNull(call.getArgument(1),"post-expiry scan must start at the first page");
+            data.add(session); return page.put("has_more",false);
+        }).when(gateway).sessionsCreatedBetween(any(),nullable(String.class));
+        clock.addAndGet(600);
+        ReflectionTestUtils.setField(stripe,"reconciliationClock",java.time.Clock.fixed(Instant.ofEpochSecond(clock.get()),java.time.ZoneOffset.UTC));
+        assertTrue(stripe.processNextEvent());
+        assertEquals(3,pages.get());
+        assertEquals("CREATION_UNKNOWN",db.queryForObject("SELECT status FROM payment_order WHERE id=?",String.class,id));
+        session.put("status","complete").put("payment_status","paid").put("payment_intent","pi_missing_response");
+        clock.set(firstEnd+1);
+        ReflectionTestUtils.setField(stripe,"reconciliationClock",java.time.Clock.fixed(Instant.ofEpochSecond(clock.get()),java.time.ZoneOffset.UTC));
+        assertTrue(stripe.processNextEvent());
+        assertEquals("PAID",db.queryForObject("SELECT status FROM payment_order WHERE id=?",String.class,id));
+        assertEquals("REVIEW",stripe.order(buyer,id).get("topupRefundStatus"));
         assertEquals(0,ledger.balance(buyer.id()));
     }
 }

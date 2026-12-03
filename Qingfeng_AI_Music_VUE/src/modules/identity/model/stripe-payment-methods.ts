@@ -12,7 +12,7 @@ export type StripePaymentMethod = {
   requiresCompatibleDevice: boolean
 }
 export type TopupPeriod = { reference: string; endsAt: string; salesUntil: string; canBuy: boolean }
-export type PaymentCatalog = { enabled: boolean; packages: CreditPack[]; memberPacks?: boolean; topupPeriod?: TopupPeriod }
+export type PaymentCatalog = { enabled: boolean; packages: CreditPack[]; memberPacks?: boolean; memberPackSchemaReady?: boolean; topupPeriod?: TopupPeriod }
 export type StripeCatalog = PaymentCatalog & { paymentMethods?: StripePaymentMethod[] }
 
 const methodIds: StripePaymentMethodId[] = ['card', 'apple_pay', 'wechat_pay']

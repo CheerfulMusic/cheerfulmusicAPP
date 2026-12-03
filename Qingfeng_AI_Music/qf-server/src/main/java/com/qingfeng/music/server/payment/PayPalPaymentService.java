@@ -83,13 +83,15 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         var packages=new ArrayList<Map<String,Object>>(ready()?catalog.packages().stream().map(PaymentCatalog.Package::asMap).toList():List.of());
         boolean privateAcceptance=principal!=null&&acceptanceOffers.exclusiveFor(principal.id(),acceptingNewOrders);
         if (catalog.memberPacksEnabled()) {
-            var quote = packs.quote(principal == null ? null : principal.id(),java.time.Duration.ZERO);
+            boolean schemaReady = packs.schemaReady();
+            var quote = schemaReady ? packs.quote(principal == null ? null : principal.id(),java.time.Duration.ZERO) : null;
             var result = new LinkedHashMap<String,Object>();
             result.put("enabled",open && !privateAcceptance && quote != null && quote.canBuy() && memberPackWriterReady());
             result.put("settlementEnabled",ready());
             result.put("environment",environment.equals("live")?"live":"sandbox");
             result.put("popupOnly",localLive());
             result.put("memberPacks",true);
+            result.put("memberPackSchemaReady",schemaReady);
             result.put("packages",catalog.purchasePackages().stream().map(PaymentCatalog.Package::asMap).toList());
             if (quote != null) result.put("topupPeriod",quote);
             return result;
@@ -127,8 +129,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择会员增量包");
         if(acceptanceOffers.exclusiveFor(owner,acceptingNewOrders)&&!PaymentAcceptanceOffers.isAcceptance(packageId))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"PAYMENT_ACCEPTANCE_PRIVATE_SKU_REQUIRED");
-        if (catalog.memberPacksEnabled() && !memberPackWriterReady())
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"增量包账本暂未就绪");
+        if (catalog.memberPacksEnabled()) {
+            packs.requireSchema();
+            if (!memberPackWriterReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"增量包账本暂未就绪");
+        }
         var p=PaymentAcceptanceOffers.isAcceptance(packageId)?acceptanceOffers.select(owner,packageId,"paypal")
             :catalog.purchasePackage(packageId).orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"套餐不存在"));
         String id=UUID.randomUUID().toString(), type=provider();
@@ -165,8 +169,21 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         db.update("UPDATE payment_order SET provider_link_id=?,status=CASE WHEN status='CREATING' THEN 'PENDING' ELSE status END WHERE id=? AND provider=? AND (provider_link_id IS NULL OR provider_link_id=?)",link.orderId(),id,type,link.orderId());
         return Map.of("orderId",id,"checkoutUrl",link.approvalUrl(),"paypalOrderId",link.orderId());
     }
+    private List<Map<String,Object>> orderRows(String filter,Object... args) {
+        var rows=db.queryForList("SELECT o.* FROM payment_order o "+filter,args);
+        // Only settled member packs can need the historic credit timestamp. Legacy orders stay local to their table.
+        if (rows.stream().noneMatch(row -> MemberPackOrders.isPack(row) && "PAID".equals(row.get("status"))
+                && !MemberPackOrders.LATE_RECEIPT.equals(row.get("failure_code")))) return rows;
+        return db.queryForList("""
+            SELECT o.*, b.created_at AS pack_credited_at, b.membership_period_ref AS credited_period
+            FROM payment_order o LEFT JOIN p0_credit_batch b
+              ON b.reference=CONCAT('payment:',o.id) AND b.owner_id=o.creator_id
+              AND b.source_type='TOPUP' AND b.source_id=o.id
+            """+filter,args);
+    }
+
     Map<String,Object> row(String owner,String id){
-        var rows=db.queryForList("SELECT * FROM payment_order WHERE id=? AND creator_id=? AND provider=?",id,owner,provider());
+        var rows=orderRows("WHERE o.id=? AND o.creator_id=? AND o.provider=?",id,owner,provider());
         if(rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND); return rows.get(0);
     }
     private PaymentLegacyOrderBoundary legacyBoundary(){return new PaymentLegacyOrderBoundary(db,legacyOrdersReadOnly);}
@@ -185,7 +202,12 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             if(prior!=null&&!prior.equals(remote))throw new ResponseStatusException(HttpStatus.CONFLICT,"原支付单不匹配");
             if(!Set.of("CREATING","CREATION_UNKNOWN","PENDING","PAID").contains(locked.get("status")))throw new ResponseStatusException(HttpStatus.CONFLICT,"订单不能恢复");
             var expected=new HashMap<>(locked);expected.put("provider_link_id",remote);check(expected,snapshot);
-            db.update("UPDATE payment_order SET provider_link_id=?,status=CASE WHEN status IN ('CREATING','CREATION_UNKNOWN') THEN 'PENDING' ELSE status END,failure_code=NULL WHERE id=?",remote,id);
+            db.update("""
+                UPDATE payment_order SET provider_link_id=?,
+                  status=CASE WHEN status IN ('CREATING','CREATION_UNKNOWN') THEN 'PENDING' ELSE status END,
+                  failure_code=CASE WHEN failure_code='CREATE_RESULT_UNKNOWN' THEN NULL ELSE failure_code END
+                WHERE id=?
+                """,remote,id);
             if("COMPLETED".equals(snapshot.orderStatus())&&"COMPLETED".equals(snapshot.captureStatus()))settle(id,snapshot);
         });
         return order(owner,id);
@@ -264,7 +286,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     }
     public Map<String,Object> orders(String owner){
         var activation=legacyBoundary().activation();
-        var rows=db.queryForList("SELECT * FROM payment_order WHERE creator_id=? AND provider=? ORDER BY created_at DESC,id DESC LIMIT 50",owner,provider());
+        var rows=orderRows("WHERE o.creator_id=? AND o.provider=? ORDER BY o.created_at DESC,o.id DESC LIMIT 50",owner,provider());
         return Map.of("orders",rows.stream().map(row -> {
             var view=orderView((String)row.get("id"),row);
             if (!needsOrderReview(row)) view.remove("paymentReviewRequired");

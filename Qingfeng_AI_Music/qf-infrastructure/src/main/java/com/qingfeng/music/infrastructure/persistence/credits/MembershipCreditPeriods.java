@@ -30,10 +30,13 @@ public final class MembershipCreditPeriods {
         rs.getString("currency"));
     private final JdbcFencedCreditsLedger ledger;
     private final JdbcTemplate db;
+    private final String readLock;
 
-    MembershipCreditPeriods(JdbcFencedCreditsLedger ledger, JdbcTemplate db) {
+    MembershipCreditPeriods(JdbcFencedCreditsLedger ledger, JdbcTemplate db, boolean mysql) {
         this.ledger = ledger;
         this.db = db;
+        // The creator row already serializes writes. MySQL only requires SELECT for a shared current read.
+        this.readLock = mysql ? " FOR SHARE" : " FOR UPDATE";
     }
 
     private static void checkKey(String key, int max) {
@@ -50,8 +53,8 @@ public final class MembershipCreditPeriods {
     public void open(String owner, Period period) {
         ledger.write(owner, () -> {
             List<Period> existing = db.query("""
-                SELECT * FROM membership_period WHERE invoice_ref=? AND owner_id=? FOR UPDATE
-                """, PERIOD, period.invoice(), owner);
+                SELECT * FROM membership_period WHERE invoice_ref=? AND owner_id=?
+                """ + readLock, PERIOD, period.invoice(), owner);
             if (!existing.isEmpty()) {
                 if (!existing.get(0).equals(period)) throw new IllegalStateException("Conflicting membership invoice");
                 return;
@@ -63,8 +66,8 @@ public final class MembershipCreditPeriods {
             var start = Timestamp.from(period.start());
             var end = Timestamp.from(period.end());
             if (!db.queryForList("""
-                SELECT invoice_ref FROM membership_period WHERE owner_id=? AND starts_at<? AND ends_at>? FOR UPDATE
-                """, owner, end, start).isEmpty()) throw new IllegalStateException("Overlapping membership period");
+                SELECT invoice_ref FROM membership_period WHERE owner_id=? AND starts_at<? AND ends_at>?
+                """ + readLock, owner, end, start).isEmpty()) throw new IllegalStateException("Overlapping membership period");
             db.update("""
                 INSERT INTO membership_period(invoice_ref,owner_id,subscription_ref,plan_code,starts_at,ends_at,
                                               monthly_credits,price_minor,currency)
@@ -93,8 +96,8 @@ public final class MembershipCreditPeriods {
             }
             if (db.queryForList("""
                 SELECT invoice_ref FROM membership_period WHERE invoice_ref=? AND owner_id=?
-                AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at FOR UPDATE
-                """, invoice, owner).isEmpty()) throw new IllegalStateException("Membership period is not active");
+                AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at
+                """ + readLock, invoice, owner).isEmpty()) throw new IllegalStateException("Membership period is not active");
             grant(owner, invoice, kind.name(), order, amount);
         });
     }
