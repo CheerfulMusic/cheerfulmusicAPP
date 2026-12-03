@@ -660,7 +660,7 @@ function eventName(type: string) {
   if (type === 'CREATED') return c('订单已创建', 'Order created')
   if (type === 'SIMULATED_PAID') return c('模拟支付已确认', 'Simulated payment confirmed')
   if (type === 'REFUND_ALLOCATION_UPDATED') return c('渠道退款已核对', 'Channel refund verified')
-  if (['PAID', 'FAILED', 'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'].includes(type)) return paymentLabel(type as Order['payment'])
+  if (['PAID', 'FAILED', 'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED', 'PAYMENT_REVIEW', 'FUNDS_LOST'].includes(type)) return paymentLabel(type as Order['payment'])
   if (type === 'SUBMITTED') return c('已提交发行申请', 'Application submitted')
   return c('进度已更新', 'Progress updated')
 }

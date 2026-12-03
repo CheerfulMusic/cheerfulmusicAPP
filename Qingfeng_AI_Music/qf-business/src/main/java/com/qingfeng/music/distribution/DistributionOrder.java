@@ -16,7 +16,7 @@ public record DistributionOrder(String id, long revision, Recording recording, L
         this(id, revision, recording, platforms, currency, totalMinor, payment, review, paymentTermsVersion,
                 draft, cover, evidence, reviewNote, events, createdAt, false);
     }
-    public enum Payment { PENDING, SIMULATED_PAID, CANCELLED, PAID, FAILED, EXPIRED, PARTIALLY_REFUNDED, REFUNDED }
+    public enum Payment { PENDING, SIMULATED_PAID, CANCELLED, PAID, FAILED, EXPIRED, PARTIALLY_REFUNDED, REFUNDED, PAYMENT_REVIEW, FUNDS_LOST }
     public enum Review { DRAFT, SUBMITTED, NEEDS_CHANGES, APPROVED, REJECTED }
     public enum Progress { WAITING_REVIEW, CHECKING, DELIVERED, LIVE, FAILED }
     public enum FileKind { AUDIO, COVER, EVIDENCE }

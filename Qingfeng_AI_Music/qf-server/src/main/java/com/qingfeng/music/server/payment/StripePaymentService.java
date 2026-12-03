@@ -49,6 +49,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     void releaseAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
         this.releaseAttempts = attempts;
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<DistributionFinancialEvents> releaseFunds;
     private java.time.Clock reconciliationClock=java.time.Clock.systemUTC();
     @Value("${qingfeng.stripe.initial-reconcile-delay-seconds:0}") private int initialReconcileDelaySeconds;
     @Value("${qingfeng.stripe.enabled:false}") private boolean enabled;
@@ -761,6 +763,11 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             String charge=idOf(dispute.path("charge"));
             if (charge.isBlank()) throw new IllegalStateException("Stripe dispute payment identity missing");
             intent=idOf(gateway.retrieveCharge(charge).path("payment_intent"));
+        }
+        var release = releaseFunds == null ? null : releaseFunds.getIfAvailable();
+        if (release != null) {
+            var result = release.stripeDispute(dispute, intent);
+            if (result != null) return result;
         }
         var row=findPaymentByIntent(intent);
         if (row == null) return reconcileMembershipFunds(kind, dispute, intent);
