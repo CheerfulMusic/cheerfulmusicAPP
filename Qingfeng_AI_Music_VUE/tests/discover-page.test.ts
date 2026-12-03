@@ -696,6 +696,18 @@ describe('Discover editorial layout with real content', () => {
     expect(mocks.toggle.mock.lastCall![0].id).toBe(release.song.id)
   })
 
+  it('shows public cumulative plays on hot cards and the sidebar while preserving the server ranking', async () => {
+    mocks.shelves.mockResolvedValue(shelfData([song('每日第一', 202), song('每日第二', 300)]))
+    const wrapper = await open()
+    expect(wrapper.findAll('#discover-today .track-title').map(row => row.text()))
+      .toEqual(['歌曲每日第一', '歌曲每日第二'])
+    expect(wrapper.findAll('.discover-ranking-info strong').map(row => row.text()))
+      .toEqual(['歌曲每日第一', '歌曲每日第二'])
+    const counts = ['202', '300']
+    expect(wrapper.findAll('#discover-today .track-count').map(row => row.text())).toEqual(counts)
+    expect(wrapper.findAll('.discover-ranking-count').map(row => row.text())).toEqual(counts)
+  })
+
   it('plays the selected ranking queue and updates matching play counts across sections once', async () => {
     mocks.shelves.mockImplementation(async () => shelfData([song('共同作品', 12 + mocks.record.mock.calls.length), song('榜单第二')]))
     mocks.list.mockResolvedValue(page([song('共同作品')]))

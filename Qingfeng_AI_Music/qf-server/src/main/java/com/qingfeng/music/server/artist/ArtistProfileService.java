@@ -548,15 +548,23 @@ public class ArtistProfileService {
 
     private List<DiscoverSong> discoverChart() {
         // A release takes a seat even before its first play. Its publication-day score stays stable after midnight.
-        var recent = queryDiscoverSongs("COALESCE(d.plays,0)", """
+        record ChartEntry(DiscoverSong song, long publicationDayPlays) {}
+        var recent = db.query("""
+                SELECT p.public_id,p.stage_name,r.id,r.version,r.title,r.cover_id,r.discover_published_at,
+                       COALESCE(d.plays,0) AS publication_day_plays,
+                """ + discoverDisplayPlays() + " AS plays," + DISCOVER_GENRE + " AS genre "
+                + DISCOVER_JOINS + songMetrics.discoverReleaseJoin() + """
                 LEFT JOIN discover_daily_play d ON d.release_id=r.id AND d.release_version=r.version
                   AND d.play_day=CAST(TIMESTAMPADD(SECOND,FLOOR(UNIX_TIMESTAMP(r.discover_published_at)),
                                                   TIMESTAMP '1970-01-01 08:00:00') AS DATE)
-                """, DISCOVER_ORDER_NEWEST + " LIMIT ?", DISCOVER_CHART_SIZE);
+                """ + listingVisibility() + DISCOVER_ORDER_NEWEST + " LIMIT ?",
+                (rs, row) -> new ChartEntry(DISCOVER_SONG_ROW.mapRow(rs, row), rs.getLong("publication_day_plays")),
+                DISCOVER_CHART_SIZE);
+        // Public counters match search and song details; editorial offsets never change the daily ranking score.
         return recent.stream().sorted(Comparator
-                .comparing((DiscoverSong song) -> song.publishedAt().atZone(DISCOVER_DAY_ZONE).toLocalDate())
-                .thenComparingLong(DiscoverSong::plays)
-                .reversed()).toList();
+                .comparing((ChartEntry entry) -> entry.song().publishedAt().atZone(DISCOVER_DAY_ZONE).toLocalDate())
+                .thenComparingLong(ChartEntry::publicationDayPlays)
+                .reversed()).map(ChartEntry::song).toList();
     }
 
     private List<DiscoverSong> discoverSongs(String playExpression, String tail, Object... args) {
