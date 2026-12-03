@@ -12,11 +12,13 @@ public final class MusicMembershipAccess {
     private final JdbcTemplate db;
     private final boolean enabled;
     private final com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts gifts;
+    private final com.qingfeng.music.infrastructure.persistence.credits.MembershipPaymentFunding funding;
 
     public MusicMembershipAccess(JdbcTemplate db, @Value("${qingfeng.membership.access-enabled:false}") boolean enabled) {
         this.db=db;
         this.enabled=enabled;
         this.gifts=new com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts(db);
+        this.funding=new com.qingfeng.music.infrastructure.persistence.credits.MembershipPaymentFunding(db);
     }
 
     public boolean enabled() { return enabled; }
@@ -30,9 +32,9 @@ public final class MusicMembershipAccess {
     public java.time.Instant paidUntil(String owner) {
         if (!enabled) return null;
         var end=db.queryForObject("""
-            SELECT MAX(ends_at) FROM membership_period WHERE owner_id=?
-              AND starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<ends_at
-            """,java.sql.Timestamp.class,owner);
+            SELECT MAX(p.ends_at) FROM membership_period p WHERE p.owner_id=?
+              AND p.starts_at<=CURRENT_TIMESTAMP(6) AND CURRENT_TIMESTAMP(6)<p.ends_at
+            """ + funding.eligiblePeriodFilter(),java.sql.Timestamp.class,owner);
         return gifts.effectiveUntil(owner,java.time.Instant.now(),end==null?null:end.toInstant());
     }
 

@@ -179,6 +179,12 @@ public final class StripeCheckoutGateway {
         return get("/invoice_payments", "invoice=" + safeId(id) + "&status=paid&limit=2");
     }
 
+    JsonNode paidInvoicesForIntent(String intent) {
+        verifyAccount();
+        return get("/invoice_payments", "payment%5Btype%5D=payment_intent&payment%5Bpayment_intent%5D="
+                + safeId(intent) + "&status=paid&limit=2");
+    }
+
     JsonNode membershipInvoice(String id) {
         verifyAccount();
         return get("/invoices/" + safeId(id), "expand%5B%5D=payments");

@@ -70,10 +70,10 @@ final class MemberPackOrders {
     Quote quote(String owner, Duration window) {
         if (owner == null || !(ledger instanceof JdbcFencedCreditsLedger fenced)) return null;
         return db.query("""
-            SELECT invoice_ref, ends_at, CURRENT_TIMESTAMP(6) AS checked_at
-            FROM membership_period WHERE owner_id=? AND starts_at<=CURRENT_TIMESTAMP(6)
-              AND CURRENT_TIMESTAMP(6)<ends_at
-            """, (rs, n) -> {
+            SELECT p.invoice_ref, p.ends_at, CURRENT_TIMESTAMP(6) AS checked_at
+            FROM membership_period p WHERE p.owner_id=? AND p.starts_at<=CURRENT_TIMESTAMP(6)
+              AND CURRENT_TIMESTAMP(6)<p.ends_at
+            """ + fenced.membershipPeriods().funding().eligiblePeriodFilter(), (rs, n) -> {
                 Instant end = rs.getTimestamp("ends_at").toInstant();
                 Instant until = end.minus(window);
                 String invoice = rs.getString("invoice_ref");

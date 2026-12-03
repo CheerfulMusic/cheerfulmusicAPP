@@ -83,6 +83,19 @@ export interface DistributionFinanceClient {
   review(orderId: string, refundId: string, approve: boolean, note: string, receiptId?: string): Promise<DistributionFinance>
   confirm(orderId: string, refundId: string, receiptId: string | null, simulate: boolean): Promise<DistributionFinance>
 }
+export type MembershipFinanceReview = { revision: number; employee: string; note: string; reviewedAt: string }
+export type MembershipFinanceCase = {
+  invoice: string; owner: string; intent: string; charge: string; environment: string; amountMinor: number
+  refundMinor: number; refundReviewMinor: number; currency: string; disputeStatus: string; unfunded: boolean
+  needsReview: boolean; revision: number; checkedAt: string; latestReview: MembershipFinanceReview | null
+  disputes: { id: string; status: string; amountMinor: number }[]
+}
+export type MembershipFinancePage = { items: MembershipFinanceCase[]; hasMore: boolean }
+export interface MembershipFinanceClient {
+  list(page: number, reviewed: boolean): Promise<MembershipFinancePage>
+  history(invoice: string): Promise<MembershipFinanceReview[]>
+  review(invoice: string, revision: number, note: string): Promise<void>
+}
 export type Review = 'DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'APPROVED' | 'REJECTED'
 export type Progress = 'WAITING_REVIEW' | 'CHECKING' | 'DELIVERED' | 'LIVE' | 'FAILED'
 export type DistributionStage = 'PAID_DRAFT' | 'SUBMITTED' | 'NEEDS_CHANGES' | 'TO_DELIVER' | 'APPROVED' | 'REJECTED' | 'PAYMENT_HOLD'
@@ -210,6 +223,7 @@ export interface OperationsClient {
   history(key: string, page?: number): Promise<Release[]>
   payments(query: string, status: string, page: number, purpose?: 'credits' | 'distribution', refund?: string, issue?: PaymentIssue | ''): Promise<Payment[]>
   distributionFinance?: DistributionFinanceClient
+  membershipFinance?: MembershipFinanceClient
   distributionTodos(): Promise<DistributionTodos>
   failedDeliveries(page: number): Promise<FailedDeliveryPage>
   paymentTodos(): Promise<PaymentTodos>

@@ -3,6 +3,7 @@ package com.qingfeng.music.server.operations;
 import com.qingfeng.music.credits.CreditsLedger;
 import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger;
 import com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts;
+import com.qingfeng.music.infrastructure.persistence.credits.MembershipPaymentFunding;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.ResultSet;
@@ -46,6 +47,7 @@ final class UserEntitlementOperations {
     private final TransactionTemplate tx;
     private final CreditsLedger ledger;
     private final JdbcMembershipGifts gifts;
+    private final MembershipPaymentFunding funding;
     private final boolean enabled;
     private final Clock clock;
     private static final String ACCOUNT="""
@@ -62,6 +64,7 @@ final class UserEntitlementOperations {
     }
     UserEntitlementOperations(JdbcTemplate db,TransactionTemplate tx,CreditsLedger ledger,boolean enabled,Clock clock) {
         this.db=db;this.tx=tx;this.ledger=ledger;this.enabled=enabled;this.clock=clock;this.gifts=new JdbcMembershipGifts(db);
+        this.funding=new MembershipPaymentFunding(db);
     }
     private void ready() {
         if(!enabled)throw failure(HttpStatus.SERVICE_UNAVAILABLE,"当前环境尚未开启用户权益管理");
@@ -92,8 +95,8 @@ final class UserEntitlementOperations {
                 gifts.summary(account.id(),now).orElse(null),billing(account.id()));
     }
     private Instant paidUntil(String owner,Instant now,boolean includeFuture) {
-        var end=db.queryForObject("SELECT MAX(ends_at) FROM membership_period WHERE owner_id=? AND ends_at>?"+
-                (includeFuture?"":" AND starts_at<=?"),Timestamp.class,
+        var end=db.queryForObject("SELECT MAX(p.ends_at) FROM membership_period p WHERE p.owner_id=? AND p.ends_at>?"+
+                (includeFuture?"":" AND p.starts_at<=?")+funding.eligiblePeriodFilter(),Timestamp.class,
                 includeFuture?new Object[]{owner,Timestamp.from(now)}:new Object[]{owner,Timestamp.from(now),Timestamp.from(now)});
         return end==null?null:end.toInstant();
     }
