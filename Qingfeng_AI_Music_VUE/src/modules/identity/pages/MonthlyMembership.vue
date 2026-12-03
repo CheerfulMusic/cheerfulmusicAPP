@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { requestJson } from '../../../shared/http/api-client'
 import { trustedCheckoutUrl } from '../model/order-history'
+import NavIcon from '../../../shared/ui/NavIcon.vue'
 
 interface Plan { code: string; priceMinor: number; credits: number }
 interface Membership {
@@ -10,12 +11,14 @@ interface Membership {
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
 }
-const emit = defineEmits<{ paid: [] }>()
+defineProps<{ downloadCost?: number | null }>()
+const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string }] }>()
 const en = computed(() => locale.value === 'en')
 const info = ref<Membership>()
 const busy = ref(false)
 const error = ref(false)
 const cancelled = ref(false)
+const loading = ref(true)
 const returning = new URLSearchParams(window.location.search).get('membership') === 'return'
 const labels: Record<string, [string, string]> = {
   basic: ['基础', 'Basic'], standard: ['创作', 'Standard'], premium: ['进阶', 'Premium']
@@ -27,6 +30,17 @@ const states: Record<string, [string, string]> = {
   past_due: ['续费待付款', 'Payment overdue'], unpaid: ['续费未付', 'Unpaid'],
   incomplete: ['等待首期付款确认', 'Initial payment pending'], paused: ['订阅暂停', 'Paused']
 }
+const planDescriptions: Record<string, [string, string]> = {
+  basic: ['轻松开启音乐创作', 'Make room for your first songs'],
+  standard: ['给持续创作的你', 'Keep your ideas flowing'],
+  premium: ['为更多音乐灵感而来', 'More room to create'],
+}
+const canSubscribe = computed(() => info.value?.available && !info.value.gift
+  && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
+const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
+watch([info, en], ([value]) => {
+  if (value) emit('state', { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil })
+})
 function label(key: string, items: typeof labels) {
   return items[key]?.[en.value ? 1 : 0] ?? key
 }
@@ -40,7 +54,7 @@ async function refresh() {
   error.value = false
   try { updateMembership(await requestJson<Membership>('app/stripe/membership')) }
   catch { error.value = true }
-  finally { busy.value = false }
+  finally { busy.value = false; loading.value = false }
 }
 async function subscribe(plan: string) {
   if (busy.value || info.value?.nextPurchaseAt) return
@@ -78,7 +92,7 @@ async function completePayment() {
 }
 async function stopRenewal() {
   busy.value = true
-  try { info.value = await requestJson<Membership>('app/stripe/membership/stop-renewal', 'POST', undefined, 30000); error.value = false }
+  try { updateMembership(await requestJson<Membership>('app/stripe/membership/stop-renewal', 'POST', undefined, 30000)); error.value = false }
   catch { error.value = true }
   finally { busy.value = false }
 }
@@ -86,11 +100,16 @@ onMounted(refresh)
 </script>
 
 <template>
-  <section v-if="info?.available || info?.status || info?.paidUntil || info?.nextPurchaseAt || info?.gift || returning || cancelled || error" class="membership">
-    <h2>{{ en ? 'Monthly membership' : '月度会员' }}</h2>
-    <p v-if="info?.plan">{{ label(info.plan, labels) }} · {{ info.nextPurchaseAt
-      ? (en ? 'No active paid period' : '当前没有可用的付费周期') : label(info.status ?? '', states) }}</p>
-    <p v-if="info?.paidUntil">{{ en ? 'Membership benefits until ' : '会员权益截至 ' }}{{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+  <section class="membership" :aria-label="en ? 'Monthly membership' : '月度会员'" :aria-busy="loading">
+    <p v-if="loading" class="membership-loading" role="status">{{ en ? 'Loading membership plans…' : '正在读取会员方案…' }}</p>
+    <div v-if="info?.plan || info?.paidUntil" class="membership-current">
+      <div>
+        <span class="current-label">{{ en ? 'Your membership' : '当前会员' }}</span>
+        <strong v-if="info?.plan">{{ label(info.plan, labels) }}{{ en ? ' membership' : '会员' }} <span>{{ info.nextPurchaseAt ? (en ? 'No active paid period' : '当前没有可用的付费周期') : label(info.status ?? '', states) }}</span></strong>
+        <strong v-else>{{ en ? 'Membership benefits' : '会员权益' }}</strong>
+      </div>
+      <p v-if="info?.paidUntil">{{ en ? 'Benefits until ' : '权益有效期至 ' }}{{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+    </div>
     <p v-if="info?.nextPurchaseAt" role="status">
       {{ en ? 'You can start a new membership period from ' : '新的会员周期可开通时间 ' }}{{ new Date(info.nextPurchaseAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}
     </p>
@@ -102,17 +121,44 @@ onMounted(refresh)
     <p v-if="info?.cancelAtEnd">{{ en ? 'Automatic renewal is off.' : '已关闭自动续费。' }}</p>
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking your payment.' : '正在核对付款结果。' }}</p>
     <p v-if="cancelled" role="status">{{ en ? 'This unpaid order has been cancelled.' : '该笔待付款订单已取消。' }}</p>
-    <template v-if="info?.available && !info.gift && (!info.status || ['open','creating'].includes(info.status)) && !info.paidUntil && !info.nextPurchaseAt">
-      <p>{{ en ? 'Your card is charged monthly until you cancel. Monthly credits expire at the end of each paid period.' : '授权后按月从银行卡扣款，可随时关闭续费。每期积分在该付费周期结束时清零。' }}</p>
-      <div class="monthly-plans">
-        <button v-for="plan in info.plans?.filter(p => !info?.plan || p.code === info.plan)" :key="plan.code" :disabled="busy" @click="subscribe(plan.code)">
-          <strong>{{ label(plan.code, labels) }}</strong>
-          <span>USD {{ (plan.priceMinor / 100).toFixed(2) }}{{ en ? '/month' : '/月' }}</span>
-          <span>{{ plan.credits }} {{ en ? 'credits' : '积分' }}</span>
-          <span>{{ en ? 'Pay by card' : '使用银行卡支付' }} →</span>
-        </button>
+    <template v-if="canSubscribe">
+      <div class="monthly-plans" :class="{ 'single-plan': visiblePlans.length === 1 }">
+        <article v-for="plan in visiblePlans" :key="plan.code" class="membership-plan" :class="{ featured: plan.code === 'standard' }">
+          <div class="plan-heading">
+            <h2>{{ label(plan.code, labels) }}</h2>
+            <span v-if="plan.code === 'standard'" class="plan-recommendation">{{ en ? 'Recommended' : '推荐' }}</span>
+          </div>
+          <p class="plan-description">{{ label(plan.code, planDescriptions) }}</p>
+          <p class="membership-price"><span class="price-currency">$</span><strong>{{ (plan.priceMinor / 100).toFixed(2) }}</strong><span class="price-period">{{ en ? '/ month' : '/ 月' }}</span></p>
+          <button class="subscribe-button" type="button" :disabled="busy" @click="subscribe(plan.code)">
+            {{ info?.pendingCheckoutId
+              ? (en ? 'Continue payment' : '继续付款')
+              : (en ? 'Subscribe to ' + label(plan.code, labels) : '订阅' + label(plan.code, labels) + '会员') }}
+          </button>
+          <div class="monthly-credits"><span>{{ en ? 'Credits each month' : '每月创作积分' }}</span><span><strong>{{ plan.credits }}</strong> {{ en ? 'credits' : '积分' }}</span></div>
+          <ul class="plan-benefits">
+            <li>{{ en ? 'AI lyrics and music creation' : 'AI 歌词与音乐创作' }}</li>
+            <li>{{ en ? 'Adjust music and lyrics' : '解锁音乐调整与歌词修改' }}</li>
+            <li>{{ downloadCost != null
+              ? (en ? 'First downloads at ' + downloadCost + ' credits each' : '首次下载歌曲，' + downloadCost + ' 积分 / 首')
+              : (en ? 'Unlock song downloads with credits' : '使用积分解锁歌曲下载') }}</li>
+            <li>{{ en ? 'Access to extra credit purchases' : '支持会员积分加购' }}</li>
+          </ul>
+          <p class="plan-validity">{{ en ? 'Issued monthly. Valid for the paid period.' : '按月发放 · 当期有效' }}</p>
+        </article>
       </div>
+      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '以美元按月自动续费，可随时关闭。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
     </template>
+    <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
+      <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
+      <ul>
+        <li><NavIcon name="sliders" /><span>{{ en ? 'Adjust music' : '调整音乐' }}</span></li>
+        <li><NavIcon name="pen" /><span>{{ en ? 'Edit lyrics' : '修改歌词' }}</span></li>
+        <li><NavIcon name="download" /><span>{{ en ? 'Download songs using credits' : '使用积分下载歌曲' }}</span></li>
+      </ul>
+      <p>{{ en ? 'Creation and downloads use credits at the price shown before each action.' : '创作、调整及下载按对应功能消耗积分，操作前会显示费用。' }}</p>
+    </div>
+    <p v-if="!loading && !error && !info?.available && !info?.status && !info?.paidUntil && !info?.gift" class="membership-unavailable">{{ en ? 'Monthly subscriptions are currently unavailable. You can refresh to check again.' : '月会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
     <div v-if="returning || info?.status || info?.gift || error" class="membership-actions">
       <button v-if="info?.pendingCheckoutId" type="button" :disabled="busy" @click="cancelCheckout">{{ info.status === 'cancel_requested' ? (en ? 'Check cancellation' : '核对取消结果') : (en ? 'Cancel order' : '取消订单') }}</button>
@@ -124,9 +170,62 @@ onMounted(refresh)
 </template>
 
 <style scoped>
-.membership{background:white;border:1px solid #efe5df;border-radius:20px;padding:24px;margin-bottom:24px}
-h2{font-size:19px;margin:0 0 12px}p{font-size:14px;line-height:1.5}.monthly-plans{display:flex;flex-wrap:wrap;gap:12px}
-button{border:1px solid #ddcfc5;background:#fff;border-radius:10px;padding:10px 14px;color:inherit;cursor:pointer}
-.monthly-plans button{display:grid;gap:6px;text-align:left;flex:1;min-width:145px}button:disabled{opacity:.6;cursor:wait}
-.membership-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.membership { color: #272323; }
+.membership h2 { font-family: inherit; }
+.membership p { line-height: 1.65; }
+.monthly-plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.monthly-plans.single-plan { grid-template-columns: 1fr; max-width: 400px; margin-inline: auto; }
+.membership-plan { display: flex; flex-direction: column; min-width: 0; padding: 27px 25px 0; border: 1px solid #e6dfde; border-radius: 20px; background: #fff; }
+.membership-plan.featured { border-color: #eb7769; background: #fff6f3; box-shadow: 0 0 0 1px #eb77691a; }
+.plan-heading { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.plan-heading h2 { margin: 0; font-size: 27px; line-height: 1.3; font-weight: 750; }
+.plan-recommendation { padding: 3px 11px; border-radius: 7px; background: #ffe2d9; color: #aa3f32; font-size: 12px; font-weight: 700; }
+.plan-description { margin: 7px 0 16px; color: #79716f; font-size: 14px; }
+.membership-price { display: flex; gap: 2px; align-items: baseline; margin: 0 0 20px; color: #ef5747; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.price-currency { font-size: 28px; font-weight: 700; }
+.membership-price strong { font-size: clamp(35px, 3.2vw, 48px); letter-spacing: -.035em; line-height: 1.2; font-weight: 750; }
+.price-period { margin-left: 9px; color: #595151; font-size: 14px; }
+.membership button { min-height: 42px; border: 1px solid #d6cecc; border-radius: 24px; padding: 9px 18px; background: #fff; color: #423936; font: inherit; font-size: 13px; cursor: pointer; }
+.membership .subscribe-button { width: 100%; margin-bottom: 20px; font-size: 15px; font-weight: 700; border-color: #b5aaa7; transition: background .15s; }
+.membership .subscribe-button:hover { background: #fff1ec; }
+.featured .subscribe-button { border-color: #ef5747; background: #ef5747; color: #fff; }
+.featured .subscribe-button:hover { background: #dc4538; }
+.membership button:disabled { opacity: .55; cursor: wait; }
+.membership button:focus-visible { outline: 3px solid #f2917d; outline-offset: 4px; }
+.monthly-credits { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 12px 14px; margin: 0 -3px; border-radius: 10px; background: #faf7f6; font-size: 13px; }
+.featured .monthly-credits { background: #ffebe4; }
+.monthly-credits > span:first-child { color: #766b67; }
+.monthly-credits strong { color: #ef5747; font-size: 30px; font-weight: 700; line-height: 1; vertical-align: baseline; }
+.plan-benefits { display: grid; gap: 11px; list-style: none; padding: 0; margin: 23px 0; font-size: 13px; line-height: 1.6; }
+.plan-benefits li { position: relative; padding-left: 25px; }
+.plan-benefits li::before { content: '✓'; position: absolute; left: 1px; color: #e85b49; font-size: 18px; line-height: 1.2; }
+.plan-validity { margin: auto -12px 0; padding: 13px 0 15px; border-top: 1px solid #eee6e3; color: #847a76; text-align: center; font-size: 12px; }
+.renewal-note { display: flex; align-items: flex-start; gap: 9px; margin: 20px 4px 0; color: #766b67; font-size: 12px; }
+.renewal-note svg { flex: none; width: 17px; height: 17px; margin-top: 2px; }
+.membership-current { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 15px; padding: 22px 25px; margin-bottom: 22px; background: #fff3ed; border: 1px solid #f0d2c5; border-radius: 16px; }
+.current-label { display: block; color: #88746d; font-size: 12px; margin-bottom: 4px; }
+.membership-current strong { font-size: 20px; }
+.membership-current strong span { margin-left: 12px; font-size: 13px; font-weight: 500; color: #816d65; }
+.membership-current p { margin: 0; font-size: 13px; }
+.gift-membership { padding: 18px 22px; margin: 16px 0; border: 1px solid #e6dfde; border-radius: 14px; }
+.gift-membership p { margin: 8px 0 0; font-size: 13px; }
+.member-benefits { padding: 24px; border: 1px solid #e6dfde; border-radius: 18px; }
+.member-benefits h2 { font-size: 18px; margin: 0; }
+.member-benefits ul { display: flex; flex-wrap: wrap; gap: 18px 36px; padding: 0; list-style: none; margin: 22px 0; }
+.member-benefits li { display: flex; align-items: center; gap: 10px; }
+.member-benefits svg { width: 21px; height: 21px; color: #e96550; }
+.member-benefits p { color: #796e67; margin: 0; font-size: 13px; }
+.membership-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.membership [role=alert] { padding: 14px 17px; background: #fff0eb; color: #9c392c; border-radius: 10px; font-size: 13px; }
+.membership-loading, .membership-unavailable { padding: 24px; text-align: center; color: #796e67; }
+@media (prefers-reduced-motion: reduce) { .membership .subscribe-button { transition: none; } }
+@media (max-width: 1000px) { .monthly-plans { gap: 12px; } .membership-plan { padding: 22px 18px 0; } .price-period { font-size: 12px; margin-left: 4px; } }
+@media (max-width: 700px) {
+  .monthly-plans { grid-template-columns: 1fr; gap: 18px; }
+  .membership-plan { padding: 24px 23px 0; }
+  .membership-price strong { font-size: 42px; }
+  .plan-description { margin-bottom: 14px; }
+  .plan-benefits { margin: 18px 0; }
+  .membership-current { padding: 18px; }
+}
 </style>

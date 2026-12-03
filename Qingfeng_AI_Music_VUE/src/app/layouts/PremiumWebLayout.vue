@@ -163,7 +163,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening && !hasFullNavigation, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent, 'account-shell':route.name === 'identity', 'orders-shell':route.name === 'account-orders'}">
+  <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening && !hasFullNavigation, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent, 'account-shell':route.name === 'identity', 'orders-shell':route.name === 'account-orders', 'recharge-shell':route.name === 'recharge'}">
     <a class="skip-link" href="#main-content">{{ t('跳到主要内容') }}</a>
     <header v-if="!isDiscoverSong && !isMusicEvent" class="consumer-header" :class="{ 'site-navigation-header':hasFullNavigation }">
       <div class="consumer-header-inner">
@@ -347,6 +347,9 @@ onBeforeUnmount(() => {
 .consumer-shell:is(.account-shell, .orders-shell) .consumer-header { background: #fff; }
 .consumer-shell.account-shell .workspace { max-width: 1280px; }
 .consumer-shell.orders-shell .workspace { max-width: 1320px; }
+.consumer-shell.recharge-shell { background: #fff4f5; }
+.consumer-shell.recharge-shell .workspace { max-width: 1420px; padding: 0 28px 40px; }
+@media (max-width: 600px) { .consumer-shell.recharge-shell .workspace { padding: 0 12px 24px; } }
 .discover-shell :deep(.q-player) { left:0; right:0; bottom:0; transform:none; width:100%; border:0; border-top:1px solid #e8e8ed; border-radius:0; padding:12px max(24px, calc((100vw - 1600px) / 2)); gap:16px; background:#fffffff7; color:#252529; box-shadow:0 -4px 20px #00000005; }
 .discover-shell :deep(.q-player-info) { flex:initial; width:210px; max-width:210px; }
 .discover-shell :deep(.q-player-info > strong) { font-weight:600; }

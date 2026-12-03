@@ -80,6 +80,37 @@ async function mount(){
 }
 async function choose(root:HTMLElement,method:string){root.querySelector<HTMLButtonElement>(`[data-method="${method}"]`)!.click();await nextTick()}
 
+it('opens credit purchases from the member overview and keeps a selection when switching views', async () => {
+  const root = await mount()
+  const purchase = root.querySelector<HTMLElement>('.credit-purchase')!
+  expect(purchase.style.display).toBe('none')
+  expect(root.textContent).toContain('免费试听、确认定稿')
+  root.querySelector<HTMLButtonElement>('.topup-shortcut')!.click()
+  await nextTick()
+  expect(purchase.style.display).not.toBe('none')
+  root.querySelector<HTMLButtonElement>('.plan')!.click()
+  await nextTick()
+  const selected = root.querySelector('.plan.selected')!.textContent
+  root.querySelectorAll<HTMLButtonElement>('.recharge-tabs button')[0]!.click()
+  await nextTick()
+  expect(purchase.style.display).toBe('none')
+  root.querySelectorAll<HTMLButtonElement>('.recharge-tabs button')[1]!.click()
+  await nextTick()
+  expect(root.querySelector('.plan.selected')!.textContent).toBe(selected)
+  expect(submitted).toEqual([])
+})
+
+it.each(['checkout_session_id=session','checkout_cancelled=1','stripe_session_id=session','stripe_cancelled=1'])('returns to credit order recovery for %s', async query => {
+  history.replaceState({}, '', '/recharge?' + query)
+  try {
+    const root = await mount()
+    expect(root.querySelector<HTMLElement>('.credit-purchase')!.style.display).not.toBe('none')
+    expect(submitted).toEqual([])
+  } finally {
+    history.replaceState({}, '', '/')
+  }
+})
+
 it('shows desktop scan requirements before checkout and allows switching with the chosen tier preserved',async()=>{
   vi.spyOn(navigator,'userAgent','get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36')
   const root=await mount();root.querySelectorAll<HTMLButtonElement>('.plan')[0]!.click();await nextTick();await choose(root,'apple_pay')
@@ -124,7 +155,7 @@ it('shows the original order snapshot and closes it on the same page without cre
 it('treats a payment that wins the cancellation race as paid, and refreshes the actual balance',async()=>{
   state='PENDING';cancelResult='PAID';const root=await mount()
   root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
-  expect(root.querySelector('.balance strong')?.textContent).toBe('400')
+  expect(root.querySelector('.account-credits strong')?.textContent).toBe('400')
   expect(root.textContent).toContain('已确认付款')
   expect(root.textContent).not.toContain('未付款订单已关闭')
   expect(announceCreditsChanged).toHaveBeenCalled()
@@ -165,7 +196,7 @@ it('gives a verified paid result priority over a stale resume destination',async
   state='PENDING';resumeResult={orderId:id,status:'PAID',checkoutUrl:'https://untrusted.example/pay'}
   const root=await mount();root.querySelector<HTMLButtonElement>('.resume-payment')!.click();await drain()
   expect(root.textContent).toContain('已确认付款')
-  expect(root.querySelector('.balance strong')?.textContent).toBe('400')
+  expect(root.querySelector('.account-credits strong')?.textContent).toBe('400')
   expect(root.querySelector('[role="alert"]')).toBeNull()
   expect(submitted).toEqual([])
 })
@@ -212,7 +243,7 @@ it('stops an order action when the account changes after loading',async()=>{
   const before=calls.length;root.querySelector<HTMLButtonElement>('.close-payment')!.click();await drain()
   expect(calls.slice(before).some(call=>call.includes('/cancel'))).toBe(false)
   expect(root.textContent).toContain('账号已变更')
-  expect(root.querySelector('.balance strong')?.textContent).toBe('—')
+  expect(root.querySelector('.account-credits strong')?.textContent).toBe('—')
   expect(submitted).toEqual([])
 })
 

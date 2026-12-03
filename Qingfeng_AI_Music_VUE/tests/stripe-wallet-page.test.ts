@@ -178,7 +178,7 @@ describe('wallet choices in the actual recharge component',()=>{
       link.click()
       await drain()
       expect(router.currentRoute.value.path).toBe('/recharge')
-      expect(root.querySelector('h1')?.textContent).toBe('充值创作积分')
+      expect(root.querySelector('h1')?.textContent).toBe('选择适合你的创作节奏')
       expect(root.querySelector('[data-method="card"]')).not.toBeNull()
       expect(vi.mocked(fetch).mock.calls.some(([url, options]) =>
         String(url).endsWith('/orders') && options?.method === 'POST')).toBe(false)
