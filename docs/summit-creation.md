@@ -63,7 +63,8 @@ MySQL 归档领取使用已有 `idx_task_scan` 按到期时间跳过被锁住的
 
 - `orders.csv` 每次创作确认一行，字段为 `request_id,creator_id,submitted_at,accepted_at,order_id`。请求键稳定，时间从原始提交算起。未拿到回执也保留，最后两列留空。
 - `plays.csv` 字段为 `order_id,creator_id,played_at,http_status,content_type,bytes_received`。同一订单多条音轨、重播或网络重试只计第一次成功播放。两个文件都只需匿名标识和测量值。
-- 运行 `python scripts/check-summit-playback.py --orders orders.csv --plays plays.csv --start <预先选定的带时区时间> --observed-through <观测结束时间>`。每个窗口要求至少 1000 位不同创作者取得回执、至少 1000 位不同创作者的订单首次可播。对该窗口发起的订单计算 P95 ≤ 300 秒、P99 ≤ 480 秒，并列出尚未播放的数量。退出码 0 表示三个窗口的播放指标均达标，1 表示未达标，2 表示输入无效。登录、真实供应商回执及账本核对另留证据。
+- 运行 `python scripts/check-summit-playback.py --orders orders.csv --plays plays.csv --start <预先选定的带时区时间> --observed-through <观测结束时间> --require-admission`。每个五分钟窗口至少 1000 位不同创作者取得回执，提交到回执的 P95 ≤ 1 秒、P99 ≤ 2 秒，所有受测请求都要有回执。缺失的回执保留在分母，报告显示每窗缺失数。
+- 每窗还需至少 1000 位不同创作者的订单首次可播。按提交窗口计算到首播的 P95 ≤ 300 秒、P99 ≤ 480 秒。结果分别列出接单和播放是否达标。指定 `--require-admission` 时，退出码 0 表示三窗两项均达标；省略时沿用原有首播退出规则。退出码 1 表示指标未达到，2 表示输入无效。登录、真实供应商回执及账本核对另留证据。
 
 ## 活动写词和封面 Worker
 

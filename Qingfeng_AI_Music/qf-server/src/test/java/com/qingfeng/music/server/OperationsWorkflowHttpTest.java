@@ -7,6 +7,7 @@ import com.qingfeng.music.distribution.DistributionOrder;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.media.application.MediaFileStore;
+import com.qingfeng.music.media.application.ImportedAudioKey;
 import com.qingfeng.music.operations.EditorialService;
 import com.qingfeng.music.infrastructure.storage.LocalMediaFileStore;
 import com.qingfeng.music.infrastructure.storage.OssMediaFileStore;
@@ -62,6 +63,8 @@ import static org.mockito.Mockito.*;
 })
 @ActiveProfiles("test")
 @Import(OperationsPreviewFixture.class)
+@Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql", "classpath:db/optional/public_song_listening.sql"},
+        executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class OperationsWorkflowHttpTest {
     private static final String PUBLIC = "/api/public/editorial?surface=discover";
     private static final String FEATURED = "/api/admin/placements/discover.featured";
@@ -129,8 +132,7 @@ class OperationsWorkflowHttpTest {
     }
 
     @Test
-    @Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql",
-            "classpath:db/migration/V56__discover_song_community.sql", "classpath:db/optional/public_song_listening.sql"})
+    @Sql(scripts = "classpath:db/migration/V56__discover_song_community.sql")
     void songMetricAdjustmentPreservesRealEngagementAndSupportsOwnerSearchAuditAndReset() throws Exception {
         var browser = browser();
         var csrf = ok(get(browser, "/api/public/csrf")).path("token").asText();
@@ -213,6 +215,8 @@ class OperationsWorkflowHttpTest {
         when(client.putObject(any(PutObjectRequest.class))).thenAnswer(invocation -> {
             PutObjectRequest request = invocation.getArgument(0);
             assertEquals("private", request.getMetadata().getRawMetadata().get("x-oss-object-acl"));
+            assertEquals("true", request.getHeaders().get("x-oss-forbid-overwrite"));
+            assertTrue(ImportedAudioKey.matches(request.getKey().substring("qingfeng/audio/".length())));
             long uploadedBytes = request.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
             assertEquals(uploadedBytes, request.getMetadata().getContentLength());
             actualObjects.put(request.getKey(), uploadedBytes);
@@ -220,10 +224,10 @@ class OperationsWorkflowHttpTest {
         });
         var local = new LocalMediaFileStore(temporary.resolve("local"));
         var cloud = new OssMediaFileStore(client, "qingfeng-test", "qingfeng/audio/", new LocalMediaFileStore(temporary.resolve("staging")));
-        var routing = new RoutingMediaFileStore(local, cloud, false);
+        var routing = new RoutingMediaFileStore(local, cloud, false, true);
         doReturn(true).when(mediaFiles).ossAvailable();
-        doAnswer(invocation -> routing.saveToOss(invocation.getArgument(0), invocation.getArgument(1)))
-                .when(mediaFiles).saveToOss(any(), anyLong());
+        doAnswer(invocation -> routing.saveImportedToOss(invocation.getArgument(0), invocation.getArgument(1)))
+                .when(mediaFiles).saveImportedToOss(any(), anyLong());
         when(client.doesObjectExist(eq("qingfeng-test"), anyString())).thenAnswer(invocation -> actualObjects.containsKey(invocation.getArgument(1)));
         doAnswer(invocation -> routing.exists(invocation.getArgument(0))).when(mediaFiles).exists(anyString());
 
@@ -281,7 +285,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(uploadId.toString(), catalog.get(0).path("ref").path("id").asText());
         var preview = get(employee, track.path("audio").asText());
         assertEquals(302, preview.statusCode());
-        assertTrue(location(preview).startsWith("https://cdn.example.test/qingfeng/audio/"));
+        assertTrue(location(preview).startsWith("https://cdn.example.test/qingfeng/audio/imports/v1/"));
         assertTrue(location(preview).contains(".wav?auth_key="));
         assertEquals("no-store", preview.headers().firstValue("Cache-Control").orElseThrow());
 
@@ -1070,11 +1074,91 @@ class OperationsWorkflowHttpTest {
         return URI.create("http://127.0.0.1:" + port).resolve(path);
     }
 
+    @Test
+    void creatorImportStoresPrivateAudioAndSignsOnlyForTheOwner(@TempDir Path temporary) throws Exception {
+        var client = mock(OSS.class);
+        var objects = new java.util.concurrent.ConcurrentHashMap<String, byte[]>();
+        when(client.putObject(any(PutObjectRequest.class))).thenAnswer(invocation -> {
+            PutObjectRequest request = invocation.getArgument(0);
+            assertEquals("private", request.getMetadata().getRawMetadata().get("x-oss-object-acl"));
+            assertEquals("true", request.getHeaders().get("x-oss-forbid-overwrite"));
+            assertNull(objects.putIfAbsent(request.getKey(), request.getInputStream().readAllBytes()));
+            return new PutObjectResult();
+        });
+        when(client.doesObjectExist(eq("qingfeng-test"), anyString()))
+                .thenAnswer(invocation -> objects.containsKey(invocation.getArgument(1)));
+        when(client.getObject(any(com.aliyun.oss.model.GetObjectRequest.class))).thenAnswer(invocation -> {
+            com.aliyun.oss.model.GetObjectRequest request = invocation.getArgument(0);
+            var bytes = objects.get(request.getKey());
+            int offset = Math.toIntExact(request.getRange()[0]);
+            var result = new com.aliyun.oss.model.OSSObject();
+            result.setObjectContent(new ByteArrayInputStream(bytes, offset, bytes.length - offset));
+            return result;
+        });
+        when(client.getObject(eq("qingfeng-test"), anyString())).thenAnswer(invocation -> {
+            var result = new com.aliyun.oss.model.OSSObject();
+            result.setObjectContent(new ByteArrayInputStream(objects.get(invocation.getArgument(1))));
+            return result;
+        });
+        var local = new LocalMediaFileStore(temporary.resolve("staging"));
+        var routing = new RoutingMediaFileStore(local, new OssMediaFileStore(client, "qingfeng-test", "qingfeng/audio/", local), true, true);
+        doAnswer(invocation -> routing.saveImported(invocation.getArgument(0))).when(mediaFiles).saveImported(any());
+        doAnswer(invocation -> routing.exists(invocation.getArgument(0))).when(mediaFiles).exists(anyString());
+        doAnswer(invocation -> routing.open(invocation.getArgument(0))).when(mediaFiles).open(anyString());
+        doAnswer(invocation -> routing.open(invocation.getArgument(0), invocation.getArgument(1))).when(mediaFiles).open(anyString(), anyLong());
+        var owner = browser();
+        String csrf = ok(get(owner, "/api/public/csrf")).path("token").asText();
+        String creator = ok(send(owner, "POST", "/api/public/session", Map.of(), "X-XSRF-TOKEN", csrf)).path("creatorId").asText();
+        String work = works.create(creator, new WorkApi.Draft("", "", "", "", "", "Private import")).id();
+        String path = "/api/app/works/" + work + "/audio";
+        var wav = java.nio.ByteBuffer.allocate(48).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(40).put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII))
+                .putInt(16).putShort((short) 1).putShort((short) 1).putInt(8000).putInt(16000).putShort((short) 2)
+                .putShort((short) 16).put("data".getBytes(StandardCharsets.US_ASCII)).putInt(4).putInt(0);
+        assertEquals(403, uploadFile(owner, path, "song.wav", "audio/wav", wav.array(), null).statusCode());
+        var asset = ok(uploadFile(owner, path, "song.wav", "audio/wav", wav.array(), csrf));
+        assertEquals("IMPORTED", asset.path("origin").asText());
+        String assetId = asset.path("id").asText();
+        String key = jdbc.queryForObject("SELECT storage_key FROM media_asset WHERE id=?", String.class, assetId);
+        assertTrue(key.startsWith("oss:") && ImportedAudioKey.matches(key.substring(4)));
+        assertArrayEquals(wav.array(), objects.get("qingfeng/audio/" + key.substring(4)));
+        var preview = get(owner, path + "/" + assetId);
+        assertEquals(302, preview.statusCode());
+        assertEquals("/qingfeng/audio/" + key.substring(4), URI.create(location(preview)).getPath());
+        var other = browser();
+        String otherCsrf = ok(get(other, "/api/public/csrf")).path("token").asText();
+        ok(send(other, "POST", "/api/public/session", Map.of(), "X-XSRF-TOKEN", otherCsrf));
+        assertEquals(404, uploadFile(other, path, "song.wav", "audio/wav", wav.array(), otherCsrf).statusCode());
+        var forbidden = get(other, path + "/" + assetId);
+        assertEquals(404, forbidden.statusCode());
+        assertTrue(forbidden.headers().firstValue("location").isEmpty());
+        assertEquals(1, objects.size());
+        String workApi = "/api/app/works/" + work;
+        String revision = ok(send(owner, "POST", workApi + "/lyrics", Map.of("workVersion", 0, "title", "Song",
+                "lyrics", "A quiet chorus"), "X-XSRF-TOKEN", csrf)).path("id").asText();
+        ok(send(owner, "POST", workApi + "/lyrics/" + revision + "/confirm", Map.of(), "X-XSRF-TOKEN", csrf));
+        String token = ok(send(owner, "POST", workApi + "/shares", Map.of("revisionId", revision,
+                "assetId", assetId), "X-XSRF-TOKEN", csrf)).path("token").asText();
+        var range = HttpRequest.newBuilder(uri("/api/public/gifts/" + token + "/audio"))
+                .header("Range", "bytes=4-15").GET().build();
+        var anonymous = browser();
+        var played = anonymous.send(range, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(206, played.statusCode());
+        assertArrayEquals(java.util.Arrays.copyOfRange(wav.array(), 4, 16), played.body());
+        assertTrue(played.headers().firstValue("location").isEmpty());
+        ok(send(owner, "DELETE", workApi + "/shares", null, "X-XSRF-TOKEN", csrf));
+        assertEquals(404, anonymous.send(range, HttpResponse.BodyHandlers.discarding()).statusCode());
+    }
+
     private HttpResponse<String> uploadBanner(HttpClient client, String path, byte[] bytes, String csrf) throws Exception {
+        return uploadFile(client,path,"banner.png","image/png",bytes,csrf);
+    }
+
+    private HttpResponse<String> uploadFile(HttpClient client, String path, String filename, String type, byte[] bytes, String csrf) throws Exception {
         String boundary = "carousel-test-" + UUID.randomUUID();
         var body = new ByteArrayOutputStream();
-        body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"banner.png\"\r\n"
-                + "Content-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"\r\n"
+                + "Content-Type: " + type + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         body.writeBytes(bytes);
         body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         var request = HttpRequest.newBuilder(uri(path)).header("Content-Type", "multipart/form-data; boundary=" + boundary);

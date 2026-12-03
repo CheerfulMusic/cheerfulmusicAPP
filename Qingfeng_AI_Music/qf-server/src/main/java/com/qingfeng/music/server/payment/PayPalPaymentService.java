@@ -225,8 +225,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         });
         return order(owner,id);
     }
+    private record OrderScan(Map<String,Integer> warnings, Object leaseUntil) {}
+
     public Map<String,Object> order(String owner,String id){return order(owner,id,null);}
-    private Map<String,Object> order(String owner,String id,Map<String,Integer> scanWarnings){
+    private Map<String,Object> order(String owner,String id,OrderScan scan){
         var r=row(owner,id);
         String remote=(String)r.get("provider_link_id");
         if (legacyBoundary().readOnly(r)) {
@@ -238,18 +240,17 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             PayPalCheckoutGateway.Snapshot snapshot;
             try { snapshot=gateway().retrieve(remote); }
             catch (RuntimeException ex) {
-                if(scanWarnings!=null)reconciliationWarning(scanWarnings,"ORDER_LOOKUP",ex);
-                if (scanWarnings != null && ex instanceof PayPalCheckoutGateway.ProviderHttpException http
-                        && http.status == 404) {
-                    // Missing historical provider resources cannot prove non-payment.
-                    // Retain their status/review and retry daily; recent checkouts keep
-                    // the normal five-minute cadence for provider propagation delays.
-                    db.update("""
-                        UPDATE payment_order SET reconcile_after=TIMESTAMPADD(HOUR,24,CURRENT_TIMESTAMP)
-                        WHERE id=? AND provider=? AND provider_link_id=?
-                          AND status IN ('PENDING','CANCELLED') AND provider_capture_id IS NULL
-                          AND created_at<TIMESTAMPADD(HOUR,-24,CURRENT_TIMESTAMP)
-                        """, id, provider(), remote);
+                if (scan != null) {
+                    reconciliationWarning(scan.warnings(), "ORDER_LOOKUP", ex);
+                    if (ex instanceof PayPalCheckoutGateway.ProviderHttpException http && http.status == 404) {
+                        // Keep checking old links daily. A 404 is not a payment or cancellation decision.
+                        db.update("""
+                                UPDATE payment_order SET reconcile_after=TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP)
+                                 WHERE id=? AND creator_id=? AND provider=? AND provider_link_id=?
+                                   AND status=? AND status IN ('PENDING','CANCELLED') AND provider_capture_id IS NULL
+                                   AND created_at<TIMESTAMPADD(DAY,-1,CURRENT_TIMESTAMP) AND reconcile_after=?
+                                """, id, owner, provider(), remote, r.get("status"), scan.leaseUntil());
+                    }
                 }
                 if (ex instanceof PayPalCheckoutGateway.ProviderHttpException http
                         && Set.of(401, 403, 404).contains(http.status)) {
@@ -434,7 +435,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             Object old=row.get("provider_capture_id"); if(old!=null&&!old.equals(s.captureId())) throw new ResponseStatusException(HttpStatus.CONFLICT,"支付记录不匹配");
             if (needsOrderReview(row)) db.update("UPDATE payment_order SET failure_code=NULL WHERE id=? AND failure_code=?",id,row.get("failure_code"));
             packs.credit(row);
-            db.update("UPDATE payment_order SET status='PAID',provider_capture_id=? WHERE id=?",s.captureId(),id);
+            if (!"PAID".equals(row.get("status")) || old == null) {
+                // The next scan now checks the capture. Leave its own schedule intact on replay.
+                db.update("UPDATE payment_order SET status='PAID',provider_capture_id=?,reconcile_after=NULL WHERE id=?",s.captureId(),id);
+            }
             if(ledger instanceof com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger fenced){
                 fenced.bindPayment("PAYPAL",merchantId,environment,owner,id,s.captureId(),s.currency());
                 if(!db.queryForList("SELECT id FROM payment_risk_case WHERE order_id=? AND owner_id=? AND provider=? AND status IN ('OPEN','REVIEW') FOR UPDATE",id,owner,provider()).isEmpty())
@@ -463,7 +467,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             proof.assertCurrent(local,merchantId,environment);
             if(!"PAID".equals(local.get("status"))){
                 packs.credit(local);
-                db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=?,failure_code=CASE WHEN failure_code=? THEN failure_code ELSE NULL END WHERE id=? AND creator_id=? AND provider=?",proof.remoteOrder(),proof.capture(),MemberPackOrders.LATE_RECEIPT,proof.order(),proof.owner(),provider());
+                db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=?,failure_code=CASE WHEN failure_code=? THEN failure_code ELSE NULL END,reconcile_after=NULL WHERE id=? AND creator_id=? AND provider=?",proof.remoteOrder(),proof.capture(),MemberPackOrders.LATE_RECEIPT,proof.order(),proof.owner(),provider());
             }
             fenced.bindPayment("PAYPAL",merchantId,environment,proof.owner(),proof.order(),proof.capture(),proof.currency());
             // This evidence proves the original receipt only. Unknown refund/reversal
@@ -829,10 +833,19 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             var activation=legacyBoundary().activation();String boundary=activation==null?"":" AND created_at>?";
             Object[] arguments=activation==null?new Object[]{provider()}:new Object[]{provider(),activation};
             db.update("UPDATE payment_order SET status='CREATION_UNKNOWN',failure_code='CREATE_PROCESS_INTERRUPTED' WHERE provider=? AND status='CREATING' AND provider_link_id IS NULL AND created_at<TIMESTAMPADD(MINUTE,-5,CURRENT_TIMESTAMP)"+boundary,arguments);
-            var rows=db.queryForList("SELECT id,creator_id FROM payment_order WHERE provider=? AND status IN ('PENDING','CANCELLED') AND provider_link_id IS NOT NULL AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP)"+boundary+" ORDER BY reconcile_after,created_at,id LIMIT 10",arguments);
+            var rows=db.queryForList("""
+                    SELECT id,creator_id,TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP(6)) AS lease_until
+                      FROM payment_order WHERE provider=? AND status IN ('PENDING','CANCELLED')
+                       AND provider_link_id IS NOT NULL AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP)
+                    """+boundary+" ORDER BY reconcile_after,created_at,id LIMIT 10",arguments);
             for(var row:rows){
-                if(db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP) WHERE id=? AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP)",row.get("id"))!=1)continue;
-                try{order((String)row.get("creator_id"),(String)row.get("id"),warnings);}
+                Object leaseUntil = row.get("lease_until");
+                if (db.update("""
+                        UPDATE payment_order SET reconcile_after=? WHERE id=? AND provider=?
+                           AND status IN ('PENDING','CANCELLED') AND provider_link_id IS NOT NULL
+                           AND (reconcile_after IS NULL OR reconcile_after<CURRENT_TIMESTAMP) AND ?>CURRENT_TIMESTAMP
+                        """, leaseUntil, row.get("id"), provider(), leaseUntil) != 1) continue;
+                try{order((String)row.get("creator_id"),(String)row.get("id"),new OrderScan(warnings,leaseUntil));}
                 catch(RuntimeException failed){reconciliationWarning(warnings,"ORDER_LOOKUP",failed);}
             }
             reconcilePaidCaptures(warnings);
@@ -929,6 +942,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         if(!type.matches("[A-Za-z0-9_$]{1,80}"))type="RuntimeException";
         if(failure instanceof PayPalCheckoutGateway.ProviderHttpException http)
             type += "/HTTP_" + (http.status >= 100 && http.status <= 599 ? http.status : "UNKNOWN");
+        if (failure instanceof PayPalCheckoutGateway.ProviderHttpException http && http.invalidOrderResource())
+            type += "_INVALID_RESOURCE_ID";
         warnings.merge(stage+"/"+type,1,Integer::sum);
     }
 }

@@ -3,8 +3,10 @@ import java.io.*;
 public interface MediaFileStore {
     default java.util.Optional<String> temporaryReadUrl(String key,java.time.Instant expires){return java.util.Optional.empty();}
     Saved save(InputStream input)throws IOException;
+    default Saved saveImported(InputStream input)throws IOException { return save(input); }
     default boolean ossAvailable() { return false; }
     default Saved saveToOss(InputStream input, long maxBytes) throws IOException { throw new UploadFailure(null); }
+    default Saved saveImportedToOss(InputStream input,long maxBytes)throws IOException { return saveToOss(input,maxBytes); }
     default Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{return save(input);}
     enum Stage { VALIDATE, STAGE_FILE, OSS_UPLOAD, REGISTER, VERIFY_UPLOAD, VERIFY_READBACK }
     /** Confirms this individual upload against a checksum independently computed by the store. */
