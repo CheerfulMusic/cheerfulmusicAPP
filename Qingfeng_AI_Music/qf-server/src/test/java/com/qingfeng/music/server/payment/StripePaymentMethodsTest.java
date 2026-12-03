@@ -11,6 +11,34 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Pure configuration and quote contracts; no database or Stripe requests. */
 class StripePaymentMethodsTest {
+    @Test void customMemberQuoteUsesExactCentsAcrossProvidersAndStoredWalletRoutes() {
+        var settings = wechat("US").withProperty("qingfeng.membership.packs-enabled","true");
+        var catalog = new PaymentCatalog(settings);
+        var methods = new StripePaymentMethods(catalog,settings);
+        for (long cents : List.of(100L,103L,104L,1299L,1300L,1301L,99_999_999L)) {
+            String id = "member-pack-v1-" + cents + "-r0-USD";
+            var paypal = catalog.purchasePackage(id).orElseThrow();
+            assertEquals(BigDecimal.valueOf(cents,2),paypal.amount());
+            assertEquals(cents / 13,paypal.credits());
+            for (String method : List.of("card","apple_pay","wechat_pay")) {
+                String sku = method.equals("wechat_pay") ? id + "-wechat_pay" : id;
+                var offer = methods.select(sku,method);
+                assertEquals(paypal.amount(),offer.amount());
+                assertEquals(paypal.credits(),offer.credits());
+                assertEquals(method.equals("wechat_pay") ? method : "card",StripePaymentMethods.checkoutMethodForStoredOffer(sku));
+            }
+        }
+        var maximum = catalog.purchasePackage("member-pack-v1-999999999999999999-r0-USD").orElseThrow();
+        assertEquals(999999999999999999L / 13, maximum.credits());
+        assertEquals(new BigDecimal("9999999999999999.99"), maximum.amount());
+        assertThrows(ResponseStatusException.class, () -> methods.select("member-pack-v1-100000000-r0-USD","card"));
+        for (String invalid : List.of("99","-100","0100","1e3","100.0","1000000000000000000")) {
+            assertTrue(catalog.purchasePackage("member-pack-v1-" + invalid + "-r0-USD").isEmpty());
+        }
+        assertTrue(new PaymentCatalog(wechat("US")).purchasePackage("member-pack-v1-100-r0-USD").isEmpty());
+        assertThrows(ResponseStatusException.class,() -> methods.select("member-pack-v1-100-r0-USD-wechat_pay","card"));
+        assertThrows(ResponseStatusException.class,() -> methods.select("member-pack-v1-100-r0-USD","wechat_pay"));
+    }
     @Test void memberPackModePublishesOnlyTheTwoDollarPricesForSupportedWallets() {
         var us=methods(wechat("US").withProperty("qingfeng.membership.packs-enabled","true"));
         assertEquals(List.of(new BigDecimal("13.00"),new BigDecimal("26.00")),packages(entry(us,true,"wechat_pay")).stream()

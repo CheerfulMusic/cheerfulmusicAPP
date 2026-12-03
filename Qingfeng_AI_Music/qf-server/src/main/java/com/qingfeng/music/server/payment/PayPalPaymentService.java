@@ -92,8 +92,11 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             result.put("environment",environment.equals("live")?"live":"sandbox");
             result.put("popupOnly",localLive());
             result.put("memberPacks",true);
+            boolean custom = schemaReady && packs.customReady();
+            if (custom) result.put("customPackV1", PaymentCatalog.CUSTOM_RATE);
             result.put("memberPackSchemaReady",schemaReady);
-            result.put("packages",catalog.purchasePackages().stream().map(PaymentCatalog.Package::asMap).toList());
+            result.put("packages",custom ? List.of(PaymentCatalog.customMemberExample(quote == null ? 0 : quote.remainderCents()).asMap())
+                : catalog.purchasePackages().stream().map(PaymentCatalog.Package::asMap).toList());
             if (quote != null) result.put("topupPeriod",quote);
             return result;
         }
@@ -132,6 +135,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"PAYMENT_ACCEPTANCE_PRIVATE_SKU_REQUIRED");
         if (catalog.memberPacksEnabled()) {
             packs.requireSchema();
+            packs.requireCurrentOffer(packageId);
             if (!memberPackWriterReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"增量包账本暂未就绪");
         }
         var p=PaymentAcceptanceOffers.isAcceptance(packageId)?acceptanceOffers.select(owner,packageId,"paypal")
@@ -152,7 +156,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             }else pending=db.queryForObject("SELECT COUNT(*) FROM payment_order WHERE creator_id=? AND status IN ('CREATING','CREATION_UNKNOWN','PENDING')",Integer.class,owner);
             if(pending!=null && pending>0) throw new ResponseStatusException(HttpStatus.CONFLICT,"已有待核对的订单");
             db.update("INSERT INTO payment_order(id,creator_id,package_id,amount,currency,credits,status,created_at,provider) VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP(6),?)",id,owner,p.id(),p.amount(),p.currency(),p.credits(),"CREATING",type);
-            if (PaymentCatalog.isMemberPack(p.id())) packs.reserve(owner,id,periodRef,java.time.Duration.ZERO);
+            if (PaymentCatalog.isMemberPack(p.id())) packs.reserve(owner,id,p.id(),periodRef,java.time.Duration.ZERO);
         });
         PayPalCheckoutGateway.Created link;
         try{link=gateway().create(id,p.title(),p.amount(),p.currency(),returnBase+"?paypal_order="+id,returnBase+"?paypal_cancel="+id);}

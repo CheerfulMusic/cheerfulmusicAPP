@@ -17,6 +17,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     private final TransactionTemplate tx;
     private final boolean mysql;
     private final MembershipCreditPeriods periods;
+    final MemberPackCarry packCarry;
     private static final String EXCLUDED = """
         (b.status <> 'ACTIVE' OR b.held > 0 OR
          (p.invoice_ref IS NOT NULL AND (CURRENT_TIMESTAMP(6)<p.starts_at OR CURRENT_TIMESTAMP(6)>=p.ends_at)))
@@ -25,6 +26,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     public JdbcFencedCreditsLedger(CreditsLedger delegate,JdbcTemplate db,TransactionTemplate tx){
         if(!(delegate instanceof JdbcCreditsLedger actual))throw new IllegalArgumentException("stored-balance JDBC delegate required");
         this.delegate=actual;this.db=db;this.tx=tx;
+        this.packCarry=new MemberPackCarry(db,actual);
         this.mysql=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>)connection->"MySQL".equals(connection.getMetaData().getDatabaseProductName())));
         this.nativeIdentity=new JdbcCreditNativeIdentity(db);
         boolean installed = Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection -> {
@@ -264,21 +266,32 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
                             ||loss>disputed||disputed>minor(order.get("amount")))throw new IllegalStateException("global dispute identity conflict");
                     nativeIdentity.requireResource("PAYPAL",merchant,environment,"DISPUTE_BINDING",dispute,owner,id,capture,currency);
                     db.update("UPDATE p0_credit_dispute SET loss_minor=? WHERE provider='PAYPAL' AND merchant=? AND environment=? AND external_id=? AND version=? AND state='LOST' AND loss_minor IS NULL",loss,merchant,environment,dispute,version);
-                    adjust(owner,id,target(((Number)order.get("credits")).longValue(),loss,minor(order.get("amount"))),dispute);return;
+                    adjust(order,loss,dispute);return;
                 }
             }
             paymentDispute("PAYPAL",merchant,environment,dispute,owner,id,capture,disputed,currency,version,"LOST",loss);
         });
     }
     private static long minor(Object amount){return new BigDecimal(amount.toString()).movePointRight(2).longValueExact();}
-    private static long target(long credits,long lost,long paid){return BigInteger.valueOf(credits).multiply(BigInteger.valueOf(lost)).add(BigInteger.valueOf(paid-1)).divide(BigInteger.valueOf(paid)).longValueExact();}
-    private void adjust(String owner,String id,long newTarget,String fact){
-        adjust(owner,id,newTarget,fact,false);
+    private void adjust(Map<String,Object> order,long lost,String fact) {
+        adjust(order,lost,fact,false,"PAYMENT_ADJUST");
     }
-    private void adjust(String owner,String id,long newTarget,String fact,boolean verifiedReturn){
-        adjust(owner,id,newTarget,fact,verifiedReturn,verifiedReturn?"PAYMENT_RETURN":"PAYMENT_ADJUST");
-    }
-    private void adjust(String owner,String id,long newTarget,String fact,boolean verifiedReturn,String entryType){
+    private void adjust(Map<String,Object> order,long lost,String fact,boolean verifiedReturn,String entryType) {
+        String owner = (String)order.get("creator_id");
+        String id = (String)order.get("id");
+        long paid = minor(order.get("amount"));
+        long newTarget;
+        if (com.qingfeng.music.credits.CustomMemberPack.fromSku((String)order.get("package_id")).isPresent()) {
+            // This batch covers whole credits from this order alone. The period owns the combined residual cents.
+            long net = Math.subtractExact(paid,lost);
+            packCarry.updateNet(id,net,verifiedReturn);
+            int rate = com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT;
+            newTarget = paid / rate - net / rate;
+        } else {
+            long credits = ((Number)order.get("credits")).longValue();
+            newTarget = BigInteger.valueOf(credits).multiply(BigInteger.valueOf(lost)).add(BigInteger.valueOf(paid-1))
+                .divide(BigInteger.valueOf(paid)).longValueExact();
+        }
         String batch="payment:"+id;long old=db.queryForObject("SELECT adjusted FROM p0_credit_batch WHERE reference=? FOR UPDATE",Long.class,batch);
         long heldBefore=db.queryForObject("SELECT held FROM p0_credit_batch WHERE reference=? FOR UPDATE",Long.class,batch);
         if(newTarget<old&&!verifiedReturn)throw new IllegalStateException("FUNDS_RETURN_REQUIRES_VERIFIED_COMPENSATION");
@@ -301,6 +314,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         db.update("UPDATE p0_credit_batch SET held=CASE WHEN ?>0 THEN GREATEST(0,original-consumed-adjusted) ELSE 0 END WHERE reference=?",unresolved,batch);
         long now=db.queryForObject("SELECT held FROM p0_credit_batch WHERE reference=? FOR UPDATE",Long.class,batch);
         if(old!=now)db.update("INSERT INTO p0_credit_financial_audit(order_id,fact,delta,created_at) VALUES(?,?,?,CURRENT_TIMESTAMP)",id,now>old?"FREEZE":"UNFREEZE",now-old);
+        if (periods != null) packCarry.freeze(id,unresolved>0);
     }
     /** Successful refund facts are immutable; a verified return only reduces their effective total. */
     private long effectiveRefunds(String id){
@@ -390,7 +404,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         long losses=currentLosses(id);
         if(refunded>paid||losses>paid)throw new IllegalStateException("invalid effective financial loss");
         if(refunded>0&&losses>0&&losses!=paid)throw new IllegalStateException("OVERLAP_REQUIRES_VERIFIED_RESOLUTION");
-        adjust(owner,id,target(((Number)o.get("credits")).longValue(),losses>0?losses:refunded,paid),"REFUND_FUNDS_RETURN",true,"REFUND_RETURN");
+        adjust(o,losses>0?losses:refunded,"REFUND_FUNDS_RETURN",true,"REFUND_RETURN");
     });}
     public void paymentRefund(String provider,String merchant,String environment,String refund,String owner,String id,String capture,long amount,String currency){write(owner,()->{
         var o=order(owner,id,capture,currency);merchant(id,provider,merchant,environment);long paid=minor(o.get("amount"));if(amount<=0||amount>paid)throw new IllegalArgumentException("invalid refund amount");
@@ -407,7 +421,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         long losses=currentLosses(id);
         if(refunded>paid)throw new IllegalStateException("over refund");
         if(losses>0&&losses!=paid)throw new IllegalStateException("OVERLAP_REQUIRES_VERIFIED_RESOLUTION");
-        adjust(owner,id,target(((Number)o.get("credits")).longValue(),losses==paid?paid:refunded,paid),refund);
+        adjust(o,losses==paid?paid:refunded,refund);
     });}
     public void paymentDispute(String provider,String merchant,String environment,String dispute,String owner,String id,String capture,long disputed,String currency,long version,String state,Long loss){write(owner,()->{
         var o=order(owner,id,capture,currency);merchant(id,provider,merchant,environment);long paid=minor(o.get("amount"));
@@ -466,7 +480,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         db.update("UPDATE p0_credit_dispute SET state=?,version=?,loss_minor=? WHERE provider=? AND merchant=? AND environment=? AND external_id=?",acceptedState,version,acceptedLoss,provider,merchant,environment,dispute);
         if(overlap){recordDisputeOverlap(id,dispute,version,loss);refreshHold("payment:"+id);}
         else if(loss!=null){
-            adjust(owner,id,target(((Number)o.get("credits")).longValue(),loss==0?refunded:loss,paid),dispute);
+            adjust(o,loss==0?refunded:loss,dispute);
         }else refreshHold("payment:"+id);
     });}
     private static String disputeOverlapFact(String dispute,long version,long loss){
@@ -497,6 +511,6 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         if(currentDisputes(id).stream().anyMatch(value->!dispute.equals(value.get("external_id"))&&value.get("loss_minor") instanceof Number amount&&amount.longValue()>0))throw new IllegalStateException("OVERLAP_REQUIRES_VERIFIED_RESOLUTION");
         db.update("UPDATE p0_credit_dispute SET state='WON',version=version+1,loss_minor=NULL WHERE provider=? AND merchant=? AND environment=? AND external_id=?",provider,merchant,environment,dispute);
         long refunds=effectiveRefunds(id);
-        adjust(owner,id,target(((Number)o.get("credits")).longValue(),refunds,minor(o.get("amount"))),returnedId,true);
+        adjust(o,refunds,returnedId,true,"PAYMENT_RETURN");
     });}
 }

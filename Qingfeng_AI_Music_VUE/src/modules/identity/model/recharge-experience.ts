@@ -1,6 +1,47 @@
 import { selectableCreditPack, type CreditPack, type PaymentCurrency, type StripePaymentMethod, type StripePaymentMethodId } from './stripe-payment-methods'
 
 export type PaymentChoice = 'paypal' | StripePaymentMethodId
+
+// Only the current digit and its carry enter JS number arithmetic. This also works
+// on the supported iOS 12 webview, which does not implement BigInt.
+function addRemainder(cents: string, carry: number) {
+  const digits = cents.split('')
+  for (let i = digits.length - 1; i >= 0 && carry > 0; i--) {
+    const sum = Number(digits[i]) + carry
+    digits[i] = String(sum % 10)
+    carry = Math.floor(sum / 10)
+  }
+  return (carry ? String(carry) : '') + digits.join('')
+}
+
+export function exceedsCustomPaymentLimit(cents: string, channelMaxCents?: number) {
+  if (typeof channelMaxCents !== 'number' || !Number.isSafeInteger(channelMaxCents) || channelMaxCents <= 0) return false
+  const max = String(channelMaxCents)
+  return cents.length > max.length || (cents.length === max.length && cents > max)
+}
+
+/** The order SKU binds this exact number of cents and the v1 conversion rule. */
+export function customMemberPack(input: string, method: PaymentChoice, remainder = 0) {
+  if (!Number.isInteger(remainder) || remainder < 0 || remainder >= 13) return undefined
+  const match = /^(0|[1-9]\d{0,15})(?:\.(\d{1,2}))?$/.exec(input.trim())
+  if (!match) return undefined
+  const fraction = (match[2] ?? '').padEnd(2, '0')
+  if (match[1] === '0') return undefined
+  const cents = match[1]! + fraction
+  let credits = '', remainingCents = 0
+  for (const digit of addRemainder(cents,remainder)) {
+    const dividend = remainingCents * 10 + Number(digit)
+    credits += String(Math.floor(dividend / 13))
+    remainingCents = dividend % 13
+  }
+  return {
+    cents,
+    id: `member-pack-v1-${cents}-r${remainder}-USD${method === 'wechat_pay' ? '-wechat_pay' : ''}`,
+    amount: match[1] + '.' + fraction,
+    credits: credits.replace(/^0+/, ''),
+    remainingCents,
+  }
+}
 export type PaymentEnvironment = { appleFlow: 'device' | 'mac' | 'scan' | 'other'; nativeApplePay: boolean; inWeChat: boolean }
 type BrowserSignals = { userAgent?: string; platform?: string; maxTouchPoints?: number; canMakePayments?: boolean }
 

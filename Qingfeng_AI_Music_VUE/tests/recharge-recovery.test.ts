@@ -20,6 +20,7 @@ let app: App | undefined
 let state:string, verified:string|undefined, cancelResult:string, resumeResult:Record<string,unknown>, otherPending:boolean, offline:boolean, owner:string, balance:number
 let calls:string[], submitted:unknown[]
 let packMode: 'off' | 'member' | 'expired'
+let customPacks = false
 let paypalEnabled:boolean, verifiedId:string
 let captureStatus:string, captureEffect:(()=>Promise<void>)|undefined
 const response=(value:unknown)=>new Response(JSON.stringify(value),{status:200})
@@ -27,6 +28,7 @@ const drain=async()=>{for(let i=0;i<10;i++){await new Promise(resolve=>setTimeou
 beforeEach(()=>{
   resetCreatorSession();localStorage.clear();sessionStorage.clear();setLocale('zh-CN')
   packMode='off'
+  customPacks=false
   state='';verified=undefined;cancelResult='CANCELLED';resumeResult={orderId:id,status:'CHECKOUT',checkoutUrl:'https://untrusted.example/pay'};otherPending=false;offline=false;owner='recovery-owner';balance=100;calls=[];submitted=[]
   paypalEnabled=false;verifiedId=id;vi.mocked(preparePaypalCheckout).mockResolvedValue(null)
   captureStatus='PAID';captureEffect=undefined
@@ -37,11 +39,12 @@ beforeEach(()=>{
     if(path==='app/credits')return response({enabled:true,balance,musicCost:5})
     if(path==='app/stripe/membership')return response({available:false,plans:[]})
     if((path==='app/stripe/catalog' || path==='app/paypal/catalog') && packMode!=='off') {
-      const offers=[100,200].map(credits=>({id:`member-pack-${credits}-USD`,title:'Member credit pack',amount:credits*0.13,currency:'USD',credits}))
+      const offers=customPacks ? [{id:'member-pack-v1-1300-r0-USD',title:'100 membership credits',amount:13,currency:'USD',credits:100}]
+        : [100,200].map(credits=>({id:`member-pack-${credits}-USD`,title:'Member credit pack',amount:credits*0.13,currency:'USD',credits}))
       const enabled=packMode==='member'
       if(path==='app/paypal/catalog')return response({enabled:enabled&&paypalEnabled,memberPacks:true,packages:offers,
         topupPeriod:enabled?{reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T10:00:00Z',canBuy:true}:undefined})
-      return response({enabled,memberPacks:true,packages:offers,topupPeriod:enabled?{
+      return response({enabled,memberPacks:true,customPackV1:customPacks?{minCents:100,centsPerCredit:13}:undefined,customPackChannelMaxCents:99999999,packages:offers,topupPeriod:enabled?{
         reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T09:29:00Z',canBuy:true
       }:undefined,paymentMethods:(['card','apple_pay','wechat_pay'] as const).map(kind=>({
         id:kind,enabled:enabled&&kind==='card',reason:'',currencies:['USD'],currencyOptions:[{currency:'USD',enabled:true,reason:''}],
@@ -271,7 +274,7 @@ it('provides the same recovery and camera instructions in English',async()=>{
   expect(submitted).toEqual([])
 })
 
-it('shows only the two member packs and submits the period displayed before purchase',async()=>{
+it('keeps fixed packages usable with servers offering only fixed quotes',async()=>{
   packMode='member'
   const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
   const root=await mount()
@@ -287,6 +290,25 @@ it('shows only the two member packs and submits the period displayed before purc
   pay.click();await drain()
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining('200 积分'))
   expect(submitted).toEqual([{packageId:'member-pack-200-USD',paymentMethod:'card',periodRef:'original-invoice'}])
+})
+
+it('confirms the exact custom price, whole credits and paid period before checkout',async()=>{
+  packMode='member';customPacks=true
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const root=await mount()
+  const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
+  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  input.value='0.99';input.dispatchEvent(new Event('input'));await nextTick()
+  expect(pay.disabled).toBe(true)
+  input.value='1000000';input.dispatchEvent(new Event('input'));await nextTick()
+  expect(pay.disabled).toBe(true)
+  expect(root.querySelector('.custom-pack')!.textContent).toContain('当前支付方式的单笔限额')
+  input.value='1.05';input.dispatchEvent(new Event('input'));await nextTick()
+  expect(root.querySelector('.summary-total')!.textContent).toContain('$1.05')
+  expect(root.querySelector('.custom-pack')!.textContent).toContain('8 积分')
+  pay.click();await drain()
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1\.05.*8 积分.*2099/))
+  expect(submitted).toEqual([{packageId:'member-pack-v1-105-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
 
 it('shows the membership requirement without opening checkout for an expired account',async()=>{

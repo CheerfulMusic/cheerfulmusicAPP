@@ -179,6 +179,7 @@ export interface CheckoutAttempt extends CheckoutOption {
 export interface CheckoutView {
   order: Order
   checkoutUrl: string | null
+  wechatQrData?: string | null
   options?: CheckoutOption[]
   attempt?: CheckoutAttempt | null
   captureReady?: boolean
@@ -186,8 +187,11 @@ export interface CheckoutView {
 export const distributionPaymentOptions = (platforms: string[]) =>
   call<{ multichannel: boolean; options: CheckoutOption[] }>(root + '/payment-options?' + new URLSearchParams({ platforms: platforms.join(',') }))
 export const distributionPayment = (id: string) => call<CheckoutView>(path(id) + '/payment')
-export const distributionCheckout = (id: string, choice?: CheckoutOption) =>
-  call<CheckoutView>(path(id) + '/checkout', 'POST', choice ? { method: choice.method, amountMinor: choice.amountMinor } : undefined)
+export function distributionCheckout(id: string, choice?: CheckoutOption) {
+  const requestQr = distributionFormal && (!choice || choice.method === 'WECHAT_PAY')
+  const url = path(id) + '/checkout' + (requestQr ? '?wechatQr=true' : '')
+  return call<CheckoutView>(url, 'POST', choice ? { method: choice.method, amountMinor: choice.amountMinor } : undefined)
+}
 export const distributionCapture = (id: string, attemptId: string) =>
   call<CheckoutView>(path(id) + '/checkout/capture', 'POST', { attemptId })
 export const distributionCloseCheckout = (id: string, attemptId: string) =>

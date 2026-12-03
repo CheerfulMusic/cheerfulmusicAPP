@@ -58,7 +58,13 @@ export type SongMetricPage = { songs: SongMetric[]; hasMore: boolean }
 export type SongMetricEdit = { revision: number; plays?: number; likes?: number; reset: boolean; reason: string }
 export type SongMetricChange = { revision: number; actor: string; at: string; reason: string
   real: SongCounts; before: SongCounts; after: SongCounts }
-export type Payment = { orderId: string; userId: string; channel: string; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
+const paymentMethods: Record<string, string> = {
+  WECHAT_PAY: '微信支付', STRIPE_WECHAT_PAY: '微信支付',
+  CARD: '银行卡', STRIPE_CARD: '银行卡', APPLE_PAY: 'Apple Pay', STRIPE_APPLE_PAY: 'Apple Pay',
+  PAYPAL: 'PayPal', PAYPAL_LIVE: 'PayPal', PAYPAL_SANDBOX: 'PayPal',
+}
+export const paymentMethodName = (method: string) => paymentMethods[method.toUpperCase()] ?? '付款方式未记录'
+export type Payment = { orderId: string; userId: string; channel: string; paymentMethod?: string | null; status: string; amount: number; currency: string; failureCode?: string | null; createdAt: string; refundStatus?: string | null; refundedAmount?: number | null; transactionId?: string | null }
 export type DistributionFinance = {
   orderId: string; currency: string; paidMinor: number; refundedMinor: number; unallocatedMinor: number; refundStatus: string
   employeeId: string; canReview: boolean; localAcceptance: boolean

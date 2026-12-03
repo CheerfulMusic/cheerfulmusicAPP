@@ -27,8 +27,8 @@ import com.stripe.net.Webhook;
 @Profile({"mysql", "test"})
 public final class StripeCheckoutGateway {
     private static final String STRIPE_API_VERSION = "2025-03-31.basil";
-    private static final String DEFAULT_SUCCESS_URL="https://cheerfulmusic.com/recharge?stripe_session_id={CHECKOUT_SESSION_ID}";
-    private static final String DEFAULT_CANCEL_URL="https://cheerfulmusic.com/recharge?stripe_cancelled=1";
+    private static final String DEFAULT_SUCCESS_URL="https://cheerfulmusic.com/recharge?checkout_session_id={CHECKOUT_SESSION_ID}";
+    private static final String DEFAULT_CANCEL_URL="https://cheerfulmusic.com/recharge?checkout_cancelled=1";
     private static final Pattern RESOURCE_ID = Pattern.compile("[A-Za-z0-9_]{1,128}");
     private static final HttpClient HTTP = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
@@ -104,7 +104,7 @@ public final class StripeCheckoutGateway {
         JsonNode account=send("GET","/account",null,null);
         if (!accountId.equals(account.path("id").asString())) {
             accountVerified=false;
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Stripe merchant identity mismatch");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Payment merchant identity mismatch");
         }
         verifiedCountry=account.path("country").asString("").trim().toUpperCase(java.util.Locale.ROOT);
         verifiedChargesEnabled=account.path("charges_enabled").asBoolean(false);
@@ -184,6 +184,20 @@ public final class StripeCheckoutGateway {
         return get("/invoices/" + safeId(id), "expand%5B%5D=payments");
     }
 
+    JsonNode createDistributionWeChatQr(String reference, long amountMinor, String currency) {
+        verifyNewPurchase("wechat_pay", currency);
+        return post("/payment_intents", Map.of(
+                "amount", Long.toString(amountMinor), "currency", currency.toLowerCase(java.util.Locale.ROOT),
+                "payment_method_types[0]", "wechat_pay", "payment_method_data[type]", "wechat_pay",
+                "payment_method_options[wechat_pay][client]", "web", "confirm", "true",
+                "metadata[distribution_wechat_qr]", reference), "distribution-wechat-qr:" + reference);
+    }
+
+    JsonNode cancelWeChatQr(String id) {
+        verifyAccount();
+        return post("/payment_intents/" + safeId(id) + "/cancel", Map.of(), "distribution-qr-cancel:" + id);
+    }
+
     JsonNode createDistributionSession(String orderId, long amountMinor, String currency) {
         return createDistributionAttempt(orderId, DistributionPayments.REFERENCE_PREFIX + orderId,
                 amountMinor, currency, "wechat_pay");
@@ -209,7 +223,7 @@ public final class StripeCheckoutGateway {
         if (isLive()) refreshPurchaseCapabilityIfExpired();
         // Receiving an existing payment/return remains possible when new charges are paused.
         if(isLive()&&!verifiedChargesEnabled)
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Stripe new payments are currently unavailable");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"New payments are currently unavailable");
         if("wechat_pay".equals(checkoutMethod)) {
             if(!verifiedCountry.equals(businessCountry==null?"":businessCountry.trim().toUpperCase(java.util.Locale.ROOT))
                 || !("CNY".equals(currency)&&java.util.Set.of("GB","US").contains(verifiedCountry)
@@ -367,11 +381,11 @@ public final class StripeCheckoutGateway {
     }
 
     private void requireConfigured() {
-        if (!configured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Stripe is not configured for this environment");
+        if (!configured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "This payment method is not available");
     }
 
     private static String safeId(String id) {
-        if (id == null || !RESOURCE_ID.matcher(id).matches()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Stripe resource id");
+        if (id == null || !RESOURCE_ID.matcher(id).matches()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid payment reference");
         return id;
     }
 
@@ -402,7 +416,7 @@ public final class StripeCheckoutGateway {
 
     public static final class StripeRemoteException extends RuntimeException {
         private final int statusCode;
-        StripeRemoteException(int statusCode) { super("Stripe API request failed"); this.statusCode = statusCode; }
+        StripeRemoteException(int statusCode) { super("Payment request failed"); this.statusCode = statusCode; }
         public int statusCode() { return statusCode; }
     }
 }
