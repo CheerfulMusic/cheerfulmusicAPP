@@ -53,7 +53,7 @@ class StripeWalletPaymentServiceTest {
         actual.execute("CREATE TABLE creator(id VARCHAR(36) PRIMARY KEY)");
         actual.execute("CREATE TABLE creator_google_identity(creator_id VARCHAR(36) NOT NULL)");
         actual.execute("CREATE TABLE creator_oidc_identity(creator_id VARCHAR(36) NOT NULL)");
-        actual.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36) NOT NULL,package_id VARCHAR(64) NOT NULL,amount DECIMAL(12,2) NOT NULL,currency VARCHAR(3) NOT NULL,credits BIGINT NOT NULL,status VARCHAR(32) NOT NULL,created_at TIMESTAMP NOT NULL,provider VARCHAR(32) NOT NULL,provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128))");
+        actual.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36) NOT NULL,package_id VARCHAR(64) NOT NULL,amount DECIMAL(12,2) NOT NULL,currency VARCHAR(3) NOT NULL,credits BIGINT NOT NULL,status VARCHAR(32) NOT NULL,created_at TIMESTAMP NOT NULL,provider VARCHAR(32) NOT NULL,provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),reconcile_after TIMESTAMP(6))");
         db=spy(actual);tx=new TransactionTemplate(new DataSourceTransactionManager(source));
         // H2 cannot prove production MySQL structure/readiness. Keep that scope explicit.
         for(var check:CreditSchemaReadiness.CHECKS.values())

@@ -122,7 +122,7 @@ class MembershipCreditPeriodsTest {
         db.execute("""
             CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(80),credits BIGINT,
                amount DECIMAL(18,2),currency VARCHAR(3),provider VARCHAR(24),provider_link_id VARCHAR(64),provider_capture_id VARCHAR(64),
-               status VARCHAR(24),topup_period_ref VARCHAR(120),topup_ends_at TIMESTAMP(6),failure_code VARCHAR(64))
+               status VARCHAR(24),topup_period_ref VARCHAR(120),topup_ends_at TIMESTAMP(6),failure_code VARCHAR(64),reconcile_after TIMESTAMP(6))
             """);
         db.execute("CREATE TABLE p0_credit_payment_binding(order_id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant VARCHAR(36),environment VARCHAR(16),owner_id VARCHAR(36),capture_id VARCHAR(64))");
         db.execute("CREATE TABLE payment_risk_case(id VARCHAR(36),order_id VARCHAR(36),owner_id VARCHAR(36),provider VARCHAR(24),status VARCHAR(24))");

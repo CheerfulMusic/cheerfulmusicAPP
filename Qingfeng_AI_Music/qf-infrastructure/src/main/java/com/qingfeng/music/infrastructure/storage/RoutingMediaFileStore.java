@@ -4,8 +4,18 @@ import com.qingfeng.music.common.exception.DomainException;
 import java.io.*;
 /** 存储类型随资源写入，不因切换新上传位置而破坏历史本地音频。 */
 public final class RoutingMediaFileStore implements MediaFileStore {
-    private final MediaFileStore local,oss; private final boolean cloud;
-    public RoutingMediaFileStore(MediaFileStore local,MediaFileStore oss,boolean cloud){if(cloud&&oss==null)throw new IllegalArgumentException("OSS尚未配置");this.local=local;this.oss=oss;this.cloud=cloud;}
+    private final MediaFileStore local,oss;
+    private final boolean cloud,separateImportWrites;
+    public RoutingMediaFileStore(MediaFileStore local,MediaFileStore oss,boolean cloud){this(local,oss,cloud,false);}
+    public RoutingMediaFileStore(MediaFileStore local,MediaFileStore oss,boolean cloud,boolean separateImportWrites){
+        if(cloud&&oss==null)throw new IllegalArgumentException("OSS尚未配置");
+        this.local=local;this.oss=oss;this.cloud=cloud;this.separateImportWrites=separateImportWrites;
+    }
+    @Override public Saved saveImported(InputStream input)throws IOException{
+        if (!cloud || !separateImportWrites) return save(input);
+        var saved=oss.saveImported(input);
+        return saved.withKey("oss:"+saved.key());
+    }
     public Saved save(InputStream input)throws IOException{return save(input,(stage,elapsed)->{});}
     public Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
         var saved=(cloud?oss:local).save(input,observe);
@@ -15,6 +25,12 @@ public final class RoutingMediaFileStore implements MediaFileStore {
         return store(saved.key()).confirmsFreshUpload(saved.withKey(value(saved.key())));
     }
     @Override public boolean ossAvailable() { return oss != null; }
+    @Override public Saved saveImportedToOss(InputStream input,long maxBytes)throws IOException{
+        if (!separateImportWrites) return saveToOss(input,maxBytes);
+        if (!ossAvailable()) throw new UploadFailure(null);
+        var saved=oss.saveImportedToOss(input,maxBytes);
+        return saved.withKey("oss:"+saved.key());
+    }
     @Override public Saved saveToOss(InputStream input, long maxBytes) throws IOException {
         if (!ossAvailable()) throw new UploadFailure(null);
         var saved = oss.saveToOss(input, maxBytes);

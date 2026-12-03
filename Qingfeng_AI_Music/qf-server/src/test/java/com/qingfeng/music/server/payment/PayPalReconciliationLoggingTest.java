@@ -4,10 +4,15 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.qingfeng.music.credits.CreditsLedger;
 import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger;
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -23,11 +28,21 @@ import static org.mockito.Mockito.*;
 
 /** Operational logging/routing with synthetic provider failures only; no supplier or MySQL acceptance. */
 class PayPalReconciliationLoggingTest {
+    private static void createOrders(JdbcTemplate db) {
+        db.execute("""
+                CREATE TABLE payment_order(
+                    id VARCHAR(36) PRIMARY KEY, creator_id VARCHAR(36), package_id VARCHAR(80),
+                    amount DECIMAL(18,2), currency VARCHAR(3), credits BIGINT, status VARCHAR(24),
+                    created_at TIMESTAMP(6), provider VARCHAR(24), provider_link_id VARCHAR(128),
+                    provider_capture_id VARCHAR(128), failure_code VARCHAR(80), reconcile_after TIMESTAMP(6))
+                """);
+    }
+
     @Test void oneBoundedScanAggregatesPendingCaptureAndDeferredProofFailuresWithoutSensitiveTextOrFinancialWrites(){
         var ds=new DriverManagerDataSource("jdbc:h2:mem:paypal_reconcile_logging_"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");
         ds.setDriverClassName("org.h2.Driver");var db=new JdbcTemplate(ds);
         var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
-        db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(80),amount DECIMAL(18,2),currency VARCHAR(3),credits BIGINT,status VARCHAR(24),created_at TIMESTAMP(6),provider VARCHAR(24),provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),failure_code VARCHAR(80),reconcile_after TIMESTAMP(6))");
+        createOrders(db);
         db.execute("CREATE TABLE payment_webhook_inbox(provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),event_type VARCHAR(96),payload VARCHAR(30000),payload_hash VARCHAR(64),status VARCHAR(24),attempts INT,next_attempt_at TIMESTAMP,created_at TIMESTAMP,updated_at TIMESTAMP,lease_token VARCHAR(36),lease_until TIMESTAMP,last_error VARCHAR(128),PRIMARY KEY(provider,merchant_scope,env_scope,event_id))");
         db.execute("CREATE TABLE payment_inbox_attempt(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),attempt INT,result VARCHAR(24),evidence_id VARCHAR(512),created_at TIMESTAMP)");
         db.execute("CREATE TABLE payment_inbox_review(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),reviewer VARCHAR(128),reason VARCHAR(1000),action VARCHAR(24),created_at TIMESTAMP)");
@@ -79,6 +94,152 @@ class PayPalReconciliationLoggingTest {
             verifyNoInteractions(ledger);verify(gateway,times(2)).retrieve("REMOTE1");verify(gateway,times(2)).retrieve("REMOTE2");
         }finally{
             logger.detachAppender(warnings);warnings.stop();logger.setLevel(previous);db.execute("SHUTDOWN");
+        }
+    }
+
+    @Nested
+    class MissingProviderOrderSchedule {
+        final String owner = UUID.randomUUID().toString();
+        final PayPalCheckoutGateway gateway = mock(PayPalCheckoutGateway.class);
+        final CreditsLedger ledger = mock(CreditsLedger.class);
+        JdbcTemplate db;
+        PayPalPaymentService service;
+
+        @BeforeEach void setUp() {
+            var ds = new DriverManagerDataSource("jdbc:h2:mem:paypal_reconcile_schedule_" + UUID.randomUUID()
+                    + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+            db = new JdbcTemplate(ds);
+            createOrders(db);
+            db.execute("CREATE TABLE creator(id VARCHAR(36) PRIMARY KEY)");
+            db.update("INSERT INTO creator(id) VALUES(?)", owner);
+            var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+            var env = new MockEnvironment();
+            service = spy(new PayPalPaymentService(db, tx, ledger, new PaymentCatalog(env), env));
+            ReflectionTestUtils.setField(service, "environment", "sandbox");
+            ReflectionTestUtils.setField(service, "merchantId", "MERCHANT123");
+            doReturn(true).when(service).ready();
+            doReturn(gateway).when(service).gateway();
+        }
+
+        @AfterEach void tearDown() {
+            db.execute("SHUTDOWN");
+        }
+
+        String insertOrder(String remote, String status, int ageHours, String capture) {
+            String id = UUID.randomUUID().toString();
+            db.update("""
+                    INSERT INTO payment_order(id, creator_id, package_id, amount, currency, credits, status,
+                                              created_at, provider, provider_link_id, provider_capture_id)
+                    VALUES (?, ?, 'starter-USD', 9.90, 'USD', 100, ?,
+                            TIMESTAMPADD(HOUR, ?, CURRENT_TIMESTAMP), 'PAYPAL_SANDBOX', ?, ?)
+                    """, id, owner, status, -ageHours, remote, capture);
+            return id;
+        }
+
+        PayPalCheckoutGateway.ProviderHttpException missing(String remote) {
+            return PayPalCheckoutGateway.ProviderHttpException.fromResponse("GET", "/v2/checkout/orders/" + remote,
+                    404, """
+                    {"name":"RESOURCE_NOT_FOUND","details":[{"issue":"INVALID_RESOURCE_ID"}]}
+                    """);
+        }
+
+        Timestamp deadline(String id) {
+            return db.queryForObject("SELECT reconcile_after FROM payment_order WHERE id=?", Timestamp.class, id);
+        }
+
+        void assertDelay(String id, int seconds) {
+            var actual = db.queryForObject("""
+                    SELECT TIMESTAMPDIFF(SECOND, CURRENT_TIMESTAMP, reconcile_after) FROM payment_order WHERE id=?
+                    """, Long.class, id);
+            assertNotNull(actual);
+            assertTrue(actual >= seconds - 20 && actual <= seconds + 1, "unexpected delay in seconds: " + actual);
+        }
+
+        @Test void nextScanRetriesRecentOrdersAndOtherErrorsThenRetriesMissingOldOrdersWhenDue() {
+            String pending = insertOrder("OLDPENDING", "PENDING", 25, null);
+            String cancelled = insertOrder("OLDCANCELLED", "CANCELLED", 25, null);
+            String recent = insertOrder("RECENT", "PENDING", 23, null);
+            String other404 = insertOrder("PLAIN404", "PENDING", 26, null);
+            String transientError = insertOrder("SERVERERROR", "PENDING", 26, null);
+            String withCapture = insertOrder("HASCAPTURE", "PENDING", 26, "CAPTURE99");
+            for (String remote : new String[]{"OLDPENDING", "OLDCANCELLED", "RECENT", "HASCAPTURE"}) {
+                when(gateway.retrieve(remote)).thenThrow(missing(remote));
+            }
+            when(gateway.retrieve("PLAIN404")).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(404));
+            when(gateway.retrieve("SERVERERROR")).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(503));
+
+            service.reconcileOrders();
+            assertDelay(pending, 86400);
+            assertDelay(cancelled, 86400);
+            assertDelay(other404, 86400);
+            for (String id : new String[]{recent, transientError, withCapture}) {
+                assertDelay(id, 300);
+            }
+            assertEquals("PENDING", service.row(owner, pending).get("status"));
+            assertEquals("CANCELLED", service.row(owner, cancelled).get("status"));
+            assertEquals("CAPTURE99", service.row(owner, withCapture).get("provider_capture_id"));
+
+            // Move deadlines together to simulate the next eligible five-minute scan without sleeping.
+            db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(MINUTE,-6,reconcile_after)");
+            service.reconcileOrders();
+            verify(gateway).retrieve("OLDPENDING");
+            verify(gateway).retrieve("OLDCANCELLED");
+            verify(gateway).retrieve("PLAIN404");
+            for (String remote : new String[]{"RECENT", "SERVERERROR", "HASCAPTURE"}) {
+                verify(gateway, times(2)).retrieve(remote);
+            }
+            db.update("UPDATE payment_order SET reconcile_after=TIMESTAMPADD(HOUR,-24,reconcile_after) WHERE id IN (?,?,?)",
+                    pending, cancelled, other404);
+            service.reconcileOrders();
+            verify(gateway, times(2)).retrieve("OLDPENDING");
+            verify(gateway, times(2)).retrieve("OLDCANCELLED");
+            verify(gateway, times(2)).retrieve("PLAIN404");
+            verify(gateway, never()).capture(anyString(), anyString());
+            verifyNoInteractions(ledger);
+        }
+
+        @Test void manualRefreshLeavesDeadlineUntouchedAndCanSettleAfterALaterVerifiedCapture() {
+            String remote = "LATECONFIRMED";
+            String id = insertOrder(remote, "CANCELLED", 40, null);
+            var paid = new PayPalCheckoutGateway.Snapshot(remote, id, "COMPLETED", "MERCHANT123", "LATECAPTURE",
+                    "COMPLETED", new BigDecimal("9.90"), "USD");
+            when(gateway.retrieve(remote)).thenThrow(missing(remote)).thenThrow(missing(remote))
+                    .thenThrow(missing(remote)).thenReturn(paid);
+
+            assertEquals("CANCELLED", service.order(owner, id).get("status"));
+            assertNull(deadline(id), "an explicit refresh does not claim or postpone a poll");
+            service.reconcileOrders();
+            assertDelay(id, 86400);
+            Timestamp scheduled = deadline(id);
+            assertEquals("CANCELLED", service.order(owner, id).get("status"));
+            assertEquals(scheduled, deadline(id), "an explicit refresh must leave an existing lease intact");
+            verifyNoInteractions(ledger);
+
+            assertEquals("PAID", service.order(owner, id).get("status"));
+            assertNull(deadline(id), "a confirmed capture must be eligible for financial reconciliation immediately");
+            assertEquals("LATECAPTURE", service.row(owner, id).get("provider_capture_id"));
+            verify(ledger).credit(owner, 100L, "payment:" + id);
+            verify(gateway, times(4)).retrieve(remote);
+            verify(gateway, never()).capture(anyString(), anyString());
+        }
+
+        @Test void staleLookupDoesNotExtendAnotherOwnersDeadline() {
+            String remote = "LEASECHANGED";
+            String id = insertOrder(remote, "PENDING", 40, null);
+            var replacement = db.queryForObject("SELECT CAST(TIMESTAMPADD(MINUTE,35,CURRENT_TIMESTAMP) AS TIMESTAMP(6))",
+                    Timestamp.class);
+            when(gateway.retrieve(remote)).thenAnswer(call -> {
+                assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+                assertEquals(1, db.update("UPDATE payment_order SET reconcile_after=? WHERE id=?", replacement, id));
+                throw missing(remote);
+            });
+
+            service.reconcileOrders();
+            assertEquals(replacement, deadline(id));
+            assertEquals("PENDING", service.row(owner, id).get("status"));
+            service.reconcileOrders();
+            verify(gateway).retrieve(remote);
+            verifyNoInteractions(ledger);
         }
     }
 }

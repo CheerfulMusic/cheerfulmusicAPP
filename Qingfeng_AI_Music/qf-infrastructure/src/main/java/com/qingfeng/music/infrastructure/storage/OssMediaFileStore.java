@@ -1,6 +1,7 @@
 package com.qingfeng.music.infrastructure.storage;
 
 import com.qingfeng.music.media.application.MediaFileStore;
+import com.qingfeng.music.media.application.ImportedAudioKey;
 import com.qingfeng.music.common.exception.DomainException;
 import com.aliyun.oss.OSS;
 import com.aliyun.oss.ClientException;
@@ -39,25 +40,33 @@ public final class OssMediaFileStore implements MediaFileStore {
     }
     public Saved save(InputStream input)throws IOException{return save(input,(stage,elapsed)->{});}
     public Saved save(InputStream input,java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
-        return uploadStaged(staging.save(input, observe), observe);
+        return uploadStaged(staging.save(input, observe), false, observe);
+    }
+    @Override public Saved saveImported(InputStream input)throws IOException{
+        return uploadStaged(staging.save(input), true, (stage, elapsed) -> {});
     }
     @Override public Saved saveToOss(InputStream input, long maxBytes)throws IOException{
-        return uploadStaged(staging.saveOriginal(input, maxBytes), (stage, elapsed) -> {});
+        return uploadStaged(staging.saveOriginal(input, maxBytes), false, (stage, elapsed) -> {});
     }
-    private Saved uploadStaged(Saved saved, java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
+    @Override public Saved saveImportedToOss(InputStream input,long maxBytes)throws IOException{
+        return uploadStaged(staging.saveOriginal(input,maxBytes),true,(stage, elapsed) -> {});
+    }
+    private Saved uploadStaged(Saved saved, boolean imported, java.util.function.BiConsumer<Stage,Long> observe)throws IOException{
+        String destination = imported ? ImportedAudioKey.PREFIX + saved.key() : saved.key();
+        String importAttempt = imported ? java.util.UUID.randomUUID().toString() : null;
         try{
-            try{return upload(saved,observe);}
+            try{return upload(saved,destination,importAttempt,observe);}
             catch(UploadFailure first){
                 if(!temporary(first.getCause()))throw first;
                 // Reopen the staged file and use the same object key even if the first PUT reached OSS.
-                return upload(saved,observe);
+                return upload(saved,destination,importAttempt,observe);
             }
         }finally{
             try{staging.discard(saved.key());}
             catch(IOException ignored){java.util.logging.Logger.getLogger(getClass().getName()).warning("audio_staging_cleanup_failed");}
         }
     }
-    private Saved upload(Saved saved,java.util.function.BiConsumer<Stage,Long> observe)throws UploadFailure{
+    private Saved upload(Saved saved,String destination,String importAttempt,java.util.function.BiConsumer<Stage,Long> observe)throws UploadFailure{
         long started=System.nanoTime();
         try(var file=staging.open(saved.key())){
             var sha = verifyUploadCrc ? MessageDigest.getInstance("SHA-256") : null;
@@ -66,21 +75,38 @@ public final class OssMediaFileStore implements MediaFileStore {
             var metadata=new ObjectMetadata();metadata.setContentType(saved.contentType());
             metadata.setObjectAcl(CannedAccessControlList.Private);
             metadata.addUserMetadata("qf-sha256",saved.sha256());
-            if (multipart!=null && saved.size()>partBytes) {
-                multipart.upload(key(saved.key()),saved,content,metadata);
+            String objectKey=key(destination);
+            if (importAttempt==null && multipart!=null && saved.size()>partBytes) {
+                multipart.upload(objectKey,saved,content,metadata);
             } else {
                 metadata.setContentLength(saved.size());
-                var request=new PutObjectRequest(bucket,key(saved.key()),content,metadata);
-                client.putObject(request);
+                var request=new PutObjectRequest(bucket,objectKey,content,metadata);
+                if (importAttempt==null) client.putObject(request);
+                else putImport(request,saved,importAttempt);
             }
             // A retry/replayed stream may not represent one complete pass. In that case the
             // caller verifies the remote bytes in full, including ambiguous multipart commits.
             if (verifyUploadCrc && HexFormat.of().formatHex(sha.digest()).equalsIgnoreCase(saved.sha256()))
-                return new Saved(saved.key(),saved.size(),saved.contentType(),saved.sha256(),crc.getValue());
-            return saved;
+                return new Saved(destination,saved.size(),saved.contentType(),saved.sha256(),crc.getValue());
+            return saved.withKey(destination);
         }catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);
         }catch(IOException|RuntimeException failure){throw new UploadFailure(failure);}
         finally{observe.accept(Stage.OSS_UPLOAD,System.nanoTime()-started);}
+    }
+    private void putImport(PutObjectRequest request,Saved saved,String attempt) {
+        request.getMetadata().addUserMetadata("qf-import-attempt",attempt);
+        request.addHeader("x-oss-forbid-overwrite","true");
+        try {
+            client.putObject(request);
+        } catch (OSSException conflict) {
+            if (!"FileAlreadyExists".equals(conflict.getErrorCode())) throw conflict;
+            // A retry may see the object created by its own previous PUT after a lost response.
+            var previous=client.getObjectMetadata(bucket,request.getKey());
+            if (!attempt.equals(previous.getUserMetadata().get("qf-import-attempt"))
+                    || !saved.sha256().equals(previous.getUserMetadata().get("qf-sha256"))
+                    || previous.getContentLength()!=saved.size()
+                    || !saved.contentType().equals(previous.getContentType())) throw conflict;
+        }
     }
     @Override public boolean confirmsFreshUpload(Saved saved) {
         if (!verifyUploadCrc || saved.uploadCrc64() == null) return false;
@@ -118,6 +144,7 @@ public final class OssMediaFileStore implements MediaFileStore {
         }catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
     @Override public void restore(String value, Saved staged) throws IOException {
+        if (ImportedAudioKey.matches(value)) throw new IOException("手工导入的音频不能用生成任务覆盖");
         var metadata = new ObjectMetadata();
         metadata.setContentLength(staged.size());
         metadata.setContentType(staged.contentType());
@@ -142,5 +169,5 @@ public final class OssMediaFileStore implements MediaFileStore {
         }catch(java.net.URISyntaxException error){throw new IllegalStateException("音频临时链接生成失败");}
     }
     public void discard(String value)throws IOException{try{client.deleteObject(bucket,key(value));}catch(RuntimeException e){throw new IOException("云端音频清理失败");}}
-    private String key(String value){if(value==null||!value.matches("[0-9a-f-]{36}\\.(wav|mp3)"))throw new IllegalArgumentException("非法存储标识");return prefix+value;}
+    private String key(String value){if(value==null||(!value.matches("[0-9a-f-]{36}\\.(wav|mp3)")&&!ImportedAudioKey.matches(value)))throw new IllegalArgumentException("非法存储标识");return prefix+value;}
 }
