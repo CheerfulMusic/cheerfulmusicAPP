@@ -43,6 +43,7 @@ beforeEach(()=>{
         : [100,200].map(credits=>({id:`member-pack-${credits}-USD`,title:'Member credit pack',amount:credits*0.13,currency:'USD',credits}))
       const enabled=packMode==='member'
       if(path==='app/paypal/catalog')return response({enabled:enabled&&paypalEnabled,memberPacks:true,packages:offers,
+        customPackV1:customPacks?{minCents:100,centsPerCredit:13}:undefined,customPackChannelMaxCents:'99999999999999999',
         topupPeriod:enabled?{reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T10:00:00Z',canBuy:true}:undefined})
       return response({enabled,memberPacks:true,customPackV1:customPacks?{minCents:100,centsPerCredit:13}:undefined,customPackChannelMaxCents:99999999,packages:offers,topupPeriod:enabled?{
         reference:'original-invoice',endsAt:'2099-04-10T10:00:00Z',salesUntil:'2099-04-10T09:29:00Z',canBuy:true
@@ -309,6 +310,32 @@ it('confirms the exact custom price, whole credits and paid period before checko
   pay.click();await drain()
   expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1\.05.*8 积分.*2099/))
   expect(submitted).toEqual([{packageId:'member-pack-v1-105-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
+})
+
+it.each([true,false])('keeps a definite PayPal limit separate from an unknown order outcome (%s)',async definitive=>{
+  packMode='member';customPacks=true;paypalEnabled=true
+  vi.spyOn(window,'confirm').mockReturnValue(true)
+  const original=globalThis.fetch
+  let createCalls=0
+  vi.stubGlobal('fetch',vi.fn(async(input:string,init:RequestInit={})=>{
+    if(input.endsWith('/app/paypal/orders') && init.method==='POST'){
+      createCalls++
+      return new Response(JSON.stringify({code:definitive?'PAYPAL_AMOUNT_LIMIT':'UPSTREAM_UNKNOWN',message:'payment response'}),{
+        status:definitive?422:502,headers:{'Content-Type':'application/json'}})
+    }
+    return original(input,init)
+  }))
+  const root=await mount()
+  await choose(root,'paypal');await drain()
+  const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
+  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
+  input.value='1000000000000000.00';input.dispatchEvent(new Event('input'));await nextTick()
+  expect(pay.disabled).toBe(true);pay.click();expect(createCalls).toBe(0)
+  input.value='999999999999999.99';input.dispatchEvent(new Event('input'));await nextTick()
+  expect(pay.disabled).toBe(false);pay.click();await drain()
+  expect(createCalls).toBe(1)
+  expect(root.textContent).toContain(definitive?'请调低金额或更换支付方式':'避免重复付款')
+  expect(pay.disabled).toBe(!definitive)
 })
 
 it('shows the membership requirement without opening checkout for an expired account',async()=>{

@@ -45,6 +45,18 @@ class PayPalFundsProofTest {
     void failsLoss(Facts f){assertThrows(IllegalStateException.class,()->PayPalFundsProof.loss(scope,order,f.evidence()));}
     void failsReview(Facts f){assertThrows(IllegalStateException.class,()->PayPalFundsProof.review(scope,order,f.capture,f.list,f.report));}
 
+    @Test void largeHistoricalDisputeAndOriginalCaptureKeepTheSameExactSignedAmounts() {
+        String value="9999999999999999.99";
+        long minor=999_999_999_999_999_999L;
+        var large=new PayPalFundsProof.Order("local-order","CAPTURE1","REMOTE1","USD",minor);
+        var original=new Facts().withdrawal().evidence();
+        var evidence=new PayPalFundsProof.Evidence(scope,
+            JSON.readTree(original.capture().toString().replace("9.90",value)),
+            JSON.readTree(original.dispute().toString().replace("9.90",value)),
+            JSON.readTree(original.disputeList().toString().replace("9.90",value)),
+            JSON.readTree(original.report().toString().replace("9.90",value)));
+        assertEquals(minor,PayPalFundsProof.loss(scope,large,evidence).lossMinor());
+    }
     @Test void fullLossRequiresSettledNativeDebitAndCorrectSingleDispute(){
         var f=new Facts().withdrawal();var p=PayPalFundsProof.loss(scope,order,f.evidence());
         assertEquals(990,p.lossMinor());assertEquals("WITHDRAWAL1",p.withdrawalId());assertEquals("CAPTURE1",p.originalTransactionId());assertTrue(p.evidenceSha256().matches("[a-f0-9]{64}"));

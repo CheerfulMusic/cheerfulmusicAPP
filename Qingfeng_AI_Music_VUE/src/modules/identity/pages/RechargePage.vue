@@ -271,7 +271,12 @@ async function prepareSelectedPaypal() {
               assertOwner(owner)
               if (result.status === 'CANCELLED') recoveryMessage.value=en.value?'This order was closed without a charge.':'订单已关闭，本次未扣款。'
             }
-            catch { blocked.value=true; error.value=en.value?'Payment is being checked. Visit your account before trying again.':'付款正在核对，请前往账号页查看，避免重复支付。' }
+            catch (failure) {
+              blocked.value=true
+              error.value=failure instanceof ApiError && failure.code==='PAYPAL_AMOUNT_LIMIT'
+                ? (en.value?'PayPal declined this amount. Check or close this order in your account before changing the amount or payment method.':'PayPal 拒绝了本次金额。请先到账号页核对或关闭原订单，再调整金额或更换支付方式。')
+                : (en.value?'Payment is being checked. Visit your account before trying again.':'付款正在核对，请前往账号页查看，避免重复支付。')
+            }
           },
           onCancel: async id => {
             try { assertOwner(owner); await requestJson(`app/paypal/orders/${encodeURIComponent(id)}/close`,'POST',undefined,30000); assertOwner(owner); await refresh() }
@@ -352,7 +357,10 @@ async function checkout() {
     if(url.protocol!=='https:' || !['www.paypal.com','www.sandbox.paypal.com'].includes(url.hostname) || url.username || url.password || url.port) throw new Error('invalid url')
     window.location.assign(url.href)
   } catch (failure) {
-    if (memberPackMode.value && failure instanceof ApiError && [403,409].includes(failure.status)) {
+    if (failure instanceof ApiError && failure.code==='PAYPAL_AMOUNT_LIMIT') {
+      await refresh()
+      error.value=en.value?'PayPal declined this amount. Choose a lower amount or another payment method.':'金额超过 PayPal 本次交易限额，请调低金额或更换支付方式。'
+    } else if (memberPackMode.value && failure instanceof ApiError && [403,409].includes(failure.status)) {
       await refresh()
       error.value=en.value?'Membership and orders refreshed. Review the current period before checking out again.':'已刷新会员周期和订单。请核对当前到期时间及待支付订单后再购买。'
     } else {
@@ -425,6 +433,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
               ? `Including your ${topupPeriod?.remainderCents ?? 0}¢ carry, you will receive ${purchase.credits} credits with ${customQuote.remainingCents}¢ left for your next top-up.`
               : `计入本期已结转的 ${topupPeriod?.remainderCents ?? 0} 美分，本次预计到账 ${purchase.credits} 积分，余下 ${customQuote.remainingCents} 美分。 ` }}</p>
             <p v-else-if="exceedsPaymentLimit" role="status">{{ en ? 'This amount exceeds the limit for this payment method. Choose another method or lower the amount.' : '金额超过当前支付方式的单笔限额，请更换支付方式或调整金额。' }}</p>
+            <p v-else-if="/^\d{17,}/.test(amountInput.trim())" role="status">{{ en ? 'This amount cannot be processed. Enter a smaller amount.' : '此金额超出可处理范围，请调低金额。' }}</p>
             <p v-else role="status">{{ en ? 'Enter at least $1.00 with up to two decimal places.' : '请输入至少 1 美元的金额，最多保留两位小数。' }}</p>
           </div>
           <div v-else class="plans" :class="{ 'plans-four': miniAvailable || memberPackMode }">

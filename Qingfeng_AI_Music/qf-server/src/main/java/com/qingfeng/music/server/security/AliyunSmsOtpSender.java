@@ -35,7 +35,7 @@ public final class AliyunSmsOtpSender implements SmsOtpSender {
         if(international!=null&&(senderId==null||!(senderId.matches("[0-9]{1,15}")||senderId.matches("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}"))))throw new IllegalStateException("Invalid SMS sender configuration");
         if(!channelId.isEmpty()&&!channelId.matches("[0-9]{1,32}"))throw new IllegalStateException("Invalid SMS channel configuration");
         if(mainland!=null&&(signName.isBlank()||templateCode.isBlank()))throw new IllegalStateException("Incomplete mainland SMS configuration");
-        if(destinations.availableRegions(true,true).contains("US")&&(international==null||us.senderId().isEmpty()))throw new IllegalStateException("US SMS requires an explicitly configured approved numeric sender");
+        if(destinations.allowsBridgeRegion("US")&&(international==null||us.senderId().isEmpty()))throw new IllegalStateException("US SMS requires an explicitly configured approved numeric sender");
     }
     public static DefaultAcsClient client(String region,String accessKeyId,String accessKeySecret){
         if(accessKeyId.isBlank()||accessKeySecret.isBlank())throw new IllegalStateException("Incomplete SMS credentials");

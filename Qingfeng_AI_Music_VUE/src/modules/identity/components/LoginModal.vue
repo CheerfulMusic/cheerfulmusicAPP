@@ -46,6 +46,8 @@ const locked = computed(() => busy.value || sending.value || openingGoogle.value
 const phoneRegionAvailable = computed(() => smsRegionAvailable(nativeStatus.value?.phoneEnabled === true,
   nativeStatus.value?.phoneAllowedRegions, parsedPhone.value?.region || country.value))
 const phoneRegionUnavailable = computed(() => method.value === 'phone' && nativeStatus.value?.phoneEnabled === true && !phoneRegionAvailable.value)
+const regionMessage = computed(() => nativeStatus.value?.emailPasswordEnabled || nativeStatus.value?.emailCodeEnabled
+  ? '该地区短信暂未开通，请使用邮箱登录。' : '该地区短信暂未开通。')
 const channelReady = computed(() => method.value === 'phone' ? nativeStatus.value?.phoneEnabled === true && !phoneRegionUnavailable.value
   : emailMode.value === 'reset' ? nativeStatus.value?.passwordResetEnabled === true && nativeStatus.value.emailCodeEnabled
   : emailUsesCode.value || emailMode.value !== 'sign-in' ? nativeStatus.value?.emailCodeEnabled === true : passwordAvailable.value)
@@ -137,7 +139,7 @@ function checkIdentifier() {
 }
 function showFailure(failure: unknown) {
   const api = failure instanceof ApiError ? failure : undefined
-  error.value = nativeLoginError(api?.code, api?.status)
+  error.value = api?.code === 'LOGIN_REGION_UNAVAILABLE' ? regionMessage.value : nativeLoginError(api?.code, api?.status)
   if (api?.code === 'LOGIN_FLOW_EXPIRED') { code.value = ''; sentCodeKey.value = '' }
   if (api?.status === 429 && codeKey.value) resendAt.value = { ...resendAt.value, [codeKey.value]: Date.now() + (api.retryAfter || 60) * 1000 }
 }
@@ -252,12 +254,12 @@ async function continueWithGoogle() {
             <div class="pill-input"><input id="login-password" v-model="password" :type="showPassword ? 'text' : 'password'" :autocomplete="emailMode === 'sign-in' ? 'current-password' : 'new-password'" maxlength="128" :disabled="locked" :aria-invalid="fieldError === 'password'" :aria-describedby="emailMode === 'sign-in' ? 'login-feedback' : 'password-hint login-feedback'" :placeholder="t(emailMode === 'sign-in' ? '请输入密码' : '8至128位，可使用纯数字或英文')" @input="clearError"><button class="password-visibility" type="button" :aria-label="t(showPassword ? '隐藏密码' : '显示密码')" :aria-pressed="showPassword" @click="showPassword = !showPassword"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.6"/><path v-if="!showPassword" d="m4 3 16 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
             <p v-if="emailMode !== 'sign-in'" id="password-hint" class="password-hint">{{ t('使用8至128位字符，可使用纯数字、纯英文或混合字符。') }}</p>
           </template>
-          <div id="login-feedback" class="form-feedback" :class="{'has-error':error}" :role="error ? 'alert' : 'status'" aria-live="polite"><p v-if="error">{{ t(error) }}</p><p v-else-if="nativeLoading">{{ t('正在检查登录服务…') }}</p><p v-else-if="nativeFailed">{{ t('登录服务状态加载失败，请重新检查。') }}</p><p v-else-if="method === 'phone' && nativeStatus && !nativeStatus.phoneEnabled">{{ t('短信登录暂未开通，请选择其他登录方式。') }}</p><p v-else-if="phoneRegionUnavailable">{{ t('该地区短信暂未开通，请使用邮箱登录。') }}</p><p v-else-if="!channelReady">{{ t('当前登录方式暂不可用，请稍后重试。') }}</p><p v-else-if="notice">{{ t(notice) }}</p><p v-else-if="method === 'phone' || emailUsesCode">{{ t('未注册的账号验证后将自动创建。') }}</p></div>
+          <div id="login-feedback" class="form-feedback" :class="{'has-error':error}" :role="error ? 'alert' : 'status'" aria-live="polite"><p v-if="error">{{ t(error) }}</p><p v-else-if="nativeLoading">{{ t('正在检查登录服务…') }}</p><p v-else-if="nativeFailed">{{ t('登录服务状态加载失败，请重新检查。') }}</p><p v-else-if="method === 'phone' && nativeStatus && !nativeStatus.phoneEnabled">{{ t('短信登录暂未开通，请选择其他登录方式。') }}</p><p v-else-if="phoneRegionUnavailable">{{ t(regionMessage) }}</p><p v-else-if="!channelReady">{{ t('当前登录方式暂不可用，请稍后重试。') }}</p><p v-else-if="notice">{{ t(notice) }}</p><p v-else-if="method === 'phone' || emailUsesCode">{{ t('未注册的账号验证后将自动创建。') }}</p></div>
           <button class="continue-button" type="submit" :disabled="locked || nativeLoading || !channelReady">{{ t(busy ? '正在处理…' : submitLabel) }}</button>
         </form>
         <div v-if="method === 'email'" class="register-option"><template v-if="emailMode === 'sign-in' && passwordAvailable"><span>{{ t('还没有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('register')">{{ t('立即注册') }} <span aria-hidden="true">→</span></button></template><template v-else-if="passwordAvailable"><span>{{ t('已有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('sign-in')">{{ t('返回登录') }} <span aria-hidden="true">→</span></button></template></div>
         <button v-if="method === 'email' && passwordAvailable && emailMode === 'sign-in' && nativeStatus?.emailCodeEnabled" type="button" class="alternate-mode" :disabled="locked" @click="changeMode('code')">{{ t('使用验证码登录') }}</button>
-        <button v-if="nativeFailed || googleFailed || (nativeStatus && method === 'phone' && !nativeStatus.phoneEnabled)" type="button" class="retry-status" :disabled="locked" @click="retryStatus">{{ t('重新检查登录服务') }}</button>
+        <button v-if="nativeFailed || googleFailed || (nativeStatus && method === 'phone' && !channelReady)" type="button" class="retry-status" :disabled="locked" @click="retryStatus">{{ t('重新检查登录服务') }}</button>
         <p class="legal-note">{{ locale === 'en' ? 'By continuing, you agree to our' : '继续即表示你同意' }} <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Terms of Service' : '服务条款' }}</a> {{ locale === 'en' ? 'and' : '与' }} <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Privacy Policy' : '隐私政策' }}</a></p>
       </div>
     </div>

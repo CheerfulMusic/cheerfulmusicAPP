@@ -4,6 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../src/shared/http/api-client'
 import { setLocale } from '../src/shared/i18n'
+import { hideLoginDialog, loginDialogOpen } from '../src/shared/identity/login-dialog'
 import DistributionPage from '../src/modules/distribution/DistributionPage.vue'
 import { distributionCheckout, type CheckoutMethod, type CheckoutOption, type CheckoutView, type Order } from '../src/modules/distribution/api'
 
@@ -19,7 +20,13 @@ vi.mock('../src/shared/http/image-reviews', async original => ({
 }))
 vi.mock('qrcode', () => ({default:{toDataURL:mocks.encode}}))
 const route = reactive({name:'distribution-apply',params:{id:'one'},query:{}})
-vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({replace: vi.fn(), push:vi.fn()}) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => route,
+  useRouter: () => ({
+    replace: vi.fn(), push: vi.fn(),
+    resolve: ({ params }: { params: { id: string } }) => ({ href: '/distribution/orders/' + encodeURIComponent(params.id) + '/apply' }),
+  }),
+}))
 
 const option = (method: CheckoutMethod): CheckoutOption => ({
   method, currency:method==='WECHAT_PAY'?'CNY':'USD', amountMinor:100, platformAmounts:{apple:100},
@@ -45,7 +52,7 @@ beforeEach(()=>{
   setLocale('en')
   mocks.encode.mockResolvedValue('data:image/png;base64,example')
 })
-afterEach(()=>{wrapper?.unmount();wrapper=undefined})
+afterEach(()=>{wrapper?.unmount();wrapper=undefined;hideLoginDialog();vi.unstubAllGlobals();window.history.replaceState({},'', '/')})
 
 function mockOrders({legacy=false, method='WECHAT_PAY' as CheckoutMethod}={}) {
   const views=new Map<string,CheckoutView>()
@@ -154,6 +161,57 @@ describe('distribution WeChat checkout',()=>{
     await flushPromises()
     expect(page.find('.distribution-wechat-qr').exists()).toBe(false)
     expect(page.findAll('button').some(button => button.text() === 'Close current checkout to change method')).toBe(false)
+  })
+
+  it.each([true, false])('copies only the owner’s order URL or selects it for manual copying (clipboard available: %s)', async available => {
+    window.history.replaceState({}, '', '/distribution/orders/one/apply?checkout=secret#private')
+    const writeText = available ? vi.fn().mockResolvedValue(undefined) : vi.fn().mockRejectedValue(new Error('denied'))
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }))
+    mockOrders()
+    const page = await open()
+    await page.get(pay).trigger('click')
+    await vi.waitFor(() => expect(page.find('.distribution-wechat-qr').exists()).toBe(true))
+    mocks.request.mockClear()
+    await page.get('.distribution-wechat-qr button').trigger('click')
+    await flushPromises()
+    const expected = window.location.origin + '/distribution/orders/one/apply'
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expected)
+    expect(mocks.request).not.toHaveBeenCalled()
+    if (available) {
+      expect(page.get('.distribution-wechat-qr [role="status"]').text()).toBe('Order link copied')
+    } else {
+      const field = page.get<HTMLInputElement>('.distribution-wechat-qr input').element
+      expect(field.readOnly).toBe(true)
+      expect(field.value).toBe(expected)
+      expect(field.selectionEnd! - field.selectionStart!).toBe(expected.length)
+    }
+  })
+
+  it('keeps an inaccessible order private, then resumes that order after sign-in without creating another', async () => {
+    const orders = mockOrders()
+    orders.set('one', makeView('one', 'attempt-one'))
+    const handler = mocks.request.getMockImplementation()!
+    let signedIn = false
+    mocks.request.mockImplementation(async (path: string, ...args: unknown[]) => {
+      if (!signedIn && path.includes('/orders/one')) throw new ApiError('Order unavailable', 404)
+      return handler(path, ...args)
+    })
+    const page = await open()
+    expect(page.get('[role="alert"]').text()).toContain('sign in with the account that placed it')
+    expect(page.find(pay).exists()).toBe(false)
+    expect(page.find('.distribution-wechat-qr').exists()).toBe(false)
+    expect(page.text()).not.toContain('Choose a recording')
+    await page.findAll('button').find(button => button.text() === 'Sign in')!.trigger('click')
+    expect(loginDialogOpen.value).toBe(true)
+    signedIn = true
+    window.dispatchEvent(new Event('qingfeng:identity-changed'))
+    await flushPromises()
+    expect(page.find('[role="alert"]').exists()).toBe(false)
+    expect(mocks.request.mock.calls.every(call => call[1] === 'GET')).toBe(true)
+    await page.get(pay).trigger('click')
+    await vi.waitFor(() => expect(page.find('.distribution-wechat-qr img').exists()).toBe(true))
+    expect(mocks.request.mock.calls.filter(call => call[1] === 'POST').map(call => call[0]))
+      .toEqual(['app/distribution/orders/one/checkout?wechatQr=true'])
   })
 
   it('never displays a QR attached to a card response',async()=>{

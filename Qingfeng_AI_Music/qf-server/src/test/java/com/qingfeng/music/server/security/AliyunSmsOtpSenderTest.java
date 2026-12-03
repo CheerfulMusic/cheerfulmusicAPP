@@ -22,6 +22,16 @@ class AliyunSmsOtpSenderTest {
             assertEquals("Cheerful",gb.get("From"));assertEquals("3790",gb.get("ChannelId"));
         }
     }
+    @Test void nativeMainlandModeDoesNotRelaxAnExistingHttpUsSenderRequirement() {
+        var policy=new SmsDestinationPolicy(true,true,true,false,true,"US",true);
+        var wire=new Wire();
+        var international=client("ap-southeast-1",wire);
+        try {
+            assertEquals(List.of("CN"),policy.availableRegions(true,true));
+            assertThrows(IllegalStateException.class,()->new AliyunSmsOtpSender(international,null,"Cheerful","","","",policy));
+            assertTrue(wire.sent.isEmpty());
+        } finally { international.shutdown(); }
+    }
     private static final SmsDestinationPolicy GB=new SmsDestinationPolicy(true,true,true,false,true,"GB");
     private static final SmsDestinationPolicy CN=new SmsDestinationPolicy(true,false,true,true,false,"");
     private static final class Wire extends IHttpClient {
