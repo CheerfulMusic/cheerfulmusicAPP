@@ -531,8 +531,8 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
           <div v-if="memberPackMode" class="pack-expiry-notice" role="note">
             <h3>{{ en ? 'Credit expiry reminder' : '积分有效期提醒' }}</h3>
             <p>{{ en ? 'Additional credits are valid only during your current subscription period. All unused credits expire at the end of the billing cycle and do not roll over.' : '额外购买的积分仅在当前订阅周期内有效，到期未使用的积分将自动清零，不结转至下一订阅周期。' }}</p>
-            <p v-if="needsMembership">{{ en ? 'An active paid subscription is required to purchase extra credits.' : '增量包仅限有效付费订阅会员购买，请先开通会员。' }}</p>
-            <button v-if="needsMembership" type="button" class="subscribe-from-pack" @click="activeView = 'membership'">{{ en ? 'View memberships' : '去订阅' }}</button>
+            <p v-if="selectedStatus === 'membership-required'">{{ en ? 'An active paid subscription is required to purchase extra credits.' : '增量包仅限有效付费订阅会员购买，请先开通会员。' }}</p>
+            <button v-if="selectedStatus === 'membership-required'" type="button" class="subscribe-from-pack" @click="activeView = 'membership'">{{ en ? 'View memberships' : '去订阅' }}</button>
           </div>
           <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
           <div class="summary-total"><span>{{ en?'Total':'合计' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
