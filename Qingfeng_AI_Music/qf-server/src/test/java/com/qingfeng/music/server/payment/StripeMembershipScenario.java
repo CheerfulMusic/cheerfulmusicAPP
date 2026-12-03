@@ -338,6 +338,96 @@ final class StripeMembershipScenario {
         assertEquals(100,ledger.balance("a"));
     }
 
+    void signedFinancialCallbacks(boolean disputeEvent) throws Exception {
+        db.execute("CREATE TABLE payment_webhook_inbox(provider VARCHAR(24),merchant_scope VARCHAR(128) DEFAULT 'LEGACY_UNKNOWN',env_scope VARCHAR(16) DEFAULT 'LEGACY_UNKNOWN',event_id VARCHAR(128),event_type VARCHAR(96),payload VARCHAR(30000),payload_hash VARCHAR(64),status VARCHAR(24),attempts INT,next_attempt_at TIMESTAMP,created_at TIMESTAMP,updated_at TIMESTAMP,lease_token VARCHAR(36),lease_until TIMESTAMP,last_error VARCHAR(128),PRIMARY KEY(provider,merchant_scope,env_scope,event_id))");
+        db.execute("CREATE TABLE payment_inbox_attempt(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),attempt INT,result VARCHAR(24),evidence_id VARCHAR(512),created_at TIMESTAMP)");
+        db.execute("CREATE TABLE payment_inbox_review(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),reviewer VARCHAR(128),reason VARCHAR(1000),action VARCHAR(24),created_at TIMESTAMP)");
+        db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY, provider VARCHAR(24), provider_capture_id VARCHAR(128), status VARCHAR(24), creator_id VARCHAR(36), currency CHAR(3))");
+        db.execute("CREATE TABLE distribution_payment(order_id VARCHAR(36) PRIMARY KEY, provider VARCHAR(32), merchant VARCHAR(64), environment VARCHAR(16), intent_id VARCHAR(128))");
+        var member = service();
+        member.create(new CreatorPrincipal("a"), "basic");
+        completed = true;
+        var gateway = new StripeCheckoutGateway(json, (method, path, fields) -> {
+            if (path.equals("/refunds/re_full")) return refunds.get(0);
+            if (path.equals("/refunds/re_credit")) return json.createObjectNode().put("object", "refund")
+                    .put("id", "re_credit").put("payment_intent", "pi_credit").put("amount", 50)
+                    .put("currency", "usd").put("status", "pending");
+            return transport(method, path, fields);
+        }, "acct_offline12345678", "whsec_local_fixture");
+        var tx = new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+        var payments = org.mockito.Mockito.spy(new StripePaymentService(db, tx, ledger,
+                new PaymentCatalog(new MockEnvironment()), gateway, json, new PaymentInbox(db, tx)));
+        org.mockito.Mockito.doReturn(true).when(payments).schemaReady();
+        ReflectionTestUtils.setField(payments, "memberships", member);
+        var releases = new DistributionPayments(db, tx, null, gateway, null);
+        ReflectionTestUtils.setField(payments, "distributionPayments", releases);
+        var routes = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        routes.registerSingleton("releaseFinancialEvents", new DistributionFinancialEvents(db, tx, releases, gateway, null, true));
+        ReflectionTestUtils.setField(payments, "releaseFunds", routes.getBeanProvider(DistributionFinancialEvents.class));
+        var http = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new StripePaymentController(payments)).build();
+        if (!disputeEvent) {
+            var refund = refund("re_full", 990);
+            refunds.add(refund);
+            signed(http, payments, "evt_beforeinvoice", "refund.created", refund);
+            assertEquals(0L, ledger.balance("a"));
+            signed(http, payments, "evt_paidinvoice", "invoice.paid", invoice("in_first"));
+            signed(http, payments, "evt_refundagain", "refund.updated", refund);
+            assertEquals(0L, ledger.balance("a"));
+            assertEquals(990L, db.queryForObject("SELECT refund_minor FROM stripe_membership_payment", Long.class));
+            assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+        } else {
+            signed(http, payments, "evt_paidinvoice", "invoice.paid", invoice("in_first"));
+            assertEquals(100L, ledger.balance("a"));
+            ledger.debit("a", 30, "paid-first-cycle");
+            ledger.membershipPeriods().supplement("a", SCOPE+"in_first",
+                    com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement.TOPUP,"another-payment",5);
+            dispute = json.createObjectNode().put("object", "dispute").put("id", "du_membership").put("amount", 990)
+                    .put("currency", "usd").put("charge", "ch_in_first").put("livemode", false)
+                    .put("payment_intent", "pi_in_first").put("status", "lost");
+            var movements = dispute.putArray("balance_transactions");
+            movements.add(movement("txn_withdrawal", "du_membership", "adjustment", -990, "available"));
+            signed(http, payments, "evt_verifiedloss", "charge.dispute.closed", dispute);
+            assertEquals(5L, ledger.balance("a"));
+            assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+            dispute.put("status", "won");
+            movements.add(movement("txn_returned", "du_membership", "adjustment", 990, "available"));
+            signed(http, payments, "evt_fundsreturn", "charge.dispute.funds_reinstated", dispute);
+            signed(http, payments, "evt_repeatedwin", "charge.dispute.closed", dispute);
+            assertEquals(75L, ledger.balance("a"));
+            assertTrue(ledger.membershipPeriods().active("a").isPresent());
+        }
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM stripe_membership_payment", Integer.class));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM membership_period", Integer.class));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM payment_order", Integer.class));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM distribution_payment", Integer.class));
+        db.update("INSERT INTO payment_order VALUES('ordinary','STRIPE_SANDBOX','pi_credit','PAID','b','USD')");
+        long originalBalance = ledger.balance("a");
+        signed(http, payments, "evt_regularcredit", "refund.updated", json.createObjectNode().put("id", "re_credit"), true);
+        assertEquals(originalBalance, ledger.balance("a"));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM stripe_membership_payment", Integer.class));
+    }
+
+    private void signed(org.springframework.test.web.servlet.MockMvc http, StripePaymentService payments,
+                        String id, String kind, JsonNode resource) throws Exception {
+        signed(http, payments, id, kind, resource, false);
+    }
+
+    private void signed(org.springframework.test.web.servlet.MockMvc http, StripePaymentService payments,
+                        String id, String kind, JsonNode resource, boolean pending) throws Exception {
+        String body = json.writeValueAsString(Map.of("id", id, "object", "event", "api_version", "2025-03-31.basil",
+                "livemode", false, "type", kind, "data", Map.of("object", resource)));
+        String signature = StripeCheckoutGatewayTest.signature(body, "whsec_local_fixture", Instant.now().getEpochSecond());
+        var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/public/stripe/webhook")
+                .header("Stripe-Signature", signature).contentType("application/json").content(body);
+        http.perform(request).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertEquals("PENDING", db.queryForObject("SELECT status FROM payment_webhook_inbox WHERE event_id=?", String.class, id));
+        assertTrue(payments.processNextEvent());
+        assertEquals(pending ? "PENDING" : "DONE", db.queryForObject("SELECT status FROM payment_webhook_inbox WHERE event_id=?", String.class, id));
+        http.perform(request).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertFalse(payments.processNextEvent());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM payment_inbox_attempt WHERE event_id=? AND result=?", Integer.class, id, pending ? "WAITING" : "DONE"));
+    }
+
     void refundBeforeInvoice() {
         var service = service();
         var owner = new CreatorPrincipal("a");
