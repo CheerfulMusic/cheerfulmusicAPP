@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import PhotoStudioPage from '../src/modules/studio/pages/PhotoStudioPage.vue'
-import { saveWork } from '../src/modules/studio/api/works'
+import { loadWork, saveWork } from '../src/modules/studio/api/works'
 import { generatePhotoLyrics, getLyricsRequest } from '../src/modules/works/api/detail'
 import { preparePhoto } from '../src/modules/studio/model/photo-upload'
 
@@ -17,7 +17,7 @@ vi.mock('../src/shared/http/system', () => ({
 vi.mock('../src/shared/credits/useCredits', () => ({
   useCredits: () => ({ credits: { value: null }, refreshCredits: async () => {} }),
 }))
-vi.mock('../src/modules/studio/api/works', () => ({ saveWork: vi.fn() }))
+vi.mock('../src/modules/studio/api/works', () => ({ loadWork: vi.fn(), saveWork: vi.fn() }))
 vi.mock('../src/modules/works/api/detail', () => ({
   generatePhotoLyrics: vi.fn(),
   getLyricsRequest: vi.fn(),
@@ -38,7 +38,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function setup(embedded = false) {
+async function setup(embedded = false, workId?: string) {
   let previewId = 0
   vi.stubGlobal('URL', Object.assign(class extends URL {}, {
     createObjectURL: () => `blob:photo-test-${++previewId}`,
@@ -49,11 +49,40 @@ async function setup(embedded = false) {
     { path: '/create/photo', component: PhotoStudioPage },
     { path: '/works/:id', component: { template: '<div />' } },
   ] })
-  await router.push('/create/photo')
-  const page = mount(PhotoStudioPage, { props: { embedded }, global: { plugins: [router] } })
+  await router.push({ path: '/create/photo', query: workId ? { work: workId } : {} })
+  const page = mount(PhotoStudioPage, { props: { embedded, workId }, global: { plugins: [router] } })
   await flushPromises()
   return { page, router }
 }
+
+it('continues the summit work through photo lyrics without consuming another photo draft', async () => {
+  const id = '11eec7d4-64e4-4ff9-8224-dd34a48d2154'
+  const ordinary = {id:crypto.randomUUID(), key:crypto.randomUUID(), note:'普通草稿', language:'en', submitted:true}
+  const ordinaryKey = 'qingfeng.photo-draft:photo-test-owner'
+  sessionStorage.setItem(ordinaryKey, JSON.stringify(ordinary))
+  const work = {id, version:3, recipient:'', occasion:'纽约 AI 峰会', story:'', message:'',
+    style:'民谣', title:'', vocalGender:'AUTO' as const, createdAt:'', updatedAt:''}
+  vi.mocked(loadWork).mockResolvedValue(work)
+  vi.mocked(saveWork).mockImplementation(async draft => ({...work,...draft,version:4}))
+  vi.mocked(generatePhotoLyrics).mockResolvedValue({id:'photo-lyric',workId:id,workVersion:4,title:'纽约',
+    lyrics:'第一句',source:'OPENAI',confirmed:false,createdAt:''})
+  const {page,router} = await setup(false,id)
+  try {
+    expect(page.get('.detail-back').attributes('href')).toContain('/create?work=' + id)
+    await page.get('textarea').setValue('会场照片')
+    const file = new File(['image'], 'summit.png', {type:'image/png'})
+    const upload = page.get('input[type=file]')
+    Object.defineProperty(upload.element, 'files', {configurable:true,value:[file]})
+    await upload.trigger('change'); await flushPromises()
+    await page.get('form').trigger('submit'); await flushPromises()
+    expect(loadWork).toHaveBeenCalledWith(id)
+    expect(saveWork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({occasion:work.occasion,style:work.style,story:'会场照片'}),work)
+    expect(vi.mocked(generatePhotoLyrics).mock.calls[0]?.slice(0,2)).toEqual([id,4])
+    expect(router.currentRoute.value.path).toBe('/works/' + id)
+    expect(sessionStorage.getItem(ordinaryKey)).toBe(JSON.stringify(ordinary))
+    expect(getLyricsRequest).not.toHaveBeenCalled()
+  } finally { page.unmount() }
+})
 
 it('returns an embedded photo result to the conversation without navigating or submitting music', async () => {
   const { page, router } = await setup(true)

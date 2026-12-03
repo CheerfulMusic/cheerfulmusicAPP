@@ -101,6 +101,8 @@ FEATURE_MIGRATION_SHA256 = {
     "V70__member_credit_pack_orders.sql": "cb8cf8e157f1ec88da68d0f28bd63569084a8b9be989c5e7bf0f2250abed11f3",
     "V71__manual_user_entitlements.sql": "f4448352b143ed579e3fdd455dfb301d7774532a14b4466977f5dd1895d99c2e",
     "V72__member_pack_cent_carry.sql": "530979c04e75b505f79cb6c4d349ad8c49fc0fbeeff938392efff2c73ee1f566",
+    "V73__summit_creator_certificates.sql": "f9605aa39521593f0e9e41f89691378e029c7e0a6370b1c5b00c85c9e6ac805c",
+    "V74__summit_panda_inventory.sql": "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
     "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
@@ -258,6 +260,8 @@ def verify_migration_set(normalized):
         ("V70__member_credit_pack_orders.sql", "memberCreditPackOrderVersion"),
         ("V71__manual_user_entitlements.sql", "manualUserEntitlementsVersion"),
         ("V72__member_pack_cent_carry.sql", "memberPackRemainderVersion"),
+        ("V73__summit_creator_certificates.sql", "summitCreatorCertificatesVersion"),
+        ("V74__summit_panda_inventory.sql", "summitPandaInventoryVersion"),
     ):
         if name not in normalized:
             break

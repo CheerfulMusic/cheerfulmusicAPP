@@ -109,7 +109,7 @@ onMounted(load)
         <template v-else>
           <p v-if="uncertain" role="status">正在核对上次操作结果，请用原操作重试，确认成功后发放挂件。</p>
           <p v-else-if="!inspected.claimOpen">挂件领取已关闭</p>
-          <p v-else>待领取 · 请核对用户展示的勋章编号</p>
+          <p v-else>待领取 · 请核对熊猫领取凭证上的编号</p>
           <button class="button primary" :disabled="busy || (!canRedeem && !uncertain)" @click="redeem">
             {{ uncertain ? '重试核对上次核销' : '确认核销并发放' }}
           </button>
@@ -117,7 +117,7 @@ onMounted(load)
       </div>
     </div>
     <section v-if="overview?.rewards.length" class="reward-history" aria-labelledby="reward-history-title">
-      <h2 id="reward-history-title">勋章与领取记录</h2>
+      <h2 id="reward-history-title">熊猫挂件领取记录</h2>
       <div class="reward-records">
         <article v-for="reward in overview.rewards" :key="reward.id">
           <strong>{{ reward.badgeNumber }}</strong><span>{{ reward.songTitle || '峰会首歌作品' }}</span>

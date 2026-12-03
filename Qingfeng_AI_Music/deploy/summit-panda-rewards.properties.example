@@ -1,4 +1,6 @@
-# Explicit opt-in only. Apply core V66 and operations V9 before enabling.
+# Digital certificates can run on their own. The panda campaign also enables certificates.
+# The certificate table is core V73. Panda pickup uses core V66, V74 and operations V9.
+qingfeng.summit.new-york.certificates.enabled=false
 # All timestamps below use America/New_York; closing boundaries are exclusive.
 # Enable identically on API and audio archiving worker instances sharing the same database.
 qingfeng.summit.new-york.rewards.enabled=false

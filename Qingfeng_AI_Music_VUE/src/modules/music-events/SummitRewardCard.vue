@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, ensureCreator, requestJson } from '../../shared/http/api-client'
+import SummitCertificate from './SummitCertificate.vue'
+import type { CreatorCertificate } from './certificate'
 import { formatDate, t } from '../../shared/i18n'
 
 const props = withDefaults(defineProps<{ workId?: string; celebrate?: boolean }>(), { celebrate: true })
@@ -9,6 +11,8 @@ type Reward = { state: 'HIDDEN' | 'PENDING' | 'CLOSED' | 'SOLD_OUT' | 'AWARDED' 
   awardedAt: string | null; claimedAt: string | null; acknowledged: boolean; claimOpen: boolean }
 type PickupCode = { code: string; expiresAt: string; badgeNumber: string }
 const reward = ref<Reward>()
+const certificate = ref<CreatorCertificate>()
+const certificateDialog = ref<HTMLDialogElement>()
 const pickup = ref<PickupCode>()
 const error = ref('')
 const busy = ref(false)
@@ -18,6 +22,7 @@ const now = ref(Date.now())
 const remaining = computed(() => pickup.value ? Math.max(0, Math.ceil((Date.parse(pickup.value.expiresAt) - now.value) / 1000)) : 0)
 const visible = computed(() => reward.value && ['AWARDED', 'CLAIMED', 'SOLD_OUT'].includes(reward.value.state))
 let disposed = false, sequence = 0
+let contextVersion = 0
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let tickTimer: ReturnType<typeof setInterval> | undefined
 
@@ -27,37 +32,44 @@ async function refresh() {
   const current = () => !disposed && sequence === turn
   try {
     await ensureCreator()
-    const path = 'app/summit/reward' + (props.workId ? '?work=' + encodeURIComponent(props.workId) : '')
-    const next = await requestJson<Reward>(path)
+    const query = props.workId ? '?work=' + encodeURIComponent(props.workId) : ''
+    const [voucherResult, certificateResult] = await Promise.allSettled([
+      requestJson<Reward>('app/summit/reward' + query),
+      certificate.value ? Promise.resolve({ certificate: certificate.value })
+        : requestJson<{ certificate: CreatorCertificate | null }>('app/summit/reward/certificate' + query),
+    ])
     if (!current()) return
-    reward.value = next
-    error.value = ''
-    if (next.state === 'CLAIMED') { pickup.value = undefined; clearInterval(tickTimer) }
-    if (next.state === 'AWARDED' && props.celebrate && !next.acknowledged) {
-      const response = await requestJson<{ show: boolean }>('app/summit/reward/acknowledge', 'POST', {})
+    if (voucherResult.status === 'fulfilled') reward.value = voucherResult.value
+    if (certificateResult.status === 'fulfilled') certificate.value = certificateResult.value.certificate ?? undefined
+    error.value = voucherResult.status === 'rejected' || certificateResult.status === 'rejected' ? '峰会纪念信息暂时无法读取，请重试。' : ''
+    if (reward.value?.state === 'CLAIMED') { pickup.value = undefined; clearInterval(tickTimer) }
+    if (certificate.value && props.celebrate && !certificate.value.acknowledged) {
+      const response = await requestJson<{ show: boolean }>('app/summit/reward/certificate-acknowledge', 'POST', {})
       if (!current()) return
-      if (response.show && window.matchMedia('(max-width: 720px)').matches) {
+      certificate.value.acknowledged = true
+      if (response.show) {
         await nextTick()
         if (current() && !celebration.value?.open) celebration.value?.showModal()
       }
     }
   } catch {
     if (!current()) return
-    error.value = '纪念勋章暂时无法读取，请重试。'
+    error.value = '峰会纪念信息暂时无法读取，请重试。'
   }
-  if (current() && (error.value || reward.value?.state === 'AWARDED' || reward.value?.state === 'PENDING'))
+  if (current() && (error.value || reward.value?.state === 'AWARDED' && reward.value.claimOpen || reward.value?.state === 'PENDING' && !certificate.value))
     refreshTimer = setTimeout(() => { if (document.visibilityState === 'visible') void refresh(); else refreshTimer = setTimeout(refresh, 5000) }, 5000)
 }
 
 async function showCode() {
   if (busy.value) return
+  const version = contextVersion
   busy.value = true
   error.value = ''
   celebration.value?.close()
   try {
     await ensureCreator()
     const next = await requestJson<PickupCode>('app/summit/reward/code', 'POST', {})
-    if (disposed) return
+    if (disposed || version !== contextVersion) return
     pickup.value = next
     now.value = Date.now()
     await nextTick()
@@ -65,27 +77,53 @@ async function showCode() {
     clearInterval(tickTimer)
     tickTimer = setInterval(() => { now.value = Date.now() }, 1000)
   } catch (cause) {
-    if (disposed) return
+    if (disposed || version !== contextVersion) return
     error.value = cause instanceof ApiError ? cause.message : '领取码暂时无法读取，请重试。'
     if (cause instanceof ApiError && cause.code === 'SUMMIT_REWARD_CLAIMED') void refresh()
-  } finally { if (!disposed) busy.value = false }
+  } finally { if (!disposed && version === contextVersion) busy.value = false }
 }
 
-onMounted(() => { void refresh() })
-watch(() => props.workId, () => { pickup.value = undefined; reward.value = undefined; void refresh() })
-onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(refreshTimer); clearInterval(tickTimer) })
+function resetContext() {
+  contextVersion++
+  clearInterval(tickTimer)
+  celebration.value?.close()
+  certificateDialog.value?.close()
+  certificate.value = undefined
+  reward.value = undefined
+  pickup.value = undefined
+  busy.value = false
+  error.value = ''
+  void refresh()
+}
+
+onMounted(() => {
+  window.addEventListener('qingfeng:identity-changed', resetContext)
+  void refresh()
+})
+watch(() => props.workId, resetContext)
+onBeforeUnmount(() => {
+  disposed = true
+  window.removeEventListener('qingfeng:identity-changed', resetContext)
+  clearTimeout(refreshTimer)
+  clearInterval(tickTimer)
+})
 </script>
 
 <template>
-  <section v-if="visible || error" ref="card" class="summit-reward" aria-labelledby="summit-reward-title">
+  <section v-if="certificate || visible || error" ref="card" class="summit-reward" :aria-label="t('我的峰会纪念')">
+    <template v-if="certificate">
+      <h2>{{ t('音乐创作者纪念证书') }}</h2>
+      <SummitCertificate :certificate="certificate" compact />
+      <button class="button" type="button" @click="certificateDialog?.showModal()">{{ t('查看并保存证书') }}</button>
+    </template>
     <template v-if="reward?.state === 'SOLD_OUT'">
-      <h2 id="summit-reward-title">{{ t('纽约峰会纪念礼品') }}</h2>
+      <h2 class="gift-heading">{{ t('纽约峰会纪念礼品') }}</h2>
       <p>{{ t('纪念礼品名额已发完') }}</p>
     </template>
     <template v-else-if="visible">
-      <p class="reward-state">{{ t(reward?.state === 'CLAIMED' ? '挂件已领取' : '首歌勋章已获得') }}</p>
+      <p class="reward-state">{{ t(reward?.state === 'CLAIMED' ? '挂件已领取' : '熊猫挂件领取资格已获得') }}</p>
       <div class="reward-panda" role="img" :aria-label="t('峰会熊猫挂件')" />
-      <h2 id="summit-reward-title">{{ t('纽约峰会纪念勋章') }}</h2>
+      <h2>{{ t('熊猫挂件领取凭证') }}</h2>
       <p class="reward-number">{{ reward?.badgeNumber }}</p>
       <p>{{ t('完成了你的第一首峰会歌曲') }}</p>
       <p v-if="reward?.claimedAt" class="reward-claimed">{{ t('领取时间') }} {{ formatDate(reward.claimedAt) }}</p>
@@ -108,12 +146,14 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(refreshTimer);
     </template>
     <p v-if="error" role="alert" class="reward-error">{{ t(error) }} <button class="text-button" @click="refresh">{{ t('重试') }}</button></p>
     <dialog ref="celebration" class="reward-celebration" aria-labelledby="reward-celebration-title">
-      <div class="reward-panda" role="img" :aria-label="t('峰会熊猫挂件')" />
-      <h2 id="reward-celebration-title">{{ t('首歌纪念勋章已解锁') }}</h2>
-      <p>{{ t('纽约 AI 峰会 · 首歌创作者') }}</p>
-      <p class="reward-number">{{ reward?.badgeNumber }}</p>
+      <h2 id="reward-celebration-title">{{ t('你的首歌纪念证书已生成') }}</h2>
+      <SummitCertificate v-if="certificate" :certificate="certificate" />
+      <p v-if="reward?.state === 'AWARDED'">{{ t('你还获得了一份峰会熊猫挂件') }}</p>
       <button type="button" class="button creation-primary" @click="celebration?.close()">{{ t('继续编辑') }}</button>
-      <button v-if="reward?.claimOpen" type="button" class="text-button" @click="showCode">{{ t('现场领取') }}</button>
+    </dialog>
+    <dialog ref="certificateDialog" class="certificate-dialog" :aria-label="t('音乐创作者纪念证书')">
+      <button type="button" class="text-button certificate-close" @click="certificateDialog?.close()">{{ t('关闭') }}</button>
+      <SummitCertificate v-if="certificate" :certificate="certificate" />
     </dialog>
   </section>
 </template>
@@ -130,9 +170,14 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(refreshTimer);
 .reward-code { display:block; font-size:32px; letter-spacing:.13em; margin:12px 0; font-variant-numeric:tabular-nums; }
 .reward-hint,.reward-claimed { color:#66574f; }
 .reward-error { color:#a51e15; }
-.reward-celebration { width:min(380px,calc(100% - 32px)); padding:24px; background:#fffaf7; color:#2a201b; text-align:center; border:1px solid #eddcd4; border-radius:22px; max-height:calc(100svh - 32px); }
+.reward-celebration { width:min(560px,calc(100% - 32px)); padding:20px; overflow-y:auto; background:#fff; color:#2a201b; text-align:center; border:1px solid #eddcd4; border-radius:22px; max-height:calc(100svh - 32px); }
 .reward-celebration::backdrop { background:#21151099; }
 .reward-celebration .button { display:block; width:100%; margin:16px 0 10px; }
 .reward-celebration .text-button { min-height:44px; }
+.summit-reward .gift-heading { margin-top:24px; padding-top:16px; border-top:1px solid #eddcd4; }
 @media(max-width:720px) { .summit-reward { max-width:none; padding:16px; } }
+.certificate-dialog { width:min(700px,calc(100% - 24px)); max-height:94svh; overflow-y:auto; padding:22px; border:1px solid #e4e4e4; border-radius:20px; background:white; }
+.certificate-dialog::backdrop { background:#151515aa; }
+.certificate-close { display:block; margin-left:auto; min-height:44px; }
+.summit-reward > .reward-state:not(:first-child) { margin-top:24px; padding-top:18px; border-top:1px solid #eddcd4; }
 </style>
