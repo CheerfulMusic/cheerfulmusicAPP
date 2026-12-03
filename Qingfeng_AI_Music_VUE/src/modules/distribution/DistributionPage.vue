@@ -7,6 +7,7 @@ import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { formatDate, t } from '../../shared/i18n'
 import DistributionDraft from './DistributionDraft.vue'
 import DistributionAgreement from './DistributionAgreement.vue'
+import DistributionWechatQr from './DistributionWechatQr.vue'
 import { embedsServiceAgreement } from './service-agreement'
 import NavIcon from '../../shared/ui/NavIcon.vue'
 import { domesticPlatforms, overseasPlatforms } from './platforms'
@@ -29,6 +30,7 @@ const route = useRoute()
 const router = useRouter()
 const fallbackCover = '/brand/share-default-cover.png'
 const screen = computed(() => route.name === 'distribution-list' ? 'list' : route.name === 'distribution-detail' ? 'detail' : 'apply')
+const formalOrderRoute = computed(() => distributionFormal && route.name === 'distribution-apply' && !!route.params.id)
 const accountSelection = computed(() => !distributionLocalAcceptance.value && distributionLocalBackend && screen.value === 'apply'
   && !route.params.id && route.query.source !== 'preview')
 const paymentChannelsAvailable = computed(() => distributionFormal || distributionLocalAcceptance.value)
@@ -84,7 +86,7 @@ const confirmAmount = computed(() => checkoutChoice.value
 const requestStorageKey = computed(() => 'qingfeng.distribution.pending-checkout'
   + (distributionLocalAcceptance.value ? '.acceptance' : distributionLocalBackend ? '.local-backend' : ''))
 
-const intake = computed(() => screen.value === 'apply' && step.value < 2)
+const intake = computed(() => screen.value === 'apply' && step.value < 2 && !formalOrderRoute.value)
 const platformGroups = computed(() => {
   const offers = catalog.value?.platforms ?? []
   const offersById = new Map(offers.map(offer => [offer.id, offer]))
@@ -116,6 +118,7 @@ const editable = computed(() => order.value && (['PAID', 'SIMULATED_PAID'].inclu
 const title = computed(() => {
   if (screen.value === 'list') return c('我的发行', 'My releases')
   if (screen.value === 'detail') return c('发行详情', 'Release details')
+  if (formalOrderRoute.value && !order.value) return c('发行订单', 'Release order')
   return [c('全球发行', 'Worldwide distribution'), c('全球发行', 'Worldwide distribution'),
     c('确认订单', 'Confirm order'), c('填写发行资料', 'Release application'), c('核对资料', 'Review application')][step.value]
 })
@@ -209,7 +212,7 @@ function advance(value: number) {
 }
 watch(selected, () => { previewAudio.value?.pause(); previewPlaying.value = false }, { flush: 'sync' })
 function reloadDistributionIdentity() {
-  if (!distributionLocalBackend && !(distributionFormal && screen.value === 'apply' && step.value === 2)) return
+  if (!distributionLocalBackend && !formalOrderRoute.value && !(distributionFormal && screen.value === 'apply' && step.value === 2)) return
   void load()
 }
 onMounted(() => window.addEventListener('qingfeng:identity-changed', reloadDistributionIdentity))
@@ -345,7 +348,10 @@ async function load() {
       feedback.value = c('该录音版本不可用于发行，请选择其他版本。', 'That version is unavailable for distribution. Choose another recording.')
   } catch (cause) {
     if (turn === loadSequence) {
-      if ((accountSelection.value || distributionLocalAcceptance.value) && mode === 'apply'
+      if (formalOrderRoute.value && cause instanceof ApiError && (cause.status === 401 || (catalog.value && cause.status === 404))) {
+        error.value = c('无法打开此订单。请核对链接，并登录下单时使用的账号。', 'Unable to open this order. Check the link and sign in with the account that placed it.')
+        accountLoginRequired.value = true
+      } else if ((accountSelection.value || distributionLocalAcceptance.value) && mode === 'apply'
           && cause instanceof ApiError && cause.status === 401) accountLoginRequired.value = true
       else error.value = message(cause)
     }
@@ -696,11 +702,12 @@ function eventName(type: string) {
     <p v-if="loading" role="status">{{ c('正在读取发行信息…', 'Loading release information…') }}</p>
     <div v-if="error" class="distribution-error" role="alert">
       {{ error }}
+      <button v-if="formalOrderRoute && accountLoginRequired" class="distribution-button" type="button" @click="showLoginDialog()">{{ c('登录', 'Sign in') }}</button>
       <button v-if="!loading && (!currentSong || order)" class="distribution-button" type="button" @click="load">{{ c('重新读取', 'Reload') }}</button>
     </div>
     <p v-if="feedback" class="distribution-feedback" role="status">{{ feedback }}</p>
 
-    <template v-if="!loading && screen === 'apply' && (catalog || accountSelection || accountLoginRequired)">
+    <template v-if="!loading && screen === 'apply' && (!formalOrderRoute || order) && (catalog || accountSelection || accountLoginRequired)">
       <ol class="distribution-steps" :aria-label="c('申请进度', 'Application steps')">
         <li v-for="(label, index) in stageLabels" :key="index" :aria-current="step === index ? 'step' : undefined" :class="{ done: step > index }">
           <span aria-hidden="true">{{ step > index ? '✓' : index + 1 }}</span>{{ label }}
@@ -840,10 +847,7 @@ function eventName(type: string) {
           <details v-else><summary>{{ c('发行服务及退款说明（测试）', 'Service and refund information (preview)') }}</summary>
             <p>{{ c('模拟支付不会扣款或产生退款。此申请仅用于测试。', 'Simulated payment does not charge you or issue refunds. This application is for testing only.') }}</p>
           </details>
-          <figure v-if="wechatQr" class="distribution-wechat-qr">
-            <img :src="wechatQr.image" width="288" height="288" :alt="c('本订单的微信支付二维码', 'WeChat Pay QR code for this order')">
-            <figcaption>{{ c('用付款手机的微信扫一扫，扫描此码完成支付。如果正用这部手机浏览，请先在另一块屏幕上显示本订单的二维码。', 'Scan this code with WeChat on the phone you use to pay. If you are viewing this page on that phone, display this order’s QR code on another screen first.') }}</figcaption>
-          </figure>
+          <DistributionWechatQr v-if="wechatQr" :key="wechatQr.attemptId ?? wechatQr.orderId" :order-id="wechatQr.orderId" :image="wechatQr.image" />
           <button v-else type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted) || (multichannel && !checkoutChoice)"
             @click="order ? payOrder() : createAndPay()">
             <template v-if="busy">{{ c('正在处理订单…', 'Processing order…') }}</template>

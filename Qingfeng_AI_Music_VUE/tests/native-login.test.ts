@@ -141,7 +141,7 @@ describe('verification form state', () => {
     expect(resendSeconds(61000,62000)).toBe(0)
   })
   it('maps region restrictions clearly and keeps provider diagnostics out of user errors', () => {
-    expect(nativeLoginError('LOGIN_REGION_UNAVAILABLE',400)).toBe('该地区短信暂未开通，请使用邮箱登录。')
+    expect(nativeLoginError('LOGIN_REGION_UNAVAILABLE',400)).toBe('该地区短信暂未开通。')
     const upstream = new ApiError('Logto internal https://provider.example/token secret',503,'LOGIN_UNAVAILABLE')
     expect(nativeLoginError(upstream.code,upstream.status)).toBe('当前登录方式暂不可用，请稍后重试。')
     expect(nativeLoginError('UNKNOWN_INTERNAL_ERROR',500)).not.toMatch(/Logto|provider|token|secret/)

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { layoutDiff, layoutHasVisibleItems, move, placementVersion, publicSongMediaUrl, slotLabel } from '../src/model.ts'
+import { layoutDiff, layoutHasVisibleItems, move, paymentMethodName, placementVersion, publicSongMediaUrl, slotLabel } from '../src/model.ts'
+
+test('shows the payment method for known channels and a neutral label for unrecognised codes', () => {
+  for (const code of ['CARD', 'stripe_card']) assert.equal(paymentMethodName(code), '银行卡')
+  for (const code of ['WECHAT_PAY', 'STRIPE_WECHAT_PAY']) assert.equal(paymentMethodName(code), '微信支付')
+  for (const code of ['Stripe', 'Stripie', 'UNKNOWN_CHANNEL']) assert.equal(paymentMethodName(code), '付款方式未记录')
+})
 
 test('uses the public site for published song artwork and audio on the hosted admin', () => {
   const cover = '/api/public/artists/artist-id/songs/song-id/3/cover?v=5'

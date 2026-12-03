@@ -44,6 +44,10 @@ export async function preparePaypalCheckout(config: PaypalSdkConfig, handlers: P
           return order
         })
         await session.start({ presentationMode: 'popup' }, pending.then(order => ({ orderId: order.paypalOrderId })))
+      } catch (failure) {
+        // The SDK can wrap a rejected order promise. Preserve the server's definitive refusal.
+        if (pending) await pending
+        throw failure
       } finally { busy = false }
     },
   }

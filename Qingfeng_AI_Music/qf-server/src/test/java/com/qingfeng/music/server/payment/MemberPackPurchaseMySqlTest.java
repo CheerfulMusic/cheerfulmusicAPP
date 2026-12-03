@@ -166,6 +166,39 @@ class MemberPackPurchaseMySqlTest {
         }
     }
 
+    @Test void payPalLargeCustomPackRequiresPaidPeriodAndCanSettleAndRefundPrecisely() {
+        initialize("72");
+        String gift=UUID.randomUUID().toString();
+        db.update("""
+            INSERT INTO ops_user_entitlement_operation(request_id,actor_id,actor_name,owner_id,kind,plan_code,days,reason,note,
+                    payload_hash,balance_before,balance_after,starts_at,ends_at)
+            VALUES(?,'staff','staff',?,'MEMBERSHIP','monthly',1,'gift','test',REPEAT('0',64),0,0,NOW(),NOW()+INTERVAL 1 DAY)
+            """,gift,buyer.id());
+        db.update("INSERT INTO membership_gift VALUES(?,?,'monthly',NOW(),NOW()+INTERVAL 1 DAY)",gift,buyer.id());
+        var wallet=mock(PayPalCheckoutGateway.class);
+        var paypal=paypal(wallet);
+        String sku="member-pack-v1-100000000000013-r0-USD";
+        assertEquals(403,assertThrows(ResponseStatusException.class,()->paypal.create(buyer.id(),sku,"gift")).getStatusCode().value());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+        open("paid",clock.get()-10,firstEnd);
+        assertEquals("99999999999999999",paypal.catalog(buyer).get("customPackChannelMaxCents"));
+        assertThrows(PayPalCheckoutGateway.AmountLimit.class,()->paypal.create(buyer.id(),"member-pack-v1-100000000000000000-r0-USD","paid"));
+        verifyNoInteractions(wallet);
+        var amount=new BigDecimal("1000000000000.13");
+        var created=new PayPalCheckoutGateway.Created("PPBIG","https://www.sandbox.paypal.com/checkoutnow?token=PPBIG");
+        when(wallet.create(anyString(),anyString(),eq(amount),eq("USD"),anyString(),anyString())).thenReturn(created);
+        String id=(String)paypal.create(buyer.id(),sku,"paid").get("orderId");
+        var paid=new PayPalCheckoutGateway.Snapshot("PPBIG",id,"COMPLETED","merchant","CAPBIG","COMPLETED",amount,"USD");
+        when(wallet.retrieve("PPBIG")).thenReturn(paid);
+        assertEquals("PAID",paypal.capture(buyer.id(),id).get("status"));
+        assertEquals("PAID",paypal.capture(buyer.id(),id).get("status"));
+        long cents=amount.movePointRight(2).longValueExact();
+        assertEquals(100+cents/13,ledger.balance(buyer.id()));
+        ledger.paymentRefund("PAYPAL","merchant","sandbox","REFBIG",buyer.id(),id,"CAPBIG",cents,"USD");
+        assertEquals(100,ledger.balance(buyer.id()));
+        assertEquals(0,ledger.membershipPeriods().packRemainder(buyer.id(),"paid",false));
+    }
+
     @Test void v72ReplacesNewFixedOffersAndStillSettlesAFixedCheckoutCreatedAtV70() throws Exception {
         initialize("70");
         open("one",clock.get()-10,firstEnd);

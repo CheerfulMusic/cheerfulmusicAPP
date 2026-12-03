@@ -377,3 +377,6 @@
 .distribution-wechat-qr { margin: 1rem 0; text-align: center; }
 .distribution-wechat-qr img { display: block; width: min(100%, 288px); height: auto; margin: 0 auto .5rem; }
 .distribution-wechat-qr figcaption { line-height: 1.5; }
+.distribution-wechat-qr .distribution-button { margin-top: .5rem; }
+.distribution-wechat-qr label, .distribution-wechat-qr [role="status"] { display: block; margin-top: .5rem; }
+.distribution-wechat-qr input { display: block; box-sizing: border-box; width: 100%; }

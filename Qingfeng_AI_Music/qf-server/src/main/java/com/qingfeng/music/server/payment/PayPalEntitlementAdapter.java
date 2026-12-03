@@ -1,7 +1,6 @@
 package com.qingfeng.music.server.payment;
 
 import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger;
-import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Instant;
 import java.util.*;
@@ -57,5 +56,5 @@ final class PayPalEntitlementAdapter {
     }
     private static void identifier(String value){if(value==null||!value.matches("[A-Za-z0-9]{1,32}"))throw new IllegalStateException("Invalid PayPal resource identity");}
     private static String currency(JsonNode amount){String currency=amount.path("currency_code").asString();if(!Set.of("USD","GBP").contains(currency))throw new IllegalStateException("Unsupported money currency");return currency;}
-    private static long minor(JsonNode amount){String value=amount.path("value").asString();if(!value.matches("[0-9]{1,12}\\.[0-9]{2}"))throw new IllegalStateException("Exact money required");long minor=new BigDecimal(value).movePointRight(2).longValueExact();if(minor<=0)throw new IllegalStateException("Positive money required");return minor;}
+    private static long minor(JsonNode amount){String value=amount.path("value").asString();long minor=PayPalMoney.read(value,false).movePointRight(2).longValueExact();if(minor<=0)throw new IllegalStateException("Positive money required");return minor;}
 }

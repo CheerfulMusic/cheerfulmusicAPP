@@ -14,6 +14,17 @@ class PayPalCaptureRecoveryProofTest {
     PayPalCheckoutGateway.Snapshot snapshot(String status){return new PayPalCheckoutGateway.Snapshot("REMOTE123","local-order","COMPLETED","MERCHANT123","CAPTURE123",status,new BigDecimal("9.90"),"USD");}
     JsonNode capture(String status){return json.readTree("{\"id\":\"CAPTURE123\",\"status\":\""+status+"\",\"final_capture\":true,\"amount\":{\"value\":\"9.90\",\"currency_code\":\"USD\"},\"payee\":{\"merchant_id\":\"MERCHANT123\"},\"supplementary_data\":{\"related_ids\":{\"order_id\":\"REMOTE123\"}}}");}
     PayPalCaptureRecoveryProof.Proven proof(String state){return PayPalCaptureRecoveryProof.verify("MERCHANT123","sandbox",local(),snapshot(state),capture(state));}
+    @Test void originalCaptureRecoveryAcceptsTheFullStoredAmountAndStillRejectsMismatches() {
+        String value="9999999999999999.99";
+        var amount=new BigDecimal(value);
+        var row=local();
+        row.put("amount",amount);
+        var snap=new PayPalCheckoutGateway.Snapshot("REMOTE123","local-order","COMPLETED","MERCHANT123","CAPTURE123","REFUNDED",amount,"USD");
+        var nativeCapture=json.readTree(capture("REFUNDED").toString().replace("9.90",value));
+        assertEquals(amount,PayPalCaptureRecoveryProof.verify("MERCHANT123","sandbox",row,snap,nativeCapture).amount());
+        row.put("amount",amount.subtract(new BigDecimal("0.01")));
+        assertThrows(IllegalStateException.class,()->PayPalCaptureRecoveryProof.verify("MERCHANT123","sandbox",row,snap,nativeCapture));
+    }
     @Test void completedPartialAndFullRefundedCaptureStillProveOriginalReceiptWithoutProvingRefundHistory(){
         for(String state:List.of("COMPLETED","PARTIALLY_REFUNDED","REFUNDED")){var p=proof(state);assertEquals(100,p.credits());assertEquals(new BigDecimal("9.90"),p.amount());assertEquals(state,p.observedCaptureStatus());assertEquals("PAYPAL_SANDBOX",p.provider());assertTrue(p.evidence().contains("CAPTURE123"));}
     }

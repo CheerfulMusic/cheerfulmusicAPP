@@ -10,6 +10,11 @@ class PayPalEntitlementAdapterTest {
     private static final ObjectMapper JSON=new ObjectMapper();
     private static String refund(String status){return "{\"id\":\"REF123\",\"status\":\""+status+"\",\"amount\":{\"value\":\"1.98\",\"currency_code\":\"USD\"},\"links\":[{\"rel\":\"up\",\"href\":\"https://api-m.sandbox.paypal.com/v2/payments/captures/CAP123\"}]}";}
     private static String dispute(String status,String outcome){return "{\"dispute_id\":\"PP-D-123\",\"status\":\""+status+"\",\"update_time\":\"2026-11-12T10:00:00Z\",\"disputed_transactions\":[{\"seller_transaction_id\":\"CAP123\"}],\"dispute_amount\":{\"value\":\"1.98\",\"currency_code\":\"USD\"},\"dispute_outcome\":{\"outcome_code\":\""+outcome+"\"}}";}
+    @Test void aLargeHistoricalRefundPreservesAllMinorUnits() {
+        var f=PayPalEntitlementAdapter.refund(JSON.readTree(refund("COMPLETED").replace("1.98","9999999999999999.99")),"sandbox");
+        assertEquals(999_999_999_999_999_999L,f.amount());
+        assertThrows(IllegalStateException.class,()->PayPalEntitlementAdapter.refund(JSON.readTree(refund("COMPLETED").replace("1.98","10000000000000000.00")),"sandbox"));
+    }
     @Test void successfulPartialRefundUsesExactMinorUnitsAndOriginalPayment(){
         var f=PayPalEntitlementAdapter.refund(JSON.readTree(refund("COMPLETED")),"sandbox");var ledger=mock(JdbcFencedCreditsLedger.class);
         assertEquals(198,f.amount());assertEquals("CAP123",f.capture());
