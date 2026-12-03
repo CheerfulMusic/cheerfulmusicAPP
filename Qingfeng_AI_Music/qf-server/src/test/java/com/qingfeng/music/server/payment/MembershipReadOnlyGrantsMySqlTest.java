@@ -75,6 +75,11 @@ class MembershipReadOnlyGrantsMySqlTest {
 
     private static void verifyPaidPeriodWithInsertOnly(JdbcTemplate admin, JdbcTemplate db, JdbcFencedCreditsLedger ledger) {
         admin.execute("ALTER TABLE membership_period ADD owner_id VARCHAR(36), ADD subscription_ref VARCHAR(120), ADD plan_code VARCHAR(40), ADD monthly_credits BIGINT, ADD price_minor BIGINT, ADD currency CHAR(3)");
+        admin.execute("ALTER TABLE membership_period ADD UNIQUE (invoice_ref,owner_id)");
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/migration/V75__stripe_membership_payment.sql"))
+                .execute(admin.getDataSource());
+        admin.execute("GRANT SELECT(invoice_ref,owner_id,unfunded) ON qf_ledger_readonly_test.stripe_membership_payment TO 'period_reader'@'127.0.0.1'");
         admin.execute("ALTER TABLE p0_credit_batch ADD source_id VARCHAR(160)");
         admin.execute("CREATE TABLE membership_subscription(subscription_ref VARCHAR(120) PRIMARY KEY, owner_id VARCHAR(36))");
         admin.execute("GRANT SELECT,INSERT ON qf_ledger_readonly_test.membership_period TO 'period_reader'@'127.0.0.1'");
@@ -91,5 +96,18 @@ class MembershipReadOnlyGrantsMySqlTest {
         assertEquals(105, db.queryForObject("SELECT SUM(original) FROM p0_credit_batch WHERE membership_period_ref='paid-invoice'", Integer.class));
         assertThrows(org.springframework.dao.DataAccessException.class,
                 () -> db.update("UPDATE membership_period SET plan_code='premium' WHERE invoice_ref='paid-invoice'"));
+        assertTrue(periods.funding().installed());
+        assertTrue(periods.active("owner").isPresent());
+        admin.update("""
+            INSERT INTO stripe_membership_payment
+              (merchant,environment,payment_intent_id,charge_id,customer_id,invoice_ref,owner_id,
+               refund_minor,refund_review_minor,dispute_status,unfunded,review_required,financial_evidence)
+            VALUES ('merchant','sandbox','pi_fixture','ch_fixture','customer','paid-invoice','owner',990,0,'LOST',TRUE,FALSE,'{}')
+            """);
+        assertTrue(periods.active("owner").isEmpty());
+        assertThrows(IllegalStateException.class, () -> periods.supplement("owner", period.invoice(),
+                com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement.TOPUP, "unfunded", 1));
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> db.queryForList("SELECT financial_evidence FROM stripe_membership_payment"));
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> db.update("UPDATE stripe_membership_payment SET unfunded=FALSE"));
     }
 }
