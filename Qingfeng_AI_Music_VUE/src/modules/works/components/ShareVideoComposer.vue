@@ -7,10 +7,15 @@ import { createSongShareVideo, getPlaybackLyrics, getSongShareVideo, songShareVi
 import { copyInternationalShareLink, internationalShareChannels, shareInternationalCard } from '../model/international-song-sharing'
 import { chorusStart, preferredShareExcerpt, shareVideoFilename, videoShareData } from '../model/song-share-video'
 import { browserSongVideoType, recordBrowserSongVideo } from '../model/browser-song-share-video'
+import YoutubeUpload from './YoutubeUpload.vue'
+import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
-  link: string; target?: Channel; insideWechat: boolean }>()
+  link: string; target?: Channel; insideWechat: boolean; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
+const emit = defineEmits<{ youtubeDisconnected: [] }>()
+const youtubeIntegrated = computed(() => props.target === 'youtube' && props.youtubeAccount?.enabled)
+const serverVideo = ref<string>()
 const panel = ref<HTMLElement>()
 const copyInput = ref<HTMLInputElement>()
 const readingLyrics = ref(true)
@@ -37,6 +42,11 @@ let startMillis = 0
 let pendingJob: string | undefined
 
 onMounted(async () => {
+  if (youtubeIntegrated.value) {
+    readingLyrics.value = false
+    void generate()
+    return
+  }
   let timer: number | undefined
   try {
     const snapshot = await Promise.race([getPlaybackLyrics(props.work, props.asset),
@@ -60,15 +70,19 @@ function clearVideo() {
   transfer?.abort()
   if (preview.value.startsWith('blob:')) URL.revokeObjectURL(preview.value)
   preview.value = ''
+  serverVideo.value = undefined
   videoDownload.value = ''
   audioDownload.value = ''
   video.value = undefined
 }
 async function awaitRender(start: number, current: () => boolean) {
   let job = pendingJob ? await getSongShareVideo(props.work, props.asset, pendingJob)
-    : await createSongShareVideo(props.work, props.asset, start)
-  const deadline = Date.now() + 25_000
-  while (current() && job.state === 'PENDING' && Date.now() < deadline) {
+    : youtubeIntegrated.value
+      ? await createSongShareVideo(props.work, props.asset, 0, true)
+      : await createSongShareVideo(props.work, props.asset, start)
+  const full = youtubeIntegrated.value
+  const deadline = Date.now() + (full ? 120_000 : 25_000)
+  while (current() && (job.state === 'PENDING' || (full && job.state === 'MISSING')) && Date.now() < deadline) {
     pendingJob = job.id
     await new Promise(resolve => setTimeout(resolve, 1300))
     if (current()) job = await getSongShareVideo(props.work, props.asset, job.id)
@@ -84,7 +98,7 @@ async function generate() {
   busy.value = true
   const task = ++turn
   const current = () => alive && task === turn
-  const offerLocal = () => { if (current()) localAvailable.value = !!browserSongVideoType() }
+  const offerLocal = () => { if (current() && !youtubeIntegrated.value) localAvailable.value = !!browserSongVideoType() }
   const offerTimer = setTimeout(offerLocal, 5000)
   try {
     let job = await awaitRender(startMillis, current)
@@ -97,6 +111,7 @@ async function generate() {
     if (!current()) return
     if (job.state !== 'READY') throw new Error('Share clip is not ready')
     const fileUrl = songShareVideoFile(props.work, props.asset, job.id)
+    serverVideo.value = job.id
     preview.value = fileUrl
     videoDownload.value = fileUrl + '?download=true'
     audioDownload.value = fileUrl + '?audio=true&download=true'
@@ -162,7 +177,7 @@ async function generateLocally() {
 }
 function previewFailed() {
   if (!preview.value) return
-  localAvailable.value = !!browserSongVideoType()
+  localAvailable.value = !youtubeIntegrated.value && !!browserSongVideoType()
   generationFailed.value = true
   status.value = '视频预览未能加载，可重试或下载视频。'
 }
@@ -209,10 +224,11 @@ onBeforeUnmount(() => {
 <template>
   <section ref="panel" class="share-video-composer" aria-labelledby="share-video-title" :aria-busy="readingLyrics || busy">
     <div class="share-video-text">
-      <h3 id="share-video-title" tabindex="-1">{{ t('有声封面') }}</h3>
-      <p>{{ t(hasChorus ? '15 秒副歌 · 9:16 · 1080 × 1920' : '15 秒试听 · 9:16 · 1080 × 1920') }}</p>
+      <h3 id="share-video-title" tabindex="-1">{{ t(youtubeIntegrated ? 'YouTube 完整歌曲视频' : '有声封面') }}</h3>
+      <p v-if="youtubeIntegrated">{{ t('完整音轨 · 16:9 · 1280 × 720') }}</p>
+      <p v-else>{{ t(hasChorus ? '15 秒副歌 · 9:16 · 1080 × 1920' : '15 秒试听 · 9:16 · 1080 × 1920') }}</p>
     </div>
-    <div v-if="preview" class="share-video-result">
+    <div v-if="preview" class="share-video-result" :class="{ landscape: youtubeIntegrated }">
       <video :src="preview" controls playsinline preload="metadata" :aria-label="t('有声封面预览')" @error="previewFailed"></video>
       <div class="share-video-result-info">
         <strong>{{ track.title }}</strong>
@@ -222,15 +238,16 @@ onBeforeUnmount(() => {
           : '保存视频后，在微信聊天中发送，好友可直接播放。') }}</p>
         <p v-if="target === 'wechat'">{{ t('如果微信只带入了视频，请一并发送完整歌曲链接。') }}</p>
         <p v-else-if="target === 'instagram'">{{ t('上传到 Instagram 快拍后，用链接贴纸添加歌曲短链。') }}</p>
-        <p v-else-if="targetName">{{ t('保存视频后，在{platform}上传，并在支持的链接位置粘贴歌曲短链。', { platform: targetName }) }}</p>
+        <p v-else-if="targetName && !youtubeIntegrated">{{ t('保存视频后，在{platform}上传，并在支持的链接位置粘贴歌曲短链。', { platform: targetName }) }}</p>
         <p v-else>{{ t('保存视频后，在目标应用上传。') }}</p>
       </div>
     </div>
-    <p v-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : '正在生成有声封面…') }}</p>
+    <p v-if="(readingLyrics || busy) && youtubeIntegrated" role="status">{{ t('正在生成完整歌曲视频…') }}</p>
+    <p v-else-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : '正在生成有声封面…') }}</p>
     <div class="share-video-actions">
       <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>
       <button v-if="generationFailed" type="button" @click="generate">{{ t(pendingJob ? '查看进度' : '重试') }}</button>
-      <button v-if="canSend" type="button" class="primary" :disabled="sending" @click="send()">
+      <button v-if="canSend && !youtubeIntegrated" type="button" class="primary" :disabled="sending" @click="send()">
         {{ t(target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
       <a v-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">{{ t('保存视频') }}</a>
@@ -238,6 +255,9 @@ onBeforeUnmount(() => {
       <a v-if="audioDownload" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
+    <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
+      :video="serverVideo" :song-title="track.title" :link="link" :resume="youtubeResume"
+      @disconnected="emit('youtubeDisconnected')" />
     <p v-if="preview && insideWechat">{{ t('微信未显示保存入口时，请用系统浏览器打开后再保存视频。') }}</p>
     <p v-if="status" role="status">{{ t(status) }}</p>
     <input v-if="status === '请选中链接手动复制。'" ref="copyInput" :value="link" readonly
@@ -251,6 +271,7 @@ onBeforeUnmount(() => {
 .share-video-composer p { margin: 6px 0; color: #535a52; line-height: 1.4; }
 .share-video-result { display: grid; grid-template-columns: minmax(84px, 132px) minmax(0, 1fr); gap: 14px; align-items: center; margin: 12px 0; }
 .share-video-result video { width: 100%; aspect-ratio: 9 / 16; background: #211b20; border-radius: 12px; }
+.share-video-result.landscape video { aspect-ratio: 16 / 9; }
 .share-video-result-info { overflow-wrap: anywhere; }
 .share-video-result-info span { display: block; color: #535a52; margin-top: 4px; }
 .share-video-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
