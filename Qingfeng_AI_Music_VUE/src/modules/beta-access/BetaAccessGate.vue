@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import FilingLink from "../../shared/ui/FilingLink.vue"
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, readonly, ref, watch } from 'vue'
 import { locale, t } from '../../shared/i18n'
 import { homeSeo, siteName } from '../../shared/i18n/home-seo'
 import { discoverPaths, discoverSeo, landingLinks } from '../../shared/i18n/site-seo'
@@ -8,11 +8,13 @@ import { platform } from '../../platform'
 import LanguageSwitcher from '../../shared/i18n/LanguageSwitcher.vue'
 import HomePublicInfo from '../home/components/HomePublicInfo.vue'
 import { newYorkSummit } from '../music-events/event'
+import { inviteAdmissionKey } from './admission'
 import { enterInvite, InviteError, readInviteStatus, type InviteStatus } from './api'
 
 const props = defineProps<{ publicAccess?: boolean; publicPreview?: boolean; homeBrand?: string; discoverEntry?: boolean }>()
 const dialog = ref<HTMLDialogElement>(), input = ref<HTMLInputElement>()
 const everAdmitted = ref(false), admitted = ref(false), checking = ref(false), submitting = ref(false)
+provide(inviteAdmissionKey, readonly(admitted))
 const status = ref<InviteStatus>(), code = ref(''), error = ref('')
 const busy = computed(() => checking.value || submitting.value)
 const actionRequiresInvite = ref(false)
