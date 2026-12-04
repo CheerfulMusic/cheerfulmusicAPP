@@ -77,7 +77,7 @@ class WechatShareConfigTest {
         String discover = "/discover/songs/1485ddee-9a1f-435b-bfc8-403cccb8c243/";
         String shortSong = "/s/Vm-" + "_".repeat(19);
         for (String path : new String[]{"/song/" + "a".repeat(43), shortSong, discover + "1", "/en" + discover + "2"}) {
-            String url = origin + path + "?from=timeline&name=a%20b";
+            String url = origin + path + "?wechatShare=timeline&name=a%20b";
             var config = signer.config(url).getBody();
             String canonical = "jsapi_ticket=ticket&noncestr=" + config.get("nonceStr") + "&timestamp=" + config.get("timestamp") + "&url=" + url;
             assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(canonical.getBytes(StandardCharsets.UTF_8))),config.get("signature"));

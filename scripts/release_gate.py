@@ -104,6 +104,7 @@ FEATURE_MIGRATION_SHA256 = {
     "V73__summit_creator_certificates.sql": "f9605aa39521593f0e9e41f89691378e029c7e0a6370b1c5b00c85c9e6ac805c",
     "V74__summit_panda_inventory.sql": "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8",
     "V75__stripe_membership_payment.sql": "4dfd6dc161c3975171b7854d3ae3e6c9f2fd74d2cd33449437ed2bb830b288cf",
+    "V76__stripe_membership_upgrades.sql": "cefed2ea5e33607c5158f0e2d02ed4a0f6e45fdeeeb997ac744fbf8e6aa94201",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
     "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
 }
@@ -268,6 +269,7 @@ def verify_migration_set(normalized):
         ("V73__summit_creator_certificates.sql", "summitCreatorCertificatesVersion"),
         ("V74__summit_panda_inventory.sql", "summitPandaInventoryVersion"),
         ("V75__stripe_membership_payment.sql", "stripeMembershipPaymentVersion"),
+        ("V76__stripe_membership_upgrades.sql", "stripeMembershipUpgradeVersion"),
     ):
         if name not in normalized:
             break

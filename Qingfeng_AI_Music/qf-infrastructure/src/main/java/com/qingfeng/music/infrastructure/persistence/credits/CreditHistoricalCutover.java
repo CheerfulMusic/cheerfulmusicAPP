@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 75, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 76, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -652,6 +652,12 @@ public final class CreditHistoricalCutover {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
                     require("V75__stripe_membership_payment.sql".equals(name) && (int) crc.getValue() == -108665002
                             && "4dfd6dc161c3975171b7854d3ae3e6c9f2fd74d2cd33449437ed2bb830b288cf".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 76) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V76__stripe_membership_upgrades.sql".equals(name) && (int) crc.getValue() == 70181143
+                            && "cefed2ea5e33607c5158f0e2d02ed4a0f6e45fdeeeb997ac744fbf8e6aa94201".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

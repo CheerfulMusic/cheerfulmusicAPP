@@ -11,9 +11,19 @@
   const friendTitle = titleMeta.dataset.songCredit || timelineTitle
   const wechat = /MicroMessenger|WindowsWechat|MacWechat|\bWeChat\//i.test(navigator.userAgent)
   const windowsWechat = wechat && /Windows NT|WindowsWechat/i.test(navigator.userAgent)
+  const tablet = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1
+  const harmonyPc = /\b(?:OpenHarmony|HarmonyOS|ArkWeb)\b/i.test(navigator.userAgent) && /\bPC\b/i.test(navigator.userAgent)
+  const desktopBrowser = !wechat && !tablet && (harmonyPc || !/Android|iPhone|iPad|iPod|Mobile|Phone|Tablet/i.test(navigator.userAgent))
   const shareSheet = byId('share-sheet')
   const status = byId('status')
   const guide = byId('wechat-guide'), qr = byId('wechat-qr')
+  const desktopButton = byId('wechat')
+  if (desktopBrowser && desktopButton) {
+    desktopButton.hidden = false
+    byId('friend').hidden = true
+    byId('timeline').hidden = true
+    guide.classList.add('wechat-scan-guide')
+  }
   const instruction = byId('channel-instruction'), feedback = byId('wechat-feedback')
   const launch = byId('open-desktop-wechat'), handoffStatus = byId('handoff-status'), handoffLink = byId('handoff-link')
   const desktopDraft = byId('desktop-draft'), copyDraft = byId('copy-draft'), format = byId('friend-format')
@@ -21,7 +31,7 @@
   const handoff = desktopDraft && typeof window.cheerfulWechat?.draft === 'function' ? window.cheerfulWechat : undefined
   const friendData = { title: friendTitle, url: wechatUrl, text: wechatDescription }
   const timelineData = { ...friendData, title: timelineTitle }
-  const clientMode = destination => !wechat && handoff?.mode(destination) === 'client'
+  const clientMode = destination => !wechat && !desktopBrowser && handoff?.mode(destination) === 'client'
   const timelineHint = byId('timeline-menu-hint')
   const clientHint = handoff?.isWindows ? '发网页卡片' : '打开微信'
   if (clientMode('friend')) {
@@ -72,6 +82,7 @@
     qr.removeAttribute('src')
     byId('friend').setAttribute('aria-pressed', 'false')
     byId('timeline').setAttribute('aria-pressed', 'false')
+    desktopButton?.setAttribute('aria-pressed', 'false')
     feedback.textContent = ''
     instruction.textContent = ''
     if (desktopDraft) {
@@ -98,6 +109,7 @@
   }
   async function choose(destination, userClicked) {
     resetDestination()
+    if (desktopBrowser && desktopButton) destination = 'wechat'
     const request = qrRequest
     selected = destination
     byId(destination).setAttribute('aria-pressed', 'true')
@@ -125,23 +137,28 @@
       launch.hidden = false
       if (userClicked) void handoff.open(destination, data).then(result => showFeedback(result, request))
     }
-    instruction.textContent = windowsHandoff ? handoff.windowsInstruction
+    instruction.textContent = desktopBrowser ? (englishShare
+      ? 'Scan the QR code with WeChat, then tap … and choose Send to Chat or Share to Moments.'
+      : '用手机微信扫描二维码，再点右上角「…」，选择「发送给朋友」或「分享到朋友圈」。')
+      : windowsHandoff ? handoff.windowsInstruction
       : '用微信扫一扫打开歌曲，再点右上角「…」选择「' + menuItem + '」即可分享歌曲卡片。'
-    feedback.textContent = '正在生成二维码…'
+    feedback.textContent = englishShare ? 'Generating QR code…' : '正在生成二维码…'
     try {
       const renderer = await import('/brand/song-poster.js')
-      const data = await renderer.wechatShareQr(wechatUrl, destination)
+      const data = await renderer.wechatShareQr(desktopBrowser ? url : wechatUrl, desktopBrowser ? undefined : destination)
       if (request !== qrRequest) return
       qr.src = data
       qr.hidden = false
-      feedback.textContent = windowsHandoff ? '也可用手机微信扫码打开歌曲。' : '同一部手机上可截图，再从微信扫一扫的相册打开。'
+      feedback.textContent = windowsHandoff ? '也可用手机微信扫码打开歌曲。'
+        : desktopBrowser ? '' : '同一部手机上可截图，再从微信扫一扫的相册打开。'
     } catch {
-      if (request === qrRequest) feedback.textContent = '二维码暂时无法生成，可重新点选分享方式。'
+      if (request === qrRequest) feedback.textContent = englishShare ? 'The QR code could not be generated. Try again.' : '二维码暂时无法生成，请重试。'
     }
   }
   // The player previews destinations from the URL hash with a synthetic click.
   byId('friend').onclick = event => choose('friend', event.isTrusted)
   byId('timeline').onclick = event => choose('timeline', event.isTrusted)
+  if (desktopButton && desktopBrowser) desktopButton.onclick = event => choose('wechat', event.isTrusted)
   byId('open-share').addEventListener('click', () => {
     resetDestination()
     byId('more-share').open = false

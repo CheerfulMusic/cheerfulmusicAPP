@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { requestJson } from '../../../shared/http/api-client'
 import { trustedCheckoutUrl } from '../model/order-history'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 
 interface Plan { code: string; priceMinor: number; credits: number }
+interface UpgradeOffer { plan: string; amountMinor: number; credits: number; monthlyMinor: number; monthlyCredits: number; periodRef: string; fromPlan: string; endsAt: string }
 interface Membership {
   available: boolean; plans?: Plan[]; plan?: string; status?: string
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
+  upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; pendingOffer?: UpgradeOffer}
 }
 defineProps<{ downloadCost?: number | null }>()
-const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string } | undefined] }>()
+const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; canUpgrade: boolean } | undefined] }>()
 const en = computed(() => locale.value === 'en')
 const info = ref<Membership>()
 const busy = ref(false)
@@ -20,6 +22,9 @@ const error = ref(false)
 const cancelled = ref(false)
 const loading = ref(true)
 const statusConfirmed = ref(false)
+const upgradeOffer = ref<UpgradeOffer>()
+const upgradeDialog = ref<HTMLDialogElement>()
+const upgradeMessage = ref('')
 const returning = new URLSearchParams(window.location.search).get('membership') === 'return'
 const labels: Record<string, [string, string]> = {
   basic: ['基础', 'Basic'], standard: ['创作', 'Standard'], premium: ['进阶', 'Premium']
@@ -40,16 +45,57 @@ const canSubscribe = computed(() => info.value?.available && !info.value.gift
   && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
 const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
 watch([info, en, statusConfirmed], ([value, , confirmed]) => {
-  emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil } : undefined)
+  emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil,
+    canUpgrade: !!(value.upgrade?.offers.length || value.upgrade?.pendingOffer) } : undefined)
 }, { immediate: true })
 function label(key: string, items: typeof labels) {
   return items[key]?.[en.value ? 1 : 0] ?? key
 }
 function updateMembership(updated: Membership) {
   const previousEnd = info.value?.paidUntil
+  const previousPlan = info.value?.plan
   info.value = updated
   statusConfirmed.value = true
-  if (updated.paidUntil && previousEnd !== updated.paidUntil) emit('paid')
+  if (updated.paidUntil && (previousEnd !== updated.paidUntil || previousPlan !== updated.plan)) emit('paid')
+}
+async function openUpgrade(offer: UpgradeOffer) {
+  if (busy.value) return
+  upgradeOffer.value = offer
+  upgradeMessage.value = ''
+  await nextTick()
+  upgradeDialog.value?.showModal()
+}
+defineExpose({ openUpgrade() {
+  const offer=info.value?.upgrade?.pendingOffer || info.value?.upgrade?.offers[0]
+  if (offer) return openUpgrade(offer)
+} })
+async function confirmUpgrade() {
+  const offer = upgradeOffer.value
+  if (!offer || busy.value) return
+  busy.value = true
+  try {
+    const result = await requestJson<{state: string; invoiceUrl?: string; expired?: boolean}>('app/stripe/membership/upgrade', 'POST',
+      {plan: offer.plan, periodRef: offer.periodRef, fromPlan: offer.fromPlan}, 30000)
+    if (result.invoiceUrl) {
+      const url = new URL(result.invoiceUrl)
+      if (url.origin !== 'https://invoice.stripe.com' || url.username || url.password) throw new Error('Invalid invoice URL')
+      window.location.assign(url.href)
+      return
+    }
+    if (result.state === 'PAID') {
+      upgradeDialog.value?.close()
+      upgradeMessage.value = result.expired
+        ? (en.value ? 'The upgrade payment was confirmed. Its paid period has ended, so no expired credits were issued.' : '升级付款已确认；对应付费周期已结束，不再发放过期积分。')
+        : (en.value ? 'Your membership has been upgraded.' : '会员已升级，额外积分已按本期有效期发放。')
+    } else {
+      upgradeMessage.value = en.value ? 'The upgrade payment is being checked. Refresh to confirm.' : '升级付款正在核对，请刷新确认结果。'
+    }
+    await refresh()
+    if (result.state === 'PAID' && info.value?.plan !== offer.plan) emit('paid')
+  } catch {
+    await refresh()
+    upgradeMessage.value = en.value ? 'Upgrade status needs checking. Refresh before trying again.' : '升级结果暂时无法确认，请刷新核对后继续。'
+  } finally { busy.value = false }
 }
 async function refresh() {
   busy.value = true
@@ -160,6 +206,30 @@ onMounted(refresh)
       </ul>
       <p>{{ en ? 'Creation and downloads use credits at the price shown before each action.' : '创作、调整及下载按对应功能消耗积分，操作前会显示费用。' }}</p>
     </div>
+    <section v-if="info?.upgrade?.offers.length || info?.upgrade?.pendingOffer" class="upgrade-options">
+      <h2>{{ en ? 'Upgrade your membership' : '升级会员，继续创作' }}</h2>
+      <p>{{ en ? 'Pay the tier difference and receive extra credits for this paid period. Your expiry date stays the same.' : '补两档差价，获得本期额外积分，订阅到期日保持不变。' }}</p>
+      <div class="membership-actions">
+        <button v-for="offer in info?.upgrade?.offers" :key="offer.plan" type="button" :disabled="busy" @click="openUpgrade(offer)">{{ en ? 'Upgrade to ' : '升级' }}{{ label(offer.plan, labels) }}{{ en ? '' : '会员' }} · $ {{ (offer.amountMinor / 100).toFixed(2) }}</button>
+        <button v-if="info?.upgrade?.pendingOffer" type="button" :disabled="busy" @click="openUpgrade(info.upgrade.pendingOffer)">{{ en ? 'Continue upgrade payment' : '继续升级付款' }}</button>
+      </div>
+    </section>
+    <p v-if="upgradeMessage" role="status">{{ upgradeMessage }}</p>
+    <dialog v-if="upgradeOffer" ref="upgradeDialog" class="upgrade-dialog" :aria-label="en ? 'Confirm membership upgrade' : '确认会员升级'" @cancel.prevent="!busy && upgradeDialog?.close()" @close="upgradeOffer = undefined">
+      <h2>{{ en ? 'Upgrade to ' : '升级为' }}{{ label(upgradeOffer.plan, labels) }}{{ en ? '' : '会员' }}</h2>
+      <div class="upgrade-comparison"><span>{{ label(upgradeOffer.fromPlan, labels) }}</span><span aria-hidden="true">→</span><strong>{{ label(upgradeOffer.plan, labels) }}</strong></div>
+      <dl>
+        <div><dt>{{ en ? 'Pay the difference' : '本次补差价' }}</dt><dd>$ {{ (upgradeOffer.amountMinor / 100).toFixed(2) }}</dd></div>
+        <div><dt>{{ en ? 'Extra credits this period' : '本期额外获得' }}</dt><dd>{{ upgradeOffer.credits }} {{ en ? 'credits' : '积分' }}</dd></div>
+        <div><dt>{{ en ? 'Expiry date stays the same' : '订阅到期日保持不变' }}</dt><dd>{{ new Date(upgradeOffer.endsAt).toLocaleDateString(en ? 'en-US' : 'zh-CN') }}</dd></div>
+        <div v-if="!info?.cancelAtEnd"><dt>{{ en ? 'Next monthly renewal' : '下期按月自动续费' }}</dt><dd>$ {{ (upgradeOffer.monthlyMinor / 100).toFixed(2) }} / {{ en ? 'month' : '月' }}</dd></div>
+        <div v-if="!info?.cancelAtEnd"><dt>{{ en ? 'Credits each renewal' : '下期发放积分' }}</dt><dd>{{ upgradeOffer.monthlyCredits }} {{ en ? 'credits' : '积分' }}</dd></div>
+        <div v-else><dt>{{ en ? 'Automatic renewal' : '自动续费' }}</dt><dd>{{ en ? 'Off' : '已关闭' }}</dd></div>
+      </dl>
+      <p>{{ en ? 'Unused upgrade credits expire with the current paid period.' : '升级补发积分仅本期有效，到期未使用自动清零。' }}</p>
+      <p v-if="upgradeMessage" role="status">{{ upgradeMessage }}</p>
+      <div class="membership-actions"><button type="button" :disabled="busy" @click="upgradeDialog?.close()">{{ en ? 'Not now' : '暂不升级' }}</button><button type="button" class="upgrade-pay" :disabled="busy" @click="confirmUpgrade">{{ en ? 'Pay $' : '支付 $' }}{{ (upgradeOffer.amountMinor / 100).toFixed(2) }}{{ en ? ' and upgrade' : ' 并升级' }}</button></div>
+    </dialog>
     <p v-if="!loading && !error && !info?.available && !info?.status && !info?.paidUntil && !info?.gift" class="membership-unavailable">{{ en ? 'Monthly subscriptions are currently unavailable. You can refresh to check again.' : '月会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
     <div v-if="returning || info?.status || info?.gift || error" class="membership-actions">
@@ -172,6 +242,17 @@ onMounted(refresh)
 </template>
 
 <style scoped>
+.upgrade-options { border:1px solid #efd2c6; border-radius:16px; padding:22px; margin-top:20px; background:#fff6f1; }
+.upgrade-options h2 { margin:0; font-size:19px; }
+.upgrade-options p { font-size:13px; color:#88746d; }
+.upgrade-dialog { width:min(560px,calc(100% - 28px)); border:1px solid #efdbd5; border-radius:20px; padding:28px; color:#302724; }
+.upgrade-dialog::backdrop { background:#30201e70; }
+.upgrade-dialog h2 { font-size:24px; margin:0 0 20px; }
+.upgrade-comparison { display:flex; justify-content:space-around; padding:20px; border-radius:12px; background:#fff3ed; }
+.upgrade-dialog dl > div { display:flex; justify-content:space-between; gap:18px; padding:10px 0; font-size:13px; }
+.upgrade-dialog dd { margin:0; font-weight:700; color:#db5140; text-align:right; }
+.upgrade-dialog > p { color:#88746d; font-size:12px; }
+.membership .upgrade-pay { color:white; border-color:#ee5c45; background:#ee5c45; }
 .membership { color: #272323; }
 .membership h2 { font-family: inherit; }
 .membership p { line-height: 1.65; }

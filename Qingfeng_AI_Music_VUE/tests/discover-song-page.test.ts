@@ -86,7 +86,9 @@ describe('Discover song detail', () => {
     expect(view.get('.song-detail-meta').text()).not.toContain('播放量')
   })
 
-  it('lets guests scan the song for WeChat friends or Moments', async () => {
+  it.each(['zh-CN', 'en'] as const)('lets desktop guests use one WeChat QR in %s', async language => {
+    setLocale(language)
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0')
     mocks.detail.mockResolvedValue(detail(false))
     mocks.qr.mockResolvedValue('data:image/png;base64,dGVzdA==')
     const view = await open()
@@ -95,16 +97,14 @@ describe('Discover song detail', () => {
     expect(panel.open).toBe(true)
     expect(panel.textContent).toContain('晚风车站')
     const buttons = panel.querySelectorAll<HTMLButtonElement>('.share-destinations button')
-    expect(buttons[0].textContent).toContain('微信好友')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0].textContent).toContain(language === 'en' ? 'WeChat' : '微信')
     buttons[0].click()
     await flushPromises()
-    expect(mocks.qr).toHaveBeenLastCalledWith(url, 'friend')
-    expect(panel.querySelector('[role="status"]')?.textContent).toContain('发送给朋友')
-    buttons[1].click()
-    await flushPromises()
-    expect(mocks.qr).toHaveBeenLastCalledWith(url, 'timeline')
+    expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(language === 'en' ? url.replace('/discover/', '/en/discover/') : url, undefined)
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain(language === 'en'
+      ? 'Send to Chat or Share to Moments' : '「发送给朋友」或「分享到朋友圈」')
     expect(panel.querySelector('[role="status"] img')?.getAttribute('src')).toBe('data:image/png;base64,dGVzdA==')
-    expect(panel.querySelector('[role="status"]')?.textContent).toContain('分享到朋友圈')
     expect(mocks.login).not.toHaveBeenCalled()
   })
 

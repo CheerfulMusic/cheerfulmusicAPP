@@ -11,6 +11,46 @@ const settle = async () => { await Promise.resolve(); await nextTick() }
 beforeEach(() => setLocale('zh-CN'))
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
 
+it('confirms the $16 upgrade, sends server period identifiers once and refreshes the member tier', async () => {
+  const show = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
+  const close = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {configurable: true, value() { this.open = true }})
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', {configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) }})
+  const offer = {plan:'standard',amountMinor:1600,credits:200,monthlyMinor:2590,monthlyCredits:300,
+    periodRef:'invoice-current',fromPlan:'basic',endsAt:'2027-01-03T00:00:00Z'}
+  request.mockResolvedValueOnce({available:true,plan:'basic',paidUntil:offer.endsAt,upgrade:{available:true,offers:[offer],pending:false}})
+  let finish!: (value: unknown) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish=resolve }))
+  request.mockResolvedValueOnce({available:true,plan:'standard',paidUntil:offer.endsAt,upgrade:{available:true,offers:[],pending:false}})
+  const paid=vi.fn(), root=document.createElement('div'), app=createApp(MonthlyMembership,{onPaid:paid})
+  app.mount(root)
+  try {
+    await settle()
+    paid.mockClear()
+    root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click()
+    await settle()
+    expect(root.querySelector('dialog')?.textContent).toContain('16.00')
+    expect(root.querySelector('dialog')?.textContent).toContain('200')
+    expect(root.querySelector('dialog')?.textContent).toContain('25.90')
+    const pay=root.querySelector<HTMLButtonElement>('.upgrade-pay')!
+    pay.click();pay.click()
+    await settle()
+    expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/upgrade')).toEqual([
+      ['app/stripe/membership/upgrade','POST',{plan:'standard',periodRef:'invoice-current',fromPlan:'basic'},30000],
+    ])
+    finish({state:'PAID'})
+    await Promise.resolve();await settle();await settle()
+    expect(root.textContent).toContain('会员已升级')
+    expect(paid).toHaveBeenCalledTimes(1)
+  } finally {
+    app.unmount()
+    if(show) Object.defineProperty(HTMLDialogElement.prototype,'showModal',show)
+    else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal
+    if(close) Object.defineProperty(HTMLDialogElement.prototype,'close',close)
+    else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close
+  }
+})
+
 it('shows the quoted monthly plans with actual member permissions and download charges', async () => {
   request.mockResolvedValue({ available: true, plans: [
     {code: 'basic', priceMinor: 1290, credits: 120},

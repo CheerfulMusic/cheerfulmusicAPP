@@ -1,0 +1,9 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f3f8f4; color: #192820; font: 1rem/1.55 system-ui, sans-serif; }
+main { width: min(100%, 30rem); margin-inline: auto; padding: 3rem 1.25rem; }
+h1 { margin: 0 0 1.25rem; font-size: 1.65rem; }
+.song-card { display: flex; align-items: center; gap: 1rem; padding: 1rem; border-radius: .9rem; background: #fff; }
+.song-card img { flex: 0 0 auto; object-fit: cover; border-radius: .55rem; background: #e6f1e9; }
+.song-card div { min-width: 0; overflow-wrap: anywhere; }
+.song-card span { display: block; color: #415749; }
+#wechat-card-status { color: #415749; font-size: .875rem; }

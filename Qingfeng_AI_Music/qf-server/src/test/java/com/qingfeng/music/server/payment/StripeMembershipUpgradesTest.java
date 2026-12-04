@@ -1,0 +1,188 @@
+package com.qingfeng.music.server.payment;
+
+import com.qingfeng.music.infrastructure.persistence.credits.*;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+class StripeMembershipUpgradesTest {
+    private JdbcTemplate db;
+    private JdbcFencedCreditsLedger ledger;
+    private StripeMembershipUpgrades upgrades;
+    private StripeCheckoutGateway gateway;
+    private final ObjectMapper json=new ObjectMapper();
+    private MembershipCreditPeriods.Period period;
+    private static final String SCOPE="acct_upgrade:sandbox:";
+    private boolean submitted,paid=true;
+    private int providerWrites;
+    private long charged=1600;
+    private long refunded;
+
+    @BeforeEach void setup() {
+        var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");
+        db=new JdbcTemplate(ds);
+        db.execute("CREATE TABLE creator(id VARCHAR(36) PRIMARY KEY)");
+        db.execute("INSERT INTO creator VALUES('owner')");
+        db.execute("CREATE TABLE credit_account(owner_id VARCHAR(36) PRIMARY KEY,balance BIGINT,updated_at TIMESTAMP(6))");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V15__credits_ledger.sql")).execute(ds);
+        db.execute("""
+            CREATE TABLE p0_credit_batch(reference VARCHAR(160) PRIMARY KEY,owner_id VARCHAR(36),source_type VARCHAR(24),
+              source_id VARCHAR(160),original BIGINT,consumed BIGINT DEFAULT 0,adjusted BIGINT DEFAULT 0,held BIGINT DEFAULT 0,
+              status VARCHAR(16) DEFAULT 'ACTIVE',created_at TIMESTAMP(6))
+            """);
+        db.execute("CREATE TABLE p0_credit_allocation(debit_reference VARCHAR(160),batch_reference VARCHAR(160),owner_id VARCHAR(36),amount BIGINT,restored TINYINT,PRIMARY KEY(debit_reference,batch_reference))");
+        db.execute("CREATE TABLE p0_credit_writer_policy(id INT PRIMARY KEY,protocol INT,epoch VARCHAR(40))");
+        db.execute("INSERT INTO p0_credit_writer_policy VALUES(1,3,'isolated')");
+        db.execute("CREATE TABLE p0_credit_cutover_state(id INT PRIMARY KEY,status VARCHAR(16))");
+        db.execute("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql"),
+            new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql")).execute(ds);
+        db.execute("""
+            CREATE TABLE stripe_membership_checkout(id VARCHAR(36),owner_id VARCHAR(36),active_owner VARCHAR(36),
+              merchant VARCHAR(80),environment VARCHAR(16),subscription_id VARCHAR(128),customer_id VARCHAR(128),
+              status VARCHAR(24),cancel_at_end BOOLEAN)
+            """);
+        db.update("INSERT INTO stripe_membership_checkout VALUES('attempt','owner','owner','acct_upgrade','sandbox','sub_member','cus_member','active',FALSE)");
+        var tx=new TransactionTemplate(new JdbcTransactionManager(ds));
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        Instant start=Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(300);
+        period=new MembershipCreditPeriods.Period(SCOPE+"in_first",SCOPE+"sub_member","basic",start,start.plusSeconds(2592000),100,990,"USD");
+        ledger.membershipPeriods().open("owner",period);
+        ledger.debitDownload("owner",100,"already-used");
+        gateway=mock(StripeCheckoutGateway.class);
+        when(gateway.merchantId()).thenReturn("acct_upgrade");
+        when(gateway.environment()).thenReturn("sandbox");
+        when(gateway.subscription("sub_member")).thenAnswer(i->subscription());
+        when(gateway.membershipPrice("price_standard")).thenReturn(json.readTree("""
+            {"id":"price_standard","active":true,"currency":"usd","unit_amount":2590,"livemode":false,
+             "recurring":{"interval":"month","interval_count":1,"usage_type":"licensed"}}
+            """));
+        when(gateway.previewMembershipUpgrade(anyString(),anyString(),anyString(),anyLong(),anyString()))
+            .thenAnswer(i->invoice().put("amount_due",charged));
+        when(gateway.upgradeMembership(anyString(),anyString(),anyString(),anyLong(),anyString())).thenAnswer(i->{
+            providerWrites++;submitted=true;return subscription();
+        });
+        when(gateway.membershipInvoice("in_upgrade")).thenAnswer(i->invoice());
+        when(gateway.membershipInvoice("in_first")).thenReturn(json.createObjectNode().put("billing_reason","subscription_create"));
+        when(gateway.retrievePaymentIntent("pi_upgrade")).thenAnswer(i->{
+            var intent=json.createObjectNode().put("id","pi_upgrade").put("customer","cus_member").put("livemode",false)
+                .put("currency","usd").put("status","succeeded").put("amount_received",charged);
+            intent.set("latest_charge",json.createObjectNode().put("object","charge").put("id","ch_upgrade").put("payment_intent","pi_upgrade")
+                .put("customer","cus_member").put("status","succeeded").put("currency","usd").put("livemode",false)
+                .put("amount",charged).put("amount_captured",charged).put("paid",true).put("captured",true)
+                .put("amount_refunded",refunded).put("disputed",false));
+            return intent;
+        });
+        upgrades=new StripeMembershipUpgrades(db,tx,gateway,ledger,new MockEnvironment()
+            .withProperty("qingfeng.stripe.memberships.basic-price-id","price_basic")
+            .withProperty("qingfeng.stripe.memberships.standard-price-id","price_standard")
+            .withProperty("qingfeng.stripe.memberships.premium-price-id","price_premium"));
+    }
+
+    @Test void aVerifiedFullRefundWithdrawsOnlyTheUpgradeCredits() {
+        upgrades.start("owner","standard",period.invoice(),"basic");
+        assertEquals(200,ledger.balance("owner"));
+        refunded=1600;
+        var refund=json.createObjectNode().put("id","re_upgrade").put("object","refund").put("charge","ch_upgrade")
+            .put("payment_intent","pi_upgrade").put("amount",1600).put("currency","usd").put("livemode",false).put("status","succeeded");
+        var page=json.createObjectNode().put("object","list").put("has_more",false);
+        page.putArray("data").add(refund);
+        when(gateway.refundsForCharge("ch_upgrade")).thenReturn(page);
+        upgrades.invoice(invoice(),"refund.updated",refund).apply().run();
+        assertEquals(0,ledger.balance("owner"));
+        assertTrue(ledger.membershipPeriods().active("owner").isPresent());
+        upgrades.invoice(invoice(),"refund.updated",refund).apply().run();
+        assertEquals(0,ledger.balance("owner"));
+    }
+
+    private JsonNode subscription() {
+        var sub=json.createObjectNode().put("id","sub_member").put("customer","cus_member").put("livemode",false)
+            .put("status","active").put("cancel_at_period_end",false).put("latest_invoice",submitted?"in_upgrade":"in_first");
+        sub.putObject("metadata").put("qf_membership","attempt");
+        sub.putNull("pending_update");
+        var items=sub.putObject("items").put("has_more",false).putArray("data");
+        var item=items.addObject().put("id","si_member").put("quantity",1)
+            .put("current_period_start",period.start().getEpochSecond()).put("current_period_end",period.end().getEpochSecond());
+        item.putObject("price").put("id",submitted&&paid?"price_standard":"price_basic");
+        return sub;
+    }
+
+    private ObjectNode invoice() {
+        var invoice=json.createObjectNode().put("id","in_upgrade").put("customer","cus_member").put("livemode",false)
+            .put("currency","usd").put("amount_paid",paid?charged:0).put("amount_remaining",paid?0:charged)
+            .put("status",paid?"paid":"open").put("billing_reason","subscription_update")
+            .put("created",Instant.now().getEpochSecond()).put("hosted_invoice_url","https://invoice.stripe.com/i/upgrade");
+        var parent=invoice.putObject("parent").putObject("subscription_details");
+        parent.put("subscription","sub_member").putObject("metadata").put("qf_membership","attempt");
+        var lines=invoice.putObject("lines").put("has_more",false).putArray("data");
+        for(int index=0;index<2;index++) {
+            var line=lines.addObject().put("amount",index==0?-990:2590);
+            line.putObject("pricing").putObject("price_details").put("price",index==0?"price_basic":"price_standard");
+            line.putObject("parent").putObject("subscription_item_details").put("proration",true);
+            line.putObject("period").put("start",period.start().getEpochSecond()).put("end",period.end().getEpochSecond());
+        }
+        var allocation=invoice.putObject("payments").put("has_more",false).putArray("data").addObject();
+        allocation.put("invoice","in_upgrade").put("status","paid").put("amount_paid",charged).put("livemode",false).put("currency","usd");
+        allocation.putObject("payment").put("type","payment_intent").put("payment_intent","pi_upgrade");
+        return invoice;
+    }
+
+    @Test void paysFullDifferenceOnceAndPreservesExpiryAndHistoricalPeriod() {
+        var result=upgrades.start("owner","standard",period.invoice(),"basic");
+        assertEquals("PAID",result.get("state"));
+        assertEquals(200,ledger.balance("owner"));
+        assertEquals(period,ledger.membershipPeriods().active("owner").orElseThrow());
+        assertEquals("standard",upgrades.currentPlan("owner",period));
+        verify(gateway).upgradeMembership(eq("sub_member"),eq("si_member"),eq("price_standard"),eq(period.start().getEpochSecond()),anyString());
+        upgrades.invoice(invoice(),"",invoice()).apply().run();
+        assertEquals(200,ledger.balance("owner"));
+        assertEquals(1,providerWrites);
+        assertThrows(RuntimeException.class,()->upgrades.start("owner","standard",period.invoice(),"basic"));
+        var renewal=upgrades.invoicedPlan("attempt","price_standard");
+        assertEquals(2590,renewal.priceMinor());
+        assertEquals(300,renewal.credits());
+    }
+
+    @Test void unpaidUpgradeCanResumeWithoutDoubleChargingAndExpiresWithOriginalPeriod() {
+        paid=false;
+        assertEquals("PENDING",upgrades.start("owner","standard",period.invoice(),"basic").get("state"));
+        assertEquals(0,ledger.balance("owner"));
+        assertEquals("PENDING",upgrades.start("owner","standard",period.invoice(),"basic").get("state"));
+        assertEquals(1,providerWrites);
+        paid=true;
+        upgrades.status("owner",true);
+        assertEquals(200,ledger.balance("owner"));
+        db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",period.invoice());
+        assertEquals(0,ledger.balance("owner"));
+        upgrades.invoice(invoice(),"",invoice()).apply().run();
+        assertEquals(0,ledger.balance("owner"));
+    }
+
+    @Test void wrongQuoteOrPeriodCannotChargeAndForgedSettlementCannotGrant() {
+        charged=1599;
+        assertThrows(RuntimeException.class,()->upgrades.start("owner","standard",period.invoice(),"basic"));
+        assertEquals(0,providerWrites);
+        charged=1600;
+        assertThrows(RuntimeException.class,()->upgrades.start("owner","standard","other-period","basic"));
+        paid=false;
+        upgrades.start("owner","standard",period.invoice(),"basic");
+        paid=true;charged=1599;
+        assertThrows(RuntimeException.class,()->upgrades.invoice(invoice(),"",invoice()));
+        assertEquals(0,ledger.balance("owner"));
+    }
+}

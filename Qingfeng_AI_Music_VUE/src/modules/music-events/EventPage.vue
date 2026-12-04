@@ -15,7 +15,6 @@ import { hotStat, loadHotSongs } from '../home/model/hot-songs'
 import { getDiscoverShelves } from '../artist/api/artist'
 import { publicDiscoverTrack } from '../artist/model/discover-shelves'
 import { useSummitAccess } from './use-summit-access'
-import SummitRewardCard from './SummitRewardCard.vue'
 import EventArtists from './EventArtists.vue'
 import { eventPublicUrl, type MusicEvent } from './event'
 import { eventPlaylistReferences, loadEventPlaylist, publishedEventPlaylist, type EventTrack } from './playlist'
@@ -162,7 +161,6 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
     </section>
 
     <div class="event-collections">
-      <SummitRewardCard v-if="canCreate || canResume" :celebrate="false" />
       <ul class="event-highlights">
         <li v-for="{ icon, title, detail } in highlights" :key="title">
           <NavIcon :name="icon" />
@@ -198,9 +196,10 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
                 <button type="button" class="event-track" :aria-label="t(playing(item) ? '暂停 {title}' : '试听 {title}', { title: item.track.title })" @click="play(item, playlist)">
                   <span class="event-track-number" aria-hidden="true">{{ index + 1 }}</span>
                   <img :src="item.track.cover" alt="" width="44" height="44" loading="lazy" @error="useDiscoverCoverFallback">
-                  <span class="event-track-name"><strong>{{ item.track.title }}</strong><small>{{ showSamples ? t(item.credit) : item.credit }}
-                    <template v-if="displayCounts(item.track)"> · <EditorialCounts :counts="displayCounts(item.track)!" /></template>
-                  </small></span>
+                  <span class="event-track-name">
+                    <strong>{{ item.track.title }}</strong>
+                    <small v-if="displayCounts(item.track)"><EditorialCounts :counts="displayCounts(item.track)!" /></small>
+                  </span>
                   <span v-if="duration(item.durationSeconds)" class="event-track-time">{{ duration(item.durationSeconds) }}</span>
                   <span class="event-track-play"><PlaybackIcon :playing="playing(item)" /></span>
                 </button>

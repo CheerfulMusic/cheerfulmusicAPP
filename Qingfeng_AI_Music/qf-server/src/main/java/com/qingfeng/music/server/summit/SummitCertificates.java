@@ -91,6 +91,15 @@ public class SummitCertificates {
         }, creator).stream().findFirst().orElse(null);
     }
 
+    public record PublicCertificate(String creatorName, Instant issuedAt) {}
+
+    public PublicCertificate publicCertificate(String creatorId, String publicName) {
+        if (!readable) return null;
+        return db.query("SELECT issued_at FROM summit_creator_certificate WHERE creator_id=?",
+                (rs, row) -> new PublicCertificate(publicName, rs.getTimestamp(1).toInstant()),
+                creatorId).stream().findFirst().orElse(null);
+    }
+
     public boolean acknowledge(String creator) {
         return readable && db.update("UPDATE summit_creator_certificate SET seen_at=? WHERE creator_id=? AND seen_at IS NULL",
             Timestamp.from(clock.instant()), creator) == 1;

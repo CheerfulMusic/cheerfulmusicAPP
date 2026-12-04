@@ -3,16 +3,18 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { isWechatBrowser, wechatShareEntry, type WechatCardState, type WechatDestination } from '../../works/model/song-sharing'
-import { copyInternationalShareLink, shareInternationalSong } from '../../works/model/international-song-sharing'
+import { copyInternationalShareLink, internationalShareClient, shareInternationalSong } from '../../works/model/international-song-sharing'
 
 const props = defineProps<{ url: string; name: string; artist: string; description?: string; cover: string; thumbnail: string }>()
 const dialog = ref<HTMLDialogElement>()
 const trigger = ref<HTMLButtonElement>(), linkInput = ref<HTMLInputElement>()
 const open = ref(false)
-const destination = ref<WechatDestination>()
+const destination = ref<WechatDestination | 'menu'>()
 const qr = ref(''), qrError = ref(false)
 const sdkState = ref<WechatCardState>('loading')
 const inWechat = isWechatBrowser(navigator.userAgent)
+const desktopQr = !inWechat && internationalShareClient(navigator.userAgent,
+  navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) === 'desktop'
 const hasSystemShare = !inWechat && typeof navigator.share === 'function'
 const status = ref(''), sharing = ref(false)
 let qrRequest = 0, shareRequest = 0
@@ -24,6 +26,7 @@ const description = computed(() => props.description?.trim() || t('在青风音�
 const brandCover = '/brand/share-default-cover.png'
 const cover = ref(props.cover)
 const guide = computed(() => {
+  if (desktopQr) return '用手机微信扫描二维码，再点右上角「…」，选择「发送给朋友」或「分享到朋友圈」。'
   if (destination.value === 'friend') return inWechat
     ? '点微信右上角「…」，选择「发送给朋友」。'
     : '用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。'
@@ -102,13 +105,13 @@ async function share(useSystem: boolean) {
   }
 }
 
-async function choose(target: WechatDestination) {
-  destination.value = target
+async function choose(target?: WechatDestination) {
+  destination.value = target ?? 'menu'
   qr.value = ''
   qrError.value = false
   const request = ++qrRequest
   if (inWechat) {
-    if (!isSongEntry()) {
+    if (target && !isSongEntry()) {
       // A full page load makes this song the URL WeChat uses for JS-SDK validation.
       const entry = new URL(wechatShareEntry(link.href, target))
       if (entry.href.split('#')[0] === location.href.split('#')[0]) {
@@ -159,21 +162,26 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
         <div><strong>{{ name }}</strong><span>{{ artist }}</span></div>
       </div>
       <div class="share-destinations" role="group" :aria-label="t('分享到')">
-        <button type="button" :aria-pressed="destination === 'friend'" @click="choose('friend')">
-          <span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信好友') }}
+        <button v-if="desktopQr" type="button" :aria-pressed="destination === 'menu'" @click="choose()">
+          <span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信') }}
         </button>
-        <button type="button" :aria-pressed="destination === 'timeline'" @click="choose('timeline')">
-          <span class="destination-icon for-timeline" aria-hidden="true"><i></i></span>{{ t('朋友圈') }}
-        </button>
+        <template v-else>
+          <button type="button" :aria-pressed="destination === 'friend'" @click="choose('friend')">
+            <span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信好友') }}
+          </button>
+          <button type="button" :aria-pressed="destination === 'timeline'" @click="choose('timeline')">
+            <span class="destination-icon for-timeline" aria-hidden="true"><i></i></span>{{ t('朋友圈') }}
+          </button>
+        </template>
       </div>
-      <div v-if="destination" class="destination-guide" role="status" aria-live="polite">
+      <div v-if="destination" class="destination-guide" :class="{ 'wechat-scan-guide': desktopQr }" role="status" aria-live="polite">
         <img v-if="qr" :src="qr" :alt="t('用微信扫码')">
         <div>
           <p>{{ t(guide) }}</p>
           <p v-if="inWechat && sdkState === 'loading'">{{ t('正在准备歌曲卡片…') }}</p>
           <p v-if="inWechat && sdkState === 'failed'">{{ t('歌曲卡片暂时无法准备，请稍后重试。') }}</p>
           <p v-if="!inWechat && !qr && !qrError">{{ t('正在生成二维码…') }}</p>
-          <p v-if="qr">{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
+          <p v-if="qr && !desktopQr">{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
           <p v-if="qrError">{{ t('二维码暂时无法生成，可重新点选分享方式。') }}</p>
         </div>
       </div>
