@@ -264,6 +264,7 @@ class WeChatPurchasesTest {
         intent.putArray("payment_method_types").add("wechat_pay");
         intent.putObject("metadata").put("order_id",id).put("qf_recharge_wechat_qr",id).put("member_pack_period",(String)q.get("period_ref"));
         intent.putObject("next_action").put("type","wechat_pay_display_qr_code").putObject("wechat_pay_display_qr_code").put("data","weixin://fixture-pay/"+id);
+        if("succeeded".equals(state))intent.set("latest_charge",nativePayment(intent.path("id").asString(),0).path("latest_charge"));
         return intent;
     }
     @Test void nativeQrReusesTheOriginalIntentAndOnlyGrantsOnVerifiedPayment() {
@@ -310,6 +311,20 @@ class WeChatPurchasesTest {
         assertThrows(RuntimeException.class,()->service.createWeChat(a,id));
         assertEquals(id,service.createWeChat(a,id).get("orderId"));assertEquals(seen.get(0),seen.get(1));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));assertEquals(0,ledger.balance("a"));
+    }
+    @Test void nativeQrRefundBeforeFirstReceiptNeverGrantsSpendableCreditsOrReadsTheProviderUnderOwnerLock() {
+        var service=qrService();String id=(String)quote("MONTH","basic",null,null).get("quoteId");
+        when(gateway.createRechargeWeChatQr(eq(id),anyMap())).thenAnswer(c->{var v=qrIntent(id,"requires_action");when(gateway.retrievePaymentIntent(v.path("id").asString())).thenReturn(v);return v;});
+        service.createWeChat(a,id);var paid=qrIntent(id,"succeeded");
+        paid.set("latest_charge",nativePayment(paid.path("id").asString(),7128).path("latest_charge"));
+        when(gateway.retrievePaymentIntent(paid.path("id").asString())).thenAnswer(c->{
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());return paid;
+        });
+        var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        var resolution=(StripePaymentService.Resolution)ReflectionTestUtils.invokeMethod(service,"nativeQrResolution",row,paid);
+        tx.executeWithoutResult(t->resolution.apply().run());
+        assertEquals(0,ledger.balance("a"));assertEquals(true,db.queryForObject("SELECT unfunded FROM wechat_payment_quote WHERE id=?",Boolean.class,id));
+        service.order(a,id);assertEquals(0,ledger.balance("a"));
     }
     @Test void billingHistoryIncludesCnyUpgradesAndNeverExposesAnotherOwnersOrders() {
         buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();

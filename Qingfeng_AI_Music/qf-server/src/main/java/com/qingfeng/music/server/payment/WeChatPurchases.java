@@ -233,7 +233,7 @@ final class WeChatPurchases {
         if(q==null || "TOPUP".equals(q.get("kind")))return null;
         verify(order,session,q);
         long amount=((Number)q.get("cny_minor")).longValue();
-        String intentId=id(session.path("payment_intent"));
+        String intentId=paymentIntentId(session);
         require(intentId.matches("pi_[A-Za-z0-9_]{1,125}"),"原始付款缺失");
         var intent=gateway.retrievePaymentIntent(intentId);
         require(intentId.equals(id(intent)) && "succeeded".equals(intent.path("status").asString())
@@ -272,7 +272,7 @@ final class WeChatPurchases {
             return true;
         }
         require(receipt!=null && id.equals(receipt.quote()) && owner.equals(receipt.owner())
-            && receipt.intent().equals(id(session.path("payment_intent"))) && receipt.amount()==((Number)q.get("cny_minor")).longValue(),
+            && receipt.intent().equals(paymentIntentId(session)) && receipt.amount()==((Number)q.get("cny_minor")).longValue(),
             "微信收款核验快照缺失或已变化");
         if("MONTH".equals(kind)) {
             Instant start=instant(q.get("starts_at"));
@@ -375,6 +375,9 @@ final class WeChatPurchases {
             lock(owner);
             applyRefund(quoteRow((String)q.get("id"),owner),returned);
         }),owner);
+    }
+    private static String paymentIntentId(JsonNode payment) {
+        return "payment_intent".equals(payment.path("object").asString(""))?id(payment):id(payment.path("payment_intent"));
     }
     private static String id(JsonNode n) { return n.isString()?n.asString():n.path("id").asString(""); }
     private static String membershipReturn(String value,String status) {

@@ -1126,8 +1126,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
 
     private Resolution nativeQrResolution(Map<String,Object> row,JsonNode intent) {
         var fact=verifyNativeQr(row,intent);String owner=(String)row.get("creator_id"),id=(String)row.get("id");
-        if(fact.state()==WeChatQrPayment.State.PAID)
-            return new Resolution(true,"stripe-wallet-paid:"+fact.id(),()->settle(id,fact.id(),intent),owner);
+        if(fact.state()==WeChatQrPayment.State.PAID) {
+            var receipt=prepareWechatReceipt(row,intent);
+            return new Resolution(true,"stripe-wallet-paid:"+fact.id(),()->settle(id,fact.id(),intent,null,receipt),owner);
+        }
         String state=switch(fact.state()) {
             case CLOSED -> "CANCELLED";case FAILED -> "FAILED";default -> "PENDING";
         };
