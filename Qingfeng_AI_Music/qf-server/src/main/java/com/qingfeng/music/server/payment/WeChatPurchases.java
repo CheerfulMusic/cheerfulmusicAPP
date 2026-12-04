@@ -140,6 +140,8 @@ final class WeChatPurchases {
         var rate=rates.current(); // Remote calls stay outside all database/ledger locks.
         return tx.execute(t->{
             lock(owner);
+            if(db.queryForObject("SELECT COUNT(*) FROM wechat_payment_quote WHERE owner_id=? AND created_at>TIMESTAMPADD(DAY,-1,CURRENT_TIMESTAMP(6))",Long.class,owner)>=100)
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"报价请求过多，请稍后重试");
             var p=product(owner,kind,code,sku,period);
             String id=UUID.randomUUID().toString();
             Instant expires=now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS);
@@ -187,8 +189,8 @@ final class WeChatPurchases {
             var fields=gateway.packRequest(quoteId,"Cheerful Music "+kind+" (USD "+BigDecimal.valueOf(current.usd,2)+")",amount,"CNY","wechat_pay",
                 (String)q.get("period_ref"),((Timestamp)q.get("expires_at")).toInstant().getEpochSecond());
             if(!"TOPUP".equals(kind)) {
-                fields.put("success_url",fields.get("success_url")+"&membership=return");
-                fields.put("cancel_url",fields.get("cancel_url")+"&membership=cancel");
+                fields.put("success_url",membershipReturn(fields.get("success_url"),"return"));
+                fields.put("cancel_url",membershipReturn(fields.get("cancel_url"),"cancel"));
             }
             new StripeCheckoutRequests(db,gateway).save(StripeCheckoutRequests.PACK,quoteId,fields);
             recovery.accept(db.queryForMap("SELECT * FROM payment_order WHERE id=?",quoteId));
@@ -211,7 +213,14 @@ final class WeChatPurchases {
         if(q==null) { require(!quotedOrder(order),"微信付款快照缺失，需人工核对");return false; }
         verify(order,session,q);
         String owner=(String)q.get("owner_id"),id=(String)q.get("id"),kind=(String)q.get("kind"),invoice=(String)q.get("period_ref");
-        if("TOPUP".equals(kind)) { packs().credit(order);return true; }
+        if("TOPUP".equals(kind)) {
+            packs().credit(order);
+            if(periods().active(owner).filter(p->p.invoice().equals(invoice)).isEmpty()) {
+                db.update("UPDATE p0_credit_batch SET status='UNFUNDED' WHERE reference=? AND owner_id=? AND status='ACTIVE'","payment:"+id,owner);
+                db.update("UPDATE wechat_payment_quote SET review_required=TRUE WHERE id=?",id);
+            }
+            return true;
+        }
         if("MONTH".equals(kind)) {
             Instant start=instant(q.get("starts_at"));
             if(start==null) {
@@ -223,7 +232,7 @@ final class WeChatPurchases {
                 start,instant(q.get("ends_at")),((Number)q.get("credits")).longValue(),((Number)q.get("cny_minor")).longValue(),"CNY"));
         } else {
             // Never silently grant a replacement period when a late upgrade receipt belongs to an expired cycle.
-            if(instant(q.get("ends_at")).isAfter(now()))
+            if(instant(q.get("ends_at")).isAfter(now()) && periods().active(owner).filter(p->p.invoice().equals(invoice)).isPresent())
                 periods().supplement(owner,invoice,MembershipCreditPeriods.Supplement.UPGRADE,id,((Number)q.get("credits")).longValue());
             else db.update("UPDATE wechat_payment_quote SET review_required=TRUE WHERE id=?",id);
         }
@@ -233,6 +242,7 @@ final class WeChatPurchases {
         require(Objects.equals(order.get("creator_id"),q.get("owner_id")) && "CNY".equals(order.get("currency"))
             && ((BigDecimal)order.get("amount")).movePointRight(2).longValueExact()==((Number)q.get("cny_minor")).longValue()
             && Objects.equals(order.get("package_id"),q.get("sku"))
+            && ((Number)order.get("credits")).longValue()==((Number)q.get("credits")).longValue()
             && Objects.equals(q.get("period_ref"),session.path("metadata").path("member_pack_period").asString())
             && session.path("livemode").isBoolean() && session.path("amount_total").isIntegralNumber()
             && session.path("payment_method_types").isArray() && session.path("payment_method_types").size()==1
@@ -301,6 +311,13 @@ final class WeChatPurchases {
         }),owner);
     }
     private static String id(JsonNode n) { return n.isString()?n.asString():n.path("id").asString(""); }
+    private static String membershipReturn(String value,String status) {
+        var uri=java.net.URI.create(value.replace("{CHECKOUT_SESSION_ID}","QF_SESSION_PLACEHOLDER"));
+        String query=uri.getRawQuery();
+        String result=uri.getScheme()+"://"+uri.getRawAuthority()+uri.getRawPath()+"?"+(query==null||query.isEmpty()?"":query+"&")+"membership="+status;
+        if(uri.getRawFragment()!=null)result+="#"+uri.getRawFragment();
+        return result.replace("QF_SESSION_PLACEHOLDER","{CHECKOUT_SESSION_ID}");
+    }
     void reconcileRefunds(java.util.function.BiConsumer<String,String> enqueue) {
         if(!installed())return;
         var due=db.queryForList("SELECT q.id,o.provider_capture_id FROM wechat_payment_quote q JOIN payment_order o ON o.id=q.order_id WHERE q.merchant=? AND q.environment=? AND o.status='PAID' AND q.next_check<=CURRENT_TIMESTAMP(6) ORDER BY q.next_check,q.id LIMIT 5",gateway.merchantId(),gateway.environment());

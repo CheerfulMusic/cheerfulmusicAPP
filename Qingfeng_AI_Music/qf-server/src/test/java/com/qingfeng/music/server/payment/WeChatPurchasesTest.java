@@ -200,4 +200,23 @@ class WeChatPurchasesTest {
         env.withProperty("qingfeng.wechat.month-passes-enabled","false");
         assertThrows(ResponseStatusException.class,()->quote("MONTH","basic",null,null));verifyNoInteractions(rates);
     }
+    @Test void aPaidTopupCannotBecomeSpendableAfterItsBaseMembershipWasRefunded() {
+        String monthly=buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();
+        String pack=reserve(quote("TOPUP",null,"member-pack-v1-1300-r0-USD",period));
+        ledger.membershipPeriods().setStripePaymentUnfunded("a",period,true);
+        db.update("UPDATE wechat_payment_quote SET unfunded=TRUE,refund_minor=cny_minor WHERE id=?",monthly);
+        paid(pack);
+        assertEquals(0,ledger.balance("a"));assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+        assertEquals(true,db.queryForObject("SELECT review_required FROM wechat_payment_quote WHERE id=?",Boolean.class,pack));
+        assertEquals("UNFUNDED",db.queryForObject("SELECT status FROM p0_credit_batch WHERE reference=?",String.class,"payment:"+pack));
+    }
+    @Test void billingHistoryIncludesCnyUpgradesAndNeverExposesAnotherOwnersOrders() {
+        buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();
+        String upgrade=reserve(quote("UPGRADE","standard",null,period));paid(upgrade);
+        var bills=new MembershipBillsController(db).list(a,0);
+        assertEquals(2,bills.items().size());
+        var upgraded=bills.items().stream().filter(b->b.kind().equals("UPGRADE")).findFirst().orElseThrow();
+        assertEquals("CNY",upgraded.currency());assertEquals(11520,upgraded.amountMinor());assertEquals(200,upgraded.credits());
+        assertTrue(new MembershipBillsController(db).list(new CreatorPrincipal("b"),0).items().isEmpty());
+    }
 }
