@@ -33,8 +33,8 @@ async function operate(action: () => Promise<void>) {
   try { await action() }
   catch (cause) {
     if (cause instanceof RequestError && cause.status === 401) emit('expired')
-    else if (cause instanceof RequestError && cause.status === 403) error.value = '当前账号没有月会员资金复核权限。'
-    else if (cause instanceof RequestError && cause.status === 404) error.value = '当前环境尚未启用月会员资金复核。'
+    else if (cause instanceof RequestError && cause.status === 403) error.value = '当前账号没有会员资金复核权限。'
+    else if (cause instanceof RequestError && cause.status === 404) error.value = '当前环境尚未启用会员资金复核。'
     else if (cause instanceof RequestError && cause.status === 409) error.value = '复核记录或账单已更新，请刷新后重新核对。'
     else error.value = cause instanceof Error ? cause.message : '暂时无法读取复核记录。'
   } finally { busy.value = false }
@@ -74,7 +74,7 @@ onMounted(() => void operate(() => load(0)))
 <template>
   <section class="panel">
     <div class="panel-head">
-      <h2>月会员资金复核</h2>
+      <h2>会员资金复核</h2>
       <button class="button" :disabled="busy" @click="operate(() => load(page))">刷新</button>
     </div>
     <div class="tools" aria-label="复核状态">
@@ -85,7 +85,7 @@ onMounted(() => void operate(() => load(0)))
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <div v-if="cases.length" class="table-wrap">
       <table>
-        <thead><tr><th>原账单</th><th>原月费</th><th>已退</th><th>退款待核验</th><th>原因</th><th>最近核对</th><th></th></tr></thead>
+        <thead><tr><th>原账单</th><th>原账单金额</th><th>已退</th><th>退款待核验</th><th>原因</th><th>最近核对</th><th></th></tr></thead>
         <tbody><tr v-for="item in cases" :key="item.invoice">
           <td class="identifier">{{ item.invoice }}</td>
           <td>{{ money(item.amountMinor, item.currency) }}</td>
@@ -111,7 +111,7 @@ onMounted(() => void operate(() => load(0)))
       <dt>用户编号</dt><dd>{{ selected.owner }}</dd>
       <dt>原付款 / 收款编号</dt><dd>{{ selected.intent }} / {{ selected.charge }}</dd>
       <dt>环境</dt><dd>{{ selected.environment === 'live' ? '正式' : '测试' }}</dd>
-      <dt>本期月费权益</dt><dd>{{ selected.unfunded ? '已撤回' : '按原账期生效' }}</dd>
+      <dt>本期会员权益</dt><dd>{{ selected.unfunded ? '已撤回' : '按原账期生效' }}</dd>
     </dl>
     <ul v-if="selected.disputes.length">
       <li v-for="dispute in selected.disputes" :key="dispute.id">

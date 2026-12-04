@@ -77,7 +77,7 @@ onMounted(() => void load(0, props.orderId))
       <button type="button" class="button" :class="{ primary: purpose === 'distribution' }" :aria-pressed="purpose === 'distribution'"
         :disabled="pending" @click="switchPurpose('distribution')">全球发行订单</button>
       <button v-if="client.membershipFinance" type="button" class="button" :class="{ primary: purpose === 'membership' }"
-        :aria-pressed="purpose === 'membership'" :disabled="pending" @click="switchPurpose('membership')">月会员资金复核</button>
+        :aria-pressed="purpose === 'membership'" :disabled="pending" @click="switchPurpose('membership')">会员资金复核</button>
     </div>
     <template v-if="purpose !== 'membership'">
     <form class="tools" @submit.prevent="load(0)">
