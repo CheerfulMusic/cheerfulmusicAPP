@@ -482,6 +482,30 @@ final class StripeMembershipScenario {
         assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
     }
 
+    void auditLatePaidInvoiceAfterContractCloses() {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
+            new org.springframework.core.io.ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),
+            new org.springframework.core.io.ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(db.getDataSource());
+        start=Instant.now().getEpochSecond()-86400-300;inclusiveTax=true;taxMinor=165;
+        var service=service();var owner=new CreatorPrincipal("a");service.create(owner,"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();assertEquals(0,ledger.balance("a"));
+        nextPeriod=true;invoiceStatus="open";subscriptionState="past_due";
+        db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP");
+        service.reconcileDue(i->fail("No new paid invoice yet"));
+        assertEquals("PENDING",db.queryForObject("SELECT state FROM stripe_membership_invoice WHERE invoice_id='in_second'",String.class));
+        subscriptionState="canceled";db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP");
+        service.reconcileDue(i->fail("No new paid invoice yet"));
+        assertNull(db.queryForObject("SELECT active_owner FROM stripe_membership_checkout",String.class));
+        invoiceStatus="paid";
+        for(int pass=0;pass<3;pass++) {
+            var pending=new ArrayList<String>();service.reconcileDue(pending::add);
+            for(String invoice:pending)service.verifyInvoice(invoice).apply().run();
+        }
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class),"A fetched, authenticated paid invoice must recover even if its contract has already closed");
+        assertEquals(100,ledger.balance("a"));
+    }
+
     void pendingRenewalHistory(boolean paidAfterwards) {
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
             new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),

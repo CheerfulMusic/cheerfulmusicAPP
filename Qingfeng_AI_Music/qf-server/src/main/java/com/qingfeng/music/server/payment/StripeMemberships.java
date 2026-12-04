@@ -219,10 +219,13 @@ final class StripeMemberships {
     Map<String,String> create(CreatorPrincipal principal,String code,String suppliedMethod) {
         String owner=user(principal);
         requireNoGift(owner);
-        if (!available() || !installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         String method=suppliedMethod==null?"card":suppliedMethod;
         if (!List.of("card","apple_pay","paypal").contains(method))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"不支持的订阅付款方式");
+        var saved=rows("active_owner=?",owner);
+        if(!saved.isEmpty())return resumeCheckout(resumableCheckout(saved.get(0),code,method));
+        if (!available()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         // A paused wallet gate blocks new purchases, while an already saved session can still be resumed.
         if (rows("active_owner=?",owner).isEmpty()) {
             if("paypal".equals(method))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"PayPal 月订阅请使用 PayPal 直连付款入口");
@@ -243,12 +246,7 @@ final class StripeMemberships {
             requireNoGift(owner);
             var existing=rows("active_owner=?",owner);
             if (!existing.isEmpty()) {
-                Attempt previous=existing.get(0);
-                if (!previous.price.equals(priceId))
-                    throw new ResponseStatusException(HttpStatus.CONFLICT,"价格已更新，请先取消原待付款订单 / Cancel the old unpaid checkout before using the new price");
-                if (!previous.plan.equals(code) || !previous.method.equals(method) || previous.subscription!=null || !Set.of("creating","open").contains(previous.state))
-                    throw new ResponseStatusException(HttpStatus.CONFLICT,"Membership checkout already exists");
-                return previous;
+                return resumableCheckout(existing.get(0),code,method);
             }
             var calendarEnd = ((JdbcFencedCreditsLedger)ledger).membershipPeriods().nextNonOverlappingStart(owner);
             if (calendarEnd.isPresent())
@@ -259,10 +257,20 @@ final class StripeMemberships {
                   price_id,price_minor,monthly_credits) VALUES(?,?,?,?,?,?,?,?,?)
                 """,id,owner,owner,gateway.merchantId(),gateway.environment(),code,priceId,plan.priceMinor,plan.credits);
             if (methods().installed()) db.update("UPDATE stripe_membership_checkout SET payment_method=? WHERE id=?",method,id);
-            var saved=rows("id=?",id).get(0);
-            requests().save(StripeCheckoutRequests.MEMBERSHIP,id,gateway.membershipRequest(id,priceId,saved.created+7200,method));
-            return saved;
+            var reserved=rows("id=?",id).get(0);
+            requests().save(StripeCheckoutRequests.MEMBERSHIP,id,gateway.membershipRequest(id,priceId,reserved.created+7200,method));
+            return reserved;
         });
+        return resumeCheckout(a);
+    }
+
+    private Attempt resumableCheckout(Attempt a,String code,String method) {
+        if(!a.plan.equals(code)||!a.method.equals(method)||a.subscription!=null||!Set.of("creating","open").contains(a.state))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Membership checkout already exists");
+        return a;
+    }
+
+    private Map<String,String> resumeCheckout(Attempt a) {
         JsonNode session;
         if (a.session!=null) session=gateway.retrieveSession(a.session);
         else {
@@ -682,7 +690,7 @@ final class StripeMemberships {
             reconcileUnboundPeriods(enqueueInvoice);
             reconcileBoundPayments();
         }
-        reconcilePendingInvoices();
+        reconcilePendingInvoices(enqueueInvoice);
     }
 
     /** Keyset pagination advances past failures so one broken invoice cannot starve financial checks. */
@@ -838,12 +846,17 @@ final class StripeMemberships {
         });
     }
 
-    private void reconcilePendingInvoices() {
+    private void reconcilePendingInvoices(java.util.function.Consumer<String> enqueueInvoice) {
         if(!invoiceHistoryInstalled())return;
         var ids=db.queryForList("SELECT f.invoice_id,f.subscription_id FROM stripe_membership_invoice f WHERE f.merchant=? AND f.environment=? AND f.invoice_id>? AND f.state IN ('PENDING','PROCESSING') AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=f.owner_id AND p.invoice_ref=CONCAT(f.merchant,':',f.environment,':',f.invoice_id)) ORDER BY f.invoice_id LIMIT 10",gateway.merchantId(),gateway.environment(),lastPendingInvoice);
         for(var row:ids) {
             String id=(String)row.get("invoice_id");lastPendingInvoice=id;
-            try{var a=rows("subscription_id=?",row.get("subscription_id")).stream().findFirst().orElseThrow();rememberInvoice(a,gateway.membershipInvoice(id));}
+            try {
+                var a=rows("subscription_id=?",row.get("subscription_id")).stream().findFirst().orElseThrow();
+                var invoice=gateway.membershipInvoice(id);rememberInvoice(a,invoice);
+                // A closed contract is no longer scanned for paid invoices. Recover its verified late receipt through the same durable inbox.
+                if("paid".equals(str(invoice,"status")))enqueueInvoice.accept(id);
+            }
             catch(RuntimeException pending){log.warn("Membership pending invoice awaiting reconciliation for {}",id);}
         }
         if(ids.size()<10)lastPendingInvoice="";

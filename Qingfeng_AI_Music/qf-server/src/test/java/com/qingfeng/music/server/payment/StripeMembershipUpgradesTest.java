@@ -60,7 +60,7 @@ class StripeMembershipUpgradesTest {
               status VARCHAR(24),cancel_at_end BOOLEAN)
             """);
         db.update("INSERT INTO stripe_membership_checkout VALUES('attempt','owner','owner','acct_upgrade','sandbox','sub_member','cus_member','active',FALSE)");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),new ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),new ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql"),new ClassPathResource("db/migration/V82__membership_recovery_intents.sql")).execute(ds);
         var tx=new TransactionTemplate(new JdbcTransactionManager(ds));
         ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
         Instant start=Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(300);

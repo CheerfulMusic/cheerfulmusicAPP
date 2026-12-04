@@ -47,6 +47,24 @@ it.each(['CLOSED','CANCEL_REQUESTED','PAID'] as const)('cancels a saved legacy u
 })
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
 
+it.each(['zh-CN','en'] as const)('resumes a saved checkout while new catalog purchases are unavailable (%s)',async lang=>{
+  setLocale(lang)
+  request.mockResolvedValueOnce({available:false,status:'open',plan:'basic',pendingCheckoutId:'saved',paymentMethod:'card',
+    plans:[{code:'basic',priceMinor:990,credits:100}],pricing:{ready:false,needsCheck:false,reason:'PRICING_UNAVAILABLE'},
+    paymentMethods:[{id:'card',enabled:false}]})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  const button=root.querySelector<HTMLButtonElement>('.subscribe-button')!
+  expect(button).not.toBeNull();expect(button.disabled).toBe(false)
+  button.click();button.click();await settle()
+  expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/checkout')).toEqual([
+    ['app/stripe/membership/checkout','POST',{plan:'basic',paymentMethod:'card'},30000],
+  ])
+  expect(root.querySelector('[data-testid="pricing-unavailable"]')).toBeNull()
+  app.unmount()
+})
+
 it.each(['paypal','apple_pay'] as const)('submits the selected %s subscription method once and shows the wallet guidance', async method => {
   request.mockResolvedValueOnce({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],
     paymentMethods:['card','apple_pay','paypal'].map(id=>({id,enabled:true}))})

@@ -348,8 +348,11 @@ class MemberPackPurchaseMySqlTest {
         verifyNoInteractions(wallet);
         Flyway.configure().dataSource(db.getDataSource()).target("70").load().migrate();
         assertEquals(false,oldWriter.catalog(buyer).get("enabled"));
-        assertEquals(true,stripe(gateway).catalog(buyer).get("enabled"));
+        assertEquals(false,stripe(gateway).catalog(buyer).get("enabled"));
         assertEquals(true,paypal(wallet).catalog(buyer).get("enabled"));
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V81__stripe_checkout_requests.sql")).execute(db.getDataSource());
+        assertEquals(true,stripe(gateway).catalog(buyer).get("enabled"));
     }
 
     @Test void recoveringAnAlreadyPaidPaypalOrderRetainsRefundReviewAndVerifiedRefund() {
