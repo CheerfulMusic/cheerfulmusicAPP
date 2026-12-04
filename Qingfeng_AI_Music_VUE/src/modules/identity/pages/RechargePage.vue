@@ -428,7 +428,6 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 </script>
 <template>
   <div class="recharge">
-    <div class="recharge-banner"><span>{{ en ? 'Create with music' : '创作灵感季' }}</span><p>{{ en ? 'A song for every inspiration' : '为每一个灵感，留一首歌' }}</p><NavIcon name="music" /></div>
     <div class="recharge-account">
       <div class="creator-identity">
         <span class="creator-avatar" aria-hidden="true">{{ signedIn ? avatarInitial : '♪' }}</span>
@@ -599,22 +598,6 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
   font-family: var(--font-sans, "Microsoft YaHei", "PingFang SC", sans-serif);
 }
 .recharge h1, .recharge h2, .recharge h3 { font-family: inherit; }
-.recharge-banner {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  min-height: 62px;
-  padding: 13px 28px;
-  overflow: hidden;
-  border-radius: 12px;
-  background: linear-gradient(110deg, #fa886d 0%, #ef726a 48%, #f8af9b 100%);
-  color: #fff;
-}
-.recharge-banner::after { content: ''; position: absolute; right: -40px; top: 10px; width: 350px; height: 120px; border: 1px solid #ffffff35; border-radius: 50%; transform: rotate(-14deg); }
-.recharge-banner > span { z-index: 1; flex: none; padding: 4px 16px; border-radius: 22px; background: #fff; color: #cd483c; font-size: 13px; font-weight: 700; }
-.recharge-banner p { z-index: 1; margin: 0; padding-left: 24px; border-left: 1px solid #ffffff90; color: #fff; font-size: 19px; font-weight: 650; line-height: 1.4; }
-.recharge-banner > svg { width: 35px; height: 35px; margin-left: auto; opacity: .8; flex: none; }
 .recharge-account { display: flex; align-items: center; flex-wrap: wrap; gap: 18px 26px; padding: 22px 6px; border-bottom: 1px solid #eee7e5; }
 .creator-identity { display: flex; align-items: center; gap: 13px; min-width: 0; }
 .creator-avatar { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: #ef8b78; color: #fff; font-size: 16px; }
@@ -719,10 +702,6 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 }
 @media (max-width: 600px) {
   .recharge { margin: 12px 0 30px; padding: 14px; border-radius: 18px; }
-  .recharge-banner { gap: 12px; padding: 14px; min-height: 58px; }
-  .recharge-banner > span { font-size: 10px; padding: 4px 10px; }
-  .recharge-banner p { padding-left: 12px; font-size: 12px; }
-  .recharge-banner > svg { display: none; }
   .recharge-account { padding: 18px 0; }
   .creator-identity { gap: 9px; }
   .creator-avatar { width: 36px; height: 36px; font-size: 13px; }
