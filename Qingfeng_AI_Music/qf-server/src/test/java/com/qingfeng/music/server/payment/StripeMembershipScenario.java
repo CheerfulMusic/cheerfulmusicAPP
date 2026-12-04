@@ -28,6 +28,7 @@ final class StripeMembershipScenario {
     private final List<JsonNode> refunds=new ArrayList<>();
     private ObjectNode dispute;
     private int invoiceReads;
+    private int taxMinor;
     private ObjectNode independentDispute;
     StripeMembershipScenario(JdbcTemplate db,JdbcFencedCreditsLedger ledger) { this.db=db; this.ledger=ledger; }
 
@@ -47,7 +48,7 @@ final class StripeMembershipScenario {
         boolean first="in_first".equals(id);
         int amount=!first && upgradedCycle?2590:990;
         var data=json.createObjectNode().put("id",id).put("customer","cus_member").put("livemode",false)
-            .put("currency",currency).put("amount_paid",amount).put("amount_remaining","open".equals(invoiceStatus)?amount:0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
+            .put("currency",currency).put("amount_paid",amount+taxMinor).put("amount_remaining","open".equals(invoiceStatus)?amount+taxMinor:0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
             .put("billing_reason",first?"subscription_create":"subscription_cycle").put("collection_method","charge_automatically");
         var parent=data.putObject("parent").putObject("subscription_details").put("subscription","sub_member");
         parent.putObject("metadata").put("qf_membership",reference);
@@ -55,15 +56,22 @@ final class StripeMembershipScenario {
         line.putObject("pricing").putObject("price_details").put("price",!first && upgradedCycle?"price_Standard":"price_Basic");
         line.putObject("parent").put("type","subscription_item_details").putObject("subscription_item_details").put("proration",false);
         line.putObject("period").put("start",first?start:start+86400).put("end",first?start+86400:start+172800);
+        if(taxMinor>0) {
+            data.put("subtotal",amount).put("subtotal_excluding_tax",amount).put("total_excluding_tax",amount)
+                .put("total",amount+taxMinor).put("amount_due",amount+taxMinor);
+            data.putObject("automatic_tax").put("enabled",true).put("status","complete");
+            data.putArray("total_taxes").addObject().put("amount",taxMinor).put("tax_behavior","exclusive");
+            line.putArray("taxes").addObject().put("amount",taxMinor).put("tax_behavior","exclusive");
+        }
         var payments=data.putObject("payments").put("has_more",false).putArray("data");
         payments.addObject().put("status","canceled");
-        if (!externalPayment) payments.addObject().put("invoice",id).put("status","paid").put("amount_paid",amount)
+        if (!externalPayment) payments.addObject().put("invoice",id).put("status","paid").put("amount_paid",amount+taxMinor)
             .put("currency","usd").put("livemode",false).putObject("payment").put("type","payment_intent").put("payment_intent","pi_"+id);
         return data;
     }
     private ObjectNode charge(String invoiceId) {
         boolean first = "in_first".equals(invoiceId);
-        int amount=!first && upgradedCycle?2590:990;
+        int amount=(!first && upgradedCycle?2590:990)+taxMinor;
         long refunded = first ? refunds.stream().filter(item -> "succeeded".equals(item.path("status").asString()))
                 .mapToLong(item -> item.path("amount").asLong()).sum() : 0;
         return json.createObjectNode().put("object","charge").put("id","ch_"+invoiceId).put("payment_intent","pi_"+invoiceId)
@@ -112,7 +120,7 @@ final class StripeMembershipScenario {
             }
             case "/invoices/in_first","/invoices/in_second": return invoice(path.substring("/invoices/".length()));
             case "/invoice_payments": return list(List.of(json.createObjectNode().put("object","invoice_payment").put("invoice","in_first")
-                    .put("status","paid").put("livemode",false).put("currency","usd").put("amount_paid",990)
+                    .put("status","paid").put("livemode",false).put("currency","usd").put("amount_paid",990+taxMinor)
                     .set("payment",json.createObjectNode().put("type","payment_intent").put("payment_intent","pi_in_first"))));
             case "/charges/ch_in_first": return charge("in_first");
             case "/charges/ch_in_second": return charge("in_second");
@@ -129,7 +137,7 @@ final class StripeMembershipScenario {
             case "/payment_intents/pi_in_first","/payment_intents/pi_in_second": {
                 String id=path.substring("/payment_intents/".length());
                 var intent=json.createObjectNode().put("id",id).put("currency","usd")
-                    .put("customer","cus_member").put("status","succeeded").put("livemode",false).put("amount_received",upgradedCycle && id.equals("pi_in_second")?2590:990);
+                    .put("customer","cus_member").put("status","succeeded").put("livemode",false).put("amount_received",(upgradedCycle && id.equals("pi_in_second")?2590:990)+taxMinor);
                 intent.set("latest_charge",charge(id.substring("pi_".length())));
                 return intent;
             }
@@ -371,6 +379,32 @@ final class StripeMembershipScenario {
         service.verifyFinancial("charge.dispute.created",dispute,"pi_in_first").apply().run();
         assertEquals(94,ledger.balance("a"));
         assertTrue(db.queryForObject("SELECT review_required FROM stripe_membership_payment",Boolean.class));
+    }
+
+    void taxedPaymentRetainsPaidBenefitsAfterStoppingRenewalAndRefundsUseTheGrossAmount() {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"))
+            .execute(db.getDataSource());
+        taxMinor=198;
+        var service=service();var owner=new CreatorPrincipal("a");
+        service.create(owner,"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();service.verifyInvoice("in_first").apply().run();
+        assertEquals(100,ledger.balance("a"));
+        var paid=ledger.membershipPeriods().active("a").orElseThrow();
+        assertEquals("basic",paid.plan());assertEquals(1188,paid.priceMinor());
+        assertEquals(990,db.queryForObject("SELECT price_minor FROM stripe_membership_checkout",Long.class));
+        var upgrade=(Map<?,?>)service.status(owner,true).get("upgrade");
+        var offers=(List<?>)upgrade.get("offers");
+        assertEquals(1600,((Map<?,?>)offers.get(0)).get("amountMinor"));
+        service.cancel(owner);
+        var status=service.status(owner,true);
+        assertEquals(true,status.get("cancelAtEnd"));assertEquals(paid.end().toString(),status.get("paidUntil"));
+        assertEquals(100,ledger.balance("a"));
+        var full=refund("re_tax",1188);refunds.add(full);
+        service.verifyFinancial("refund.updated",full,"pi_in_first").apply().run();
+        assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
+        assertEquals(1188,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
+        service.verifyInvoice("in_first").apply().run();assertEquals(0,ledger.balance("a"));
     }
 
     void backfillAfterCancellation() {

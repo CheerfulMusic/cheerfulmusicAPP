@@ -347,7 +347,7 @@ final class StripeMemberships {
                 && a.id.equals(attempt(parent)) && a.customer.equals(str(invoice,"customer"))
                 && invoice.path("livemode").isBoolean() && invoice.path("livemode").asBoolean()==gateway.isLive()
                 && "usd".equals(str(invoice,"currency")) && "open".equals(str(invoice,"status"))
-                && invoice.path("amount_remaining").asLong(-1)==plan.priceMinor());
+                && invoice.path("amount_remaining").asLong(-1)==billedMinor(invoice,plan.priceMinor()));
         var url=java.net.URI.create(str(invoice,"hosted_invoice_url"));
         check("https".equals(url.getScheme()) && "invoice.stripe.com".equals(url.getHost())
                 && url.getUserInfo()==null && url.getPort()==-1);
@@ -394,7 +394,7 @@ final class StripeMemberships {
         var charge = intent.path("latest_charge");
         String chargeId = str(charge,"id");
         check(chargeId.matches("ch_[A-Za-z0-9_]{1,125}"));
-        var original = new StripeMembershipFunds.Payment(period.invoice(), owner, a.customer, intentId, chargeId, plan.priceMinor());
+        var original = new StripeMembershipFunds.Payment(period.invoice(), owner, a.customer, intentId, chargeId, period.priceMinor());
         new StripeMembershipFunds(gateway).verifyCharge(original, charge);
         return new PaidInvoice(period, original, charge);
     }
@@ -516,6 +516,7 @@ final class StripeMemberships {
         var line=only(invoice.path("lines"));
         var item=line.path("parent").path("subscription_item_details");
         var charge=intent.path("latest_charge");
+        long charged=billedMinor(invoice,amount);
         check(id.startsWith("in_") && subscription.equals(str(parent,"subscription")) && attemptId.equals(attempt(parent))
             && customer.equals(str(invoice,"customer")) && "paid".equals(str(invoice,"status"))
             && Set.of("subscription_create","subscription_cycle").contains(str(invoice,"billing_reason"))
@@ -524,22 +525,55 @@ final class StripeMemberships {
             && "subscription_item_details".equals(str(line.path("parent"),"type"))
             && item.path("proration").isBoolean() && !item.path("proration").asBoolean()
             && price.equals(str(line.path("pricing").path("price_details"),"price"))
-            && line.path("amount").asLong(-1)==amount && invoice.path("amount_paid").asLong(-1)==amount
+            && line.path("amount").asLong(-1)==amount && invoice.path("amount_paid").asLong(-1)==charged
             && id.equals(str(payment,"invoice")) && "paid".equals(str(payment,"status"))
-            && amount==payment.path("amount_paid").asLong(-1) && paymentIntent(payment).equals(str(intent,"id"))
+            && charged==payment.path("amount_paid").asLong(-1) && paymentIntent(payment).equals(str(intent,"id"))
             && customer.equals(str(intent,"customer")) && "succeeded".equals(str(intent,"status"))
-            && amount==intent.path("amount_received").asLong(-1)
+            && charged==intent.path("amount_received").asLong(-1)
             && str(intent,"id").equals(str(charge,"payment_intent")) && "succeeded".equals(str(charge,"status"))
-            && customer.equals(str(charge,"customer")) && amount==charge.path("amount_captured").asLong(-1)
+            && customer.equals(str(charge,"customer")) && charged==charge.path("amount_captured").asLong(-1)
             && charge.path("amount_refunded").isIntegralNumber() && charge.path("amount_refunded").asLong(-1)>=0
-            && charge.path("amount_refunded").asLong(-1)<=amount && charge.path("disputed").isBoolean());
+            && charge.path("amount_refunded").asLong(-1)<=charged && charge.path("disputed").isBoolean());
         for (var node:List.of(invoice,payment,intent,charge)) {
             check(node.path("livemode").isBoolean() && node.path("livemode").asBoolean()==live && "usd".equals(str(node,"currency")));
         }
         long start=line.path("period").path("start").asLong(0),end=line.path("period").path("end").asLong(0);
         check(start>0 && end>start);
         return new Period(scope+id,scope+subscription,plan,Instant.ofEpochSecond(start),Instant.ofEpochSecond(end),
-                credits,amount,"USD");
+                credits,charged,"USD");
+    }
+
+    /** Keep the snapshotted plan price separate from the authenticated invoice's tax-inclusive charge. */
+    static long billedMinor(JsonNode invoice,long base) {
+        if (!invoice.has("total")) return base; // Older zero-tax responses retained by the original integration.
+        var total=invoice.path("total");check(total.isIntegralNumber() && total.asLong(-1)>=base);
+        long charged=total.asLong();
+        if(charged==base)return charged;
+        // A higher payment is accepted only when invoice and sole line both explain it entirely as tax.
+        check(invoice.path("subtotal").asLong(-1)==base && invoice.path("subtotal_excluding_tax").asLong(-1)==base
+            && invoice.path("total_excluding_tax").asLong(-1)==base && invoice.path("amount_due").asLong(-1)==charged);
+        for(String key:List.of("starting_balance","ending_balance","amount_overpaid","amount_shipping",
+                "pre_payment_credit_notes_amount","post_payment_credit_notes_amount")) {
+            var value=invoice.path(key);check(value.isMissingNode()||value.isNull()||value.isIntegralNumber()&&value.asLong(-1)==0);
+        }
+        for(String key:List.of("discounts","total_discount_amounts")) {
+            var value=invoice.path(key);check(value.isMissingNode()||value.isNull()||value.isArray()&&value.isEmpty());
+        }
+        var automatic=invoice.path("automatic_tax");
+        check(!automatic.path("enabled").asBoolean()||"complete".equals(str(automatic,"status")));
+        check(exclusiveTax(invoice.path("total_taxes"))==charged-base
+            && exclusiveTax(only(invoice.path("lines")).path("taxes"))==charged-base);
+        return charged;
+    }
+
+    private static long exclusiveTax(JsonNode taxes) {
+        check(taxes.isArray()&&!taxes.isEmpty());long amount=0;
+        for(var tax:taxes) {
+            var value=tax.path("amount");check("exclusive".equals(str(tax,"tax_behavior"))
+                &&value.isIntegralNumber()&&value.asLong(-1)>=0);
+            amount=Math.addExact(amount,value.asLong());
+        }
+        return amount;
     }
 
     void reconcileDue(java.util.function.Consumer<String> enqueueInvoice) {
