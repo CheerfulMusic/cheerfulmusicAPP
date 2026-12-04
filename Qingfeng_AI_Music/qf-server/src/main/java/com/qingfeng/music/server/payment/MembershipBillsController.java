@@ -64,7 +64,8 @@ final class MembershipBillsController {
         }
         String sql="SELECT * FROM ("+String.join(" UNION ALL ",queries)+") bills ORDER BY created_at DESC,id LIMIT ? OFFSET ?";
         org.springframework.jdbc.core.RowMapper<Bill> mapper=(r,n)->{
-            String state=r.getString("state");long refund=r.getLong("refund_minor");
+            String state=r.getString("state");if("VOID".equals(state))state="CLOSED";
+            long refund=r.getLong("refund_minor");
             String evidence=r.getString("financial_evidence");
             if(evidence!=null) {
                 var facts=json.readValue(evidence,StripeMembershipFunds.Evidence.class);

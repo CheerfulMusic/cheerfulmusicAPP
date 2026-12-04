@@ -145,7 +145,7 @@ final class StripeMembershipScenario {
             case "/subscriptions/sub_member": {
                 if ("POST".equals(method)) {assertEquals("true",fields.get("cancel_at_period_end")); stopped=true;}
                 var s=json.createObjectNode().put("id","sub_member").put("customer","cus_member").put("status",subscriptionState)
-                    .put("latest_invoice","in_second").put("cancel_at_period_end",stopped).put("livemode",false);
+                    .put("latest_invoice",nextPeriod?"in_second":"in_first").put("cancel_at_period_end",stopped).put("livemode",false);
                 s.putObject("metadata").put("qf_membership",reference);return s;
             }
             case "/invoices": {

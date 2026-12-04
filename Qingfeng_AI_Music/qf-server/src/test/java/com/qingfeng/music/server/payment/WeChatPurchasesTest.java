@@ -44,6 +44,8 @@ class WeChatPurchasesTest {
         ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
         gateway=mock(StripeCheckoutGateway.class);rates=mock(WeChatExchangeRates.class);
         when(gateway.merchantId()).thenReturn("acct_wechat_fixture");when(gateway.environment()).thenReturn("sandbox");when(gateway.provider()).thenReturn("STRIPE_SANDBOX");
+        when(gateway.retrievePaymentIntent(anyString())).thenAnswer(i->nativePayment(i.getArgument(0),0));
+        when(gateway.retrieveCharge(startsWith("ch_"))).thenAnswer(i->nativePayment("pi_"+((String)i.getArgument(0)).substring(3),0).path("latest_charge"));
         doCallRealMethod().when(gateway).packRequest(anyString(),anyString(),any(BigDecimal.class),anyString(),anyString(),anyString(),anyLong());
         when(rates.current()).thenReturn(new WeChatExchangeRates.Rate(new BigDecimal("7.20000000"),Instant.now().minusSeconds(60)));
         env=new MockEnvironment().withProperty("qingfeng.wechat.month-passes-enabled","true").withProperty("qingfeng.stripe.payment-methods.wechat-pay.enabled","true").withProperty("qingfeng.membership.packs-enabled","true");
@@ -61,11 +63,23 @@ class WeChatPurchasesTest {
         return (ObjectNode)json.readTree("{\"id\":\"cs_fixture\",\"metadata\":{\"order_id\":\""+id+"\",\"member_pack_period\":\""+q.get("period_ref")+"\"},\"client_reference_id\":\""+id+"\",\"mode\":\"payment\",\"currency\":\"cny\",\"amount_total\":"+q.get("cny_minor")+",\"livemode\":false,\"payment_method_types\":[\"wechat_pay\"],\"status\":\"complete\",\"payment_status\":\"paid\",\"payment_intent\":\"pi_"+id.replace("-","")+"\"}");
     }
     void paid(String id) {
+        var initial=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        var receipt="PAID".equals(initial.get("status"))?null:purchases.prepareReceipt(initial,session(id));
         tx.executeWithoutResult(t->{
             var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
-            if(!"PAID".equals(row.get("status")))purchases.credit(row,session(id));
+            if(!"PAID".equals(row.get("status")))purchases.credit(row,session(id),receipt);
             db.update("UPDATE payment_order SET status='PAID',provider_capture_id=? WHERE id=?",session(id).path("payment_intent").asString(),id);
         });
+    }
+    ObjectNode nativePayment(String intent,long refunded) {
+        var q=db.queryForMap("SELECT * FROM wechat_payment_quote WHERE REPLACE(order_id,'-','')=?",intent.substring(3));
+        long amount=((Number)q.get("cny_minor")).longValue();
+        var result=json.createObjectNode().put("id",intent).put("status","succeeded").put("currency","cny")
+            .put("amount_received",amount).put("livemode",false);
+        var charge=result.putObject("latest_charge").put("object","charge").put("id","ch_"+intent.substring(3))
+            .put("payment_intent",intent).put("status","succeeded").put("paid",true).put("captured",true).put("livemode",false)
+            .put("currency","cny").put("amount",amount).put("amount_captured",amount).put("amount_refunded",refunded).put("refunded",refunded==amount);
+        charge.putObject("payment_method_details").put("type","wechat_pay");return result;
     }
     String buy() { String id=reserve(quote("MONTH","basic",null,null));paid(id);return id; }
     @Test void cnyQuotePreservesUsdCatalogAndFrozenRequestAcrossRateChanges() {
@@ -159,14 +173,14 @@ class WeChatPurchasesTest {
     @Test void mismatchedWechatEvidenceCannotGrantMembership() {
         String id=reserve(quote("MONTH","basic",null,null));var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
         var wrong=session(id);wrong.putArray("payment_method_types").add("card");
-        assertThrows(ResponseStatusException.class,()->tx.executeWithoutResult(t->purchases.credit(row,wrong)));
+        assertThrows(ResponseStatusException.class,()->tx.executeWithoutResult(t->purchases.credit(row,wrong,null)));
         assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
     }
     @Test void fullRefundRevokesOnlyItsOwnPeriodAndDuplicateRefundsDoNotGrantAnything() {
         String id=buy();var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
         var refund=json.readTree("{\"id\":\"re_fixture\",\"status\":\"succeeded\",\"charge\":\"ch_fixture\",\"amount\":7128}");
         var charge=json.readTree("{\"id\":\"ch_fixture\",\"payment_intent\":\""+row.get("provider_capture_id")+"\",\"paid\":true,\"livemode\":false,\"currency\":\"cny\",\"amount\":7128,\"amount_refunded\":7128}");
-        when(gateway.retrieveCharge("ch_fixture")).thenReturn(charge);
+        doReturn(charge).when(gateway).retrieveCharge("ch_fixture");
         purchases.refund(row,refund).apply().run();purchases.refund(row,refund).apply().run();
         assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
         assertEquals(100,db.queryForObject("SELECT original FROM p0_credit_batch WHERE source_type='MONTHLY'",Integer.class));
