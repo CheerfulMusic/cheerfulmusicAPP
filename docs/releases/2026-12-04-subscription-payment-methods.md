@@ -16,6 +16,8 @@ Stripe 订阅、支付核对、退款核对、补差价升级和积分账本继�
 
 ## Stripe 后台配置
 
+2026-12-04 只读核对：当前默认 Stripe 付款配置中 Apple Pay 可用且开启；PayPal 的 available=false、display_preference=off。此次开发未修改正式后台配置。
+
 1. 使用当前实际收款 Stripe 账号进入 [付款方式设置](https://dashboard.stripe.com/settings/payment_methods)。
 2. 打开 PayPal，连接需要收款的 PayPal 商户账户。已有 PayPal 直连密钥不会自动完成 Stripe 与 PayPal 的连接。
 3. 确认 PayPal 周期付款授权已获准。若后台显示待审核，按 Stripe / PayPal 提示补充资料并等待结果，不将单次收款已开通当作周期付款已开通。
