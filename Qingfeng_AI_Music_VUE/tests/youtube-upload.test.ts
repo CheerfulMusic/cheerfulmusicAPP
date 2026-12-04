@@ -4,11 +4,12 @@ import { nextTick } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import YoutubeUpload from '../src/modules/works/components/YoutubeUpload.vue'
 
-const api = vi.hoisted(() => ({ upload: vi.fn(), status: vi.fn(), connect: vi.fn(), disconnect: vi.fn() }))
+const api = vi.hoisted(() => ({ owner: 'owner-a', upload: vi.fn(), status: vi.fn(), connect: vi.fn(), disconnect: vi.fn() }))
 vi.mock('../src/modules/works/api/youtube', () => ({
   uploadYoutubeVideo: api.upload, youtubeUploadStatus: api.status,
   connectYoutube: api.connect, disconnectYoutube: api.disconnect,
 }))
+vi.mock('../src/shared/http/api-client', () => ({ currentCreatorId: () => api.owner }))
 vi.mock('../src/shared/i18n', () => ({ t: (key: string) => key }))
 const channel = 'UCabcdefghijklmnopqrstuv'
 const props = { work: 'work-a', asset: 'asset-a', songTitle: 'Song', link: 'https://cheerfulmusic.com/s/song',
@@ -19,6 +20,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers()
   localStorage.clear()
+  sessionStorage.clear()
+  api.owner = 'owner-a'
   api.status.mockResolvedValue({ state: 'NEW', videoId: null })
   api.upload.mockResolvedValue({ state: 'READY', videoId: 'abcdefghijk' })
   navigate = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
@@ -155,4 +158,122 @@ it('discards Google authorization when its song panel has been closed', async ()
   reply('https://accounts.google.com/o/oauth2/v2/auth?test')
   await settle()
   expect(navigate).not.toHaveBeenCalled()
+})
+
+it('starts Google authorization directly from the desktop YouTube click', async () => {
+  api.connect.mockResolvedValue('https://accounts.google.com/o/oauth2/v2/auth?test')
+  wrapper = mount(YoutubeUpload, { props: { ...props, desktopRequest: 1,
+    account: { enabled: true, channelId: null, channelTitle: null } } })
+  await settle()
+  expect(api.connect).toHaveBeenCalledExactlyOnceWith('work-a', 'asset-a')
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('https://accounts.google.com/o/oauth2/v2/auth?test')
+  expect(api.upload).not.toHaveBeenCalled()
+})
+it('fills artist and song link, uploads privately and opens Studio with one desktop request', async () => {
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, artist: 'Artist', video: 'ready', desktopRequest: 1 } })
+  await settle()
+  expect(api.upload).toHaveBeenCalledExactlyOnceWith('work-a', 'asset-a', 'ready', {
+    title: 'Song', description: 'Artist\n完整歌曲试听\n' + props.link,
+    privacy: 'private', madeForKids: false, channelId: channel,
+  })
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('https://studio.youtube.com/video/abcdefghijk/edit')
+})
+it('asks for the first audience choice before automatically uploading a private video', async () => {
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 1 } })
+  await settle()
+  expect(api.upload).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('请先选择儿童受众设置')
+  await wrapper.get('select[required]').setValue('yes')
+  await settle()
+  expect(api.upload).toHaveBeenCalledTimes(1)
+  expect(api.upload.mock.calls[0][3]).toMatchObject({ privacy: 'private', madeForKids: true })
+})
+it('does not treat a connected query parameter as upload permission', async () => {
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 0, resume: 'connected' } })
+  await settle()
+  expect(api.upload).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
+})
+it('continues once after OAuth only with the matching tab-local intent', async () => {
+  const { rememberYoutubeDesktopIntent } = await import('../src/modules/works/model/youtube-desktop-intent')
+  rememberYoutubeDesktopIntent({ owner: api.owner, work: props.work, asset: props.asset,
+    title: props.songTitle, artist: '', link: props.link })
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 0, resume: 'connected' } })
+  await settle()
+  expect(api.upload).toHaveBeenCalledTimes(1)
+  expect(sessionStorage.getItem('qingfeng.youtube.desktop-intent.v1')).toBeNull()
+})
+it('opens an already uploaded desktop video without creating another upload', async () => {
+  api.status.mockResolvedValue({ state: 'READY', videoId: 'abcdefghijk' })
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 1 } })
+  await settle()
+  expect(api.upload).not.toHaveBeenCalled()
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('https://studio.youtube.com/video/abcdefghijk/edit')
+})
+it('does not navigate or submit under a silently changed identity', async () => {
+  let reply!: (value: { state: string; videoId: string }) => void
+  api.upload.mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 1 } })
+  await settle()
+  api.owner = 'owner-b'
+  reply({ state: 'READY', videoId: 'abcdefghijk' })
+  await settle()
+  expect(navigate).not.toHaveBeenCalled()
+})
+
+it('never auto-posts when the ready-video status check failed', async () => {
+  api.status.mockRejectedValueOnce(new Error('offline'))
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 1 } })
+  await settle()
+  expect(api.upload).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
+})
+it('waits for an existing desktop upload and never posts it again', async () => {
+  api.status.mockResolvedValueOnce({ state: 'PENDING', videoId: null })
+    .mockResolvedValueOnce({ state: 'PENDING', videoId: null })
+    .mockResolvedValueOnce({ state: 'READY', videoId: 'abcdefghijk' })
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 1 } })
+  await settle()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(api.upload).not.toHaveBeenCalled()
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('https://studio.youtube.com/video/abcdefghijk/edit')
+})
+it('does not resume automatically after Google consent was cancelled', async () => {
+  const { rememberYoutubeDesktopIntent } = await import('../src/modules/works/model/youtube-desktop-intent')
+  rememberYoutubeDesktopIntent({ owner: api.owner, work: props.work, asset: props.asset,
+    title: props.songTitle, artist: '', link: props.link })
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 0, resume: 'cancelled' } })
+  await settle()
+  expect(api.upload).not.toHaveBeenCalled()
+  expect(sessionStorage.getItem('qingfeng.youtube.desktop-intent.v1')).toBeNull()
+})
+
+it('clears desktop continuation if the panel closes before authorization returns', async () => {
+  let reply!: (url: string) => void
+  api.connect.mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+  wrapper = mount(YoutubeUpload, { props: { ...props, desktopRequest: 1,
+    account: { enabled: true, channelId: null, channelTitle: null } } })
+  expect(sessionStorage.getItem('qingfeng.youtube.desktop-intent.v1')).not.toBeNull()
+  wrapper.unmount()
+  expect(sessionStorage.getItem('qingfeng.youtube.desktop-intent.v1')).toBeNull()
+  reply('https://accounts.google.com/o/oauth2/v2/auth?test')
+  await settle()
+  expect(navigate).not.toHaveBeenCalled()
+})
+it('does not retry a desktop upload whose result is unknown', async () => {
+  api.status.mockResolvedValue({ state: 'UNKNOWN', videoId: null })
+  localStorage.setItem('qingfeng.youtube.audience.' + channel, 'no')
+  wrapper = mount(YoutubeUpload, { props: { ...props, video: 'ready', desktopRequest: 1 } })
+  await settle()
+  expect(api.upload).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('上传结果待确认')
 })

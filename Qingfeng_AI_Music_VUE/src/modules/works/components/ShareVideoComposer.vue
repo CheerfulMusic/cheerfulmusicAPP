@@ -12,7 +12,7 @@ import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
-  link: string; card?: Blob; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
+  link: string; card?: Blob; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string; youtubeDesktopRequest?: number }>()
 const emit = defineEmits<{ youtubeDisconnected: [] }>()
 const youtubeHandoff = computed(() => props.mobileYoutube && props.target === 'youtube')
 const youtubeIntegrated = computed(() => !props.mobileYoutube && props.target === 'youtube' && props.youtubeAccount?.enabled)
@@ -270,7 +270,7 @@ onBeforeUnmount(() => {
       <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
-      :video="serverVideo" :render-failed="generationFailed && !serverVideo" :song-title="track.title" :link="link" :resume="youtubeResume"
+      :video="serverVideo" :render-failed="generationFailed && !serverVideo" :song-title="track.title" :artist="artist" :link="link" :resume="youtubeResume" :desktop-request="youtubeDesktopRequest"
       @disconnected="emit('youtubeDisconnected')" />
     <p v-if="preview && insideWechat && !youtubeHandoff">{{ t('微信未显示保存入口时，请用系统浏览器打开后再保存视频。') }}</p>
     <p v-if="status" role="status">{{ t(status) }}</p>

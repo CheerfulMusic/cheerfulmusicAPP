@@ -13,7 +13,7 @@ vi.mock('../src/modules/works/api/detail', () => ({ createShare: mocks.create, g
   revokeShares: mocks.revoke, revokeSongShare: mocks.revokeVersion, getPlaybackLyrics: mocks.lyrics,
   createSongShareVideo: mocks.createVideo, songShareVideoFile: () => '/fake-video.mp4' }))
 vi.mock('../src/modules/works/api/youtube', () => ({ youtubeAccount: mocks.youtubeAccount }))
-vi.mock('../src/shared/http/api-client', () => ({ apiUrl: (s: string) => '/api/' + s }))
+vi.mock('../src/shared/http/api-client', () => ({ currentCreatorId: () => 'owner-a', apiUrl: (s: string) => '/api/' + s }))
 const player = reactive({
   current: null as PlayableTrack | null,
   playing: false,
