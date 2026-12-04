@@ -767,6 +767,7 @@ final class StripeMemberships {
             &&!line.path("parent").path("subscription_item_details").path("proration").asBoolean());
         long start=line.path("period").path("start").asLong(-1),end=line.path("period").path("end").asLong(-1),created=invoice.path("created").asLong(-1);
         check(start>=0&&end>start&&created>=0);long amount=billedMinor(invoice,plan.priceMinor());
+        if(MembershipPricing.POLICY.equals(str(parent.path("metadata"),"qf_tax_policy")))check(amount==plan.priceMinor());
         String next="paid".equals(state)?"PROCESSING":"PENDING";
         tx.executeWithoutResult(t->{
             db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,a.owner);

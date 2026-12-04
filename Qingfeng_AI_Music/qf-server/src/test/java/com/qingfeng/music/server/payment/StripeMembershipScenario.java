@@ -477,6 +477,7 @@ final class StripeMembershipScenario {
             new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
             new org.springframework.core.io.ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),
             new org.springframework.core.io.ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(db.getDataSource());
+        inclusiveTax=true;taxMinor=165;
         var service=service();var owner=new CreatorPrincipal("a");service.create(owner,"basic");completed=true;
         service.verifyInvoice("in_first").apply().run();assertEquals(100,ledger.balance("a"));
         nextPeriod=true;invoiceStatus="open";subscriptionState="past_due";
