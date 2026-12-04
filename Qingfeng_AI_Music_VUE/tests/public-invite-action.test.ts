@@ -3,7 +3,7 @@ import { createApp, h, nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import Gate from '../src/modules/beta-access/BetaAccessGate.vue'
-import { readInviteStatus, type InviteStatus } from '../src/modules/beta-access/api'
+import { enterInvite, readInviteStatus, type InviteStatus } from '../src/modules/beta-access/api'
 import { locale, setLocale } from '../src/shared/i18n'
 import { homeSeo } from '../src/shared/i18n/home-seo'
 vi.mock('../src/modules/artist/api/artist', async importOriginal => ({
@@ -78,6 +78,44 @@ it('opens the localized homepage invite when the server requires an invitation',
   await flushPromises()
   expect(host.querySelector('[data-nosnippet] #beta-invite-code')).not.toBeNull()
  } finally { app.unmount(); host.remove(); setLocale(previous); vi.restoreAllMocks() }
+})
+
+it('keeps the invitation editable while status is unavailable and submits only with fresh verification', async () => {
+ const status = vi.mocked(readInviteStatus)
+ const enter = vi.mocked(enterInvite)
+ status.mockClear()
+ enter.mockClear()
+ status.mockRejectedValueOnce(new Error('initial gateway unavailable'))
+   .mockRejectedValueOnce(new Error('retry gateway unavailable'))
+   .mockResolvedValueOnce({ enabled: true, admitted: false, csrfToken: 'fresh-csrf', expiresAt: '' })
+   .mockResolvedValueOnce({ enabled: true, admitted: true, csrfToken: 'next', expiresAt: new Date(Date.now() + 60000).toISOString() })
+ enter.mockResolvedValueOnce(undefined)
+ const host = document.createElement('div'); document.body.append(host)
+ const app = createApp({ render: () => h(Gate, { homeBrand: '青妙Ai' }, () => h('p', 'Protected app')) })
+ app.mount(host)
+ try {
+  await flushPromises()
+  expect(host.querySelector('dialog')?.open).toBe(true)
+  const input = host.querySelector<HTMLInputElement>('#beta-invite-code')!
+  expect(input).not.toBeNull()
+  expect(input.disabled).toBe(false)
+  input.value = ' typed-invite '
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  const submit = () => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  submit()
+  await flushPromises()
+  expect(status).toHaveBeenCalledTimes(2)
+  expect(enter).not.toHaveBeenCalled()
+  expect(input.value).toBe(' typed-invite ')
+  expect(host.textContent).not.toContain('Protected app')
+
+  submit()
+  await flushPromises()
+  expect(status).toHaveBeenCalledTimes(4)
+  expect(enter).toHaveBeenCalledExactlyOnceWith(' typed-invite ', 'fresh-csrf')
+  expect(host.querySelector('dialog')?.open).toBe(false)
+  expect(host.textContent).toContain('Protected app')
+ } finally { app.unmount(); host.remove() }
 })
 
 it('keeps the public preview readable and still requires an invitation for the app', async () => {

@@ -44,8 +44,9 @@ public class StripePaymentController {
     }
 
     @PostMapping("/api/app/stripe/membership/pricing/check")
-    public Map<String,Object> checkPricing(@AuthenticationPrincipal CreatorPrincipal creator) {
-        memberships.checkPricing(creator,payments.membershipSalesAllowed(creator));
+    public Map<String,Object> checkPricing(@AuthenticationPrincipal CreatorPrincipal creator,
+                                           @RequestParam(defaultValue="false") boolean annual) {
+        memberships.checkPricing(creator,payments.membershipSalesAllowed(creator),annual);
         return membership(creator);
     }
 

@@ -142,12 +142,12 @@ class CreditHistoricalCutoverTest {
         assertEquals("HISTORY_SCRIPT_OR_CHECKSUM_MISMATCH", assertThrows(IllegalStateException.class, () -> verifyHistory(reordered, resources)).getMessage());
     }
     @Test void approvedExtensionsMayCoexistWithoutChangingHistoricalSourceVersions() throws Exception {
-        var resources = classpathMigrations(); assertEquals(83, resources.size());
+        var resources = classpathMigrations(); assertEquals(84, resources.size());
         var optional = resources.stream().filter(item -> V47.equals(item.getFilename())).findFirst().orElseThrow();
         try (var stream = optional.getInputStream()) { assertEquals(-48314744, checksum(stream.readAllBytes())); }
         for (int limit : List.of(44, 45)) {
             var actual = history(resources, limit); assertEquals(limit, actual.size());
-            for (int last = 45; last <= 83; last++) {
+            for (int last = 45; last <= 84; last++) {
                 int lastVersion = last;
                 var prefix = resources.stream().filter(r -> version(r) <= lastVersion).toList();
                 assertDoesNotThrow(() -> verifyHistory(actual, prefix));
@@ -155,7 +155,7 @@ class CreditHistoricalCutoverTest {
         }
     }
     @Test void lateFeatureResourcesRejectChangesWithTheSameFlywayChecksum() throws Exception {
-        for (int version : List.of(55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83)) {
+        for (int version : List.of(55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84)) {
             var resources = classpathMigrations();
             var actual = history(resources, 45);
             var reference = resources.stream().filter(r -> version(r) == version).findFirst().orElseThrow();

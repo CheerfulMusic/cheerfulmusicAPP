@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import FilingLink from "../../shared/ui/FilingLink.vue"
+import PrivacySettingsLink from '../../shared/analytics/PrivacySettingsLink.vue'
 import { defineAsyncComponent, ref } from 'vue'
 import { locale, t } from '../../shared/i18n'
 import { homePaths, homeSeo } from '../../shared/i18n/home-seo'
@@ -83,6 +84,7 @@ const legal = [
           <nav class="footer-column" :aria-label="t('法律与政策')">
             <h2>{{ t('法律与政策') }}</h2>
             <a v-for="item in legal" :key="item.label" class="footer-link" :href="item.href">{{ t(item.label) }}</a>
+            <PrivacySettingsLink class="footer-link" />
           </nav>
 
           <section class="footer-cta" :aria-label="t('立即创作你的第一首歌')">

@@ -2,6 +2,7 @@ package com.qingfeng.music.infrastructure.persistence.credits;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -11,10 +12,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** Internal entry points for verified payments. All mutations run under the ledger's owner lock. */
 public final class MembershipCreditPeriods {
     public enum Supplement { TOPUP, UPGRADE }
+    private static final int MONTHS_PER_YEAR = 12;
 
     /** priceMinor is the verified payment total, including any tax; the checkout retains the base plan price. */
     public record Period(String invoice, String subscription, String plan, Instant start, Instant end,
                          long credits, long priceMinor, String currency) {
+        public static final String ANNUAL_SUFFIX = "-annual";
+
         public Period {
             checkKey(invoice, 120);
             checkKey(subscription, 120);
@@ -23,6 +27,8 @@ public final class MembershipCreditPeriods {
                     || !start.isBefore(end) || start.getNano() % 1000 != 0 || end.getNano() % 1000 != 0)
                 throw new IllegalArgumentException("Invalid paid membership period");
         }
+
+        public boolean annual() { return plan.endsWith(ANNUAL_SUFFIX); }
     }
 
     private static final RowMapper<Period> PERIOD = (rs, n) -> new Period(rs.getString("invoice_ref"),
@@ -54,6 +60,8 @@ public final class MembershipCreditPeriods {
     }
 
     public MembershipPaymentFunding funding() { return funding; }
+
+    public boolean annualInstalled() { return ledger.creditWindowsInstalled; }
 
     /** The existing calendar exclusion also applies to periods whose funds were later withdrawn. */
     public Optional<Instant> nextNonOverlappingStart(String owner) {
@@ -90,8 +98,21 @@ public final class MembershipCreditPeriods {
                 VALUES(?,?,?,?,?,?,?,?,?)
                 """, period.invoice(), owner, period.subscription(), period.plan(), start, end, period.credits(),
                 period.priceMinor(), period.currency());
-            grant(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits());
+            if (period.annual()) grantAnnualCredits(owner, period);
+            else grant(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits());
         });
+    }
+
+    private void grantAnnualCredits(String owner, Period period) {
+        var anchor = period.start().atOffset(ZoneOffset.UTC);
+        if (!annualInstalled() || !anchor.plusMonths(MONTHS_PER_YEAR - 1).toInstant().isBefore(period.end()))
+            throw new IllegalStateException("Annual membership credit windows are unavailable or invalid");
+        for (int month = 0; month < MONTHS_PER_YEAR; month++) {
+            Instant from = anchor.plusMonths(month).toInstant();
+            Instant until = month + 1 == MONTHS_PER_YEAR ? period.end() : anchor.plusMonths(month + 1).toInstant();
+            String reference = "member:invoice:" + period.invoice() + ":" + month;
+            ledger.insertPeriodCredit(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits(), reference, from, until);
+        }
     }
 
     public void supplement(String owner, String invoice, Supplement kind, String order, long amount) {
@@ -121,15 +142,15 @@ public final class MembershipCreditPeriods {
 
     public void setStripePaymentUnfunded(String owner, String invoice, boolean unfunded) {
         ledger.write(owner, () -> {
-            String reference = "member:invoice:" + invoice;
-            String status = db.queryForObject("""
-                SELECT status FROM p0_credit_batch WHERE reference=? AND owner_id=?
-                  AND membership_period_ref=? AND source_type='MONTHLY' FOR UPDATE
-                """, String.class, reference, owner, invoice);
-            if (!"ACTIVE".equals(status) && !"UNFUNDED".equals(status))
+            String batchMatch = " WHERE owner_id=? AND membership_period_ref=? AND source_type='MONTHLY'";
+            var states = db.queryForList("SELECT status FROM p0_credit_batch" + batchMatch + " FOR UPDATE",
+                    String.class, owner, invoice);
+            String funded = states.size() == MONTHS_PER_YEAR ? "TIMED" : "ACTIVE";
+            if ((states.size() != 1 && states.size() != MONTHS_PER_YEAR)
+                    || states.stream().anyMatch(state -> !funded.equals(state) && !"UNFUNDED".equals(state)))
                 throw new IllegalStateException("Unexpected monthly credit batch state");
-            String next = unfunded ? "UNFUNDED" : "ACTIVE";
-            if (!next.equals(status)) db.update("UPDATE p0_credit_batch SET status=? WHERE reference=?", next, reference);
+            String next = unfunded ? "UNFUNDED" : funded;
+            db.update("UPDATE p0_credit_batch SET status=?" + batchMatch + " AND status<>?", next, owner, invoice, next);
         });
     }
 

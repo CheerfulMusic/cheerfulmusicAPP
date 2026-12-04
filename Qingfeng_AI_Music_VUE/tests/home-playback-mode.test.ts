@@ -2,7 +2,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
-import { computed } from 'vue'
+import { computed, h } from 'vue'
+import BetaAccessGate from '../src/modules/beta-access/BetaAccessGate.vue'
 import ExploreMusic from '../src/modules/home/components/ExploreMusic.vue'
 import { getDiscoverShelves } from '../src/modules/artist/api/artist'
 import { discoverJazzRows, discoverRockRows } from '../src/modules/artist/model/discover-genre-tracks'
@@ -10,6 +11,8 @@ import { readInviteStatus } from '../src/modules/beta-access/api'
 import { editorialPreviewTrack } from '../src/modules/home/model/editorial-tracks'
 import { loadEditorialPage } from '../src/shared/http/editorial'
 import { usePlayer } from '../src/shared/player/store'
+
+vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 
 vi.mock('../src/modules/artist/api/artist', async original => ({
   ...await original<typeof import('../src/modules/artist/api/artist')>(),
@@ -80,6 +83,33 @@ it('renders a formally published home playlist for a visitor without an invite',
     expect(card.findAll('.explore-track-copy strong').map(item=>item.text())).toEqual(['正式发布的首页歌曲'])
     expect(wrapper.text()).not.toContain('仅草稿歌名')
   } finally { wrapper.unmount() }
+})
+
+it('reuses the parent invitation check and reacts when that admission expires', async () => {
+  const request = vi.mocked(readInviteStatus)
+  request.mockClear()
+  request.mockResolvedValueOnce({ enabled: false, admitted: true, csrfToken: '', expiresAt: '' })
+  const wrapper = mount(BetaAccessGate, {
+    attachTo: document.body,
+    global: { plugins: [createPinia()], stubs: { RouterLink: true, LanguageSwitcher: true } },
+    slots: { default: () => h(ExploreMusic) },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.find('.explore-music').exists()).toBe(true)
+    expect(request).toHaveBeenCalledTimes(1)
+
+    await wrapper.findAll('.explore-music nav button').find(button => button.text() === '爵士')!.trigger('click')
+    expect(wrapper.text()).toContain('Prayer Beneath the Stars')
+
+    request.mockResolvedValueOnce({ enabled: true, admitted: false, csrfToken: 'test-csrf', expiresAt: '' })
+    window.dispatchEvent(new Event('qingfeng:invite-required'))
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).not.toContain('Prayer Beneath the Stars')
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 it('expands the remaining inspiration playlists only after clicking More', async () => {

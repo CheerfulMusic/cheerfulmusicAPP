@@ -571,7 +571,7 @@ it.each([true,false])('keeps a definite PayPal limit separate from an unknown or
 it('shows the membership requirement without opening checkout for an expired account',async()=>{
   packMode='expired'
   const root=await mount()
-  expect(root.querySelector('[data-testid="member-pack-period"]')?.textContent).toContain('仅有效月会员')
+  expect(root.querySelector('[data-testid="member-pack-period"]')?.textContent).toContain('仅有效付费会员')
   const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
   expect(pay.disabled).toBe(true)
   pay.click();await drain()

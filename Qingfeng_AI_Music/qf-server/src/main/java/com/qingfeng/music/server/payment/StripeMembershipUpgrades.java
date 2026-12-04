@@ -86,7 +86,7 @@ final class StripeMembershipUpgrades {
     Map<String,Object> status(String owner, boolean selling) {
         if (!installed()) return Map.of("available",false,"offers",List.of());
         var result=new LinkedHashMap<String,Object>();
-        var period=periods.active(owner);
+        var period=periods.active(owner).filter(p -> !p.annual());
         var offers=new ArrayList<Map<String,Object>>();
         var pending=rows("owner_id=? AND active_owner IS NOT NULL",owner);
         boolean open=!pending.isEmpty();
@@ -131,6 +131,7 @@ final class StripeMembershipUpgrades {
             return reconcile(upgrade);
         }
         var period=periods.active(owner).orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN,"请先开通有效付费会员"));
+        require(!period.annual());
         require(period.invoice().equals(expectedPeriod) && currentPlan(owner,period).equals(expectedPlan));
         var from=configured(expectedPlan); var to=configured(target);
         require(to.minor>from.minor && to.credits>from.credits);

@@ -1,4 +1,4 @@
-import { diagnosticToken } from '../analytics/diagnostic-consent'
+import { clearDiagnosticCleanup, clearDiagnosticToken, diagnosticToken } from '../analytics/diagnostic-consent'
 import { migrateRecoveryOwner } from '../drafts/recovery'
 import { platform } from '../../platform'
 import {emptyResponseAllowed,validResponse} from './response-contracts'
@@ -9,7 +9,7 @@ let creatorId = '', associatedGuest = ''
 export const associatedGuestCreatorId = () => associatedGuest
 export const currentCreatorId = () => creatorId
 export function lastKnownCreatorId() { try { return sessionStorage.getItem('qingfeng.lastCreator') || '' } catch { return '' } }
-export function resetCreatorSession() { sessionPromise = undefined; creatorId = ''; associatedGuest = ''; try {sessionStorage.removeItem('qingfeng.lastCreator')} catch {/* 恢复身份不依赖存储。 */} }
+export function resetCreatorSession() { clearDiagnosticToken(); clearDiagnosticCleanup(); sessionPromise = undefined; creatorId = ''; associatedGuest = ''; try {sessionStorage.removeItem('qingfeng.lastCreator')} catch {/* 恢复身份不依赖存储。 */} }
 type RequestScope = { apiBase: string; csrf?: string }
 function endpoint(path: string, base = import.meta.env.VITE_API_BASE_URL || (import.meta.env.MODE === 'native' ? 'https://cheerfulmusic.com/api' : '/api')) {
   if (platform.kind !== 'web' && !base.startsWith('https://')) throw new Error('App需要配置HTTPS API地址')

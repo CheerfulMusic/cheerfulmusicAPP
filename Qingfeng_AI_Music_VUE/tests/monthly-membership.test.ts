@@ -83,6 +83,78 @@ it.each(['zh-CN','en'] as const)('resumes a saved checkout while new catalog pur
   app.unmount()
 })
 
+const monthlyPlans = [
+  {code:'basic',priceMinor:990,credits:100},
+  {code:'standard',priceMinor:2590,credits:300},
+  {code:'premium',priceMinor:4990,credits:700},
+]
+const annualPlans = [
+  {code:'basic-annual',priceMinor:9504,credits:100},
+  {code:'standard-annual',priceMinor:24864,credits:300},
+  {code:'premium-annual',priceMinor:47904,credits:700},
+]
+
+it('shows the three annual totals and submits the selected annual plan through Stripe', async () => {
+  const catalog = {available:true,annualAvailable:false,plans:monthlyPlans,annualPlans,
+    annualPricing:{ready:false,needsCheck:true,reason:'PRICING_UNCONFIRMED'},
+    paymentMethods:[{id:'card',enabled:true},{id:'paypal',enabled:true}]}
+  request.mockResolvedValueOnce(catalog).mockResolvedValueOnce(catalog)
+    .mockResolvedValueOnce({...catalog,annualAvailable:true,annualPricing:{ready:true,needsCheck:false,reason:''},
+      annualPaymentMethods:[{id:'card',enabled:true}]})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root = document.createElement('div'), app = createApp(MonthlyMembership)
+  app.mount(root)
+  try {
+    await settle()
+    const prices = () => [...root.querySelectorAll('.membership-price strong')].map(node => node.textContent)
+    expect(prices()).toEqual(['9.90','25.90','49.90'])
+    root.querySelectorAll<HTMLButtonElement>('.billing-options button')[1]!.click()
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.featured .subscribe-button')?.disabled).toBe(false))
+    expect(request.mock.calls[2]).toEqual(['app/stripe/membership/pricing/check?annual=true','POST',undefined,30000])
+    expect(prices()).toEqual(['95.04','248.64','479.04'])
+    expect([...root.querySelectorAll('.monthly-credits strong')].map(node => node.textContent)).toEqual(['100','300','700'])
+    expect(root.textContent).toContain('一次性支付全年费用')
+    setLocale('en')
+    await settle()
+    expect(root.querySelector('.featured .membership-price')?.textContent).toContain('/ year')
+    root.querySelector<HTMLButtonElement>('.featured .subscribe-button')!.click()
+    await settle()
+    expect(root.querySelector<HTMLDialogElement>('.payment-dialog')?.open).toBe(true)
+    expect(root.querySelector<HTMLInputElement>('input[value="paypal"]')?.disabled).toBe(true)
+    expect(root.querySelector('input[value="wechat_pay"]')).toBeNull()
+    expect(root.querySelector('.payment-plan-price')?.textContent).toContain('248.64')
+    expect(root.querySelector('.payment-plan-price')?.textContent).toContain('/ year')
+    expect(request.mock.calls).toHaveLength(3)
+    root.querySelector<HTMLButtonElement>('.payment-confirm')!.click()
+    await settle()
+    expect(request.mock.calls[3]).toEqual(['app/stripe/membership/checkout','POST',
+      {plan:'standard-annual',paymentMethod:'card'},30000])
+  } finally { app.unmount() }
+})
+
+it('keeps a pending annual checkout on its saved tier and billing interval', async () => {
+  request.mockResolvedValueOnce({available:false,annualAvailable:false,plan:'premium-annual',status:'open',
+    pendingCheckoutId:'saved',paymentMethod:'apple_pay',plans:monthlyPlans,annualPlans,
+    annualPaymentMethods:[{id:'apple_pay',enabled:false}]})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root = document.createElement('div'), app = createApp(MonthlyMembership)
+  app.mount(root)
+  try {
+    await settle()
+    expect(root.querySelectorAll('.membership-plan')).toHaveLength(1)
+    expect(root.querySelector('.membership-price')?.textContent).toContain('479.04')
+    expect(root.querySelector<HTMLButtonElement>('.billing-options button[aria-pressed=true]')?.disabled).toBe(true)
+    root.querySelector<HTMLButtonElement>('.subscribe-button')!.click()
+    await settle()
+    expect(root.querySelector<HTMLDialogElement>('.payment-dialog')?.open).toBe(true)
+    expect(root.querySelector<HTMLInputElement>('input[value="apple_pay"]')?.checked).toBe(true)
+    root.querySelector<HTMLButtonElement>('.payment-confirm')!.click()
+    await settle()
+    expect(request.mock.calls[1]).toEqual(['app/stripe/membership/checkout','POST',
+      {plan:'premium-annual',paymentMethod:'apple_pay'},30000])
+  } finally { app.unmount() }
+})
+
 it.each(['paypal','apple_pay'] as const)('submits the selected %s subscription method once and shows the wallet guidance', async method => {
   request.mockResolvedValueOnce({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],
     paymentMethods:['card','apple_pay','paypal'].map(id=>({id,enabled:true}))})
