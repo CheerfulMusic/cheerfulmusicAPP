@@ -27,7 +27,7 @@ public final class MusicAccounts {
             kieQueues = List.copyOf(kieQueues);
             if (kieQueues.size() != 3 || Set.copyOf(kieQueues).size() != 3 || !kieQueues.contains(SUNO)
                     || kieQueues.stream().anyMatch(queue -> !isSuno(queue) || !queue.equals(musicQueue(queue))))
-                throw new IllegalArgumentException("KIE 优先派发需要三个独立的可接新音乐账号");
+                throw new IllegalArgumentException("KIE 优先派发需要三个独立的已配置音乐账号");
             if (kieLimit < 1 || kieLimit > 100 || aceLimit < 0 || aceLimit > 5)
                 throw new IllegalArgumentException("KIE 每账号上限须为 1–100，ACE 上限须为 0–5");
         }
@@ -62,7 +62,7 @@ public final class MusicAccounts {
 
     public MusicAccounts withFirstDispatch(int kieLimit, int aceLimit, boolean intake) {
         var kie = queues().stream().filter(MusicAccounts::isSuno)
-                .filter(queue -> !drainOnly.contains(queue) && provider(queue).isConfigured()).toList();
+                .filter(queue -> provider(queue).isConfigured()).toList();
         var dispatch = new FirstDispatch(kie, kieLimit, aceLimit);
         if (!queues().contains(ACE) || (aceLimit > 0 && !provider(ACE).isConfigured()))
             throw new IllegalArgumentException("缺少 ACE 校验器或溢出账号配置");
@@ -75,7 +75,7 @@ public final class MusicAccounts {
     public Set<String> eligibleForFirstDispatch(Set<String> coolingQueues) {
         var eligible = new LinkedHashSet<String>();
         for (String queue : firstDispatch.kieQueues()) {
-            if (!coolingQueues.contains(queue) && ready(queue)) eligible.add(queue);
+            if (!drainOnly.contains(queue) && !coolingQueues.contains(queue) && ready(queue)) eligible.add(queue);
         }
         if (firstDispatch.aceLimit() > 0 && !coolingQueues.contains(ACE) && ready(ACE)) eligible.add(ACE);
         return Set.copyOf(eligible);

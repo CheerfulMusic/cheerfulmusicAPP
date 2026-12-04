@@ -104,6 +104,22 @@ class GenerationFirstDispatchTest {
         verify(tasks,never()).insertOrRead(any());
     }
 
+    @Test void aDrainingAccountStillUsesItsOriginalAdapterForReads() {
+        var primary = primary(true,Set.of("kie-suno:c"));
+        var task = new Task("task","work","revision",1,"request","title","lyrics","folk","kie-suno:c",
+                GenerationStatus.RUNNING,NOW);
+        when(execution.claim(eq("kie-suno:c"),anyString(),eq(NOW),eq(NOW.plusSeconds(120)),
+                eq(ExecutionRepository.Phase.QUERY),eq(2)))
+                .thenReturn(Optional.of(new ExecutionRepository.Execution(task,"external",null,1,0,0,"lease")));
+        when(third.query("external")).thenReturn(new MusicProvider.Result("external",GenerationStatus.RUNNING,null));
+        try (var worker = new GenerationWorker(execution,primary,null,null,CLOCK,Duration.ofSeconds(120),1)) {
+            assertTrue(worker.runOnce(ExecutionRepository.Phase.QUERY));
+        }
+        verify(third).query("external");
+        verify(execution).running("task","lease",0,null,NOW,NOW.plusSeconds(10));
+        verify(ace,never()).query(anyString());
+    }
+
     @Test void pauseSkipsUnassignedDispatchWhileQueryAndArchiveStillScan() {
         try (var worker = new GenerationWorker(execution,primary(true),null,null,CLOCK,Duration.ofMinutes(2),1)
                 .withConcurrencyLimit(0)) {
@@ -125,9 +141,13 @@ class GenerationFirstDispatchTest {
     }
 
     private MusicProvider primary(boolean intake) {
+        return primary(intake,Set.of());
+    }
+
+    private MusicProvider primary(boolean intake, Set<String> draining) {
         var wrapper = new ResilientMusicProvider(ace,CLOCK);
         return wrapper.withAccounts(new MusicAccounts(wrapper,Map.of(kie.name(),kie,second.name(),second,third.name(),third),
-                Set.of()).withFirstDispatch(2,1,intake));
+                draining).withFirstDispatch(2,1,intake));
     }
 
     private static MusicProvider provider(String name) {

@@ -4,6 +4,7 @@ import com.qingfeng.music.generation.application.MusicAccounts;
 import com.qingfeng.music.infrastructure.provider.KieRequestLimiter;
 import com.qingfeng.music.infrastructure.storage.ProviderAudioUrls;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.mock.env.MockEnvironment;
@@ -25,9 +26,20 @@ class GenerationFirstDispatchConfigurationTest {
         assertThrows(IllegalArgumentException.class,() -> accounts(env,registry));
     }
 
+    @Test void drainingAccountKeepsItsRouteWithoutQualifyingForNewAssignment() {
+        var env = environment().withProperty("qingfeng.generation.kie-first-overflow-enabled","true");
+        var accounts = accounts(env,registry(false));
+        assertEquals(List.of("kie-suno","kie-suno:b","kie-suno:c"),accounts.firstDispatch().kieQueues());
+        assertTrue(accounts.provider("kie-suno:c").isConfigured());
+        assertEquals(Set.of("kie-suno","kie-suno:b",MusicAccounts.ACE),accounts.eligibleForFirstDispatch(Set.of()));
+    }
+
     @Test void insufficientAccountsOrOutOfContractOverridesFailStartup() {
         var env = environment().withProperty("qingfeng.generation.kie-first-overflow-enabled","true");
-        assertThrows(IllegalArgumentException.class,() -> accounts(env,registry(false)));
+        var incomplete = registry(true);
+        var onlyTwo = incomplete.all().subList(0,2);
+        when(incomplete.all()).thenReturn(onlyTwo);
+        assertThrows(IllegalArgumentException.class,() -> accounts(env,incomplete));
         env.setProperty("qingfeng.generation.kie-max-in-flight-per-account","101");
         assertThrows(IllegalArgumentException.class,() -> accounts(env,registry(true)));
         env.setProperty("qingfeng.generation.kie-max-in-flight-per-account","100");

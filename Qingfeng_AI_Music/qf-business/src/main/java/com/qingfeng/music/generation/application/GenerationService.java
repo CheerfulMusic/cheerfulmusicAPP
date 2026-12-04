@@ -133,7 +133,7 @@ public class GenerationService implements GenerationApi {
   boolean succeeded = repository.list(work).stream().anyMatch(row -> row.id().equals(task) && row.status()==GenerationStatus.SUCCEEDED);
   if (succeeded && (archive==null || !archive.needsRepair(work,task)))
    throw new DomainException("ARCHIVE_RETRY_CONFLICT","音频已完整保存，无需恢复。");
-  budget.retryArchive(() -> succeeded ? execution.repairArchive(work,task,Instant.now()) : execution.retryArchive(work,task,Instant.now()));
+  budget.retryArchive(owner,work,task,() -> succeeded ? execution.repairArchive(work,task,Instant.now()) : execution.retryArchive(work,task,Instant.now()));
  }
  public Task cancel(String owner,String work,String id){
   works.get(owner,work);
