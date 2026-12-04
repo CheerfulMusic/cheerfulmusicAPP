@@ -49,9 +49,17 @@ class PublicListeningCdnIntegrationTest {
     static final String API_SAMPLE="/api/public/listening/samples/sample-love-v2-preview-128.mp3";
     static final String SONG="/api/public/discover/songs/"+ASSET+"/1/audio";
     static final FixtureObjects OBJECTS=new FixtureObjects();
+    static final SignedAudioCdnFixture CDN=new SignedAudioCdnFixture("local-fixture-key",path->{
+        try {Path file=OBJECTS.path(path.substring(1));return Files.isRegularFile(file)?Files.readAllBytes(file):null;}
+        catch(IOException failure){throw new java.io.UncheckedIOException(failure);}
+    });
+    static final String SHARE_TOKEN="s".repeat(43);
+    static final String SHARE="/api/public/gifts/"+SHARE_TOKEN+"/audio";
+    @org.junit.jupiter.api.AfterAll static void stopCdn(){CDN.close();}
+    @Autowired com.qingfeng.music.sharing.api.SharingApi sharing;
     @org.springframework.test.context.DynamicPropertySource
     static void properties(org.springframework.test.context.DynamicPropertyRegistry registry) {
-        registry.add("qingfeng.cdn.domain",()->System.getProperty("qingfeng.listening.test.cdn-origin","https://cdn.example.test"));
+        registry.add("qingfeng.cdn.domain",()->System.getProperty("qingfeng.listening.test.cdn-origin",CDN.origin()));
     }
     @Value("${local.server.port}") int port;
     @Autowired IdentityApi identity;
@@ -107,6 +115,36 @@ class PublicListeningCdnIntegrationTest {
             assertFalse(response.body().contains("INVITE_REQUIRED"));
         }
     }
+    @Test void guestShareAndPublicAudioFollowToOnlyPreviewBytesWhileLoginReceivesFullRanges() throws Exception {
+        var ref=new MediaApi.MediaRef("oss:"+ASSET+".mp3",OBJECTS.size,"audio/mpeg",ASSET+".mp3");
+        when(sharing.audioRef(SHARE_TOKEN)).thenReturn(ref);
+        when(sharing.audio(SHARE_TOKEN)).thenAnswer(inv->new MediaApi.Content(OBJECTS.size,"audio/mpeg",ASSET+".mp3",()->Files.newInputStream(OBJECTS.full)));
+        var guest=CDN.client();var member=browser();login(member,"google");
+        for(String path:List.of(API_SAMPLE,SONG,SHARE)){
+            URI entry=URI.create("http://127.0.0.1:"+port+path);
+            var preview=guest.send(HttpRequest.newBuilder(entry).header("Range","bytes=4-15").GET().build(),HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(206,preview.statusCode());
+            assertTrue(preview.uri().getPath().startsWith("/"+GuestAudioPreviews.PREFIX));
+            byte[] clip=Files.readAllBytes(OBJECTS.path(preview.uri().getPath().substring(1)));
+            assertEquals("bytes 4-15/"+clip.length,preview.headers().firstValue("Content-Range").orElseThrow());
+            assertArrayEquals(Arrays.copyOfRange(clip,4,16),preview.body());
+            assertTrue(clip.length<OBJECTS.size/2,"A guest must not receive the 65-second original");
+            var beyond=guest.send(HttpRequest.newBuilder(entry).header("Range","bytes="+clip.length+"-").GET().build(),HttpResponse.BodyHandlers.discarding());
+            assertEquals(416,beyond.statusCode());
+            var full=send(member,path);assertEquals(302,full.statusCode());
+            URI location=URI.create(full.headers().firstValue("Location").orElseThrow());
+            assertFalse(location.getPath().contains(GuestAudioPreviews.PREFIX));
+            var tail=guest.send(HttpRequest.newBuilder(location).header("Range","bytes="+(OBJECTS.size-12)+"-").GET().build(),HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(206,tail.statusCode());
+            assertEquals("bytes "+(OBJECTS.size-12)+"-"+(OBJECTS.size-1)+"/"+OBJECTS.size,tail.headers().firstValue("Content-Range").orElseThrow());
+            byte[] source=Files.readAllBytes(OBJECTS.full);
+            assertArrayEquals(Arrays.copyOfRange(source,source.length-12,source.length),tail.body());
+        }
+        when(sharing.audioRef(SHARE_TOKEN)).thenThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        when(sharing.audio(SHARE_TOKEN)).thenThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        assertEquals(404,send(member,SHARE).statusCode());
+        assertEquals(404,send(browser(),SHARE).statusCode());
+    }
     @Test @EnabledIfSystemProperty(named="qingfeng.listening.browser.marker",matches=".+")
     void browserHarness() throws Exception {
         Path marker=Path.of(System.getProperty("qingfeng.listening.browser.marker")).toAbsolutePath();
@@ -122,6 +160,7 @@ class PublicListeningCdnIntegrationTest {
         @Bean @Order(0) SecurityFilterChain fixtureSecurity(HttpSecurity http)throws Exception {
             return http.securityMatcher("/__listening_test/**").csrf(c->c.disable()).authorizeHttpRequests(a->a.anyRequest().permitAll()).build();
         }
+        @Bean @Primary com.qingfeng.music.sharing.api.SharingApi fixtureSharing(){return mock(com.qingfeng.music.sharing.api.SharingApi.class);}
         @Bean FixtureLogin fixtureLogin(IdentityApi identity,JdbcTemplate db){return new FixtureLogin(identity,db);}
         @Bean @Primary RecommendationOssRedirect fixtureSamples(MediaCdnSigner cdn){return new RecommendationOssRedirect(OBJECTS.oss,"test-bucket",true,java.time.Clock.systemUTC(),cdn);}
         @Bean @Primary GuestAudioPreviews fixturePreviews(MediaCdnSigner cdn){return new GuestAudioPreviews(OBJECTS.root.resolve("clips"),OBJECTS.ffmpeg,OBJECTS.oss,"test-bucket",cdn);}

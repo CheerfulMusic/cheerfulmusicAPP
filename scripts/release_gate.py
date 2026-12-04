@@ -105,7 +105,6 @@ FEATURE_MIGRATION_SHA256 = {
     "V74__summit_panda_inventory.sql": "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8",
     "V75__stripe_membership_payment.sql": "4dfd6dc161c3975171b7854d3ae3e6c9f2fd74d2cd33449437ed2bb830b288cf",
     "V80__membership_financial_reconciliation.sql": "4706d505d86a65b17aca9c2bd8f90b09050b7da00e7214b6cde6ab760dcb9d69",
-    "V82__wechat_month_pass_quotes.sql": "91dc696be3b03e004ca1deec0de48bf0fdbba7047d7466a4f31cdb97fc2425ca",
     "V81__stripe_checkout_requests.sql": "eb472e0dc5ac2c3eb67950fc83cf09b2a2c26a993b2854242f5681f80140947d",
     "V83__wechat_month_pass_quotes.sql": "91dc696be3b03e004ca1deec0de48bf0fdbba7047d7466a4f31cdb97fc2425ca",
     "V82__membership_recovery_intents.sql": "ab8cf825d49a205c929fb4c315a00627c229c565db414a42aed353743e2efba5",

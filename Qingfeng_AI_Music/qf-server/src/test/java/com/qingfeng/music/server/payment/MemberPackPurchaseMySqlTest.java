@@ -319,7 +319,7 @@ class MemberPackPurchaseMySqlTest {
         assertEquals(0,ledger.balance(buyer.id()));
     }
 
-    @Test void quotesRemainVisibleButNeitherChannelAcceptsOrdersBeforeV70() {
+    @Test void quotesRemainVisibleButNeitherChannelAcceptsOrdersBeforeV70() throws Exception {
         initialize("64");
         var wallet=mock(PayPalCheckoutGateway.class);
         var gateway=gateway();
@@ -350,9 +350,73 @@ class MemberPackPurchaseMySqlTest {
         assertEquals(false,oldWriter.catalog(buyer).get("enabled"));
         assertEquals(false,stripe(gateway).catalog(buyer).get("enabled"));
         assertEquals(true,paypal(wallet).catalog(buyer).get("enabled"));
-        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-            new org.springframework.core.io.ClassPathResource("db/migration/V81__stripe_checkout_requests.sql")).execute(db.getDataSource());
-        assertEquals(true,stripe(gateway).catalog(buyer).get("enabled"));
+        assertEquals(503,assertThrows(ResponseStatusException.class,
+            ()->stripe(gateway).create(buyer,"member-pack-100-USD","card","one")).getStatusCode().value());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+        verify(gateway,never()).frozenCheckout(anyString(),anyString(),any());
+        // PayPal retains its V70 behavior; V81 is a Stripe request-journal requirement.
+        when(wallet.create(anyString(),anyString(),eq(new BigDecimal("13.00")),eq("USD"),anyString(),anyString()))
+            .thenReturn(new PayPalCheckoutGateway.Created("PP_BOUNDARY","https://www.sandbox.paypal.com/checkoutnow?token=PP_BOUNDARY"));
+        var paypal=paypal(wallet);
+        String pp=(String)paypal.create(buyer.id(),"member-pack-100-USD","one").get("orderId");
+        var ppPaid=new PayPalCheckoutGateway.Snapshot("PP_BOUNDARY",pp,"COMPLETED","merchant","CAP_BOUNDARY","COMPLETED",new BigDecimal("13.00"),"USD");
+        when(wallet.retrieve("PP_BOUNDARY")).thenReturn(ppPaid);
+        assertEquals("PAID",paypal.recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+        assertEquals("PAID",paypal.recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+        verify(wallet,times(1)).create(anyString(),anyString(),any(),anyString(),anyString(),anyString());
+        assertEquals(200,ledger.balance(buyer.id()));
+
+        // A historical V70 order predates request snapshots. Seed only its original reservation,
+        // then exercise the normal recovery APIs (never create a production fixture).
+        String legacy=UUID.randomUUID().toString();
+        tx.executeWithoutResult(state->{
+            db.update("INSERT INTO payment_order(id,creator_id,package_id,amount,currency,credits,status,created_at,provider) VALUES(?,?,?,13.00,'USD',100,'CREATING',CURRENT_TIMESTAMP(6),?)",
+                legacy,buyer.id(),"member-pack-100-USD",gateway.provider());
+            new MemberPackOrders(db,ledger).reserve(buyer.id(),legacy,"member-pack-100-USD","one",MemberPackOrders.STRIPE_WINDOW);
+        });
+        var legacyService=stripe(gateway);
+        String legacySession=(String)legacyService.resume(buyer,legacy).get("orderId");
+        assertEquals(legacy,legacySession);
+        assertEquals(legacy,legacyService.resume(buyer,legacy).get("orderId"));
+        assertEquals("PENDING",legacyService.order(buyer,legacy).get("status"));
+        assertEquals(1,sessions.size());
+        for(String version:List.of("71","78","80")){
+            Flyway.configure().dataSource(db.getDataSource()).target(version).load().migrate();
+            assertEquals(version,db.queryForObject("SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank DESC LIMIT 1",String.class));
+            var current=stripe(gateway);
+            assertEquals(false,current.catalog(buyer).get("enabled"));
+            String sku=Integer.parseInt(version)>=72?"member-pack-v1-1300-r0-USD":"member-pack-100-USD";
+            assertEquals(503,assertThrows(ResponseStatusException.class,()->current.create(buyer,sku,"card","one")).getStatusCode().value());
+            assertEquals(legacy,current.resume(buyer,legacy).get("orderId"));
+            assertEquals("PAID",paypal(wallet).recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+            assertEquals(200,ledger.balance(buyer.id()));
+        }
+        Flyway.configure().dataSource(db.getDataSource()).target("81").load().migrate();
+        assertEquals("81",db.queryForObject("SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank DESC LIMIT 1",String.class));
+        var stripe=stripe(gateway);
+        var oldPaid=sessions.get(session(legacy));
+        oldPaid.put("status","complete").put("payment_status","paid").put("payment_intent","pi_boundary_old");
+        assertEquals("PAID",stripe.resume(buyer,legacy).get("status"));
+        assertEquals("PAID",stripe.order(buyer,legacy).get("status"));
+        assertEquals(300,ledger.balance(buyer.id()));
+        assertEquals(true,stripe.catalog(buyer).get("enabled"));
+        String id=(String)stripe.create(buyer,"member-pack-v1-1300-r0-USD","card","one").get("orderId");
+        assertEquals(id,stripe.resume(buyer,id).get("orderId"));
+        assertEquals(id,stripe.resume(buyer,id).get("orderId"));
+        assertThrows(ResponseStatusException.class,()->stripe.create(buyer,"member-pack-v1-1300-r0-USD","card","one"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM stripe_checkout_request WHERE reference_id=?",Integer.class,id));
+        verify(gateway,times(1)).frozenCheckout(eq(StripeCheckoutRequests.PACK),eq(id),any());
+        var paid=sessions.get(session(id));
+        paid.put("status","complete").put("payment_status","paid").put("payment_intent","pi_boundary_new");
+        deliverPaidTwice(stripe,paid);
+        assertEquals("PAID",stripe.resume(buyer,id).get("status"));
+        assertEquals(400,ledger.balance(buyer.id()));
+        Flyway.configure().dataSource(db.getDataSource()).target("84").load().migrate();
+        Flyway.configure().dataSource(db.getDataSource()).target("84").load().validate();
+        assertEquals("PAID",stripe(gateway).order(buyer,legacy).get("status"));
+        assertEquals("PAID",paypal(wallet).recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+        assertEquals(400,ledger.balance(buyer.id()));
     }
 
     @Test void recoveringAnAlreadyPaidPaypalOrderRetainsRefundReviewAndVerifiedRefund() {
