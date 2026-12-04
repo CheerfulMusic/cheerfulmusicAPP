@@ -1,5 +1,8 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '充值': 'Top up',
+  '我的积分': 'My credits',
+  '界面语言': 'Language',
   '预计消耗': 'Estimated cost',
   '歌词 {lyrics} · 音乐 {music}': 'Lyrics {lyrics} · Music {music}',
   '确认歌词后再生成音乐': 'Review lyrics, then create music',
