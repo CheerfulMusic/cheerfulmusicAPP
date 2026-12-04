@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CreationActionBar from '../components/CreationActionBar.vue'
 import LyricLanguagePicker from '../components/LyricLanguagePicker.vue'
 import LyricsTemplatePicker from '../../works/components/LyricsTemplatePicker.vue'
 import { normalizeLyricsStructure, type LyricsStructure } from '../../works/model/lyrics-structure'
@@ -362,17 +363,23 @@ onBeforeUnmount(() => {
           <RouterLink v-else-if="creditShort" to="/recharge">{{ t('去充值') }}</RouterLink>
         </p>
         <div class="photo-actions">
-          <button v-if="needsCheck || outcomeUnknown" class="photo-cta photo-submit" type="button" :disabled="checking || busy" @click="checkOriginal">
-            <NavIcon name="recovery"/>
-            {{ t(checking ? '正在核对歌词进度…' : '核对歌词进度') }}
-          </button>
-          <button v-else class="photo-cta photo-submit" type="submit" :disabled="!canEditPhotos || !photos.length">
-            <NavIcon name="music"/>
-            {{ t(busy ? '正在准备照片并编写歌词…' : '生成歌词') }}
-          </button>
+          <CreationActionBar class="photo-submit-bar" :fixed="!props.embedded" :note="needsCheck || outcomeUnknown ? t('先核对原请求，避免重复提交') : t('确认歌词后再生成音乐')">
+            <button v-if="needsCheck || outcomeUnknown" class="photo-cta photo-submit" type="button" :disabled="checking || busy" @click="checkOriginal">
+              <NavIcon name="recovery"/>
+              <span class="studio-desktop-label">{{ t(checking ? '正在核对歌词进度…' : '核对歌词进度') }}</span>
+              <span class="studio-mobile-label">{{ t(checking ? '核对中…' : '核对进度') }}</span>
+            </button>
+            <button v-else class="photo-cta photo-submit" type="submit" :disabled="!canEditPhotos || !photos.length">
+              <NavIcon name="music"/>
+              <span class="studio-desktop-label">{{ t(busy ? '正在准备照片并编写歌词…' : '生成歌词') }}</span>
+              <span class="studio-mobile-label">{{ t(busy ? '编写中…' : '生成歌词') }}</span>
+            </button>
+            <template #cost>
+              <small v-if="props.embedded && credits && credits.lyricsNextCost !== null && !needsCheck">{{ credits.lyricsNextCost===0?t('本次生成歌词免费'):t('本次生成消耗 {cost} 积分', { cost: credits.lyricsNextCost }) }}</small>
+              <CreditCostHint v-else-if="credits && credits.lyricsNextCost !== null && !needsCheck" :cost="credits.lyricsNextCost" :paid-cost="credits.lyricsCost" :balance="credits.balance" :busy="busy"/>
+            </template>
+          </CreationActionBar>
           <button v-if="outcomeUnknown" type="button" class="text-button" :disabled="busy || checking || !photos.length" @click="submit(true)">{{ t('另起一次编写') }}</button>
-          <small v-if="props.embedded && credits && credits.lyricsNextCost !== null && !needsCheck">{{ credits.lyricsNextCost===0?t('本次生成歌词免费'):t('本次生成消耗 {cost} 积分', { cost: credits.lyricsNextCost }) }}</small>
-          <CreditCostHint v-else-if="credits && credits.lyricsNextCost !== null && !needsCheck" :cost="credits.lyricsNextCost" :paid-cost="credits.lyricsCost" :balance="credits.balance" :busy="busy"/>
           <small v-if="busy && draftWorkId && !needsCheck" role="status">{{ t('正在编写歌词，必要时会自动补齐段落或切换模型。') }}</small>
           <small class="photo-privacy">{{ t('照片会发送给 AI 用于本次创作。分享作品时不会公开原图。') }}</small>
         </div>
@@ -566,6 +573,7 @@ onBeforeUnmount(() => {
 .photo-inspiration-options svg { flex:none; width:17px; height:17px; }
 .photo-fields .notice { margin:0; }
 .photo-actions { display:flex; flex-direction:column; align-items:center; gap:8px; margin-top:auto; padding-top:17px; }
+.photo-submit-bar { display:flex; flex-direction:column; align-items:center; gap:8px; width:100%; }
 .photo-submit { width:100%; min-height:52px; padding:10px 18px; font-size:20px; line-height:1.3; }
 .photo-actions small { color:var(--photo-muted); font-size:13px; text-align:center; }
 .photo-studio-embedded { padding:16px 0 8px; background:none; }
@@ -588,7 +596,10 @@ onBeforeUnmount(() => {
   .photo-upload-card,.photo-fields { border-radius:19px; }
   .photo-upload-card { padding:12px; }
   .photo-frame { padding:12px 15px 18px; border-radius:14px; }
-  .photo-stage { min-height:165px; }
+  .photo-stage { min-height:125px; }
+  .photo-previews { gap:10px; }
+  .photo-previews img { max-height:130px; object-fit:cover; }
+  .photo-example-strip { display:none; }
   .photo-collage { max-width:326px; }
   .photo-picker { margin-top:10px; }
   .photo-example-strip { margin-top:16px; padding-top:12px; }
@@ -597,6 +608,7 @@ onBeforeUnmount(() => {
   .photo-inspiration { margin-top:5px; }
   .photo-inspiration-options button { min-height:44px; }
   .photo-actions { padding-top:5px; }
+  .photo-actions .studio-submit-anchor { width:100%; }
 }
 @media(max-width:380px) {
   .photo-title-flourish { display:none; }
