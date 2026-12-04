@@ -2,7 +2,7 @@
   <modelVersion>4.0.0</modelVersion>
   <parent><groupId>com.qingfeng</groupId><artifactId>qingfeng-music-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
   <artifactId>qf-observability-agent</artifactId>
-  <properties><otel.version>1.57.0</otel.version></properties>
+  <properties><otel.version>1.67.0</otel.version></properties>
   <dependencyManagement><dependencies><dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-bom</artifactId><version>${otel.version}</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>
   <dependencies>
     <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-sdk-extension-autoconfigure-spi</artifactId><version>${otel.version}</version><scope>provided</scope></dependency>

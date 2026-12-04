@@ -15,7 +15,7 @@ class DiagnosticExtensionTest {
         var incoming=io.opentelemetry.api.trace.SpanContext.createFromRemoteParent("11111111111111111111111111111111","2222222222222222",
             io.opentelemetry.api.trace.TraceFlags.getDefault(),io.opentelemetry.api.trace.TraceState.builder().put("private","client-content").build());
         var parent=io.opentelemetry.api.trace.Span.wrap(incoming).storeInContext(io.opentelemetry.context.Context.root());
-        try(var provider=SdkTracerProvider.builder().setSampler(policy).build()) {
+        try(var provider=SdkTracerProvider.builder().setSampler(policy).addSpanProcessor(discard()).build()) {
             var tracer=provider.get("test");
             var anonymous=tracer.spanBuilder("anonymous").setParent(parent).setSpanKind(io.opentelemetry.api.trace.SpanKind.SERVER).startSpan();
             assertFalse(anonymous.isRecording());anonymous.end();
@@ -57,7 +57,7 @@ class DiagnosticExtensionTest {
         var plainReader=new Reader();var privateReader=new Reader();
         try(var plain=io.opentelemetry.sdk.metrics.SdkMeterProvider.builder().registerMetricReader(plainReader).build();
             var safe=DiagnosticExtension.configureMetrics(io.opentelemetry.sdk.metrics.SdkMeterProvider.builder()).registerMetricReader(privateReader).build();
-            var traces=SdkTracerProvider.builder().build()) {
+            var traces=SdkTracerProvider.builder().addSpanProcessor(discard()).build()) {
             var span=traces.get("test").spanBuilder("request").startSpan();
             try(var scope=span.makeCurrent()) {
                 plain.get("qingfeng.api").histogramBuilder("qingfeng.api.duration").setUnit("s").build().record(.01);
@@ -67,6 +67,14 @@ class DiagnosticExtensionTest {
             var points=privateReader.registration.collectAllMetrics().stream().flatMap(m->m.getHistogramData().getPoints().stream()).toList();
             assertEquals(1,points.size());assertEquals(1,points.get(0).getCount());assertTrue(points.get(0).getExemplars().isEmpty());
         }
+    }
+    /** SDK 1.67 returns a no-op tracer when no span processor is registered; keep the pipeline real. */
+    private static io.opentelemetry.sdk.trace.SpanProcessor discard(){
+        return SimpleSpanProcessor.create(new SpanExporter(){
+            public CompletableResultCode export(Collection<SpanData> spans){return CompletableResultCode.ofSuccess();}
+            public CompletableResultCode flush(){return CompletableResultCode.ofSuccess();}
+            public CompletableResultCode shutdown(){return CompletableResultCode.ofSuccess();}
+        });
     }
     private static final class Reader implements io.opentelemetry.sdk.metrics.export.MetricReader {
         io.opentelemetry.sdk.metrics.export.CollectionRegistration registration;

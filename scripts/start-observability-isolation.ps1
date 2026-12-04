@@ -38,10 +38,10 @@ foreach($owned in $previous){$process=Get-Process -Id $owned.id -ErrorAction Sil
 if($Build){Push-Location (Join-Path $root 'Qingfeng_AI_Music');try{& mvn -pl 'qf-server,qf-observability-agent' -am '-DskipTests' clean package;if($LASTEXITCODE -ne 0){throw 'Build failed'}}finally{Pop-Location}}
 $jar=Join-Path $root 'Qingfeng_AI_Music/qf-server/target/qf-server-0.1.0-SNAPSHOT.jar'
 $extension=Join-Path $root 'Qingfeng_AI_Music/qf-observability-agent/target/qf-observability-agent-0.1.0-SNAPSHOT.jar'
-$agent=Join-Path $root '.cache/observability/opentelemetry-javaagent-2.23.0.jar'
+$agent=Join-Path $root '.cache/observability/opentelemetry-javaagent-2.33.1.jar'
 if(!(Test-Path -LiteralPath $agent)){& (Join-Path $PSScriptRoot 'prepare-observability-agent.ps1') -Destination $agent | Out-Null}
 foreach($file in @($jar,$extension,$agent)){if(!(Test-Path -LiteralPath $file)){throw "Missing artifact $file"}}
-$expected='b23e5ab7f5fb4f58826c6d2c31ea637825c7190652a9d47d86692e37e615a0d5'
+$expected='e43a270df53c6f423e0ab157be9c27ccc01d5dc3232e162fe54777573db2f149'
 if((Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected){throw 'Agent checksum mismatch.'}
 $javaHomeLine=(& java -XshowSettings:properties -version 2>&1 | Select-String '^\s*java.home = ' | Select-Object -First 1).ToString()
 $toolchainHome=($javaHomeLine -replace '^\s*java.home = ','').Trim()
