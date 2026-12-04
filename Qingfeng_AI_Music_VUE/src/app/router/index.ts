@@ -30,6 +30,10 @@ export const router = createRouter({
       name: 'music-event',
       component: () => import('../../modules/music-events/EventPage.vue'),
       props: { event: newYorkSummit },
+    }, {
+      path: '/newyork/artists',
+      name: 'summit-artists',
+      component: () => import('../../modules/music-events/SummitArtistsPage.vue'),
     }] : []),
     { path: '/create', name: 'studio', component: () => import('../../modules/studio/pages/DraftStudioPage.vue') },
     { path: '/create/photo', name: 'photo-studio', component: () => import('../../modules/studio/pages/PhotoStudioPage.vue'),
