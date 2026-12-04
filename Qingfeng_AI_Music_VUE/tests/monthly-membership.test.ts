@@ -150,6 +150,26 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
   }
 })
 
+it('does not enable a new upgrade payment for an older server quote without an inclusive policy',async()=>{
+  const previous=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'showModal')
+  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.open=true}})
+  const offer={plan:'standard',amountMinor:1600,credits:200,monthlyMinor:2590,monthlyCredits:300,
+    periodRef:'period',fromPlan:'basic',endsAt:'2027-01-03T00:00:00Z'}
+  request.mockResolvedValueOnce({available:true,plan:'basic',paidUntil:offer.endsAt,upgrade:{available:true,offers:[offer],pending:false}})
+    .mockResolvedValueOnce({amountMinor:1600,baseAmountMinor:1600,taxMinor:0})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  try {
+    app.mount(root);await settle();root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click()
+    await settle();await settle()
+    expect(root.querySelector<HTMLButtonElement>('.upgrade-pay')?.disabled).toBe(true)
+    expect(request.mock.calls.some(c=>c[0]==='app/stripe/membership/upgrade')).toBe(false)
+  } finally {
+    app.unmount()
+    if(previous)Object.defineProperty(HTMLDialogElement.prototype,'showModal',previous)
+    else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal
+  }
+})
+
 it('shows the quoted monthly plans with actual member permissions and download charges', async () => {
   request.mockResolvedValue({ available: true, plans: [
     {code: 'basic', priceMinor: 1290, credits: 120},

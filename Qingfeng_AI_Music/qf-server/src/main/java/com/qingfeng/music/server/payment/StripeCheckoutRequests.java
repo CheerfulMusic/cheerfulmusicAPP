@@ -33,7 +33,7 @@ final class StripeCheckoutRequests {
 
     Map<String,String> find(String kind,String reference) {
         if(!installed())return null;
-        return db.query("SELECT request_json FROM stripe_checkout_request WHERE merchant=? AND environment=? AND kind=? AND reference_id=?",
+        var saved=db.query("SELECT request_json FROM stripe_checkout_request WHERE merchant=? AND environment=? AND kind=? AND reference_id=?",
             (r,n)->{
                 var node=json.readTree(r.getString(1));
                 if(!node.isObject())throw new IllegalStateException("Invalid checkout snapshot");
@@ -44,6 +44,11 @@ final class StripeCheckoutRequests {
                 }
                 if(!reference.equals(result.get("client_reference_id")))throw new IllegalStateException("Checkout snapshot identity mismatch");
                 return Map.copyOf(result);
-            },gateway.merchantId(),gateway.environment(),kind,reference).stream().findFirst().orElse(null);
+            },gateway.merchantId(),gateway.environment(),kind,reference);
+        if(!saved.isEmpty())return saved.get(0);
+        // A request belonging to another scope is never a legacy request to reconstruct.
+        Long other=db.queryForObject("SELECT COUNT(*) FROM stripe_checkout_request WHERE kind=? AND reference_id=?",Long.class,kind,reference);
+        if(other!=null&&other>0)throw new ResponseStatusException(HttpStatus.CONFLICT,"原订单需要核对，请联系客服 / Please contact support to verify the original checkout");
+        return null;
     }
 }

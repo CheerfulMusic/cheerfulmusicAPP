@@ -59,7 +59,8 @@ class StripeCheckoutRequestsTest {
         var two=new StripeCheckoutGateway(json,(m,p,f)->null,"acct_other12345678","whsec_fixture");
         var store=new StripeCheckoutRequests(db,one);
         store.save(StripeCheckoutRequests.MEMBERSHIP,"owner",one.membershipRequest("owner","price_one",1234,"card"));
-        assertNull(new StripeCheckoutRequests(db,two).find(StripeCheckoutRequests.MEMBERSHIP,"owner"));
+        assertEquals(409,assertThrows(org.springframework.web.server.ResponseStatusException.class,
+            ()->new StripeCheckoutRequests(db,two).find(StripeCheckoutRequests.MEMBERSHIP,"owner")).getStatusCode().value());
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->new StripeCheckoutRequests(database(false),one).requireInstalled());
     }
 }
