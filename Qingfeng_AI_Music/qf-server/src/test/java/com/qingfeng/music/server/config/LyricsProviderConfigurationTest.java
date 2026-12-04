@@ -4,6 +4,7 @@ import com.qingfeng.music.generation.application.port.MusicProvider;
 import com.qingfeng.music.infrastructure.provider.QwenLyricsWriter;
 import com.qingfeng.music.infrastructure.provider.OpenAiLyricsWriter;
 import com.qingfeng.music.lyrics.application.FallbackLyricsWriter;
+import com.qingfeng.music.lyrics.application.LyricsWriter;
 import com.qingfeng.music.server.web.publicapi.SystemInfoController;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
@@ -30,6 +31,9 @@ class LyricsProviderConfigurationTest {
         assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
     }
     private final LyricsCompositionConfiguration config = new LyricsCompositionConfiguration();
+    private LyricsWriter customWriter(MockEnvironment env) {
+        return config.customLyricsWriter(env, config.lyricsWriter(env));
+    }
 
     @Test void explicitOpenAiUsesItsOwnKeyAndInspirationKeepsItsQwenConfiguration() {
         var env = new MockEnvironment().withProperty("qingfeng.lyrics.provider", "OpenAI")
@@ -52,16 +56,16 @@ class LyricsProviderConfigurationTest {
             .withProperty("qingfeng.lyrics.photo.enabled", "true");
         var standard = config.lyricsWriter(env);
         assertSame(standard, config.quickLyricsWriter(env, standard));
-        assertEquals("OPENAI", config.customLyricsWriter(env).source());
+        assertEquals("OPENAI", customWriter(env).source());
         assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
 
         env.setProperty("qingfeng.lyrics.quick.gemini-primary-enabled", "true");
         assertEquals("GEMINI", config.quickLyricsWriter(env, standard).source());
-        assertEquals("OPENAI", config.customLyricsWriter(env).source());
+        assertEquals("OPENAI", customWriter(env).source());
         assertEquals("OPENAI", config.lyricsWriter(env).source());
 
         env.setProperty("qingfeng.lyrics.custom.gemini-primary-enabled", "true");
-        assertEquals("GEMINI", config.customLyricsWriter(env).source());
+        assertEquals("GEMINI", customWriter(env).source());
         assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
 
         env.setProperty("qingfeng.lyrics.photo.gemini-primary-enabled", "true");
@@ -70,7 +74,7 @@ class LyricsProviderConfigurationTest {
 
         env.setProperty("qingfeng.lyrics.quick.gemini-primary-enabled", "false");
         assertSame(standard, config.quickLyricsWriter(env, standard));
-        assertEquals("GEMINI", config.customLyricsWriter(env).source());
+        assertEquals("GEMINI", customWriter(env).source());
     }
 
     @Test void localGeminiRequiresLoopbackAndDisabledSharedWorkers() {
@@ -102,7 +106,7 @@ class LyricsProviderConfigurationTest {
             .withProperty("qingfeng.providers.qwen.api-key", "offline-qwen-key");
         env.setActiveProfiles("test");
         var system = new SystemInfoController(org.mockito.Mockito.mock(MusicProvider.class), env,
-            config.lyricsWriter(env), config.customLyricsWriter(env), config.lyricsWriter(env));
+            config.lyricsWriter(env), customWriter(env), config.lyricsWriter(env));
         assertFalse(system.info().capabilities().lyricsGeneration());
         assertTrue(system.info().capabilities().customLyricsGeneration());
         assertTrue(system.info().capabilities().lyricSelectionRewrite());
@@ -124,14 +128,33 @@ class LyricsProviderConfigurationTest {
         assertTrue(config.lyricsWriter(new MockEnvironment().withProperty("qingfeng.lyrics.provider", "qwen")
             .withProperty("qingfeng.providers.qwen.api-key", "offline-key")).isConfigured());
     }
+
+    @Test void seedFallbackUsesItsOwnCredentialsAndOneRouteForFullTextEntries() {
+        var env = new MockEnvironment()
+            .withProperty("qingfeng.lyrics.seed-fallback-enabled", "true")
+            .withProperty("qingfeng.lyrics.quick.gemini-primary-enabled", "true")
+            .withProperty("qingfeng.lyrics.custom.gemini-primary-enabled", "true")
+            .withProperty("OPENAI_API_KEY", "offline-openai")
+            .withProperty("ARK_API_KEY", "offline-domestic-ark");
+        assertThrows(IllegalArgumentException.class, () -> config.lyricsWriter(env));
+
+        env.setProperty("BYTEPLUS_API_KEY", "offline-byteplus");
+        var route = assertInstanceOf(FallbackLyricsWriter.class, config.lyricsWriter(env));
+        assertEquals("OPENAI", route.source());
+        assertSame(route, config.quickLyricsWriter(env, route));
+        assertSame(route, config.customLyricsWriter(env, route));
+
+        env.setProperty("qingfeng.lyrics.seed-primary-timeout-ms", "81000");
+        assertThrows(IllegalArgumentException.class, () -> config.lyricsWriter(env));
+    }
     @Test void customCreationUsesOpenAiWithQwenBackupIndependentOfSharedConfiguration() {
         var env = new MockEnvironment().withProperty("qingfeng.lyrics.provider", "qwen")
             .withProperty("qingfeng.lyrics.qwen-fallback-enabled", "false");
-        var custom = assertInstanceOf(FallbackLyricsWriter.class, config.customLyricsWriter(env));
+        var custom = assertInstanceOf(FallbackLyricsWriter.class, customWriter(env));
         assertEquals("OPENAI", custom.source());
         env.withProperty("qingfeng.providers.qwen.api-key", "offline-qwen-key");
-        assertTrue(config.customLyricsWriter(env).isConfigured());
-        assertTrue(config.customLyricsWriter(new MockEnvironment()
+        assertTrue(customWriter(env).isConfigured());
+        assertTrue(customWriter(new MockEnvironment()
             .withProperty("OPENAI_API_KEY", "offline-openai-key")).isConfigured());
         assertInstanceOf(QwenLyricsWriter.class, config.lyricsWriter(env));
     }

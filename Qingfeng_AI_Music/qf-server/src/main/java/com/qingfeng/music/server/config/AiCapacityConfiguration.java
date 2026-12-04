@@ -42,7 +42,8 @@ public class AiCapacityConfiguration {
 
     @Bean com.qingfeng.music.server.ai.SummitModelMetrics summitModelMetrics(JdbcTemplate db, MeterRegistry meters, Environment env) {
         return new com.qingfeng.music.server.ai.SummitModelMetrics(db,meters,
-            env.getProperty("qingfeng.ai.capacity.text.staged-enabled",Boolean.class,false),
+            env.getProperty("qingfeng.ai.capacity.text.staged-enabled",Boolean.class,false)
+                || env.getProperty("qingfeng.lyrics.seed-fallback-enabled",Boolean.class,false),
             env.getProperty("qingfeng.cover.automatic.provider-recovery",Boolean.class,false));
     }
 

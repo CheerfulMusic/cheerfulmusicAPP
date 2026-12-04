@@ -38,6 +38,7 @@ public final class LyricsCompositionService {
     public interface QueuedExecution {
         LyricsWriter writer();
         void guarded(Runnable mutation);
+        default void beforeDelivery() {}
     }
     @FunctionalInterface
     public interface QueuedComposition {
@@ -260,11 +261,14 @@ public final class LyricsCompositionService {
             }
             var revision=new LyricsApi.Revision(UUID.randomUUID().toString(),work,expectedVersion,draft.title().trim(),completed,
                 draft.source()==null?selectedWriter.source():draft.source(),false,Instant.now(),language,structure.templateId(),structure.chorusFirst(),structure.customSections());
-            guarded(execution, () -> requests.completeWithRevision(work,key,revision.id(),()->{
-                revisions.insert(revision);
-                var plan=photoPlan==null?draft.plan():photoPlan;
-                if(plans!=null&&plan!=null)plans.save(work,revision.id(),com.qingfeng.music.settings.CreativePlan.sourceHash(snapshot),plan);
-            }));return lyrics.get(owner,work,revision.id());
+            guarded(execution, () -> {
+                if(execution!=null)execution.beforeDelivery();
+                requests.completeWithRevision(work,key,revision.id(),()->{
+                    revisions.insert(revision);
+                    var plan=photoPlan==null?draft.plan():photoPlan;
+                    if(plans!=null&&plan!=null)plans.save(work,revision.id(),com.qingfeng.music.settings.CreativePlan.sourceHash(snapshot),plan);
+                });
+            });return lyrics.get(owner,work,revision.id());
         }catch(LyricsDispatchSignal signal){
             throw signal;
         }catch(RuntimeException error){
