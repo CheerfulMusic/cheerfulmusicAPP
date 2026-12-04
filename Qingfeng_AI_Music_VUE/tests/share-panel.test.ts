@@ -75,6 +75,7 @@ function harmonyMobileAgent(device: 'Phone' | 'Tablet') {
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
 const shareActions = () => document.querySelector('.international-share-actions')!
+const copyLinkButton = () => document.querySelector<HTMLButtonElement>('.international-share-link button')!
 const richCard = () => document.querySelector('.international-rich-share')!
 const cardImage = new Blob(['share card image'], { type: 'image/png' })
 function openPosterCustomization() {
@@ -216,7 +217,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(channel('wechat').textContent?.trim()).toBe('微信')
     expect(channel('wechat').hash).toBe('#wechat-friend-guide')
     expect(document.querySelector('.international-share-channels a[href$="#share-timeline"]')).toBeNull()
-    const copy = button('复制本曲链接', shareActions())
+    const copy = copyLinkButton()
     const url = new URL('/s/' + shortCode, location.origin).href
     expect(shareLink()?.value).toBe(url)
     let finish!: (data: string) => void
@@ -291,6 +292,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(writeText).not.toHaveBeenCalled()
     button('微信扫码发送歌曲卡片').click()
     await flush()
+    expect(document.querySelector<HTMLDetailsElement>('#wechat-friend-guide details')?.open).toBe(true)
     expect(document.querySelector('#wechat-friend-guide img')).not.toBeNull()
   })
   it('shares the listening page immediately while the image is pending and leaves a cancelled picker alone', async () => {
@@ -306,14 +308,27 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.qr).not.toHaveBeenCalled()
     expect(document.querySelector('#wechat-friend-guide')).toBeNull()
   })
-  it('shows the WeChat QR when mobile system sharing fails', async () => {
+  it('keeps WeChat copy and open actions visible and folds the QR when mobile system sharing fails', async () => {
     const share = vi.fn().mockRejectedValue(new Error('unavailable'))
-    vi.stubGlobal('navigator', { userAgent: 'Android', share })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, clipboard: { writeText } })
+    loadWechatClient()
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
     clickChannel('wechat'); await flush()
+
+    const guide = document.querySelector('#wechat-friend-guide')!
+    const qrDetails = guide.querySelector<HTMLDetailsElement>('details')!
     expect(share).toHaveBeenCalledOnce()
-    expect(document.querySelector('#wechat-friend-guide img')?.getAttribute('src')).toBe('data:image/png;base64,fixture')
+    expect(qrDetails.open).toBe(false)
+    const copyDraft = button('复制发送内容', guide)
+    expect(copyDraft.closest('details')).toBeNull()
+    expect(guide.querySelector('a[href="weixin://"]')?.closest('details')).toBeNull()
+    copyDraft.click(); await flush()
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('我的歌 · 公开艺名\n' + shareLink()?.value)
+    qrDetails.querySelector('summary')!.click()
+    expect(qrDetails.open).toBe(true)
+    expect(qrDetails.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,fixture')
     expect(mocks.createVideo).not.toHaveBeenCalled()
   })
 
@@ -650,7 +665,10 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(xPreview.textContent?.trim()).toBe(english ? 'Preview X player' : '预览 X 播放器')
     expect(xPreview.href).toBe(new URL('/song/' + token + '/x-player' + (english ? '?lang=en' : ''), location.origin).href)
     expect(shareLink()?.value).toBe(expectedUrl)
-    expect(button(english ? 'Copy Link' : '复制本曲链接', shareActions())).toBeDefined()
+    const copyLabel = english ? 'Copy Link' : '复制本曲链接'
+    expect(copyLinkButton().getAttribute('aria-label')).toBe(copyLabel)
+    expect(panel.querySelectorAll(`button[aria-label="${copyLabel}"]`)).toHaveLength(1)
+    expect(button(copyLabel, shareActions())).toBeUndefined()
     expect(button(english ? 'More Options' : '更多选项', shareActions())).toBeDefined()
 
     const preview = panel.querySelector<HTMLButtonElement>('.international-preview')!
@@ -783,7 +801,7 @@ describe('share panel system actions', () => {
     vi.stubGlobal('navigator', { clipboard: { writeText } })
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    button('Copy Link', shareActions()).click()
+    copyLinkButton().click()
     setLocale('zh-CN')
     finish(); await flush()
     expect(writeText).toHaveBeenCalledExactlyOnceWith(new URL('/song/' + token + '?lang=en', location.origin).href)
@@ -791,7 +809,7 @@ describe('share panel system actions', () => {
     expect(document.body.textContent).not.toContain('复制成功')
   })
 
-  it('shows download and explicit copy side by side when image-plus-link sharing is unavailable', async () => {
+  it('offers image download and the single link-bar copy when image-plus-link sharing is unavailable', async () => {
     const share = vi.fn()
     const canShare = vi.fn(() => false)
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('unavailable'))
@@ -807,13 +825,14 @@ describe('share panel system actions', () => {
     expect(download.href).toBe(image.src)
     expect(download.download).toBe('我的歌-share-card.png')
 
-    button('Copy song link', richCard()).click(); await flush()
+    expect(button('Copy song link', richCard())).toBeUndefined()
+    copyLinkButton().click(); await flush()
     expect(writeText).toHaveBeenCalledExactlyOnceWith(new URL('/s/' + shortCode + '?lang=en', location.origin).href)
-    expect(richCard().textContent).toContain('Copy successful')
-    button('Copy song link', richCard()).click(); await flush()
-    const input = richCard().querySelector<HTMLInputElement>('input')!
+    expect(document.body.textContent).toContain('Copy successful')
+    copyLinkButton().click(); await flush()
+    const input = shareLink()!
     expect(input.selectionEnd! - input.selectionStart!).toBe(input.value.length)
-    expect(richCard().textContent).toContain('Select the link and copy it manually.')
+    expect(document.body.textContent).toContain('Select the link and copy it manually.')
   })
 
   it('does not fall back to link-only sharing when the share sheet rejects the card', async () => {
@@ -827,7 +846,8 @@ describe('share panel system actions', () => {
     expect(writeText).not.toHaveBeenCalled()
     expect(button('Share card', richCard())).toBeUndefined()
     expect(richCard().querySelector('a[download]')).not.toBeNull()
-    expect(button('Copy song link', richCard())).toBeDefined()
+    expect(button('Copy song link', richCard())).toBeUndefined()
+    expect(copyLinkButton()).toBeDefined()
   })
 
   it('copies the public song link and opens Instagram Direct from the friends action', async () => {
@@ -838,7 +858,7 @@ describe('share panel system actions', () => {
     mount(); await flush()
 
     const direct = richCard().querySelector<HTMLAnchorElement>('a[href="https://www.instagram.com/direct/new/"]')!
-    expect(direct.textContent?.trim()).toBe('Send to IG friends')
+    expect(direct.textContent?.trim()).toBe('Copy link and open Instagram Direct')
     expect(direct.target).toBe('_blank')
     expect(clickAnchor(direct)).toBe(true)
     const url = new URL('/s/' + shortCode + '?lang=en', location.origin).href
@@ -882,7 +902,7 @@ describe('share panel system actions', () => {
     expect(richCard().querySelector<HTMLImageElement>('.international-share-card-image')?.src).toBe(imageUrl)
     expect(richCard().textContent).toContain('Link sticker')
     expect(richCard().textContent).not.toContain('Open Instagram')
-    button('Copy song link', richCard()).click(); await flush()
+    copyLinkButton().click(); await flush()
     expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
   })
 
