@@ -1,5 +1,7 @@
 # 订阅付款方式
 
+> 后续调整：新建 PayPal 订阅已改为现有商户直连。以下 Stripe PayPal 内容仅保留为历史方案，正式启用请以 [PayPal 直连月订阅](2026-12-04-paypal-direct-subscriptions.md) 为准。银行卡和 Apple Pay 仍走 Stripe，旧 Stripe PayPal 待付订单保留恢复及取消能力。
+
 ## 本次范围
 
 会员购买增加银行卡、Apple Pay、PayPal 三种选择；国际微信订阅暂缓。三档价格、积分、到期清零规则不变。PayPal 订阅按已确认方案通过 Stripe 处理，现有 PayPal 直连增量包订单继续沿用原流程。
