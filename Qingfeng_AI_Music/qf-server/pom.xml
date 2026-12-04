@@ -1,6 +1,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion><parent><groupId>com.qingfeng</groupId><artifactId>qingfeng-music-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent><artifactId>qf-server</artifactId><description>唯一启动模块与Web边界</description>
   <dependencies>
+    <dependency><groupId>com.google.zxing</groupId><artifactId>core</artifactId><version>3.5.4</version></dependency>
     <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-api</artifactId><version>1.57.0</version></dependency>
     <dependency><groupId>com.stripe</groupId><artifactId>stripe-java</artifactId><version>33.4.2</version></dependency>
     <dependency><groupId>com.googlecode.libphonenumber</groupId><artifactId>libphonenumber</artifactId><version>9.0.43</version></dependency>
@@ -22,6 +23,11 @@
       <resource><directory>../deploy/release-metadata</directory><filtering>true</filtering></resource>
       <resource><directory>${project.basedir}/../config</directory><includes><include>usage-limits.properties</include></includes></resource>
       <resource><directory>${project.basedir}/../../Qingfeng_AI_Music_VUE/dist</directory><targetPath>static</targetPath></resource>
+      <resource>
+        <directory>${project.basedir}/../../Qingfeng_AI_Music_VUE/public/brand</directory>
+        <includes><include>favicon-symbol-96.png</include></includes>
+        <targetPath>share-brand</targetPath>
+      </resource>
     </resources>
     <plugins>
       <plugin>
