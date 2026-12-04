@@ -22,3 +22,9 @@
 在 KIE 日志按每个原 task ID 核对模型、消费 credits 和终态。在 ACE Developer Console 核对 API 余额及运行账户的账单，使用原任务详情的 `price_usd` 区分在途预留、成功实扣和失败归零。对照本地创建请求、供应商最终回执、实际归档 WAV/MP3、客户积分流水及账单起止余额。列出失败、未知和退款，不把预估金额记作实际费用。[KIE 任务消费日志](https://kie.ai/logs)、[ACE Developer Console](https://acemusic.ai/developer/)、[ACE 任务回执](https://acemusic.ai/api-docs/get-task/)、[ACE 扣收说明](https://acemusic.ai/api-docs/billing/)
 
 记录每轮停止新增时刻、最后一个在途终态和剩余数。新受理数、各账号最终状态与逐单费用对平后，按变更前清单逐角色恢复额度、接单规则与维护入口，在两个源站验证健康、旧任务继续查询、已有作品和支付回调。使用运营面按[原回执人工复核](nginx/music-receipt-review.md)接管待查工单。确认供应商明确解除超长冷却后，值班 DBA 核对并仅解除该账户在 `generation_worker_lock` 中带 `rate-limit-manual` 的 `kie-health:<queue>` 或 `kie-health:reads:<queue>` 标志，保留其他账号、任务、账本和作品。按授权滚动加载相关 worker 的进程内状态。复原后检查新请求仅按批准配额恢复，并归档本轮收据。
+
+## 歌词账户的连续 60 秒配额
+
+所有共享同一供应商配额的 API 和 Worker 都须使用相同的 `qingfeng.ai.capacity.text.<provider>.account`。在批准的窗口关闭新创作入口，核对并排空已有歌词任务及外部请求，暂停这个账户的其他调用方。从最后一次实际出站起等满 61 秒，确认两台 API 和 Worker 均已加载本次版本，再开放模型发送。回切旧程序时重新执行同一排空步骤，保持真实满载关闭，直至窗口的共享发送控制器已接管。
+
+新版本对同一数据库账户的总请求、预留 token 和审校预留份额逐秒计量。跨自然分钟时，部分仍处于 60 秒窗口内的最早一秒也计入。通用模型回执按原发送秒订正。OpenAI 和 BytePlus 的总滚动额度默认保留请求的输出上限预留，低于预留的实际用量仍结算到账务；超额的实际回执会增加原发送秒的消耗。维护窗口核对两个项目的 reserve-output-limit 为 true。分阶段歌词维持原有的保守预留，遇到未确认发送继续占额。运营以真实项目的请求 ID、限流头、供应商 usage 及账单核定实际费用，遇到更严格的供应商窗口执行其退避要求。生产窗口应使用单一负载控制端，按出站的滚动窗口再次核对配额，并在达到目标后停止新增。
