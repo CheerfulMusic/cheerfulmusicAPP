@@ -51,16 +51,22 @@ final class LyricsHttpTransport {
 
     static LyricsWireJournal.Reply post(HttpClient client, URI endpoint, String key, String json, Duration maximum, String userAgent)
             throws IOException, InterruptedException {
+        return post(client,endpoint,key,json,maximum,userAgent,false);
+    }
+
+    static LyricsWireJournal.Reply post(HttpClient client, URI endpoint, String key, String json, Duration maximum,
+                                      String userAgent, boolean reportConnectTimeout) throws IOException, InterruptedException {
         if (maximum.isZero() || maximum.isNegative()) throw new java.net.http.HttpTimeoutException("Lyrics transport budget exhausted");
         long deadline = LyricsRequestBudget.deadline(
             com.qingfeng.music.common.concurrent.AgentRequestScope.timeout(maximum));
         var journal = AiModelUsage.lyricsJournal();
-        if (journal != null) return journal.exchange(endpoint,json,()->transmit(client,endpoint,key,json,deadline,userAgent,true));
-        return transmit(client,endpoint,key,json,deadline,userAgent,false);
+        if (journal != null) return journal.exchange(endpoint,json,()->transmit(client,endpoint,key,json,
+            LyricsRequestBudget.capDeadline(deadline),userAgent,true,reportConnectTimeout));
+        return transmit(client,endpoint,key,json,deadline,userAgent,false,reportConnectTimeout);
     }
 
     private static LyricsWireJournal.Reply transmit(HttpClient client, URI endpoint, String key, String json,
-                                                    long deadline, String userAgent, boolean journaled)
+                                                    long deadline, String userAgent, boolean journaled, boolean reportConnectTimeout)
             throws IOException, InterruptedException {
         for (int attempt = 0; ; attempt++) {
             com.qingfeng.music.common.concurrent.AgentRequestScope.check();
@@ -100,6 +106,8 @@ final class LyricsHttpTransport {
                 logFailure(endpoint, attempt, bodyStarted.get(), connectionFailure);
                 // Once the transport has requested the body, acceptance is uncertain even if reconnecting failed.
                 if (bodyStarted.get()) throw connectionFailure;
+                if (reportConnectTimeout && connectionFailure instanceof HttpConnectTimeoutException)
+                    throw new DomainException("LYRICS_PROVIDER_CONNECT_TIMEOUT","连接歌词服务超时，创作描述已保留。");
                 if (journaled || attempt != 0) throw connectFailed();
                 pauseBeforeRetry(deadline);
             } catch (IOException transportFailure) {
@@ -116,6 +124,10 @@ final class LyricsHttpTransport {
 
     static DomainException connectFailed() {
         return new DomainException("LYRICS_PROVIDER_CONNECT_FAILED", "暂时连不上歌词服务，创作描述已保留，可以稍后重试。");
+    }
+
+    static DomainException rateLimited() {
+        return new DomainException("AI_PROVIDER_RATE_LIMITED", "模型服务当前额度已满，请稍后重试。");
     }
 
     private static void logFailure(URI endpoint, int attempt, boolean bodyStarted, IOException failure) {

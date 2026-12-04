@@ -2,6 +2,7 @@ package com.qingfeng.music.lyrics.application;
 
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.common.concurrent.LyricsRequestBudget;
+import com.qingfeng.music.common.concurrent.AgentRequestScope;
 import com.qingfeng.music.work.api.WorkApi;
 import java.time.Duration;
 import java.util.Map;
@@ -15,29 +16,40 @@ public final class FallbackLyricsWriter implements LyricsWriter {
         "LYRICS_RESPONSE_INVALID", "LYRICS_RESPONSE_FORMAT", "LYRICS_RESPONSE_TRUNCATED", "LYRICS_STRUCTURE_MISMATCH");
     private static final Set<String> BEFORE_ACCEPTANCE_FAILURES = Set.of(
         "AI_PROVIDER_RATE_LIMITED", "LYRICS_PROVIDER_REJECTED", "LYRICS_PROVIDER_CONNECT_FAILED");
-    private static final Duration MINIMUM_BACKUP_TIME = Duration.ofSeconds(30);
+    public static final Duration MINIMUM_BACKUP_TIME = Duration.ofSeconds(30);
+    public static final Duration TOTAL_TIME = Duration.ofSeconds(110);
     private final LyricsWriter primary;
     private final LyricsWriter backup;
     private final boolean boundResponseBody;
     private final boolean beforeAcceptanceOnly;
+    private final Duration primaryTimeout;
 
     public FallbackLyricsWriter(LyricsWriter primary, LyricsWriter backup) {
         this(primary, backup, false);
     }
 
     public FallbackLyricsWriter(LyricsWriter primary, LyricsWriter backup, boolean boundResponseBody) {
-        this(primary,backup,boundResponseBody,false);
+        this(primary,backup,boundResponseBody,false,null);
     }
 
     public static FallbackLyricsWriter beforeAcceptance(LyricsWriter primary,LyricsWriter backup) {
-        return new FallbackLyricsWriter(primary,backup,true,true);
+        return new FallbackLyricsWriter(primary,backup,true,true,null);
     }
 
-    private FallbackLyricsWriter(LyricsWriter primary,LyricsWriter backup,boolean boundResponseBody,boolean beforeAcceptanceOnly) {
+    public static FallbackLyricsWriter onProviderCapacity(LyricsWriter primary, LyricsWriter backup, Duration primaryTimeout) {
+        if (primaryTimeout.isZero() || primaryTimeout.isNegative()
+                || primaryTimeout.compareTo(TOTAL_TIME.minus(MINIMUM_BACKUP_TIME)) > 0)
+            throw new IllegalArgumentException("Invalid primary lyric attempt budget");
+        return new FallbackLyricsWriter(primary,backup,true,false,primaryTimeout);
+    }
+
+    private FallbackLyricsWriter(LyricsWriter primary,LyricsWriter backup,boolean boundResponseBody,boolean beforeAcceptanceOnly,
+                                 Duration primaryTimeout) {
         this.beforeAcceptanceOnly = beforeAcceptanceOnly;
         this.primary = primary;
         this.backup = backup;
         this.boundResponseBody = boundResponseBody;
+        this.primaryTimeout = primaryTimeout;
     }
 
     @Override public boolean isConfigured() { return primary.isConfigured() || backup.isConfigured(); }
@@ -80,7 +92,8 @@ public final class FallbackLyricsWriter implements LyricsWriter {
     }
 
     private Draft attempt(Function<LyricsWriter,Draft> write,java.util.function.BooleanSupplier canSwitch) {
-        try (var ignored = LyricsRequestBudget.enter(Duration.ofSeconds(110), boundResponseBody)) {
+        try (var ignored = LyricsRequestBudget.enter(TOTAL_TIME, boundResponseBody)) {
+            if (primaryTimeout != null) return attemptWithProviderBudget(write);
             if (backup.isConfigured() && !primary.isConfigured()) return writeWithSource(backup, write);
             try {
                 return writeWithSource(primary, write);
@@ -97,12 +110,44 @@ public final class FallbackLyricsWriter implements LyricsWriter {
         }
     }
 
+    private Draft attemptWithProviderBudget(Function<LyricsWriter,Draft> write) {
+        AgentRequestScope.check();
+        try (var ignored = LyricsRequestBudget.enter(primaryTimeout, true)) {
+            return writeWithSource(primary, write);
+        } catch (DomainException primaryFailure) {
+            boolean timeout = "LYRICS_PROVIDER_TIMEOUT".equals(primaryFailure.code());
+            if (!(timeout || "LYRICS_PROVIDER_CONNECT_TIMEOUT".equals(primaryFailure.code())
+                    || "AI_PROVIDER_RATE_LIMITED".equals(primaryFailure.code()))
+                    || !backup.isConfigured() || !hasTimeForBackup()
+                    || !LyricsRequestBudget.claimTimeoutFallback()) throw primaryFailure;
+            LOG.log(System.Logger.Level.WARNING, "Switching lyric provider from {0} to {1}: {2}",
+                primary.source(), backup.source(), primaryFailure.code());
+            try {
+                return writeWithSource(backup, write);
+            } catch (DomainException backupFailure) {
+                if (timeout && "AI_PROVIDER_RATE_LIMITED".equals(backupFailure.code())) throw primaryFailure;
+                throw backupFailure;
+            }
+        }
+    }
+
+    public static boolean hasTimeForBackup() {
+        if (Thread.currentThread().isInterrupted() || !LyricsRequestBudget.hasRemaining(MINIMUM_BACKUP_TIME)) return false;
+        try {
+            return AgentRequestScope.timeout(MINIMUM_BACKUP_TIME).equals(MINIMUM_BACKUP_TIME);
+        } catch (DomainException expired) {
+            // Retain the primary failure's unknown-outcome classification after a dispatched timeout.
+            return false;
+        }
+    }
+
     static boolean beforeAcceptanceFailure(DomainException error) {
         return BEFORE_ACCEPTANCE_FAILURES.contains(error.code());
     }
 
     private Draft writeWithSource(LyricsWriter writer, Function<LyricsWriter, Draft> write) {
         var draft = write.apply(writer);
+        if (primaryTimeout != null) AgentRequestScope.check();
         if (boundResponseBody && !LyricsRequestBudget.hasRemaining(Duration.ZERO))
             throw new DomainException("LYRICS_PROVIDER_TIMEOUT", "等待歌词结果超时，请先查看原请求进度。");
         return draft.source() == null ? new Draft(draft.title(), draft.lyrics(), draft.plan(), writer.source()) : draft;

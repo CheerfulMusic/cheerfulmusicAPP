@@ -159,7 +159,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
             var prior=requests.find(job.scope(),job.requestKey()).orElseThrow();
             if ("QUEUED".equals(prior.status())) {
                 var exchange=staged.open(job);
-                try (var usage=AiModelUsage.open(exchange)) {
+                try (var budget=exchange.enterRequestBudget(); var usage=AiModelUsage.open(exchange)) {
                     composer.executeStaged(job.owner(),job.scope(),job.requestKey(),command,exchange);
                 }
             }
@@ -169,7 +169,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
                 case UNKNOWN -> staged.guarded(job,()->requests.unknown(job.scope(),job.requestKey(),"LYRICS_PROVIDER_NETWORK_ERROR"));
                 case RETRY, REVIEW -> {
                     staged.guarded(job,()->staged.restoreQueued(job));
-                    Stage next=staged.drafted(job) ? Stage.POLL : Stage.START;
+                    Stage next=stagedStage(job);
                     if (signal.reason()==com.qingfeng.music.lyrics.application.LyricsDispatchSignal.Reason.REVIEW)
                         return AiCapacityWorker.Completion.waitFor(next,signal.delay());
                     return AiCapacityWorker.Completion.requeue(next,signal.delay());
@@ -189,6 +189,11 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
         };
     }
 
+    private Stage stagedStage(Job job) {
+        if (job.stage()==Stage.VARIANT) return Stage.VARIANT;
+        return staged.drafted(job) ? Stage.POLL : Stage.START;
+    }
+
     @Override public void expired(Job job) {
         requests.failQueued(job.scope(), job.requestKey(), "AI_QUEUE_EXPIRED");
         if (staged!=null && staged.exists(job)) staged.closeHold(job);
@@ -201,7 +206,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
             if (java.util.Set.of("PENDING","QUEUED").contains(existing.status()) && !staged.unresolved(job)) {
                 staged.restoreQueued(job);
                 if (job.queueUntil().isAfter(java.time.Instant.now()))
-                    return Recovery.resume(staged.drafted(job) ? Stage.POLL : Stage.START);
+                    return Recovery.resume(stagedStage(job));
                 requests.failQueued(job.scope(),job.requestKey(),"AI_QUEUE_EXPIRED");
                 staged.closeHold(job);
                 return new Recovery(State.FAILED,null,"AI_QUEUE_EXPIRED");
