@@ -286,6 +286,29 @@ describe('Discover editorial layout with real content', () => {
     expect(wrapper.get('.discover-song img').attributes('src')).toContain('cover-23.webp')
   })
 
+  it.each([true, false])('uses only published vocal tracks in backend order (public entry: %s)', async publicEntry => {
+    mocks.editorial.mockResolvedValue({ 'discover.vocal': { enabled: true, version: 2, tracks: [
+      { ref: { source: 'UPLOADED', id: 'new-vocal', version: 0 }, title: '新真人歌曲', artist: '歌手', audio: '', cover: '', lyrics: '真人歌词' },
+      { ref: { source: 'SAMPLE', id: 'vocal-liu-lang-shi-ren', version: 0 }, title: '流浪诗人', artist: '', audio: '', cover: '' },
+    ] } })
+    mocks.shelves.mockResolvedValue(shelfData([], [song('legacy-vocal')]))
+    const wrapper = await open(publicEntry)
+    const section = wrapper.get('#discover-vocal')
+    expect(section.findAll('.track-title').map(row => row.text())).toEqual(['新真人歌曲', '流浪诗人'])
+    expect(section.text()).not.toContain('忽然下起雨')
+    expect(section.text()).not.toContain('待上线')
+    await section.get('.shelf-track-play').trigger('click')
+    expect(mocks.queue.mock.lastCall![0].map((track: PlayableTrack) => track.id)).toEqual(['new-vocal', 'vocal-liu-lang-shi-ren'])
+  })
+
+  it.each([true, false])('does not restore fixed or legacy vocals for an empty published slot (enabled: %s)', async enabled => {
+    mocks.editorial.mockResolvedValue({ 'discover.vocal': { enabled, version: 3, tracks: [] } })
+    mocks.shelves.mockResolvedValue(shelfData([], [song('legacy-vocal')]))
+    const wrapper = await open()
+    expect(wrapper.findAll('#discover-vocal .track-title')).toHaveLength(0)
+    expect(wrapper.find('#discover-vocal .shelf-track-upcoming').exists()).toBe(false)
+  })
+
   it('plays the four distinct vocal recordings and keeps the upcoming entry out of the queue and carousel logic', async () => {
     const ai = song('sole-route')
     ai.song.title = '唯一的航线'
@@ -294,12 +317,9 @@ describe('Discover editorial layout with real content', () => {
     const wrapper = await open()
     const section = wrapper.get('#discover-vocal')
     expect(section.findAll('.track-title').map(title => title.text())).toEqual([
-      '忽然下起雨', '流浪诗人', '明天再说', '走了那么远', '唯一的航线',
+      '忽然下起雨', '流浪诗人', '明天再说', '走了那么远',
     ])
-    const upcoming = section.get('li:last-child')
-    expect(upcoming.text()).toContain('待上线')
-    expect(upcoming.find('button').exists()).toBe(false)
-    expect(upcoming.get('img').attributes('src')).toContain('carousel-sea-stacks')
+    expect(section.find('.shelf-track-upcoming').exists()).toBe(false)
     expect(section.findAll('.shelf-track:not(.shelf-track-upcoming) img').map(image => image.attributes('src')?.split('/').at(-1))).toEqual([
       'hu-ran-xia-qi-yu.webp', 'liu-lang-shi-ren.webp', 'ming-tian-zai-shuo.webp', 'zou-le-na-me-yuan.webp',
     ])

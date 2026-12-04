@@ -9,6 +9,7 @@ import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.lyrics.application.CompositionRequests;
 import com.qingfeng.music.lyrics.application.LyricsCompositionService;
+import com.qingfeng.music.lyrics.application.FallbackLyricsWriter;
 import com.qingfeng.music.lyrics.application.LyricsWriter;
 import com.qingfeng.music.work.api.WorkApi;
 import java.net.URI;
@@ -182,6 +183,27 @@ class LyricsCreditsIntegrationTest {
         assertEquals("INSUFFICIENT_CREDITS",assertThrows(DomainException.class,
             ()->composer.compose(f.owner,f.work,0,UUID.randomUUID().toString(),"zh-CN")).code());
         assertEquals(1,writer.calls.get());
+    }
+
+    @Test void seedRecoveryCommitsOnlyOneRevisionAndDebitWhenTheRequestIsReplayed() {
+        var f=chargedFixture();
+        fund(f,20);
+        String key=UUID.randomUUID().toString();
+        var gpt=new RecordingWriter();
+        gpt.failure=new DomainException("LYRICS_PROVIDER_TIMEOUT","offline dispatched timeout");
+        var seed=new RecordingWriter() { @Override public String source() { return "BYTEPLUS"; } };
+        writer.delegate=FallbackLyricsWriter.onProviderCapacity(gpt,seed,java.time.Duration.ofSeconds(30));
+
+        var revision=composer.compose(f.owner,f.work,0,key,"zh-CN");
+        assertEquals("BYTEPLUS",revision.source());
+        assertEquals(revision.id(),composer.compose(f.owner,f.work,0,key,"zh-CN").id());
+        assertEquals(1,gpt.calls.get());
+        assertEquals(1,seed.calls.get());
+        assertEquals(1,lyrics.list(f.owner,f.work).size());
+        assertEquals(20-LYRICS_COST,credits.balance(f.owner));
+        assertEquals(1,consumptions(f.owner).size());
+        assertEquals("SUCCEEDED",consumptions(f.owner).get(0).status());
+        assertEquals(0,consumptions(f.owner).get(0).refunded());
     }
 
     @Test void sufficientCreditsChargeExactlyOnceOnSuccess(){

@@ -104,6 +104,8 @@ FEATURE_MIGRATION_SHA256 = {
     "V73__summit_creator_certificates.sql": "f9605aa39521593f0e9e41f89691378e029c7e0a6370b1c5b00c85c9e6ac805c",
     "V74__summit_panda_inventory.sql": "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8",
     "V75__stripe_membership_payment.sql": "4dfd6dc161c3975171b7854d3ae3e6c9f2fd74d2cd33449437ed2bb830b288cf",
+    "V78__paypal_direct_memberships.sql": "5f5a0fb6d68ac62dfa58af70b5551eb93c2734cdc0894ff5fc4b1a73d5c3c386",
+    "V77__membership_checkout_payment_method.sql": "898e29cc67dc75c6c452a40fadc69a844efdc7cf91f8f8a2098c3eb5b86c6328",
     "V76__stripe_membership_upgrades.sql": "cefed2ea5e33607c5158f0e2d02ed4a0f6e45fdeeeb997ac744fbf8e6aa94201",
     "V63__creation_quotes.sql": "a8d6432a538ef62b52c8e19f8610cd02926b1454d3c3c22ad50a344ee40c4fff",
     "V67__summit_model_calls.sql": "4c3dd0c1b39551869a13f0dd8c55da546f51b71e7821ccdab40aebfa304905f7",
@@ -111,6 +113,7 @@ FEATURE_MIGRATION_SHA256 = {
 
 # These resources are applied separately from the canonical Flyway history.
 DIAGNOSTIC_MODULE_MIGRATION = "db/observability/V1__diagnostic_control_metadata.sql"
+VOCAL_PLACEMENT_MODULE_MIGRATION = "db/operations/V11__vocal_placement.sql"
 MODULE_MIGRATION_SHA256 = {
     "db/distribution/V1__orders_and_payments.sql": "98980e694278ec106f809c71b762870f6726d6aea9d59c8e8ae7725d308c3091",
     "db/distribution/V2__operations_workbench.sql": "6dd5d672df3867d1d6b91a7ef45766f13a41a0d66265a2981c0b128e2c2ec38b",
@@ -132,6 +135,7 @@ MODULE_MIGRATION_SHA256 = {
     "db/operations/V8__employee_passwords.sql": "9adb8c1ac3a7b3d21781d6d28362fe00705b318f2aca6d237250caef10d0fe23",
     "db/operations/V9__summit_reward_permission.sql": "7ee6f9bd0f5daba4d5d29b01364a435ea1310cd6e2b69dfa5a4550ed4019b4d6",
     "db/operations/V10__user_entitlement_permissions.sql": "6501d78a0d00997c649688bf44d199526602cd12aa39b3d20d4309154c438aae",
+    VOCAL_PLACEMENT_MODULE_MIGRATION: "06e5e4ee3176a08da10a7145ba287b5964ec1e38cbd30d6f17dff9a80d337a40",
     DIAGNOSTIC_MODULE_MIGRATION: "664b4a951baacbc3fd97e23736cbbe671c4f3d6095de2fb6bf28049e139c08d0",
 }
 MODULE_MIGRATION_DIRS = ("db/distribution/", "db/operations/", "db/observability/")
@@ -142,7 +146,8 @@ USER_ENTITLEMENT_MODULE_MIGRATION = "db/operations/V10__user_entitlement_permiss
 ARTWORK_MODULE_MIGRATION = "db/distribution/V7__cover_sources.sql"
 WECHAT_QR_MODULE_MIGRATION = "db/distribution/V8__wechat_qr_checkout.sql"
 DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION = "db/distribution/V9__payment_financial_events.sql"
-PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION}
+PRE_VOCAL_PLACEMENT_MODULE_MIGRATIONS = frozenset(MODULE_MIGRATION_SHA256) - {VOCAL_PLACEMENT_MODULE_MIGRATION}
+PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS = PRE_VOCAL_PLACEMENT_MODULE_MIGRATIONS - {DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION}
 PRE_WECHAT_QR_MODULE_MIGRATIONS = PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS - {WECHAT_QR_MODULE_MIGRATION}
 PRE_ENTITLEMENT_MODULE_MIGRATIONS = PRE_WECHAT_QR_MODULE_MIGRATIONS - {USER_ENTITLEMENT_MODULE_MIGRATION}
 LEGACY_MODULE_MIGRATIONS = PRE_ENTITLEMENT_MODULE_MIGRATIONS - {
@@ -160,6 +165,7 @@ APPROVED_MODULE_MIGRATION_SETS = {
     PRE_ENTITLEMENT_MODULE_MIGRATIONS,
     PRE_WECHAT_QR_MODULE_MIGRATIONS,
     PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS,
+    PRE_VOCAL_PLACEMENT_MODULE_MIGRATIONS,
     frozenset(MODULE_MIGRATION_SHA256),
 }
 
@@ -270,6 +276,8 @@ def verify_migration_set(normalized):
         ("V74__summit_panda_inventory.sql", "summitPandaInventoryVersion"),
         ("V75__stripe_membership_payment.sql", "stripeMembershipPaymentVersion"),
         ("V76__stripe_membership_upgrades.sql", "stripeMembershipUpgradeVersion"),
+        ("V77__membership_checkout_payment_method.sql", "membershipPaymentMethodVersion"),
+        ("V78__paypal_direct_memberships.sql", "paypalMembershipVersion"),
     ):
         if name not in normalized:
             break

@@ -24,9 +24,14 @@ public final class MembershipPaymentFunding {
 
     /** The calling query aliases membership_period as p. */
     public String eligiblePeriodFilter() {
-        return installed() ? """
+        String filter=installed() ? """
              AND NOT EXISTS (SELECT 1 FROM stripe_membership_payment f
                  WHERE f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.unfunded=TRUE)
             """ : "";
+        boolean paypal=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) c->{
+            String name=c.getMetaData().storesUpperCaseIdentifiers()?"PAYPAL_MEMBERSHIP_PAYMENT":"paypal_membership_payment";
+            try(var rows=c.getMetaData().getTables(c.getCatalog(),null,name,new String[]{"TABLE"})){return rows.next();}
+        }));
+        return filter+(paypal?" AND NOT EXISTS (SELECT 1 FROM paypal_membership_payment f WHERE f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.unfunded=TRUE) ":"");
     }
 }

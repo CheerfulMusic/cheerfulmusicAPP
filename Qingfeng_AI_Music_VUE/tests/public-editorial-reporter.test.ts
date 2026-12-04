@@ -19,7 +19,7 @@ afterEach(()=>{window.history.replaceState({},'','/');vi.unstubAllGlobals();vi.r
 it.each([
   ['home','home.trending.mandopop'],['home','home.trending.electronic'],
   ['home','home.trending.global-pop'],['home','home.trending.hip-hop-rnb'],
-  ['discover','discover.featured'],['discover','discover.genre.jazz-soul'],
+  ['discover','discover.featured'],['discover','discover.vocal'],['discover','discover.genre.jazz-soul'],
   ['discover','discover.carousel'],['summit','summit.new-york'],
 ] as const)('reports the actual published %s version for %s without an invite',async(surface,key)=>{
   const send=channel(key)

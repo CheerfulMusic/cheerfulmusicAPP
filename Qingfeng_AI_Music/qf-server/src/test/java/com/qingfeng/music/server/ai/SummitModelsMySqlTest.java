@@ -1,5 +1,7 @@
 package com.qingfeng.music.server.ai;
 
+import com.qingfeng.music.common.concurrent.AgentRequestScope;
+import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.cover.application.CoverImageProvider;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Job;
@@ -14,6 +16,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,6 +27,8 @@ import java.util.concurrent.Executors;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -40,6 +45,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class SummitModelsMySqlTest {
     private static final URI GPT = URI.create("https://api.openai.com/v1/responses");
     private static final URI GEMINI = URI.create("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+    private static final URI SEED = URI.create("https://ark.ap-southeast.bytepluses.com/api/v3/chat/completions");
+    private static final String DRAFT = "{\"model\":\"model\",\"max_tokens\":8}";
+    private static final String REVIEW = "{\"model\":\"model\",\"max_tokens\":10}";
+    private static final LyricsWireJournal.Reply SAVED = new LyricsWireJournal.Reply(200,
+        "{\"usage\":{\"total_tokens\":3}}","offline-provider-receipt",null);
     private HikariDataSource pool;
     private JdbcTemplate db;
     private DataSourceTransactionManager manager;
@@ -99,9 +109,17 @@ class SummitModelsMySqlTest {
         return node(account,primaryBudget,backupBudget,db,manager);
     }
     private SummitLyrics node(String account,int primaryBudget,int backupBudget,JdbcTemplate jdbc,DataSourceTransactionManager transactions) {
+        return node(account,primaryBudget,backupBudget,jdbc,transactions,false,"model");
+    }
+    private SummitLyrics seedNode(String account,int primaryBudget,int backupBudget) {
+        return node(account,primaryBudget,backupBudget,db,manager,true,"model");
+    }
+    private SummitLyrics node(String account,int primaryBudget,int backupBudget,JdbcTemplate jdbc,
+                              DataSourceTransactionManager transactions,boolean seed,String primaryModel) {
         var env=new StandardEnvironment();
         var props=new HashMap<String,Object>();
-        for (String name : new String[]{"openai","gemini"}) {
+        String backup=seed ? "byteplus" : "gemini";
+        for (String name : new String[]{"openai",backup}) {
             String prefix="qingfeng.ai.capacity.text."+name+".";
             props.put(prefix+"account",account+name);
             props.put(prefix+"daily-tokens","openai".equals(name)?primaryBudget:backupBudget);
@@ -111,9 +129,13 @@ class SummitModelsMySqlTest {
         }
         env.getPropertySources().addFirst(new MapPropertySource("isolated budgets",props));
         // The journal is a storage boundary. No provider credential, transport or completion is needed.
-        var a=new SummitLyrics.Route("openai","model",GPT,new OpenAiLyricsWriter("","model"),100,40);
-        var b=new SummitLyrics.Route("gemini","model",GEMINI,new GeminiLyricsWriter("","model"),100,40);
-        return new SummitLyrics(jdbc,transactions,new AiTextQuota(jdbc,new TransactionTemplate(transactions),env),a,b,0,3,true);
+        var a=new SummitLyrics.Route("openai",primaryModel,GPT,new OpenAiLyricsWriter("",primaryModel),100,40);
+        var b=new SummitLyrics.Route(backup,"model",seed ? SEED : GEMINI,
+            seed ? new com.qingfeng.music.infrastructure.provider.BytePlusLyricsWriter("","model") : new GeminiLyricsWriter("","model"),
+            100,40);
+        return new SummitLyrics(jdbc,transactions,new AiTextQuota(jdbc,new TransactionTemplate(transactions),env),a,b,0,3,true,
+            seed ? Duration.ofSeconds(30) : null, "model".equals(primaryModel) ? java.util.List.of()
+                : java.util.List.of(new SummitLyrics.Route("openai","model",GPT,new OpenAiLyricsWriter("","model"),100,40)));
     }
     private long sum(String query,Object... args) { return db.queryForObject(query,Long.class,args); }
     private String provider(Job job) { return db.queryForObject("SELECT provider FROM summit_lyric_run WHERE job_id=?",String.class,job.id()); }
@@ -276,6 +298,153 @@ class SummitModelsMySqlTest {
         assertEquals(LyricsDispatchSignal.Reason.UNKNOWN,assertThrows(LyricsDispatchSignal.class,
             ()->next.exchange(GPT,request,()->fail("the first attempt may already have reached the provider"))).reason());
         assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND state='SENDING'",job.id()));
+    }
+
+    @Test void timedOutGptCallRemainsUnknownAfterSeedTakesOver() throws Exception {
+        String account=id();
+        var service=seedNode(account,500,500);
+        var job=leased();
+        var primary=service.open(job);
+        assertEquals("openai",provider(job));
+        assertEquals(LyricsDispatchSignal.Reason.RETRY,assertThrows(LyricsDispatchSignal.class,
+            ()->primary.exchange(GPT,DRAFT,()->{throw new HttpTimeoutException("offline primary timeout");})).reason());
+        assertEquals("byteplus",provider(job));
+        assertFalse(service.unresolved(job),"Only unresolved calls for the selected provider affect recovery");
+        assertFalse(service.drafted(job));
+        String attempt=db.queryForObject("SELECT attempt_key FROM summit_lyric_call WHERE job_id=? AND provider='openai'",
+            String.class,job.id());
+        var late=new SummitLyrics.Dispatch(attempt,null,null,null,0,account+"openai");
+        assertEquals(LyricsDispatchSignal.Reason.STALE,assertThrows(LyricsDispatchSignal.class,
+            ()->primary.saveReceipt(0,late,SAVED.body(),"late-primary-reply")).reason());
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE attempt_key=? AND state='UNKNOWN'",attempt));
+        long primaryEstimate=sum("SELECT reserved_tokens FROM summit_lyric_call WHERE attempt_key=?",attempt);
+        assertEquals(primaryEstimate,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",
+            account+"openai"));
+
+        var next=replaceLease(job);
+        var seed=service.open(next);
+        assertEquals(LyricsDispatchSignal.Reason.REVIEW,assertThrows(LyricsDispatchSignal.class,
+            ()->seed.exchange(SEED,DRAFT,()->SAVED)).reason());
+        var complete=service.open(replaceLease(next));
+        assertEquals(SAVED,complete.exchange(SEED,DRAFT,()->fail("Seed should replay its own draft")));
+        assertEquals(SAVED,complete.exchange(SEED,REVIEW,()->SAVED));
+        db.update("UPDATE lyrics_composition_request SET status='SUCCEEDED' WHERE work_id=?",job.scope());
+        var settled=queue.find(Lane.LYRICS,job.owner(),job.scope(),job.requestKey()).orElseThrow();
+        service.guarded(settled,()->service.closeHold(settled));
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND provider='openai' AND state='UNKNOWN'",job.id()));
+        assertEquals(2,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND provider='byteplus' AND state='SAVED'",job.id()));
+        assertEquals(6,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",account+"byteplus"));
+        assertEquals(0,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND response_body IS NOT NULL",job.id()));
+    }
+
+    @Test void aReview429KeepsItsOwnReceiptAndDoesNotResumeGptWhenSeedQuotaIsTemporarilyFull() throws Exception {
+        String account=id();
+        var service=seedNode(account,500,50);
+        var job=leased();
+        assertEquals(LyricsDispatchSignal.Reason.REVIEW,assertThrows(LyricsDispatchSignal.class,
+            ()->service.open(job).exchange(GPT,DRAFT,()->SAVED)).reason());
+        var resumed=service.open(job);
+        assertEquals(SAVED,resumed.exchange(GPT,DRAFT,()->fail("Retain the staged GPT draft")));
+        assertEquals(LyricsDispatchSignal.Reason.RETRY,assertThrows(LyricsDispatchSignal.class,
+            ()->resumed.exchange(GPT,REVIEW,()->new LyricsWireJournal.Reply(429,"","openai-limited",Duration.ofSeconds(1)))).reason());
+        assertEquals("byteplus",provider(job));
+        assertFalse(service.drafted(job));
+        assertEquals(1,sum("""
+            SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND provider='openai' AND step_no=1
+              AND state='REJECTED' AND receipt_id='openai-limited' AND http_status=429
+            """,job.id()));
+        db.update("UPDATE summit_text_gate SET next_send_at=CURRENT_TIMESTAMP WHERE account_scope=?",account+"openai");
+        assertEquals(LyricsDispatchSignal.Reason.RETRY,assertThrows(LyricsDispatchSignal.class,()->service.open(job)).reason());
+        assertEquals("byteplus",provider(job));
+        var recovered=seedNode(account,500,500).open(replaceLease(job));
+        assertEquals(LyricsDispatchSignal.Reason.REVIEW,assertThrows(LyricsDispatchSignal.class,
+            ()->recovered.exchange(SEED,DRAFT,()->SAVED)).reason());
+        assertEquals(2,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND step_no=0 AND state='SAVED'",job.id()));
+    }
+
+    @Test void seedSelectionPreservesSharedDailyAndReviewCallLimits() throws Exception {
+        var onlySeed=seedNode(id(),60,500);
+        var first=leased();
+        onlySeed.open(first);
+        assertEquals("byteplus",provider(first));
+
+        var capped=seedNode(id(),110,500);
+        var job=leased();
+        assertEquals(LyricsDispatchSignal.Reason.REVIEW,assertThrows(LyricsDispatchSignal.class,
+            ()->capped.open(job).exchange(GPT,DRAFT,()->SAVED)).reason());
+        var session=capped.open(job);
+        session.exchange(GPT,DRAFT,()->fail("Replay the already saved GPT draft"));
+        assertEquals(LyricsDispatchSignal.Reason.RETRY,assertThrows(LyricsDispatchSignal.class,
+            ()->session.exchange(GPT,REVIEW.replace("10","160"),()->fail("Blocked by the local GPT quota"))).reason());
+        assertEquals("byteplus",provider(job));
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=?",job.id()));
+    }
+
+    @Test void stagedBudgetsCountFromTheFirstSendAndNearExpiryNeverStartsSeed() throws Exception {
+        var service=seedNode(id(),500,500);
+        var original=leased();
+        assertEquals(LyricsDispatchSignal.Reason.REVIEW,assertThrows(LyricsDispatchSignal.class,
+            ()->service.open(original).exchange(GPT,DRAFT,()->SAVED)).reason());
+        db.update("UPDATE summit_lyric_call SET sent_at=TIMESTAMPADD(SECOND,-35,CURRENT_TIMESTAMP(6)) WHERE job_id=?",original.id());
+        var job=replaceLease(original);
+        var session=service.open(job);
+        session.exchange(GPT,DRAFT,()->fail("The local budget must still allow replay of known content"));
+        assertEquals(LyricsDispatchSignal.Reason.RETRY,assertThrows(LyricsDispatchSignal.class,
+            ()->session.exchange(GPT,REVIEW,()->fail("GPT does not get a fresh 30 seconds during review"))).reason());
+        assertEquals("byteplus",provider(job));
+
+        var expiring=leased();
+        db.update("UPDATE ai_capacity_job SET queue_until=TIMESTAMPADD(SECOND,20,CURRENT_TIMESTAMP(6)) WHERE id=?",expiring.id());
+        var nearExpiry=replaceLease(expiring);
+        var timed=service.open(nearExpiry);
+        assertEquals(LyricsDispatchSignal.Reason.UNKNOWN,assertThrows(LyricsDispatchSignal.class,
+            ()->timed.exchange(GPT,DRAFT,()->{throw new HttpTimeoutException("total budget too short");})).reason());
+        assertEquals("openai",provider(nearExpiry));
+        assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND state='UNKNOWN'",nearExpiry.id()));
+    }
+
+    @Test void fixedModelUpgradePreservesPinnedDraftsFromThePreviousModel() throws Exception {
+        String account=id();
+        var previous=node(account,500,500);
+        var inFlight=leased();
+        assertEquals(LyricsDispatchSignal.Reason.REVIEW,assertThrows(LyricsDispatchSignal.class,
+            ()->previous.open(inFlight).exchange(GPT,DRAFT,()->SAVED)).reason());
+        db.update("UPDATE summit_lyric_call SET sent_at=TIMESTAMPADD(SECOND,-150,CURRENT_TIMESTAMP(6)) WHERE job_id=?",
+            inFlight.id());
+        var newNode=node(account,500,500,db,manager,true,"new-model");
+        var resumed=newNode.open(replaceLease(inFlight));
+        assertNull(resumed.enterRequestBudget());
+        assertEquals(SAVED,resumed.exchange(GPT,DRAFT,()->fail("Previous model response should replay unchanged")));
+        assertEquals(SAVED,resumed.exchange(GPT,REVIEW,()->SAVED));
+        assertEquals(2,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND model_name='model'",inFlight.id()));
+        var fresh=leased();
+        newNode.open(fresh);
+        assertEquals("new-model",db.queryForObject("SELECT model_name FROM summit_lyric_run WHERE job_id=?",String.class,fresh.id()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans={false,true})
+    void cancelledParentCannotChangeTheStagedProvider(boolean upstream429) {
+        var service=seedNode(id(),500,500);
+        var job=leased();
+        var session=service.open(job);
+        try(var cancellation=new AgentRequestScope(Duration.ofSeconds(90),2048).enter()) {
+            LyricsWireJournal.Transmission network=()->{
+                cancellation.cancel();
+                if (upstream429) return new LyricsWireJournal.Reply(429,"","known-rejection",null);
+                throw new HttpTimeoutException("cancelled parent");
+            };
+            if (upstream429) {
+                assertEquals("AGENT_DEADLINE_EXCEEDED",assertThrows(DomainException.class,
+                    ()->session.exchange(GPT,DRAFT,network)).code());
+            } else {
+                assertEquals(LyricsDispatchSignal.Reason.UNKNOWN,assertThrows(LyricsDispatchSignal.class,
+                    ()->session.exchange(GPT,DRAFT,network)).reason());
+            }
+        }
+        assertEquals("openai",provider(job));
+        assertEquals(upstream429?"REJECTED":"UNKNOWN",
+            db.queryForObject("SELECT state FROM summit_lyric_call WHERE job_id=?",String.class,job.id()));
     }
 
     @Test void confirmedUnsentCanChangeAccountsWhileSavedReviewStaysPinned() {

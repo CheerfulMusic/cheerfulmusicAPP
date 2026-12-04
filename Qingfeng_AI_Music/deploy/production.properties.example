@@ -48,7 +48,19 @@ qingfeng.cover.directory=/var/lib/qingfeng-music/covers
 # Reliability components: opt-in after V34-V37 migrations and private infrastructure validation.
 qingfeng.redis.enabled=false
 qingfeng.agent.admission.mode=db
-# Qwen timeout fallback for text lyrics and Agent planning. Disable and reload the service to roll back.
+# Full-song text lyrics prefer GPT-6.2 Sol. The Seed fallback is opt-in.
+# qingfeng.lyrics.openai.model=gpt-6.2-sol
+# qingfeng.lyrics.seed-fallback-enabled=false
+# qingfeng.lyrics.seed-primary-timeout-ms=30000
+# The BytePlus API key comes from private qingfeng.providers.byteplus.api-key or BYTEPLUS_API_KEY.
+# qingfeng.providers.byteplus.model=seed-2-0-pro-260328
+# qingfeng.providers.byteplus.proxy-url=http://127.0.0.1:3128
+# qingfeng.ai.capacity.text.byteplus.account=byteplus
+# Set byteplus rpm, tpm, daily-tokens and daily-requests under qingfeng.ai.capacity.text to the project limits.
+# When disabling the fallback, keep staged-enabled=true and the same BytePlus key, model and
+# quota account until in-flight Seed requests finish.
+#
+# Legacy Qwen timeout fallback for text lyrics and Agent planning. Disable and reload the service to roll back.
 # The Ark API key comes from private qingfeng.providers.ark.api-key or ARK_API_KEY.
 # qingfeng.providers.ark.qwen-timeout-fallback-enabled=false
 # qingfeng.providers.ark.text-base-url=https://ark.cn-beijing.volces.com/api/v3

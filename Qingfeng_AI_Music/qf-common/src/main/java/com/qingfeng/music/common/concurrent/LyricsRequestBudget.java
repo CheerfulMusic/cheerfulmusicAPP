@@ -55,6 +55,12 @@ public final class LyricsRequestBudget implements AutoCloseable {
         return current != null && current.deadline - now <= nanos ? current.deadline : now + nanos;
     }
 
+    /** A durable caller may add a provider deadline after constructing the transport callback. */
+    public static long capDeadline(long deadline) {
+        var current = CURRENT.get();
+        return current != null && current.deadline - deadline < 0 ? current.deadline : deadline;
+    }
+
     @Override public void close() {
         if (closed) return;
         if (CURRENT.get() != this) throw new IllegalStateException("Lyric budgets must close in their owning thread and scope order");

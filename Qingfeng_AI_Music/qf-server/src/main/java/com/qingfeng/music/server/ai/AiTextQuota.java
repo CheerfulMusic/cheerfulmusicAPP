@@ -66,10 +66,17 @@ public final class AiTextQuota implements AiModelUsage.Gate {
 
     Limits limits(String provider, URI endpoint) {
         String host = Objects.requireNonNull(endpoint.getHost()).toLowerCase(Locale.ROOT).replace('.', '-');
-        provider = environment.getProperty("qingfeng.ai.capacity.text.endpoint-groups." + host, provider);
+        if (!"byteplus".equals(provider)) {
+            provider = environment.getProperty("qingfeng.ai.capacity.text.endpoint-groups." + host, provider);
+            if ("byteplus".equals(provider))
+                throw new IllegalArgumentException("The BytePlus quota group is reserved for its own transport");
+        }
         String prefix = "qingfeng.ai.capacity.text." + provider + ".";
         String scope = environment.getProperty(prefix + "account", provider);
         if (!scope.matches("[a-zA-Z0-9_-]{1,70}")) throw new IllegalArgumentException("Invalid AI quota account");
+        if ("byteplus".equals(provider) && (scope.equalsIgnoreCase(environment.getProperty("qingfeng.ai.capacity.text.ark.account","ark"))
+                || scope.equalsIgnoreCase(environment.getProperty("qingfeng.ai.capacity.text.openai.account","openai"))))
+            throw new IllegalArgumentException("BytePlus requires an independent AI quota account");
         long requestsPerMinute = environment.getProperty(prefix + "rpm", Long.class, 60L);
         long tokensPerMinute = environment.getProperty(prefix + "tpm", Long.class, 1_000_000L);
         long tokensPerDay = environment.getProperty(prefix + "daily-tokens", Long.class, 100_000_000L);

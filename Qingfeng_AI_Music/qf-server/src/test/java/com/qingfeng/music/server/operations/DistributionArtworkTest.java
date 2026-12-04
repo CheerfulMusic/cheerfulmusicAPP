@@ -27,17 +27,24 @@ class DistributionArtworkTest {
         assertEquals(3000, result.attachment().width());
     }
 
-    @Test void downsizesLargeSquaresAndKeepsSmallOrUncroppedRectanglesAsDrafts() throws Exception {
+    @Test void normalizesLargeSmallAndNonSquareArtwork() throws Exception {
         var large = new BufferedImage(3200, 3200, BufferedImage.TYPE_INT_RGB);
         assertTrue(DistributionArtwork.inspect(DistributionArtwork.prepare(encode(large, "png"), null).bytes()).ready()); large.flush();
         var small = new BufferedImage(1024, 800, BufferedImage.TYPE_INT_ARGB);
         var result = DistributionArtwork.prepare(encode(small, "png"), new DistributionArtwork.Crop(0, 0, 800)); small.flush();
-        assertFalse(DistributionArtwork.inspect(result.bytes()).ready());
-        assertEquals(800, result.attachment().width());
+        assertTrue(DistributionArtwork.inspect(result.bytes()).ready());
+        assertEquals(3000, result.attachment().width());
         var decoded = ImageIO.read(new ByteArrayInputStream(result.bytes()));
         assertEquals(Color.WHITE.getRGB(), decoded.getRGB(0, 0)); decoded.flush();
-        var rectangle = new BufferedImage(3200, 3000, BufferedImage.TYPE_INT_RGB);
-        assertFalse(DistributionArtwork.inspect(DistributionArtwork.prepare(encode(rectangle, "png"), null).bytes()).ready()); rectangle.flush();
+        var rectangle = new BufferedImage(160, 320, BufferedImage.TYPE_INT_RGB);
+        var graphics = rectangle.createGraphics();
+        graphics.setColor(Color.RED); graphics.fillRect(0, 0, 160, 320);
+        graphics.setColor(Color.BLUE); graphics.fillRect(0, 80, 160, 160); graphics.dispose();
+        var centered = DistributionArtwork.prepare(encode(rectangle, "png"), null); rectangle.flush();
+        assertTrue(DistributionArtwork.inspect(centered.bytes()).ready());
+        var output = ImageIO.read(new ByteArrayInputStream(centered.bytes()));
+        assertTrue(new Color(output.getRGB(20, 20)).getBlue() > 240);
+        assertTrue(new Color(output.getRGB(2980, 2980)).getBlue() > 240); output.flush();
     }
 
     @Test void rejectsInvalidCropsFakeImagesAndOversizedInputs() throws Exception {

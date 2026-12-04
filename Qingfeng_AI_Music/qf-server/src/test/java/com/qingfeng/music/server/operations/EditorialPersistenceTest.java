@@ -37,7 +37,8 @@ class EditorialPersistenceTest {
     @BeforeEach void database() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:ops_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql"),
-                new ClassPathResource("db/operations/V2__carousel_banner_images.sql")).execute(source);
+                new ClassPathResource("db/operations/V2__carousel_banner_images.sql"),
+                new ClassPathResource("db/operations/V11__vocal_placement.sql")).execute(source);
         repository = new JdbcEditorialRepository(new JdbcTemplate(source),
                 new TransactionTemplate(new DataSourceTransactionManager(source)));
         available = true;
@@ -57,7 +58,7 @@ class EditorialPersistenceTest {
     }
 
     @Test void newlyPublicColumnsExposeOnlyTheirExplicitlyPublishedVersionIncludingItsCoverAndAudio() {
-        for (String key : List.of("discover.featured", "discover.genre.jazz-soul", "home.trending.mandopop",
+        for (String key : List.of("discover.vocal", "discover.featured", "discover.genre.jazz-soul", "home.trending.mandopop",
                 "home.trending.electronic", "home.trending.global-pop", "home.trending.hip-hop-rnb")) {
             String surface=key.startsWith("home.")?"home":"discover";
             UUID cover=service.uploadBanner("employee",new byte[]{1,2,3});

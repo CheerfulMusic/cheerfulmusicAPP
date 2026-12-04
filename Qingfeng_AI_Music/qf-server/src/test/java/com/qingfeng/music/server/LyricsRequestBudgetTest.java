@@ -10,6 +10,8 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -71,6 +73,66 @@ class LyricsRequestBudgetTest {
                 () -> new FallbackLyricsWriter(primary, backup).write(work, "zh-CN")).code());
         }
         verify(backup, never()).write(any(), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"LYRICS_PROVIDER_TIMEOUT","AI_PROVIDER_RATE_LIMITED"})
+    void providerCapacityUsesAChildDeadlineThenOneBackupInTheExistingRequest(String code) {
+        var primary=mock(LyricsWriter.class);
+        var backup=mock(LyricsWriter.class);
+        var work=mock(WorkApi.Work.class);
+        when(backup.isConfigured()).thenReturn(true);
+        when(backup.source()).thenReturn("BYTEPLUS");
+        var writer=FallbackLyricsWriter.onProviderCapacity(primary,backup,Duration.ofSeconds(30));
+        try(var budget=LyricsRequestBudget.enter(Duration.ofSeconds(75))) {
+            long total=LyricsRequestBudget.deadline(Duration.ofMinutes(3));
+            when(primary.write(work,"zh-CN")).thenAnswer(call->{
+                long child=LyricsRequestBudget.deadline(Duration.ofMinutes(3));
+                assertTrue(child <= System.nanoTime()+Duration.ofSeconds(30).toNanos());
+                assertTrue(child < total);
+                throw new DomainException(code,"primary failed");
+            });
+            when(backup.write(work,"zh-CN")).thenAnswer(call->{
+                assertEquals(total,LyricsRequestBudget.deadline(Duration.ofMinutes(3)));
+                return new LyricsWriter.Draft("title","lyrics");
+            });
+            assertEquals("BYTEPLUS",writer.write(work,"zh-CN").source());
+            assertEquals(code,assertThrows(DomainException.class,()->writer.write(work,"zh-CN")).code());
+        }
+        verify(backup,times(1)).write(work,"zh-CN");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"LYRICS_CONTENT_REJECTED","LYRICS_REQUEST_INTERRUPTED","LYRICS_PROVIDER_NETWORK_ERROR","LYRICS_PROVIDER_REJECTED"})
+    void capacityRouteDoesNotSwitchForNonCapacityFailures(String code) {
+        var primary=mock(LyricsWriter.class);
+        var backup=mock(LyricsWriter.class);
+        var work=mock(WorkApi.Work.class);
+        when(backup.isConfigured()).thenReturn(true);
+        when(primary.write(work,"zh-CN")).thenThrow(new DomainException(code,"terminal"));
+        var writer=FallbackLyricsWriter.onProviderCapacity(primary,backup,Duration.ofSeconds(30));
+        assertEquals(code,assertThrows(DomainException.class,()->writer.write(work,"zh-CN")).code());
+        verifyNoInteractions(backup);
+    }
+
+    @Test void cancellationAndRequestDeadlineStopFailover() {
+        var primary=mock(LyricsWriter.class);
+        var backup=mock(LyricsWriter.class);
+        var work=mock(WorkApi.Work.class);
+        when(backup.isConfigured()).thenReturn(true);
+        var writer=FallbackLyricsWriter.onProviderCapacity(primary,backup,Duration.ofSeconds(30));
+        try(var budget=LyricsRequestBudget.enter(Duration.ofSeconds(10))) {
+            when(primary.write(work,"zh-CN")).thenThrow(new DomainException("LYRICS_PROVIDER_TIMEOUT","timed out"));
+            assertEquals("LYRICS_PROVIDER_TIMEOUT",assertThrows(DomainException.class,()->writer.write(work,"zh-CN")).code());
+        }
+        try(var agent=new AgentRequestScope(Duration.ofSeconds(90),5000).enter()) {
+            doAnswer(call->{
+                agent.cancel();
+                throw new DomainException("LYRICS_PROVIDER_TIMEOUT","timed out after dispatch");
+            }).when(primary).write(work,"zh-CN");
+            assertEquals("LYRICS_PROVIDER_TIMEOUT",assertThrows(DomainException.class,()->writer.write(work,"zh-CN")).code());
+        }
+        verify(backup,never()).write(any(),anyString());
     }
 
     @Test void lyricBudgetDoesNotReplaceOrClearTheAgentCancellationScope() {

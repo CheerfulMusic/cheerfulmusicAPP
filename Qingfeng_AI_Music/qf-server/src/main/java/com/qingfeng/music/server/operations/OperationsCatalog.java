@@ -23,6 +23,11 @@ final class OperationsCatalog implements EditorialCatalog {
             "scenery-folk", "/media/explore-family-v1.webp",
             "hometown-electronic", "/media/explore-electronic-v1.jpg",
             "river-instrumental", "/media/explore-instrumental-v1.jpg");
+    private static final List<Track> VOCAL_TRACKS = List.of(
+            new Track(new TrackRef(Source.SAMPLE, "vocal-hu-ran-xia-qi-yu", 0), "忽然下起雨", "", "/media/recommendations/vocal-hu-ran-xia-qi-yu-b6f3f97e3182-preview-128.mp3", "/media/recommendations/vocal-hu-ran-xia-qi-yu-cover.webp", null, null, "华语流行"),
+            new Track(new TrackRef(Source.SAMPLE, "vocal-liu-lang-shi-ren", 0), "流浪诗人", "", "/media/recommendations/vocal-liu-lang-shi-ren-58376af9823c-preview-128.mp3", "/media/recommendations/vocal-liu-lang-shi-ren-cover.webp", null, null, "华语流行"),
+            new Track(new TrackRef(Source.SAMPLE, "vocal-ming-tian-zai-shuo", 0), "明天再说", "", "/media/recommendations/vocal-ming-tian-zai-shuo-5fb7dd7a316d-preview-128.mp3", "/media/recommendations/vocal-ming-tian-zai-shuo-cover.webp", null, null, "华语流行"),
+            new Track(new TrackRef(Source.SAMPLE, "vocal-zou-le-na-me-yuan", 0), "走了那么远", "", "/media/recommendations/vocal-zou-le-na-me-yuan-5ecdb2d00d7a-preview-128.mp3", "/media/recommendations/vocal-zou-le-na-me-yuan-cover.webp", null, null, "华语流行"));
     private static final List<Track> SUMMIT_TRACKS = List.of(
             summit("avenue-at-4-am", "Avenue at 4 AM", "Ace007"),
             summit("crosstown-at-three", "Crosstown at Three", "Ace007"),
@@ -70,6 +75,9 @@ final class OperationsCatalog implements EditorialCatalog {
                     || track.ref().id().contains(keyword) || track.artist().contains(keyword));
             return Stream.concat(originals, Stream.concat(uploaded, releases)).limit(60).toList();
         }
+        var vocals = VOCAL_TRACKS.stream().filter(track -> track.title().contains(keyword) || track.ref().id().contains(keyword));
+        if ("discover.vocal".equals(placement))
+            return Stream.concat(vocals, Stream.concat(uploaded, releases)).limit(60).toList();
         var samples = samples().filter(song -> song.title().toLowerCase(Locale.ROOT).contains(keyword)
                 || song.id().contains(keyword)).map(OperationsCatalog::sample);
         return Stream.concat(uploaded, Stream.concat(releases, samples)).limit(60).toList();
@@ -78,9 +86,9 @@ final class OperationsCatalog implements EditorialCatalog {
     @Override public Optional<Track> find(TrackRef ref) {
         if (ref.source() == Source.UPLOADED)
             return ref.version() == 0 ? uploads.flatMap(store -> store.find(ref.id())).map(EditorialUploads.Song::track) : Optional.empty();
-        if (ref.source() == Source.SAMPLE) return samples()
+        if (ref.source() == Source.SAMPLE) return VOCAL_TRACKS.stream().filter(track -> track.ref().id().equals(ref.id())).findFirst().or(() -> samples()
                 .filter(song -> song.id().equals(ref.id())).findFirst().or(() -> RecommendationSamples.playbackSong(ref.id()))
-                .map(OperationsCatalog::sample)
+                .map(OperationsCatalog::sample))
                 .or(() -> SUMMIT_TRACKS.stream().filter(track -> track.ref().id().equals(ref.id())).findFirst());
         return artists.findEditorialRelease(ref.id(), ref.version()).map(OperationsCatalog::release);
     }
@@ -99,7 +107,7 @@ final class OperationsCatalog implements EditorialCatalog {
 
     static List<Track> metricSamples() {
         return Stream.concat(Stream.concat(RecommendationSamples.playbackSongs(), ORIGINAL_SAMPLES.stream())
-                        .map(OperationsCatalog::sample), SUMMIT_TRACKS.stream())
+                        .map(OperationsCatalog::sample), Stream.concat(SUMMIT_TRACKS.stream(), VOCAL_TRACKS.stream()))
                 .collect(java.util.stream.Collectors.toMap(track -> track.ref().id(), track -> track,
                         (first, duplicate) -> first, java.util.LinkedHashMap::new))
                 .values().stream().toList();
@@ -131,14 +139,14 @@ final class OperationsCatalog implements EditorialCatalog {
 
     static String adminCover(TrackRef ref, String cover) {
         if (ref.source() != Source.SAMPLE || RecommendationOssRedirect.isSummitMediaPath(cover)) return cover;
-        if (!RecommendationOssRedirect.isSamplePath(sampleArtwork(ref.id(), cover))) return cover;
+        if (!ref.id().startsWith("vocal-") && !RecommendationOssRedirect.isSamplePath(sampleArtwork(ref.id(), cover))) return cover;
         return "/api/admin/catalog/samples/" + ref.id() + "/cover";
     }
 
     Optional<String> sampleCoverPath(String id) {
         return find(new TrackRef(Source.SAMPLE, id, 0))
                 .map(track -> sampleArtwork(id, track.cover()))
-                .filter(RecommendationOssRedirect::isSamplePath);
+                .filter(path -> RecommendationOssRedirect.isSamplePath(path) || VOCAL_TRACKS.stream().anyMatch(track -> track.cover().equals(path)));
     }
 
     private static String sampleArtwork(String id, String cover) {

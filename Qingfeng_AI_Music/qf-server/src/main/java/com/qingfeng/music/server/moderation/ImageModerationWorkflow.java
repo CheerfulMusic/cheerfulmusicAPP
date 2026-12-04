@@ -159,7 +159,8 @@ public class ImageModerationWorkflow {
         if (!enabled) return service.submit(owner, order, revision);
         return tx.execute(transaction -> {
             lockOwner(owner);
-            if (status(owner, order).stream().anyMatch(review ->
+            if (!DistributionService.OPERATOR_ARTWORK.equals(service.get(owner, order).draft().coverRights())
+                    && status(owner, order).stream().anyMatch(review ->
                     review.kind() == Kind.DISTRIBUTION_COVER && review.status() == Status.PENDING))
                 throw new DomainException("IMAGE_REVIEW_PENDING", "发行封面正在审核，审核通过后可提交发行。");
             return service.submit(owner, order, revision);

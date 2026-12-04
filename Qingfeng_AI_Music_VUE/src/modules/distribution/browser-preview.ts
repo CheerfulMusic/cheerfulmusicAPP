@@ -171,21 +171,27 @@ export const browserDistributionApi = {
     order.draft = { ...draft, aiUses: releaseAiUses(draft.aiUses), artistProfileUrls }
     order.revision++
   }),
-  submit: (id: string, revision: number) => edit(id, ({ order }) => {
+  submit: (id: string, revision: number) => edit(id, ({ order, files }) => {
     if (order.review === 'SUBMITTED' && order.revision === revision + 1) return
     editable(order, revision)
     const draft = order.draft
     if (draft.applicantGender !== 'male' && draft.applicantGender !== 'female')
       throw error('请选择申请人性别。', 'Select the applicant’s gender.')
     const required = [draft.title, draft.artist, draft.language, draft.genre, draft.applicant, draft.email, draft.country,
-      draft.rights, draft.coverRights, draft.recordingOwner, draft.compositionOwner]
+      draft.rights, draft.recordingOwner, draft.compositionOwner]
     if (required.some(value => !value.trim()) || draft.authorizationVersion !== catalog.authorizationVersion)
       throw error('请补全资料并确认发行授权。', 'Complete the details and confirm the authorization.')
     if (draft.hasArtistProfiles && !Object.values(draft.artistProfileUrls ?? {}).some(artistProfileLink))
       throw error('请至少填写一个艺人主页链接。', 'Enter at least one artist profile link.')
-    if ((draft.rights !== 'owned' || draft.coverRights === 'licensed') && !order.evidence)
+    const operator = !order.cover || !draft.coverRights || draft.coverRights === 'operator'
+    if ((draft.rights !== 'owned' || (!operator && draft.coverRights === 'licensed')) && !order.evidence)
       throw error('请添加授权证明。', 'Add proof of rights.')
-    order.draft = { ...draft, aiUses: releaseAiUses(draft.aiUses) }
+    if (operator) {
+      order.cover = null
+      delete files.COVER
+    }
+    order.draft = { ...draft, coverRights: operator ? 'operator' : draft.coverRights,
+      aiUses: releaseAiUses(operator ? [] : draft.aiUses) }
     order.review = 'SUBMITTED'
     order.revision++
     order.events.push({ type: 'SUBMITTED', at: new Date().toISOString() })
@@ -194,8 +200,9 @@ export const browserDistributionApi = {
     editable(order, revision)
     const types = ['image/jpeg', 'image/png']
     if (kind === 'EVIDENCE') types.push('application/pdf')
-    if (!types.includes(file.type) || !file.size || file.size > 5 * 1024 * 1024)
-      throw error('请选择支持的文件格式，大小须在 5 MB 以内。', 'Choose a supported file up to 5 MB.')
+    const maxMb = kind === 'COVER' ? 20 : 5
+    if (!types.includes(file.type) || !file.size || file.size > maxMb * 1024 * 1024)
+      throw error("请选择支持的文件格式，大小须在 " + maxMb + " MB 以内。", 'Choose a supported file up to ' + maxMb + ' MB.')
     files[kind] = file
     if (kind === 'COVER') order.cover = { name: file.name }
     else order.evidence = { name: file.name }
