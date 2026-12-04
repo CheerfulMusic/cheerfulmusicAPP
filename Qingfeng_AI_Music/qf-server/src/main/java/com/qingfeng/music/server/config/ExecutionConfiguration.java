@@ -69,12 +69,14 @@ public class ExecutionConfiguration {
             @Value("${qingfeng.generation.review-after-minutes:30}") long reviewMinutes,
             @Value("${qingfeng.generation.max-query-failures:6}") int queryFailures,
             @Value("${qingfeng.generation.max-in-flight:100}") int maxInFlight,
+            @Value("${qingfeng.generation.ace-max-in-flight:-1}") int aceMaxInFlight,
             @Value("${qingfeng.generation.poll-seconds:10}") long pollSeconds,
             @Value("${qingfeng.generation.archive-prefetch-workers:1}") int prefetchWorkers,
             @Value("${qingfeng.media.staging-directory:./data/staging}") String stagingDirectory) throws java.io.IOException {
         var worker = new GenerationWorker(repository, provider, downloader, archive, Clock.systemUTC(), Duration.ofMinutes(2), 5)
                 .withSectionEdits(edits).withSettings(settings).withCandidates(candidates).withAudioReferences(audioReferences)
                 .withRecoveryPolicy(Duration.ofMinutes(reviewMinutes), queryFailures).withConcurrencyLimit(maxInFlight)
+                .withAceConcurrencyLimit(aceMaxInFlight)
                 .withPollingInterval(Duration.ofSeconds(pollSeconds));
         if (prefetchWorkers != 0)
             worker.withArchiveReadAhead(new ArchiveReadAhead(java.nio.file.Path.of(stagingDirectory), prefetchWorkers));

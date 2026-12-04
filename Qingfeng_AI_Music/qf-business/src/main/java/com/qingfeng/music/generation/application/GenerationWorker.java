@@ -44,8 +44,16 @@ public final class GenerationWorker implements AutoCloseable {
     private Duration queryReviewAfter=Duration.ofMinutes(30);
     private int maxQueryFailures=6;
     private int maxInFlight=3;
+    private int aceMaxInFlight = -1;
     /** 0 仅暂停新提交，已受理任务仍可查询和归档。 */
     public GenerationWorker withConcurrencyLimit(int value){if(value<0)throw new IllegalArgumentException("音乐在途并发上限不能为负数");maxInFlight=value;return this;}
+    /** -1 uses the existing split. Zero pauses new ACE submissions. */
+    public GenerationWorker withAceConcurrencyLimit(int value) {
+        if (value < -1) throw new IllegalArgumentException("ACE 在途并发上限须为 -1 或非负整数");
+        aceMaxInFlight = value;
+        return this;
+    }
+
     public GenerationWorker withRecoveryPolicy(Duration reviewAfter,int failures){if(reviewAfter.isNegative()||reviewAfter.isZero()||failures<1)throw new IllegalArgumentException("恢复策略无效");queryReviewAfter=reviewAfter;maxQueryFailures=failures;return this;}
     public GenerationWorker withCandidates(AudioCandidates value){candidates=value;return this;}
     private com.qingfeng.music.settings.MusicSettings settings;
@@ -88,6 +96,9 @@ public final class GenerationWorker implements AutoCloseable {
             if (phase==ExecutionRepository.Phase.SUBMIT && cooling.contains(musicQueue)) continue;
             String queue = vocal ? MusicAccounts.vocalQueue(musicQueue) : musicQueue;
             int limit = maxInFlight / routes.size() + (index < maxInFlight % routes.size() ? 1 : 0);
+            if (maxInFlight > 0 && aceMaxInFlight >= 0 && MusicAccounts.ACE.equals(queue)) {
+                limit = aceMaxInFlight;
+            }
             if (cooling.contains(musicQueue)) limit=0;
             if (runOnce(phase,queue,limit,accounts.provider(musicQueue))) return true;
         }
