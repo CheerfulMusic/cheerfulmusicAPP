@@ -165,6 +165,11 @@ class PublicListeningCdnIntegrationTest {
                 var object=new OSSObject();var input=Files.newInputStream(path(inv.getArgument(1)));object.setObjectContent(input);
                 var response=mock(ResponseMessage.class);doAnswer(call->{input.close();return null;}).when(response).abort();object.setResponse(response);return object;
             });
+            when(oss.getObject(any(GetObjectRequest.class))).thenAnswer(inv->{
+                var request=(GetObjectRequest)inv.getArgument(0);
+                assertArrayEquals(new long[]{0,-1},request.getRange());
+                return oss.getObject(request.getBucketName(),request.getKey());
+            });
             when(oss.putObject(any(PutObjectRequest.class))).thenAnswer(inv->{var request=(PutObjectRequest)inv.getArgument(0);Path file=path(request.getKey());Files.createDirectories(file.getParent());Files.copy(request.getInputStream(),file,StandardCopyOption.REPLACE_EXISTING);return new PutObjectResult();});
         }catch(Exception failure){throw new IllegalStateException(failure);}}
         Path path(String key){Path file=root.resolve(key).normalize();if(!file.startsWith(root))throw new IllegalArgumentException();return file;}

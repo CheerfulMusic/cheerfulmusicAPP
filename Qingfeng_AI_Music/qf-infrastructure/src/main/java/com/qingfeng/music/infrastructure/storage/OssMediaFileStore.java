@@ -145,7 +145,8 @@ public final class OssMediaFileStore implements MediaFileStore {
     }
     @Override public InputStream openForPreview(String value)throws IOException{
         try {
-            var object=client.getObject(bucket,key(value));
+            var request=new GetObjectRequest(bucket,key(value));request.setRange(0,-1);
+            var object=client.getObject(request);
             return new FilterInputStream(object.getObjectContent()){
                 private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
                 @Override public void close()throws IOException{if(closed.compareAndSet(false,true))object.forcedClose();}

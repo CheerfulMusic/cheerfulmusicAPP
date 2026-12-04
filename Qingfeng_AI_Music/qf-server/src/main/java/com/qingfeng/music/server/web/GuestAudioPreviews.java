@@ -24,6 +24,7 @@ public final class GuestAudioPreviews implements AutoCloseable {
     private final OSS oss;
     private final String bucket;
     private final MediaCdnSigner cdn;
+    private final ListeningCdnWarmup cdnWarmup;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16), task -> { var t = new Thread(task, "guest-audio-preview"); t.setDaemon(true); return t; });
     private final ConcurrentHashMap<String, CompletableFuture<Path>> pending = new ConcurrentHashMap<>();
@@ -32,8 +33,11 @@ public final class GuestAudioPreviews implements AutoCloseable {
     private record CachedSize(long size, long until) {}
 
     public GuestAudioPreviews(Path root, String ffmpeg, OSS oss, String bucket, MediaCdnSigner cdn) {
+        this(root, ffmpeg, oss, bucket, cdn, null);
+    }
+    public GuestAudioPreviews(Path root, String ffmpeg, OSS oss, String bucket, MediaCdnSigner cdn, ListeningCdnWarmup cdnWarmup) {
         this.root = root.toAbsolutePath().normalize(); this.ffmpeg = ffmpeg;
-        this.oss = oss; this.bucket = bucket; this.cdn = cdn;
+        this.oss = oss; this.bucket = bucket; this.cdn = cdn; this.cdnWarmup = cdnWarmup;
     }
 
     public Content storedAudio(String storageKey) {
@@ -53,7 +57,9 @@ public final class GuestAudioPreviews implements AutoCloseable {
     }
 
     private java.io.InputStream openObject(String key, boolean preview) {
-        var object = oss.getObject(bucket, key);
+        var request = new com.aliyun.oss.model.GetObjectRequest(bucket, key);
+        if (preview) request.setRange(0, -1);
+        var object = preview ? oss.getObject(request) : oss.getObject(bucket, key);
         return new java.io.FilterInputStream(object.getObjectContent()) {
             private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
             @Override public void close() throws IOException {
@@ -86,7 +92,10 @@ public final class GuestAudioPreviews implements AutoCloseable {
     }
 
     /** Enqueue only: audio registration and its transaction never wait for encoding or OSS. */
-    public void warm(Content original) { prepare(cacheKey("archived", original), original); }
+    public void warm(Content original) {
+        String key = cacheKey("archived", original);
+        prepare(key, original).thenAccept(ignored -> { if (cdnWarmup != null && oss != null) cdnWarmup.warm(key); });
+    }
 
     private String cacheKey(String identity, Content original) {
         String stable = original.filename().matches("[0-9a-fA-F-]{36}\\.(?:mp3|wav)") ? original.filename() : identity;
@@ -119,6 +128,7 @@ public final class GuestAudioPreviews implements AutoCloseable {
     private void upload(String key, Path ready) throws IOException {
         if (!oss.doesObjectExist(bucket, PREFIX + key + ".mp3")) {
             var metadata = new ObjectMetadata(); metadata.setContentType("audio/mpeg");
+            metadata.setCacheControl("public, max-age=31536000, immutable");
             metadata.setContentLength(Files.size(ready)); metadata.setObjectAcl(CannedAccessControlList.Private);
             try (var input = Files.newInputStream(ready)) {
                 oss.putObject(new PutObjectRequest(bucket, PREFIX + key + ".mp3", input, metadata));
@@ -189,7 +199,10 @@ public final class GuestAudioPreviews implements AutoCloseable {
             return ready;
         } finally {
             finished.set(true);
-            if (process != null && process.isAlive()) process.destroyForcibly();
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(2, TimeUnit.SECONDS); // Windows must release the output before deleting it.
+            }
             if (source != null) try { source.close(); } catch (IOException ignored) { /* Release remote stream. */ }
             if (feeder != null) feeder.join(1000);
             Files.deleteIfExists(output); Files.deleteIfExists(directory);

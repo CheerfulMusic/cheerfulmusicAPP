@@ -60,11 +60,17 @@ public class StorageConfiguration {
         return new com.qingfeng.music.server.web.RecommendationOssRedirect(client,setting(env,"qingfeng.oss.bucket"),env.getProperty("qingfeng.recommendation-oss.enabled",Boolean.class,false),java.time.Clock.systemUTC(),cdn);
     }
     @Bean @DependsOn("mediaFileStore")
-    com.qingfeng.music.server.web.GuestAudioPreviews guestAudioPreviews(Environment env, com.qingfeng.music.server.web.MediaCdnSigner cdn) {
+    com.qingfeng.music.server.web.ListeningCdnWarmup listeningCdnWarmup(Environment env, com.qingfeng.music.server.web.MediaCdnSigner cdn) {
+        return new com.qingfeng.music.server.web.ListeningCdnWarmup(cdn,
+            env.getProperty("qingfeng.listening.cdn-prewarm.enabled", Boolean.class, true));
+    }
+    @Bean @DependsOn("mediaFileStore")
+    com.qingfeng.music.server.web.GuestAudioPreviews guestAudioPreviews(Environment env, com.qingfeng.music.server.web.MediaCdnSigner cdn,
+            com.qingfeng.music.server.web.ListeningCdnWarmup warmup) {
         Path data = Path.of(env.getProperty("qingfeng.media.directory", "./data/audio"));
         return new com.qingfeng.music.server.web.GuestAudioPreviews(
             Path.of(env.getProperty("qingfeng.listening.preview-directory", data.resolveSibling("listening-previews").toString())),
-            env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"), client, setting(env,"qingfeng.oss.bucket"), cdn);
+            env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"), client, setting(env,"qingfeng.oss.bucket"), cdn, warmup);
     }
     @Bean @DependsOn("mediaFileStore")
     com.qingfeng.music.generation.application.AudioReferenceClips audioReferenceClips(Environment env, org.springframework.jdbc.core.JdbcTemplate db,
