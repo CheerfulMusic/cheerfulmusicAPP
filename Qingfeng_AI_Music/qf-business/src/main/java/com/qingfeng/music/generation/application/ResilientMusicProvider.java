@@ -47,11 +47,18 @@ public final class ResilientMusicProvider implements MusicProvider {
         catch(NotSubmitted e){failed(e.code());throw e;}
         catch(RuntimeException e){failed("SUBMISSION_UNKNOWN");throw e;}
     }
-    private synchronized void succeeded(){failures=0;blockedUntil=Instant.EPOCH;}
+    private synchronized void succeeded(){
+        // A request already in flight may succeed after a different request puts the account on cooldown.
+        failures=0;
+        if (!clock.instant().isBefore(blockedUntil)) blockedUntil=Instant.EPOCH;
+    }
     private synchronized void failed(String code){
         Instant now=clock.instant();if(lastFailure.plusSeconds(300).isBefore(now))failures=0;lastFailure=now;
         int wait=switch(code){case "PROVIDER_AUTH_FAILED","PROVIDER_BALANCE_LOW","PROVIDER_ENDPOINT_UNAVAILABLE"->600;case "PROVIDER_RATE_LIMITED"->60;case "PROVIDER_INPUT_REJECTED"->0;default->++failures>=3?60:0;};
-        if(wait>0){blockedUntil=now.plusSeconds(wait);
+        if(wait>0){
+            Instant next = now.plusSeconds(wait);
+            if (!next.isAfter(blockedUntil)) return;
+            blockedUntil=next;
             try{onCooldown.accept(wait);}catch(RuntimeException unavailable){LOG.warning("music_account_cooldown_storage_unavailable");}
             LOG.warning("music_provider_cooldown provider="+name()+" code="+code+" seconds="+wait);}
     }

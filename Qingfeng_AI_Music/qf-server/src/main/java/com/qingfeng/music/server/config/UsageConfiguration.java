@@ -58,11 +58,14 @@ public class UsageConfiguration {
             env.getProperty("qingfeng.inspiration.rewrite.concurrent-per-creator",Integer.class,1));
     }
     @Bean JdbcUsageBudget usageBudget(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment env, com.qingfeng.music.credits.CreditsLedger credits, com.qingfeng.music.credits.CreditConsumptions consumptions, com.qingfeng.music.credits.CreditsPricing pricing,com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance) {
+        boolean bounded=env.getProperty("qingfeng.generation.kie-first-overflow-enabled",Boolean.class,false);
+        boolean permits=env.getProperty("qingfeng.usage.music.permits-enabled",Boolean.class,false);
+        if (bounded && permits) throw new IllegalStateException("Bounded music admission requires permits-enabled=false");
         var budget=new JdbcUsageBudget(jdbc,new TransactionTemplate(manager),Map.of(
             Kind.MUSIC,limits(env,"music"),
             Kind.LYRICS,limits(env,"lyrics"),
-            Kind.TIMING,limits(env,"timing"),Kind.COVER,limits(env,"cover")),Clock.systemUTC(),ZoneId.of(env.getRequiredProperty("qingfeng.usage.zone"))).withCredits(credits,consumptions,pricing).withLyricFreeAllowance(lyricFreeAllowance);
-        return env.getProperty("qingfeng.usage.music.permits-enabled",Boolean.class,false)?budget.enableMusicPermits():budget;
+            Kind.TIMING,limits(env,"timing"),Kind.COVER,limits(env,"cover")),Clock.systemUTC(),ZoneId.of(env.getRequiredProperty("qingfeng.usage.zone"))).withCredits(credits,consumptions,pricing).withLyricFreeAllowance(lyricFreeAllowance).withStrictMusicAdmission(bounded);
+        return permits?budget.enableMusicPermits():budget;
     }
     private Limits limits(Environment env,String kind) {
         String prefix="qingfeng.usage."+kind+".";

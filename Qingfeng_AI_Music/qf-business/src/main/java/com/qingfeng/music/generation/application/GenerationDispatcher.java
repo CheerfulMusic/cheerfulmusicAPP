@@ -21,6 +21,7 @@ public final class GenerationDispatcher implements AutoCloseable {
     private final java.util.function.Predicate<ExecutionRepository.Phase> scan;
     private final long scanMillis;
     private final int submissions, queries, archives;
+    private final boolean drainSubmissions;
     private final List<ScheduledThreadPoolExecutor> pools = new ArrayList<>();
     private final EnumMap<ExecutionRepository.Phase,ScheduledThreadPoolExecutor> phasePools=new EnumMap<>(ExecutionRepository.Phase.class);
     private final EnumMap<ExecutionRepository.Phase,AtomicBoolean> wakeups=new EnumMap<>(ExecutionRepository.Phase.class);
@@ -38,6 +39,14 @@ public final class GenerationDispatcher implements AutoCloseable {
 
     public GenerationDispatcher(Duration interval, int submissions, int queries, int archives,
                                 java.util.function.Predicate<ExecutionRepository.Phase> scan) {
+        this(interval, submissions, queries, archives, scan, false);
+    }
+
+    /** Only the ordinary music runner opts into bounded, work-conserving submission. */
+    public GenerationDispatcher(Duration interval, int submissions, int queries, int archives,
+                                java.util.function.Predicate<ExecutionRepository.Phase> scan,
+                                boolean drainSubmissions) {
+        this.drainSubmissions = drainSubmissions;
         this.scan = java.util.Objects.requireNonNull(scan);
         this.scanMillis = interval.toMillis();
         if (scanMillis < 1) throw new IllegalArgumentException("任务扫描间隔必须大于0");
@@ -90,12 +99,20 @@ public final class GenerationDispatcher implements AutoCloseable {
             pool.execute(new Runnable() {
                 private long delay = scanMillis;
                 public void run() {
-                    boolean worked = scanOnce(phase);
+                    if (pool.isShutdown()) return;
+                    int limit = drainSubmissions && phase == ExecutionRepository.Phase.SUBMIT ? 8 : 1;
+                    int completed = 0;
+                    while (completed < limit && !pool.isShutdown()) {
+                        if (!scanOnce(phase)) break;
+                        completed++;
+                    }
+                    boolean worked = completed > 0;
+                    boolean continueBatch = limit > 1 && completed == limit;
                     long ceiling = Math.max(scanMillis, 4000L);
                     delay = worked ? scanMillis : delay >= ceiling / 2 ? ceiling : delay * 2;
                     long jitter = worked ? 0 : java.util.concurrent.ThreadLocalRandom.current().nextLong(delay / 8 + 1);
                     if (!pool.isShutdown()) {
-                        try { pool.schedule(this, delay - jitter, TimeUnit.MILLISECONDS); }
+                        try { pool.schedule(this, continueBatch ? 0 : delay - jitter, TimeUnit.MILLISECONDS); }
                         catch (RejectedExecutionException stopping) { if (!pool.isShutdown()) throw stopping; }
                     }
                 }

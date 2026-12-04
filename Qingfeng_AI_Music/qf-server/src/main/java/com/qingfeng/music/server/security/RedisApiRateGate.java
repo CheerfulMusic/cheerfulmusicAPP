@@ -14,5 +14,9 @@ public final class RedisApiRateGate implements ApiRateLimitFilter.SharedGate {
         """,Long.class);
     private final StringRedisTemplate redis;
     public RedisApiRateGate(StringRedisTemplate redis){this.redis=redis;}
-    public boolean allow(String key,int limit){return Long.valueOf(1).equals(redis.execute(SCRIPT,List.of("{qingfeng-api-rate}:"+key),Integer.toString(limit)));}
+    public boolean allow(String key,int limit){
+        Long decision=redis.execute(SCRIPT,List.of("{qingfeng-api-rate}:"+key),Integer.toString(limit));
+        if (decision==null || decision<0 || decision>1) throw new SharedLoginState.Unavailable();
+        return decision==1;
+    }
 }
