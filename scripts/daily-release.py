@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime
 
 from daily_fixtures import cohort
+from release_mutex import window
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -172,26 +173,28 @@ sha256sum app.jar | cut -d' ' -f1
             for path in [jar,contract,package/"source-commit.txt",planfile,
                          repo/"scripts/daily-server-release.py"]:
                 tar.add(path,arcname=path.name)
-        workbench = Path(os.environ["LOCALAPPDATA"])/"Programs/workbench/workbench.exe"
-        output(workbench,"upload",bundle,dest,"-i",INSTANCE,"-r","cn-shenzhen","-o","json")
-        verify_remote(source, candidate, "after upload; leaving production untouched")
-        remote(helper, f"""umask 077
+        with window(source, candidate, "shenzhen-daily"):
+            workbench = Path(os.environ["LOCALAPPDATA"])/"Programs/workbench/workbench.exe"
+            output(workbench,"upload",bundle,dest,"-i",INSTANCE,"-r","cn-shenzhen","-o","json")
+            verify_remote(source, candidate, "after upload; leaving production untouched")
+            remote(helper, f"""set -eu
+umask 077
 echo '{digest(bundle)}  {dest}' | sha256sum -c -
 mkdir -m 700 {stage}
 tar -xzf {dest} -C {stage}
 rm -f {dest}
 systemd-run --unit=qf-{tag} --property=UMask=0077 /usr/bin/python3.11 {stage}/daily-server-release.py
 """)
-        for _ in range(150):
-            receipt = remote(helper, f"if test -f {stage}/result.json; then cat {stage}/result.json; else echo '{{}}'; fi")
-            state = json.loads(receipt).get("state")
-            if state == "COMPLETE":
-                print(receipt)
-                return
-            if state in ("PRECHECK_FAILED","ROLLED_BACK","ROLLBACK_FAILED"):
-                raise RuntimeError(receipt)
-            time.sleep(8)
-        raise RuntimeError(f"Check server receipt {stage}/result.json")
+            for _ in range(150):
+                receipt = remote(helper, f"if test -f {stage}/result.json; then cat {stage}/result.json; else echo '{{}}'; fi")
+                state = json.loads(receipt).get("state")
+                if state == "COMPLETE":
+                    print(receipt)
+                    return
+                if state in ("PRECHECK_FAILED","ROLLED_BACK","ROLLBACK_FAILED"):
+                    raise RuntimeError(receipt)
+                time.sleep(8)
+            raise RuntimeError(f"Check server receipt {stage}/result.json")
 
 
 if __name__ == "__main__":
