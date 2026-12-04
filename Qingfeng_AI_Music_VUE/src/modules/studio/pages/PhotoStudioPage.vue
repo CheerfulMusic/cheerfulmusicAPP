@@ -5,7 +5,7 @@ import LyricsTemplatePicker from '../../works/components/LyricsTemplatePicker.vu
 import { normalizeLyricsStructure, type LyricsStructure } from '../../works/model/lyrics-structure'
 import { lyricLanguageError, selectedLyricLanguage } from '../../../shared/i18n/lyric-language'
 import { lyricFailureMessage, lyricNewRequestConfirmation, lyricOutcomeUnknownMessage } from '../../works/model/lyric-recovery'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, currentCreatorId, ensureCreator } from '../../../shared/http/api-client'
 import { getPhotoLyricsAvailable } from '../../../shared/http/system'
@@ -16,7 +16,7 @@ import CreditCostHint from '../../../shared/credits/CreditCostHint.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { loadWork, saveWork } from '../api/works'
 import { generatePhotoLyrics, getLyricsRequest } from '../../works/api/detail'
-import { canSelectPhoto, maxPhotoCount, preparePhoto } from '../model/photo-upload'
+import { canSelectPhoto, maxPhotoCount, PhotoTooLargeError, preparePhoto } from '../model/photo-upload'
 
 interface PhotoDraft {
   id: string
@@ -43,6 +43,10 @@ const needsCheck = ref(false)
 const outcomeUnknown = ref(false)
 const locked = ref(false)
 const error = ref('')
+const photoSizeDialog = ref<HTMLDialogElement>()
+const photoSizeDialogId = useId()
+const photoSizeMessage = ref('')
+const photoBatchSizeError = '上传的照片合计不能超过 5 MB。'
 const creditShort = ref(false)
 watch(language, () => { if (error.value === lyricLanguageError) error.value = '' })
 const storyInput = ref<HTMLTextAreaElement>()
@@ -105,6 +109,12 @@ function removePhoto(index: number) {
   if (removed) URL.revokeObjectURL(removed.preview)
 }
 
+async function showPhotoSizeError(message: string) {
+  photoSizeMessage.value = message
+  await nextTick()
+  if (!photoSizeDialog.value?.open) photoSizeDialog.value?.showModal()
+}
+
 async function choosePhotos(event: Event) {
   const input = event.target as HTMLInputElement
   const selected = Array.from(input.files ?? [])
@@ -117,7 +127,7 @@ async function choosePhotos(event: Event) {
     return
   }
   if (!selected.every(canSelectPhoto)) {
-    error.value = '请选择 10 MB 以内的 JPG 或 PNG 照片。'
+    error.value = '请选择有效的 JPG 或 PNG 照片。'
     return
   }
   preparing.value = true
@@ -127,9 +137,10 @@ async function choosePhotos(event: Event) {
         const file = await preparePhoto(original)
         if (!alive) return
         photos.value.push({ file, preview: URL.createObjectURL(file) })
-      } catch {
+      } catch (cause) {
         if (!alive) return
-        error.value = '部分照片无法处理，请更换照片后重试。'
+        if (cause instanceof PhotoTooLargeError) await showPhotoSizeError(cause.message)
+        else error.value = '部分照片无法处理，请更换照片后重试。'
       }
     }
   } finally {
@@ -247,6 +258,13 @@ async function submit(startNew = false) {
     if (alive && draft) needsCheck.value = true
   } catch (cause) {
     if (!alive) return
+    if (draft?.submitted && cause instanceof ApiError &&
+        (cause.status === 413 || cause.code === 'INVALID_LYRICS_REQUEST' && cause.message === photoBatchSizeError)) {
+      draft.submitted = false
+      remember()
+      await showPhotoSizeError(cause.status === 413 ? '照片上传超过大小限制，请减少照片数量或换用较小的照片。' : photoBatchSizeError)
+      return
+    }
     needsCheck.value = draft?.submitted === true
     error.value = cause instanceof Error ? cause.message : '照片歌词生成失败，请稍后再试。'
     if (needsCheck.value) await checkOriginal()
@@ -322,7 +340,7 @@ onBeforeUnmount(() => {
             <NavIcon name="upload"/>
             <span>{{ t(photos.length ? '添加照片' : '选择照片') }}</span>
           </label>
-          <small class="photo-upload-help">{{ t('支持 1–5 张 JPG 或 PNG，单张不超过 10 MB') }}</small>
+          <small class="photo-upload-help">{{ t('支持 1–5 张 JPG 或 PNG，上传前自动压缩') }}</small>
           <small v-if="preparing || photos.length" class="photo-upload-status" role="status">
             {{ preparing ? t('正在处理照片…') : t('已选 {count}/{max} 张', { count: photos.length, max: maxPhotoCount }) }}
           </small>
@@ -386,6 +404,12 @@ onBeforeUnmount(() => {
         <button v-if="locked && !busy && !needsCheck" type="button" class="text-button" @click="reset">{{ t('修改创作素材') }}</button>
       </div>
     </form>
+    <dialog ref="photoSizeDialog" class="photo-size-dialog" role="alertdialog"
+      :aria-labelledby="photoSizeDialogId + '-title'" :aria-describedby="photoSizeDialogId + '-message'">
+      <h2 :id="photoSizeDialogId + '-title'">{{ t('照片太大') }}</h2>
+      <p :id="photoSizeDialogId + '-message'">{{ t(photoSizeMessage) }}</p>
+      <button type="button" class="photo-cta" autofocus @click="photoSizeDialog?.close()">{{ t('知道了') }}</button>
+    </dialog>
   </section>
 </template>
 
@@ -403,6 +427,11 @@ onBeforeUnmount(() => {
   background:radial-gradient(ellipse at 48% 43%,#fffdfd 0%,#fdf5f8 61%,#fdf0f5 100%);
 }
 .photo-intro,.photo-form { max-width:1200px; margin-inline:auto; }
+.photo-size-dialog { width:min(420px,calc(100% - 32px)); margin:auto; padding:24px; border:1px solid var(--photo-line); border-radius:20px; background:#fffaf9; color:var(--photo-ink); }
+.photo-size-dialog::backdrop { background:#30282e66; }
+.photo-size-dialog h2 { margin:0 0 8px; font-size:21px; }
+.photo-size-dialog p { margin:0 0 20px; color:var(--photo-muted); line-height:1.6; }
+.photo-size-dialog .photo-cta { margin-inline-start:auto; }
 .photo-intro { padding-inline:4px; margin-bottom:24px; }
 .photo-intro .detail-back { min-height:38px; margin:0 0 12px; color:var(--photo-muted); font-weight:650; }
 .photo-intro .detail-back:hover { color:var(--photo-accent); }
