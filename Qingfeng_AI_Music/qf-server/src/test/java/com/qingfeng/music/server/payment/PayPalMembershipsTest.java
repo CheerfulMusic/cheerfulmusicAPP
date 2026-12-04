@@ -21,7 +21,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class PayPalMembershipsTest {
-    JdbcTemplate db;JdbcFencedCreditsLedger ledger;PayPalMemberships service;PayPalCheckoutGateway gateway;
+    JdbcTemplate db;JdbcFencedCreditsLedger ledger;PayPalMemberships service;PayPalCheckoutGateway gateway;PayPalPaymentService payments;
     MockEnvironment env;final ObjectMapper json=new ObjectMapper();final CreatorPrincipal owner=new CreatorPrincipal("owner");
     String reference,state="APPROVAL_PENDING",sale="SALE1",transactionState="COMPLETED";boolean paid;
     int creates,cancels;long amount=990;
@@ -42,7 +42,7 @@ class PayPalMembershipsTest {
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql"),
             new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),new ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(ds);
         var tx=new TransactionTemplate(new JdbcTransactionManager(ds));ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
-        var payments=mock(PayPalPaymentService.class);gateway=mock(PayPalCheckoutGateway.class);
+        payments=mock(PayPalPaymentService.class);gateway=mock(PayPalCheckoutGateway.class);
         when(payments.membershipSettlementReady()).thenReturn(true);when(payments.membershipPurchasingReady(any())).thenReturn(true);when(payments.gateway()).thenReturn(gateway);
         env=new MockEnvironment().withProperty("qingfeng.paypal.merchant-id","merchant").withProperty("qingfeng.paypal.environment","sandbox")
             .withProperty("qingfeng.paypal.memberships.enabled","true").withProperty("qingfeng.paypal.memberships.basic-plan-id","P-BASIC")
@@ -224,6 +224,101 @@ class PayPalMembershipsTest {
             .when(gateway).membershipTransactions(eq("I-MEMBER"),any(),any());
         settle();assertEquals(100,ledger.balance("owner"));assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
         settle();assertEquals(100,ledger.balance("owner"));
+    }
+    private void backlog(Instant first,int months) {
+        anchor=first;paidAt=first.plusSeconds(20);next=first.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
+        service.create(owner,"basic");paid=true;state="ACTIVE";
+        for(int month=0;month<months;month++) {
+            sale="SALE"+(month+1);paidAt=anchor.atZone(ZoneOffset.UTC).plusMonths(month).toInstant().plusSeconds(20);
+            next=anchor.atZone(ZoneOffset.UTC).plusMonths(month+1).toInstant();
+            transactions(paidAt,paidAt);
+        }
+    }
+    @Test void lateAndRepeatedNotificationsRecoverEveryMissedPeriodWithoutRevivingExpiredCredits() {
+        backlog(Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(70,ChronoUnit.DAYS),3);
+        assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE2","I-MEMBER"));
+        assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        service=new PayPalMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),payments,ledger,env);
+        settle();assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE2","I-MEMBER"));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        assertEquals(100,ledger.balance("owner"));
+        assertEquals(anchor,db.queryForObject("SELECT starts_at FROM membership_period WHERE invoice_ref LIKE '%SALE1'",java.sql.Timestamp.class).toInstant());
+        assertEquals(anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant(),db.queryForObject("SELECT ends_at FROM membership_period WHERE invoice_ref LIKE '%SALE1'",java.sql.Timestamp.class).toInstant());
+    }
+    @Test void historyFailurePreservesNewReceiptsAndRetriesTheMissingWindowAfterRestart() {
+        backlog(Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(70,ChronoUnit.DAYS),3);
+        var offline=new java.util.concurrent.atomic.AtomicBoolean(true);
+        doAnswer(i->{Instant from=i.getArgument(1);if(from.equals(anchor)&&offline.get())throw new IllegalStateException("history unavailable");return transactions(from,i.getArgument(2));})
+            .when(gateway).membershipTransactions(eq("I-MEMBER"),any(),any());
+        settle();assertEquals(100,ledger.balance("owner"));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE2","I-MEMBER"));
+        offline.set(false);
+        service=new PayPalMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),payments,ledger,env);
+        assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        assertEquals(100,ledger.balance("owner"));
+    }
+    @Test void calendarBackfillPreservesMonthEndAnchorsAndHalfOpenTransactionWindows() {
+        backlog(LocalDate.of(Year.now(ZoneOffset.UTC).getValue()-1,1,31).atStartOfDay(ZoneOffset.UTC).toInstant(),3);
+        // The provider includes an exact end-boundary transaction in both adjacent query responses.
+        ((ObjectNode)history.get("SALE2")).put("time",anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant().toString());
+        settle();settle();
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        for(int month=0;month<3;month++) {
+            var period=db.queryForMap("SELECT starts_at,ends_at FROM membership_period WHERE invoice_ref=?","paypal:merchant:sandbox:SALE"+(month+1));
+            assertEquals(anchor.atZone(ZoneOffset.UTC).plusMonths(month).toInstant(),((java.sql.Timestamp)period.get("starts_at")).toInstant());
+            assertEquals(anchor.atZone(ZoneOffset.UTC).plusMonths(month+1).toInstant(),((java.sql.Timestamp)period.get("ends_at")).toInstant());
+        }
+        assertEquals(0,ledger.balance("owner"));
+    }
+    @Test void invalidHistoricalMoneyCannotBeRecordedOrAcknowledgedAsCompleted() {
+        backlog(Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(40,ChronoUnit.DAYS),2);
+        var gross=(ObjectNode)history.get("SALE1").path("amount_with_breakdown").path("gross_amount");
+        for(String invalid:List.of("amount","currency")) {
+            gross.put("value",invalid.equals("amount")?"9.89":"9.90");gross.put("currency_code",invalid.equals("currency")?"EUR":"USD");
+            assertThrows(RuntimeException.class,()->service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+            assertEquals(100,ledger.balance("owner"));
+        }
+        gross.put("value","9.90").put("currency_code","USD");
+        assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("PAYMENT.SALE.COMPLETED","UNKNOWN","I-MEMBER"));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+    }
+    @Test void ambiguousOrTruncatedHistoricalWindowsRemainPendingUntilCompleteEvidenceArrives() {
+        backlog(Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(40,ChronoUnit.DAYS),2);
+        history.put("DUPLICATE",history.get("SALE1").deepCopy());((ObjectNode)history.get("DUPLICATE")).put("id","DUPLICATE");
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        history.remove("DUPLICATE");
+        doAnswer(i->{var page=(ObjectNode)transactions(i.getArgument(1),i.getArgument(2));if(anchor.equals(i.getArgument(1)))page.put("total_pages",2);return page;})
+            .when(gateway).membershipTransactions(eq("I-MEMBER"),any(),any());
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        doAnswer(i->transactions(i.getArgument(1),i.getArgument(2))).when(gateway).membershipTransactions(eq("I-MEMBER"),any(),any());
+        assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+    }
+    @Test void staleHistoryObservationCannotCommitAcrossAConcurrentCheckoutChange() {
+        backlog(Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(40,ChronoUnit.DAYS),2);
+        doAnswer(i->{if(anchor.equals(i.getArgument(1)))db.update("UPDATE paypal_membership_checkout SET revision=revision+1");return transactions(i.getArgument(1),i.getArgument(2));})
+            .when(gateway).membershipTransactions(eq("I-MEMBER"),any(),any());
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        doAnswer(i->transactions(i.getArgument(1),i.getArgument(2))).when(gateway).membershipTransactions(eq("I-MEMBER"),any(),any());
+        assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER"));
+        assertEquals(100,ledger.balance("owner"));
+    }
+    @Test void backfilledRefundedReceiptRetainsItsFundingHold() {
+        backlog(Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(40,ChronoUnit.DAYS),2);
+        ((ObjectNode)history.get("SALE1")).put("status","REFUNDED");settle();
+        assertEquals(true,db.queryForObject("SELECT unfunded FROM paypal_membership_payment WHERE transaction_id='SALE1'",Boolean.class));
+        assertEquals(100,ledger.balance("owner"));
+        ((ObjectNode)history.get("SALE1")).put("status","COMPLETED");settle();
+        assertEquals(true,db.queryForObject("SELECT unfunded FROM paypal_membership_payment WHERE transaction_id='SALE1'",Boolean.class));
     }
     @Test void aConcurrentFinancialObservationMustBeRereadBeforeItsOldResultCanApply() {
         activate();var current=dispute("PP-D-RACE","RESOLVED","RESOLVED_SELLER_FAVOUR");

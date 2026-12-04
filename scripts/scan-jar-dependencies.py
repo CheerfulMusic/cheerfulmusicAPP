@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Scan the third-party libraries inside a Spring Boot executable JAR against OSV.
 
-Coordinates are read from each bundled JAR's META-INF/maven/*/pom.properties, so
-the report reflects the bytes actually shipped rather than the resolved POM tree.
+Coordinates come from bundled Maven metadata or matching bytes in the Maven cache.
 
 Usage:
     python3 scripts/scan-jar-dependencies.py path/to/app.jar [--json out.json]
 
-Exit status is 1 when any critical or high advisory is found, 0 otherwise.
+Exit status is 1 for critical/high advisories, 2 for incomplete identification or
+unknown severity, and 0 for a complete scan without critical/high advisories.
 Network access to https://api.osv.dev is required.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import sys
@@ -21,10 +22,11 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from pathlib import Path
+from urllib.parse import quote
 
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
-OSV_QUERY_URL = "https://api.osv.dev/v1/query"
-SEVERITY_ORDER = ["CRITICAL", "HIGH", "MODERATE", "MEDIUM", "LOW"]
+SEVERITY_ORDER = ["CRITICAL", "HIGH", "MODERATE", "LOW", "UNKNOWN"]
 
 
 def read_coordinates(jar_bytes: bytes) -> tuple[str, str, str] | None:
@@ -51,13 +53,40 @@ def read_coordinates(jar_bytes: bytes) -> tuple[str, str, str] | None:
     return None
 
 
-def collect_libraries(jar_path: str) -> list[dict]:
+def cached_coordinates(repository, names):
+    matches = {}
+    for path in repository.rglob("*.jar"):
+        if path.name not in names:
+            continue
+        parts = path.relative_to(repository).parts
+        if len(parts) < 4:
+            continue
+        coordinate = (".".join(parts[:-3]), parts[-3], parts[-2])
+        matches.setdefault(hashlib.sha256(path.read_bytes()).digest(), set()).add(coordinate)
+    # Spring Boot embeds its jarmode JAR inside the Maven plugin's loader tools.
+    for path in repository.glob("org/springframework/boot/spring-boot-loader-tools/*/*.jar"):
+        with zipfile.ZipFile(path) as loader:
+            for name in loader.namelist():
+                if name.startswith("META-INF/jarmode/") and name.endswith(".jar"):
+                    coordinate = ("org.springframework.boot", Path(name).stem, path.parent.name)
+                    matches.setdefault(hashlib.sha256(loader.read(name)).digest(), set()).add(coordinate)
+    return matches
+
+
+def collect_libraries(jar_path: str, repository: Path | None = None) -> list[dict]:
     libraries = []
     with zipfile.ZipFile(jar_path) as outer:
+        names = {Path(n).name for n in outer.namelist() if n.startswith("BOOT-INF/lib/")}
+        cached = cached_coordinates(repository, names) if repository is not None else {}
         for name in sorted(outer.namelist()):
             if not name.startswith("BOOT-INF/lib/") or not name.endswith(".jar"):
                 continue
-            coordinates = read_coordinates(outer.read(name))
+            raw = outer.read(name)
+            coordinates = read_coordinates(raw)
+            if coordinates is None:
+                candidates = cached.get(hashlib.sha256(raw).digest(), set())
+                if len(candidates) == 1:
+                    coordinates = next(iter(candidates))
             if coordinates is None:
                 libraries.append({"jar": name, "group": None, "artifact": None, "version": None})
                 continue
@@ -68,15 +97,15 @@ def collect_libraries(jar_path: str) -> list[dict]:
     return libraries
 
 
-def post_json(url: str, payload: dict, attempts: int = 3) -> dict:
-    body = json.dumps(payload).encode("utf-8")
+def read_json(url: str, payload: dict | None = None, attempts: int = 3) -> dict:
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
     last_error: Exception | None = None
     for attempt in range(attempts):
         request = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"}
         )
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with urllib.request.urlopen(request, timeout=30) as response:
                 return json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError) as error:  # pragma: no cover - network
             last_error = error
@@ -88,10 +117,17 @@ def severity_of(vulnerability: dict) -> str:
     database_specific = vulnerability.get("database_specific") or {}
     severity = database_specific.get("severity")
     if isinstance(severity, str):
-        return severity.upper()
+        severity = severity.upper().replace("MEDIUM", "MODERATE")
+        if severity in SEVERITY_ORDER:
+            return severity
     for entry in vulnerability.get("severity") or []:
         if entry.get("type") == "CVSS_V3":
-            score = float(entry.get("score", "0").split("/")[0]) if entry.get("score") else 0.0
+            try:
+                score = float(entry.get("score", ""))
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= score <= 10:
+                continue
             if score >= 9.0:
                 return "CRITICAL"
             if score >= 7.0:
@@ -122,11 +158,33 @@ def query_osv(libraries: list[dict]) -> dict[str, list[dict]]:
             }
         )
     results: dict[str, list[dict]] = {key: [] for key in keys}
+    details = {}
     for start in range(0, len(queries), 1000):
-        batch = queries[start : start + 1000]
-        response = post_json(OSV_BATCH_URL, {"queries": batch})
-        for key, item in zip(keys[start : start + 1000], response.get("results", [])):
-            results[key] = item.get("vulns", [])
+        pending = list(zip(keys[start : start + 1000], queries[start : start + 1000]))
+        seen_pages = set()
+        while pending:
+            response = read_json(OSV_BATCH_URL, {"queries": [query for _, query in pending]})
+            batch = response.get("results")
+            if not isinstance(batch, list) or len(batch) != len(pending):
+                raise ValueError("OSV returned an incomplete batch")
+            next_page = []
+            for (key, query), item in zip(pending, batch):
+                for finding in item.get("vulns", []):
+                    identifier = finding["id"]
+                    if identifier not in details:
+                        detail = read_json("https://api.osv.dev/v1/vulns/" + quote(identifier, safe=""))
+                        if detail.get("id") != identifier:
+                            raise ValueError("OSV advisory identity mismatch")
+                        details[identifier] = detail
+                    if details[identifier] not in results[key]:
+                        results[key].append(details[identifier])
+                token = item.get("next_page_token")
+                if token:
+                    if (key, token) in seen_pages:
+                        raise ValueError("OSV repeated a pagination token")
+                    seen_pages.add((key, token))
+                    next_page.append((key, {**query, "page_token": token}))
+            pending = next_page
     return results
 
 
@@ -134,9 +192,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("jar")
     parser.add_argument("--json", dest="json_path")
+    parser.add_argument("--maven-repository", type=Path, default=Path.home() / ".m2/repository")
     args = parser.parse_args()
 
-    libraries = collect_libraries(args.jar)
+    libraries = collect_libraries(args.jar, args.maven_repository)
+    if not libraries:
+        raise ValueError("No bundled libraries found in the executable JAR")
     findings = query_osv(libraries)
 
     severity_counts = {name: 0 for name in SEVERITY_ORDER}
@@ -177,6 +238,8 @@ def main() -> int:
         "severity: "
         + "  ".join(f"{name}={severity_counts.get(name, 0)}" for name in SEVERITY_ORDER)
     )
+    for name in report["unidentified"]:
+        print(f"Unidentified library: {name}")
     for item in report["findings"]:
         print(f"- {item['package']}")
         for advisory in item["advisories"]:
@@ -187,7 +250,9 @@ def main() -> int:
             json.dump(report, handle, ensure_ascii=False, indent=2)
         print(f"report written: {args.json_path}")
 
-    return 1 if severity_counts.get("CRITICAL") or severity_counts.get("HIGH") else 0
+    if severity_counts["CRITICAL"] or severity_counts["HIGH"]:
+        return 1
+    return 2 if report["unidentified"] or severity_counts["UNKNOWN"] else 0
 
 
 if __name__ == "__main__":

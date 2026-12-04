@@ -173,10 +173,12 @@ sha256sum app.jar | cut -d' ' -f1
             for path in [jar,contract,package/"source-commit.txt",planfile,
                          repo/"scripts/daily-server-release.py"]:
                 tar.add(path,arcname=path.name)
-        with window(source, candidate, "shenzhen-daily"):
+        def upload_candidate():
+            verify_remote(source, candidate, "before upload")
             workbench = Path(os.environ["LOCALAPPDATA"])/"Programs/workbench/workbench.exe"
             output(workbench,"upload",bundle,dest,"-i",INSTANCE,"-r","cn-shenzhen","-o","json")
             verify_remote(source, candidate, "after upload; leaving production untouched")
+        with window(source, candidate, "shenzhen-daily", prepare=upload_candidate):
             remote(helper, f"""set -eu
 umask 077
 echo '{digest(bundle)}  {dest}' | sha256sum -c -
