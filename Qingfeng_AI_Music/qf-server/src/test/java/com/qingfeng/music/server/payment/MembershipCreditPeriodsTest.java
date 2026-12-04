@@ -301,6 +301,7 @@ class MembershipCreditPeriodsTest {
             var price=json.createObjectNode().put("id","price_Premium").put("active",true).put("livemode",false)
                     .put("currency","usd").put("unit_amount",4990);
             price.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed");
+            price.put("tax_behavior","inclusive");price.putObject("metadata").put("qf_tax_policy",MembershipPricing.POLICY);
             when(gateway.membershipPrice("price_Premium")).thenReturn(price);
         }
 
@@ -563,6 +564,14 @@ class MembershipCreditPeriodsTest {
     @org.junit.jupiter.params.provider.CsvSource({"true,false", "true,true", "false,false", "false,true"})
     void signedFinancialCallbacksUpdateOnlyTheirOriginalMembership(boolean dispute, boolean expired) throws Exception {
         new StripeMembershipScenario(db, ledger).signedFinancialCallbacks(dispute, expired);
+    }
+
+    @Test void inclusiveTaxIsPartOfTheWebsiteTotalAndCancellationKeepsPaidBenefits() {
+        new StripeMembershipScenario(db,ledger).inclusivePaymentKeepsTheWebsiteTotalAndPaidRightsAfterStoppingRenewal();
+    }
+
+    @Test void inclusivePriceReplacementPreservesTheSubscriptionAndGrantsEachRenewalOnce() {
+        new StripeMembershipScenario(db,ledger).taxOnlyPriceReplacementRenewsTheSameSubscriptionWithoutDuplicateCredits();
     }
 
     @Test void stripeSubscriptionLifecycle() {

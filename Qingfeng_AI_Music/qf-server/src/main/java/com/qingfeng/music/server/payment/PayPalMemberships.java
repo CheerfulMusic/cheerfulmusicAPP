@@ -216,7 +216,15 @@ final class PayPalMemberships {
             &&frequency.path("interval_count").asInt()==1&&cycle.path("total_cycles").asInt(-1)==0
             &&minor(cycle.path("pricing_scheme").path("fixed_price"))==amount);
         var fee=plan.path("payment_preferences").path("setup_fee");require(fee.isMissingNode()||minor(fee)==0);
-        require((plan.path("taxes").isMissingNode()||plan.path("taxes").isNull())&&!plan.path("quantity_supported").asBoolean());
+        var taxes=plan.path("taxes");
+        if (!taxes.isMissingNode()&&!taxes.isNull()) {
+            require(taxes.isObject() && (!taxes.has("inclusive") || taxes.path("inclusive").isBoolean() && taxes.path("inclusive").asBoolean()));
+            try {
+                var rate=new java.math.BigDecimal(text(taxes,"percentage"));
+                require(rate.signum()>=0 && rate.compareTo(java.math.BigDecimal.valueOf(100))<=0);
+            } catch (NumberFormatException invalid) { require(false); }
+        }
+        require(!plan.path("quantity_supported").asBoolean());
     }
     private static List<JsonNode> entries(JsonNode page) {
         require(page.path("transactions").isArray()&&page.path("total_pages").asInt(1)<=1);

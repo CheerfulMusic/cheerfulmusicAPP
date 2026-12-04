@@ -43,7 +43,7 @@ watch(info, value => {
 const upgradeOffer = ref<UpgradeOffer>()
 const upgradeDialog = ref<HTMLDialogElement>()
 const upgradeMessage = ref('')
-const upgradeQuote = ref<{amountMinor: number; baseAmountMinor: number; taxMinor: number}>()
+const upgradeQuote = ref<{amountMinor: number; baseAmountMinor: number; taxMinor?: number; taxIncluded?: boolean}>()
 const quoting = ref(false)
 const returning = new URLSearchParams(window.location.search).get('membership') === 'return'
 const labels: Record<string, [string, string]> = {
@@ -88,8 +88,10 @@ async function openUpgrade(offer: UpgradeOffer) {
   await nextTick()
   upgradeDialog.value?.showModal()
   try {
-    upgradeQuote.value = await requestJson('app/stripe/membership/upgrade/quote', 'POST',
+    const quote = await requestJson<{amountMinor: number; baseAmountMinor: number; taxMinor?: number; taxIncluded?: boolean}>('app/stripe/membership/upgrade/quote', 'POST',
       {plan: offer.plan, periodRef: offer.periodRef, fromPlan: offer.fromPlan}, 30000)
+    if (quote.amountMinor !== offer.amountMinor || quote.taxIncluded === false) throw new Error('Unexpected upgrade total')
+    upgradeQuote.value = quote
   } catch { upgradeMessage.value = en.value ? 'Unable to confirm the total. Close and try again.' : '暂时无法确认含税实付金额，请关闭后重试。' }
   finally { quoting.value = false }
 }
@@ -239,7 +241,7 @@ onMounted(refresh)
           <p class="plan-validity">{{ en ? 'Issued monthly. Valid for the paid period.' : '按月发放 · 当期有效' }}</p>
         </article>
       </div>
-      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD using your authorized payment method. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period. Applicable taxes are itemized at checkout before payment.' : '以美元通过已授权的付款方式按月自动续费，可随时关闭。每期未使用的会员积分在该付费周期结束时清零。适用税费将于付款前在收银台列明。' }}</span></p>
+      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
     </template>
     <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
       <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
@@ -263,8 +265,8 @@ onMounted(refresh)
       <h2>{{ en ? 'Upgrade to ' : '升级为' }}{{ label(upgradeOffer.plan, labels) }}{{ en ? '' : '会员' }}</h2>
       <div class="upgrade-comparison"><span>{{ label(upgradeOffer.fromPlan, labels) }}</span><span aria-hidden="true">→</span><strong>{{ label(upgradeOffer.plan, labels) }}</strong></div>
       <dl>
-        <div><dt>{{ en ? 'Pay the difference' : '本次补差价' }}</dt><dd>$ {{ ((upgradeQuote?.baseAmountMinor ?? upgradeOffer.amountMinor) / 100).toFixed(2) }}</dd></div>
-        <div v-if="upgradeQuote"><dt>{{ en ? 'Tax' : '税费' }}</dt><dd>$ {{ (upgradeQuote.taxMinor / 100).toFixed(2) }}</dd></div>
+        <div><dt>{{ en ? 'Difference (tax included)' : '本次补差价（含税）' }}</dt><dd>$ {{ (upgradeOffer.amountMinor / 100).toFixed(2) }}</dd></div>
+        <div v-if="upgradeQuote?.taxMinor != null"><dt>{{ en ? 'Included tax' : '其中税额（已包含）' }}</dt><dd>$ {{ (upgradeQuote.taxMinor / 100).toFixed(2) }}</dd></div>
         <div v-if="upgradeQuote"><dt>{{ en ? 'Total due today' : '本次实际支付' }}</dt><dd>$ {{ (upgradeQuote.amountMinor / 100).toFixed(2) }}</dd></div>
         <div><dt>{{ en ? 'Extra credits this period' : '本期额外获得' }}</dt><dd>{{ upgradeOffer.credits }} {{ en ? 'credits' : '积分' }}</dd></div>
         <div><dt>{{ en ? 'Expiry date stays the same' : '订阅到期日保持不变' }}</dt><dd>{{ new Date(upgradeOffer.endsAt).toLocaleDateString(en ? 'en-US' : 'zh-CN') }}</dd></div>

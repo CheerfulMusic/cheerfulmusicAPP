@@ -63,6 +63,17 @@ class PayPalMembershipsTest {
         cycle.putObject("pricing_scheme").putObject("fixed_price").put("currency_code","USD").put("value","9.90");
         return p;
     }
+    @Test void inclusivePaypalTaxKeepsThePlanAtNineNinetyAndExclusiveTaxIsRejected() {
+        var inclusive=plan();inclusive.putObject("taxes").put("percentage","20").put("inclusive",true);
+        assertDoesNotThrow(()->PayPalMemberships.verifyPlan(inclusive,"P-BASIC",990));
+        var defaultInclusive=plan();defaultInclusive.putObject("taxes").put("percentage","20");
+        assertDoesNotThrow(()->PayPalMemberships.verifyPlan(defaultInclusive,"P-BASIC",990));
+        var exclusive=plan();exclusive.putObject("taxes").put("percentage","20").put("inclusive",false);
+        assertThrows(RuntimeException.class,()->PayPalMemberships.verifyPlan(exclusive,"P-BASIC",990));
+        var invalid=plan();invalid.putObject("taxes").put("percentage","unknown").put("inclusive",true);
+        assertThrows(RuntimeException.class,()->PayPalMemberships.verifyPlan(invalid,"P-BASIC",990));
+        assertDoesNotThrow(()->PayPalMemberships.verifyPlan(plan(),"P-BASIC",990));
+    }
     ObjectNode subscription() {
         var p=json.createObjectNode().put("id","I-MEMBER").put("plan_id","P-BASIC").put("custom_id",reference)
             .put("status",state).put("start_time",anchor.toString()).put("quantity","1");p.set("plan",plan());

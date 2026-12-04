@@ -43,6 +43,7 @@ class MembershipPaymentMethodsTest {
         var json=new ObjectMapper();var sent=new java.util.ArrayList<java.util.Map<String,String>>();
         var gateway=new StripeCheckoutGateway(json,(method,path,fields)->{
             if("/account".equals(path))return json.createObjectNode().put("id","acct_offline12345678").put("country","GB");
+            if("/prices/price_Basic".equals(path))return json.createObjectNode().put("tax_behavior","exclusive");
             assertEquals("/checkout/sessions",path);sent.add(fields);return json.createObjectNode();
         },"acct_offline12345678","whsec_offline");
         gateway.membershipCheckout("attempt","price_Basic",1234,"paypal");
@@ -51,9 +52,27 @@ class MembershipPaymentMethodsTest {
         assertEquals("paypal",sent.get(0).get("payment_method_types[0]"));
         assertEquals("card",sent.get(1).get("payment_method_types[0]"));
         assertEquals("apple_pay",sent.get(1).get("metadata[qf_payment_method]"));
+        assertFalse(sent.get(0).containsKey("automatic_tax[enabled]"));
         var us=new StripeCheckoutGateway(json,(method,path,fields)->{
             assertEquals("/account",path);return json.createObjectNode().put("id","acct_offline12345678").put("country","US");
         },"acct_offline12345678","whsec_offline");
         assertThrows(ResponseStatusException.class,()->us.membershipCheckout("attempt","price_Basic",1234,"paypal"));
+    }
+
+    @Test void inclusiveCheckoutEnablesTaxWithoutAddingToThePriceOrConvertingUsd() {
+        var json=new ObjectMapper();var sent=new java.util.ArrayList<java.util.Map<String,String>>();
+        var gateway=new StripeCheckoutGateway(json,(method,path,fields)->{
+            if("/account".equals(path))return json.createObjectNode().put("id","acct_offline12345678").put("country","GB");
+            if("/prices/price_Inclusive".equals(path)) {
+                var price=json.createObjectNode().put("tax_behavior","inclusive");
+                price.putObject("metadata").put("qf_tax_policy",MembershipPricing.POLICY);return price;
+            }
+            assertEquals("/checkout/sessions",path);sent.add(fields);return json.createObjectNode();
+        },"acct_offline12345678","whsec_offline");
+        gateway.membershipCheckout("new-attempt","price_Inclusive",1234,"card");
+        assertEquals("true",sent.get(0).get("automatic_tax[enabled]"));
+        assertEquals("false",sent.get(0).get("adaptive_pricing[enabled]"));
+        assertEquals("price_Inclusive",sent.get(0).get("line_items[0][price]"));
+        assertEquals(MembershipPricing.POLICY,sent.get(0).get("metadata[qf_tax_policy]"));
     }
 }

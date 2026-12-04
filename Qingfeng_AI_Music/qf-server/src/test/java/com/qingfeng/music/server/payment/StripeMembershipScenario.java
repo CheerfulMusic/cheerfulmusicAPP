@@ -29,6 +29,9 @@ final class StripeMembershipScenario {
     private ObjectNode dispute;
     private int invoiceReads;
     private int taxMinor;
+    private boolean inclusiveTax, replacementPrice;
+    private final MockEnvironment settings=new MockEnvironment();
+    private int totalFor(int amount) { return amount+(inclusiveTax?0:taxMinor); }
     private ObjectNode independentDispute;
     StripeMembershipScenario(JdbcTemplate db,JdbcFencedCreditsLedger ledger) { this.db=db; this.ledger=ledger; }
 
@@ -48,30 +51,31 @@ final class StripeMembershipScenario {
         boolean first="in_first".equals(id);
         int amount=!first && upgradedCycle?2590:990;
         var data=json.createObjectNode().put("id",id).put("customer","cus_member").put("livemode",false)
-            .put("currency",currency).put("created",first?start:start+86400).put("amount_paid","paid".equals(invoiceStatus)?amount+taxMinor:0).put("amount_remaining","open".equals(invoiceStatus)?amount+taxMinor:0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
+            .put("currency",currency).put("created",first?start:start+86400).put("amount_paid","paid".equals(invoiceStatus)?totalFor(amount):0).put("amount_remaining","open".equals(invoiceStatus)?totalFor(amount):0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
             .put("billing_reason",first?"subscription_create":"subscription_cycle").put("collection_method","charge_automatically");
         var parent=data.putObject("parent").putObject("subscription_details").put("subscription","sub_member");
         parent.putObject("metadata").put("qf_membership",reference);
+        if(inclusiveTax)((ObjectNode)parent.path("metadata")).put("qf_tax_policy",MembershipPricing.POLICY);
         var line=data.putObject("lines").put("has_more",false).putArray("data").addObject().put("quantity",1).put("amount",amount);
-        line.putObject("pricing").putObject("price_details").put("price",!first && upgradedCycle?"price_Standard":"price_Basic");
+        line.putObject("pricing").putObject("price_details").put("price",!first && upgradedCycle?"price_Standard":!first && replacementPrice?"price_BasicNew":"price_Basic");
         line.putObject("parent").put("type","subscription_item_details").putObject("subscription_item_details").put("proration",false);
         line.putObject("period").put("start",first?start:start+86400).put("end",first?start+86400:start+172800);
         if(taxMinor>0) {
-            data.put("subtotal",amount).put("subtotal_excluding_tax",amount).put("total_excluding_tax",amount)
-                .put("total",amount+taxMinor).put("amount_due",amount+taxMinor);
+            data.put("subtotal",amount).put("subtotal_excluding_tax",inclusiveTax?amount-taxMinor:amount).put("total_excluding_tax",inclusiveTax?amount-taxMinor:amount)
+                .put("total",totalFor(amount)).put("amount_due",totalFor(amount));
             data.putObject("automatic_tax").put("enabled",true).put("status","complete");
-            data.putArray("total_taxes").addObject().put("amount",taxMinor).put("tax_behavior","exclusive");
-            line.putArray("taxes").addObject().put("amount",taxMinor).put("tax_behavior","exclusive");
+            data.putArray("total_taxes").addObject().put("amount",taxMinor).put("tax_behavior",inclusiveTax?"inclusive":"exclusive");
+            line.putArray("taxes").addObject().put("amount",taxMinor).put("tax_behavior",inclusiveTax?"inclusive":"exclusive");
         }
         var payments=data.putObject("payments").put("has_more",false).putArray("data");
         payments.addObject().put("status","canceled");
-        if (!externalPayment) payments.addObject().put("invoice",id).put("status","paid").put("amount_paid",amount+taxMinor)
+        if (!externalPayment) payments.addObject().put("invoice",id).put("status","paid").put("amount_paid",totalFor(amount))
             .put("currency","usd").put("livemode",false).putObject("payment").put("type","payment_intent").put("payment_intent","pi_"+id);
         return data;
     }
     private ObjectNode charge(String invoiceId) {
         boolean first = "in_first".equals(invoiceId);
-        int amount=(!first && upgradedCycle?2590:990)+taxMinor;
+        int amount=totalFor(!first && upgradedCycle?2590:990);
         long refunded = first ? refunds.stream().filter(item -> "succeeded".equals(item.path("status").asString()))
                 .mapToLong(item -> item.path("amount").asLong()).sum() : 0;
         return json.createObjectNode().put("object","charge").put("id","ch_"+invoiceId).put("payment_intent","pi_"+invoiceId)
@@ -98,6 +102,7 @@ final class StripeMembershipScenario {
             case "/account": return json.createObjectNode().put("id","acct_offline12345678").put("country","GB").put("charges_enabled",true);
             case "/prices/price_Basic": {
                 var p=json.createObjectNode().put("id","price_Basic").put("active",true).put("livemode",false).put("currency","usd").put("unit_amount",990);
+                p.put("tax_behavior","inclusive");p.putObject("metadata").put("qf_tax_policy",MembershipPricing.POLICY);
                 p.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed"); return p;
             }
             case "/checkout/sessions": {
@@ -122,7 +127,7 @@ final class StripeMembershipScenario {
             }
             case "/invoices/in_first","/invoices/in_second": return invoice(path.substring("/invoices/".length()));
             case "/invoice_payments": return list(List.of(json.createObjectNode().put("object","invoice_payment").put("invoice","in_first")
-                    .put("status","paid").put("livemode",false).put("currency","usd").put("amount_paid",990+taxMinor)
+                    .put("status","paid").put("livemode",false).put("currency","usd").put("amount_paid",totalFor(990))
                     .set("payment",json.createObjectNode().put("type","payment_intent").put("payment_intent","pi_in_first"))));
             case "/charges/ch_in_first": return charge("in_first");
             case "/charges/ch_in_second": return charge("in_second");
@@ -139,7 +144,7 @@ final class StripeMembershipScenario {
             case "/payment_intents/pi_in_first","/payment_intents/pi_in_second": {
                 String id=path.substring("/payment_intents/".length());
                 var intent=json.createObjectNode().put("id",id).put("currency","usd")
-                    .put("customer","cus_member").put("status","succeeded").put("livemode",false).put("amount_received",(upgradedCycle && id.equals("pi_in_second")?2590:990)+taxMinor);
+                    .put("customer","cus_member").put("status","succeeded").put("livemode",false).put("amount_received",totalFor(upgradedCycle && id.equals("pi_in_second")?2590:990));
                 intent.set("latest_charge",charge(id.substring("pi_".length())));
                 return intent;
             }
@@ -150,7 +155,7 @@ final class StripeMembershipScenario {
         db.update("INSERT INTO creator_google_identity(subject_hash,creator_id,created_at,updated_at) VALUES('member','a',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
         var gateway=new StripeCheckoutGateway(json,this::transport,"acct_offline12345678","whsec_local_fixture");
         var service=new StripeMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),gateway,ledger,
-                new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
+                settings.withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
                     .withProperty("qingfeng.stripe.memberships.standard-price-id","price_Standard")
                     .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium")
                     .withProperty("qingfeng.stripe.memberships.paypal-enabled",Boolean.toString("paypal".equals(checkoutMethod)))
@@ -407,6 +412,37 @@ final class StripeMembershipScenario {
         assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
         assertEquals(1188,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
         service.verifyInvoice("in_first").apply().run();assertEquals(0,ledger.balance("a"));
+    }
+
+    void inclusivePaymentKeepsTheWebsiteTotalAndPaidRightsAfterStoppingRenewal() {
+        inclusiveTax=true;taxMinor=165;
+        var service=service();var owner=new CreatorPrincipal("a");
+        service.create(owner,"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();service.verifyInvoice("in_first").apply().run();
+        assertEquals(100,ledger.balance("a"));
+        var paid=ledger.membershipPeriods().active("a").orElseThrow();
+        assertEquals(990,paid.priceMinor());
+        service.cancel(owner);
+        assertEquals(paid.end().toString(),service.status(owner,true).get("paidUntil"));
+        assertEquals(100,ledger.balance("a"));
+        var full=refund("re_inclusive",990);refunds.add(full);
+        service.verifyFinancial("refund.updated",full,"pi_in_first").apply().run();
+        assertEquals(0,ledger.balance("a"));
+        assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
+    }
+
+    void taxOnlyPriceReplacementRenewsTheSameSubscriptionWithoutDuplicateCredits() {
+        inclusiveTax=true;taxMinor=165;
+        var service=service();start=Instant.now().getEpochSecond()-90000;
+        service.create(new CreatorPrincipal("a"),"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();
+        settings.withProperty("qingfeng.stripe.memberships.basic-price-id","price_BasicNew");
+        replacementPrice=true;
+        service.verifyInvoice("in_second").apply().run();service.verifyInvoice("in_second").apply().run();
+        assertEquals(100,ledger.balance("a"));
+        assertEquals(990,ledger.membershipPeriods().active("a").orElseThrow().priceMinor());
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        assertEquals("price_Basic",db.queryForObject("SELECT price_id FROM stripe_membership_checkout",String.class));
     }
 
     void backfillAfterCancellation() {

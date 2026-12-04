@@ -79,7 +79,7 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
   const offer = {plan:'standard',amountMinor:1600,credits:200,monthlyMinor:2590,monthlyCredits:300,
     periodRef:'invoice-current',fromPlan:'basic',endsAt:'2027-01-03T00:00:00Z'}
   request.mockResolvedValueOnce({available:true,plan:'basic',paidUntil:offer.endsAt,upgrade:{available:true,offers:[offer],pending:false}})
-  request.mockResolvedValueOnce({amountMinor:1920,baseAmountMinor:1600,taxMinor:320})
+  request.mockResolvedValueOnce({amountMinor:1600,baseAmountMinor:1600,taxMinor:267,taxIncluded:true})
   let finish!: (value: unknown) => void
   request.mockImplementationOnce(() => new Promise(resolve => { finish=resolve }))
   request.mockResolvedValueOnce({available:true,plan:'standard',paidUntil:offer.endsAt,upgrade:{available:true,offers:[],pending:false}})
@@ -94,12 +94,12 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
     expect(root.querySelector('dialog')?.textContent).toContain('200')
     expect(root.querySelector('dialog')?.textContent).toContain('25.90')
     await settle(); await settle()
-    expect(root.querySelector('dialog')?.textContent).toContain('19.20')
+    expect(root.querySelector('dialog')?.textContent).toContain('其中税额（已包含）')
     const pay=root.querySelector<HTMLButtonElement>('.upgrade-pay')!
     pay.click();pay.click()
     await settle()
     expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/upgrade')).toEqual([
-      ['app/stripe/membership/upgrade','POST',{plan:'standard',periodRef:'invoice-current',fromPlan:'basic',amountMinor:1920},30000],
+      ['app/stripe/membership/upgrade','POST',{plan:'standard',periodRef:'invoice-current',fromPlan:'basic',amountMinor:1600},30000],
     ])
     finish({state:'PAID'})
     await Promise.resolve();await settle();await settle()
@@ -135,6 +135,8 @@ it('shows the quoted monthly plans with actual member permissions and download c
   }
   expect(root.textContent).toContain('按月自动续费')
   expect(root.textContent).toContain('付费周期结束时清零')
+  expect(root.textContent).toContain('已含适用税费')
+  expect(root.textContent).toContain('支付渠道手续费由我们承担')
   expect(root.textContent).not.toContain('购买 1 年')
   expect(request.mock.calls).toEqual([['app/stripe/membership']])
   app.unmount()

@@ -172,6 +172,14 @@ public final class StripeCheckoutGateway {
                 Map.entry("cancel_url", page + "?membership=cancel")));
         // Preserve the old card request byte-for-byte for attempts whose response may have been lost.
         if (!"card".equals(method)) fields.put("metadata[qf_payment_method]",method);
+        // The policy is stored on a replacement Price, so lost legacy requests retain their original form.
+        if (MembershipPricing.inclusivePrice(membershipPrice(price))) {
+            fields.put("automatic_tax[enabled]","true");
+            fields.put("adaptive_pricing[enabled]","false");
+            fields.put("billing_address_collection","required");
+            fields.put("metadata[qf_tax_policy]",MembershipPricing.POLICY);
+            fields.put("subscription_data[metadata][qf_tax_policy]",MembershipPricing.POLICY);
+        }
         return post("/checkout/sessions",fields,"membership-checkout:" + attempt);
     }
 
