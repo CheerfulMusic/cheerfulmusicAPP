@@ -94,6 +94,50 @@ const annualPlans = [
   {code:'premium-annual',priceMinor:47904,credits:700},
 ]
 
+it.each(['zh-CN','en'] as const)('checks out annual PayPal through the direct endpoint even when Stripe annual sales are off (%s)', async language => {
+  setLocale(language)
+  request.mockResolvedValueOnce({available:true,annualAvailable:true,plans:monthlyPlans,annualPlans,
+    pricing:{ready:true,needsCheck:false,reason:''},annualPricing:{ready:false,needsCheck:false,reason:'SALES_DISABLED'},
+    paymentMethods:[{id:'card',enabled:true},{id:'paypal',enabled:true}],
+    annualPaymentMethods:[{id:'card',enabled:false},{id:'apple_pay',enabled:false},{id:'paypal',enabled:true}]})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  try {
+    root.querySelectorAll<HTMLButtonElement>('.billing-options button')[1]!.click();await settle()
+    expect(root.querySelector('.featured .membership-price')?.textContent).toContain('248.64')
+    root.querySelector<HTMLButtonElement>('.featured .subscribe-button')!.click();await settle()
+    const dialog=root.querySelector<HTMLDialogElement>('.payment-dialog')!
+    expect(dialog.open).toBe(true)
+    const paypal=dialog.querySelector<HTMLInputElement>('input[value="paypal"]')!
+    expect(paypal.disabled).toBe(false);expect(paypal.checked).toBe(true)
+    expect(dialog.querySelector<HTMLInputElement>('input[value="card"]')?.disabled).toBe(true)
+    expect(dialog.querySelector('.payment-plan-cycle')?.textContent).toContain(language==='en'?'Annual renewal':'连续包年')
+    expect(dialog.querySelector('input[value="wechat_pay"]')).toBeNull()
+    dialog.querySelector<HTMLButtonElement>('.payment-confirm')!.click();await settle()
+    expect(request.mock.calls[1]).toEqual(['app/paypal/membership/checkout','POST',{plan:'standard-annual'},30000])
+    expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/checkout')).toHaveLength(0)
+  } finally {app.unmount()}
+})
+
+it('keeps a saved PayPal annual checkout resumable when annual sales are disabled',async()=>{
+  request.mockResolvedValueOnce({available:false,annualAvailable:false,status:'open',plan:'basic-annual',provider:'paypal',
+    pendingCheckoutId:'saved-paypal-year',paymentMethod:'paypal',plans:monthlyPlans,annualPlans,
+    annualPaymentMethods:[{id:'paypal',enabled:false}]})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  try {
+    root.querySelector<HTMLButtonElement>('.subscribe-button')!.click();await settle()
+    const dialog=root.querySelector<HTMLDialogElement>('.payment-dialog')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.querySelector<HTMLInputElement>('input[value="paypal"]')?.checked).toBe(true)
+    expect(dialog.querySelector<HTMLButtonElement>('.payment-confirm')?.disabled).toBe(false)
+    dialog.querySelector<HTMLButtonElement>('.payment-confirm')!.click();await settle()
+    expect(request.mock.calls[1]).toEqual(['app/paypal/membership/checkout','POST',{plan:'basic-annual'},30000])
+  } finally {app.unmount()}
+})
+
 it('shows the three annual totals and submits the selected annual plan through Stripe', async () => {
   const catalog = {available:true,annualAvailable:false,plans:monthlyPlans,annualPlans,
     annualPricing:{ready:false,needsCheck:true,reason:'PRICING_UNCONFIRMED'},

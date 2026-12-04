@@ -52,7 +52,7 @@ final class StripeMemberships {
     private String price(Plan plan) {
         return env.getProperty("qingfeng.stripe.memberships."+plan.code()+"-price-id","");
     }
-    private static List<Plan> plans(boolean annual) {
+    static List<Plan> plans(boolean annual) {
         return annual ? ANNUAL_PLANS : PLANS;
     }
     private boolean available(boolean annual) {
@@ -255,8 +255,7 @@ final class StripeMemberships {
         if (!available(annual)) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         // A paused wallet gate blocks new purchases, while an already saved session can still be resumed.
         if (rows("active_owner=?",owner).isEmpty()) {
-            if("paypal".equals(method))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,annual
-                    ? "年付订阅支持银行卡和 Apple Pay" : "PayPal 月订阅请使用 PayPal 直连付款入口");
+            if("paypal".equals(method))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"PayPal 订阅请使用 PayPal 直连付款入口");
             methods().require(method);
         }
         Plan plan=plans(annual).stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(

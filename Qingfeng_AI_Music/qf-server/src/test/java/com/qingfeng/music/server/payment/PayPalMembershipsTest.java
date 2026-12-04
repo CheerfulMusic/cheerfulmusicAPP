@@ -25,6 +25,7 @@ class PayPalMembershipsTest {
     MockEnvironment env;final ObjectMapper json=new ObjectMapper();final CreatorPrincipal owner=new CreatorPrincipal("owner");
     String reference,state="APPROVAL_PENDING",sale="SALE1",transactionState="COMPLETED";boolean paid;
     int creates,cancels;long amount=990;
+    String billingPlanId="P-BASIC",interval="MONTH";int planPriceMinor=990;
     final Map<String,JsonNode> history=new LinkedHashMap<>();
     Instant anchor=Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(300),paidAt=anchor.plusSeconds(20);
     Instant next=anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
@@ -63,10 +64,10 @@ class PayPalMembershipsTest {
     }
     private void settle() { db.update("UPDATE paypal_membership_checkout SET next_check=CURRENT_TIMESTAMP"); service.reconcileDue(); }
     ObjectNode plan() {
-        var p=json.createObjectNode().put("id","P-BASIC").put("status","ACTIVE");
+        var p=json.createObjectNode().put("id",billingPlanId).put("status","ACTIVE");
         var cycle=p.putArray("billing_cycles").addObject().put("tenure_type","REGULAR").put("total_cycles",0);
-        cycle.putObject("frequency").put("interval_unit","MONTH").put("interval_count",1);
-        cycle.putObject("pricing_scheme").putObject("fixed_price").put("currency_code","USD").put("value","9.90");
+        cycle.putObject("frequency").put("interval_unit",interval).put("interval_count",1);
+        cycle.putObject("pricing_scheme").putObject("fixed_price").put("currency_code","USD").put("value",java.math.BigDecimal.valueOf(planPriceMinor,2).toPlainString());
         return p;
     }
     @Test void inclusivePaypalTaxKeepsThePlanAtNineNinetyAndExclusiveTaxIsRejected() {
@@ -81,7 +82,7 @@ class PayPalMembershipsTest {
         assertDoesNotThrow(()->PayPalMemberships.verifyPlan(plan(),"P-BASIC",990));
     }
     ObjectNode subscription() {
-        var p=json.createObjectNode().put("id","I-MEMBER").put("plan_id","P-BASIC").put("custom_id",reference)
+        var p=json.createObjectNode().put("id","I-MEMBER").put("plan_id",billingPlanId).put("custom_id",reference)
             .put("status",state).put("start_time",anchor.toString()).put("quantity","1");p.set("plan",plan());
         if(paid) {
             var b=p.putObject("billing_info").put("next_billing_time",next.toString());
@@ -187,6 +188,124 @@ class PayPalMembershipsTest {
         return dispute;
     }
     private void activate(){service.create(owner,"basic");paid=true;state="ACTIVE";settle();assertEquals(100,ledger.balance("owner"));}
+
+    private void annualPlanIds() {
+        env.withProperty("qingfeng.paypal.memberships.basic-annual-plan-id","P-BASICANNUAL")
+            .withProperty("qingfeng.paypal.memberships.standard-annual-plan-id","P-STANDARDANNUAL")
+            .withProperty("qingfeng.paypal.memberships.premium-annual-plan-id","P-PREMIUMANNUAL");
+    }
+    @Test void annualSalesRequireCreditWindowsWhileMonthlySalesRemainAvailable() {
+        annualPlanIds();assertTrue(service.available(owner));assertFalse(service.available(owner,true));
+        assertThrows(RuntimeException.class,()->service.create(owner,"basic-annual"));assertEquals(0,creates);
+    }
+
+    @Nested class Annual {
+        @BeforeEach void prepareAnnual() {
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V84__annual_membership_credit_windows.sql")).execute(db.getDataSource());
+            var tx=new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+            ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+            var payments=mock(PayPalPaymentService.class);
+            when(payments.membershipSettlementReady()).thenReturn(true);when(payments.membershipPurchasingReady(any())).thenReturn(true);when(payments.gateway()).thenReturn(gateway);
+            service=new PayPalMemberships(db,tx,payments,ledger,env);annualPlanIds();
+            billingPlanId="P-BASICANNUAL";interval="YEAR";planPriceMinor=9504;amount=9504;
+            next=anchor.atZone(ZoneOffset.UTC).plusYears(1).toInstant();
+            doAnswer(i->plan()).when(gateway).membershipPlan(anyString());
+            doAnswer(i->{assertEquals(billingPlanId,i.getArgument(1));creates++;reference=i.getArgument(0);return subscription();})
+                .when(gateway).createMembership(anyString(),anyString(),anyString());
+        }
+        private void activateAnnual() {service.create(owner,"basic-annual");paid=true;state="ACTIVE";settle();}
+        @Test void approvalDoesNotGrantAndPaymentCreatesTwelveWindowsOnlyOnceThenCancellationKeepsThePaidYear() {
+            assertTrue(service.available(owner,true));service.create(owner,"basic-annual");assertEquals(0,ledger.balance("owner"));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+            paid=true;state="ACTIVE";settle();settle();
+            assertEquals(100,ledger.balance("owner"));
+            assertEquals(12,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch WHERE status='TIMED'",Integer.class));
+            var period=ledger.membershipPeriods().active("owner").orElseThrow();
+            assertEquals("basic-annual",period.plan());assertEquals(9504,period.priceMinor());assertEquals(next,period.end());
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+            service.stop(owner);assertEquals(100,ledger.balance("owner"));assertEquals(true,service.status(owner).get("cancelAtEnd"));
+            assertEquals(next.toString(),service.status(owner).get("paidUntil"));
+        }
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.CsvSource({"basic-annual,P-BASICANNUAL,9504,100","standard-annual,P-STANDARDANNUAL,24864,300","premium-annual,P-PREMIUMANNUAL,47904,700"})
+        void allThreeTiersUseTheSharedEightyPercentPriceAndMonthlyAllowance(String code,String id,int price,int credits) {
+            billingPlanId=id;planPriceMinor=price;amount=price;service.create(owner,code);paid=true;state="ACTIVE";settle();
+            assertEquals(credits,ledger.balance("owner"));
+            assertEquals(price,db.queryForObject("SELECT price_minor FROM membership_period",Integer.class));
+            assertEquals(12,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch",Integer.class));
+        }
+        @Test void missingAnnualConfigurationDoesNotDisableMonthlyAndSavedAnnualCheckoutCanResumeAfterSalesClose() {
+            env.withProperty("qingfeng.paypal.memberships.premium-annual-plan-id","");
+            assertFalse(service.available(owner,true));assertTrue(service.available(owner));
+            assertThrows(RuntimeException.class,()->service.create(owner,"basic-annual"));assertEquals(0,creates);
+            annualPlanIds();service.create(owner,"basic-annual");env.withProperty("qingfeng.paypal.memberships.enabled","false");
+            assertFalse(service.available(owner,true));assertNotNull(service.create(owner,"basic-annual").get("checkoutUrl"));assertEquals(1,creates);
+            assertThrows(RuntimeException.class,()->service.create(owner,"basic"));assertEquals(1,creates);
+        }
+        @Test void annualCheckoutRejectsMonthlyPlansWrongPricesAndExclusiveTaxBeforeCreatingAnything() {
+            interval="MONTH";assertThrows(RuntimeException.class,()->service.create(owner,"basic-annual"));
+            interval="YEAR";planPriceMinor=9503;assertThrows(RuntimeException.class,()->service.create(owner,"basic-annual"));
+            planPriceMinor=9504;var exclusive=plan();exclusive.putObject("taxes").put("inclusive",false).put("percentage","20");
+            doReturn(exclusive).when(gateway).membershipPlan(billingPlanId);
+            assertThrows(RuntimeException.class,()->service.create(owner,"basic-annual"));assertEquals(0,creates);
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_checkout",Integer.class));
+        }
+        @Test void yearlyRenewalCreatesANewYearButAFailedRenewalCannotReuseAnOldReceipt() {
+            anchor=Instant.now().atZone(ZoneOffset.UTC).minusYears(1).minusDays(2).toInstant().truncatedTo(ChronoUnit.SECONDS);
+            paidAt=anchor.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusYears(1).toInstant();
+            activateAnnual();assertEquals(0,ledger.balance("owner"));
+            paidAt=next.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusYears(2).toInstant();sale="SALE2";settle();settle();
+            assertEquals(100,ledger.balance("owner"));assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+            assertEquals(24,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch",Integer.class));
+            Instant paidThrough=next;state="SUSPENDED";next=anchor.atZone(ZoneOffset.UTC).plusYears(3).toInstant();settle();
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+            assertEquals(paidThrough.toString(),service.status(owner).get("paidUntil"));
+        }
+        @Test void cancellingWithoutANextBillingDateStillUsesTheOriginalPaidYear() {
+            service.create(owner,"basic-annual");paid=true;state="CANCELLED";
+            doAnswer(i->{var sub=subscription();((ObjectNode)sub.path("billing_info")).remove("next_billing_time");return sub;}).when(gateway).membership("I-MEMBER");
+            settle();assertEquals(100,ledger.balance("owner"));assertEquals(next.toString(),service.status(owner).get("paidUntil"));
+        }
+        @Test void aCancelledAnnualContractOlderThanTheMonthlyRetentionStillRecoversItsPaidYear() {
+            anchor=Instant.now().minus(300,ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);paidAt=anchor.plusSeconds(20);
+            next=anchor.atZone(ZoneOffset.UTC).plusYears(1).toInstant();service.create(owner,"basic-annual");
+            paid=true;state="CANCELLED";
+            db.update("UPDATE paypal_membership_checkout SET created_at=TIMESTAMPADD(DAY,-300,CURRENT_TIMESTAMP),closed_at=TIMESTAMPADD(DAY,-299,CURRENT_TIMESTAMP),state='CANCELLED',active_owner=NULL");
+            settle();assertEquals(100,ledger.balance("owner"));assertEquals(next.toString(),service.status(owner).get("paidUntil"));
+        }
+        @Test void historyCanRecoverAnAnnualReceiptBeyond180DaysWhenTheLastPaymentFieldIsMissing() {
+            anchor=Instant.now().minus(240,ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);paidAt=anchor.plusSeconds(20);
+            next=anchor.atZone(ZoneOffset.UTC).plusYears(1).toInstant();service.create(owner,"basic-annual");
+            paid=true;state="ACTIVE";transactions(paidAt.minusSeconds(1),paidAt.plusSeconds(1));
+            doAnswer(i->{var sub=subscription();sub.remove("billing_info");return sub;}).when(gateway).membership("I-MEMBER");
+            settle();assertEquals(100,ledger.balance("owner"));assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        }
+        @Test void refundFreezesAllTwelveWindowsAndAStaleCompletedReadCannotReissueThem() {
+            activateAnnual();assertEquals(100,ledger.balance("owner"));
+            transactionState="REFUNDED";service.verifiedEvent("PAYMENT.SALE.REFUNDED",sale,"I-MEMBER");
+            assertEquals(0,ledger.balance("owner"));assertTrue(ledger.membershipPeriods().active("owner").isEmpty());
+            assertEquals(12,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch WHERE status='UNFUNDED'",Integer.class));
+            transactionState="COMPLETED";settle();assertEquals(0,ledger.balance("owner"));
+            assertEquals(12,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch",Integer.class));
+        }
+        @Test void resolvedDisputeRestoresOnlyUnspentCreditsAndKeepsFutureWindowsTimed() {
+            activateAnnual();ledger.debit("owner",20,"annual-used");
+            var current=dispute("PP-D-ANNUAL","OPEN","NONE");doAnswer(i->current.deepCopy()).when(gateway).retrieveDispute("PP-D-ANNUAL");
+            service.verifiedEvent("CUSTOMER.DISPUTE.CREATED","PP-D-ANNUAL","");assertEquals(0,ledger.balance("owner"));
+            current.put("status","RESOLVED");((ObjectNode)current.path("dispute_outcome")).put("outcome_code","RESOLVED_SELLER_FAVOUR");
+            service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-ANNUAL","");settle();assertEquals(80,ledger.balance("owner"));
+            assertEquals(12,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch WHERE status='TIMED'",Integer.class));
+        }
+        @Test void lateOriginalSaleEventKeepsItsOwnAnnualCycleAndLeapDayAnchor() {
+            anchor=Instant.parse("2024-02-29T00:00:00Z");paidAt=anchor.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusYears(1).toInstant();
+            service.create(owner,"basic-annual");paid=true;state="ACTIVE";transactions(paidAt.minusSeconds(1),paidAt.plusSeconds(1));
+            paidAt=anchor.atZone(ZoneOffset.UTC).plusYears(2).toInstant().plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusYears(3).toInstant();sale="SALE2";settle();
+            service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE1","I-MEMBER");
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+            assertEquals(Instant.parse("2025-02-28T00:00:00Z"),db.queryForObject("SELECT ends_at FROM membership_period WHERE invoice_ref=?",java.sql.Timestamp.class,"paypal:merchant:sandbox:SALE1").toInstant());
+            assertEquals(Instant.parse("2026-02-28T00:00:00Z"),db.queryForObject("SELECT starts_at FROM membership_period WHERE invoice_ref=?",java.sql.Timestamp.class,"paypal:merchant:sandbox:SALE2").toInstant());
+        }
+    }
     @Test void sellerWonDisputePreservesBenefitsAndResolvesAnEarlierHoldWithoutGrantingAgain() {
         activate();ledger.debit("owner",20,"used-before-dispute");
         var current=dispute("PP-D-CASE","WAITING_FOR_SELLER_RESPONSE","NONE");

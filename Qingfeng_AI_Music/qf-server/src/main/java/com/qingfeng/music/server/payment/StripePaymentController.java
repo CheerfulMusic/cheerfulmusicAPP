@@ -35,6 +35,16 @@ public class StripePaymentController {
         options.add(Map.of("id","wechat_pay","enabled",wechatReady,"recurring",false,"chargeCurrency","CNY"));
         if(wechatReady)result.put("available",true);
         result.put("paymentMethods",options);
+        result.put("annualAvailable",Boolean.TRUE.equals(stripe.get("annualAvailable"))||Boolean.TRUE.equals(paypal.get("annualAvailable")));
+        result.put("annualPlans",StripeMemberships.plans(true));
+        var annualOptions=new java.util.ArrayList<Map<String,Object>>();
+        Object annualRaw=stripe.get("annualPaymentMethods");
+        for(String method:java.util.List.of("card","apple_pay")) {
+            boolean enabled=Boolean.TRUE.equals(stripe.get("annualAvailable"))&&annualRaw instanceof java.util.List<?> list&&list.stream().anyMatch(m->m instanceof Map<?,?> item&&method.equals(item.get("id"))&&Boolean.TRUE.equals(item.get("enabled")));
+            annualOptions.add(Map.of("id",method,"enabled",enabled));
+        }
+        annualOptions.add(Map.of("id","paypal","enabled",Boolean.TRUE.equals(paypal.get("annualAvailable"))));
+        result.put("annualPaymentMethods",annualOptions);
         if(wechat!=null)wechat.enrich(creator.id(),result,payments.membershipSalesAllowed(creator));
         return result;
     }
