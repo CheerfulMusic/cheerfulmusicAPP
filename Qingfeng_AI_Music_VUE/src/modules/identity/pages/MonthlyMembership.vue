@@ -66,6 +66,15 @@ const planDescriptions: Record<string, [string, string]> = {
 const canSubscribe = computed(() => (info.value?.available || methodLocked.value) && !info.value?.gift
   && (!info.value?.status || ['open', 'creating'].includes(info.value.status)) && !info.value?.paidUntil && !info.value?.nextPurchaseAt)
 const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
+const checkoutPlanCode = ref<string>()
+const checkoutPlan = computed(() => visiblePlans.value.find(plan => plan.code === checkoutPlanCode.value))
+const paymentDialog = ref<HTMLDialogElement>()
+watch([canSubscribe, checkoutPlan], ([available, plan]) => {
+  if (!available || !plan) {
+    paymentDialog.value?.close()
+    checkoutPlanCode.value = undefined
+  }
+})
 watch([info, en, statusConfirmed], ([value, , confirmed]) => {
   emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil, status: value.status,
     canUpgrade: !!(value.upgrade?.offers.length || value.upgrade?.pendingOffer) } : undefined)
@@ -144,7 +153,7 @@ async function refresh() {
   finally { busy.value = false; loading.value = false }
 }
 async function subscribe(plan: string) {
-  if (busy.value || info.value?.nextPurchaseAt || !methodReady.value) return
+  if (busy.value || !canSubscribe.value || !methodReady.value || checkoutPlan.value?.code !== plan) return
   const selectedMethod=paymentMethod.value
   cancelled.value = false
   busy.value = true
@@ -155,6 +164,16 @@ async function subscribe(plan: string) {
     window.location.assign(trustedCheckoutUrl(result.checkoutUrl, paypal?'paypal':'stripe'))
   } catch { await refresh(); error.value = !info.value?.nextPurchaseAt && !(selectedMethod!=='paypal' && info.value?.pricing?.ready===false) }
   finally { busy.value = false }
+}
+async function choosePayment(plan: Plan) {
+  if (busy.value || !canSubscribe.value) return
+  error.value = false
+  checkoutPlanCode.value = plan.code
+  await nextTick()
+  paymentDialog.value?.showModal()
+}
+function closePaymentDialog() {
+  if (!busy.value) paymentDialog.value?.close()
 }
 async function cancelUpgrade() {
   const upgrade=info.value?.upgrade
@@ -232,19 +251,6 @@ onMounted(refresh)
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking your payment.' : '正在核对付款结果。' }}</p>
     <p v-if="cancelled" role="status">{{ en ? 'This unpaid order has been cancelled.' : '该笔待付款订单已取消。' }}</p>
     <template v-if="canSubscribe">
-      <fieldset class="subscription-methods" :disabled="busy || methodLocked">
-        <legend>{{ en ? 'Subscription payment method' : '订阅付款方式' }}</legend>
-        <div class="subscription-method-list">
-          <label v-for="method in methodOptions" :key="method.id" :class="{ selected: paymentMethod === method.id, unavailable: !method.enabled }">
-            <input v-model="paymentMethod" type="radio" name="subscription-payment-method" :value="method.id" :disabled="!method.enabled" />
-            <strong>{{ methodLabels[method.id][en ? 1 : 0] }}</strong>
-            <span>{{ method.enabled ? (en ? 'Monthly renewal' : '支持按月续费') : (en ? 'Not available yet' : '暂未开通') }}</span>
-          </label>
-        </div>
-      </fieldset>
-      <p v-if="methodLocked" class="subscription-method-note">{{ en ? 'Continue the original order with its saved payment method. Cancel this unpaid order to choose another method.' : '待付订单沿用原付款方式；如需更换，请先取消该笔待付订单。' }}</p>
-      <p v-else-if="paymentMethod === 'apple_pay'" class="subscription-method-note">{{ en ? 'Continue to checkout. Apple Pay appears when your device and wallet are eligible. You can also pay by card there.' : '前往收银台后，符合设备及钱包条件时会显示 Apple Pay，也可使用银行卡付款。' }}</p>
-      <p v-else-if="paymentMethod === 'paypal'" class="subscription-method-note">{{ en ? 'You will authorize monthly renewal with PayPal at checkout. You can turn off renewal at any time.' : '将在收银台通过 PayPal 授权按月续费，可随时关闭。' }}</p>
       <div class="monthly-plans" :class="{ 'single-plan': visiblePlans.length === 1 }">
         <article v-for="plan in visiblePlans" :key="plan.code" class="membership-plan" :class="{ featured: plan.code === 'standard' }">
           <div class="plan-heading">
@@ -253,7 +259,7 @@ onMounted(refresh)
           </div>
           <p class="plan-description">{{ label(plan.code, planDescriptions) }}</p>
           <p class="membership-price"><span class="price-currency">$</span><strong>{{ (plan.priceMinor / 100).toFixed(2) }}</strong><span class="price-period">{{ en ? '/ month' : '/ 月' }}</span></p>
-          <button class="subscribe-button" type="button" :disabled="busy || !methodReady" @click="subscribe(plan.code)">
+          <button class="subscribe-button" type="button" :disabled="busy || !methodReady" @click="choosePayment(plan)">
             {{ info?.pendingCheckoutId
               ? (en ? 'Continue payment' : '继续付款')
               : (en ? 'Subscribe to ' + label(plan.code, labels) : '订阅' + label(plan.code, labels) + '会员') }}
@@ -272,6 +278,37 @@ onMounted(refresh)
       </div>
       <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
     </template>
+    <dialog v-if="checkoutPlan" ref="paymentDialog" class="payment-dialog" :aria-label="en ? 'Choose payment method' : '选择支付方式'" :aria-busy="busy" @cancel.prevent="closePaymentDialog" @close="checkoutPlanCode = undefined">
+      <div class="payment-dialog-heading">
+        <h2>{{ en ? 'Choose payment method' : '选择支付方式' }}</h2>
+        <button type="button" class="payment-dialog-close" :aria-label="en ? 'Close' : '关闭'" :disabled="busy" @click="closePaymentDialog"><NavIcon name="close" /></button>
+      </div>
+      <div class="payment-plan-summary">
+        <strong>{{ label(checkoutPlan.code, labels) }}{{ en ? ' membership' : '会员' }}</strong>
+        <div class="payment-plan-price"><strong>${{ (checkoutPlan.priceMinor / 100).toFixed(2) }}</strong><span>{{ en ? '/ month' : '/ 月' }}</span></div>
+        <div class="payment-plan-details"><span>{{ en ? checkoutPlan.credits + ' credits each month' : '每月 ' + checkoutPlan.credits + ' 积分' }}</span><span class="payment-plan-cycle">{{ en ? 'Monthly renewal' : '连续包月' }}</span></div>
+      </div>
+      <fieldset class="subscription-methods" :disabled="busy || methodLocked">
+        <legend>{{ en ? 'Subscription payment method' : '订阅付款方式' }}</legend>
+        <div class="subscription-method-list">
+          <label v-for="method in methodOptions" :key="method.id" :class="{ selected: paymentMethod === method.id, unavailable: !method.enabled && !(methodLocked && paymentMethod === method.id) }">
+            <span class="subscription-method-icon" :class="method.id" aria-hidden="true">
+              <svg v-if="method.id === 'card'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3" /><path d="M2 9h20M6 15h5" /></svg>
+              <svg v-else-if="method.id === 'apple_pay'" viewBox="0 0 24 24" fill="currentColor"><path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.34.07 2.27.76 3.05.82 1.16-.24 2.27-.94 3.51-.85 1.49.12 2.61.71 3.35 1.78-3.06 1.84-2.34 5.88.47 7.01-.56 1.47-1.28 2.93-2.39 4.22ZM12.03 7.25c-.15-2.19 1.63-4 3.68-4.18.28 2.53-2.3 4.42-3.68 4.18Z" /></svg>
+              <span v-else class="paypal-mark">P</span>
+            </span>
+            <span class="subscription-method-text"><strong>{{ methodLabels[method.id][en ? 1 : 0] }}</strong><span>{{ method.enabled || (methodLocked && paymentMethod === method.id) ? (en ? 'Monthly renewal' : '支持按月续费') : (en ? 'Not available yet' : '暂未开通') }}</span></span>
+            <input v-model="paymentMethod" type="radio" name="subscription-payment-method" :value="method.id" :disabled="!method.enabled" />
+          </label>
+        </div>
+      </fieldset>
+      <p v-if="methodLocked" class="subscription-method-note">{{ en ? 'Continue the original order with its saved payment method. Cancel this unpaid order to choose another method.' : '待付订单沿用原付款方式；如需更换，请先取消该笔待付订单。' }}</p>
+      <p v-else-if="paymentMethod === 'apple_pay'" class="subscription-method-note">{{ en ? 'Apple Pay appears at checkout on eligible devices with a supported wallet. Card payment is also available there.' : '收银台会在设备及钱包支持时显示 Apple Pay，也可使用银行卡付款。' }}</p>
+      <p v-if="error" role="alert">{{ en ? 'Payment status could not be confirmed. Close and refresh before trying again.' : '暂时无法确认付款状态，请关闭弹窗并刷新核对后继续。' }}</p>
+      <div class="payment-total"><span>{{ en ? 'Due today' : '本次支付' }}</span><strong>${{ (checkoutPlan.priceMinor / 100).toFixed(2) }}</strong></div>
+      <button class="payment-confirm" type="button" :disabled="busy || !methodReady" @click="subscribe(checkoutPlan.code)">{{ busy ? (en ? 'Preparing checkout…' : '正在前往收银台…') : (en ? 'Confirm subscription and continue' : '确认订阅并前往支付') }}</button>
+      <p class="payment-renewal-note">{{ en ? 'Renews monthly in USD. Turn off renewal at any time.' : '以美元按月自动续费，可随时关闭' }}</p>
+    </dialog>
     <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
       <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
       <ul>
@@ -325,17 +362,68 @@ onMounted(refresh)
 </template>
 
 <style scoped>
-.subscription-methods { border:0; padding:0; margin:0 0 24px; min-width:0; }
-.subscription-methods legend { font-size:15px; font-weight:700; margin-bottom:12px; }
-.subscription-method-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
-.subscription-method-list label { position:relative; display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center; padding:16px; border:1px solid #e6dfde; border-radius:12px; cursor:pointer; }
-.subscription-method-list label.selected { border-color:#eb7769; background:#fff6f3; }
-.subscription-method-list label.unavailable { color:#8b8380; cursor:default; }
-.subscription-method-list input { grid-row:1/3; margin:0; accent-color:#e65e4d; }
-.subscription-method-list strong { font-size:14px; }
-.subscription-method-list span { font-size:12px; color:#857671; }
-.subscription-method-note { margin:-10px 0 22px; font-size:13px; color:#857671; }
-@media(max-width:600px) { .subscription-method-list { grid-template-columns:1fr; } }
+.membership .payment-dialog {
+  box-sizing: border-box;
+  width: min(540px, calc(100% - 28px));
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 28px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: 24px;
+  background: #fff;
+  color: #272323;
+  box-shadow: 0 24px 80px #30201e26;
+}
+.payment-dialog::backdrop { background: #30272466; }
+.payment-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+.payment-dialog-heading h2 { margin: 0; font-size: 25px; font-weight: 750; line-height: 1.35; }
+.membership .payment-dialog-close { display: grid; place-items: center; flex: none; width: 34px; height: 34px; min-height: 34px; padding: 5px; border: 0; border-radius: 50%; }
+.payment-dialog-close svg { width: 24px; height: 24px; }
+.payment-plan-summary { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 14px; padding: 20px; margin-bottom: 22px; border-radius: 14px; background: #fff0ec; }
+.payment-plan-summary > strong { font-size: 21px; }
+.payment-plan-price { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 5px; }
+.payment-plan-price strong { font-size: 25px; color: #ef5747; font-variant-numeric: tabular-nums; }
+.payment-plan-price > span { font-size: 13px; color: #746763; }
+.payment-plan-details { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; grid-column: 1/-1; color: #746763; font-size: 13px; }
+.payment-plan-cycle { padding: 1px 8px; border: 1px solid #f4b6a8; border-radius: 5px; color: #d85140; font-size: 11px; }
+.subscription-methods { border: 0; padding: 0; margin: 0; min-width: 0; }
+.subscription-methods legend { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.subscription-method-list { display: grid; gap: 10px; }
+.subscription-method-list label { display: grid; grid-template-columns: 40px minmax(0,1fr) 20px; gap: 15px; align-items: center; min-height: 72px; box-sizing: border-box; padding: 13px 17px; border: 1px solid #e0dcda; border-radius: 12px; cursor: pointer; }
+.subscription-method-list label.selected { border-color: #ef5747; background: #fff6f3; }
+.subscription-method-list label.unavailable { color: #8b8380; background: #f6f5f5; cursor: not-allowed; }
+.subscription-methods:disabled label { cursor: default; }
+.subscription-method-list label:has(input:focus-visible) { outline: 3px solid #f2917d; outline-offset: 3px; }
+.subscription-method-list input { width: 18px; height: 18px; margin: 0; accent-color: #ef5747; }
+.subscription-method-text { display: grid; gap: 4px; }
+.subscription-method-text strong { font-size: 16px; line-height: 1.3; }
+.subscription-method-text > span { font-size: 12px; color: #857671; line-height: 1.4; }
+.subscription-method-icon { display: grid; place-items: center; width: 40px; height: 34px; }
+.subscription-method-icon svg { width: 32px; height: 32px; }
+.subscription-method-icon.card { color: #ef5747; }
+.subscription-method-icon.apple_pay { color: #111; }
+.paypal-mark { padding-right: 3px; color: #235393; font: italic 800 32px/1 Arial, sans-serif; text-shadow: 3px 3px #419bd0; }
+.subscription-method-note { margin: 12px 2px 0; font-size: 12px; color: #857671; }
+.payment-total { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding-top: 19px; margin: 22px 0 19px; border-top: 1px solid #e9e3e1; font-size: 16px; font-weight: 700; }
+.payment-total strong { color: #ef5747; font-size: 29px; font-variant-numeric: tabular-nums; }
+.membership .payment-confirm { width: 100%; min-height: 48px; border: 0; border-radius: 24px; padding: 12px 18px; background: #ef5747; color: #fff; font-size: 16px; font-weight: 700; }
+.membership .payment-confirm:hover { background: #dc4538; }
+.payment-renewal-note { margin: 9px 0 0; text-align: center; font-size: 12px; color: #857671; }
+@media (max-width: 600px) {
+  .membership .payment-dialog { width: calc(100% - 24px); padding: 22px 18px; border-radius: 20px; }
+  .payment-dialog-heading { margin-bottom: 18px; }
+  .payment-dialog-heading h2 { font-size: 22px; }
+  .payment-plan-summary { padding: 17px 15px; gap: 8px; margin-bottom: 18px; }
+  .payment-plan-summary > strong { font-size: 18px; }
+  .payment-plan-price strong { font-size: 23px; }
+  .subscription-method-list label { grid-template-columns: 32px minmax(0,1fr) 18px; padding: 12px; gap: 12px; }
+  .subscription-method-icon { width: 32px; }
+  .subscription-method-icon svg { width: 29px; height: 29px; }
+  .subscription-method-text strong { font-size: 15px; }
+}
 .upgrade-options { border:1px solid #efd2c6; border-radius:16px; padding:22px; margin-top:20px; background:#fff6f1; }
 .upgrade-options h2 { margin:0; font-size:19px; }
 .upgrade-options p { font-size:13px; color:#88746d; }
