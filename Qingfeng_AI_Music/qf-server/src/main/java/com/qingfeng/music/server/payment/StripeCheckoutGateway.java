@@ -172,15 +172,42 @@ public final class StripeCheckoutGateway {
                 Map.entry("cancel_url", page + "?membership=cancel")));
         // Preserve the old card request byte-for-byte for attempts whose response may have been lost.
         if (!"card".equals(method)) fields.put("metadata[qf_payment_method]",method);
-        // The policy is stored on a replacement Price, so lost legacy requests retain their original form.
-        if (MembershipPricing.inclusivePrice(membershipPrice(price))) {
-            fields.put("automatic_tax[enabled]","true");
-            fields.put("adaptive_pricing[enabled]","false");
-            fields.put("billing_address_collection","required");
-            fields.put("metadata[qf_tax_policy]",MembershipPricing.POLICY);
-            fields.put("subscription_data[metadata][qf_tax_policy]",MembershipPricing.POLICY);
-        }
         return post("/checkout/sessions",fields,"membership-checkout:" + attempt);
+    }
+
+    Map<String,String> membershipRequest(String attempt,String price,long expiresAt,String method) {
+        String page=URI.create(returnUrl(true).replace("{CHECKOUT_SESSION_ID}","session")).resolve("/recharge").toString();
+        var fields=new LinkedHashMap<String,String>();
+        fields.put("mode","subscription");fields.put("payment_method_types[0]","card");
+        fields.put("line_items[0][price]",price);fields.put("line_items[0][quantity]","1");
+        fields.put("client_reference_id",attempt);fields.put("expires_at",Long.toString(expiresAt));
+        fields.put("metadata[qf_membership]",attempt);fields.put("subscription_data[metadata][qf_membership]",attempt);
+        fields.put("success_url",page+"?membership=return");fields.put("cancel_url",page+"?membership=cancel");
+        if(!"card".equals(method))fields.put("metadata[qf_payment_method]",method);
+        fields.put("automatic_tax[enabled]","true");fields.put("adaptive_pricing[enabled]","false");
+        fields.put("billing_address_collection","required");fields.put("metadata[qf_tax_policy]",MembershipPricing.POLICY);
+        fields.put("subscription_data[metadata][qf_tax_policy]",MembershipPricing.POLICY);
+        return fields;
+    }
+
+    Map<String,String> packRequest(String id,String title,BigDecimal amount,String currency,String method,String period,long deadline) {
+        var fields=sessionFields(id,title,amount,currency,method);
+        fields.put("expires_at",Long.toString(deadline));fields.put("metadata[member_pack_period]",period);
+        fields.put("payment_intent_data[metadata][member_pack_period]",period);
+        fields.put("success_url",returnUrl(true));fields.put("cancel_url",returnUrl(false));
+        fields.put("adaptive_pricing[enabled]","false");fields.put("line_items[0][price_data][tax_behavior]","inclusive");
+        fields.put("metadata[qf_tax_policy]",MembershipPricing.POLICY);
+        return fields;
+    }
+
+    JsonNode frozenCheckout(String kind,String reference,Map<String,String> fields) {
+        boolean membership=StripeCheckoutRequests.MEMBERSHIP.equals(kind);
+        if(!(membership||StripeCheckoutRequests.PACK.equals(kind)) || fields==null
+            || !reference.equals(fields.get("client_reference_id"))
+            || !(membership?"subscription":"payment").equals(fields.get("mode")))
+            throw new IllegalArgumentException("Invalid frozen checkout identity");
+        verifyNewPurchase(fields.get("payment_method_types[0]"),membership?"USD":fields.get("line_items[0][price_data][currency]").toUpperCase(java.util.Locale.ROOT));
+        return post("/checkout/sessions",fields,(membership?"membership-checkout:":"checkout-session:")+reference);
     }
 
     JsonNode subscription(String id) {

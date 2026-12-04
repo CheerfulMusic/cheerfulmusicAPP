@@ -34,6 +34,9 @@ final class StripeMemberships {
     private static final int MEMBERSHIP_BACKFILL_PAGE = 10;
     private String lastBackfillInvoice = "";
     private String lastFinancialInvoice = "";
+    private record PricingCheck(String fingerprint,boolean ready,String reason,long until) {}
+    private volatile PricingCheck pricing=new PricingCheck("",false,"PRICING_UNCONFIRMED",0);
+    private StripeCheckoutRequests requests() { return new StripeCheckoutRequests(db,gateway); }
 
     StripeMemberships(JdbcTemplate db, TransactionTemplate tx, StripeCheckoutGateway gateway,
                       CreditsLedger ledger, Environment env) {
@@ -47,6 +50,37 @@ final class StripeMemberships {
     private boolean available() {
         return selling && PLANS.stream().allMatch(plan -> price(plan).matches("price_[A-Za-z0-9]+"))
                 && PLANS.stream().map(this::price).distinct().count()==PLANS.size();
+    }
+
+    private String pricingFingerprint() {
+        return gateway.merchantId()+":"+gateway.environment()+":"+PLANS.stream().map(this::price).toList();
+    }
+    private Map<String,Object> pricingStatus() {
+        if(!available())return Map.of("ready",false,"needsCheck",false,"reason","SALES_DISABLED");
+        if(!requests().installed())return Map.of("ready",false,"needsCheck",false,"reason","CHECKOUT_UPDATING");
+        var checked=pricing;
+        boolean fresh=checked.fingerprint.equals(pricingFingerprint()) && checked.until>System.nanoTime();
+        return Map.of("ready",fresh&&checked.ready,"needsCheck",!fresh,"reason",fresh?checked.reason:"PRICING_UNCONFIRMED");
+    }
+    private void verifyPrice(Plan plan,JsonNode quote) {
+        MembershipPricing.requireInclusivePrice(quote);
+        check(price(plan).equals(str(quote,"id")) && quote.path("active").asBoolean()
+            && quote.path("livemode").isBoolean() && quote.path("livemode").asBoolean()==gateway.isLive()
+            && "usd".equals(str(quote,"currency")) && quote.path("unit_amount").asLong(-1)==plan.priceMinor
+            && "month".equals(str(quote.path("recurring"),"interval"))
+            && "licensed".equals(str(quote.path("recurring"),"usage_type")) && quote.path("recurring").path("interval_count").asInt()==1);
+    }
+    private synchronized void refreshPricing() {
+        if(!available()||!requests().installed())return;
+        String fingerprint=pricingFingerprint();
+        if(pricing.fingerprint.equals(fingerprint)&&pricing.until>System.nanoTime())return;
+        boolean ready=false;String reason="PRICING_UNAVAILABLE";
+        try { for(var plan:PLANS)verifyPrice(plan,gateway.membershipPrice(price(plan)));ready=true;reason=""; }
+        catch(RuntimeException unavailable) { /* Purchase readiness never controls paid rights or historical reconciliation. */ }
+        pricing=new PricingCheck(fingerprint,ready,reason,System.nanoTime()+java.time.Duration.ofSeconds(60).toNanos());
+    }
+    void checkPricing(CreatorPrincipal principal,boolean allowSale) {
+        user(principal);if(allowSale&&installed())refreshPricing();
     }
 
     boolean financialTrackingInstalled() {
@@ -64,6 +98,12 @@ final class StripeMemberships {
     }
 
     private MembershipPaymentMethods methods() { return new MembershipPaymentMethods(db,env,gateway); }
+
+    Map<String,Object> cancelUpgrade(CreatorPrincipal principal,String id,String period) {
+        String owner=user(principal);
+        if(!installed())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        return upgrades().cancel(owner,id,period);
+    }
 
     Map<String,Object> upgrade(CreatorPrincipal principal, String plan, String periodRef, String fromPlan) {
         return upgrade(principal,plan,periodRef,fromPlan,null,false);
@@ -140,9 +180,17 @@ final class StripeMemberships {
             if(until!=null)view.put("paidUntil",until.toString());
             return view;
         }
-        view.put("available",allowSale && available());
+        var readiness=pricingStatus();
+        boolean ready=Boolean.TRUE.equals(readiness.get("ready"));
+        view.put("pricing",readiness);
+        view.put("available",allowSale && ready);
         view.put("plans",PLANS);
-        view.put("paymentMethods",methods().describe());
+        view.put("paymentMethods",methods().describe().stream().map(method->{
+            var option=new LinkedHashMap<String,Object>(method);
+            option.put("enabled",ready&&Boolean.TRUE.equals(method.get("enabled")));
+            if(!ready)option.put("reason",readiness.get("reason"));
+            return option;
+        }).toList());
         rows("active_owner=?",owner).stream().findFirst().ifPresent(a->{
             view.put("plan",a.plan); view.put("status",a.state); view.put("cancelAtEnd",a.stopping);
             view.put("paymentMethod",a.method);
@@ -151,7 +199,7 @@ final class StripeMemberships {
                 view.put("pendingCheckoutId",a.id);
         });
         var periods = ((JdbcFencedCreditsLedger)ledger).membershipPeriods();
-        view.put("upgrade", upgrades().status(owner,allowSale && available()
+        view.put("upgrade", upgrades().status(owner,allowSale && ready
             && !view.containsKey("gift")));
         var activePeriod = periods.active(owner);
         activePeriod.ifPresent(period -> view.put("paidUntil",period.end().toString()));
@@ -182,14 +230,12 @@ final class StripeMemberships {
         Plan plan=PLANS.stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(
                 ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
         String priceId=price(plan);
-        JsonNode quotation=gateway.membershipPrice(priceId);
-        MembershipPricing.requireInclusivePrice(quotation);
-        check(priceId.equals(str(quotation,"id")) && quotation.path("active").asBoolean(false)
-                && quotation.path("livemode").isBoolean() && quotation.path("livemode").asBoolean()==gateway.isLive()
-                && "usd".equals(str(quotation,"currency")) && quotation.path("unit_amount").asLong(-1)==plan.priceMinor
-                && "month".equals(str(quotation.path("recurring"),"interval"))
-                && "licensed".equals(str(quotation.path("recurring"),"usage_type"))
-                && quotation.path("recurring").path("interval_count").asInt(0)==1);
+        try { verifyPrice(plan,gateway.membershipPrice(priceId)); }
+        catch(RuntimeException unavailable) {
+            pricing=new PricingCheck(pricingFingerprint(),false,"PRICING_UNAVAILABLE",System.nanoTime()+java.time.Duration.ofSeconds(60).toNanos());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"该付款方式暂未开放，请选择其他方式或稍后重试");
+        }
+        requests().requireInstalled();
         Attempt a=tx.execute(t->{
             db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner);
             MembershipChannelReservations.requireOtherChannelFree(db,owner,false);
@@ -212,15 +258,16 @@ final class StripeMemberships {
                   price_id,price_minor,monthly_credits) VALUES(?,?,?,?,?,?,?,?,?)
                 """,id,owner,owner,gateway.merchantId(),gateway.environment(),code,priceId,plan.priceMinor,plan.credits);
             if (methods().installed()) db.update("UPDATE stripe_membership_checkout SET payment_method=? WHERE id=?",method,id);
-            return rows("id=?",id).get(0);
+            var saved=rows("id=?",id).get(0);
+            requests().save(StripeCheckoutRequests.MEMBERSHIP,id,gateway.membershipRequest(id,priceId,saved.created+7200,method));
+            return saved;
         });
         JsonNode session;
         if (a.session!=null) session=gateway.retrieveSession(a.session);
         else {
             if (Instant.now().getEpochSecond()>a.created+4800)
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"Checkout is being reconciled");
-            session="card".equals(a.method)?gateway.membershipCheckout(a.id,a.price,a.created+7200)
-                :gateway.membershipCheckout(a.id,a.price,a.created+7200,a.method);
+            session=createSavedCheckout(a);
         }
         applySession(a,session);
         Attempt current=rows("id=?",a.id).get(0);
@@ -229,6 +276,13 @@ final class StripeMemberships {
         if (!"open".equals(str(session,"status")) || !"open".equals(current.state) || !str(session,"id").equals(current.session))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Refresh membership status");
         return Map.of("checkoutUrl",str(session,"url"));
+    }
+
+    private JsonNode createSavedCheckout(Attempt a) {
+        var snapshot=requests().find(StripeCheckoutRequests.MEMBERSHIP,a.id);
+        if(snapshot!=null)return gateway.frozenCheckout(StripeCheckoutRequests.MEMBERSHIP,a.id,snapshot);
+        // No reconstruction from mutable Price metadata when a historical POST may already exist.
+        throw new ResponseStatusException(HttpStatus.CONFLICT,"原订单创建结果需核对，请勿重复下单 / The original checkout needs verification");
     }
 
     private void verifySessionIdentity(Attempt a, JsonNode session) {
@@ -371,12 +425,13 @@ final class StripeMemberships {
 
     private Plan invoicedPlan(Attempt a, JsonNode invoice) {
         String price=str(only(invoice.path("lines")).path("pricing").path("price_details"),"price");
+        check(price.matches("price_[A-Za-z0-9]+"));
         Plan plan=a.price.equals(price)?new Plan(a.plan,Math.toIntExact(a.amount),Math.toIntExact(a.credits))
             :upgrades().invoicedPlan(a.id,price);
         // A tax-only Price replacement keeps the same subscription, attempt and monthly entitlement.
         if (plan==null) plan=PLANS.stream().filter(p->price(p).equals(price)
             || Arrays.stream(env.getProperty("qingfeng.stripe.memberships."+p.code()+"-legacy-price-ids","").split(","))
-                .map(String::trim).anyMatch(price::equals)).findFirst().orElse(null);
+                .map(String::trim).filter(value->!value.isEmpty()).anyMatch(price::equals)).findFirst().orElse(null);
         check(plan!=null);
         return plan;
     }
@@ -611,6 +666,7 @@ final class StripeMemberships {
 
     void reconcileDue(java.util.function.Consumer<String> enqueueInvoice) {
         if (!installed()) return;
+        refreshPricing();
         upgrades().reconcileDue();
         for (Attempt a:rows("active_owner IS NOT NULL AND next_check<=CURRENT_TIMESTAMP ORDER BY next_check,id LIMIT 10")) {
             if (db.update("""

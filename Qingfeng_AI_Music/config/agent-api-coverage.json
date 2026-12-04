@@ -387,6 +387,8 @@
       "source": "com/qingfeng/music/server/payment/StripePaymentController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/api/app/stripe/membership\")",
+        "@PostMapping(\"/api/app/stripe/membership/pricing/check\")",
+        "@PostMapping(\"/api/app/stripe/membership/upgrade/{id}/cancel\")",
         "@PostMapping(\"/api/app/stripe/membership/upgrade/quote\")",
         "@PostMapping(\"/api/app/stripe/membership/upgrade\")",
         "@PostMapping(\"/api/app/stripe/membership/checkout\")",
@@ -408,7 +410,9 @@
         "list_orders",
         "recharge",
         "verified provider callback",
-        "tax-inclusive upgrade quote with explicit gross-amount consent; monthly-membership.test.ts and StripeMembershipUpgradesTest"
+        "native: authenticated, cached price readiness check; no provider writes and no effect on paid rights",
+        "native: owner-scoped cancellation of unpaid upgrade; verified provider void or payment-won race; StripeMembershipUpgradesTest",
+        "tax-inclusive upgrade quote with fixed website total; real HTTP response validation in membership-pricing-contract.test.ts"
       ]
     },
     {

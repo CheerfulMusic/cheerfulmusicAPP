@@ -30,6 +30,7 @@ final class StripeMembershipScenario {
     private int invoiceReads;
     private int taxMinor;
     private boolean inclusiveTax, replacementPrice;
+    private boolean missingReceiptPrice;
     private final MockEnvironment settings=new MockEnvironment();
     private int totalFor(int amount) { return amount+(inclusiveTax?0:taxMinor); }
     private ObjectNode independentDispute;
@@ -58,6 +59,7 @@ final class StripeMembershipScenario {
         if(inclusiveTax)((ObjectNode)parent.path("metadata")).put("qf_tax_policy",MembershipPricing.POLICY);
         var line=data.putObject("lines").put("has_more",false).putArray("data").addObject().put("quantity",1).put("amount",amount);
         line.putObject("pricing").putObject("price_details").put("price",!first && upgradedCycle?"price_Standard":!first && replacementPrice?"price_BasicNew":"price_Basic");
+        if(missingReceiptPrice)((ObjectNode)line.path("pricing").path("price_details")).remove("price");
         line.putObject("parent").put("type","subscription_item_details").putObject("subscription_item_details").put("proration",false);
         line.putObject("period").put("start",first?start:start+86400).put("end",first?start+86400:start+172800);
         if(taxMinor>0) {
@@ -100,8 +102,8 @@ final class StripeMembershipScenario {
         if (path.startsWith("/invoice")) invoiceReads++;
         switch(path) {
             case "/account": return json.createObjectNode().put("id","acct_offline12345678").put("country","GB").put("charges_enabled",true);
-            case "/prices/price_Basic": {
-                var p=json.createObjectNode().put("id","price_Basic").put("active",true).put("livemode",false).put("currency","usd").put("unit_amount",990);
+            case "/prices/price_Basic", "/prices/price_Standard", "/prices/price_Premium": {
+                var p=json.createObjectNode().put("id",path.substring("/prices/".length())).put("active",true).put("livemode",false).put("currency","usd").put("unit_amount",path.endsWith("Basic")?990:path.endsWith("Standard")?2590:4990);
                 p.put("tax_behavior","inclusive");p.putObject("metadata").put("qf_tax_policy",MembershipPricing.POLICY);
                 p.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed"); return p;
             }
@@ -398,6 +400,7 @@ final class StripeMembershipScenario {
         var paid=ledger.membershipPeriods().active("a").orElseThrow();
         assertEquals("basic",paid.plan());assertEquals(1188,paid.priceMinor());
         assertEquals(990,db.queryForObject("SELECT price_minor FROM stripe_membership_checkout",Long.class));
+        service.checkPricing(owner,true);
         var upgrade=(Map<?,?>)service.status(owner,true).get("upgrade");
         var offers=(List<?>)upgrade.get("offers");
         assertEquals(1600,((Map<?,?>)offers.get(0)).get("amountMinor"));
@@ -458,6 +461,13 @@ final class StripeMembershipScenario {
         service.reconcileDue(requested::add);
         assertTrue(requested.isEmpty());
         assertEquals(100,ledger.balance("a"));
+    }
+
+    void missingInvoicePriceCannotMatchBlankLegacyConfiguration() {
+        var service=service();service.create(new CreatorPrincipal("a"),"basic");completed=true;
+        settings.withProperty("qingfeng.stripe.memberships.basic-legacy-price-ids"," , , ");missingReceiptPrice=true;
+        assertThrows(IllegalStateException.class,()->service.verifyInvoice("in_first"));
+        assertEquals(0,ledger.balance("a"));assertTrue(ledger.membershipPeriods().active("a").isEmpty());
     }
 
     void missedRefundIsFoundBySweep() {

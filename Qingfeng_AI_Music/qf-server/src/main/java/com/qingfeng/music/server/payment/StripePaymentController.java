@@ -38,6 +38,21 @@ public class StripePaymentController {
     public record SubscriptionRequest(String plan,String paymentMethod) {
         public SubscriptionRequest(String plan) { this(plan,null); }
     }
+
+    @PostMapping("/api/app/stripe/membership/pricing/check")
+    public Map<String,Object> checkPricing(@AuthenticationPrincipal CreatorPrincipal creator) {
+        memberships.checkPricing(creator,payments.membershipSalesAllowed(creator));
+        return membership(creator);
+    }
+
+    public record CancelUpgradeRequest(String periodRef) {}
+
+    @PostMapping("/api/app/stripe/membership/upgrade/{id}/cancel")
+    public Map<String,Object> cancelUpgrade(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id,
+                                           @RequestBody CancelUpgradeRequest request) {
+        var result=memberships.cancelUpgrade(creator,id.toString(),request.periodRef());
+        return Map.of("result",result,"membership",membership(creator));
+    }
     public record UpgradeRequest(String plan, String periodRef, String fromPlan, Long amountMinor) {
         public UpgradeRequest(String plan,String periodRef,String fromPlan) { this(plan,periodRef,fromPlan,null); }
     }

@@ -69,7 +69,7 @@ class MembershipPaymentMethodsTest {
             }
             assertEquals("/checkout/sessions",path);sent.add(fields);return json.createObjectNode();
         },"acct_offline12345678","whsec_offline");
-        gateway.membershipCheckout("new-attempt","price_Inclusive",1234,"card");
+        gateway.frozenCheckout(StripeCheckoutRequests.MEMBERSHIP,"new-attempt",gateway.membershipRequest("new-attempt","price_Inclusive",1234,"card"));
         assertEquals("true",sent.get(0).get("automatic_tax[enabled]"));
         assertEquals("false",sent.get(0).get("adaptive_pricing[enabled]"));
         assertEquals("price_Inclusive",sent.get(0).get("line_items[0][price]"));

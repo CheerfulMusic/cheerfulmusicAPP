@@ -172,6 +172,7 @@
     "shared_download_entitlement",
     "site_event",
     "stripe_membership_checkout",
+    "stripe_checkout_request",
     "stripe_membership_payment",
     "stripe_membership_payment_review",
     "stripe_membership_upgrade",

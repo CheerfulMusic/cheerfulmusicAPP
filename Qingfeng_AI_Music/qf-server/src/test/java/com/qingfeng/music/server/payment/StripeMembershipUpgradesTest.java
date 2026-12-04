@@ -28,7 +28,8 @@ class StripeMembershipUpgradesTest {
     private final ObjectMapper json=new ObjectMapper();
     private MembershipCreditPeriods.Period period;
     private static final String SCOPE="acct_upgrade:sandbox:";
-    private boolean submitted,paid=true,taxed,cancelAtEnd;
+    private boolean submitted,paid=true,taxed,cancelAtEnd,voided;
+    private int voidWrites;
     private int providerWrites;
     private long charged=1600;
     private long refunded;
@@ -82,6 +83,7 @@ class StripeMembershipUpgradesTest {
             providerWrites++;submitted=true;return subscription();
         });
         when(gateway.membershipInvoice("in_upgrade")).thenAnswer(i->invoice());
+        when(gateway.voidMembershipInvoice("in_upgrade")).thenAnswer(i->{voidWrites++;voided=true;return invoice();});
         when(gateway.membershipInvoice("in_first")).thenReturn(json.createObjectNode().put("billing_reason","subscription_create"));
         when(gateway.retrievePaymentIntent("pi_upgrade")).thenAnswer(i->{
             var intent=json.createObjectNode().put("id","pi_upgrade").put("customer","cus_member").put("livemode",false)
@@ -122,14 +124,14 @@ class StripeMembershipUpgradesTest {
         var items=sub.putObject("items").put("has_more",false).putArray("data");
         var item=items.addObject().put("id","si_member").put("quantity",1)
             .put("current_period_start",period.start().getEpochSecond()).put("current_period_end",period.end().getEpochSecond());
-        item.putObject("price").put("id",submitted&&paid?"price_standard":"price_basic");
+        item.putObject("price").put("id",submitted&&paid&&!voided?"price_standard":"price_basic");
         return sub;
     }
 
     private ObjectNode invoice() {
         var invoice=json.createObjectNode().put("id","in_upgrade").put("customer","cus_member").put("livemode",false)
-            .put("currency","usd").put("amount_paid",paid?charged:0).put("amount_remaining",paid?0:charged)
-            .put("status",paid?"paid":"open").put("billing_reason","subscription_update")
+            .put("currency","usd").put("amount_paid",paid?charged:0).put("amount_remaining",paid||voided?0:charged)
+            .put("status",voided?"void":paid?"paid":"open").put("billing_reason","subscription_update")
             .put("created",Instant.now().getEpochSecond()).put("hosted_invoice_url","https://invoice.stripe.com/i/upgrade");
         var parent=invoice.putObject("parent").putObject("subscription_details");
         parent.put("subscription","sub_member").putObject("metadata").put("qf_membership","attempt");
@@ -205,6 +207,60 @@ class StripeMembershipUpgradesTest {
         assertEquals(0,ledger.balance("owner"));
     }
 
+    @Test void ownerCanCancelALegacyTaxAddedUpgradeWithoutLosingTheOriginalMembership() {
+        paid=false;upgrades.start("owner","standard",period.invoice(),"basic");
+        charged=1920;taxed=true;db.update("UPDATE stripe_membership_upgrade SET total_minor=1920");
+        String id=db.queryForObject("SELECT id FROM stripe_membership_upgrade",String.class);
+        assertEquals(true,upgrades.status("owner",true).get("legacyPending"));
+        assertEquals("CLOSED",upgrades.cancel("owner",id,period.invoice()).get("state"));
+        assertEquals("CLOSED",upgrades.cancel("owner",id,period.invoice()).get("state"));
+        assertEquals(1,voidWrites);assertEquals(1,providerWrites);assertEquals(0,ledger.balance("owner"));
+        assertEquals(period,ledger.membershipPeriods().active("owner").orElseThrow());
+        assertEquals(false,upgrades.status("owner",true).get("pending"));
+    }
+
+    @Test void cancellationIsOwnerScopedAndCannotVoidAnotherUsersUpgrade() {
+        paid=false;upgrades.start("owner","standard",period.invoice(),"basic");
+        String id=db.queryForObject("SELECT id FROM stripe_membership_upgrade",String.class);clearInvocations(gateway);
+        assertEquals(404,assertThrows(org.springframework.web.server.ResponseStatusException.class,
+            ()->upgrades.cancel("someone-else",id,period.invoice())).getStatusCode().value());
+        verify(gateway,never()).voidMembershipInvoice(anyString());verify(gateway,never()).membershipInvoice(anyString());
+        verify(gateway,never()).subscription(anyString());verify(gateway,never()).upgradeMembership(anyString(),anyString(),anyString(),anyLong(),anyString());
+    }
+
+    @Test void aPaymentWinningTheCancellationRaceKeepsThePaidUpgradeAndGrantsOnce() {
+        paid=false;upgrades.start("owner","standard",period.invoice(),"basic");
+        String id=db.queryForObject("SELECT id FROM stripe_membership_upgrade",String.class);
+        doAnswer(i->{paid=true;throw new StripeCheckoutGateway.StripeRemoteException(400);}).when(gateway).voidMembershipInvoice("in_upgrade");
+        assertEquals("PAID",upgrades.cancel("owner",id,period.invoice()).get("state"));
+        assertEquals("PAID",upgrades.cancel("owner",id,period.invoice()).get("state"));
+        assertEquals(200,ledger.balance("owner"));assertEquals(1,providerWrites);
+    }
+
+    @Test void uncertainVoidingKeepsTheReservationAndTheWorkerRetriesOnlyCancellation() {
+        paid=false;upgrades.start("owner","standard",period.invoice(),"basic");
+        String id=db.queryForObject("SELECT id FROM stripe_membership_upgrade",String.class);
+        doThrow(new StripeCheckoutGateway.StripeRemoteException(0)).when(gateway).voidMembershipInvoice("in_upgrade");
+        assertEquals("CANCEL_REQUESTED",upgrades.cancel("owner",id,period.invoice()).get("state"));
+        assertEquals("owner",db.queryForObject("SELECT active_owner FROM stripe_membership_upgrade",String.class));
+        doAnswer(i->{voided=true;return invoice();}).when(gateway).voidMembershipInvoice("in_upgrade");
+        upgrades.reconcileDue();assertEquals("CLOSED",db.queryForObject("SELECT state FROM stripe_membership_upgrade",String.class));
+        assertEquals(1,providerWrites);assertEquals(0,ledger.balance("owner"));
+    }
+
+    @Test void cancellingAnUnknownCreateNeverStartsAnotherChargeOrReleasesBeforeACompleteLateScan() {
+        doThrow(new IllegalStateException("lost response")).when(gateway).upgradeMembership(anyString(),anyString(),anyString(),anyLong(),anyString());
+        assertThrows(RuntimeException.class,()->upgrades.start("owner","standard",period.invoice(),"basic"));
+        String id=db.queryForObject("SELECT id FROM stripe_membership_upgrade",String.class);
+        var empty=json.createObjectNode().put("has_more",false);empty.putArray("data");
+        when(gateway.membershipUpgradeInvoices(anyString(),anyLong(),isNull())).thenReturn(empty);
+        assertEquals("CANCEL_REQUESTED",upgrades.cancel("owner",id,period.invoice()).get("state"));
+        assertEquals("owner",db.queryForObject("SELECT active_owner FROM stripe_membership_upgrade",String.class));
+        db.update("UPDATE stripe_membership_upgrade SET created_at=TIMESTAMPADD(HOUR,-21,CURRENT_TIMESTAMP),next_check=CURRENT_TIMESTAMP");
+        upgrades.reconcileDue();assertEquals("CLOSED",db.queryForObject("SELECT state FROM stripe_membership_upgrade",String.class));
+        verify(gateway,times(1)).upgradeMembership(anyString(),anyString(),anyString(),anyLong(),anyString());
+    }
+
     @Test void inclusiveUpgradeShowsTaxInsideTheSixteenDollarTotal() {
         var v=invoice().put("total",1600).put("amount_due",1600).put("total_excluding_tax",1333);
         v.putArray("total_taxes").addObject().put("tax_behavior","inclusive").put("amount",267);
@@ -269,12 +325,12 @@ class StripeMembershipUpgradesTest {
         long revision=db.queryForObject("SELECT revision FROM stripe_membership_upgrade",Long.class);
         assertThrows(RuntimeException.class,()->upgrades.voidReviewedInvoice(id,revision,"in_other",()->{}));
         int[] audited={0};
-        when(gateway.voidMembershipInvoice("in_upgrade")).thenAnswer(i->{
+        doAnswer(i->{
             assertEquals(1,audited[0]);
             var voided=invoice().put("status","void");
             when(gateway.membershipInvoice("in_upgrade")).thenReturn(voided);
             return voided;
-        });
+        }).when(gateway).voidMembershipInvoice("in_upgrade");
         upgrades.voidReviewedInvoice(id,revision,"in_upgrade",()->audited[0]++);
         assertEquals("CLOSED",db.queryForObject("SELECT state FROM stripe_membership_upgrade",String.class));
         assertNull(db.queryForObject("SELECT active_owner FROM stripe_membership_upgrade",String.class));

@@ -15,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** A durable, owner-serialized upgrade. Only a paid provider invoice can release the extra credits. */
 final class StripeMembershipUpgrades {
+    private static final String CANCEL_REQUESTED="CANCEL_REQUESTED";
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final StripeCheckoutGateway gateway;
@@ -94,8 +95,11 @@ final class StripeMembershipUpgrades {
         result.put("offers",offers);
         result.put("pending",open);
         result.put("needsReview",open && "MANUAL".equals(pending.get(0).state));
+        result.put("cancelling",open && CANCEL_REQUESTED.equals(pending.get(0).state));
         if (open) {
             var u=pending.get(0);
+            result.put("pendingUpgradeId",u.id);
+            result.put("legacyPending",u.amount()!=u.to.minor-u.from.minor);
             result.put("pendingOffer",Map.of("plan",u.to.code,"amountMinor",u.amount(),"credits",u.credits(),
                 "monthlyMinor",u.to.minor,"monthlyCredits",u.to.credits,"periodRef",u.period,
                 "fromPlan",u.from.code,"endsAt",u.end.toString()));
@@ -178,6 +182,7 @@ final class StripeMembershipUpgrades {
     }
 
     private Map<String,Object> reconcile(Upgrade upgrade) {
+        if(CANCEL_REQUESTED.equals(upgrade.state))return reconcileCancellation(upgrade);
         String invoice=upgrade.invoice;
         if (invoice==null) {
             var sub=gateway.subscription(upgrade.subscription);
@@ -304,7 +309,7 @@ final class StripeMembershipUpgrades {
 
     void reconcileDue() {
         if (!installed()) return;
-        for (var upgrade:rows("(active_owner IS NOT NULL OR ends_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)) AND next_check<=CURRENT_TIMESTAMP AND state IN ('CREATING','PENDING','PAID') ORDER BY next_check LIMIT 10")) {
+        for (var upgrade:rows("(active_owner IS NOT NULL OR ends_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)) AND next_check<=CURRENT_TIMESTAMP AND state IN ('CREATING','PENDING','PAID','CANCEL_REQUESTED') ORDER BY next_check LIMIT 10")) {
             try { reconcile(upgrade); }
             catch (RuntimeException failure) {
                 if(upgrade.invoice==null && (!upgrade.end.isAfter(Instant.now()) || !upgrade.created.plusSeconds(72000).isAfter(Instant.now())))
@@ -354,12 +359,12 @@ final class StripeMembershipUpgrades {
     void bindReviewedInvoice(String id,long revision,String invoiceId,Runnable audit) {
         require(invoiceId!=null && invoiceId.matches("in_[A-Za-z0-9_]{1,125}"));
         var u=rows("id=?",id).stream().findFirst().orElseThrow();
-        require(u.revision==revision && Set.of("CREATING","PENDING","MANUAL").contains(u.state));
+        require(u.revision==revision && Set.of("CREATING","PENDING","MANUAL",CANCEL_REQUESTED).contains(u.state));
         var invoice=gateway.membershipInvoice(invoiceId);live(invoice);require(matches(u,invoice));
         verifyLines(u.from,u.to,u.start,u.end,invoice.path("lines"));
         require(gross(invoice,u.to.minor-u.from.minor)==u.amount());
         tx.executeWithoutResult(t->{lock(u.owner);
-            require(db.update("UPDATE stripe_membership_upgrade SET invoice_id=?,state='PENDING',revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
+            require(db.update("UPDATE stripe_membership_upgrade SET invoice_id=?,state=CASE WHEN state='CANCEL_REQUESTED' THEN state ELSE 'PENDING' END,revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
                 invoiceId,u.id,u.revision)==1);
             audit.run();
         });
@@ -387,6 +392,93 @@ final class StripeMembershipUpgrades {
 
     static long gross(JsonNode invoice,long base) {
         return StripeMemberships.billedMinor(invoice,base,true);
+    }
+
+    Map<String,Object> cancel(String owner,String id,String period) {
+        var own=rows("id=? AND owner_id=?",id,owner).stream().findFirst().orElseThrow(
+            ()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        require(own.period.equals(period));
+        if(Set.of("PAID","CLOSED").contains(own.state))return Map.of("state",own.state);
+        var requested=tx.execute(t->{
+            lock(owner);var current=rows("id=? AND owner_id=?",id,owner).get(0);
+            require(current.period.equals(period));
+            if(Set.of("PAID","CLOSED").contains(current.state))return current;
+            require(db.update("UPDATE stripe_membership_upgrade SET state='CANCEL_REQUESTED',revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
+                current.id,current.revision)==1);
+            return rows("id=?",id).get(0);
+        });
+        if(!CANCEL_REQUESTED.equals(requested.state))return Map.of("state",requested.state);
+        try { return reconcileCancellation(requested); }
+        catch(RuntimeException uncertain) {
+            // The durable cancellation intent keeps the reservation; no new upgrade POST is issued.
+            return Map.of("state",CANCEL_REQUESTED);
+        }
+    }
+
+    private JsonNode cancellationSubscription(Upgrade u) {
+        var sub=gateway.subscription(u.subscription);live(sub);
+        require(u.subscription.equals(text(sub,"id")) && u.customer.equals(text(sub,"customer"))
+            && u.attempt.equals(text(sub.path("metadata"),"qf_membership")));
+        return sub;
+    }
+
+    private boolean originalSubscription(Upgrade u,JsonNode sub) {
+        String price=text(only(sub.path("items")).path("price"),"id");
+        return !price.isBlank() && (u.from.price.equals(price)||configured(u.from.code).price.equals(price)
+            || Arrays.stream(env.getProperty("qingfeng.stripe.memberships."+u.from.code+"-legacy-price-ids","").split(","))
+                .map(String::trim).filter(value->!value.isEmpty()).anyMatch(price::equals))
+            && (sub.path("pending_update").isMissingNode()||sub.path("pending_update").isNull());
+    }
+
+    private Map<String,Object> reconcileCancellation(Upgrade u) {
+        if(u.invoice==null) {
+            var sub=cancellationSubscription(u);
+            String cursor=null;boolean complete=false;
+            var candidates=new LinkedHashMap<String,JsonNode>();
+            for(int page=0;page<10;page++) {
+                var invoices=gateway.membershipUpgradeInvoices(u.subscription,u.created.getEpochSecond()-1,cursor);
+                require(invoices.path("data").isArray()&&invoices.path("has_more").isBoolean());
+                for(var invoice:invoices.path("data"))if(matches(u,invoice)) {
+                    live(invoice);verifyLines(u.from,u.to,u.start,u.end,invoice.path("lines"));
+                    require(gross(invoice,u.to.minor-u.from.minor)==u.amount());
+                    candidates.put(text(invoice,"id"),invoice);
+                }
+                if(!invoices.path("has_more").asBoolean()){complete=true;break;}
+                require(!invoices.path("data").isEmpty());
+                String next=text(invoices.path("data").get(invoices.path("data").size()-1),"id");
+                require(next.startsWith("in_")&&!next.equals(cursor));cursor=next;
+            }
+            if(candidates.size()>1)return markRecovery(u,"MANUAL");
+            if(complete&&candidates.size()==1) {
+                String invoice=candidates.keySet().iterator().next();
+                bindReviewedInvoice(u.id,u.revision,invoice);
+                return reconcileCancellation(rows("id=?",u.id).get(0));
+            }
+            if(complete&&candidates.isEmpty()&&!u.created.plusSeconds(72000).isAfter(Instant.now())&&originalSubscription(u,sub))
+                return markRecovery(u,"CLOSED");
+            return Map.of("state",CANCEL_REQUESTED);
+        }
+        var invoice=gateway.membershipInvoice(u.invoice);live(invoice);require(matches(u,invoice));
+        verifyLines(u.from,u.to,u.start,u.end,invoice.path("lines"));
+        require(gross(invoice,u.to.minor-u.from.minor)==u.amount());
+        if("paid".equals(text(invoice,"status"))) {
+            paid(u,invoice,"",invoice).apply().run();return Map.of("state","PAID");
+        }
+        if(invoice.path("amount_paid").asLong(-1)!=0 || !Set.of("open","void").contains(text(invoice,"status")))
+            return markRecovery(u,"MANUAL");
+        if("open".equals(text(invoice,"status"))) {
+            try { gateway.voidMembershipInvoice(u.invoice); }
+            catch(StripeCheckoutGateway.StripeRemoteException unknown) { /* Read the provider again after a race or lost response. */ }
+            invoice=gateway.membershipInvoice(u.invoice);live(invoice);require(matches(u,invoice));
+            verifyLines(u.from,u.to,u.start,u.end,invoice.path("lines"));
+            require(gross(invoice,u.to.minor-u.from.minor)==u.amount());
+            if("paid".equals(text(invoice,"status"))) {
+                paid(u,invoice,"",invoice).apply().run();return Map.of("state","PAID");
+            }
+        }
+        if("void".equals(text(invoice,"status")) && invoice.path("amount_paid").asLong(-1)==0
+            && originalSubscription(u,cancellationSubscription(u)))return markRecovery(u,"CLOSED");
+        return Map.of("state",CANCEL_REQUESTED);
     }
 
     StripeMemberships.Plan invoicedPlan(String attempt, String price) {

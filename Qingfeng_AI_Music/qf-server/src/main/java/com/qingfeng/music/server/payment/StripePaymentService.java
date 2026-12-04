@@ -52,6 +52,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<DistributionFinancialEvents> releaseFunds;
     private java.time.Clock reconciliationClock=java.time.Clock.systemUTC();
+    private StripeCheckoutRequests requests() { return new StripeCheckoutRequests(db,gateway); }
     @Value("${qingfeng.stripe.initial-reconcile-delay-seconds:0}") private int initialReconcileDelaySeconds;
     @Value("${qingfeng.stripe.enabled:false}") private boolean enabled;
     @Value("${qingfeng.stripe.accepting-new-orders:false}") private boolean acceptingNewOrders;
@@ -144,7 +145,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         if (catalog.memberPacksEnabled()) {
             boolean schemaReady = packs.schemaReady();
             var quote = schemaReady ? packs.quote(creator == null ? null : creator.id(), MemberPackOrders.STRIPE_WINDOW) : null;
-            boolean canBuy = open && !privateAcceptance && quote != null && quote.canBuy();
+            boolean canBuy = open && !privateAcceptance && quote != null && quote.canBuy() && requests().installed();
             var result = new LinkedHashMap<String,Object>();
             result.put("memberPacks",true);
             var example = schemaReady && packs.customReady()
@@ -207,6 +208,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             packs.requireSchema();
             packs.requireCurrentOffer(packageId);
             packs.requireQuote(creator.id(),periodRef,MemberPackOrders.STRIPE_WINDOW);
+            requests().requireInstalled();
         }
         if(acceptanceOffers.exclusiveFor(creator.id(),acceptingNewOrders)&&!PaymentAcceptanceOffers.isAcceptance(packageId))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"PAYMENT_ACCEPTANCE_PRIVATE_SKU_REQUIRED");
@@ -237,7 +239,13 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             if(pending!=null&&pending>0) throw new ResponseStatusException(HttpStatus.CONFLICT,"已有待核对订单，请先查看订单状态");
             db.update("INSERT INTO payment_order(id,creator_id,package_id,amount,currency,credits,status,created_at,provider) VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP(6),?)",
                 id,owner,pack.id(),pack.amount(),pack.currency(),pack.credits(),"CREATING",gateway.provider());
-            if (PaymentCatalog.isMemberPack(pack.id())) packs.reserve(owner,id,pack.id(),periodRef,MemberPackOrders.STRIPE_WINDOW);
+            if (PaymentCatalog.isMemberPack(pack.id())) {
+                packs.reserve(owner,id,pack.id(),periodRef,MemberPackOrders.STRIPE_WINDOW);
+                var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+                String title=row.get("credits")+" membership credits (expires "+MemberPackOrders.end(row)+")";
+                requests().save(StripeCheckoutRequests.PACK,id,gateway.packRequest(id,title,pack.amount(),pack.currency(),
+                    StripePaymentMethods.checkoutMethodForStoredOffer(pack.id()),(String)row.get("topup_period_ref"),MemberPackOrders.checkoutDeadline(row)));
+            }
             // Capture the original merchant and financial snapshot before any remote POST.
             // This joins the order transaction, so no order can lose its recovery pointer.
             enqueueOrderReconciliation(db.queryForMap("SELECT * FROM payment_order WHERE id=? AND provider=?",id,provider()),true);
@@ -265,8 +273,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
                     if (!packs.payable(row) || deadline < Instant.now().plusSeconds(1800).getEpochSecond())
                         throw new ResponseStatusException(HttpStatus.CONFLICT,"此订单付款时间已结束，请刷新订单状态");
                     String title = row.get("credits") + " membership credits (expires " + MemberPackOrders.end(row) + ")";
-                    session = gateway.createPackSession(id,title,(BigDecimal)row.get("amount"),(String)row.get("currency"),
-                            method,(String)row.get("topup_period_ref"),deadline);
+                    var snapshot=requests().find(StripeCheckoutRequests.PACK,id);
+                    session = snapshot==null?gateway.createPackSession(id,title,(BigDecimal)row.get("amount"),(String)row.get("currency"),
+                            method,(String)row.get("topup_period_ref"),deadline):gateway.frozenCheckout(StripeCheckoutRequests.PACK,id,snapshot);
                 } else {
                     session="card".equals(method)
                         ?gateway.createSession(id,"Qingfeng music credits",(BigDecimal)row.get("amount"),(String)row.get("currency"))
