@@ -497,6 +497,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         String resourceId=resource.path("id").asString();
         if(resourceId.isBlank())resourceId=resource.path("dispute_id").asString();
         normalized.put("resourceId",resourceId);
+        if("PAYMENT.SALE.REFUNDED".equals(type)&&!resource.path("sale_id").asString("").isBlank())
+            normalized.put("saleId",resource.path("sale_id").asString());
         String subscriptionId=resource.path("billing_agreement_id").asString("");
         if(!subscriptionId.isBlank())normalized.put("subscriptionId",subscriptionId);
         normalized.put("orderId",resource.path("supplementary_data").path("related_ids").path("order_id").asString());
@@ -516,7 +518,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             String resource=payload.path("resourceId").asString();
             if(memberships!=null) {
                 var flow=memberships.getIfAvailable();
-                if(flow!=null&&flow.verifiedEvent(event.type(),resource,payload.path("subscriptionId").asString(""))) {
+                if(flow!=null&&flow.verifiedEvent(event.type(),resource,payload.path("subscriptionId").asString(""),payload.path("saleId").asString(""))) {
                     inbox.complete(event,()->{});return true;
                 }
             }

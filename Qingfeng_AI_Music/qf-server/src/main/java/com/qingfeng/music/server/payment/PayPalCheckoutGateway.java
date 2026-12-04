@@ -133,6 +133,7 @@ public final class PayPalCheckoutGateway {
             +"&end_time="+java.net.URLEncoder.encode(end.toString(),StandardCharsets.UTF_8),Map.of(),null);
     }
     JsonNode membershipSale(String id) { requireOrderId(id);return transport.send("GET","/v1/payments/sale/"+id,Map.of(),null); }
+    JsonNode membershipRefund(String id) { requireOrderId(id);return transport.send("GET","/v1/payments/refund/"+id,Map.of(),null); }
     String membershipApproval(JsonNode subscription) { return approvalUrl(subscription); }
     private static void requireMembershipId(String id,String prefix) {
         if(id==null || !id.matches(java.util.regex.Pattern.quote(prefix)+"[A-Z0-9]{1,125}"))throw new IllegalArgumentException("Invalid PayPal membership identifier");

@@ -85,6 +85,30 @@ final class PayPalMembershipFunds {
             periods.setStripePaymentUnfunded(owner,invoice,unfunded);
         });
     }
+    /** Verified native v1 refunds remain authoritative even if the transaction list is stale/offline. */
+    void confirmRefund(String sale,JsonNode refund,JsonNode original) {
+        require(installed()&&sale.equals(text(refund,"sale_id"))&&"completed".equals(text(refund,"state")));
+        var found=payment(sale);require(found.size()==1);var p=found.get(0);
+        String owner=(String)p.get("owner_id"),subscription=(String)p.get("subscription_id"),invoice=(String)p.get("invoice_ref");
+        long price=((Number)p.get("price_minor")).longValue();
+        require(sale.equals(text(original,"id"))&&subscription.equals(text(original,"billing_agreement_id"))
+            &&"USD".equals(text(original.path("amount"),"currency"))
+            &&new BigDecimal(text(original.path("amount"),"total")).movePointRight(2).longValueExact()==price);
+        require("USD".equals(text(refund.path("amount"),"currency")));
+        long refunded=new BigDecimal(text(refund.path("amount"),"total")).movePointRight(2).longValueExact();
+        require(refunded>0&&refunded<=price);
+        tx.executeWithoutResult(t->{
+            require(db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).size()==1);
+            var current=payment(sale);require(current.size()==1);var row=current.get(0);
+            require(owner.equals(row.get("owner_id"))&&subscription.equals(row.get("subscription_id"))&&invoice.equals(row.get("invoice_ref")));
+            var previous=row.get("financial_evidence")==null?new Evidence(false,false,Boolean.TRUE.equals(row.get("unfunded")),Map.of())
+                :json.readValue((String)row.get("financial_evidence"),Evidence.class);
+            var next=new Evidence(true,previous.reversal(),previous.legacyHold(),previous.disputes());
+            long revision=((Number)row.get("revision")).longValue();
+            require(db.update("UPDATE paypal_membership_payment SET unfunded=TRUE,financial_evidence=?,revision=revision+1,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND transaction_id=? AND revision=?",json.writeValueAsString(next),merchant,environment,sale,revision)==1);
+            periods.setStripePaymentUnfunded(owner,invoice,true);
+        });
+    }
     private static long minor(JsonNode value){require("USD".equals(text(value,"currency_code")));return new BigDecimal(text(value,"value")).movePointRight(2).longValueExact();}
     private static String text(JsonNode value,String key){return value.path(key).asString("");}
     private static void require(boolean valid){if(!valid)throw new IllegalStateException("PayPal membership funding evidence requires reconciliation");}

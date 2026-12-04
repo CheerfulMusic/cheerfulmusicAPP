@@ -111,6 +111,9 @@ final class PayPalMemberships {
             });
         } else { a=pending.get(0);require(a.plan.equals(code)&&!a.cancelling&&Set.of("CREATING","APPROVAL_PENDING").contains(a.state)); }
         JsonNode remote=reconcile(a);
+        // Background receipt failures may be retried, but must never authorize a different price.
+        var current=rows("id=?",a.id).get(0);require(!current.cancelling);
+        verifySubscription(current,remote);
         require("APPROVAL_PENDING".equals(text(remote,"status")));
         return Map.of("checkoutUrl",payments.gateway().membershipApproval(remote));
     }
@@ -147,19 +150,41 @@ final class PayPalMemberships {
             gateway.cancelMembership(a.subscription);sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
         }
         JsonNode finalSub=sub;
+        Instant observedAt=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         tx.executeWithoutResult(t->{
             lock(a.owner);var current=rows("id=?",a.id).get(0);require(current.revision==a.revision);
             boolean closed=Set.of("CANCELLED","EXPIRED").contains(text(finalSub,"status"));
             String closeField=historyInstalled()&&closed?",closed_at=COALESCE(closed_at,CURRENT_TIMESTAMP(6))":"";
-            require(db.update("UPDATE paypal_membership_checkout SET state=?,active_owner=?,revision=revision+1,next_check=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP)"+closeField+" WHERE id=? AND revision=?",
-                text(finalSub,"status"),closed?null:a.owner,a.id,a.revision)==1);
+            // Cancelling renewal does not prove that the original charge was unpaid.
+            // Preserve the reservation until receipt/history reconciliation below is complete.
+            require(db.update("UPDATE paypal_membership_checkout SET state=?,revision=revision+1,next_check=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP)"+closeField+" WHERE id=? AND revision=?",
+                text(finalSub,"status"),a.id,a.revision)==1);
         });
         // Contract cancellation is already durable. Financial reads cannot undo it or starve other receipts.
-        try {verifySubscription(a,sub);var proof=latestPayment(a,sub);if(proof!=null)book(a,proof);}
+        boolean contractChecked=false,historyComplete=false;
+        try {verifySubscription(a,sub);contractChecked=true;var proof=latestPayment(a,sub);if(proof!=null)book(a,proof);}
         catch(RuntimeException pending){log.warn("PayPal membership latest receipt pending for {}",a.id);}
-        try {if(historyInstalled()&&!Set.of("APPROVAL_PENDING","APPROVED").contains(text(sub,"status"))){verifySubscription(a,sub);backfill(a,sub);}}
+        try {if(historyInstalled()&&!Set.of("APPROVAL_PENDING","APPROVED").contains(text(sub,"status"))){verifySubscription(a,sub);historyComplete=!backfill(a,sub).isBefore(observedAt);}}
         catch(RuntimeException pending){log.warn("PayPal membership history pending for {}",a.id);}
+        if(Set.of("CANCELLED","EXPIRED").contains(text(sub,"status"))&&contractChecked)
+            releaseClosedReservation(a,sub,historyComplete);
         return sub;
+    }
+    private void releaseClosedReservation(Attempt a,JsonNode sub,boolean historyComplete) {
+        var last=sub.path("billing_info").path("last_payment");
+        // An empty/eventually-consistent history page cannot erase a known last charge.
+        if(!last.isMissingNode()&&!last.isNull()) {
+            require(minor(last.path("amount"))==a.minor);
+            var at=Timestamp.from(Instant.parse(text(last,"time")));
+            if(db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment WHERE merchant=? AND environment=? AND subscription_id=? AND owner_id=? AND paid_at=?",Integer.class,
+                merchant(),environment(),a.subscription,a.owner,at)!=1)return;
+        } else if(!historyComplete)return;
+        var outstanding=sub.path("billing_info").path("outstanding_balance");
+        if(!outstanding.isMissingNode()&&minor(outstanding)!=0)return;
+        tx.executeWithoutResult(t->{lock(a.owner);
+            db.update("UPDATE paypal_membership_checkout SET active_owner=NULL,revision=revision+1 WHERE id=? AND revision=? AND active_owner=? AND state IN ('CANCELLED','EXPIRED')",
+                a.id,a.revision+1,a.owner);
+        });
     }
     private record Receipt(String id,Instant paidAt,Instant start,Instant end,String state) {boolean unfunded(){return !"COMPLETED".equals(state);}}
     private Receipt latestPayment(Attempt a,JsonNode sub) {
@@ -276,7 +301,7 @@ final class PayPalMemberships {
     private boolean historyInstalled() {
         return Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->{try(var r=c.getMetaData().getColumns(c.getCatalog(),null,"paypal_membership_checkout","history_through")){return r.next();}}));
     }
-    private void backfill(Attempt a,JsonNode sub) {
+    private Instant backfill(Attempt a,JsonNode sub) {
         Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),anchor=Instant.parse(text(sub,"start_time"));
         // A yearly payment can remain active after the monthly channel's 180-day lookback.
         Instant cutoff=now.minusSeconds((annual(a.plan)?550:180)*86400L);if(anchor.isAfter(cutoff))cutoff=anchor;
@@ -284,7 +309,7 @@ final class PayPalMemberships {
         Instant from=cursor==null?cutoff:cursor.toInstant().minusSeconds(1);
         if(cursor!=null&&from.isAfter(now.minusSeconds(30*86400L)))from=now.minusSeconds(30*86400L);
         if(from.isBefore(cutoff))from=cutoff;
-        if(!from.isBefore(now))return;
+        if(!from.isBefore(now))return now;
         Instant to=from.plusSeconds(30*86400L);if(to.isAfter(now))to=now;
         var items=entries(payments.gateway().membershipTransactions(a.subscription,from,to));
         var ids=new HashSet<String>();
@@ -297,6 +322,7 @@ final class PayPalMemberships {
         }
         Instant through=to;
         tx.executeWithoutResult(t->{lock(a.owner);db.update("UPDATE paypal_membership_checkout SET history_through=? WHERE id=? AND ((history_through=?) OR (history_through IS NULL AND ? IS NULL))",Timestamp.from(through),a.id,cursor,cursor);});
+        return through;
     }
     private void bookSaleEvent(Attempt a,String sale) {
         var existing=db.queryForList("SELECT owner_id,subscription_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),sale);
@@ -358,7 +384,11 @@ final class PayPalMemberships {
         if(found.size()<10)lastFundingTransaction="";
     }
     boolean verifiedEvent(String type,String resource,String subscription) {
+        return verifiedEvent(type,resource,subscription,"");
+    }
+    boolean verifiedEvent(String type,String resource,String subscription,String saleHint) {
         if(!installed())return false;
+        if("PAYMENT.SALE.REFUNDED".equals(type))return verifiedRefund(resource,subscription,saleHint);
         if(type.startsWith("CUSTOMER.DISPUTE.")) {
             if(db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment WHERE merchant=? AND environment=?",Integer.class,merchant(),environment())==0)return false;
             var dispute=payments.gateway().retrieveDispute(resource);require(resource.equals(text(dispute,"dispute_id")));
@@ -397,5 +427,45 @@ final class PayPalMemberships {
             return true;
         }
         return false;
+    }
+    private boolean verifiedRefund(String resource,String subscription,String saleHint) {
+        // Compatibility for already queued events whose resource was the original sale.
+        var legacy=db.queryForList("SELECT subscription_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),resource);
+        if((saleHint==null||saleHint.isBlank())&&!legacy.isEmpty()) {
+            require(subscription==null||subscription.isBlank()||subscription.equals(legacy.get(0).get("subscription_id")));
+            funds().reconcile(resource,null);
+            var evidence=db.queryForObject("SELECT financial_evidence FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",String.class,merchant(),environment(),resource);
+            require(new tools.jackson.databind.ObjectMapper().readTree(evidence).path("refund").asBoolean());
+            return true;
+        }
+        var gateway=payments.gateway();var refund=gateway.membershipRefund(resource);
+        require(refund!=null&&resource.equals(text(refund,"id"))&&"completed".equals(text(refund,"state")));
+        String sale=text(refund,"sale_id");require(sale.matches("[A-Za-z0-9]{1,32}"));
+        require(saleHint==null||saleHint.isBlank()||sale.equals(saleHint));
+        var original=gateway.membershipSale(sale);require(original!=null&&sale.equals(text(original,"id")));
+        String ref=text(original,"billing_agreement_id");require(ref.matches("I-[A-Z0-9]{1,125}"));
+        require(subscription==null||subscription.isBlank()||subscription.equals(ref));
+        var found=rows("subscription_id=?",ref);
+        if(found.isEmpty()) {
+            var remote=gateway.membership(ref);var lost=rows("id=? AND subscription_id IS NULL",text(remote,"custom_id"));
+            require(lost.size()==1);bindReviewedSubscription(lost.get(0).id,lost.get(0).revision,ref,()->{});
+            found=rows("subscription_id=?",ref);
+        }
+        require(found.size()==1);var a=found.get(0);
+        require("USD".equals(text(original.path("amount"),"currency"))&&new BigDecimal(text(original.path("amount"),"total")).movePointRight(2).intValueExact()==a.minor);
+        long refundMinor=nativeRefundMinor(refund);require(refundMinor>0&&refundMinor<=a.minor);
+        if(db.queryForList("SELECT transaction_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),sale).isEmpty()) {
+            // A refund may arrive before the completed-sale webhook. Never create spendable credits first.
+            Instant at=Instant.parse(text(original,"create_time"));
+            var item=transaction(gateway.membershipTransactions(ref,at.minusSeconds(1),at.plusSeconds(1)),sale);require(item!=null);
+            var remote=gateway.membership(ref);verifySubscription(a,remote);var receipt=historicalReceipt(a,remote,item);
+            require(at.equals(receipt.paidAt));book(a,new Receipt(receipt.id,receipt.paidAt,receipt.start,receipt.end,"REFUNDED"));
+        }
+        funds().confirmRefund(sale,refund,original);
+        return true;
+    }
+    private static long nativeRefundMinor(JsonNode refund) {
+        require("USD".equals(text(refund.path("amount"),"currency")));
+        return new BigDecimal(text(refund.path("amount"),"total")).movePointRight(2).longValueExact();
     }
 }
