@@ -1,5 +1,6 @@
 package com.qingfeng.music.infrastructure.persistence.generation;
 
+import com.qingfeng.music.generation.application.MusicAccounts;
 import org.apache.ibatis.annotations.*;
 import static com.qingfeng.music.generation.application.ExecutionRepository.CHECKING_GRACE_SECONDS;
 import java.time.Instant;
@@ -35,6 +36,48 @@ public interface ExecutionMapper {
     default int inFlight(String provider, Instant now) {
         return countInFlight(provider, now, now.minusSeconds(CHECKING_GRACE_SECONDS));
     }
+    record AccountLoad(String provider, int occupied, int accepted, int uncertain) {}
+
+    @ConstructorArgs({
+        @Arg(column="provider", javaType=String.class, id=true),
+        @Arg(column="occupied", javaType=int.class),
+        @Arg(column="accepted", javaType=int.class),
+        @Arg(column="uncertain", javaType=int.class)
+    })
+    @Select({"<script>", """
+        SELECT provider, COUNT(*) AS occupied,
+            SUM(CASE WHEN status='RUNNING' AND provider_task_id IS NOT NULL AND provider_task_id &lt;&gt; ''
+                AND last_error_code IS NULL THEN 1 ELSE 0 END) AS accepted,
+            SUM(CASE WHEN status IN ('SUBMISSION_UNKNOWN','FAILED') THEN 1 ELSE 0 END) AS uncertain
+        FROM generation_task WHERE provider IN
+        <foreach collection="queues" item="queue" open="(" separator="," close=")">#{queue}</foreach>
+        AND (status IN ('SUBMITTING','RUNNING','SUBMISSION_UNKNOWN')
+            OR (status='QUEUED' AND lease_token IS NOT NULL AND lease_until &gt; #{now})
+            OR (status='FAILED' AND last_error_code='CHECKING_CLOSED' AND provider_task_id IS NULL))
+        GROUP BY provider
+        """, "</script>"})
+    List<AccountLoad> accountLoad(@Param("queues") List<String> queues, @Param("now") Instant now);
+
+    @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)
+    @Select("SELECT CURRENT_TIMESTAMP(6)")
+    Instant databaseNow();
+
+    @Update("""
+        UPDATE generation_task SET provider=#{provider}, lease_token=#{token}, lease_until=#{until}
+        WHERE id=#{id} AND provider=#{waitingQueue} AND status='QUEUED'
+          AND submit_attempts=0 AND provider_task_id IS NULL AND next_attempt_at<=#{now}
+          AND (lease_until IS NULL OR lease_until<=#{now})
+        """)
+    int bindUnassigned(@Param("id") String id, @Param("waitingQueue") String waitingQueue,
+                       @Param("provider") String provider, @Param("token") String token,
+                       @Param("now") Instant now, @Param("until") Instant until);
+
+    @Select("SELECT COUNT(*) FROM generation_task WHERE provider='"+MusicAccounts.UNASSIGNED+"' AND status='QUEUED'")
+    int unassignedWaiting();
+
+    @Select("SELECT provider FROM generation_task WHERE id=#{id} AND lease_token=#{token}")
+    String leasedProvider(@Param("id") String id, @Param("token") String token);
+
     @Select("SELECT provider FROM generation_worker_lock WHERE provider=#{provider} AND (lease_token IS NULL OR lease_until<=#{now} OR lease_token=#{token}) FOR SHARE")
     String sharedGate(@Param("provider")String provider,@Param("token")String token,@Param("now")Instant now);
     @Select("SELECT MIN(next_attempt_at) FROM generation_task WHERE provider=#{provider} AND status='QUEUED' AND next_attempt_at<=#{now} AND (lease_until IS NULL OR lease_until<=#{now})")

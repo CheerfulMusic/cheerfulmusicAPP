@@ -4,6 +4,7 @@ import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.generation.application.port.MusicProvider;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,12 +12,33 @@ import java.util.Set;
 /** The selected queue is stored in generation_task.provider before the first external call. */
 public final class MusicAccounts {
     public static final String ACE = "ace-music";
+    public static final String UNASSIGNED = "music-unassigned";
     private static final String SUNO = "kie-suno";
     private static final String VOCAL = SectionEditingService.VOCAL_ADJUSTMENT_QUEUE;
     private final MusicProvider primary;
     private final Map<String, MusicProvider> extra;
     private final Set<String> drainOnly;
     private final java.util.function.Supplier<Set<String>> cooling;
+    private final FirstDispatch firstDispatch;
+    private final boolean unassignedIntake;
+
+    public record FirstDispatch(List<String> kieQueues, int kieLimit, int aceLimit) {
+        public FirstDispatch {
+            kieQueues = List.copyOf(kieQueues);
+            if (kieQueues.size() != 3 || Set.copyOf(kieQueues).size() != 3 || !kieQueues.contains(SUNO)
+                    || kieQueues.stream().anyMatch(queue -> !isSuno(queue) || !queue.equals(musicQueue(queue))))
+                throw new IllegalArgumentException("KIE 优先派发需要三个独立的可接新音乐账号");
+            if (kieLimit < 1 || kieLimit > 100 || aceLimit < 0 || aceLimit > 5)
+                throw new IllegalArgumentException("KIE 每账号上限须为 1–100，ACE 上限须为 0–5");
+        }
+
+        public int limitFor(String queue, int legacyLimit) {
+            String account = musicQueue(queue);
+            if (ACE.equals(account)) return aceLimit;
+            if (kieQueues.contains(account)) return kieLimit;
+            return isSuno(account) ? Math.min(legacyLimit, kieLimit) : legacyLimit;
+        }
+    }
 
     public MusicAccounts(MusicProvider primary, Map<String, MusicProvider> extra, Set<String> drainOnly) {
         this(primary,extra,drainOnly,Set::of);
@@ -24,10 +46,62 @@ public final class MusicAccounts {
 
     public MusicAccounts(MusicProvider primary, Map<String,MusicProvider> extra, Set<String> drainOnly,
                          java.util.function.Supplier<Set<String>> cooling) {
+        this(primary, extra, drainOnly, cooling, null, false);
+    }
+
+    private MusicAccounts(MusicProvider primary, Map<String, MusicProvider> extra, Set<String> drainOnly,
+                          java.util.function.Supplier<Set<String>> cooling, FirstDispatch firstDispatch,
+                          boolean unassignedIntake) {
         this.cooling = cooling;
+        this.firstDispatch = firstDispatch;
+        this.unassignedIntake = unassignedIntake;
         this.primary = primary;
         this.extra = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(extra));
         this.drainOnly = Set.copyOf(drainOnly);
+    }
+
+    public MusicAccounts withFirstDispatch(int kieLimit, int aceLimit, boolean intake) {
+        var kie = queues().stream().filter(MusicAccounts::isSuno)
+                .filter(queue -> !drainOnly.contains(queue) && provider(queue).isConfigured()).toList();
+        var dispatch = new FirstDispatch(kie, kieLimit, aceLimit);
+        if (!queues().contains(ACE) || (aceLimit > 0 && !provider(ACE).isConfigured()))
+            throw new IllegalArgumentException("缺少 ACE 校验器或溢出账号配置");
+        return new MusicAccounts(primary, extra, drainOnly, cooling, dispatch, intake);
+    }
+
+    /** Null selects the legacy routing and recovery policy. */
+    public FirstDispatch firstDispatch() { return firstDispatch; }
+
+    public Set<String> eligibleForFirstDispatch(Set<String> coolingQueues) {
+        var eligible = new LinkedHashSet<String>();
+        for (String queue : firstDispatch.kieQueues()) {
+            if (!coolingQueues.contains(queue) && ready(queue)) eligible.add(queue);
+        }
+        if (firstDispatch.aceLimit() > 0 && !coolingQueues.contains(ACE) && ready(ACE)) eligible.add(ACE);
+        return Set.copyOf(eligible);
+    }
+
+    private boolean ready(String queue) {
+        var candidate = provider(queue);
+        if (!candidate.isConfigured()) return false;
+        try {
+            candidate.checkAdmission();
+            return true;
+        } catch (DomainException error) {
+            if (!"MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE".equals(error.code())) throw error;
+            return false;
+        }
+    }
+
+    public MusicProvider unassignedValidator() {
+        if (!unassignedIntake || eligibleForFirstDispatch(coolingQueues()).stream().noneMatch(MusicAccounts::isSuno))
+            throw new DomainException("MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE","音乐生成暂缓接单，请稍后重试。");
+        return provider(firstDispatch.kieQueues().get(0));
+    }
+
+    public void validateOverflow(MusicProvider.Request request) {
+        // A queued task can outlive an ACE pause, so validate its original input even at a zero cap.
+        provider(ACE).validate(request);
     }
 
     public static MusicAccounts of(MusicProvider provider) {

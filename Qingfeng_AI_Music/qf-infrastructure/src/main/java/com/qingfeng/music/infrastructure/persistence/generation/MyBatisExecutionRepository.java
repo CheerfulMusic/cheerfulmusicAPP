@@ -1,6 +1,8 @@
 package com.qingfeng.music.infrastructure.persistence.generation;
 
 import com.qingfeng.music.generation.application.ExecutionRepository;
+import com.qingfeng.music.generation.application.MusicAccounts;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.function.IntSupplier;
 import com.qingfeng.music.events.WorkflowEvents;
@@ -12,6 +14,12 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     public MyBatisExecutionRepository(ExecutionMapper mapper) { this.mapper=mapper; }
     private boolean mysql;
     private boolean sharedAccountLimits;
+    private MusicAccounts.FirstDispatch firstDispatch;
+
+    public MyBatisExecutionRepository withFirstDispatch(MusicAccounts.FirstDispatch value) {
+        firstDispatch = value;
+        return this;
+    }
     public MyBatisExecutionRepository shareVocalAccountLimits(boolean value) {
         sharedAccountLimits=value;
         return this;
@@ -49,6 +57,7 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     public void unlockProvider(String provider,String token) { mapper.unlock(provider,token); }
     public Optional<Execution> claim(String provider,String token,Instant now,Instant until,Phase phase,int maxInFlight) {
         if(maxInFlight<0)throw new IllegalArgumentException("音乐在途并发上限不能为负数");
+        if (MusicAccounts.UNASSIGNED.equals(provider)) return Optional.empty();
         if(claimTransactions==null)throw new IllegalStateException("任务领取必须配置独立短事务");
         return claimTransactions.execute(tx->{
             if (mysql && phase == Phase.ARCHIVE) {
@@ -61,26 +70,99 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
                     return Optional.empty();
                 return Optional.of(claimed(id,token,now));
             }
-            var candidates=mapper.candidates(provider,now,phase.name(),true);
-            if(candidates.isEmpty())return Optional.empty();
             boolean submitting=phase==Phase.SUBMIT || phase==Phase.ANY;
+            boolean strict = submitting && strictAccount(provider);
+            Instant probeTime = strict ? mapper.databaseNow() : now;
+            var candidates=mapper.candidates(provider,probeTime,phase.name(),true);
+            if(candidates.isEmpty())return Optional.empty();
             // Readers share the legacy lease gate. Only new submissions serialize capacity decisions.
             boolean shared=mysql && !submitting;
-            boolean grouped = submitting && sharedAccountLimits && com.qingfeng.music.generation.application.MusicAccounts.isSuno(provider);
-            String account = grouped ? com.qingfeng.music.generation.application.MusicAccounts.musicQueue(provider) : provider;
-            if (!account.equals(provider) && !gate(account,token,now,false)) return Optional.empty();
-            if (!gate(provider,token,now,shared)) return Optional.empty();
-            int occupied = submitting ? mapper.inFlight(account,now) : 0;
-            if (grouped) occupied += mapper.inFlight(com.qingfeng.music.generation.application.MusicAccounts.vocalQueue(account),now);
-            boolean allowSubmission=submitting && occupied<maxInFlight;
+            boolean grouped = submitting && (sharedAccountLimits || strict) && MusicAccounts.isSuno(provider);
+            String account = grouped ? MusicAccounts.musicQueue(provider) : provider;
+            if (!account.equals(provider) && !gate(account,token,probeTime,false)) return Optional.empty();
+            if (!gate(provider,token,probeTime,shared)) return Optional.empty();
+            Instant claimedAt = strict ? mapper.databaseNow() : now;
+            Instant leaseEnd = strict ? claimedAt.plus(Duration.between(now, until)) : until;
+            int occupied = 0;
+            int limit = maxInFlight;
+            if (strict) {
+                var queues = grouped ? List.of(account, MusicAccounts.vocalQueue(account)) : List.of(account);
+                occupied = mapper.accountLoad(queues, claimedAt).stream().mapToInt(ExecutionMapper.AccountLoad::occupied).sum();
+                limit = Math.min(maxInFlight, firstDispatch.limitFor(account, maxInFlight));
+            } else if (submitting) {
+                occupied = mapper.inFlight(account, claimedAt);
+                if (grouped) occupied += mapper.inFlight(MusicAccounts.vocalQueue(account), claimedAt);
+            }
+            boolean allowSubmission=submitting && occupied<limit;
             if(!allowSubmission && phase==Phase.SUBMIT)return Optional.empty();
-            if(!allowSubmission && phase==Phase.ANY)candidates=mapper.candidates(provider,now,phase.name(),false);
-            for(String id:candidates) if(mapper.claim(id,provider,phase.name(),allowSubmission,token,now,until)==1) {
-                return Optional.of(claimed(id,token,now));
+            if(!allowSubmission && phase==Phase.ANY)candidates=mapper.candidates(provider,claimedAt,phase.name(),false);
+            for(String id:candidates) if(mapper.claim(id,provider,phase.name(),allowSubmission,token,claimedAt,leaseEnd)==1) {
+                return Optional.of(claimed(id,token,claimedAt));
             }
             return Optional.empty();
         });
     }
+    @Override
+    public Optional<Execution> claimUnassigned(Set<String> eligible, String token, Instant now, Instant until) {
+        if (firstDispatch == null || eligible.stream().noneMatch(MusicAccounts::isSuno)) return Optional.empty();
+        return claimTransactions.execute(tx -> {
+            Instant probeTime = mapper.databaseNow();
+            var candidates = mapper.candidates(MusicAccounts.UNASSIGNED, probeTime, Phase.SUBMIT.name(), true);
+            if (candidates.isEmpty()) return Optional.empty();
+
+            var accounts = new TreeSet<>(firstDispatch.kieQueues());
+            if (firstDispatch.aceLimit() > 0) accounts.add(MusicAccounts.ACE);
+            // Every claim takes canonical account locks before task rows. Vocal claims take their alias second.
+            for (String account : accounts) {
+                if (!gate(account,token,probeTime,false)) return Optional.empty();
+            }
+            Instant claimedAt = mapper.databaseNow();
+            var queues = new ArrayList<>(accounts);
+            for (String account : firstDispatch.kieQueues()) queues.add(MusicAccounts.vocalQueue(account));
+            var occupied = new HashMap<String,Integer>();
+            var accepted = new HashMap<String,Integer>();
+            for (var load : mapper.accountLoad(queues, claimedAt)) {
+                String account = MusicAccounts.musicQueue(load.provider());
+                occupied.merge(account,load.occupied(),Integer::sum);
+                accepted.merge(account,load.accepted(),Integer::sum);
+            }
+
+            String account = selectAccount(eligible,occupied,accepted,candidates.get(0).hashCode());
+            if (account == null) return Optional.empty();
+            Instant leaseEnd = claimedAt.plus(Duration.between(now,until));
+            for (String id : candidates) {
+                if (mapper.bindUnassigned(id,MusicAccounts.UNASSIGNED,account,token,claimedAt,leaseEnd) == 1)
+                    return Optional.of(claimed(id,token,claimedAt));
+            }
+            return Optional.empty();
+        });
+    }
+
+    private String selectAccount(Set<String> eligible, Map<String,Integer> occupied,
+                                 Map<String,Integer> accepted, int hash) {
+        String selected = null;
+        int mostRemaining = 0;
+        var kie = firstDispatch.kieQueues();
+        int first = Math.floorMod(hash,kie.size());
+        for (int offset=0; offset<kie.size(); offset++) {
+            String account = kie.get((first+offset)%kie.size());
+            int remaining = firstDispatch.kieLimit()-occupied.getOrDefault(account,0);
+            if (eligible.contains(account) && remaining > mostRemaining) {
+                selected = account;
+                mostRemaining = remaining;
+            }
+        }
+        if (selected != null) return selected;
+        if (eligible.contains(MusicAccounts.ACE) && occupied.getOrDefault(MusicAccounts.ACE,0)<firstDispatch.aceLimit()
+                && kie.stream().allMatch(account -> eligible.contains(account)
+                        && accepted.getOrDefault(account,0)>=firstDispatch.kieLimit())) return MusicAccounts.ACE;
+        return null;
+    }
+
+    private boolean strictAccount(String provider) {
+        return firstDispatch != null && (MusicAccounts.isSuno(provider) || MusicAccounts.ACE.equals(provider));
+    }
+
     private Execution claimed(String id, String token, Instant now) {
         var row = mapper.find(id);
         if ("SAVING".equals(row.status)) {
@@ -96,8 +178,25 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         return mapper.claimGate(queue,token,now)!=null;
     }
     public void release(String task,String token) { mapper.release(task,token); }
-    public boolean renew(String provider,String task,String token,Instant now,Instant until){return mapper.renewTask(task,token,now,until)==1;}
-    public boolean startSubmission(String task,String token,Instant now) { return mapper.start(task,token,now)==1; }
+    public boolean renew(String provider,String task,String token,Instant now,Instant until) {
+        if (!strictAccount(provider)) return mapper.renewTask(task,token,now,until)==1;
+        return Boolean.TRUE.equals(claimTransactions.execute(tx -> {
+            if (!gate(MusicAccounts.musicQueue(provider),token,mapper.databaseNow(),false)) return false;
+            Instant renewedAt = mapper.databaseNow();
+            return mapper.renewTask(task,token,renewedAt,renewedAt.plus(Duration.between(now,until)))==1;
+        }));
+    }
+
+    public boolean startSubmission(String task,String token,Instant now) {
+        if (firstDispatch == null) return mapper.start(task,token,now)==1;
+        return Boolean.TRUE.equals(claimTransactions.execute(tx -> {
+            String queue = mapper.leasedProvider(task,token);
+            if (queue == null || MusicAccounts.UNASSIGNED.equals(queue)) return false;
+            if (!strictAccount(queue)) return mapper.start(task,token,now)==1;
+            return gate(MusicAccounts.musicQueue(queue),token,mapper.databaseNow(),false)
+                    && mapper.start(task,token,mapper.databaseNow())==1;
+        }));
+    }
     private Runnable resetMusicPermits = () -> {};
     public MyBatisExecutionRepository withPermitReset(Runnable reset) {
         resetMusicPermits=reset;

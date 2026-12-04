@@ -30,15 +30,20 @@ public class GenerationService implements GenerationApi {
   var w=works.get(owner,work);var revision=lyrics.get(owner,work,revisionId);
   if(!revision.confirmed())throw new DomainException("LYRICS_NOT_CONFIRMED","请先确认歌词");
   if(revision.workVersion()!=w.version())throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请保存并确认当前版本歌词");
-  available();
+  var accounts=MusicAccounts.of(provider);
+  boolean unassigned=accounts.firstDispatch()!=null;
+  if(!enabled || (!unassigned && !provider.isConfigured())) throw unavailable();
+  if(!unassigned)accounts.checkAdmission();
+  var validator=unassigned?accounts.unassignedValidator():provider;
   var direction=settings==null?null:settings.forGeneration(owner,w);
-  var request=request(w,revision,direction);provider.validate(request);
-  var limits=provider.limits();
+  var request=request(w,revision,direction);
+  validator.validate(request);
+  if(unassigned)accounts.validateOverflow(request);
+  var limits=validator.limits();
   return new Preflight(w.version(),revisionId,request.style().length(),limits.style(),request.negativeTags().length(),limits.negativeTags(),direction!=null&&direction.compilation()!=null?direction.compilation().notice():"");
  }
- private void available(){
-  if(!enabled||!provider.isConfigured())throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","音乐生成暂不可用，内容已保留，尚未提交生成。");
-  MusicAccounts.of(provider).checkAdmission();
+ private DomainException unavailable(){
+  return new DomainException("MUSIC_PROVIDER_UNAVAILABLE","音乐生成暂不可用，内容已保留，尚未提交生成。");
  }
  private MusicProvider.Request request(WorkApi.Work work,LyricsApi.Revision revision,com.qingfeng.music.settings.MusicSettings.Direction direction){
   return direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),work.style(),work.vocalGender()):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),direction.effectiveVoice(work.vocalGender()),direction.negativeTags(),true);
@@ -74,17 +79,26 @@ public class GenerationService implements GenerationApi {
   if(approval!=null)approval.checkTarget(owner,work,revisionId,w.version());
   if(!revision.confirmed())throw new DomainException("LYRICS_NOT_CONFIRMED","请先确认歌词");
   if((approval==null||arrangement==null)&&revision.workVersion()!=w.version())throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请保存并确认当前版本歌词");
-  if(!enabled||(!useReference&&!provider.isConfigured()))throw new DomainException("MUSIC_PROVIDER_UNAVAILABLE","音乐生成暂不可用，内容已保留，尚未提交生成。");
   var accounts=MusicAccounts.of(provider);
+  boolean unassigned=!useReference && accounts.firstDispatch()!=null;
+  if(!enabled || (!unassigned && !useReference && !provider.isConfigured())) throw unavailable();
   String id=UUID.randomUUID().toString();
-  String queue=useReference?accounts.selectWithAudioReference(id):accounts.select(id);
+  String queue=unassigned?MusicAccounts.UNASSIGNED:useReference?accounts.selectWithAudioReference(id):accounts.select(id);
   var clip=useReference?references.selected(w.referenceTrackId())
    .orElseThrow(()->new DomainException("AUDIO_REFERENCE_UNAVAILABLE","这首歌的参考片段暂不可用，可以取消勾选后重新确认生成。")):null;
   // 与局部编辑保持准入锁→作品锁顺序；后续校验失败会随整个事务回滚占额。
   budget.reserve(owner,work,key,com.qingfeng.music.usage.UsageBudget.Kind.MUSIC);
+  if(unassigned){
+   var committed=repository.findRequest(work,key);
+   if(committed.isPresent())return checkedReference(checked(committed.get(),revisionId),false);
+  }
   var direction=arrangement!=null?arrangement:settings==null?null:settings.forGeneration(owner,w);
   String voice=direction==null?w.vocalGender():direction.effectiveVoice(arrangement==null?w.vocalGender():arrangement.preferences().vocalGender());
-  accounts.provider(queue).validate(direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),w.style(),voice):new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),voice,direction.negativeTags(),true));
+  var validator=unassigned?accounts.unassignedValidator():accounts.provider(queue);
+  var request=direction==null?new MusicProvider.Request(revision.title(),revision.lyrics(),w.style(),voice)
+   :new MusicProvider.Request(revision.title(),revision.lyrics(),direction.style(),voice,direction.negativeTags(),true);
+  validator.validate(request);
+  if(unassigned)accounts.validateOverflow(request);
   Instant now=Instant.now();
   var task=checked(repository.insertOrRead(new Task(id,work,revisionId,w.version(),key,revision.title(),revision.lyrics(),w.style(),queue,GenerationStatus.QUEUED,now,null,null,now,now.plusSeconds(5),voice)),revisionId);
   if(task.id().equals(id)){

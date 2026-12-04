@@ -16,7 +16,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 public class ExecutionConfiguration {
     @Bean ExecutionRepository executionRepository(ExecutionMapper mapper, org.springframework.jdbc.core.JdbcTemplate jdbc,
             org.springframework.transaction.PlatformTransactionManager manager, com.qingfeng.music.credits.CreditsLedger credits,
-            com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance,
+            MusicProvider provider, com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance,
             Optional<com.qingfeng.music.events.WorkflowEvents> events,
             com.qingfeng.music.infrastructure.persistence.usage.JdbcUsageBudget budget,
             org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.cover.JdbcAutomaticCoverJobs> coverJobs,
@@ -26,6 +26,7 @@ public class ExecutionConfiguration {
             org.springframework.core.env.Environment env,
             @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts){
         var repository = new MyBatisExecutionRepository(mapper).shareVocalAccountLimits(!extraAccounts.isBlank())
+                .withFirstDispatch(MusicAccounts.of(provider).firstDispatch())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
                 .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits).withWorkflowEvents(events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
         coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
@@ -41,15 +42,32 @@ public class ExecutionConfiguration {
     }
     @Bean io.micrometer.core.instrument.binder.MeterBinder generationCapacityMetrics(
             ExecutionMapper mapper, MusicProvider provider) {
+        var accounts = MusicAccounts.of(provider);
+        var queues = new ArrayList<>(accounts.queues());
+        boolean firstDispatch = accounts.firstDispatch() != null;
+        var strictQueues = new ArrayList<>(queues);
+        if (firstDispatch) {
+            queues.stream().filter(MusicAccounts::isSuno).map(MusicAccounts::vocalQueue).forEach(strictQueues::add);
+            queues.add(MusicAccounts.UNASSIGNED);
+        }
         return registry -> {
             io.micrometer.core.instrument.Gauge.<ExecutionMapper>builder("qingfeng.generation.inflight", mapper,
                     value -> {
                         var now=Instant.now();
-                        return MusicAccounts.of(provider).queues().stream().mapToInt(queue -> value.inFlight(queue,now)).sum();
+                        if (firstDispatch) return value.accountLoad(strictQueues,now).stream()
+                                .mapToInt(ExecutionMapper.AccountLoad::occupied).sum();
+                        return queues.stream().mapToInt(queue -> value.inFlight(queue,now)).sum();
                     }).register(registry);
+            if (firstDispatch) {
+                io.micrometer.core.instrument.Gauge.builder("qingfeng.generation.waiting.assignment",mapper,
+                        ExecutionMapper::unassignedWaiting).register(registry);
+                io.micrometer.core.instrument.Gauge.builder("qingfeng.generation.inflight.uncertain",mapper,
+                        value -> value.accountLoad(strictQueues,Instant.now()).stream()
+                                .mapToInt(ExecutionMapper.AccountLoad::uncertain).sum()).register(registry);
+            }
             io.micrometer.core.instrument.Gauge.<ExecutionMapper>builder("qingfeng.generation.oldest.ready.seconds", mapper, value -> {
                 Instant now = Instant.now();
-                Instant oldest = MusicAccounts.of(provider).queues().stream().map(queue -> value.oldestReadySubmission(queue,now))
+                Instant oldest = queues.stream().map(queue -> value.oldestReadySubmission(queue,now))
                     .filter(Objects::nonNull).min(java.util.Comparator.naturalOrder()).orElse(null);
                 return oldest == null ? 0 : Duration.between(oldest, now).toMillis() / 1000.0;
             }).register(registry);
