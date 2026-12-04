@@ -14,7 +14,7 @@ interface Membership {
   upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; pendingOffer?: UpgradeOffer}
 }
 defineProps<{ downloadCost?: number | null }>()
-const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; canUpgrade: boolean } | undefined] }>()
+const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; status?: string; canUpgrade: boolean } | undefined] }>()
 const en = computed(() => locale.value === 'en')
 const info = ref<Membership>()
 const busy = ref(false)
@@ -45,7 +45,7 @@ const canSubscribe = computed(() => info.value?.available && !info.value.gift
   && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
 const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
 watch([info, en, statusConfirmed], ([value, , confirmed]) => {
-  emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil,
+  emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil, status: value.status,
     canUpgrade: !!(value.upgrade?.offers.length || value.upgrade?.pendingOffer) } : undefined)
 }, { immediate: true })
 function label(key: string, items: typeof labels) {
@@ -195,7 +195,7 @@ onMounted(refresh)
           <p class="plan-validity">{{ en ? 'Issued monthly. Valid for the paid period.' : '按月发放 · 当期有效' }}</p>
         </article>
       </div>
-      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '以美元按月自动续费，可随时关闭。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
+      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period. Applicable taxes are itemized at checkout before payment.' : '以美元按月自动续费，可随时关闭。每期未使用的会员积分在该付费周期结束时清零。适用税费将于付款前在收银台列明。' }}</span></p>
     </template>
     <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
       <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
