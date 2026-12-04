@@ -1054,6 +1054,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             }
             if(wechat==null || !wechat.recurringOrder(row))
                 fencedLedger().bindPayment("STRIPE",gateway.merchantId(),gateway.environment(),owner,id,intent,(String)row.get("currency"));
+            if(wechat!=null)wechat.applyTopupRefunds(row,receipt);
             if (completeRecoveryOnPaidCallback && callbackId != null && !"PAID".equals(row.get("status"))) {
                 inbox.completeScheduledRecovery(provider(), gateway.merchantId(), gateway.environment(),
                         orderReconcileId(id), ORDER_RECONCILE, orderRecoveryPayload(row,true), "stripe-paid-callback:" + callbackId);

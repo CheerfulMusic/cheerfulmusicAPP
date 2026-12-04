@@ -31,6 +31,14 @@ import static org.mockito.Mockito.*;
 /** Real migrations, ledger, orders, refunds and concurrency. Only the provider transport is local. */
 @EnabledIfEnvironmentVariable(named="QF_QUICK_MYSQL_TEST_PORT", matches="57346")
 class MemberPackPurchaseMySqlTest {
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void receiptChecksSurviveRealMySqlMigrationRestartAndEarlierPageBooking(boolean mixedCollations) {
+        initialize("85");
+        if(mixedCollations)db.execute("ALTER TABLE stripe_membership_receipt_check MODIFY merchant VARCHAR(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL, MODIFY environment VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL, MODIFY invoice_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL");
+        db.update("INSERT INTO creator(id,created_at) VALUES ('a',CURRENT_TIMESTAMP),('b',CURRENT_TIMESTAMP)");
+        SubscriptionPaymentFollowupTest.assertReceiptProgressAcrossRestart(db,ledger);
+    }
+
     private final String account="acct_offline12345678";
     private final CreatorPrincipal buyer=new CreatorPrincipal(UUID.randomUUID().toString());
     private final ObjectMapper json=new ObjectMapper();

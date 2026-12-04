@@ -225,12 +225,14 @@ final class WeChatPurchases {
         if(q.get("starts_at")!=null)v.put("startsAt",instant(q.get("starts_at")).toString());
         return v;
     }
-    record Receipt(String quote,String owner,String intent,String charge,long amount,long refunded) {}
+    record Receipt(String quote,String owner,String intent,String charge,long amount,long refunded,Map<String,Long> topupRefunds) {
+        Receipt {topupRefunds=Map.copyOf(topupRefunds);}
+    }
 
     /** Native financial reads finish before the inbox or caller acquires the owner lock. */
     Receipt prepareReceipt(Map<String,Object> order,JsonNode session) {
         var q=orderQuote((String)order.get("id"));
-        if(q==null || "TOPUP".equals(q.get("kind")))return null;
+        if(q==null)return null;
         verify(order,session,q);
         long amount=((Number)q.get("cny_minor")).longValue();
         String intentId=paymentIntentId(session);
@@ -254,7 +256,26 @@ final class WeChatPurchases {
         long returned=charge.path("amount_refunded").asLong(-1);
         require(returned>=0 && returned<=amount && charge.path("refunded").isBoolean()
             && charge.path("refunded").asBoolean()==(returned==amount),"微信退款金额不匹配");
-        return new Receipt((String)q.get("id"),(String)q.get("owner_id"),intentId,chargeId,amount,returned);
+        var refunds=new LinkedHashMap<String,Long>();
+        if("TOPUP".equals(q.get("kind"))&&returned>0) {
+            // The generic ledger needs native refund IDs, not a synthetic cumulative adjustment.
+            var page=gateway.refundsForCharge(chargeId);
+            require(page!=null&&page.path("data").isArray()&&page.path("data").size()<=100
+                &&page.path("has_more").isBoolean()&&!page.path("has_more").asBoolean(),"微信退款明细尚未完整，需核对后入账");
+            var seen=new HashSet<String>();long successful=0;
+            for(var refund:page.path("data")) {
+                String reference=id(refund),state=refund.path("status").asString();
+                long minor=refund.path("amount").asLong(-1);
+                require("refund".equals(refund.path("object").asString())&&reference.matches("re_[A-Za-z0-9_]{1,125}")&&seen.add(reference)
+                    &&chargeId.equals(id(refund.path("charge")))&&intentId.equals(id(refund.path("payment_intent")))
+                    &&"cny".equals(refund.path("currency").asString())&&refund.path("amount").isIntegralNumber()&&minor>0&&minor<=amount
+                    &&Set.of("succeeded","pending","requires_action","failed","canceled").contains(state),"微信原始退款凭据不匹配");
+                if("succeeded".equals(state)) {refunds.put(reference,minor);successful=Math.addExact(successful,minor);}
+            }
+            // The list can be newer than the Charge read. It must cover every known refunded cent.
+            require(successful>=returned&&successful<=amount,"微信退款明细与原始交易不一致");
+        }
+        return new Receipt((String)q.get("id"),(String)q.get("owner_id"),intentId,chargeId,amount,returned,refunds);
     }
 
     /** Under the same owner -> order transaction as verified settlement. */
@@ -263,7 +284,12 @@ final class WeChatPurchases {
         if(q==null) { require(!quotedOrder(order),"微信付款快照缺失，需人工核对");return false; }
         verify(order,session,q);
         String owner=(String)q.get("owner_id"),id=(String)q.get("id"),kind=(String)q.get("kind"),invoice=(String)q.get("period_ref");
+        require(receipt!=null && id.equals(receipt.quote()) && owner.equals(receipt.owner())
+            && receipt.intent().equals(paymentIntentId(session)) && receipt.amount()==((Number)q.get("cny_minor")).longValue(),
+            "微信收款核验快照缺失或已变化");
         if("TOPUP".equals(kind)) {
+            require(receipt.topupRefunds().values().stream().mapToLong(Long::longValue).sum()>=((Number)q.get("refund_minor")).longValue(),
+                "微信加购已知退款尚未完整核验");
             packs().credit(order);
             if(periods().active(owner).filter(p->p.invoice().equals(invoice)).isEmpty()) {
                 db.update("UPDATE p0_credit_batch SET status='UNFUNDED' WHERE reference=? AND owner_id=? AND status='ACTIVE'","payment:"+id,owner);
@@ -271,9 +297,6 @@ final class WeChatPurchases {
             }
             return true;
         }
-        require(receipt!=null && id.equals(receipt.quote()) && owner.equals(receipt.owner())
-            && receipt.intent().equals(paymentIntentId(session)) && receipt.amount()==((Number)q.get("cny_minor")).longValue(),
-            "微信收款核验快照缺失或已变化");
         if("MONTH".equals(kind)) {
             Instant start=instant(q.get("starts_at"));
             if(start==null) {
@@ -291,6 +314,19 @@ final class WeChatPurchases {
         }
         if(receipt.refunded()>0 || ((Number)q.get("refund_minor")).longValue()>0)applyRefund(q,receipt.refunded());
         return true;
+    }
+
+    /** Called after PAID + native payment binding, inside the same owner/order transaction. */
+    void applyTopupRefunds(Map<String,Object> order,Receipt receipt) {
+        if(receipt==null||receipt.topupRefunds().isEmpty())return;
+        var q=orderQuote((String)order.get("id"));
+        require(q!=null&&"TOPUP".equals(q.get("kind"))&&Objects.equals(q.get("id"),receipt.quote())
+            &&Objects.equals(order.get("creator_id"),receipt.owner())&&Objects.equals(q.get("owner_id"),receipt.owner())
+            &&((Number)q.get("cny_minor")).longValue()==receipt.amount(),"微信加购退款快照不匹配");
+        var fenced=(JdbcFencedCreditsLedger)ledger;
+        for(var refund:receipt.topupRefunds().entrySet())
+            fenced.paymentRefund("STRIPE",gateway.merchantId(),gateway.environment(),refund.getKey(),receipt.owner(),
+                (String)order.get("id"),receipt.intent(),refund.getValue(),"CNY");
     }
 
     private void applyRefund(Map<String,Object> q,long returned) {
