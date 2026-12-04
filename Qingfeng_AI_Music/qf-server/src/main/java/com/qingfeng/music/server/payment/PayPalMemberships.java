@@ -62,10 +62,11 @@ final class PayPalMemberships {
             Attempt a=owned.get(0);
             result.put("plan",a.plan);result.put("paymentMethod","paypal");
             result.put("status",a.cancelling?"cancel_requested":switch(a.state){
-                case "CREATING"->"creating";case "APPROVAL_PENDING"->"open";case "APPROVED"->"processing";
+                case "CREATING"->"creating";case "MANUAL"->"review_required";case "APPROVAL_PENDING"->"open";case "APPROVED"->"processing";
                 case "ACTIVE"->"active";case "SUSPENDED"->"past_due";default->"processing";});
             result.put("canStop",!a.cancelling && Set.of("ACTIVE","SUSPENDED","APPROVED").contains(a.state));
             if(Set.of("CREATING","APPROVAL_PENDING").contains(a.state)||a.cancelling)result.put("pendingCheckoutId",a.id);
+            result.put("needsReview","MANUAL".equals(a.state));
         }
         periods().active(owner).filter(p->p.subscription().startsWith(scope())).ifPresent(p->{
             result.put("paidUntil",p.end().toString());result.put("plan",p.plan());result.put("paymentMethod","paypal");
@@ -102,14 +103,16 @@ final class PayPalMemberships {
         return Map.of("checkoutUrl",payments.gateway().membershipApproval(remote));
     }
     void refresh(CreatorPrincipal principal) {
-        String owner=user(principal);if(!installed()||!payments.membershipSettlementReady())return;
-        for(var a:rows("owner_id=? AND (active_owner IS NOT NULL OR created_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)) ORDER BY created_at DESC LIMIT 1",owner))reconcile(a);
+        // A membership GET never creates contracts or depends on provider availability.
+        user(principal);
     }
     boolean cancel(CreatorPrincipal principal,String id) {
         String owner=user(principal);require(installed());
         var a=rows("id=? AND owner_id=?",id,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         tx.executeWithoutResult(t->{lock(owner);db.update("UPDATE paypal_membership_checkout SET cancel_requested=TRUE,revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?",a.id,owner);});
-        reconcile(rows("id=?",a.id).get(0));
+        var updated=rows("id=?",a.id).get(0);
+        if(updated.subscription==null && !updated.created.plusSeconds(172800).isAfter(Instant.now())) markManual(updated);
+        else try { reconcile(updated); } catch(RuntimeException pending) { /* durable cancellation is retried by the worker */ }
         return rows("id=?",a.id).stream().allMatch(r->Set.of("CANCELLED","EXPIRED").contains(r.state));
     }
     void stop(CreatorPrincipal principal) {
@@ -121,7 +124,7 @@ final class PayPalMemberships {
     private JsonNode reconcile(Attempt a) {
         var gateway=payments.gateway();
         if(a.subscription==null) {
-            require(a.created.plusSeconds(172800).isAfter(Instant.now()));
+            if(!a.created.plusSeconds(172800).isAfter(Instant.now())) {markManual(a);return new tools.jackson.databind.ObjectMapper().createObjectNode().put("status","MANUAL");}
             JsonNode created=gateway.createMembership(a.id,a.planId,env.getProperty("qingfeng.paypal.memberships.return-url","https://cheerfulmusic.com/recharge"));
             require(text(created,"id").matches("I-[A-Z0-9]{1,125}")&&a.id.equals(text(created,"custom_id"))&&a.planId.equals(text(created,"plan_id")));
             tx.executeWithoutResult(t->{lock(a.owner);require(db.update("UPDATE paypal_membership_checkout SET subscription_id=?,revision=revision+1 WHERE id=? AND revision=? AND subscription_id IS NULL",text(created,"id"),a.id,a.revision)==1);});
@@ -221,6 +224,21 @@ final class PayPalMemberships {
     private void requireNoGift(String owner) { require(new JdbcMembershipGifts(db).unexpired(owner,Instant.now()).isEmpty()); }
     private void lock(String owner) {require(db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).size()==1);}
     private static void require(boolean value) {if(!value)throw new ResponseStatusException(HttpStatus.CONFLICT,"PayPal 订阅或付款状态需要核对，请刷新后继续");}
+
+    private void markManual(Attempt a) {
+        tx.executeWithoutResult(t->{lock(a.owner);db.update("UPDATE paypal_membership_checkout SET state='MANUAL',revision=revision+1,next_check=TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP) WHERE id=? AND revision=? AND subscription_id IS NULL",a.id,a.revision);});
+    }
+    void bindReviewedSubscription(String id,long revision,String remoteId,Runnable audit) {
+        require(remoteId!=null && remoteId.matches("I-[A-Z0-9]{1,125}"));
+        var a=rows("id=?",id).stream().findFirst().orElseThrow();
+        require(a.revision==revision && a.subscription==null && Set.of("CREATING","MANUAL").contains(a.state));
+        var candidate=new Attempt(a.id,a.owner,a.plan,a.planId,a.minor,a.credits,remoteId,a.state,a.cancelling,a.created,a.revision);
+        verifySubscription(candidate,payments.gateway().membership(remoteId));
+        tx.executeWithoutResult(t->{lock(a.owner);
+            require(db.update("UPDATE paypal_membership_checkout SET subscription_id=?,state='APPROVED',revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND subscription_id IS NULL",remoteId,a.id,a.revision)==1);
+            audit.run();
+        });
+    }
     void reconcileDue() {
         if(!installed()||!payments.membershipSettlementReady())return;
         for(var a:rows("next_check<=CURRENT_TIMESTAMP AND (active_owner IS NOT NULL OR created_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)) ORDER BY next_check LIMIT 10"))try {reconcile(a);}
@@ -249,6 +267,15 @@ final class PayPalMemberships {
         if(type.startsWith("BILLING.SUBSCRIPTION.")||type.startsWith("PAYMENT.SALE.")) {
             String ref=type.startsWith("BILLING.")?resource:subscription;
             var found=rows("subscription_id=?",ref);
+            if(found.isEmpty() && ref!=null && ref.matches("I-[A-Z0-9]{1,125}")) {
+                var remote=payments.gateway().membership(ref);
+                String local=text(remote,"custom_id");
+                var lost=rows("id=? AND subscription_id IS NULL",local);
+                if(lost.size()==1) {
+                    bindReviewedSubscription(local,lost.get(0).revision,ref,()->{});
+                    found=rows("id=?",local);
+                }
+            }
             if(found.isEmpty()) {
                 for(var row:db.queryForList("SELECT subscription_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),resource))found.addAll(rows("subscription_id=?",row.get("subscription_id")));
             }

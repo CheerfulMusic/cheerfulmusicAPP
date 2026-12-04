@@ -208,6 +208,16 @@ public final class StripeCheckoutGateway {
                 + (after == null ? "" : "&starting_after=" + safeId(after)));
     }
 
+    JsonNode membershipUpgradeInvoices(String subscription,long since,String after) {
+        verifyAccount();
+        return get("/invoices","limit=100&subscription="+safeId(subscription)+"&created%5Bgte%5D="+since
+            +(after==null?"":"&starting_after="+safeId(after)));
+    }
+    JsonNode voidMembershipInvoice(String invoice) {
+        verifyAccount();
+        return post("/invoices/"+safeId(invoice)+"/void",Map.of(),"membership-upgrade-void:"+invoice);
+    }
+
     JsonNode paidMembershipPayments(String id) {
         verifyAccount();
         return get("/invoice_payments", "invoice=" + safeId(id) + "&status=paid&limit=2");

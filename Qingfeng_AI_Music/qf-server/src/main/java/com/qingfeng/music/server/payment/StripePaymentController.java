@@ -38,13 +38,22 @@ public class StripePaymentController {
     public record SubscriptionRequest(String plan,String paymentMethod) {
         public SubscriptionRequest(String plan) { this(plan,null); }
     }
-    public record UpgradeRequest(String plan, String periodRef, String fromPlan) {}
+    public record UpgradeRequest(String plan, String periodRef, String fromPlan, Long amountMinor) {
+        public UpgradeRequest(String plan,String periodRef,String fromPlan) { this(plan,periodRef,fromPlan,null); }
+    }
+
+    @PostMapping("/api/app/stripe/membership/upgrade/quote")
+    public Map<String,Object> upgradeQuote(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody UpgradeRequest request) {
+        if (!payments.membershipSalesAllowed(creator))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+        return memberships.upgrade(creator,request.plan(),request.periodRef(),request.fromPlan(),null,true);
+    }
 
     @PostMapping("/api/app/stripe/membership/upgrade")
     public Map<String,Object> upgrade(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody UpgradeRequest request) {
         if (!payments.membershipSalesAllowed(creator))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
-        return memberships.upgrade(creator,request.plan(),request.periodRef(),request.fromPlan());
+        return memberships.upgrade(creator,request.plan(),request.periodRef(),request.fromPlan(),request.amountMinor(),false);
     }
 
     @PostMapping("/api/app/stripe/membership/checkout")

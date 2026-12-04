@@ -55,6 +55,7 @@ class PayPalMembershipsTest {
         when(gateway.membershipTransactions(eq("I-MEMBER"),any(),any())).thenAnswer(i->transactions(i.getArgument(1),i.getArgument(2)));
         service=new PayPalMemberships(db,tx,payments,ledger,env);
     }
+    private void settle() { db.update("UPDATE paypal_membership_checkout SET next_check=CURRENT_TIMESTAMP"); service.reconcileDue(); }
     ObjectNode plan() {
         var p=json.createObjectNode().put("id","P-BASIC").put("status","ACTIVE");
         var cycle=p.putArray("billing_cycles").addObject().put("tenure_type","REGULAR").put("total_cycles",0);
@@ -85,7 +86,7 @@ class PayPalMembershipsTest {
         assertEquals(0,ledger.balance("owner"));assertEquals("open",service.status(owner).get("status"));
         service.create(owner,"basic");assertEquals(1,creates);
         assertThrows(RuntimeException.class,()->service.cancel(new CreatorPrincipal("other"),reference));
-        paid=true;state="ACTIVE";service.refresh(owner);service.refresh(owner);
+        paid=true;state="ACTIVE";settle();settle();
         assertEquals(100,ledger.balance("owner"));
         assertEquals(next,ledger.membershipPeriods().active("owner").orElseThrow().end());
         assertThrows(RuntimeException.class,()->service.create(owner,"premium"));
@@ -100,16 +101,16 @@ class PayPalMembershipsTest {
         assertThrows(RuntimeException.class,()->service.create(owner,"basic"));assertEquals(0,creates);
         when(gateway.membershipPlan("P-BASIC")).thenAnswer(i->plan());service.create(owner,"basic");
         paid=true;state="ACTIVE";amount=989;
-        assertThrows(RuntimeException.class,()->service.refresh(owner));assertEquals(0,ledger.balance("owner"));
+        settle();assertEquals(0,ledger.balance("owner"));
     }
     @Test void verifiedRefundRemovesMonthlyBenefitsAndNeverRestoresThemOnAStaleCompletedRead() {
-        service.create(owner,"basic");paid=true;state="ACTIVE";service.refresh(owner);assertEquals(100,ledger.balance("owner"));
+        service.create(owner,"basic");paid=true;state="ACTIVE";settle();assertEquals(100,ledger.balance("owner"));
         transactionState="REFUNDED";service.verifiedEvent("PAYMENT.SALE.REFUNDED",sale,"I-MEMBER");
         assertEquals(0,ledger.balance("owner"));assertTrue(ledger.membershipPeriods().active("owner").isEmpty());
         assertFalse(service.status(owner).containsKey("paidUntil"));
         assertNotNull(service.status(owner).get("nextPurchaseAt"));
         assertEquals("processing",service.status(owner).get("status"));
-        transactionState="COMPLETED";service.refresh(owner);assertEquals(0,ledger.balance("owner"));
+        transactionState="COMPLETED";settle();assertEquals(0,ledger.balance("owner"));
     }
     @Test void otherChannelReservationAndDisabledSalesBlockNewPaypalOrders() {
         db.update("INSERT INTO stripe_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,price_id,monthly_credits,price_minor) VALUES('stripe','owner','owner','acct','sandbox','basic','price',100,990)");
@@ -121,22 +122,44 @@ class PayPalMembershipsTest {
     @Test void pendingCancellationNeverReleasesTheReservationBeforePaypalConfirms() {
         service.create(owner,"basic");
         doThrow(new IllegalStateException("unconfirmed")).when(gateway).cancelMembership("I-MEMBER");
-        assertThrows(RuntimeException.class,()->service.cancel(owner,reference));
+        assertFalse(service.cancel(owner,reference));
         assertEquals("cancel_requested",service.status(owner).get("status"));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_checkout WHERE active_owner='owner'",Integer.class));
     }
     @Test void renewalCreatesANewPaidPeriodWithoutCarryingExpiredCreditsOrGrantingOnFailedRenewal() {
         anchor=Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(40,ChronoUnit.DAYS);
         paidAt=anchor.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
-        service.create(owner,"basic");paid=true;state="ACTIVE";service.refresh(owner);
+        service.create(owner,"basic");paid=true;state="ACTIVE";settle();
         assertEquals(0,ledger.balance("owner"));
         paidAt=next.plusSeconds(20);next=next.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();sale="SALE2";
-        service.refresh(owner);service.refresh(owner);
+        settle();settle();
         assertEquals(100,ledger.balance("owner"));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
         db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref LIKE '%SALE2'");
         state="SUSPENDED";next=next.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
-        service.refresh(owner);assertEquals(0,ledger.balance("owner"));
+        settle();assertEquals(0,ledger.balance("owner"));
         assertEquals("past_due",service.status(owner).get("status"));
+    }
+    @Test void anOldLostCreateEntersReviewAndCanRecoverItsOriginalVerifiedContractWithoutCreatingAgain() {
+        doThrow(new IllegalStateException("lost response")).when(gateway).createMembership(anyString(),anyString(),anyString());
+        assertThrows(RuntimeException.class,()->service.create(owner,"basic"));
+        reference=db.queryForObject("SELECT id FROM paypal_membership_checkout",String.class);
+        db.update("UPDATE paypal_membership_checkout SET created_at=TIMESTAMPADD(HOUR,-49,CURRENT_TIMESTAMP)");
+        assertFalse(service.cancel(owner,reference));
+        assertEquals(true,service.status(owner).get("needsReview"));
+        long revision=db.queryForObject("SELECT revision FROM paypal_membership_checkout",Long.class);
+        assertThrows(RuntimeException.class,()->service.bindReviewedSubscription(reference,revision+1,"I-MEMBER",()->{}));
+        assertThrows(RuntimeException.class,()->service.bindReviewedSubscription(reference,revision,"I-MEMBER",()->{throw new IllegalStateException("audit failed");}));
+        assertNull(db.queryForObject("SELECT subscription_id FROM paypal_membership_checkout",String.class));
+        service.bindReviewedSubscription(reference,revision,"I-MEMBER",()->{});
+        settle();assertEquals("CANCELLED",db.queryForObject("SELECT state FROM paypal_membership_checkout",String.class));
+        assertNull(db.queryForObject("SELECT active_owner FROM paypal_membership_checkout",String.class));
+        assertEquals(1,cancels);assertEquals(0,creates);assertEquals(0,ledger.balance("owner"));
+    }
+    @Test void membershipGetDoesNotContactPaypalOrCreateContractsWhenItsProviderIsOffline() {
+        service.create(owner,"basic");clearInvocations(gateway);
+        doThrow(new IllegalStateException("offline")).when(gateway).membership(anyString());
+        service.refresh(owner);assertEquals("open",service.status(owner).get("status"));
+        verifyNoInteractions(gateway);
     }
 }

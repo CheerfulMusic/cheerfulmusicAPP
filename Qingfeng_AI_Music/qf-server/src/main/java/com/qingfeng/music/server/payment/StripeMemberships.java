@@ -33,6 +33,7 @@ final class StripeMemberships {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeMemberships.class);
     private static final int MEMBERSHIP_BACKFILL_PAGE = 10;
     private String lastBackfillInvoice = "";
+    private String lastFinancialInvoice = "";
 
     StripeMemberships(JdbcTemplate db, TransactionTemplate tx, StripeCheckoutGateway gateway,
                       CreditsLedger ledger, Environment env) {
@@ -58,17 +59,20 @@ final class StripeMemberships {
                 gateway.merchantId(), gateway.environment());
     }
 
-    private StripeMembershipUpgrades upgrades() {
+    StripeMembershipUpgrades upgrades() {
         return new StripeMembershipUpgrades(db,tx,gateway,(JdbcFencedCreditsLedger)ledger,env);
     }
 
     private MembershipPaymentMethods methods() { return new MembershipPaymentMethods(db,env,gateway); }
 
     Map<String,Object> upgrade(CreatorPrincipal principal, String plan, String periodRef, String fromPlan) {
+        return upgrade(principal,plan,periodRef,fromPlan,null,false);
+    }
+    Map<String,Object> upgrade(CreatorPrincipal principal, String plan, String periodRef, String fromPlan, Long approved, boolean quoteOnly) {
         String owner=user(principal);
         requireNoGift(owner);
         if (!installed() || !available()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
-        return upgrades().start(owner,plan,periodRef,fromPlan);
+        return upgrades().start(owner,plan,periodRef,fromPlan,approved,quoteOnly);
     }
     private String user(CreatorPrincipal principal) {
         if (principal == null || principal.id() == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
@@ -148,7 +152,7 @@ final class StripeMemberships {
         });
         var periods = ((JdbcFencedCreditsLedger)ledger).membershipPeriods();
         view.put("upgrade", upgrades().status(owner,allowSale && available()
-            && !view.containsKey("gift") && !Boolean.TRUE.equals(view.get("cancelAtEnd"))));
+            && !view.containsKey("gift")));
         var activePeriod = periods.active(owner);
         activePeriod.ifPresent(period -> view.put("paidUntil",period.end().toString()));
         activePeriod.ifPresent(period -> view.put("plan",upgrades().currentPlan(owner,period)));
@@ -545,6 +549,9 @@ final class StripeMemberships {
 
     /** Keep the snapshotted plan price separate from the authenticated invoice's tax-inclusive charge. */
     static long billedMinor(JsonNode invoice,long base) {
+        return billedMinor(invoice,base,false);
+    }
+    static long billedMinor(JsonNode invoice,long base,boolean upgrade) {
         if (!invoice.has("total")) return base; // Older zero-tax responses retained by the original integration.
         var total=invoice.path("total");check(total.isIntegralNumber() && total.asLong(-1)>=base);
         long charged=total.asLong();
@@ -561,8 +568,18 @@ final class StripeMemberships {
         }
         var automatic=invoice.path("automatic_tax");
         check(!automatic.path("enabled").asBoolean()||"complete".equals(str(automatic,"status")));
-        check(exclusiveTax(invoice.path("total_taxes"))==charged-base
-            && exclusiveTax(only(invoice.path("lines")).path("taxes"))==charged-base);
+        long lineTax=0;
+        if(upgrade) {
+            check(invoice.path("lines").path("data").isArray());
+            for(var line:invoice.path("lines").path("data")) {
+                check(line.path("taxes").isArray());
+                for(var tax:line.path("taxes")) {
+                    check("exclusive".equals(str(tax,"tax_behavior")) && tax.path("amount").isIntegralNumber());
+                    lineTax=Math.addExact(lineTax,tax.path("amount").asLong());
+                }
+            }
+        } else lineTax=exclusiveTax(only(invoice.path("lines")).path("taxes"));
+        check(exclusiveTax(invoice.path("total_taxes"))==charged-base && lineTax==charged-base);
         return charged;
     }
 
@@ -587,7 +604,30 @@ final class StripeMemberships {
             try { refresh(a,enqueueInvoice); }
             catch (RuntimeException e) { log.warn("Membership reconciliation pending for {} ({})",a.id,e.getClass().getSimpleName()); }
         }
-        if (financialTrackingInstalled()) reconcileUnboundPeriods(enqueueInvoice);
+        if (financialTrackingInstalled()) {
+            reconcileUnboundPeriods(enqueueInvoice);
+            reconcileBoundPayments();
+        }
+    }
+
+    /** Keyset pagination advances past failures so one broken invoice cannot starve financial checks. */
+    private void reconcileBoundPayments() {
+        var found=db.queryForList("""
+            SELECT f.invoice_ref FROM stripe_membership_payment f
+            JOIN membership_period p ON p.invoice_ref=f.invoice_ref AND p.owner_id=f.owner_id
+            WHERE f.merchant=? AND f.environment=? AND f.invoice_ref>?
+              AND p.ends_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)
+            ORDER BY f.invoice_ref LIMIT 10
+            """,String.class,gateway.merchantId(),gateway.environment(),lastFinancialInvoice);
+        String prefix=gateway.merchantId()+":"+gateway.environment()+":";
+        for(String ref:found) {
+            lastFinancialInvoice=ref;
+            try {
+                check(ref.startsWith(prefix));
+                verifyInvoice(ref.substring(prefix.length())).apply().run();
+            } catch(RuntimeException failure) { log.warn("Membership financial reconciliation pending for {}",ref); }
+        }
+        if(found.size()<10)lastFinancialInvoice="";
     }
 
     private void reconcileUnboundPeriods(java.util.function.Consumer<String> enqueueInvoice) {

@@ -79,6 +79,7 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
   const offer = {plan:'standard',amountMinor:1600,credits:200,monthlyMinor:2590,monthlyCredits:300,
     periodRef:'invoice-current',fromPlan:'basic',endsAt:'2027-01-03T00:00:00Z'}
   request.mockResolvedValueOnce({available:true,plan:'basic',paidUntil:offer.endsAt,upgrade:{available:true,offers:[offer],pending:false}})
+  request.mockResolvedValueOnce({amountMinor:1920,baseAmountMinor:1600,taxMinor:320})
   let finish!: (value: unknown) => void
   request.mockImplementationOnce(() => new Promise(resolve => { finish=resolve }))
   request.mockResolvedValueOnce({available:true,plan:'standard',paidUntil:offer.endsAt,upgrade:{available:true,offers:[],pending:false}})
@@ -92,11 +93,13 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
     expect(root.querySelector('dialog')?.textContent).toContain('16.00')
     expect(root.querySelector('dialog')?.textContent).toContain('200')
     expect(root.querySelector('dialog')?.textContent).toContain('25.90')
+    await settle(); await settle()
+    expect(root.querySelector('dialog')?.textContent).toContain('19.20')
     const pay=root.querySelector<HTMLButtonElement>('.upgrade-pay')!
     pay.click();pay.click()
     await settle()
     expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/upgrade')).toEqual([
-      ['app/stripe/membership/upgrade','POST',{plan:'standard',periodRef:'invoice-current',fromPlan:'basic'},30000],
+      ['app/stripe/membership/upgrade','POST',{plan:'standard',periodRef:'invoice-current',fromPlan:'basic',amountMinor:1920},30000],
     ])
     finish({state:'PAID'})
     await Promise.resolve();await settle();await settle()
