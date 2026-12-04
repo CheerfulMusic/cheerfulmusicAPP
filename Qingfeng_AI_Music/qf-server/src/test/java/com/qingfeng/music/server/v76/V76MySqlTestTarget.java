@@ -17,10 +17,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 public final class V76MySqlTestTarget {
     public static final int MYSQL_PORT = 57346;
     public static final String MYSQL_UUID = "2a75ec43-ef9f-11f1-a873-84a938421519";
-    public static final String RUN_ID = "20261204T045408Z-c530cbb0";
+    public static final String RUN_ID = "20261204T060215Z-v76fix01";
     public static final String DATADIR = "D:\\it_ai\\audits\\summit-c-20261204\\mysql\\20261204T045408Z-c530cbb0\\data";
-    public static final List<String> SCHEMAS = List.of("qf_summit_2026120401", "qf_summit_2026120402");
+    public static final List<String> SCHEMAS = List.of("qf_summit_2026120403", "qf_summit_2026120404");
     public static final String CORE_TABLE_INVENTORY_SHA256 = "8f9bcb5de87ca0049c1ef6246a9da59fe8e54ef0001289f1d337f66f2a70046c";
+    public static final String OPTIONAL_RUNTIME_SQL_SHA256 = "85eddf44f79d6b3ebbc6ee81c67bb5d29fbfd2263743db01058f7fac41bb508d";
+    public static final String POST_OPTIONAL_TABLE_INVENTORY_SHA256 = "5eebe67b0e8c03daa79bf24bfcf94456f096ded6153f617b642cd3537fc3b369";
     private static final String JDBC_PREFIX = "jdbc:mysql://127.0.0.1:" + MYSQL_PORT + "/";
     private static final String JDBC_SUFFIX = "?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true";
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -126,6 +128,12 @@ public final class V76MySqlTestTarget {
                     || number(receipt, "flywayVersion") != 76
                     || !"PASS".equals(text(receipt, "flywayValidation"))
                     || !CORE_TABLE_INVENTORY_SHA256.equals(text(receipt, "coreTableInventorySha256"))
+                    || !"db/optional/audio_version_annotations.sql".equals(text(receipt, "optionalRuntimeSupportSqlPath"))
+                    || !OPTIONAL_RUNTIME_SQL_SHA256.equals(text(receipt, "optionalRuntimeSupportSqlSha256"))
+                    || !"media_asset_annotation".equals(text(receipt, "optionalRuntimeSupportTable"))
+                    || number(receipt, "optionalRuntimeSupportRowsAtBootstrap") != 0
+                    || number(receipt, "baseTableCountAfterOptionalRuntimeSupport") != 125
+                    || !POST_OPTIONAL_TABLE_INVENTORY_SHA256.equals(text(receipt, "baseTableSetAfterOptionalRuntimeSupportSha256"))
                     || !receipt.path("businessTablesEmptyBeforeAndAfter").asBoolean(false)
                     || !receipt.path("writerActivated").asBoolean(false))
                 throw new IllegalStateException("Schema activation receipt does not match the requested target");
@@ -133,8 +141,26 @@ public final class V76MySqlTestTarget {
                 throw new IllegalStateException("Schema activation receipt is bound to another candidate commit");
             String createdSha = requiredProperty("qf.v76.schema-created-sha256");
             requireSha(createdSha, text(receipt, "schemaCreatedReceiptSha256"), "bound SCHEMA-CREATED receipt");
+            verifyOptionalRuntimeTable(schema);
         } catch (IOException e) {
             throw new IllegalStateException("Unable to verify same-run schema activation receipt", e);
+        }
+    }
+
+    private static void verifyOptionalRuntimeTable(String schema) {
+        try (Connection connection = open(schema); var statement = connection.createStatement()) {
+            try (var rows = statement.executeQuery("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='media_asset_annotation' AND ENGINE='InnoDB'")) {
+                if (!rows.next() || rows.getLong(1) != 1) throw new IllegalStateException("Pinned optional media annotation table is absent");
+            }
+            try (var rows = statement.executeQuery("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='media_asset_annotation' AND COLUMN_NAME IN ('asset_id','note','note_version','deleted_at')")) {
+                if (!rows.next() || rows.getLong(1) != 4) throw new IllegalStateException("Pinned optional media annotation columns are incomplete");
+            }
+            try (var rows = statement.executeQuery("SELECT m.COLLATION_NAME,a.COLLATION_NAME FROM information_schema.COLUMNS m JOIN information_schema.COLUMNS a ON a.TABLE_SCHEMA=m.TABLE_SCHEMA AND a.TABLE_NAME='media_asset_annotation' AND a.COLUMN_NAME='asset_id' WHERE m.TABLE_SCHEMA=DATABASE() AND m.TABLE_NAME='media_asset' AND m.COLUMN_NAME='id'")) {
+                if (!rows.next() || !java.util.Objects.equals(rows.getString(1), rows.getString(2)))
+                    throw new IllegalStateException("Optional media annotation identifier collation differs from media_asset.id");
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Unable to verify the pinned optional media annotation table", e);
         }
     }
 

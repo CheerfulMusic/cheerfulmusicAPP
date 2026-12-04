@@ -2,6 +2,7 @@ package com.qingfeng.music.server.v76;
 
 import com.qingfeng.music.server.config.CreditSchemaReadiness;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -16,14 +17,18 @@ import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.support.EncodedResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Explicit, test-only V76 bootstrap. It is inert during an ordinary Maven verify. */
 @EnabledIfSystemProperty(named = "qf.v76.bootstrap.enabled", matches = "true")
 class V76SchemaBootstrapMySqlTest {
     private static final String MIGRATIONS = "classpath:db/migration";
+    private static final String OPTIONAL_ANNOTATION_SQL = "db/optional/audio_version_annotations.sql";
     private static final Path RECEIPT_DIR = Path.of("D:/it_ai/audits/summit-c-20261204/v76-writer-gate-plan");
     private static final Set<String> CORE_TABLE_NAMES = Set.of(
             "agent_admission_lock",
@@ -215,8 +220,9 @@ class V76SchemaBootstrapMySqlTest {
         assertEquals(beforeCounts, afterCounts, "activation may change state fields but must not add/remove rows");
         assertExpectedCountsAndEmptyBusinessData(afterCounts);
         verifyIdentity(url, schema);
+        var optionalRuntime = installOptionalRuntimeSupport(jdbc, url, schema);
 
-        writeActivatedReceipt(schema, candidateCommit, createdSha, beforeCounts, afterCounts);
+        writeActivatedReceipt(schema, candidateCommit, createdSha, beforeCounts, afterCounts, optionalRuntime);
     }
 
     private static void assertMigrationHistory(JdbcTemplate jdbc) {
@@ -273,6 +279,33 @@ class V76SchemaBootstrapMySqlTest {
         return result;
     }
 
+    private static OptionalRuntimeSupport installOptionalRuntimeSupport(JdbcTemplate jdbc, String url, String schema) throws Exception {
+        ClassPathResource optionalSql = new ClassPathResource(OPTIONAL_ANNOTATION_SQL);
+        assertTrue(optionalSql.exists(), "the pinned optional media annotation SQL must be available from qf-infrastructure");
+        byte[] scriptBytes;
+        try (var input = optionalSql.getInputStream()) { scriptBytes = input.readAllBytes(); }
+        String scriptSha = sha(scriptBytes);
+        assertEquals(V76MySqlTestTarget.OPTIONAL_RUNTIME_SQL_SHA256, scriptSha,
+                "optional runtime support must use the exact reviewed non-Flyway SQL resource");
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME='media_asset_annotation'", Integer.class, schema));
+        try (Connection connection = DriverManager.getConnection(url, "root", "")) {
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(optionalSql, StandardCharsets.UTF_8));
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM media_asset_annotation", Integer.class));
+        assertEquals("InnoDB", jdbc.queryForObject("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME='media_asset_annotation'", String.class, schema));
+        String mediaCollation = jdbc.queryForObject("SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='media_asset' AND COLUMN_NAME='id'", String.class, schema);
+        String annotationCollation = jdbc.queryForObject("SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='media_asset_annotation' AND COLUMN_NAME='asset_id'", String.class, schema);
+        assertEquals(mediaCollation, annotationCollation, "optional asset identifier must preserve the media_asset.id collation");
+        List<String> installedNames = jdbc.queryForList("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME", String.class, schema);
+        Set<String> expectedNames = new java.util.HashSet<>(CORE_TABLE_NAMES);
+        expectedNames.add("media_asset_annotation");
+        assertEquals(125, installedNames.size());
+        assertEquals(expectedNames, new java.util.HashSet<>(installedNames), "post-bootstrap inventory is 124 Flyway tables plus the one pinned optional runtime table");
+        String installedSetSha = sha((String.join("\n", installedNames) + "\n").getBytes(StandardCharsets.UTF_8));
+        assertEquals(V76MySqlTestTarget.POST_OPTIONAL_TABLE_INVENTORY_SHA256, installedSetSha);
+        return new OptionalRuntimeSupport(scriptSha, installedSetSha, installedNames.size());
+    }
+
     private static long baseTableCount(Connection connection, String schema) throws Exception {
         try (var query = connection.prepareStatement("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'")) {
             query.setString(1, schema);
@@ -303,7 +336,7 @@ class V76SchemaBootstrapMySqlTest {
     }
 
     private static void writeActivatedReceipt(String schema, String candidateCommit, String createdSha,
-            Map<String, Long> beforeCounts, Map<String, Long> afterCounts) throws IOException {
+            Map<String, Long> beforeCounts, Map<String, Long> afterCounts, OptionalRuntimeSupport optionalRuntime) throws IOException {
         Path outputDir = RECEIPT_DIR.toAbsolutePath().normalize();
         Files.createDirectories(outputDir);
         Path output = outputDir.resolve("SCHEMA-ACTIVATED-" + schema + ".json");
@@ -320,6 +353,12 @@ class V76SchemaBootstrapMySqlTest {
         receipt.put("flywayVersion", 76);
         receipt.put("flywayValidation", "PASS");
         receipt.put("coreTableInventorySha256", V76MySqlTestTarget.CORE_TABLE_INVENTORY_SHA256);
+        receipt.put("optionalRuntimeSupportSqlPath", OPTIONAL_ANNOTATION_SQL);
+        receipt.put("optionalRuntimeSupportSqlSha256", optionalRuntime.sqlSha256());
+        receipt.put("optionalRuntimeSupportTable", "media_asset_annotation");
+        receipt.put("optionalRuntimeSupportRowsAtBootstrap", 0);
+        receipt.put("baseTableCountAfterOptionalRuntimeSupport", optionalRuntime.baseTableCount());
+        receipt.put("baseTableSetAfterOptionalRuntimeSupportSha256", optionalRuntime.baseTableSetSha256());
         receipt.put("migrationTableRowCounts", beforeCounts);
         receipt.put("postActivationTableRowCounts", afterCounts);
         receipt.put("businessTablesEmptyBeforeAndAfter", true);
@@ -346,4 +385,6 @@ class V76SchemaBootstrapMySqlTest {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input)); }
         catch (Exception e) { throw new IllegalStateException("SHA-256 unavailable", e); }
     }
+
+    private record OptionalRuntimeSupport(String sqlSha256, String baseTableSetSha256, int baseTableCount) {}
 }

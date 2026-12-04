@@ -8,6 +8,13 @@ import org.springframework.test.context.DynamicPropertySource;
 /** Same worker integration cases, pointed only at this run's activated fenced V76 schema. */
 @EnabledIfSystemProperty(named = "qf.v76.writer-tests.enabled", matches = "true")
 class V76GenerationWorkerMySqlIntegrationTest extends GenerationWorkerMySqlIntegrationTest {
+    @Override
+    Fixture fixture() {
+        Provider provider = new Provider();
+        provider.name = "suno";
+        return fixture(provider, new Time());
+    }
+
     @DynamicPropertySource
     static void v76Target(DynamicPropertyRegistry registry) {
         V76MySqlTestTarget.registerWriterProperties(registry, "execution");
