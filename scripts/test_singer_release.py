@@ -24,7 +24,10 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertEqual(used, set(singer.TARGETS) | set(singer.ALB_STEPS))
         self.assertEqual(singer.TARGETS['backup-and-restore-drill'], ('A', 'B'))
         self.assertEqual(singer.TARGETS['verify-writer-guards'], ('A', 'B'))
-        self.assertLess(singer.PHASES['deploy'].index('verify-writer-guards'), singer.PHASES['deploy'].index('migration-and-replica'))
+        order = singer.PHASES['deploy']
+        sequence = ('stage-both', 'verify-writer-guards', 'quiesce-writers', 'migration-and-replica',
+                    'verify-post-migration-guards', 'switch-api-a')
+        self.assertEqual(tuple(sorted(sequence, key=order.index)), sequence)
         self.assertFalse({'backup-and-restore-drill', 'migration-and-replica', 'stage-both'} & set(singer.PHASES['rollback']))
         self.assertEqual(set(singer.RESTORE), {'restore-api-and-web-a', 'restore-api-and-web-b', 'restore-worker-b'})
         self.assertLess(singer.PHASES['deploy'].index('canary-a'), singer.PHASES['deploy'].index('verify-public-a'))
@@ -51,20 +54,58 @@ class ReleaseStepsTest(unittest.TestCase):
 
     def test_old_jar_starts_but_loses_an_active_credit_window(self):
         digest = 'b' * 64
+        guard = {'targetVersion': '84', 'newGuardSha256': 'e' * 64}
         record = {'candidateJarSha256': 'c' * 64, 'rollbackJarSha256': digest, 'beforeRecordsSha256': 'd' * 64,
                   'afterRecordsSha256': 'd' * 64, 'activeWindowCredits': 100, 'candidateBalance': 116,
-                  'rollbackBalance': 16, 'futureAndExpiredExcluded': True}
+                  'rollbackBalance': 16, 'futureAndExpiredExcluded': True, 'schemaVersion': '84',
+                  'paymentPaused': True, 'guardSha256': guard['newGuardSha256']}
         role = {'previousJarSha256': digest}
         plan = {'jarSha256': 'c' * 64, 'rollback': {'A': {'api': role}, 'B': {'api': role, 'worker': role}}}
         proof = self.root / 'rollback-proof.json'
         proof.write_text(json.dumps(record))
         plan['rollbackProofSha256'] = singer.digest(proof)
         with self.assertRaisesRegex(ValueError, 'credit entitlement'):
-            singer.verify_rollback_proof(self.root, plan)
+            singer.verify_rollback_proof(self.root, plan, guard)
         record['rollbackBalance'] = 116
         proof.write_text(json.dumps(record))
         plan['rollbackProofSha256'] = singer.digest(proof)
-        singer.verify_rollback_proof(self.root, plan)
+        singer.verify_rollback_proof(self.root, plan, guard)
+        record['schemaVersion'] = '82'
+        proof.write_text(json.dumps(record))
+        plan['rollbackProofSha256'] = singer.digest(proof)
+        with self.assertRaisesRegex(ValueError, 'credit entitlement'):
+            singer.verify_rollback_proof(self.root, plan, guard)
+
+    def test_migration_receipt_fences_writes_and_binds_replica_and_roles(self):
+        rows = [{'version': str(n)} for n in range(78, 85)]
+        guard = {'history': rows, 'newGuardSha256':'a' * 64, 'manifestSha256':'b' * 64, 'windowStartVersion':'78'}
+        primary = {'history': rows, 'readOnly':False, 'primaryGtidSha256':'1' * 64,
+                   'migratedVersions':[row['version'] for row in rows[1:]]}
+        receipt = singer.check_transition_observations('migration-and-replica','A', primary, guard, None)
+        replica = {**primary, 'readOnly':True,'migratedVersions':[],'gtidCaughtUp':True}
+        singer.check_transition_observations('migration-and-replica','B', replica, guard, receipt)
+        already_v84 = {**guard, 'windowStartVersion':'84'}
+        singer.check_transition_observations('baseline','A',{'history':rows},already_v84,None)
+        singer.check_transition_observations('migration-and-replica','A',{**primary,'migratedVersions':[]},already_v84,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('baseline','A',{'history':rows},guard,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('migration-and-replica','A',primary,already_v84,None)
+        for bad in ({**replica,'history':rows[:5]}, {**replica,'primaryGtidSha256':'2' * 64},
+                    {**replica,'readOnly':False}, {**replica,'migratedVersions':['84']}):
+            with self.assertRaises(RuntimeError):
+                singer.check_transition_observations('migration-and-replica','B', bad, guard, receipt)
+        stopped = {'writesPaused':True,'newWorkIntakePaused':True,'inFlightWrites':0,'paymentPaused':True}
+        singer.check_transition_observations('quiesce-writers','B', stopped, guard, None)
+        with self.assertRaisesRegex(RuntimeError, 'quiesced'):
+            singer.check_transition_observations('quiesce-writers','B', {**stopped,'inFlightWrites':1}, guard, None)
+        roles = {'history':rows, 'guardSha256':guard['newGuardSha256'], 'guardManifestSha256':guard['manifestSha256'],
+                 'verifiedRoles':['api','worker'], 'lyricsModel':'gpt-6.1-sol', 'paymentPaused':True}
+        singer.check_transition_observations('verify-post-migration-guards','B', roles, guard, None)
+        for bad in ({**roles, 'verifiedRoles':['api']}, {**roles, 'lyricsModel':'gpt-6.2-sol'},
+                    {**roles, 'paymentPaused':False}):
+            with self.assertRaises(RuntimeError):
+                singer.check_transition_observations('verify-post-migration-guards','B', bad, guard, None)
 
     def test_wrong_packet_and_unhealthy_peer_stop(self):
         packet = self.root / 'pause' / 'baseline-A.sh'

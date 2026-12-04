@@ -37,13 +37,16 @@ class LyricsExistingSongsLocalTest extends LyricsPreparationIntegrationTest {
             jdbc.update("UPDATE artist_song_release SET version=? WHERE id=?",version,pub[1]);
             var snapshot=profiles.publicPlaybackLyrics(pub[0],pub[1],version);
             assertEquals("READY",snapshot.status());assertFalse(snapshot.lines().isEmpty());assertFalse(snapshot.canSync());
-            var response=request("GET","/api/public/artists/"+pub[0]+"/songs/"+pub[1]+"/"+version+"/lyrics");
+            String releasePath="/api/public/artists/"+pub[0]+"/songs/"+pub[1];
+            String profileLyrics=releasePath+"/"+version+"/profile-lyrics";
+            var response=request("GET",profileLyrics);
             assertEquals(200,response.statusCode(),response.body());assertEquals("READY",json.readTree(response.body()).path("status").asText());
             assertEquals(snapshot.text(),json.readTree(response.body()).path("text").asText());
             if(rows==0) {
-                assertEquals(404,request("GET","/api/public/artists/"+pub[0]+"/songs/"+pub[1]+"/"+(version+1)+"/lyrics").statusCode());
+                assertEquals(404,request("GET",releasePath+"/"+version+"/lyrics").statusCode());
+                assertEquals(404,request("GET",releasePath+"/"+(version+1)+"/profile-lyrics").statusCode());
                 jdbc.update("UPDATE artist_song_release SET show_on_profile=FALSE WHERE id=?",pub[1]);
-                assertEquals(404,request("GET","/api/public/artists/"+pub[0]+"/songs/"+pub[1]+"/"+version+"/lyrics").statusCode());
+                assertEquals(404,request("GET",profileLyrics).statusCode());
             }
             assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->profiles.publicPlaybackLyrics(pub[0],pub[1],version+1));
             rows++;

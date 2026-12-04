@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Build the V78/V84 transition against the byte-reproduced US writer guard."""
+"""Build the artifact-pinned V78/V84 transition against the reproduced US guard."""
 import argparse
 import difflib
 import hashlib
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from release_gate import inspect_artifact, us_v84_history
 
 SOURCE_HASH = "23f7a7ddfce170dc5c1ecd0b0c99b6e6538fbf38b87446efe31609484e0fc820"
 CORE = "FinalWriterJdbcGate.class"
@@ -19,16 +23,17 @@ REGISTERED = {
     "mysql-connector-j-9.7.0.jar": "0353648eaa1c91e0f4020c959abf756bc866ffd583df22ae6b6f6e0cbd43eb44",
 }
 BEFORE_78 = '            if ("78".equals(r.getString(1))) {'
-EXACT_84 = '''            if ("84".equals(r.getString(1))) {
-                require(exactMigration(r,"84","V84__annual_membership_credit_windows.sql",698461210),"UNEXPECTED_FLYWAY_VERSION");
-                require(r.next() && exactMigration(r,"83","V83__wechat_month_pass_quotes.sql",-794417642),"UNEXPECTED_FLYWAY_VERSION");
-                require(r.next() && exactMigration(r,"82","V82__membership_recovery_intents.sql",547694182),"UNEXPECTED_FLYWAY_VERSION");
-                require(r.next() && exactMigration(r,"81","V81__stripe_checkout_requests.sql",-1434001102),"UNEXPECTED_FLYWAY_VERSION");
-                require(r.next() && exactMigration(r,"80","V80__membership_financial_reconciliation.sql",-287199098),"UNEXPECTED_FLYWAY_VERSION");
-                require(r.next() && exactMigration(r,"79","V79__membership_recovery.sql",-548372194),"UNEXPECTED_FLYWAY_VERSION");
-                require(r.next() && "78".equals(r.getString(1)),"UNEXPECTED_FLYWAY_VERSION");
-            }
-'''
+
+
+def transition_check(history):
+    checks = ['            if ("84".equals(r.getString(1))) {']
+    for index, row in enumerate(reversed(history[1:])):
+        advance = 'r.next() && ' if index else ''
+        checks.append(f'                require({advance}exactMigration(r,"{row["version"]}","{row["script"]}",{row["checksum"]}),'
+                      '"UNEXPECTED_FLYWAY_VERSION");')
+    checks.extend(['                require(r.next() && "78".equals(r.getString(1)),"UNEXPECTED_FLYWAY_VERSION");',
+                   '            }', ''])
+    return '\n'.join(checks)
 
 
 def digest(data):
@@ -41,18 +46,22 @@ def compile_classes(javac, source, folder):
     return {p.name: digest(p.read_bytes()) for p in folder.glob("*.class")}
 
 
-def build(javac, source, out):
+def build(javac, source, jar, out):
     original = source.read_bytes()
     if digest(original) != SOURCE_HASH or source.name != "FinalWriterJdbcGate.java":
         raise ValueError("Expected the verified V78 guard source")
     if out.exists() and any(out.iterdir()):
         raise ValueError("Use an empty output directory")
-    out.mkdir(exist_ok=True, parents=True)
+    artifact = inspect_artifact(jar)
+    history = us_v84_history(jar, artifact)
+    if history[0]['script'] != 'V78__paypal_direct_memberships.sql' or history[0]['checksum'] != 413994186:
+        raise ValueError('Candidate package does not match the original guard at V78')
     text = original.decode().replace("\r\n", "\n")
     if text.count(BEFORE_78) != 1:
         raise ValueError("Unexpected V78 history check")
-    patched = text.replace(BEFORE_78, EXACT_84 + BEFORE_78)
+    patched = text.replace(BEFORE_78, transition_check(history) + BEFORE_78)
     registered_classes = {k:v for k,v in REGISTERED.items() if k.endswith(".class")}
+    out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out) as tmpdir:
         tmp = Path(tmpdir)
         if compile_classes(javac, source, tmp/"original") != registered_classes:
@@ -70,6 +79,8 @@ def build(javac, source, out):
                                   fromfile="current/FinalWriterJdbcGate.java", tofile="candidate/FinalWriterJdbcGate.java")
     (out/"v84-transition.patch").write_text("".join(patch))
     record = {"baselineSourceSha256": SOURCE_HASH, "reproducedProductionClasses": registered_classes,
+              "sourceCommit": artifact['sourceCommit'], "candidateJarSha256": artifact['jarSha256'],
+              "baselineVersion": "78", "targetVersion": "84", "history": history,
               "newGuardSha256": rebuilt[CORE], "manifestSha256": digest((out/"jdbc-artifacts.json").read_bytes()),
               "patchSha256": digest((out/"v84-transition.patch").read_bytes()),
               "compiler": subprocess.check_output([str(javac),"-version"],text=True).strip()}
@@ -80,6 +91,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--javac", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    build(args.javac.resolve(strict=True), args.source.resolve(strict=True), args.out.resolve())
+    build(args.javac.resolve(strict=True), args.source.resolve(strict=True), args.jar.resolve(strict=True), args.out.resolve())

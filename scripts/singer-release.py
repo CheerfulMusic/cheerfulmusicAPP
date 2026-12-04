@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 
-from release_gate import verify_contract
+from release_gate import us_v84_history, verify_contract
 from release_mutex import git, owner, release, window
 from entry_cache import verify as verify_entry_cache
 
@@ -21,7 +21,8 @@ from entry_cache import verify as verify_entry_cache
 # Rollback selects existing application/static/worker versions against the current schema.
 PHASES = {
     'prestage': ('baseline', 'stage-both'),
-    'deploy': ('baseline', 'backup-and-restore-drill', 'verify-writer-guards', 'migration-and-replica', 'stage-both',
+    'deploy': ('baseline', 'backup-and-restore-drill', 'stage-both', 'verify-writer-guards', 'quiesce-writers',
+               'migration-and-replica', 'verify-post-migration-guards',
                'drain-a', 'switch-api-a', 'verify-a', 'canary-a', 'verify-public-a', 'drain-b', 'drain-worker',
                'switch-worker-b', 'verify-worker-b', 'switch-api-b', 'verify-b', 'restore-traffic', 'accept'),
     'pause': ('baseline', 'pause-new-requests', 'verify-callbacks-and-reads'),
@@ -42,7 +43,8 @@ ALB_STEPS = {'drain-a': ('drain', 'A'), 'canary-a': ('warm', 'A'),
 NODES = {'A': 'i-0xih5o4svh2jansn78nr', 'B': 'i-0xi1umbdz9rv1wxg1wiq'}
 BOTH = ('A', 'B')
 TARGETS = {
-    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'verify-writer-guards': BOTH, 'migration-and-replica': BOTH,
+    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'verify-writer-guards': BOTH, 'quiesce-writers': BOTH,
+    'migration-and-replica': BOTH, 'verify-post-migration-guards': BOTH,
     'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'verify-public-a': ('A',), 'drain-worker': ('B',),
     'switch-worker-b': ('B',), 'verify-worker-b': ('B',), 'switch-api-b': ('B',),
     'verify-b': ('B',), 'accept': BOTH, 'pause-new-requests': BOTH,
@@ -91,8 +93,29 @@ def role_packet(plan, node, phase):
             + "jarSha256=os.environ['QF_JAR_SHA256'], owner=os.environ['QF_LOCK_OWNER'], observations=observations)))\nQF_PY\n")
 
 
-def verify_rollback_proof(folder, plan):
-    # An older application can start on V84 and still hide valid credits. Require an
+def verify_writer_transition(folder, plan, contract, jar):
+    path = folder / 'writer-guard' / 'build.json'
+    checked_file(path, plan['writerGuardBuildSha256'])
+    guard = json.loads(path.read_text())
+    registered = plan.get('writerGuardMode') == 'registered-v84'
+    baseline = '84' if registered else '78'
+    if (guard.get('sourceCommit') != plan['sourceCommit'] or guard.get('candidateJarSha256') != plan['jarSha256']
+            or (guard.get('baselineVersion'), guard.get('targetVersion')) != (baseline, '84')
+            or guard.get('history') != us_v84_history(jar, contract)):
+        raise ValueError('Writer guard does not match the approved V78 to V84 artifact')
+    checked_file(path.with_name('FinalWriterJdbcGate.class'), guard['newGuardSha256'])
+    checked_file(path.with_name('jdbc-artifacts.json'), guard['manifestSha256'])
+    registry = json.loads(path.with_name('jdbc-artifacts.json').read_text())
+    if registry.get('FinalWriterJdbcGate.class') != guard['newGuardSha256']:
+        raise ValueError('Writer guard registry differs from the approved class')
+    start = plan.get('observedSchemaVersion')
+    if start not in (guard['baselineVersion'], guard['targetVersion']):
+        raise ValueError('Window must pin an observed canonical V78 or V84 baseline')
+    return {**guard, 'windowStartVersion': start}
+
+
+def verify_rollback_proof(folder, plan, guard):
+    # A V78 application can start on V84 and still hide valid credits. Require an
     # actual same-data comparison with a live credit window, not just an UP response.
     proof = folder / 'rollback-proof.json'
     checked_file(proof, plan['rollbackProofSha256'])
@@ -101,6 +124,9 @@ def verify_rollback_proof(folder, plan):
             for node, role in (('A', 'api'), ('B', 'api'), ('B', 'worker'))}
     if (record.get('candidateJarSha256') != plan['jarSha256']
             or pins != {record.get('rollbackJarSha256')}
+            or record.get('schemaVersion') != guard['targetVersion']
+            or record.get('guardSha256') != guard['newGuardSha256']
+            or record.get('paymentPaused') is not True
             or not re.fullmatch('[0-9a-f]{64}', record.get('beforeRecordsSha256', ''))
             or record['beforeRecordsSha256'] != record.get('afterRecordsSha256')
             or type(record.get('activeWindowCredits')) is not int or record['activeWindowCredits'] <= 0
@@ -109,6 +135,47 @@ def verify_rollback_proof(folder, plan):
             or record['candidateBalance'] != record.get('rollbackBalance')
             or record.get('futureAndExpiredExcluded') is not True):
         raise ValueError('Rollback artifact has not preserved new records and current credit entitlement')
+
+
+def check_transition_observations(phase, node, obs, guard, primary_gtid):
+    upgrade = guard['windowStartVersion'] == '78'
+    initial_history = guard['history'][:1] if upgrade else guard['history']
+    if phase == 'baseline':
+        if obs.get('history') != initial_history:
+            raise RuntimeError(f'{node}: actual database baseline differs from the approved window')
+    elif phase == 'quiesce-writers':
+        if (obs.get('writesPaused') is not True or obs.get('newWorkIntakePaused') is not True
+                or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0
+                or obs.get('paymentPaused') is not True):
+            raise RuntimeError(f'{node}: writes have not quiesced')
+    elif phase in ('verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
+        before = phase == 'verify-writer-guards'
+        roles = ['api'] if node == 'A' else ['api', 'worker']
+        if (obs.get('history') != (initial_history if before else guard['history'])
+                or obs.get('guardSha256') != guard['newGuardSha256']
+                or obs.get('guardManifestSha256') != guard['manifestSha256']
+                or obs.get('verifiedRoles') != roles or obs.get('paymentPaused') is not True
+                or obs.get('lyricsModel') != 'gpt-6.1-sol'):
+            raise RuntimeError(f'{node} {phase}: role guard, schema or operating mode does not match')
+    elif phase == 'migration-and-replica':
+        if obs.get('history') != guard['history']:
+            raise RuntimeError(f'{node}: migrated Flyway rows differ from the approved artifact')
+        if node == 'A':
+            gtid = obs.get('primaryGtidSha256')
+            migrated = [r['version'] for r in guard['history'][1:]] if upgrade else []
+            if (not isinstance(gtid, str) or not re.fullmatch('[0-9a-f]{64}', gtid)
+                    or obs.get('readOnly') is not False
+                    or obs.get('migratedVersions') != migrated):
+                raise RuntimeError('Primary migration receipt is incomplete')
+            return gtid
+        if (obs.get('readOnly') is not True or obs.get('gtidCaughtUp') is not True
+                or not primary_gtid or obs.get('primaryGtidSha256') != primary_gtid
+                or obs.get('migratedVersions') != []):
+            raise RuntimeError('Replica has not applied the exact primary migration watermark')
+    elif phase in ('verify-a', 'verify-b', 'verify-worker-b', 'verify-old-a', 'verify-old-b', 'verify-old-worker-b', 'accept'):
+        if obs.get('paymentPaused') is not True or obs.get('lyricsModel') != 'gpt-6.1-sol':
+            raise RuntimeError(f'{node} {phase}: operating mode changed')
+    return primary_gtid
 
 
 
@@ -148,7 +215,7 @@ def public_canary(folder, plan, token):
     return receipt
 
 
-def execute_phase(action, phase, plan, folder, token):
+def execute_phase(action, phase, plan, folder, token, guard=None):
     hooks = {'stage-both': ('stage-upload.py', 'stageUploadSha256'),
              'drain-a': ('seed-affinity.py', 'seedAffinitySha256')} if action in ('prestage', 'deploy') else {}
     if phase in hooks:
@@ -172,6 +239,7 @@ def execute_phase(action, phase, plan, folder, token):
         jobs = [(node, path.read_text()) for node, path in packets(folder, action, phase, plan)]
     canary = public_canary(folder, plan, token) if phase == 'verify-public-a' else None
     watermark = None
+    primary_gtid = None
     for node, body in jobs:
         if phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
             alb = Path(plan['albController'])
@@ -207,14 +275,16 @@ def execute_phase(action, phase, plan, folder, token):
         if canary and (observations.get('requestId') != canary['requestId']
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
+        if guard is not None:
+            primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid)
         print(json.dumps({**expected, 'observations': observations}), flush=True)
 
-def revert_failed_a(plan, folder, repo, token):
+def revert_failed_a(plan, folder, repo, token, guard):
     steps = ('pause-new-requests', 'drain-a', 'restore-api-and-web-a', 'verify-old-a')
     for phase in steps:
         if owner(repo) != token:
             raise RuntimeError('Lost release lock before A rollback')
-        execute_phase('rollback', phase, plan, folder, token)
+        execute_phase('rollback', phase, plan, folder, token, guard)
     alb = Path(plan['albController'])
     checked_file(alb, plan['albSha256'])
     require_drained(alb, 'A')
@@ -243,6 +313,7 @@ def run(args):
     if plan.get('jarSha256') != contract['jarSha256']:
         raise ValueError('Plan JAR differs from this package')
     folder = args.plan.resolve().parent
+    guard = None
     if args.action == 'deploy':
         print(json.dumps(check_entry_cache(pkg, folder, plan)), flush=True)
         checked_file(folder / 'public-canary.py', plan['publicCanarySha256'])
@@ -254,7 +325,10 @@ def run(args):
     if args.action in ('prestage', 'deploy'):
         checked_file(folder / 'stage-upload.py', plan['stageUploadSha256'])
     if args.action in ('deploy', 'rollback'):
-        verify_rollback_proof(folder, plan)
+        guard = verify_writer_transition(folder, plan, contract, pkg / 'app.jar')
+        verify_rollback_proof(folder, plan, guard)
+        if args.action == 'rollback' and guard['windowStartVersion'] != '84':
+            raise ValueError('This rollback must preserve canonical V84 and its records')
     # Reject missing, stale or partial packets before a lock or any production operation.
     checked_file(Path(plan['workbench']), plan['workbenchSha256'])
     for phase in PHASES[args.action]:
@@ -287,10 +361,10 @@ def run(args):
                 raise RuntimeError('Release inputs changed during execution')
             print(args.action, phase, flush=True)
             try:
-                execute_phase(args.action, phase, plan, folder, token)
+                execute_phase(args.action, phase, plan, folder, token, guard)
             except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
-                    revert_failed_a(plan, folder, repo, token)
+                    revert_failed_a(plan, folder, repo, token, guard)
                     raise RuntimeError('A acceptance stopped. Compatible A restored, new requests remain paused.') from error
                 raise
 
