@@ -43,12 +43,29 @@ const creationItems = {
   REWRITE: ['改写', 'Rewrite'], VIDEO: ['音乐视频', 'Music video'], AVATAR: ['头像', 'Avatar'],
 } as const
 
+const recoverableRead = /^(?:app\/works(?:\/[\w-]+(?:\/generations|\/quick-creations\/[\w-]+)?)?|public\/discover\/songs\/[\w-]+\/\d+\/lyrics)$/
+
+function pauseBeforeReadRetry(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(signal.reason) }
+    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve() }, 250)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+}
+
 async function confirmedResponse<T>(path: string, method: string, timeoutMs: number,
     send: (signal: AbortSignal, receipt?: string) => Promise<Response>, allowConfirmation = true): Promise<T> {
   async function read(receipt?: string) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
-      const response = await send(controller.signal,receipt)
+      let response = await send(controller.signal,receipt)
+      if (method === 'GET' && recoverableRead.test(path.split('?', 1)[0] ?? '') &&
+          (response.status === 502 || response.status === 504) && !response.headers.has('Retry-After')) {
+        void response.body?.cancel().catch(() => {})
+        await pauseBeforeReadRetry(controller.signal)
+        response = await send(controller.signal)
+      }
       if (allowConfirmation && !receipt && method === 'POST' && response.status === 428) {
         const data = await response.clone().json().catch(() => null)
         if (data?.code === 'CREATION_QUOTE_REQUIRED') return { kind: 'offer' as const, quote: data.quote }
