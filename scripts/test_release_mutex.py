@@ -58,3 +58,15 @@ class ReleaseMutexTest(unittest.TestCase):
             self.assertNotEqual(next_owner, token)
             with self.assertRaises(RuntimeError):
                 release(a, token)
+
+    def test_preparation_failure_releases_window_before_any_remote_job_starts(self):
+        a, b = self.clients
+        def prepare():
+            self.assertIsNotNone(owner(a))
+            raise RuntimeError('candidate changed')
+        with self.assertRaisesRegex(RuntimeError, 'candidate changed'):
+            with window(a, self.commit, 'deploy', prepare=prepare):
+                self.fail('deployment started after preparation failed')
+        self.assertIsNone(owner(b))
+        with window(b, self.commit, 'retry'):
+            self.assertIsNotNone(owner(b))

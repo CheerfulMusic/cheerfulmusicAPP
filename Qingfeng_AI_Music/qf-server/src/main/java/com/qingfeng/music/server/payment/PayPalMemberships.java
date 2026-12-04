@@ -164,10 +164,16 @@ final class PayPalMemberships {
         boolean contractChecked=false,historyComplete=false;
         try {verifySubscription(a,sub);contractChecked=true;var proof=latestPayment(a,sub);if(proof!=null)book(a,proof);}
         catch(RuntimeException pending){log.warn("PayPal membership latest receipt pending for {}",a.id);}
-        try {if(historyInstalled()&&!Set.of("APPROVAL_PENDING","APPROVED").contains(text(sub,"status"))){verifySubscription(a,sub);historyComplete=!backfill(a,sub).isBefore(observedAt);}}
+        try {
+            if(contractChecked&&!Set.of("APPROVAL_PENDING","APPROVED").contains(text(sub,"status"))) {
+                if(historyInstalled())historyComplete=!backfill(a,sub).isBefore(observedAt);
+                else reconcileLegacyHistory(a,sub);
+            }
+        }
         catch(RuntimeException pending){log.warn("PayPal membership history pending for {}",a.id);}
         if(Set.of("CANCELLED","EXPIRED").contains(text(sub,"status"))&&contractChecked)
             releaseClosedReservation(a,sub,historyComplete);
+        if(!historyInstalled())checkLegacyFunding(a);
         return sub;
     }
     private void releaseClosedReservation(Attempt a,JsonNode sub,boolean historyComplete) {
@@ -194,25 +200,17 @@ final class PayPalMemberships {
         Instant paid=Instant.parse(text(payment,"time"));require(!paid.isAfter(Instant.now().plusSeconds(5)));
         Instant anchor=Instant.parse(text(sub,"start_time"));
         int cycle=cycleMonths(a);
-        Instant end;
-        if(!text(billing,"next_billing_time").isBlank())end=Instant.parse(text(billing,"next_billing_time"));
-        else {
-            long months=java.time.temporal.ChronoUnit.MONTHS.between(java.time.YearMonth.from(anchor.atZone(ZoneOffset.UTC)),java.time.YearMonth.from(paid.atZone(ZoneOffset.UTC)));
-            if(anchor.atZone(ZoneOffset.UTC).plusMonths(months).toInstant().isAfter(paid))months--;
-            require(months>=0);months=months/cycle*cycle;
-            end=anchor.atZone(ZoneOffset.UTC).plusMonths(months+cycle).toInstant();
-        }
-        Instant start=end.atZone(ZoneOffset.UTC).minusMonths(cycle).toInstant();if(start.isBefore(anchor))start=anchor;
-        long endMonth=java.time.temporal.ChronoUnit.MONTHS.between(java.time.YearMonth.from(anchor.atZone(ZoneOffset.UTC)),java.time.YearMonth.from(end.atZone(ZoneOffset.UTC)));
-        if(endMonth>=cycle&&anchor.atZone(ZoneOffset.UTC).plusMonths(endMonth).toInstant().equals(end))start=anchor.atZone(ZoneOffset.UTC).plusMonths(endMonth-cycle).toInstant();
-        if(annual(a.plan)) {
-            // A provider's future next-billing date cannot extend the year funded by an old receipt.
-            long months=java.time.temporal.ChronoUnit.MONTHS.between(java.time.YearMonth.from(anchor.atZone(ZoneOffset.UTC)),java.time.YearMonth.from(paid.atZone(ZoneOffset.UTC)));
-            if(anchor.atZone(ZoneOffset.UTC).plusMonths(months).toInstant().isAfter(paid))months--;
-            require(months>=0);months=months/cycle*cycle;
-            start=anchor.atZone(ZoneOffset.UTC).plusMonths(months).toInstant();
-            if(!end.equals(anchor.atZone(ZoneOffset.UTC).plusMonths(months+cycle).toInstant()))return null;
-        }
+        var base=anchor.atZone(ZoneOffset.UTC);
+        long months=java.time.temporal.ChronoUnit.MONTHS.between(YearMonth.from(base),YearMonth.from(paid.atZone(ZoneOffset.UTC)));
+        if(base.plusMonths(months).toInstant().isAfter(paid))months--;
+        require(months>=0);
+        months=months/cycle*cycle;
+        Instant scheduledEnd=base.plusMonths(months+cycle).toInstant();
+        Instant end=text(billing,"next_billing_time").isBlank()?scheduledEnd:Instant.parse(text(billing,"next_billing_time"));
+        // The provider's later renewal date cannot extend the year funded by this receipt.
+        if(annual(a.plan)&&!end.equals(scheduledEnd))return null;
+        Instant start=end.equals(scheduledEnd)?base.plusMonths(months).toInstant():end.atZone(ZoneOffset.UTC).minusMonths(cycle).toInstant();
+        if(start.isBefore(anchor))start=anchor;
         var previous=db.queryForObject("SELECT MAX(ends_at) FROM membership_period WHERE owner_id=? AND subscription_ref=? AND ends_at<=?",Timestamp.class,a.owner,scope()+a.subscription,Timestamp.from(paid));
         if(!annual(a.plan)&&previous!=null&&previous.toInstant().isAfter(start.minusSeconds(3*86400))&&previous.toInstant().isBefore(end))start=previous.toInstant();
         // An old payment must never fund a new period after a failed renewal.
@@ -249,6 +247,58 @@ final class PayPalMemberships {
         // All provider reads precede the owner lock; known disputes cannot race an initial spendable grant.
         var funding=funds();var observation=funding.installed()?funding.initial(r.id,r.state):new PayPalMembershipFunds.Observation(PayPalMembershipFunds.Evidence.initial(r.state),r.unfunded());
         tx.executeWithoutResult(t->{lock(a.owner);recordPayment(a,r,observation);});
+    }
+    private void reconcileLegacyHistory(Attempt a,JsonNode sub) {
+        var payment=sub.path("billing_info").path("last_payment");
+        if(payment.isMissingNode()||payment.isNull())return;
+        var anchor=Instant.parse(text(sub,"start_time")).atZone(ZoneOffset.UTC);
+        Instant lastPaid=Instant.parse(text(payment,"time")),now=Instant.now();
+        for(long month=0;;month++) {
+            Instant start=anchor.plusMonths(month).toInstant(),end=anchor.plusMonths(month+1).toInstant();
+            if(start.isAfter(lastPaid)||end.isAfter(now))break;
+            // Recorded receipts are durable progress; empty or failed windows remain eligible for retry.
+            if(db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment WHERE merchant=? AND environment=? AND subscription_id=? AND paid_at>=? AND paid_at<?",
+                Integer.class,merchant(),environment(),a.subscription,Timestamp.from(start),Timestamp.from(end))>0)continue;
+            try {
+                var current=rows("id=?",a.id).get(0);
+                Receipt proof=null;
+                for(var item:entries(payments.gateway().membershipTransactions(a.subscription,start,end))) {
+                    Instant paid=Instant.parse(text(item,"time"));
+                    if(paid.isBefore(start)||!paid.isBefore(end))continue;
+                    String state=text(item,"status");
+                    if(!Set.of("COMPLETED","REFUNDED","PARTIALLY_REFUNDED","REVERSED").contains(state))continue;
+                    require(minor(item.path("amount_with_breakdown").path("gross_amount"))==a.minor);
+                    require(text(item,"id").matches("[A-Za-z0-9]{1,32}")&&proof==null);
+                    proof=new Receipt(text(item,"id"),paid,start,end,state);
+                }
+                if(proof==null)continue;
+                var receipt=proof;
+                tx.executeWithoutResult(t->{
+                    lock(a.owner);require(rows("id=?",a.id).get(0).revision==current.revision);
+                    var observation=new PayPalMembershipFunds.Observation(PayPalMembershipFunds.Evidence.initial(receipt.state),receipt.unfunded());
+                    recordPayment(current,receipt,observation);
+                    require(db.update("UPDATE paypal_membership_checkout SET revision=revision+1 WHERE id=? AND revision=?",a.id,current.revision)==1);
+                });
+            } catch(RuntimeException pending) {
+                log.warn("PayPal membership history check pending for {} at {}",a.id,start);
+            }
+        }
+    }
+    private void checkLegacyFunding(Attempt a) {
+        var funding=funds();
+        for(var p:db.queryForList("SELECT transaction_id,invoice_ref,paid_at FROM paypal_membership_payment WHERE merchant=? AND environment=? AND subscription_id=? AND paid_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP) ORDER BY paid_at DESC LIMIT 12",merchant(),environment(),a.subscription)) {
+            try {
+                if(funding.installed())funding.reconcile((String)p.get("transaction_id"),null);
+                else {
+                    var at=((Timestamp)p.get("paid_at")).toInstant();
+                    var evidence=transaction(payments.gateway().membershipTransactions(a.subscription,at.minusSeconds(1),at.plusSeconds(1)),(String)p.get("transaction_id"));require(evidence!=null);
+                    if(!"COMPLETED".equals(text(evidence,"status")))tx.executeWithoutResult(t->{lock(a.owner);
+                        db.update("UPDATE paypal_membership_payment SET unfunded=TRUE,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),p.get("transaction_id"));
+                        periods().setStripePaymentUnfunded(a.owner,(String)p.get("invoice_ref"),true);
+                    });
+                }
+            }catch(RuntimeException pending){log.warn("PayPal membership funding check pending for {}",p.get("transaction_id"));}
+        }
     }
     private void recordPayment(Attempt a,Receipt r,PayPalMembershipFunds.Observation observation) {
         var saved=db.queryForList("SELECT * FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),r.id);
@@ -421,10 +471,13 @@ final class PayPalMemberships {
             }
             for(var a:found) {
                 reconcile(a);
-                if("PAYMENT.SALE.COMPLETED".equals(type))bookSaleEvent(a,resource);
-                else if(type.startsWith("PAYMENT.SALE.")&&!db.queryForList("SELECT transaction_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),resource).isEmpty()&&funds().installed())funds().reconcile(resource,null);
+                if("PAYMENT.SALE.COMPLETED".equals(type)) {
+                    if(historyInstalled())bookSaleEvent(a,resource);
+                    // Keep a late notification pending until its receipt is durably recorded.
+                    require(db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment WHERE merchant=? AND environment=? AND subscription_id=? AND owner_id=? AND transaction_id=?",Integer.class,merchant(),environment(),a.subscription,a.owner,resource)==1);
+                } else if(type.startsWith("PAYMENT.SALE.")&&!db.queryForList("SELECT transaction_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),resource).isEmpty()&&funds().installed())funds().reconcile(resource,null);
             }
-            return true;
+            return !found.isEmpty();
         }
         return false;
     }

@@ -84,6 +84,9 @@ class ReleaseFlowTest(unittest.TestCase):
         self.origin_url = str(self.origin)
         self.calls = []
         self.advance_on_upload = None
+        self.advance_on_build = None
+        self.upload_failure = False
+        self.deploy_failure = False
         self.plan = None
 
     def push_remote(self, name):
@@ -105,11 +108,16 @@ class ReleaseFlowTest(unittest.TestCase):
             if args[0] == "powershell.exe":
                 return ""
             if len(args) > 1 and "release_gate.py" in str(args[1]):
+                if self.advance_on_build:
+                    self.push_remote(self.advance_on_build)
+                    self.advance_on_build = None
                 return json.dumps({"result": {
                     "package": str(self.pkg),
                     "contractSha256": release.digest(self.pkg / "release-contract.json"),
                 }})
             if "workbench" in str(args[0]).lower():
+                if self.upload_failure:
+                    raise RuntimeError("upload failed")
                 # plan.json is written just before upload, while temp still exists.
                 for plan_path in Path(self.scratch).glob("*/plan.json"):
                     self.plan = json.loads(plan_path.read_text())
@@ -121,6 +129,8 @@ class ReleaseFlowTest(unittest.TestCase):
 
         def fake_remote(helper, script):
             self.calls.append(("REMOTE", script))
+            if "systemd-run" in script and self.deploy_failure:
+                raise TimeoutError("remote deployment outcome unknown")
             if "source-commit.txt" in script:
                 return ("/opt/qingfeng-music/releases/old\n" + self.live + "\n" + "0" * 64)
             if "result.json" in script:
@@ -168,6 +178,29 @@ class ReleaseFlowTest(unittest.TestCase):
         deployed = any(isinstance(c, tuple) and c and c[0] == "REMOTE" and "systemd-run" in c[1]
                        for c in self.calls)
         self.assertFalse(deployed, "remote advance must stop before switching production")
+        self.assertEqual(git(self.origin, "for-each-ref", "refs/heads/ops/singer-production-lock"), "")
+
+    def test_remote_advance_during_build_stops_before_upload_and_releases_lock(self):
+        self.push_remote("candidate.txt")
+        self.advance_on_build = "newer.txt"
+        with self.assertRaisesRegex(RuntimeError, "retry with the new candidate"):
+            self.run_flow()
+        self.assertFalse(any("workbench" in str(c[0]).lower() for c in self.calls))
+        self.assertEqual(git(self.origin, "for-each-ref", "refs/heads/ops/singer-production-lock"), "")
+
+    def test_failed_upload_releases_lock(self):
+        self.push_remote("candidate.txt")
+        self.upload_failure = True
+        with self.assertRaisesRegex(RuntimeError, "upload failed"):
+            self.run_flow()
+        self.assertEqual(git(self.origin, "for-each-ref", "refs/heads/ops/singer-production-lock"), "")
+
+    def test_unknown_remote_deployment_outcome_retains_lock(self):
+        self.push_remote("candidate.txt")
+        self.deploy_failure = True
+        with self.assertRaisesRegex(TimeoutError, "outcome unknown"):
+            self.run_flow()
+        self.assertNotEqual(git(self.origin, "for-each-ref", "refs/heads/ops/singer-production-lock"), "")
 
 
 if __name__ == "__main__":
