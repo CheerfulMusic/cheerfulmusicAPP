@@ -13,4 +13,4 @@
 
 主对话已集成代码到本地 `main` 的 `6fa5d5edb3fe78a79f1aefb0f7123cededbedcf1`。单独从线上源码构建的候选为 `c0a72cdd3f4c0f28bb058cae70d42a5e26870abe`，只包含 SSE 修复和回归测试，前端 1,621 项测试通过且构建成功。生产发布资格由完整门禁及现役配置校验决定。
 
-候选的隔离 MySQL Maven `verify` 已成功，制品 SHA-256 `fbbe55cd4dcbaed663bc414521e0e59527a73af9b294af482c9d9e824b8b0b89`，构建契约保存在 `work/esa-onboarding/private/closeout-hotfix-release-contract.json`。B 的发布预检证据为 `work/esa-audit/fullstack-b/preflight-{a,b}.log` 与 `release-plan.txt`。交接状态为同事正在部署，等待明确交接后重新校验现役制品与静态资源，以新的线上基线判断是否还需发布。主对话未上传候选、推送 Git 或更改生产。官网作品、个人播放、实际创作和 SSE 最终态仍等待用户登录后的授权会话。
+候选的隔离 MySQL Maven `verify` 已成功，制品 SHA-256 `fbbe55cd4dcbaed663bc414521e0e59527a73af9b294af482c9d9e824b8b0b89`，构建契约保存在 `work/esa-onboarding/private/closeout-hotfix-release-contract.json`。B 的发布预检证据为 `work/esa-audit/fullstack-b/preflight-{a,b}.log` 与 `release-plan.txt`。交接状态为同事正在部署，等待明确交接后重新校验现役制品与静态资源，以新的线上基线判断是否还需发布。主对话未上传候选、推送 Git 或更改生产。用户已在 Safari 登录。主对话已实测个人作品列表和一首已有歌曲播放，进度前进并可暂停。实际创作和 SSE 终态待发布交接。
