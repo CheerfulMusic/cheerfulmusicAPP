@@ -179,29 +179,25 @@ public final class V76MySqlTestTarget {
         Path suppliedPath = readPinnedPathProperty("qf.v76.schema-created-file", "SCHEMA-CREATED receipt");
         if (!path.equals(suppliedPath)) throw new IllegalStateException("SCHEMA-CREATED path differs from this run descriptor");
         byte[] bytes = readPinnedFile(path, requiredProperty("qf.v76.schema-created-sha256"), "SCHEMA-CREATED receipt");
-        try {
-            JsonNode receipt = JSON.readTree(bytes);
-            if (!"qf-c-v76-schema-created-v1".equals(text(receipt, "format"))
-                    || !"SCHEMAS_CREATED_EMPTY".equals(text(receipt, "state"))
-                    || !run.runId().equals(text(receipt, "runId"))
-                    || !run.sha256().equals(text(receipt, "runDescriptorSha256"))
-                    || !run.candidateCommit().equals(text(receipt, "candidateCommit"))
-                    || !run.mysqlUuid().equals(text(receipt, "mysqlUuid"))
-                    || integer(receipt, "mysqlPort") != run.mysqlPort()
-                    || !run.bindAddress().equals(text(receipt, "bindAddress"))
-                    || !run.datadir().equals(Path.of(text(receipt, "datadir")).toAbsolutePath().normalize())
-                    || integer(receipt, "tablesCreated") != 0
-                    || integer(receipt, "migrationsRun") != 0
-                    || receipt.path("writerActivated").asBoolean(true))
-                throw new IllegalStateException("SCHEMA-CREATED receipt does not match this run descriptor");
-            JsonNode schemas = receipt.path("schemas");
-            if (!schemas.isArray() || schemas.size() != 2
-                    || !containsExactly(schemas, run.schemas()))
-                throw new IllegalStateException("SCHEMA-CREATED receipt does not bind exactly the two run schemas");
-            return receipt;
-        } catch (IOException e) {
-            throw new IllegalStateException("Unable to read the same-run SCHEMA-CREATED receipt", e);
-        }
+        JsonNode receipt = JSON.readTree(bytes);
+        if (!"qf-c-v76-schema-created-v1".equals(text(receipt, "format"))
+                || !"SCHEMAS_CREATED_EMPTY".equals(text(receipt, "state"))
+                || !run.runId().equals(text(receipt, "runId"))
+                || !run.sha256().equals(text(receipt, "runDescriptorSha256"))
+                || !run.candidateCommit().equals(text(receipt, "candidateCommit"))
+                || !run.mysqlUuid().equals(text(receipt, "mysqlUuid"))
+                || integer(receipt, "mysqlPort") != run.mysqlPort()
+                || !run.bindAddress().equals(text(receipt, "bindAddress"))
+                || !run.datadir().equals(Path.of(text(receipt, "datadir")).toAbsolutePath().normalize())
+                || integer(receipt, "tablesCreated") != 0
+                || integer(receipt, "migrationsRun") != 0
+                || receipt.path("writerActivated").asBoolean(true))
+            throw new IllegalStateException("SCHEMA-CREATED receipt does not match this run descriptor");
+        JsonNode schemas = receipt.path("schemas");
+        if (!schemas.isArray() || schemas.size() != 2
+                || !containsExactly(schemas, run.schemas()))
+            throw new IllegalStateException("SCHEMA-CREATED receipt does not bind exactly the two run schemas");
+        return receipt;
     }
 
     public static String createdReceiptSha256() {
@@ -277,34 +273,30 @@ public final class V76MySqlTestTarget {
         Path suppliedPath = Path.of(requiredProperty("qf.v76.activated-file-" + kind)).toAbsolutePath().normalize();
         if (!path.equals(suppliedPath)) throw new IllegalStateException("Schema activation receipt path differs from this run descriptor");
         byte[] bytes = readPinnedFile(path, expectedSha, "schema activation receipt");
-        try {
-            JsonNode receipt = JSON.readTree(bytes);
-            if (!"qf-c-v76-schema-activated-v1".equals(text(receipt, "format"))
-                    || !run.runId().equals(text(receipt, "runId"))
-                    || !run.sha256().equals(text(receipt, "runDescriptorSha256"))
-                    || !run.candidateCommit().equals(text(receipt, "candidateCommit"))
-                    || !schema.equals(text(receipt, "schema"))
-                    || !run.mysqlUuid().equals(text(receipt, "mysqlUuid"))
-                    || integer(receipt, "mysqlPort") != run.mysqlPort()
-                    || !run.bindAddress().equals(text(receipt, "bindAddress"))
-                    || !run.datadir().equals(Path.of(text(receipt, "datadir")).toAbsolutePath().normalize())
-                    || integer(receipt, "flywayVersion") != 76
-                    || !"PASS".equals(text(receipt, "flywayValidation"))
-                    || !CORE_TABLE_INVENTORY_SHA256.equals(text(receipt, "coreTableInventorySha256"))
-                    || !OPTIONAL_RUNTIME_SQL_PATH.equals(text(receipt, "optionalRuntimeSupportSqlPath"))
-                    || !OPTIONAL_RUNTIME_SQL_SHA256.equals(text(receipt, "optionalRuntimeSupportSqlSha256"))
-                    || !"media_asset_annotation".equals(text(receipt, "optionalRuntimeSupportTable"))
-                    || integer(receipt, "optionalRuntimeSupportRowsAtBootstrap") != 0
-                    || integer(receipt, "baseTableCountAfterOptionalRuntimeSupport") != POST_OPTIONAL_TABLE_COUNT
-                    || !POST_OPTIONAL_TABLE_INVENTORY_SHA256.equals(text(receipt, "baseTableSetAfterOptionalRuntimeSupportSha256"))
-                    || !receipt.path("businessTablesEmptyBeforeAndAfter").asBoolean(false)
-                    || !receipt.path("writerActivated").asBoolean(false)
-                    || !createdSha.equals(text(receipt, "schemaCreatedReceiptSha256")))
-                throw new IllegalStateException("Schema activation receipt does not match the requested run and candidate");
-            verifyOptionalRuntimeTable(schema, credentials);
-        } catch (IOException e) {
-            throw new IllegalStateException("Unable to verify the same-run schema activation receipt", e);
-        }
+        JsonNode receipt = JSON.readTree(bytes);
+        if (!"qf-c-v76-schema-activated-v1".equals(text(receipt, "format"))
+                || !run.runId().equals(text(receipt, "runId"))
+                || !run.sha256().equals(text(receipt, "runDescriptorSha256"))
+                || !run.candidateCommit().equals(text(receipt, "candidateCommit"))
+                || !schema.equals(text(receipt, "schema"))
+                || !run.mysqlUuid().equals(text(receipt, "mysqlUuid"))
+                || integer(receipt, "mysqlPort") != run.mysqlPort()
+                || !run.bindAddress().equals(text(receipt, "bindAddress"))
+                || !run.datadir().equals(Path.of(text(receipt, "datadir")).toAbsolutePath().normalize())
+                || integer(receipt, "flywayVersion") != 76
+                || !"PASS".equals(text(receipt, "flywayValidation"))
+                || !CORE_TABLE_INVENTORY_SHA256.equals(text(receipt, "coreTableInventorySha256"))
+                || !OPTIONAL_RUNTIME_SQL_PATH.equals(text(receipt, "optionalRuntimeSupportSqlPath"))
+                || !OPTIONAL_RUNTIME_SQL_SHA256.equals(text(receipt, "optionalRuntimeSupportSqlSha256"))
+                || !"media_asset_annotation".equals(text(receipt, "optionalRuntimeSupportTable"))
+                || integer(receipt, "optionalRuntimeSupportRowsAtBootstrap") != 0
+                || integer(receipt, "baseTableCountAfterOptionalRuntimeSupport") != POST_OPTIONAL_TABLE_COUNT
+                || !POST_OPTIONAL_TABLE_INVENTORY_SHA256.equals(text(receipt, "baseTableSetAfterOptionalRuntimeSupportSha256"))
+                || !receipt.path("businessTablesEmptyBeforeAndAfter").asBoolean(false)
+                || !receipt.path("writerActivated").asBoolean(false)
+                || !createdSha.equals(text(receipt, "schemaCreatedReceiptSha256")))
+            throw new IllegalStateException("Schema activation receipt does not match the requested run and candidate");
+        verifyOptionalRuntimeTable(schema, credentials);
     }
 
     private static void verifyServer(RunDescriptor run, String schema, Credentials credentials) {
