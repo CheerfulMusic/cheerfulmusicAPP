@@ -88,6 +88,40 @@ class ReleaseStepsTest(unittest.TestCase):
             self.assertTrue(all(c[0] == 'systemctl' for c in commands))
             self.assertEqual(unrelated.read_bytes(), b'keep')
             self.assertEqual(marker.read_bytes(), b'order/ledger/work')
+            compatible = previous.parent / 'compatible' / config.name
+            compatible.parent.mkdir()
+            compatible.write_bytes(b'previous application with tested forward-schema support')
+            plan['files'][0]['rollbackSha256'] = rollback.sha(compatible)
+            config.write_bytes(b'candidate')
+            rollback.restore(plan, 'A', 'api', self.sha, run)
+            retried = rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(retried['restoredConfigCount'], 0)
+            self.assertEqual(config.read_bytes(), compatible.read_bytes())
+            self.assertEqual(previous.read_bytes(), b'previous')
+            config.write_bytes(b'candidate')
+            compatible.write_bytes(b'unreviewed override')
+            with self.assertRaisesRegex(ValueError, 'compatible application'):
+                rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(config.read_bytes(), b'candidate')
+            del plan['files'][0]['rollbackSha256']
+            candidate_jar = app / 'candidate' / 'app.jar'
+            candidate_jar.parent.mkdir()
+            candidate_jar.write_bytes(b'verified release candidate')
+            plan.update(candidateJar=str(candidate_jar), candidateJarSha256=rollback.sha(candidate_jar))
+            staged = staging / self.sha / 'activate' / 'api' / config.name
+            staged.parent.mkdir(parents=True)
+            staged.write_bytes(b'unreviewed candidate')
+            config.write_bytes(previous.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'Staged candidate configuration'):
+                rollback.apply_version(plan, 'A', 'api', self.sha, forward=True, run=run)
+            self.assertEqual(config.read_bytes(), previous.read_bytes())
+            staged.write_bytes(b'candidate')
+            (fds / '8').unlink()
+            (fds / '8').symlink_to(candidate_jar)
+            applied = rollback.apply_version(plan, 'A', 'api', self.sha, forward=True, run=run)
+            self.assertEqual(applied['openJarSha256'], rollback.sha(candidate_jar))
+            self.assertEqual(config.read_bytes(), staged.read_bytes())
+            self.assertEqual(unrelated.read_bytes(), b'keep')
             config.write_bytes(b'changed by someone else')
             with self.assertRaises(ValueError):
                 rollback.restore(plan, 'A', 'api', self.sha, run)

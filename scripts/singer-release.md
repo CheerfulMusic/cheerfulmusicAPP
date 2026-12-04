@@ -28,6 +28,8 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 4. **stage-both。** 上传已验收的 JAR、契约、站点资源及适用的后台资源至 /data/qf-release-staging/<完整 SHA>/，逐一核 SHA-256。使用独立版本目录，重用当前角色的有效配置、服务账户与所有 ExecStartPre 检查。对网站并存的 site、served 和运营素材逐文件核对，保留旧资源路径。生成并留存每台节点的回退清单。A/B 的 Nginx 配置摘要可不同。
 5. **滚动与验收。** ALB 确认两端健康，先将 A 摘至 0，B 维持 100。A 更新 API 和站点，复核进程制品、守卫、本地健康组、实际公网 Host 的首页、只读 API、静态资源哈希和 Core Web 路径。A 权重 1 灰度成功后同一操作换为 A100/B0。排空 B Worker 的在途调度，切换且单独核验，再切换 B API；验证两台和 Worker 后恢复 B100。通过域名复验中英文首页、无缓存和已有缓存资源、登录、创作恢复、作品读取、下载及告警。保留每一步的 UTC、活动哈希、权重与结果。新购开放范围由独立批准的配置控制。
 
+在三个角色的窗口清单同时登记 `candidateJar` 和本节下方的回退项。在每台机器的 `/data/qf-release-staging/<候选 SHA>/activate/<api 或 worker>/<文件名>` 准备候选 drop-in 及适用的 Nginx 配置，文件所有者、权限和摘要须符合该角色的部署要求。API 的站点根路径应指向先期校验完成的独立目录。`switch-api-a`、`switch-worker-b`、`switch-api-b` 和三个回退切换阶段均由入口内建执行，其他节点阶段采用经过校验的窗口脚本。切换前验证摘流、原快照、候选及兼容配置和制品；切换后核对服务持有的 JAR，再由相应验收阶段复核实际路由与角色就绪状态。
+
 ## 暂停与停止条件
 
 ```sh
@@ -49,6 +51,8 @@ python3 scripts/singer-release.py rollback --repo "$REPO" --package "$PKG" --con
 rollback 在相同互斥下先暂停新操作，复核当前 schema、旧业务语义、启动守卫及已产生的业务记录。以只读证据记录上线以来的有效订单、积分流水、作品与媒体引用。确认两台处在已声明的起始权重，逐台摘流回退。失败中途产生的混合版本必须按 PID、配置和 ALB 权重重新绑定恢复方案。
 
 API 和 Worker 的实际回退由随候选提交发布的 singer_rollback_node.py 执行。在 plan.json 的 rollback.A.api、rollback.B.api、rollback.B.worker 中指定 previousJar、previousJarSha256 和 files。每项含 path、candidateSha256、beforeSha256。对本轮新增的 drop-in，beforeSha256 为 null。其余旧字节在服务端 `/data/qf-release-staging/<候选 SHA>/rollback/<api 或 worker>/<文件名>`。运行时只允许恢复相应 unit 的 .conf 和 API 的指定 Nginx 配置。所有指纹先核对，已有独立改动会中止。回退后检查实际打开的旧 JAR、节点实测路由和健康，再恢复流量，逐笔确认上述业务记录和余额语义。保持迁移后的数据库与上线后的新增记录，数据库备份仅供隔离恢复及另行批准的灾难恢复。
+
+V82 需要兼容回退包时，先将该包放入独立版本目录，生成给服务账号校验的制品清单，以同版本守卫在隔离库演练。原配置及原包留存取证。为 A API、B API、B Worker 准备沿用各自有效启动参数、守卫及权限的兼容 drop-in，将回退 JAR 和校验清单路径指向这个独立目录。把文件放入上述节点快照的 `compatible/<文件名>`，在对应 files 项另外登记 `rollbackSha256`，在三个角色登记相同的兼容 JAR 哈希。协调器先核对原快照、兼容文件和当前配置，再替换本次发布管理的文件。Nginx 使用原快照。回退前预验两个包在迁移后可启动，保留有效月段的可用与消费语义。
 
 失败锁不会随超时释放。确认后台操作均结束、两端权重/服务状态与 DBA 状态已登记，且接手人已接管窗口后，使用控制台显示的原持有者提交关闭残留锁。并发者的锁会被拒绝。
 

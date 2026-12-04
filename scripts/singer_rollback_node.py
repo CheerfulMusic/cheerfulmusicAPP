@@ -1,4 +1,4 @@
-"""Restore only release-owned API/Worker drop-ins and the public web configuration.
+"""Switch only release-owned API/Worker drop-ins and the public web configuration.
 
 Run by the US coordinator on an already drained node. The sole inputs are hash-bound
 files in the release snapshot. Readiness is checked again before any traffic returns.
@@ -27,15 +27,16 @@ def sha(path):
     return h.hexdigest()
 
 
-def restore(plan, node, role, commit, run=subprocess.run):
+def apply_version(plan, node, role, commit, *, forward, run=subprocess.run):
     unit = 'qf-singer-' + role + '-prod.service'
     if role not in ('worker', 'api') or (role == 'worker' and node != 'B'):
         raise ValueError('Unknown service role')
-    prior = Path(plan['previousJar'])
-    if (not re.fullmatch('[0-9a-f]{40}', commit) or prior.name != 'app.jar'
-            or prior.resolve() != prior or prior.parent.parent != APP_ROOT
-            or sha(prior) != plan['previousJarSha256']):
-        raise ValueError('Prior application artifact unavailable or changed')
+    prefix = 'candidate' if forward else 'previous'
+    jar = Path(plan[prefix + 'Jar'])
+    if (not re.fullmatch('[0-9a-f]{40}', commit) or jar.name != 'app.jar'
+            or jar.resolve() != jar or jar.parent.parent != APP_ROOT
+            or sha(jar) != plan[prefix + 'JarSha256']):
+        raise ValueError('Approved application artifact unavailable or changed')
     drop_dir = UNITS / (unit + '.d')
     if not plan['files']:
         raise ValueError('Missing snapshot of release-owned files')
@@ -50,14 +51,28 @@ def restore(plan, node, role, commit, run=subprocess.run):
         before = item['beforeSha256']  # null means the candidate introduced a new drop-in
         if not re.fullmatch('[0-9a-f]{64}', item['candidateSha256']) or (before is None and path == WEB):
             raise ValueError('Invalid rollback fingerprint')
-        old = STAGING / commit / 'rollback' / role / path.name
+        snapshot = STAGING / commit / 'rollback' / role
+        old = snapshot / path.name
         if before is not None and (old.resolve() != old or sha(old) != before):
             raise ValueError('Rollback snapshot digest changed')
+        target_sha = before
+        source = old if before else None
+        if 'rollbackSha256' in item:
+            target_sha = item['rollbackSha256']
+            source = snapshot / 'compatible' / path.name
+            if (path == WEB or not isinstance(target_sha, str) or not re.fullmatch('[0-9a-f]{64}', target_sha)
+                    or source.resolve() != source or sha(source) != target_sha):
+                raise ValueError('Unverified rollback configuration for the compatible application')
         current = sha(path) if path.exists() else None
-        if current not in (before, item['candidateSha256']):
+        if current not in (before, item['candidateSha256'], target_sha):
             raise ValueError('A release-owned file changed independently: ' + path.name)
-        if current != before:
-            prepared.append((path, old if before else None))
+        if forward:
+            source = STAGING / commit / 'activate' / role / path.name
+            target_sha = item['candidateSha256']
+            if source.resolve() != source or sha(source) != target_sha:
+                raise ValueError('Staged candidate configuration differs from its approved digest')
+        if current != target_sha:
+            prepared.append((path, source))
     # All files are validated before the first replacement, including on retry.
     for path, old in prepared:
         if old is None:
@@ -89,9 +104,13 @@ def restore(plan, node, role, commit, run=subprocess.run):
     pid = run(['systemctl', 'show', unit, '-p', 'MainPID', '--value'], check=True,
               stdout=subprocess.PIPE).stdout.decode().strip()
     fds = PROC / pid / 'fd'
-    if not any(fd.exists() and os.path.samefile(fd, prior) for fd in fds.iterdir()):
-        raise RuntimeError('Restarted service does not hold the approved rollback JAR')
+    if not any(fd.exists() and os.path.samefile(fd, jar) for fd in fds.iterdir()):
+        raise RuntimeError('Restarted service does not hold the approved JAR')
     if WEB in seen:
         run(['systemctl', 'reload', 'qf-singer-us-origin'], check=True)
-    return {'unit': unit, 'pid': int(pid), 'openJarSha256': sha(prior),
+    return {'unit': unit, 'pid': int(pid), 'openJarSha256': sha(jar),
             'restoredConfigCount': len(prepared), 'verifiedConfigCount': len(seen), 'webReloaded': WEB in seen}
+
+
+def restore(plan, node, role, commit, run=subprocess.run):
+    return apply_version(plan, node, role, commit, forward=False, run=run)

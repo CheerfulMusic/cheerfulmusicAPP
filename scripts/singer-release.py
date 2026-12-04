@@ -63,15 +63,20 @@ def packets(folder, action, phase, plan):
 
 
 RESTORE = {'restore-api-and-web-a': 'api', 'restore-api-and-web-b': 'api', 'restore-worker-b': 'worker'}
+SWITCH = {'switch-api-a': 'api', 'switch-api-b': 'api', 'switch-worker-b': 'worker'}
 
 
-def rollback_packet(plan, node, phase):
-    role = RESTORE[phase]
-    pins = plan['rollback'][node][role]
+def role_packet(plan, node, phase):
+    forward = phase in SWITCH
+    role = SWITCH[phase] if forward else RESTORE[phase]
+    pins = dict(plan['rollback'][node][role])
+    if not pins.get('files') or not pins.get('previousJar') or (forward and not pins.get('candidateJar')):
+        raise ValueError('Window lacks the role configuration or application paths: ' + node + ' ' + role)
+    pins['candidateJarSha256'] = plan['jarSha256']
     program = Path(__file__).with_name('singer_rollback_node.py').read_text()
     bound = base64.b64encode(json.dumps(pins).encode('utf-8')).decode('ascii')
     return ("python3 - <<'QF_PY'\n" + program + "\nimport base64, json\n"
-            + f"observations=restore(json.loads(base64.b64decode('{bound}')), '{node}', '{role}', os.environ['QF_RELEASE_COMMIT'])\n"
+            + f"observations=apply_version(json.loads(base64.b64decode('{bound}')), '{node}', '{role}', os.environ['QF_RELEASE_COMMIT'], forward={forward})\n"
             + f"print(json.dumps(dict(node='{node}', phase='{phase}', status='PASS', sourceCommit=os.environ['QF_RELEASE_COMMIT'], "
             + "jarSha256=os.environ['QF_JAR_SHA256'], owner=os.environ['QF_LOCK_OWNER'], observations=observations)))\nQF_PY\n")
 
@@ -116,8 +121,8 @@ def execute_phase(action, phase, plan, folder, token):
         return
     wb = Path(plan['workbench'])
     checked_file(wb, plan['workbenchSha256'])
-    if phase in RESTORE:
-        jobs = [(node, rollback_packet(plan, node, phase)) for node in TARGETS[phase]]
+    if phase in RESTORE or phase in SWITCH:
+        jobs = [(node, role_packet(plan, node, phase)) for node in TARGETS[phase]]
     else:
         jobs = [(node, path.read_text()) for node, path in packets(folder, action, phase, plan)]
     for node, body in jobs:
@@ -173,9 +178,9 @@ def run(args):
     for phase in PHASES[args.action]:
         if phase in ALB_STEPS:
             checked_file(Path(plan['albController']), plan['albSha256'])
-        elif phase in RESTORE:
+        elif phase in RESTORE or phase in SWITCH:
             for node in TARGETS[phase]:
-                rollback_packet(plan, node, phase)
+                role_packet(plan, node, phase)
         else:
             list(packets(folder, args.action, phase, plan))
     repo = args.repo.resolve(strict=True)
