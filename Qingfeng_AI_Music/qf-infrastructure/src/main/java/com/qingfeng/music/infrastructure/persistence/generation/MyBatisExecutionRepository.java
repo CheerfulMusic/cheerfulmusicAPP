@@ -239,8 +239,28 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     public void running(String task,String token,int failures,String code,Instant now,Instant next) {
         transition(Stage.QUERY, task, token, next, () -> mapper.running(task,token,failures,code,now,next));
     }
-    public void review(String task,String token,String code,Instant now,Instant next){
-        transition(Stage.QUERY, task, token, next, () -> mapper.review(task,token,code,now,next));
+    public QueryAttempt beginQuery(Execution execution,Instant now,Duration reviewAfter,int maximumAttempts) {
+        var task=execution.task();
+        String id=task.id(), token=execution.leaseToken();
+        return claimTransactions.execute(tx -> {
+            String code=mapper.lockQuery(id,token,now);
+            if(code==null)return null;
+            var history=mapper.queryHistory(id);
+            Instant deadline=Objects.requireNonNullElse(history.acceptedAt(),task.createdAt()).plus(reviewAfter);
+            if("MANUAL_QUERY_REQUESTED".equals(code)) {
+                // Consume the single operator-authorized lookup before network I/O, including across a crash.
+                mapper.holdQuery(id,token,"QUERY_REVIEW_REQUIRED",now);
+            } else if("QUERY_REVIEW_REQUIRED".equals(code)||"PROVIDER_DELAYED".equals(code)
+                    ||!now.isBefore(deadline)||history.queries()>=maximumAttempts) {
+                // Older workers may have left a due time on a reviewed receipt.
+                mapper.holdQuery(id,token,"PROVIDER_DELAYED".equals(code)?"PROVIDER_DELAYED":"QUERY_REVIEW_REQUIRED",now);
+                return null;
+            }
+            return new QueryAttempt(attempt(id,"QUERY",now),deadline);
+        });
+    }
+    public void holdQuery(String task,String token,String code,Instant now){
+        mapper.holdQuery(task,token,code,now);
     }
     public void saving(String task,String token,String url,Instant now) {
         transition(Stage.ARCHIVE, task, token, now, () -> mapper.saving(task,token,url,now));

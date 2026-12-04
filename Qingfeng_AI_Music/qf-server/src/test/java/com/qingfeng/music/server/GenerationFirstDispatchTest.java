@@ -114,6 +114,7 @@ class GenerationFirstDispatchTest {
         when(execution.claim(eq("kie-suno:c"),anyString(),eq(NOW),eq(NOW.plusSeconds(120)),
                 eq(ExecutionRepository.Phase.QUERY),eq(2)))
                 .thenReturn(Optional.of(new ExecutionRepository.Execution(task,"external",null,1,0,0,"lease")));
+        when(execution.beginQuery(any(),eq(NOW),any(),anyInt())).thenReturn(new ExecutionRepository.QueryAttempt("query",NOW.plusSeconds(1800)));
         when(third.query("external")).thenReturn(new MusicProvider.Result("external",GenerationStatus.RUNNING,null));
         try (var worker = new GenerationWorker(execution,primary,null,null,CLOCK,Duration.ofSeconds(120),1)) {
             assertTrue(worker.runOnce(ExecutionRepository.Phase.QUERY));
