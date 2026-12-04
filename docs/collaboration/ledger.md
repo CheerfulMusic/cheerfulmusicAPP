@@ -5,8 +5,12 @@
 | 编号 | 负责人 | 范围与验收标准 | 状态与交接 |
 | --- | --- | --- | --- |
 | ESA-20261204-01 | 主对话 | 复核父域、权威 DNS、递归缓存、邮箱解析并集成 A/B 与 C 回执 | 权威验证 100/100，旧区记录完整。腾讯缓存待定时复查。DNS 样本和 TTL 已记录在运维文档。 |
-| ESA-20261204-01-A | 全栈 A 职责 | 修复 Agent 创作响应返回后过早关闭 SSE，验证后台任务终态及断线恢复 | 原独立 A 对话已归档，同职责代理负责隔离修复。已确认生产对应源码的关闭路径。应用复核证据 `work/esa-onboarding/private/ESA-20261204-01-A-app-review.md`。 |
+| ESA-20261204-01-A | 全栈 A 职责 | 修复 Agent 创作响应返回后过早关闭 SSE，验证后台任务终态及断线恢复 | 原独立 A 对话已归档，同职责代理交付 `e6ac176a68f31e05799ccd2d715bf3b808785e5f`，1,628 项前端测试及类型检查通过。应用复核证据 `work/esa-onboarding/private/ESA-20261204-01-A-app-review.md`。 |
 | ESA-20261204-01-B | 全栈 B | 核对 ESA、美国 ALB 和 Nginx。确认代理层缺陷后交修复提交及回退证据 | 已验证 Nginx 配置哈希、ALB 超时和实际运行版本。继续核对生产容量模式和 SSE 时序。证据 `work/esa-audit/fullstack-b/`。 |
-| ESA-20261204-01-C | 测试 C | 独立复核 DNS、公开网络、音频 Range；对已认证入口及经修复的缺陷独立回归 | 已分派到原独立对话。已认证验收依赖用户在 Safari 完成登录。 |
+| ESA-20261204-01-C | 测试 C | 独立复核 DNS、公开网络、音频 Range；对已认证入口及经修复的缺陷独立回归 | 公开 DNS、边缘 HTTPS、公开音频 Range 独立验收通过；最终候选 `e6ac176a68f31e05799ccd2d715bf3b808785e5f` 的 68 项独立回归通过，证据 `work/esa-onboarding/qa-c/ESA-20261204-01-C/report.txt`。真实业务等待 Safari 已认证会话。 |
 
 本地 `main` 基线 `8f61019e207b6c808c6a3b771b6f9e27f04039ad`，本次读取的 `origin/main` 为 `37245d00e10ba0ee85915301a7b16d7477cd495a`。现役生产两台 API 对应 `bf6d489adbfccb048ef8a0d7df0805b6b80c4a11`。本台账和运维文档由主对话单独集成，文档提交可用 `git log -1 -- docs/collaboration/ledger.md` 查询。运行时变更和独立回归结果有证据后在对应行更新。
+
+主对话已集成代码到本地 `main` 的 `6fa5d5edb3fe78a79f1aefb0f7123cededbedcf1`。单独从线上源码构建的候选为 `c0a72cdd3f4c0f28bb058cae70d42a5e26870abe`，只包含 SSE 修复和回归测试，前端 1,621 项测试通过且构建成功。生产发布资格由完整门禁及现役配置校验决定。
+
+候选的隔离 MySQL Maven `verify` 已成功，制品 SHA-256 `fbbe55cd4dcbaed663bc414521e0e59527a73af9b294af482c9d9e824b8b0b89`，构建契约保存在 `work/esa-onboarding/private/closeout-hotfix-release-contract.json`。B 的发布预检证据为 `work/esa-audit/fullstack-b/preflight-{a,b}.log` 与 `release-plan.txt`。交接状态为同事正在部署，等待明确交接后重新校验现役制品与静态资源，以新的线上基线判断是否还需发布。主对话未上传候选、推送 Git 或更改生产。官网作品、个人播放、实际创作和 SSE 最终态仍等待用户登录后的授权会话。
