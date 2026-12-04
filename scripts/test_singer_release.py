@@ -21,6 +21,7 @@ class ReleaseStepsTest(unittest.TestCase):
     def test_all_phases_have_destinations_and_rollback_skips_db_stages(self):
         used = set().union(*singer.PHASES.values())
         self.assertEqual(used, set(singer.TARGETS) | set(singer.ALB_STEPS))
+        self.assertEqual(singer.TARGETS['backup-and-restore-drill'], ('A', 'B'))
         self.assertFalse({'backup-and-restore-drill', 'migration-and-replica', 'stage-both'} & set(singer.PHASES['rollback']))
         self.assertEqual(set(singer.RESTORE), {'restore-api-and-web-a', 'restore-api-and-web-b', 'restore-worker-b'})
 

@@ -38,7 +38,7 @@ ALB_STEPS = {'drain-a': ('drain', 'A'), 'canary-a': ('warm', 'A'),
 NODES = {'A': 'i-0xih5o4svh2jansn78nr', 'B': 'i-0xi1umbdz9rv1wxg1wiq'}
 BOTH = ('A', 'B')
 TARGETS = {
-    'baseline': BOTH, 'backup-and-restore-drill': ('A',), 'migration-and-replica': BOTH,
+    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'migration-and-replica': BOTH,
     'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'drain-worker': ('B',),
     'switch-worker-b': ('B',), 'verify-worker-b': ('B',), 'switch-api-b': ('B',),
     'verify-b': ('B',), 'accept': BOTH, 'pause-new-requests': BOTH,
