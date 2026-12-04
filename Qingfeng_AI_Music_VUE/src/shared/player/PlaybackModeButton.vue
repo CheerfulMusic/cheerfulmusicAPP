@@ -3,7 +3,7 @@ import { nextTick, ref, useId, watch } from 'vue'
 import { t } from '../i18n'
 import { usePlayer, type RepeatMode } from './store'
 
-const props = defineProps<{ inPlaylist?: boolean; disabled?: boolean }>()
+const props = defineProps<{ inPlaylist?: boolean; disabled?: boolean; showLabel?: boolean }>()
 const player = usePlayer()
 const labels = { default: '默认播放', one: '单曲循环', list: '列表循环' } as const
 const modes = ['default', 'one', 'list'] as const
@@ -60,6 +60,7 @@ watch(open, (visible, _, cleanup) => {
         <path d="M17 2.5 21 6.5l-4 4M21 6.5H7a4 4 0 0 0-4 4M7 21.5l-4-4 4-4M3 17.5h14a4 4 0 0 0 4-4" />
         <path v-if="player.repeatMode === 'one'" d="m11 11 1.5-1v4" />
       </svg>
+      <span v-if="showLabel">{{ t(labels[player.repeatMode]) }}</span>
     </button>
     <div v-if="open" :id="id" ref="options" class="mode-options" role="group" :aria-label="t('播放模式')">
       <button v-for="mode in modes" :key="mode" type="button" :aria-pressed="player.repeatMode === mode"

@@ -5,6 +5,7 @@ import {
   copyInternationalShareLink, internationalAppShareRoute, internationalShareClient, internationalShareChannels, internationalShareHref, shareInternationalPoster, shareInternationalSong, webmailShareLinks,
 } from '../src/modules/works/model/international-song-sharing'
 import { renderInternationalSongPoster, textLines } from '../src/modules/works/model/song-poster'
+import { wechatShareEntry } from '../src/modules/works/model/song-sharing'
 
 const payload = {
   title: '夜 & Day 🎵',
@@ -19,6 +20,10 @@ afterEach(() => {
 })
 
 describe('international share destinations', () => {
+  it('builds a single desktop sharing address and keeps the mobile QR on the song page', () => {
+    expect(wechatShareEntry(payload.url + '#player')).toBe(payload.url + '&wechatShare=1')
+    expect(wechatShareEntry(payload.url, 'friend')).toBe(payload.url + '#share-friend')
+  })
   it('provides a direct destination for each channel and keeps the song link in supported composers', () => {
     const ios = Object.fromEntries(internationalShareChannels.map(({ id }) => [id, internationalAppShareRoute(id, payload, 'ios').href]))
     expect(ios.wechat).toBe('weixin://')
@@ -105,7 +110,10 @@ describe('international share destinations', () => {
     const email = new URL(internationalAppShareRoute('email', draft, 'desktop').href)
     const subject = email.searchParams.get('subject')
     const body = email.searchParams.get('body')
-    const links = webmailShareLinks(draft)
+    const links = webmailShareLinks(draft, 'desktop')
+    for (const client of ['android', 'ios', 'harmony'] as const) {
+      expect(webmailShareLinks(draft, client)).toEqual(links.slice(0, 1))
+    }
     expect(links.map(({ label }) => label)).toEqual(['Gmail', 'Outlook'])
     const [gmail, outlook] = links.map(({ href }) => new URL(href))
     expect(gmail!.origin + gmail!.pathname).toBe('https://mail.google.com/mail/')

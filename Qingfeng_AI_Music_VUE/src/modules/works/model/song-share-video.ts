@@ -69,12 +69,12 @@ export function shareVideoFilename(title: string) {
   return posterFilename(title).replace(/-poster\.png$/, '-music-video.mp4')
 }
 
-export function videoShareData(file: File | undefined, title: string, address: string, story: boolean): ShareData | undefined {
+export function videoShareData(file: File | undefined, title: string, address: string, filesOnly: boolean): ShareData | undefined {
   if (!file || file.type !== 'video/mp4' || !file.size || typeof navigator.share !== 'function') return
   const files = { files: [file] }
   const linked = { ...files, title, url: address }
   try {
-    if (!story && address && navigator.canShare?.(linked)) return linked
+    if (!filesOnly && address && navigator.canShare?.(linked)) return linked
     if (navigator.canShare?.(files)) return files
   } catch { /* The video and link are still available separately. */ }
 }

@@ -45,6 +45,11 @@ final class MemberPackOrders {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"增量包报价已更新，请刷新后选择充值金额");
         if (!ready && custom)
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"自定义增量包暂未开放");
+        if (ready && custom) {
+            long cents = com.qingfeng.music.credits.CustomMemberPack.fromSku(sku).orElseThrow().cents();
+            if (cents < 1300 || cents > 13000 || cents % 1300 != 0)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择 13 至 130 美元的增量包，每档增加 13 美元");
+        }
     }
 
     boolean schemaReady() {

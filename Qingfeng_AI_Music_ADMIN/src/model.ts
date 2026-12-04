@@ -118,7 +118,7 @@ export type PaymentTodos = { CHECKOUT_UNKNOWN: number; REFUND_FAILED: number; RE
 export type DistributionFilters = { q: string; stage: DistributionStage | ''; platform: string }
 export type DistributionSummary = {
   id: string; userId: string; title: string; version: number | null; payment: string; review: Review
-  stage: DistributionStage; currency: string | null; totalMinor: number | null; platformCount: number
+  stage: DistributionStage; currency: string | null; totalMinor: number | null; platformCount: number; artworkPending?: boolean
 }
 export type DistributionPage = { items: DistributionSummary[]; hasMore: boolean }
 export const reviewChecks = {
@@ -172,6 +172,8 @@ export type DistributionLyrics = { status: string; canPrepare: boolean; download
 export type Distribution = {
   id: string; userId: string; revision: number; payment: string; review: Review; stage: DistributionStage | null
   fundsForDelivery?: boolean
+  artworkPending?: boolean; originalArtwork?: string | null; workArtwork?: string | null; finalArtwork?: string | null
+  finalArtworkRights?: string | null; finalArtworkAi?: boolean | null
   reviewNote?: string | null; audio: string | null; cover?: string | null; evidence?: string | null
   recording: { title: string; version: number | null }
   draft: DistributionDraft | null; submissionRevision?: number | null; comparison?: SubmissionComparison | null
@@ -234,6 +236,7 @@ export interface OperationsClient {
   saveChannels(revision: number, channels: Channel[]): Promise<ChannelSettings>
   distribution(filters: DistributionFilters, page: number): Promise<DistributionPage>
   distributionOrder(id: string): Promise<Distribution>
+  confirmDistributionArtwork?(id: string, body: FormData): Promise<Distribution>
   distributionLyrics?(id: string, submission: number): Promise<DistributionLyrics>
   prepareDistributionLyrics?(id: string, submission: number): Promise<DistributionLyrics>
   reviewDistribution(id: string, revision: number, decision: ReviewDecision): Promise<Distribution>
@@ -249,6 +252,7 @@ export const shelves: Record<string, string> = {
 }
 
 export function slotLabel(key: string): string {
+  if (key === 'discover.vocal') return '真人演唱'
   if (key === 'summit.new-york') return 'Sounds of New York'
   if (key === 'discover.featured') return '青风推荐'
   if (key === 'discover.carousel') return '广场轮播'

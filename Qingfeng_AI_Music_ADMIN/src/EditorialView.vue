@@ -46,7 +46,7 @@ let publishAttempt: { fingerprint: string; id: string } | undefined
 
 const available = computed(() => placements.value.filter(item => {
   if (props.area === 'summit') return item.key === 'summit.new-york'
-  if (props.area === 'featured' || props.area === 'carousel') return item.key === 'discover.' + props.area
+  if (['featured', 'carousel', 'vocal'].includes(props.area)) return item.key === 'discover.' + props.area
   if (props.area === 'playlists') return /^discover\.(playlist|genre)\./.test(item.key)
   return props.area === 'trending' ? item.key.startsWith('home.') : true
 }))
@@ -57,7 +57,7 @@ const items = computed(() => draft.value.items.map(item => ({
   track: known.value[refKey(item)],
 })))
 const checkedPlacement = computed(() => !!props.client.publicationCheck
-  && ['discover.carousel', 'summit.new-york', 'discover.featured', 'discover.genre.jazz-soul',
+  && ['discover.carousel', 'summit.new-york', 'discover.featured', 'discover.vocal', 'discover.genre.jazz-soul',
     'home.trending.mandopop', 'home.trending.electronic', 'home.trending.global-pop', 'home.trending.hip-hop-rnb'].includes(key.value))
 const audiences = computed<EditorialAudience[]>(() => key.value === 'discover.carousel' ? ['invited', 'guest'] : ['guest'])
 const audienceLabel = (audience: EditorialAudience) => key.value === 'summit.new-york' ? '公开峰会页'

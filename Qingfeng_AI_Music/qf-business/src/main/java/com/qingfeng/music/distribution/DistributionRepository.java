@@ -11,6 +11,7 @@ public interface DistributionRepository {
         public Binary(Attachment attachment, byte[] bytes) { this(attachment, bytes, null); }
     }
     void rememberCoverSource(String owner, String id, Binary cover);
+    Optional<Binary> coverSource(String id, byte[] cover);
     record ReviewEntry(String owner, DistributionOrder order, DistributionOrder submission) {}
     record PreviousSubmission(DistributionOrder order, boolean coverChanged, boolean evidenceChanged) {}
 
@@ -32,7 +33,7 @@ public interface DistributionRepository {
     Optional<ReviewEntry> previewReviewEntry(String id);
     Optional<PreviousSubmission> previousSubmission(String id, long currentRevision);
     Optional<Binary> previewReviewFile(String id, long submission, FileKind kind);
-    boolean updateReview(String owner, DistributionOrder order, Action action);
+    boolean updateReview(String owner, DistributionOrder order, Action action, Binary cover);
 
     Optional<DistributionOrder> find(String owner, String id);
     Optional<DistributionOrder> findRequest(String owner, String requestKey);

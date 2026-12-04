@@ -37,6 +37,40 @@ class PublicSongXCardTest {
         assertThrows(IllegalArgumentException.class, () -> controller("https://x.com/fixture_account"));
     }
 
+    @Test void qrHandoffShowsTheChosenShareGuideAndKeepsTheNormalListeningUrl() throws Exception {
+        var controller = controller("");
+        var friend = new MockHttpServletRequest("GET", "/song/" + ID);
+        friend.addParameter("wechatShare", "friend");
+        var full = controller.page(ID, friend);
+        assertEquals("noindex", full.getHeaders().getFirst("X-Robots-Tag"));
+        assertTrue(full.getBody().contains("选择「发送给朋友」"));
+        assertTrue(full.getBody().contains("property=\"og:url\" content=\"" + ORIGIN + "/song/" + ID + "\""));
+        assertFalse(full.getBody().contains("<audio"));
+
+        String code = ID.substring(0, 22);
+        var timeline = new MockHttpServletRequest("GET", "/s/" + code);
+        timeline.addParameter("wechatShare", "timeline");
+        String shortGuide = controller.shortPage(code, timeline).getBody();
+        assertTrue(shortGuide.contains("选择「分享到朋友圈」"));
+        assertTrue(shortGuide.contains("property=\"og:url\" content=\"" + ORIGIN + "/s/" + code + "\""));
+        assertTrue(shortGuide.contains(ORIGIN + "/api/songs/" + ID + "/thumbnail.png"));
+        assertFalse(shortGuide.contains("<audio"));
+
+        var menu = new MockHttpServletRequest("GET", "/s/" + code);
+        menu.addParameter("wechatShare", "1");
+        String menuGuide = controller.shortPage(code, menu).getBody();
+        assertTrue(menuGuide.contains("<h1>分享到微信</h1>"));
+        assertTrue(menuGuide.contains("选择「发送给朋友」或「分享到朋友圈」"));
+        assertTrue(menuGuide.contains("property=\"og:url\" content=\"" + ORIGIN + "/s/" + code + "\""));
+        assertFalse(menuGuide.contains("<audio"));
+
+        menu.addParameter("lang", "en");
+        String englishGuide = controller.shortPage(code, menu).getBody();
+        assertTrue(englishGuide.contains("<h1>Share to WeChat</h1>"));
+        assertTrue(englishGuide.contains("choose Send to Chat or Share to Moments"));
+        assertTrue(englishGuide.contains("property=\"og:url\" content=\"" + ORIGIN + "/s/" + code + "?lang=en\""));
+    }
+
     @Test void thumbnailRejectsOversizedSourceBytesAndDimensions() throws Exception {
         assertNull(PublicSongController.thumbnailBytes(new ByteArrayInputStream(new byte[5 * 1024 * 1024 + 1])));
 
@@ -50,6 +84,7 @@ class PublicSongXCardTest {
         var access = mock(PublicSongAccess.class);
         var grant = new PublicSongAccess.Grant("share", "Song", "Singer", "work", "audio", null, "owner", null);
         when(access.require(ID)).thenReturn(grant);
+        when(access.resolveShortCode(ID.substring(0, 22))).thenReturn(ID);
         var db = mock(JdbcTemplate.class);
         String media = ORIGIN + "/api/songs/" + ID;
         when(db.queryForObject(anyString(), ArgumentMatchers.<RowMapper<Song>>any(), eq(grant.id())))

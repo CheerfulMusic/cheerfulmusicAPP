@@ -182,8 +182,11 @@ const cumulativeHotSongs = computed(() => dailySongs.value.length || editorialLo
   ? [] : popularSongs.value.filter(item => (item.plays ?? 0) > 0).slice(0, 10))
 const rankedSongs = computed(() => cumulativeHotSongs.value.length ? cumulativeHotSongs.value : dailySongs.value)
 const rankingRows = computed(() => withTracks(rankedSongs.value))
-const vocalRows = computed(() => [...(editorialAccess.value ? vocalPerformanceRows : []), ...withTracks(shelves.value?.vocal ?? [])])
-const upcomingVocal = { title: '唯一的航线', cover: discoverSongArtwork[0].compact }
+const vocalRows = computed(() => {
+  const slot = placed.value['discover.vocal']
+  if (slot) return slot.enabled ? slot.tracks.map(editorialRow) : []
+  return [...(editorialAccess.value ? vocalPerformanceRows : []), ...withTracks(shelves.value?.vocal ?? [])]
+})
 const ranking = computed(() => rankingRows.value.slice(0, 5))
 const genreShelves = computed(() => discoverGenres.map(section => {
   const slot = placed.value['discover.genre.' + section.id]
@@ -337,10 +340,12 @@ const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? ([
   return slot.enabled && slot.tracks.length
     ? [{ ...playlist, tracks: slot.tracks.map(track => editorialPreviewTrack(track, playlist.tracks)) }] : []
 }) : [])
+const playlistOrder = ['global-pop', 'hip-hop-rnb', 'christmas', 'mandopop', 'electronic']
 const visiblePlaylists = computed(() => {
   const keyword = query.value.toLocaleLowerCase()
   return playlists.value.filter(playlist => [playlist.title, playlist.subtitle]
     .some(label => label.toLocaleLowerCase().includes(keyword)))
+    .sort((a, b) => playlistOrder.indexOf(a.id) - playlistOrder.indexOf(b.id))
 })
 const showSummitPlaylist = computed(() => showSummit.value && [newYorkSummit.playlistTitle, newYorkSummit.copy[locale.value].name]
   .some(label => label.toLocaleLowerCase().includes(query.value.toLocaleLowerCase())))
@@ -614,6 +619,8 @@ async function loadInvitedEditorial(editorial: ReturnType<typeof loadEditorial>)
       }
       if (capture.key === 'discover.featured') return capture.send(failed.has('latest') || failed.has('featured')
         ? undefined : featuredRows.value.map(row => captureRef(row.track)))
+      if (capture.key === 'discover.vocal') return capture.send(shelvesFailed.value ? undefined
+        : vocalRows.value.map(row => captureRef(row.track)))
       const genre = genreShelves.value.find(section => capture.key === 'discover.genre.' + section.id)
       if (genre) return capture.send(shelvesFailed.value || !houseReady || failed.has(genre.id) ? undefined
         : [...genre.square.map(row => captureRef(row.track, 'square')), ...genre.wide.map(row => captureRef(row.track, 'wide'))])
@@ -655,7 +662,11 @@ onBeforeUnmount(() => {
             :aria-label="t('搜索歌曲、歌手或歌单')" @search="!search && query && submitSearch">
         </form>
       </div>
-      <h1 class="discover-page-heading">{{ discoverSeo[locale].heading }}</h1>
+      <nav v-if="!browseOpen && !waitingForEntry" class="discover-mobile-genres" :aria-label="t('浏览风格')">
+        <a class="is-current" href="#discover-top" @click.prevent="returnToShelves">{{ t('全部') }}</a>
+        <a v-for="section in discoverGenres" :key="section.id" :href="'#discover-' + section.id">{{ t(section.label) }}</a>
+      </nav>
+      <h1 id="discover-top" class="discover-page-heading">{{ discoverSeo[locale].heading }}</h1>
       <section v-if="!browseOpen && (!waitingForEntry || isSummitSlide) && activeHero" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
         @mouseenter="heroHovered = true" @mouseleave="heroHovered = false" @focusin="heroFocused = true" @focusout="heroFocusOut">
         <div v-if="heroSlideCount > 1" class="discover-hero-preview discover-hero-preview-before">
@@ -678,6 +689,7 @@ onBeforeUnmount(() => {
           <div class="discover-hero-content">
             <h2 :class="{ 'is-long-title': heroTitleLength > 10, 'is-very-long-title': heroTitleLength > 32 }" :title="hero.track.title"><RouterLink v-if="hero.song && hero.publishedAt" class="discover-song-title-link" :to="discoverSongHref(hero.song)">{{ hero.track.title }}</RouterLink><template v-else>{{ hero.track.title }}</template></h2>
             <RouterLink v-if="hero.artistId && hero.stageName" class="discover-hero-artist" :to="{ name: 'artist-home', params: { id: hero.artistId } }">{{ hero.stageName }}</RouterLink>
+            <span v-else-if="hero.stageName || hero.track.id === walkedFarRow.track.id" class="discover-hero-artist discover-mobile-hero-artist">{{ hero.stageName || t('青风音乐') }}</span>
             <button type="button" class="discover-hero-listen" :aria-label="t(playing(hero.track) ? '暂停 {title}' : '试听 {title}', { title: hero.track.title })" @click="play(hero, heroRows)"><PlaybackIcon :playing="playing(hero.track)" />{{ t(playing(hero.track) ? '暂停' : '立即聆听') }}</button>
           </div>
         </div>
@@ -689,14 +701,14 @@ onBeforeUnmount(() => {
           </picture>
         </div>
         <template v-if="heroSlideCount > 1">
-          <button class="discover-hero-previous" type="button" :aria-label="t('上一张推荐')" @click="changeHero(-1)">‹</button>
-          <button class="discover-hero-next" type="button" :aria-label="t('下一张推荐')" @click="changeHero(1)">›</button>
           <div class="discover-hero-controls">
+            <button class="discover-hero-previous" type="button" :aria-label="t('上一张推荐')" @click="changeHero(-1)">‹</button>
             <div class="discover-hero-dots" role="group" :aria-label="t('切换推荐')">
               <button v-for="(slide, index) in heroSlides" :key="slide.id" type="button"
                 :aria-label="t('查看推荐：{title}', { title: slide.title })" :aria-pressed="heroIndex === index"
                 @click="selectedHeroId = slide.id"></button>
             </div>
+            <button class="discover-hero-next" type="button" :aria-label="t('下一张推荐')" @click="changeHero(1)">›</button>
             <button class="discover-hero-rotation" type="button" :aria-label="t(heroPaused ? '继续轮播' : '暂停轮播')" :aria-pressed="heroPaused" @click="heroPaused = !heroPaused"><PlaybackIcon :playing="!heroPaused" /></button>
           </div>
         </template>
@@ -782,11 +794,11 @@ onBeforeUnmount(() => {
           <section id="discover-latest" class="discover-shelf">
             <header class="discover-section-heading">
               <h2>{{ t('今日新歌') }}</h2>
-              <button v-if="rankingRows.length" class="discover-mobile-ranking" type="button" @click="showShelf('discover-today')">
-                {{ t('今日热歌') }} <span aria-hidden="true">›</span>
+              <button v-if="latestRows.length" class="discover-mobile-all-songs" type="button" @click="openBrowse('latest')">
+                {{ t('查看全部') }} <span aria-hidden="true">›</span>
               </button>
             </header>
-            <DiscoverShelf :label="t('今日新歌')" :rows="latestRows" variant="compact" :loading="editorialLoading"
+            <DiscoverShelf :label="t('今日新歌')" :rows="latestRows" variant="compact" mobile-list="latest" :loading="editorialLoading"
               :failed="latestFailed" @retry="loadEditorial" @play="play($event, latestRows)" />
           </section>
           <section id="discover-vocal" class="discover-shelf discover-vocal">
@@ -795,16 +807,16 @@ onBeforeUnmount(() => {
               <button v-if="vocalRows.length" type="button" :aria-expanded="expanded === 'vocal'"
                 @click="expanded = expanded === 'vocal' ? undefined : 'vocal'">{{ t(expanded === 'vocal' ? '收起' : '查看全部') }} ›</button>
             </header>
-            <DiscoverShelf :label="t('真人演唱')" :rows="vocalRows" :upcoming="editorialAccess ? upcomingVocal : undefined" variant="wide"
+            <DiscoverShelf :label="t('真人演唱')" :rows="vocalRows" variant="wide"
               :expanded="expanded === 'vocal'" @play="play($event, vocalRows)" />
           </section>
           <section id="discover-today" class="discover-shelf">
             <header class="discover-section-heading">
               <div class="discover-shelf-heading"><h2>{{ t('今日热歌') }}</h2><p>{{ t(cumulativeHotSongs.length ? '暂按累计播放量排序' : '新发布优先，同日按发布当天播放量排序') }}</p></div>
-              <button v-if="rankingRows.length" type="button" :aria-expanded="expanded === 'today'"
+              <button v-if="rankingRows.length" class="discover-chart-expand" :class="{ 'has-three-or-fewer': rankingRows.length <= 3 }" type="button" :aria-expanded="expanded === 'today'"
                 @click="expanded = expanded === 'today' ? undefined : 'today'">{{ t(expanded === 'today' ? '收起' : '查看全部') }} ›</button>
             </header>
-            <DiscoverShelf :label="t('今日热歌')" :rows="rankingRows" variant="square" :loading="editorialLoading" :failed="shelvesFailed"
+            <DiscoverShelf :label="t('今日热歌')" :rows="rankingRows" variant="square" mobile-list="ranked" :loading="editorialLoading" :failed="shelvesFailed"
               :empty="t(shelves?.listeningDataAvailable ? '广场还没有公开发布的歌曲。' : '今日播放排行暂不可用。')"
               :expanded="expanded === 'today'" show-plays @retry="loadShelves" @play="play($event, rankingRows)" />
           </section>
@@ -813,7 +825,8 @@ onBeforeUnmount(() => {
               <h2>{{ t(section.label) }}</h2>
             </header>
             <DiscoverShelf :label="t(section.label)" :rows="section.square" variant="square" :loading="editorialLoading"
-              :failed="shelvesFailed" @retry="loadShelves" @play="play($event, section.square)" />
+              :mobile-extra-rows="section.hasWideRow ? section.wide : undefined" :failed="shelvesFailed"
+              @retry="loadShelves" @play="play($event, section.square.includes($event) ? section.square : section.wide)" />
             <div v-if="section.hasWideRow && section.wide.length" class="discover-wide-row">
               <DiscoverShelf :label="t(section.label)" :rows="section.wide" variant="wide" @play="play($event, section.wide)" />
             </div>

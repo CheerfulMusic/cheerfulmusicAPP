@@ -6,6 +6,7 @@ import dream from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/d
 import previewAudio from '../../Qingfeng_AI_Music_VUE/public/media/sample-ocean-travel-v2-preview-128.mp3?url'
 import { domesticPlatforms, overseasPlatforms } from '../../Qingfeng_AI_Music_VUE/src/modules/distribution/platforms'
 import twilight from '../../Qingfeng_AI_Music_VUE/src/assets/discover/song-covers/summer-on-repeat.webp?url'
+import { vocalPerformanceRows } from '../../Qingfeng_AI_Music_VUE/src/modules/artist/model/vocal-performances'
 import summitRecordings from '../../Qingfeng_AI_Music_VUE/src/modules/music-events/new-york-recordings.json'
 
 const tracks: Track[] = [
@@ -19,7 +20,8 @@ const summitKey = 'summit.new-york'
 const summitTracks: Track[] = summitRecordings.map(({ id, title, credit, audio, cover }) => ({
   ref: { source: 'SAMPLE', id, version: 0 }, title, artist: credit, audio, cover,
 }))
-const keys = ['discover.featured', 'discover.carousel', summitKey, ...[...playlistIds, 'christmas'].map(id => 'discover.playlist.' + id),
+const vocalTracks: Track[] = vocalPerformanceRows.map(({track}) => ({ ref: {source: 'SAMPLE', id: track.id, version: 0}, title: track.title, artist: '', audio: track.audio, cover: track.cover }))
+const keys = ['discover.vocal', 'discover.featured', 'discover.carousel', summitKey, ...[...playlistIds, 'christmas'].map(id => 'discover.playlist.' + id),
   ...['electronic', 'global-pop', 'folk', 'rock', 'jazz-soul'].map(id => 'discover.genre.' + id),
   ...playlistIds.map(id => 'home.trending.' + id)]
 const storageKey = 'qf-admin-local-editorial-v1'
@@ -40,6 +42,7 @@ export function demoClient(): OperationsClient {
   if (!placements.some(row => row.key === summitKey))
     placements.push({ key: summitKey, revision: 0, publishedVersion: 0, draft: { enabled: true, items: [] } })
 
+  if (!placements.some(row => row.key === 'discover.vocal')) placements.push({ key: 'discover.vocal', revision: 0, publishedVersion: 0, draft: { enabled: true, items: [] } })
   const channelKey = 'qf-admin-local-channels-v1'
   let settings: ChannelSettings = { revision: 0, updatedBy: null, updatedAt: null,
     channels: [...domesticPlatforms, ...overseasPlatforms]
@@ -107,9 +110,9 @@ export function demoClient(): OperationsClient {
     },
     carouselImageUrl(id) { return bannerImages.get(id) ?? '' },
     async placements() { return clone(placements) },
-    async search(q, placement) { return (placement === summitKey ? summitTracks : tracks)
+    async search(q, placement) { return (placement === summitKey ? summitTracks : placement === 'discover.vocal' ? vocalTracks : tracks)
       .filter(track => track.title.toLocaleLowerCase().includes(q.toLocaleLowerCase())) },
-    async resolve(refs) { return [...tracks, ...summitTracks].filter(track => refs.some(ref => refKey(ref) === refKey(track.ref))) },
+    async resolve(refs) { return [...tracks, ...summitTracks, ...vocalTracks].filter(track => refs.some(ref => refKey(ref) === refKey(track.ref))) },
     async save(key, version, layout) {
       const row = check(key, version)
       row.draft = clone(layout); row.revision++
@@ -117,6 +120,7 @@ export function demoClient(): OperationsClient {
       return clone(row)
     },
     captureExample(key) {
+      if (key === 'discover.vocal') return { enabled: true, items: vocalTracks.map(track => track.ref) }
       if (key === summitKey) return { enabled: true, items: summitTracks.map(track => track.ref) }
       const sample = tracks.slice(0, key === 'discover.carousel' ? 3 : 5).map(track => track.ref)
       return { enabled: true, items: sample }

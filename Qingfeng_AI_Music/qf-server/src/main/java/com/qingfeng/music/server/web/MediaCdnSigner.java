@@ -79,6 +79,11 @@ public final class MediaCdnSigner {
         return RecommendationOssRedirect.objectKey(filename).flatMap(key -> sign("/" + key, primaryKey));
     }
 
+    public Optional<URI> listeningPreview(String digest) {
+        return enabled && digest != null && digest.matches("[a-f0-9]{64}")
+                ? sign("/" + GuestAudioPreviews.PREFIX + digest + ".mp3", primaryKey) : Optional.empty();
+    }
+
     /** 主/备 KEY 轮换：用备 KEY 重新签发同一 URI，供轮换期与单测使用。 */
     public Optional<URI> signWithBackup(String uri){
         if(backupKey.isEmpty()||uri==null||!uri.startsWith("/"))return Optional.empty();

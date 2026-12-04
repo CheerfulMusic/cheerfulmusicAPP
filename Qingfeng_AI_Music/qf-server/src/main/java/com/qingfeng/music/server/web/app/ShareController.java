@@ -5,6 +5,8 @@ import com.qingfeng.music.media.api.MediaApi;
 import java.io.IOException;
 import java.time.Instant;
 import com.qingfeng.music.server.sharing.SongShareVideos;
+import com.qingfeng.music.server.sharing.YoutubePublisher;
+import org.springframework.beans.factory.ObjectProvider;
 import com.qingfeng.music.server.web.AudioResponse;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
@@ -22,6 +24,7 @@ import jakarta.validation.constraints.Size;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController @Profile({"mysql","test"})
 @RequestMapping("/api/app/works/{work}/shares")
@@ -32,7 +35,11 @@ public class ShareController {
  private final JdbcTemplate db;
  private final PublicSongShortLinks shortLinks;
  private final SongShareVideos videos;
- public ShareController(SharingApi sharing, MediaApi media, JdbcTemplate db, PublicSongShortLinks shortLinks, SongShareVideos videos, com.qingfeng.music.server.download.MusicMembershipAccess membership) {
+ private final ObjectProvider<YoutubePublisher> youtube;
+ public ShareController(SharingApi sharing, MediaApi media, JdbcTemplate db, PublicSongShortLinks shortLinks,
+         SongShareVideos videos, com.qingfeng.music.server.download.MusicMembershipAccess membership,
+         ObjectProvider<YoutubePublisher> youtube) {
+     this.youtube = youtube;
      this.membership=membership;
      this.sharing = sharing;
      this.media = media;
@@ -62,18 +69,43 @@ public class ShareController {
  private record LatestShare(ShareStatus status, String cover) {}
 
  public record VideoRequest(@jakarta.validation.constraints.Min(0)
-                            @jakarta.validation.constraints.Max(3_600_000) int startMillis) {}
+                            @jakarta.validation.constraints.Max(3_600_000) int startMillis, Boolean full) {}
 
  @PostMapping("/{asset}/video")
  public SongShareVideos.Status createVideo(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
          @PathVariable String asset, @Valid @RequestBody VideoRequest request) {
-     membership.requireMember(creator.id());
+     return submitVideo(creator, work, asset, request, null);
+ }
+
+ @PostMapping("/{asset}/video/card")
+ public SongShareVideos.Status createCardVideo(@AuthenticationPrincipal CreatorPrincipal creator,
+         @PathVariable String work, @PathVariable String asset, @RequestParam int startMillis,
+         @RequestPart("card") MultipartFile card) {
+     if (startMillis < 0 || startMillis > 3_600_000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+     return submitVideo(creator, work, asset, new VideoRequest(startMillis, false), card);
+ }
+
+ private SongShareVideos.Status submitVideo(CreatorPrincipal creator, String work, String asset,
+         VideoRequest request, MultipartFile image) {
+     boolean full = Boolean.TRUE.equals(request.full());
+     if (full) {
+         youtubePublisher();
+         membership.requireMember(creator.id());
+     }
      var mediaAsset = requireVisibleVersion(creator.id(), work, asset, false);
      var share = latestShare(creator.id(), work, asset);
      var card = share.status().card();
      if (card == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-     return videos.submit(creator.id(), work, mediaAsset,
-             new SongShareVideos.Song(card.title(), card.creator(), share.cover(), card.songId()), request.startMillis());
+     var song = new SongShareVideos.Song(card.title(), card.creator(), share.cover(), card.songId(), card.shortCode());
+     if (image == null) return videos.submit(creator.id(), work, mediaAsset, song, request.startMillis(), full);
+     if (!"image/png".equals(image.getContentType()) || image.isEmpty() || image.getSize() > 9 * 1024 * 1024) {
+         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a PNG share card");
+     }
+     try {
+         return videos.submitCard(creator.id(), work, mediaAsset, song, request.startMillis(), image.getBytes());
+     } catch (IOException invalidImage) {
+         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid PNG share card");
+     }
  }
 
  @GetMapping("/{asset}/video/{video}")
@@ -89,8 +121,45 @@ public class ShareController {
          @RequestParam(defaultValue = "false") boolean download, @RequestHeader(value = "Range", required = false) String range)
          throws IOException {
      requireVideoAccess(creator.id(), work, asset);
-     membership.requireMember(creator.id());
      return AudioResponse.from(videos.open(creator.id(), work, asset, video, audio), download, range);
+ }
+
+ public record YoutubeRequest(@NotBlank @Size(max=200) String title, @jakarta.validation.constraints.NotNull
+         @Size(max=5000) String description, @NotBlank @Pattern(regexp="private|unlisted|public") String privacy,
+         @jakarta.validation.constraints.NotNull Boolean madeForKids,
+         @NotBlank @Pattern(regexp="[A-Za-z0-9_-]{24}") String channelId) {}
+
+ @PostMapping("/{asset}/video/{video}/youtube")
+ public ResponseEntity<YoutubePublisher.Upload> uploadToYoutube(@AuthenticationPrincipal CreatorPrincipal creator,
+         @PathVariable String work, @PathVariable String asset, @PathVariable String video,
+         @Valid @RequestBody YoutubeRequest request) throws IOException {
+     var publisher = youtubePublisher();
+     requireVideoAccess(creator.id(), work, asset);
+     membership.requireMember(creator.id());
+     var status = publisher.uploadStatus(creator.id(), work, asset, video, request.channelId());
+     if ("NEW".equals(status.state())) {
+         var file = videos.open(creator.id(), work, asset, video, false);
+         status = publisher.submit(creator.id(), work, asset, video, file,
+                 new YoutubePublisher.Metadata(request.title(), request.description(), request.privacy(),
+                         request.madeForKids(), request.channelId()));
+     }
+     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(status);
+ }
+
+ @GetMapping("/{asset}/video/{video}/youtube")
+ public ResponseEntity<YoutubePublisher.Upload> youtubeStatus(@AuthenticationPrincipal CreatorPrincipal creator,
+         @PathVariable String work, @PathVariable String asset, @PathVariable String video, @RequestParam String channel) {
+     var publisher = youtubePublisher();
+     requireVideoAccess(creator.id(), work, asset);
+     if (!channel.matches("[A-Za-z0-9_-]{24}")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+             .body(publisher.uploadStatus(creator.id(), work, asset, video, channel));
+ }
+
+ private YoutubePublisher youtubePublisher() {
+     var publisher = youtube.getIfAvailable();
+     if (publisher == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+     return publisher;
  }
 
  private void requireVideoAccess(String owner, String work, String asset) {

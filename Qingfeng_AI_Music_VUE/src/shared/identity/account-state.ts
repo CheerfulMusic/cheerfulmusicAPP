@@ -3,6 +3,7 @@ import type { GoogleIdentityStatus } from '../../modules/identity/api/google-log
 import { refreshCsrfToken, requestJson, resetCreatorSession } from '../http/api-client'
 import { usePlayer } from '../player/store'
 import { resetLogtoState } from './logto-state'
+import { listeningSignedIn, updateListeningIdentity } from '../player/listening-access'
 
 const status = ref<GoogleIdentityStatus>({ enabled: false, authenticated: false })
 const loading = ref(false), loggingOut = ref(false)
@@ -23,9 +24,11 @@ export function refreshAccountState(): Promise<GoogleIdentityStatus> {
     const identityChanged = loaded && (status.value.authenticated !== next.authenticated || status.value.authenticated && next.authenticated && (status.value.email !== next.email || status.value.name !== next.name))
     if (identityChanged) {
       resetCreatorSession()
-      usePlayer().reset()
+      const preserved = !status.value.authenticated && next.authenticated && usePlayer().rememberListeningResume?.()
+      if (!preserved || !listeningSignedIn.value) usePlayer().reset()
     }
     status.value = next
+    updateListeningIdentity('account', next.authenticated)
     loaded = true
     return next
   }).finally(() => {
@@ -53,6 +56,7 @@ export function logoutAccount(): Promise<void> {
     player.reset()
     status.value = { enabled: status.value.enabled, authenticated: false }
     resetLogtoState()
+    updateListeningIdentity('account', false)
     loaded = true
     loading.value = false
   })().finally(() => { if (logoutPending === request) { logoutPending = undefined; loggingOut.value = false } })

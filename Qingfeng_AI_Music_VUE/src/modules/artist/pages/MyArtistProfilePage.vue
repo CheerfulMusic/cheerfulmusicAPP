@@ -6,6 +6,7 @@ import { ApiError, currentCreatorId } from '../../../shared/http/api-client'
 import { getImageReviews, imageReviewMessage, type ImageReviewKind, type ImageReviewStatus } from '../../../shared/http/image-reviews'
 import { t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
+import SummitRewardCard from '../../music-events/SummitRewardCard.vue'
 import {
   artistHomeUrl, getArtistProfile, ownerArtistCoverUrl, ownerAvatarUrl, ownerTrack, removeSongFromArtist, saveArtistProfile,
   setArtistVisibility, withdrawSongFromDiscover, type ArtistProfile, type ArtistRelease,
@@ -338,6 +339,7 @@ onBeforeUnmount(clearImageDrafts)
           <button v-if="!editing" ref="editButton" type="button" class="profile-pill profile-edit-button" :disabled="busy" @click="editProfile">{{ t('编辑资料') }}</button>
         </div>
       </section>
+      <SummitRewardCard :celebrate="false" :artist-id="profile.published ? profile.publicId : null" />
       <div class="profile-columns">
         <form class="profile-card profile-form" aria-labelledby="profile-basic-title" @submit.prevent="save">
           <h2 id="profile-basic-title" class="profile-card-title"><NavIcon name="account" />{{ t('基本信息') }}</h2>

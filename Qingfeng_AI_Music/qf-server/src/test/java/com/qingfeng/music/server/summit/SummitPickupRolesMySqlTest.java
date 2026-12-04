@@ -18,6 +18,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -165,6 +166,167 @@ class SummitPickupRolesMySqlTest extends SummitRewardsMySqlTest {
             assertEquals(nextMinute,db.queryForObject("SELECT window_start FROM summit_reward_staff_limit WHERE staff_id='waiting-staff'",Long.class));
             assertEquals(60,db.queryForObject("SELECT attempts FROM summit_reward_staff_limit WHERE staff_id='waiting-staff'",Integer.class));
         });
+    }
+
+    @Test
+    void concurrentRotationAndRedemptionPreserveAnotherCreatorsRows() {
+        withRoles((apiA, apiB, worker) -> {
+            var owner = song("rotation-owner", true, "SUCCEEDED", "GENERATED");
+            var other = song("unrelated-owner", true, "SUCCEEDED", "GENERATED");
+            var awards = service(worker.jdbc());
+            awards.musicCompleted(owner.task());
+            awards.musicCompleted(other.task());
+            var firstLocked = new CountDownLatch(1);
+            var releaseFirst = new CountDownLatch(1);
+            var firstConnection = new JdbcTemplate(apiA.jdbc().getDataSource()) {
+                @Override
+                public <T> List<T> query(String sql, RowMapper<T> mapper, Object... args) {
+                    var rows = super.query(sql, mapper, args);
+                    if (sql.equals("SELECT * FROM summit_reward WHERE creator_id=? FOR UPDATE")) {
+                        firstLocked.countDown();
+                        try {
+                            assertTrue(releaseFirst.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(interrupted);
+                        }
+                    }
+                    return rows;
+                }
+            };
+            var firstApi = service(firstConnection);
+            var secondApi = service(apiB.jdbc());
+            var otherCode = secondApi.issueCode(other.owner());
+            var otherBefore = creatorRows(other);
+            var inventoryBefore = db.queryForMap("SELECT * FROM summit_reward_campaign");
+            String rewardId = firstApi.status(owner.owner(), null).id();
+            String otherRewardId = secondApi.status(other.owner(), null).id();
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var one = pool.submit(() -> firstApi.issueCode(owner.owner()).code());
+                assertTrue(firstLocked.await(10, TimeUnit.SECONDS));
+                var two = pool.submit(() -> secondApi.issueCode(owner.owner()).code());
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                boolean waiting = false;
+                while (System.nanoTime() < deadline) {
+                    waiting = db.queryForObject("""
+                            SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+                            JOIN performance_schema.threads t ON t.THREAD_ID=w.REQUESTING_THREAD_ID
+                            WHERE t.PROCESSLIST_USER=?
+                            """, Long.class, apiB.name()) > 0;
+                    if (waiting) break;
+                    Thread.sleep(10);
+                }
+                assertTrue(waiting, "The second issuance must wait for the first API's reward lock");
+                releaseFirst.countDown();
+                String firstCode = one.get(15, TimeUnit.SECONDS);
+                String secondCode = two.get(15, TimeUnit.SECONDS);
+                assertNotEquals(firstCode, secondCode);
+                domain("SUMMIT_CODE_INVALID", () -> firstApi.inspect("rotation-staff", firstCode));
+                assertEquals(rewardId, secondApi.inspect("rotation-staff", secondCode).id());
+                String liveCode = secondCode;
+                domain("SUMMIT_CODE_INVALID", () -> secondApi.redeem("rotation-staff", otherRewardId,
+                        liveCode, UUID.randomUUID().toString()));
+                assertEquals(otherBefore, creatorRows(other));
+                String request = UUID.randomUUID().toString();
+                assertEquals("CLAIMED", firstApi.redeem("rotation-staff", rewardId, liveCode, request).state());
+                assertEquals("CLAIMED", secondApi.redeem("rotation-staff", rewardId, liveCode, request).state());
+                assertEquals("AWARDED", secondApi.inspect("other-staff", otherCode.code()).state());
+                assertEquals(otherBefore, creatorRows(other));
+                assertEquals(inventoryBefore, db.queryForMap("SELECT * FROM summit_reward_campaign"));
+                assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM summit_reward WHERE claimed_at IS NOT NULL", Integer.class));
+            } finally {
+                releaseFirst.countDown();
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+            }
+        });
+    }
+
+    @Test
+    void refreshAndRedemptionRespectBothLockOrdersAcrossApis() {
+        for (boolean refreshFirst : List.of(true, false)) {
+            withRoles((apiA, apiB, worker) -> {
+                var owner = song("lock-order-" + refreshFirst, true, "SUCCEEDED", "GENERATED");
+                service(worker.jdbc()).musicCompleted(owner.task());
+                var secondApi = service(apiB.jdbc());
+                var oldCode = secondApi.issueCode(owner.owner());
+                String rewardId = secondApi.status(owner.owner(), null).id();
+                String request = UUID.randomUUID().toString();
+                var inventoryBefore = db.queryForMap("SELECT * FROM summit_reward_campaign");
+                var locked = new CountDownLatch(1);
+                var release = new CountDownLatch(1);
+                String predicate = refreshFirst ? "WHERE creator_id=? FOR UPDATE" : "WHERE id=? FOR UPDATE";
+                var heldConnection = new JdbcTemplate(apiA.jdbc().getDataSource()) {
+                    @Override
+                    public <T> List<T> query(String sql, RowMapper<T> mapper, Object... args) {
+                        var rows = super.query(sql, mapper, args);
+                        if (sql.startsWith("SELECT * FROM summit_reward ") && sql.endsWith(predicate)) {
+                            locked.countDown();
+                            try {
+                                assertTrue(release.await(10, TimeUnit.SECONDS));
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw new AssertionError(interrupted);
+                            }
+                        }
+                        return rows;
+                    }
+                };
+                var firstApi = service(heldConnection);
+                var pool = Executors.newFixedThreadPool(2);
+                try {
+                    var first = pool.submit(() -> refreshFirst ? firstApi.issueCode(owner.owner()).code()
+                            : firstApi.redeem("racing-staff", rewardId, oldCode.code(), request).state());
+                    assertTrue(locked.await(10, TimeUnit.SECONDS));
+                    var second = pool.submit(() -> {
+                        try {
+                            if (refreshFirst) secondApi.redeem("racing-staff", rewardId, oldCode.code(), request);
+                            else secondApi.issueCode(owner.owner());
+                            throw new AssertionError("The competing stale operation must be rejected");
+                        } catch (DomainException failure) {
+                            return failure.code();
+                        }
+                    });
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    boolean waiting = false;
+                    while (System.nanoTime() < deadline) {
+                        waiting = db.queryForObject("""
+                                SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+                                JOIN performance_schema.threads t ON t.THREAD_ID=w.REQUESTING_THREAD_ID
+                                WHERE t.PROCESSLIST_USER=?
+                                """, Long.class, apiB.name()) > 0;
+                        if (waiting) break;
+                        Thread.sleep(10);
+                    }
+                    assertTrue(waiting, "The second API must actually wait on the first transaction");
+                    release.countDown();
+                    String completed = first.get(15, TimeUnit.SECONDS);
+                    assertEquals(refreshFirst ? "SUMMIT_CODE_INVALID" : "SUMMIT_REWARD_CLAIMED",
+                            second.get(15, TimeUnit.SECONDS));
+                    if (refreshFirst) {
+                        assertEquals("CLAIMED", secondApi.redeem("racing-staff", rewardId, completed, request).state());
+                    } else {
+                        assertEquals("CLAIMED", completed);
+                    }
+                    assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM summit_reward WHERE id=? AND claimed_at IS NOT NULL", Integer.class, rewardId));
+                    assertEquals(inventoryBefore, db.queryForMap("SELECT * FROM summit_reward_campaign"));
+                } finally {
+                    release.countDown();
+                    pool.shutdownNow();
+                    assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+                }
+            });
+        }
+    }
+
+    private List<Object> creatorRows(Song song) {
+        return List.of(
+                db.queryForMap("SELECT * FROM summit_reward WHERE creator_id=?", song.owner()),
+                db.queryForList("SELECT * FROM summit_reward_code WHERE reward_id=(SELECT id FROM summit_reward WHERE creator_id=?) ORDER BY token_hash", song.owner()),
+                db.queryForMap("SELECT * FROM music_work WHERE id=?", song.work()),
+                db.queryForMap("SELECT * FROM generation_task WHERE id=?", song.task()),
+                db.queryForMap("SELECT * FROM media_asset WHERE id=?", song.asset()));
     }
 
     private SummitRewards service(JdbcTemplate jdbc) {

@@ -28,7 +28,44 @@ beforeEach(() => {
     volume: 0.6, muted: false, hasQueue: true, repeatMode: 'default', setRepeatMode: vi.fn(), toggle: vi.fn(), next: vi.fn(), seek: vi.fn(), close: vi.fn(), setVolume: vi.fn(), toggleMute: vi.fn() })
   api.get.mockResolvedValue(snapshot()); api.public.mockResolvedValue(snapshot()); api.sync.mockResolvedValue(snapshot())
 })
-afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; updateMusicMembership(false); vi.useRealTimers(); vi.restoreAllMocks() })
+afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; updateMusicMembership(false); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('uses the compact controls on mobile and collapses the sheet without stopping playback', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
+  player.time = 12
+  player.duration = 40
+  mount(); await flush()
+  const mini = document.querySelector<HTMLElement>('.q-mobile-player')!
+  const sheet = mini.querySelector('dialog')!
+  if (!sheet.showModal) {
+    sheet.showModal = () => { sheet.open = true }
+    sheet.close = () => { sheet.open = false }
+  }
+  expect(document.querySelector('.q-player')).toBeNull()
+  expect(mini.style.getPropertyValue('--q-progress')).toBe('30%')
+  mini.querySelector<HTMLButtonElement>('.q-mobile-entry')!.click()
+  expect(sheet.open).toBe(true)
+  sheet.querySelector<HTMLButtonElement>('button[title="歌词全文"]')!.click()
+  await flush()
+  expect(sheet.querySelector('#q-mobile-lyrics')?.textContent).toContain('第二句唱词')
+  sheet.querySelector<HTMLButtonElement>('.q-mobile-collapse')!.click()
+  await flush()
+  expect(sheet.open).toBe(false)
+  expect(sheet.querySelector('#q-mobile-lyrics')).toBeNull()
+  expect(player.close).not.toHaveBeenCalled()
+  expect(player.playing).toBe(true)
+  mini.querySelector<HTMLButtonElement>('[aria-label="下一首"]')!.click()
+  expect(player.next).toHaveBeenCalledOnce()
+
+  mini.querySelector<HTMLButtonElement>('.q-mobile-entry')!.click()
+  player.guestPreview = true
+  await flush()
+  expect(sheet.querySelector<HTMLInputElement>('.q-mobile-progress')!.max).toBe('30')
+  player.previewPrompt = true
+  await flush()
+  expect(sheet.open).toBe(false)
+})
+
 it('keeps Discover lyrics in the same publication scope as the audio', () => {
   expect(lyricsSource('/api/public/discover/songs/release/4/audio')).toEqual({
     kind: 'public', path: 'public/discover/songs/release/4/lyrics',

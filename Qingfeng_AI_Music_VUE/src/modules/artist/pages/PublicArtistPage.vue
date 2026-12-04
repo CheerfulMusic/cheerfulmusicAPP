@@ -5,6 +5,7 @@ import { ApiError } from '../../../shared/http/api-client'
 import { t } from '../../../shared/i18n'
 import { artistHomeUrl, getPublicArtist, publicArtistCoverUrl, publicAvatarUrl, type PublicArtist } from '../api/artist'
 import ArtistHome from '../components/ArtistHome.vue'
+import SummitPublicBadge from '../../music-events/SummitPublicBadge.vue'
 import AlbumShelf from '../components/AlbumShelf.vue'
 import ArtistShareButton from '../components/ArtistShareButton.vue'
 import { publicTrackWithDiscoverCover } from '../model/discover-shelves'
@@ -42,6 +43,7 @@ watch(id, load, { immediate: true })
 
 <template>
   <ArtistHome v-if="artist" :name="artist.stageName" :tagline="artist.tagline" :avatar="avatar" :cover="cover" :tracks="tracks" :featured-track-id="artist.featuredReleaseId">
+    <template #honors><SummitPublicBadge :artist-id="id" /></template>
     <template #actions>
       <ArtistShareButton :key="id" :url="artistHomeUrl(id)" :name="artist.stageName" />
     </template>

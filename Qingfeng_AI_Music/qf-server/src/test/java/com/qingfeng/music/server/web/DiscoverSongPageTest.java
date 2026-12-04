@@ -65,6 +65,19 @@ class DiscoverSongPageTest {
                 .andExpect(content().string(not(containsString("twitter:card"))));
     }
 
+    @Test void desktopQrOpensAStandaloneDiscoverGuideWithTheExistingCoverAndPublicUrl() throws Exception {
+        var song = new CatalogSong(ID, 1L, "歌曲 & 音乐", "public-artist", "晨晨 <Live>", true, "cover-revision", Instant.EPOCH);
+        when(songs.publicPage(ID, 1L)).thenReturn(Optional.of(new DiscoverSongService.PublicPage(song, "")));
+        MockMvcBuilders.standaloneSetup(controller()).build().perform(get("/en" + PATH).param("wechatShare", "timeline"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Robots-Tag", "noindex"))
+                .andExpect(content().string(containsString("<h1>Share to WeChat Moments</h1>")))
+                .andExpect(content().string(containsString("property=\"og:url\" content=\"" + ORIGIN + "/en" + PATH + "\"")))
+                .andExpect(content().string(containsString("歌曲 &amp; 音乐")))
+                .andExpect(content().string(containsString(PATH + "/thumbnail.png?v=cover-revision")))
+                .andExpect(content().string(not(containsString("<audio"))));
+    }
+
     @Test void thumbnailRechecksDiscoverPublicationBeforeOpeningTheCover() {
         var cover = new ArtistProfileService.PublicSong(ID, 1, "Song", true, "cover-revision", true);
         when(songs.sharingRelease(ID, 1)).thenReturn(new ArtistProfileService.DiscoverSong(

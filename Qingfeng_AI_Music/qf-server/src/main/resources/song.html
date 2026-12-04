@@ -27,11 +27,13 @@
   <meta name="twitter:image:alt" content="{{imageAlt}}">
   {{xPlayerMeta}}
   <link rel="stylesheet" href="/brand/song-player.css">
+  <link rel="stylesheet" href="/brand/guest-listening.css">
   <link rel="stylesheet" href="/brand/share-destinations.css">
   <script defer src="/brand/wechat-handoff.js"></script>
   <script defer src="/brand/wechat-card.js"></script>
   <script defer src="/brand/song-share.js"></script>
   <script defer src="/brand/song-player.js"></script>
+  <script defer src="/brand/guest-listening.js"></script>
   <script defer src="/brand/song-community.js"></script>
 </head>
 <body data-artist="{{artistId}}">
@@ -124,12 +126,13 @@
       </article>
       <div id="wechat-self-card"></div>
       <div id="wechat-actions" class="share-destinations" role="group" aria-label="分享方式">
+        <button id="wechat" type="button" hidden aria-controls="wechat-guide" aria-pressed="false"><span class="destination-icon for-friend" aria-hidden="true"></span>{{wechatButtonLabel}}</button>
         <button id="friend" type="button" aria-controls="wechat-guide" aria-pressed="false"><span class="destination-icon for-friend" aria-hidden="true"></span>微信好友<small id="friend-format">发歌曲卡片</small></button>
         <button id="timeline" type="button" aria-controls="wechat-guide" aria-pressed="false"><span class="destination-icon for-timeline" aria-hidden="true"><i></i></span>朋友圈<small id="timeline-menu-hint" hidden>右上角菜单发表</small></button>
         <button id="poster" type="button"><span class="destination-icon for-poster" aria-hidden="true"><i>♫</i></span>音乐海报<small>发大封面图片</small></button>
       </div>
       <div id="wechat-guide" class="destination-guide" hidden>
-        <img id="wechat-qr" hidden width="144" height="144" alt="在微信中打开歌曲的二维码">
+        <img id="wechat-qr" hidden width="144" height="144" alt="{{wechatQrAlt}}">
         <div>
           <div id="desktop-draft" hidden>
             <label for="handoff-link">待发送内容</label>

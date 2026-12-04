@@ -60,6 +60,13 @@ public class StorageConfiguration {
         return new com.qingfeng.music.server.web.RecommendationOssRedirect(client,setting(env,"qingfeng.oss.bucket"),env.getProperty("qingfeng.recommendation-oss.enabled",Boolean.class,false),java.time.Clock.systemUTC(),cdn);
     }
     @Bean @DependsOn("mediaFileStore")
+    com.qingfeng.music.server.web.GuestAudioPreviews guestAudioPreviews(Environment env, com.qingfeng.music.server.web.MediaCdnSigner cdn) {
+        Path data = Path.of(env.getProperty("qingfeng.media.directory", "./data/audio"));
+        return new com.qingfeng.music.server.web.GuestAudioPreviews(
+            Path.of(env.getProperty("qingfeng.listening.preview-directory", data.resolveSibling("listening-previews").toString())),
+            env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"), client, setting(env,"qingfeng.oss.bucket"), cdn);
+    }
+    @Bean @DependsOn("mediaFileStore")
     com.qingfeng.music.generation.application.AudioReferenceClips audioReferenceClips(Environment env, org.springframework.jdbc.core.JdbcTemplate db,
             com.qingfeng.music.server.hotsong.HotSongReferenceAccess references){
         var approved=new java.util.LinkedHashMap<String,com.qingfeng.music.generation.application.AudioReferenceClips.Clip>();
@@ -86,7 +93,8 @@ public class StorageConfiguration {
         var store = new SongShareVideoStore(videos.resolve("share-covers"), localPublicMedia ? null : client,
                 setting(env, "qingfeng.oss.bucket"), prefix);
         return new SongShareVideos(store, media, covers, env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"),
-                localPublicMedia ? new PublicSongRenderMedia() : null);
+                localPublicMedia ? new PublicSongRenderMedia() : null,
+                env.getProperty("qingfeng.sharing.public-base-url", "https://cheerfulmusic.com"));
     }
 
     private String required(Environment env,String name){String value=setting(env,name);if(value.isBlank())throw new IllegalArgumentException("缺少存储配置项："+name);return value;}

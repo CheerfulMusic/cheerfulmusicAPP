@@ -92,12 +92,16 @@ class MemberMusicEntitlementsIntegrationTest {
         assertEquals(206,audio.audio(principal,work.id(),first,false,"bytes=0-1").getStatusCode().value());
         String second=media.importAudio(owner,work.id(),wav()).id();
         credits.credit(owner,80,"owner-credit");
-        assertEquals(19,audio.downloadStatus(principal,work.id(),first).price());
+        assertEquals(15,audio.downloadStatus(principal,work.id(),first).price());
         assertEquals("DOWNLOAD_LOCKED",assertThrows(DomainException.class,
                 ()->audio.audio(principal,work.id(),first,true)).code());
         audio.unlockDownload(principal,work.id(),first);
-        assertEquals(61,credits.balance(owner));
+        assertEquals(65,credits.balance(owner));
         assertFalse(audio.downloadStatus(principal,work.id(),second).unlocked());
+        credits.debitDownload(owner,19,DownloadEntitlements.assetReference(owner,second));
+        assertTrue(audio.downloadStatus(principal,work.id(),second).unlocked());
+        audio.unlockDownload(principal,work.id(),second);
+        assertEquals(46,credits.balance(owner));
         expire(owner);
         var resumed=audio.audio(principal,work.id(),second,false,"bytes=8-11");
         assertEquals(206,resumed.getStatusCode().value());
@@ -105,7 +109,7 @@ class MemberMusicEntitlementsIntegrationTest {
         try(var stream=resumed.getBody().getInputStream()){
             assertArrayEquals("WAVE".getBytes(StandardCharsets.US_ASCII),stream.readAllBytes());
         }
-        assertEquals(61,credits.balance(owner));
+        assertEquals(46,credits.balance(owner));
         membershipRequired(()->audio.audio(principal,work.id(),first,true));
         activate(owner);
         assertTrue(audio.downloadStatus(principal,work.id(),first).unlocked());
@@ -114,8 +118,8 @@ class MemberMusicEntitlementsIntegrationTest {
         credits.credit(buyer,50,"recipient-credit");
         shares.unlock(buyer,firstGift);
         shares.unlock(buyer,firstGift);
-        assertEquals(31,credits.balance(buyer));
-        assertEquals(19,shares.price(buyer,secondGift));
+        assertEquals(35,credits.balance(buyer));
+        assertEquals(15,shares.price(buyer,secondGift));
         String saved=shares.list(buyer).get(0).id();
         expire(buyer);
         membershipRequired(()->shares.content(buyer,saved));
@@ -125,6 +129,6 @@ class MemberMusicEntitlementsIntegrationTest {
         credits.debitDownload(buyer,15,DownloadEntitlements.reference(buyer,work.id()));
         assertEquals(0,shares.price(buyer,secondGift));
         shares.unlock(buyer,secondGift);
-        assertEquals(16,credits.balance(buyer));
+        assertEquals(20,credits.balance(buyer));
     }
 }

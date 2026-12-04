@@ -18,13 +18,13 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function mount(values: Partial<Draft> = {}, onReview?: () => void) {
+function mount(values: Partial<Draft> = {}, onReview?: () => void, cover: Order['cover'] = null) {
   setLocale('zh-CN')
   const draft = reactive({ ...initial, ...values })
   const order: Order = {
     id: 'application', revision: 0, recording: { workId: 'work', assetId: 'song', title: draft.title, version: 1, coverId: null },
     platforms: [], currency: 'CNY', totalMinor: 0, payment: 'PAID', review: 'DRAFT', draft,
-    cover: null, evidence: null, reviewNote: null, events: [], createdAt: '',
+    cover, evidence: null, reviewNote: null, events: [], createdAt: '',
   }
   app = createApp({ render: () => h(DistributionDraft, { modelValue: draft, order, authorizationVersion: 'test', busy: false, onReview }) })
   app.mount(document.body.appendChild(document.createElement('div')))
@@ -83,25 +83,31 @@ test('retains an existing draft’s original genre, country, and stored date', a
   expect(draft.requestedDate).toBe('2026-10-17')
 })
 
-test('allows reviewing completed release details without an explicit-content flag', async () => {
+test('moves through the form and skips artwork without blocking review', async () => {
   const review = vi.fn()
   const draft = mount({
     artist: '艺人', language: 'zh', genre: 'mandopop', applicant: '申请人',
     email: 'artist@example.test', country: 'CN', applicantGender: 'female',
-    rights: 'owned', coverRights: 'owned', recordingOwner: '权利人', compositionOwner: '权利人',
+    rights: 'owned', recordingOwner: '权利人', compositionOwner: '权利人',
     authorizationVersion: 'test',
   }, review)
-  const rightsTab = [...document.querySelectorAll<HTMLButtonElement>('.distribution-tabs button')]
-    .find(button => button.textContent === '版权与发行授权')
-  rightsTab!.click()
+  const next = () => document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+  expect(document.body.textContent).toContain('发行封面（选填）')
+  next()
   await nextTick()
-  document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+  expect(gender().value).toBe('female')
+  next()
+  await nextTick()
+  expect(document.querySelector('[aria-label="封面权利来源"]')).toBeNull()
+  expect(document.querySelector('input[value="artwork"]')).toBeNull()
+  next()
   expect(review).toHaveBeenCalledOnce()
+  expect(draft.coverRights).toBe('operator')
   expect(draft.explicit).toBeNull()
 })
 
 test('keeps the three fixed AI contributions checked and toggles only artwork', async () => {
-  const draft = mount({ aiUses: ['artwork'] })
+  const draft = mount({ aiUses: ['artwork'] }, undefined, { name: 'cover.jpg', width: 3000, height: 3000 })
   const tab = [...document.querySelectorAll<HTMLButtonElement>('.distribution-tabs button')]
     .find(button => button.textContent === '版权与发行授权')
   tab!.click()

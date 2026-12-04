@@ -38,6 +38,14 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private PaymentInbox inbox;
     private PaymentRiskService risks;
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
+    private org.springframework.beans.factory.ObjectProvider<PayPalMemberships> memberships;
+    @org.springframework.beans.factory.annotation.Autowired
+    void memberships(org.springframework.beans.factory.ObjectProvider<PayPalMemberships> memberships) { this.memberships=memberships; }
+    boolean membershipSettlementReady() { return ready()&&!localLive()&&inboxEnabled&&inbox!=null; }
+    boolean membershipPurchasingReady(com.qingfeng.music.server.security.CreatorPrincipal principal) {
+        return principal!=null&&membershipSettlementReady()&&purchaseAllowed(principal.id())
+            &&!acceptanceOffers.exclusiveFor(principal.id(),acceptingNewOrders);
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     void releaseAttempts(org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts) {
@@ -489,6 +497,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         String resourceId=resource.path("id").asString();
         if(resourceId.isBlank())resourceId=resource.path("dispute_id").asString();
         normalized.put("resourceId",resourceId);
+        String subscriptionId=resource.path("billing_agreement_id").asString("");
+        if(!subscriptionId.isBlank())normalized.put("subscriptionId",subscriptionId);
         normalized.put("orderId",resource.path("supplementary_data").path("related_ids").path("order_id").asString());
         String pointer=new tools.jackson.databind.ObjectMapper().writeValueAsString(normalized);
         if(ledger instanceof com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger)
@@ -504,6 +514,12 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         try{
             var payload=new tools.jackson.databind.ObjectMapper().readTree(event.payload());
             String resource=payload.path("resourceId").asString();
+            if(memberships!=null) {
+                var flow=memberships.getIfAvailable();
+                if(flow!=null&&flow.verifiedEvent(event.type(),resource,payload.path("subscriptionId").asString(""))) {
+                    inbox.complete(event,()->{});return true;
+                }
+            }
             if(legacyOrdersReadOnly){
                 // Validate activation even when correlation is absent; never resolve unknown old money by guessing.
                 legacyBoundary().activation();
@@ -846,6 +862,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     }
     /** Bounded, read-only provider reconciliation for existing linked orders; never captures or recreates. */
     public void reconcileOrders(){
+        if(memberships!=null)memberships.ifAvailable(PayPalMemberships::reconcileDue);
         if(!ready())return;
         var warnings=new TreeMap<String,Integer>();
         try{

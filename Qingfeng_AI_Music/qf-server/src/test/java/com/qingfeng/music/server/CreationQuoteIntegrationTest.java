@@ -63,11 +63,14 @@ class CreationQuoteIntegrationTest {
         path="/api/app/works/"+work+"/generations";
     }
     HttpResponse<String> send(String path,Object body,String receipt) throws Exception {
+        return send(http,csrf,path,body,receipt);
+    }
+    HttpResponse<String> send(HttpClient browser,String csrfToken,String path,Object body,String receipt) throws Exception {
         var b=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).timeout(Duration.ofSeconds(15));
-        if (csrf!=null) b.header("X-XSRF-TOKEN",csrf);
+        if (csrfToken!=null) b.header("X-XSRF-TOKEN",csrfToken);
         if (receipt!=null) b.header("X-Creation-Confirmation",receipt);
         if (body!=null) b.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
-        return http.send(b.build(),HttpResponse.BodyHandlers.ofString());
+        return browser.send(b.build(),HttpResponse.BodyHandlers.ofString());
     }
     String field(HttpResponse<String> response,String name) {
         assertEquals(200,response.statusCode(),response.body());
@@ -80,6 +83,52 @@ class CreationQuoteIntegrationTest {
         assertEquals(5,payload.get("quote").get("total").asInt());return payload.get("quote").get("id").asString();
     }
     int tasks(){return db.queryForObject("SELECT COUNT(*) FROM generation_task WHERE work_id=?",Integer.class,work);}
+    @Test void ownerCanRetryArchiveOnceWithoutAnotherQuoteOrCharge() throws Exception {
+        var body = request(false);
+        String receipt = quote(body);
+        String task = field(send(path, body, receipt), "id");
+        assertEquals(1, db.update("""
+                UPDATE generation_task SET status='FAILED', last_error_code='AUDIO_ARCHIVE_FAILED',
+                  archive_attempts=5, provider_task_id=?, audio_url=? WHERE id=?
+                """, "fixture-" + task, "https://audio.invalid/synthetic.wav", task));
+        String retry = path + "/" + task + "/retry-archive";
+        var visitor = HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+        String visitorCsrf = field(send(visitor, null, "/api/public/csrf", null, null), "token");
+        assertEquals(401, send(visitor, visitorCsrf, retry, Map.of(), null).statusCode());
+        String other = field(send(visitor, visitorCsrf, "/api/public/session", Map.of(), null), "creatorId");
+        assertNotEquals(owner, other);
+        var foreign = send(visitor, visitorCsrf, retry, Map.of(), null);
+        assertEquals(404, foreign.statusCode(), foreign.body());
+        assertEquals("WORK_NOT_FOUND", json.readTree(foreign.body()).get("code").asString());
+        assertEquals(403, send(http, null, retry, Map.of(), null).statusCode());
+        assertEquals("FAILED", db.queryForObject("SELECT status FROM generation_task WHERE id=?", String.class, task));
+
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var start = new CountDownLatch(1);
+            Callable<HttpResponse<String>> click = () -> {
+                start.await();
+                return send(retry, Map.of(), null);
+            };
+            var first = pool.submit(click);
+            var second = pool.submit(click);
+            start.countDown();
+            var responses = java.util.List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS));
+            assertEquals(java.util.List.of(200, 409), responses.stream().map(HttpResponse::statusCode).sorted().toList());
+            assertTrue(responses.stream().filter(r -> r.statusCode() == 200).findFirst().orElseThrow().body().isEmpty());
+        } finally {
+            pool.shutdownNow();
+        }
+        var repeated = send(retry, Map.of(), null);
+        assertEquals(409, repeated.statusCode(), repeated.body());
+        assertEquals("ARCHIVE_RETRY_CONFLICT", json.readTree(repeated.body()).get("code").asString());
+        assertEquals("SAVING", db.queryForObject("SELECT status FROM generation_task WHERE id=?", String.class, task));
+        assertEquals(1, tasks());
+        assertEquals(20, ledger.balance(owner));
+        assertEquals(java.util.List.of(-5), db.queryForList(
+                "SELECT amount FROM credit_ledger WHERE owner_id=? AND entry_type='DEBIT'", Integer.class, owner));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM creation_quote_use WHERE quote_id=?", Integer.class, receipt));
+    }
     @Test void inquiryAndConcurrentConfirmationProduceOneDebitAndOneTask() throws Exception {
         var body=request(false);String receipt=quote(body);
         assertEquals(receipt,quote(body));assertEquals(25,ledger.balance(owner));assertEquals(0,tasks());

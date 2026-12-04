@@ -27,6 +27,7 @@ import './app/styles/global-player.css'
 import { updatePageLocale } from './shared/i18n'
 import { platform } from './platform'
 import { installPageLeaveTracking, trackPageView } from './shared/analytics/track'
+import { installListeningReturn } from './shared/player/listening-return'
 
 document.querySelectorAll<HTMLLinkElement>('link[data-gift-styles]').forEach(link => { link.media = 'all' })
 router.afterEach(to => {
@@ -41,6 +42,7 @@ router.afterEach((to, _from, failure) => {
 installPageLeaveTracking()
 router.afterEach(to => { trackPageView(String(to.name ?? 'unknown')) })
 const app = createApp(App).use(createPinia()).use(router)
+installListeningReturn(router)
 const mountApp = () => app.mount('#app')
 // Keep the rendered page visible until the router can mount its matching view.
 if (isWeb && document.querySelector('#app > .seo-landing, #app > .beta-access-entry')) {

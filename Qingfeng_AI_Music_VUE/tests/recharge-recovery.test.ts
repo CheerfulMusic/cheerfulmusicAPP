@@ -80,6 +80,188 @@ async function mount(){
 }
 async function choose(root:HTMLElement,method:string){root.querySelector<HTMLButtonElement>(`[data-method="${method}"]`)!.click();await nextTick()}
 
+function overrideRead(path: string, value: unknown, status = 200) {
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/' + path) && (!init?.method || init.method === 'GET')) {
+      return Promise.resolve(new Response(JSON.stringify(value), { status }))
+    }
+    return original(input, init)
+  })
+}
+
+it('labels a missing paid period as an eligibility requirement instead of an unopened payment channel', async () => {
+  packMode = 'expired'
+  const root = await mount()
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('需有效会员')
+  expect(root.querySelector('.credit-purchase .notice')?.textContent).not.toContain('支付暂未开通')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(submitted).toEqual([])
+})
+
+it('keeps failed catalog reads distinct from disabled channels and allows a read-only retry', async () => {
+  let unavailable = true
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (unavailable && /\/app\/(stripe|paypal)\/catalog$/.test(String(input))) {
+      return Promise.resolve(new Response('{}', { status: 503 }))
+    }
+    return original(input, init)
+  })
+  const root = await mount()
+  expect(root.querySelector('.credit-purchase .notice')?.textContent).toContain('报价暂不可用')
+  expect(root.querySelector('.credit-purchase .notice')?.textContent).not.toContain('支付暂未开通')
+  expect(root.querySelector('.pay-button')?.textContent).toContain('报价暂不可用')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  unavailable = false
+  root.querySelector<HTMLButtonElement>('[data-testid="quote-retry"]')!.click()
+  await drain()
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(false)
+  expect(root.querySelector('[data-testid="quote-retry"]')).toBeNull()
+  expect(submitted).toEqual([])
+})
+
+it('does not label an unconfirmed membership lookup as a free account', async () => {
+  overrideRead('app/stripe/membership', {}, 503)
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('会员状态待确认')
+  expect(root.querySelector('.membership-badge')?.textContent).not.toContain('普通用户')
+  expect(root.querySelector('.membership [role="alert"]')?.textContent).toContain('无法确认订阅状态')
+  expect(submitted).toEqual([])
+})
+
+it.each(['processing', 'incomplete'])('labels %s payments as being verified rather than free accounts', async status => {
+  overrideRead('app/stripe/membership', { available: true, plan: 'basic', status, cancelAtEnd: true })
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('付款核对中')
+  expect(root.querySelector('.membership-badge')?.textContent).not.toContain('普通用户')
+  setLocale('en'); await nextTick()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('Verifying payment')
+  expect(submitted).toEqual([])
+})
+
+it('retains the membership badge and paid end date after automatic renewal is stopped', async () => {
+  overrideRead('app/stripe/membership', { available: true, plan: 'basic', status: 'active', cancelAtEnd: true, paidUntil: '2099-04-10T10:00:00Z' })
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('基础会员')
+  expect(root.querySelector('.membership-current')?.textContent).toContain('2099')
+  expect(root.querySelector('.membership')?.textContent).toContain('已关闭自动续费')
+  expect(root.querySelector('.membership-badge')?.textContent).not.toContain('普通用户')
+})
+
+it('continues to distinguish confirmed free and active memberships', async () => {
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('普通用户')
+  app!.unmount()
+  overrideRead('app/stripe/membership', { available: true, plan: 'standard', status: 'active', paidUntil: '2099-04-10T10:00:00Z' })
+  app = undefined
+  const member = await mount()
+  expect(member.querySelector('.membership-badge')?.textContent).toContain('创作会员')
+  expect(submitted).toEqual([])
+})
+
+it('keeps a healthy card quote usable when only the PayPal quote fails', async () => {
+  overrideRead('app/paypal/catalog', {}, 503)
+  const root = await mount()
+  expect(root.querySelector('[data-method="paypal"] .method-status')?.textContent).toContain('报价暂不可用')
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('可用')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(false)
+  await choose(root, 'paypal')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(root.querySelector('.pay-button')?.textContent).toContain('报价暂不可用')
+  expect(submitted).toEqual([])
+})
+
+it('preserves the disabled-channel state for a paid member with PayPal explicitly unavailable', async () => {
+  packMode = 'member'
+  const root = await mount()
+  await choose(root, 'paypal')
+  expect(root.querySelector('[data-method="paypal"] .method-status')?.textContent).toContain('暂未开通')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  await choose(root, 'card')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(false)
+  expect(submitted).toEqual([])
+})
+
+it('reports the closed member purchase window without claiming the channel is unopened', async () => {
+  packMode = 'member'
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const result = await original(input, init)
+    if (String(input).endsWith('/app/stripe/catalog')) {
+      const quote = await result.json()
+      return response({ ...quote, topupPeriod: { ...quote.topupPeriod, salesUntil: '2000-01-01T00:00:00Z' } })
+    }
+    return result
+  })
+  const root = await mount()
+  expect(root.querySelector('.pay-button')?.textContent).toContain('本期购买已结束')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(submitted).toEqual([])
+})
+
+it('invalidates a previously confirmed member badge when status refresh fails and recovers on the next read', async () => {
+  let unavailable = false
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/app/stripe/membership')) {
+      return Promise.resolve(new Response(JSON.stringify({available: true, plan: 'standard', status: 'active', paidUntil: '2099-04-10T10:00:00Z'}), {status: unavailable ? 503 : 200}))
+    }
+    return original(input, init)
+  })
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('创作会员')
+  unavailable = true
+  root.querySelector<HTMLButtonElement>('.membership-actions button:last-child')!.click()
+  await drain()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('会员状态待确认')
+  unavailable = false
+  root.querySelector<HTMLButtonElement>('.membership-actions button:last-child')!.click()
+  await drain()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('创作会员')
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
+it('keeps an explicit canBuy refusal separate from channel activation even before salesUntil', async () => {
+  packMode = 'member'
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const result = await original(input, init)
+    if (String(input).endsWith('/app/stripe/catalog')) {
+      const quote = await result.json()
+      return response({ ...quote, topupPeriod: { ...quote.topupPeriod, canBuy: false } })
+    }
+    return result
+  })
+  const root = await mount()
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('本期购买已结束')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
+it('uses the same eligibility distinction in English', async () => {
+  packMode = 'expired'
+  setLocale('en')
+  const root = await mount()
+  expect(root.querySelector('[data-method="card"] .method-status')?.textContent).toContain('Active membership required')
+  expect(root.querySelector('.pay-button')?.textContent).toContain('Active membership required')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
+it('reports unknown membership and quote reads in English without implying a closed channel', async () => {
+  setLocale('en')
+  overrideRead('app/stripe/membership', {}, 503)
+  overrideRead('app/stripe/catalog', {}, 503)
+  overrideRead('app/paypal/catalog', {}, 503)
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('Membership status unconfirmed')
+  expect(root.querySelector('.pay-button')?.textContent).toContain('Quote unavailable')
+  expect(root.querySelector('[data-testid="quote-retry"]')?.textContent).toContain('Refresh quote')
+  expect(root.querySelector<HTMLButtonElement>('.pay-button')!.disabled).toBe(true)
+  expect(calls.filter(call => call.startsWith('POST app/'))).toEqual([])
+})
+
 it('opens credit purchases from the member overview and keeps a selection when switching views', async () => {
   const root = await mount()
   const purchase = root.querySelector<HTMLElement>('.credit-purchase')!
@@ -342,51 +524,23 @@ it('keeps fixed packages usable with servers offering only fixed quotes',async()
   expect(submitted).toEqual([{packageId:'member-pack-200-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
 
-it('confirms the exact custom price, whole credits and paid period before checkout',async()=>{
-  packMode='member';customPacks=true
-  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
-  const root=await mount()
-  const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
-  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
-  input.value='';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true)
-  expect(root.querySelector('.custom-pack [aria-live="polite"]')).toBeNull()
-  input.value='0.99';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true)
-  expect(root.querySelector('.custom-pack [aria-live="polite"]')).toBeNull()
-  input.value='1000000';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true)
-  expect(root.querySelector('.custom-pack')!.textContent).toContain('当前支付方式的单笔限额')
-  input.value='1.05';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(root.querySelector('.summary-total')!.textContent).toContain('$1.05')
-  expect(root.querySelector('.custom-pack')!.textContent).toContain('8 积分')
-  pay.click();await drain()
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1\.05.*预计到账 8 积分.*2099/))
-  expect(submitted).toEqual([{packageId:'member-pack-v1-105-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
-})
-
-it.each(['zh-CN','en'])('previews custom top-ups from one dollar without showing the conversion rate (%s)',async language=>{
+it.each(['zh-CN','en'])('uses ten discrete $13 steps and confirms credits and expiry (%s)',async language=>{
   packMode='member';customPacks=true;setLocale(language as 'zh-CN'|'en')
   const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
   const root=await mount()
   const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
-  const preview=root.querySelector('.custom-pack [aria-live="polite"]')!
-  const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
-  expect(input.value).toBe('1.00')
-  expect(preview.textContent).toBe(language==='en'?'Estimated credits: 7':'预计到账 7 积分')
-  expect(pay.disabled).toBe(false)
-  expect(root.querySelector('#member-pack-hint')?.textContent).toContain(language==='en'?'$1.00':'1 美元')
-  expect(root.textContent).not.toMatch(/13\s*(?:¢|美分)|0\.13|Every 13/i)
-  for(const [amount,credits] of [['1.04','8'],['26.00','200'],['1.00','7']]) {
-    input.value=amount!;input.dispatchEvent(new Event('input'));await nextTick()
-    expect(preview.textContent).toBe(language==='en'?`Estimated credits: ${credits}`:`预计到账 ${credits} 积分`)
+  expect(input.type).toBe('range')
+  expect([input.min,input.max,input.step,input.value]).toEqual(['1','10','1','1'])
+  expect(root.querySelector('.summary-total')?.textContent).toContain('$13.00')
+  expect(root.querySelector('.pack-expiry-notice')?.textContent).toContain(language==='en'?'do not roll over':'不结转至下一订阅周期')
+  for(const [unit,amount,credits] of [['3','39.00','300'],['10','130.00','1000'],['2','26.00','200']]) {
+    input.value=unit!;input.dispatchEvent(new Event('input'));await nextTick()
     expect(root.querySelector('.summary-total')?.textContent).toContain('$'+amount)
+    expect(root.querySelector('.pack-selection')?.textContent).toContain(credits!)
   }
-  pay.click();await drain()
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(
-    language==='en' ? /1\.00.*Estimated credits: 7.*confirmed.*2099/ : /1\.00.*预计到账 7 积分.*付款确认.*2099/))
-  expect(confirm.mock.calls[0]![0]).not.toMatch(/13\s*(?:¢|美分)|0\.13|Every 13/i)
-  expect(submitted).toEqual([{packageId:'member-pack-v1-100-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
+  root.querySelector<HTMLButtonElement>('button.pay-button')!.click();await drain()
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/26\.00.*200.*2099/))
+  expect(submitted).toEqual([{packageId:'member-pack-v1-2600-r0-USD',paymentMethod:'card',periodRef:'original-invoice'}])
 })
 
 it.each([true,false])('keeps a definite PayPal limit separate from an unknown order outcome (%s)',async definitive=>{
@@ -406,9 +560,7 @@ it.each([true,false])('keeps a definite PayPal limit separate from an unknown or
   await choose(root,'paypal');await drain()
   const input=root.querySelector<HTMLInputElement>('#member-pack-usd')!
   const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
-  input.value='1000000000000000.00';input.dispatchEvent(new Event('input'));await nextTick()
-  expect(pay.disabled).toBe(true);pay.click();expect(createCalls).toBe(0)
-  input.value='999999999999999.99';input.dispatchEvent(new Event('input'));await nextTick()
+  input.value='10';input.dispatchEvent(new Event('input'));await nextTick()
   expect(pay.disabled).toBe(false);pay.click();await drain()
   expect(createCalls).toBe(1)
   expect(root.textContent).toContain(definitive?'请调低金额或更换支付方式':'避免重复付款')

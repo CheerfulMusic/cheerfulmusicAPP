@@ -23,6 +23,12 @@ public final class AudioResponse {
  public static ResponseEntity<Resource> from(Content content,boolean download){return from(content,download,null);}
  public static ResponseEntity<Resource> from(Content content,boolean download,String range){return from(content,download,range,null);}
  public static ResponseEntity<Resource> from(Content content,boolean download,String range,String downloadFilename){
+  var guest=GuestListeningFilter.current();
+  if(!download&&content.contentType().startsWith("audio/")&&guest!=null)return guest.service().response(guest.key(),content,range);
+  return raw(content,download,range,downloadFilename);
+ }
+ static ResponseEntity<Resource> clip(Content content,String range){return raw(content,false,range,null);}
+ private static ResponseEntity<Resource> raw(Content content,boolean download,String range,String downloadFilename){
   long size=content.size(),start=0,end=size-1;boolean partial=false;
   if(range!=null&&range.startsWith("bytes=")&&size>0){
    try{

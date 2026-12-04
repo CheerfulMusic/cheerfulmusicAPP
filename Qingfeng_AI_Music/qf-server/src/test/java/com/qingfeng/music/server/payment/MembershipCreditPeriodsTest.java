@@ -28,6 +28,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MembershipCreditPeriodsTest {
+    @Test void taxedMembershipKeepsItsPaidPeriodAfterCancellationAndRefundsTheActualCharge() {
+        new StripeMembershipScenario(db,ledger).taxedPaymentRetainsPaidBenefitsAfterStoppingRenewalAndRefundsUseTheGrossAmount();
+    }
+    @Test void newPayPalSubscriptionsMustUseTheDirectProviderRoute() {
+        new StripeMembershipScenario(db,ledger).exercisePayPal();
+    }
     private JdbcTemplate db;
     private JdbcFencedCreditsLedger ledger;
     private MembershipCreditPeriods periods;
@@ -115,6 +121,10 @@ class MembershipCreditPeriodsTest {
         verify(gateway,never()).verifyNewPurchase(anyString(),anyString());
     }
 
+    @Test void upgradedMembershipRenewalUsesTheNewPriceAndCreditsWithoutRewritingOldInvoices() {
+        new StripeMembershipScenario(db,ledger).upgradeRenewal();
+    }
+
     @Test void customCreditsRequireAPaidPeriodAndSettleOnceIntoItsExpiringBatch() throws Exception {
         var packs = new MemberPackOrders(db,ledger);
         assertEquals(403, assertThrows(ResponseStatusException.class, () ->
@@ -145,7 +155,9 @@ class MembershipCreditPeriodsTest {
                 INSERT INTO payment_order(id,creator_id,package_id,credits,amount,currency,provider,provider_link_id,status)
                 VALUES('custom','a',?,?,?,'USD','PAYPAL_SANDBOX','remote','PENDING')
                 """,quote.id(),quote.credits(),quote.amount());
-            packs.reserve("a","custom",quote.id(),period.invoice(),java.time.Duration.ZERO);
+            // This pending order was reserved under the former custom-amount rules.
+            db.update("UPDATE payment_order SET topup_period_ref=?,topup_ends_at=? WHERE id='custom'",
+                period.invoice(),Timestamp.from(period.end()));
             var env = new MockEnvironment().withProperty("qingfeng.membership.packs-enabled","true");
             var payments = new PayPalPaymentService(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),ledger,new PaymentCatalog(env),env);
             ReflectionTestUtils.setField(payments,"environment","sandbox");
@@ -168,7 +180,7 @@ class MembershipCreditPeriodsTest {
                     INSERT INTO payment_order(id,creator_id,package_id,credits,amount,currency,provider,provider_link_id,status)
                     VALUES(?,'a',?,?,?,'USD','PAYPAL_SANDBOX',?,'PENDING')
                     """,id,next.id(),next.credits(),next.amount(),id);
-                packs.reserve("a",id,next.id(),period.invoice(),java.time.Duration.ZERO);
+                db.update("UPDATE payment_order SET topup_period_ref=?,topup_ends_at=? WHERE id=?",period.invoice(),Timestamp.from(period.end()),id);
                 var paid = new PayPalCheckoutGateway.Snapshot(id,id,"COMPLETED","merchant",id,"COMPLETED",next.amount(),"USD");
                 payments.settle(id,paid);
                 payments.settle(id,paid);
@@ -193,7 +205,9 @@ class MembershipCreditPeriodsTest {
                 VALUES('late','a',?,?,?,'USD','PAYPAL_SANDBOX','late','PENDING')
                 """,late.id(),late.credits(),late.amount());
             assertThrows(ResponseStatusException.class,() -> packs.reserve("a","late","member-pack-v1-100-r0-USD",period.invoice(),java.time.Duration.ZERO));
-            packs.reserve("a","late",late.id(),period.invoice(),java.time.Duration.ZERO);
+            // An existing checkout created before the stepped offer still settles against its saved period.
+            db.update("UPDATE payment_order SET topup_period_ref=?,topup_ends_at=? WHERE id='late'",
+                period.invoice(),Timestamp.from(period.end()));
             for (int replay=0;replay<2;replay++) ledger.compensateRefundReturnedFunds("PAYPAL","merchant","sandbox","movement","remainder",
                 "a","dollar5","dollar5",89,"USD","canceled","test-authoritative-return");
             assertEquals(127,ledger.balance("a"));
@@ -229,13 +243,14 @@ class MembershipCreditPeriodsTest {
         final StripeCheckoutGateway gateway=mock(StripeCheckoutGateway.class);
         StripeMemberships service;
         ObjectNode session;
+        MockEnvironment settings;
 
         @BeforeEach void prepareMembership() {
             db.update("INSERT INTO creator_oidc_identity(creator_id) VALUES('a'),('b')");
             when(gateway.merchantId()).thenReturn("acct_test");
             when(gateway.environment()).thenReturn("sandbox");
             when(gateway.configured()).thenReturn(true);
-            var settings=new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
+            settings=new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
                     .withProperty("qingfeng.stripe.memberships.standard-price-id","price_Standard")
                     .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium");
             service=new StripeMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),gateway,ledger,settings);
@@ -266,6 +281,33 @@ class MembershipCreditPeriodsTest {
                     .put("currency","usd").put("unit_amount",4990);
             price.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed");
             when(gateway.membershipPrice("price_Premium")).thenReturn(price);
+        }
+
+        @Test void walletCheckoutResumesItsSavedMethodWhileNewSalesArePausedAndCannotSwitchToCard() {
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V77__membership_checkout_payment_method.sql")).execute(db.getDataSource());
+            enablePremium();
+            settings.withProperty("qingfeng.stripe.memberships.paypal-enabled","true")
+                .withProperty("qingfeng.stripe.memberships.paypal-recurring-approved","true");
+            when(gateway.paypalSubscriptionsSupported()).thenReturn(true);
+            var remote=new java.util.concurrent.atomic.AtomicReference<ObjectNode>();
+            {
+                var checkout=openSession(id.toString(),"cs_wallet");
+                ((ObjectNode)checkout.path("metadata")).put("qf_payment_method","paypal");
+                checkout.putArray("payment_method_types").add("paypal");remote.set(checkout);
+            }
+            db.update("INSERT INTO stripe_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,price_id,monthly_credits,price_minor,status,session_id,payment_method) VALUES(?,'a','a','acct_test','sandbox','premium','price_Premium',700,4990,'open','cs_wallet','paypal')",id.toString());
+            when(gateway.retrieveSession("cs_wallet")).thenAnswer(call->remote.get().deepCopy());
+            var first=service.create(owner,"premium","paypal");
+            assertEquals("paypal",service.status(owner,true).get("paymentMethod"));
+            settings.withProperty("qingfeng.stripe.memberships.paypal-enabled","false");
+            assertEquals(first,service.create(owner,"premium","paypal"));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.create(owner,"premium","card")).getStatusCode().value());
+            verify(gateway,never()).membershipCheckout(anyString(),eq("price_Premium"),anyLong(),eq("paypal"));
+            assertEquals(0,ledger.balance("a"));
+            when(gateway.expireSession("cs_wallet")).thenAnswer(call->remote.get().put("status","expired").deepCopy());
+            String saved=db.queryForObject("SELECT id FROM stripe_membership_checkout WHERE active_owner='a'",String.class);
+            assertTrue(service.cancelCheckout(owner,UUID.fromString(saved)));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout WHERE active_owner='a'",Integer.class));
         }
 
         Instant insertGift() {
@@ -422,10 +464,10 @@ class MembershipCreditPeriodsTest {
             start.countDown();
             for(var future:futures) future.get(20,TimeUnit.SECONDS);
         } finally { jobs.shutdownNow(); }
-        assertEquals(76,ledger.balance("a"));
+        assertEquals(80,ledger.balance("a"));
         assertFalse(downloads.unlocked("a","work","audio-b"));
         tx.executeWithoutResult(t->downloads.unlock("a","work","audio-b",content));
-        assertEquals(57,ledger.balance("a"));
+        assertEquals(65,ledger.balance("a"));
         expire();
         assertEquals("MEMBERSHIP_REQUIRED",assertThrows(DomainException.class,
                 ()->downloads.unlocked("a","work","audio-a")).code());

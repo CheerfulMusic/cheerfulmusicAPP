@@ -22,9 +22,9 @@ beforeEach(() => {
     : settings)
 })
 
-async function request(url: string, method = 'GET', remoteAddress = '127.0.0.1') {
+async function request(url: string, method = 'GET', remoteAddress = '127.0.0.1', audioViaBackend = false) {
   const use = vi.fn<(handler: Connect.NextHandleFunction) => void>()
-  const hook = summitCdnPreview('registry', 'properties').configureServer
+  const hook = summitCdnPreview('registry', 'properties', audioViaBackend).configureServer
   if (typeof hook !== 'function') throw new Error('Missing preview middleware')
   await hook.call({} as ThisParameterType<typeof hook>, { middlewares: { use } } as unknown as ViteDevServer)
   const end = vi.fn(), writeHead = vi.fn().mockReturnValue({ end }), next = vi.fn()
@@ -44,6 +44,13 @@ it('serves a fresh CDN redirect for a registered summit track even when the requ
   expect(parts).toMatchObject([expect.stringMatching(/^\d+$/), expect.stringMatching(/^[a-f0-9]{32}$/), '0', expect.any(String)])
   expect(parts[3]).toBe(createHash('md5').update(['/' + key, ...parts.slice(0, 3), 'fixture-secret'].join('-')).digest('hex'))
   expect(target.href).not.toContain('fixture-secret')
+})
+
+it('keeps real local audio behind backend login and preview authorization', async () => {
+  const { writeHead, next } = await request(media, 'GET', '127.0.0.1', true)
+  expect(writeHead).not.toHaveBeenCalled()
+  expect(next).toHaveBeenCalledOnce()
+  expect(readFile).not.toHaveBeenCalled()
 })
 
 it.each([

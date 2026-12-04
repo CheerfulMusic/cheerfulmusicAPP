@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class MembershipCreditPeriods {
     public enum Supplement { TOPUP, UPGRADE }
 
+    /** priceMinor is the verified payment total, including any tax; the checkout retains the base plan price. */
     public record Period(String invoice, String subscription, String plan, Instant start, Instant end,
                          long credits, long priceMinor, String currency) {
         public Period {
@@ -130,6 +131,14 @@ public final class MembershipCreditPeriods {
             String next = unfunded ? "UNFUNDED" : "ACTIVE";
             if (!next.equals(status)) db.update("UPDATE p0_credit_batch SET status=? WHERE reference=?", next, reference);
         });
+    }
+
+    public void setUpgradeUnfunded(String owner, String order, boolean unfunded) {
+        checkKey(order, 120);
+        ledger.write(owner, () -> db.update("""
+            UPDATE p0_credit_batch SET status=? WHERE owner_id=? AND reference=? AND source_type='UPGRADE'
+            AND status IN ('ACTIVE','UNFUNDED')
+            """, unfunded ? "UNFUNDED" : "ACTIVE", owner, "member:order:" + order));
     }
 
     public void creditPaidPack(String owner, String invoice, String order, long amount) {

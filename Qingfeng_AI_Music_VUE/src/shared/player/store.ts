@@ -1,8 +1,9 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { NativeAudioPool } from './audio-cache'
 import type { LyricLine } from '../../modules/works/api/detail'
 import { recordDiscoverPlay, type DiscoverSong } from '../../modules/artist/api/artist'
+import { guestPreviewSeconds, listeningSignedIn, publicListeningAudio } from './listening-access'
 export interface PlayableTrack {
   id: string
   title: string
@@ -21,6 +22,41 @@ export type RepeatMode = 'default' | 'one' | 'list'
 export const usePlayer = defineStore('player', () => {
   const current=ref<PlayableTrack|null>(null),playing=ref(false),starting=ref(false),buffering=ref(false),time=ref(0),duration=ref(0),error=ref(''),queue=ref<PlayableTrack[]>([])
   const discoverPlay = ref<PlayableTrack['publication']>()
+  const previewPrompt = ref(false), continueFullSong = ref(false)
+  const guestPreview = computed(() => !listeningSignedIn.value && !!current.value && publicListeningAudio(current.value.audio))
+  const previewLimited = new Set<string>()
+  let resumeTime: number | undefined
+  let inMemoryResume: { track: PlayableTrack; time: number; at: number } | undefined
+  const resumeKey = 'qingfeng:listening-resume'
+  function rememberListeningResume() {
+    if (!current.value || !publicListeningAudio(current.value.audio)) return false
+    inMemoryResume = { track: current.value, time: time.value, at: Date.now() }
+    try { sessionStorage.setItem(resumeKey, JSON.stringify(inMemoryResume)) } catch { /* In-memory playback is still available. */ }
+    return true
+  }
+  function limitPreview(prompt = !previewLimited.has(current.value?.audio ?? '')) {
+    if (!guestPreview.value || !current.value) return false
+    segment.value = null; starting.value = false; audio?.pause(); stopWaiting(); playing.value = false
+    previewLimited.add(current.value.audio)
+    time.value = Math.min(guestPreviewSeconds, time.value)
+    if (prompt) previewPrompt.value = true
+    rememberListeningResume()
+    return true
+  }
+  function dismissPreviewPrompt() { previewPrompt.value = false }
+  watch(listeningSignedIn, signedIn => {
+    if (!signedIn) { reset(); inMemoryResume=undefined; try { sessionStorage.removeItem(resumeKey) } catch { /* optional storage */ }; return }
+    if (current.value && publicListeningAudio(current.value.audio)) rememberListeningResume()
+    let saved = inMemoryResume
+    try { saved = JSON.parse(sessionStorage.getItem(resumeKey) || 'null') ?? saved; sessionStorage.removeItem(resumeKey) } catch { /* optional storage */ }
+    inMemoryResume=undefined
+    previewPrompt.value = false; previewLimited.clear()
+    if (saved && Date.now() - saved.at >= 0 && Date.now() - saved.at < 30 * 60_000 && typeof saved.track?.audio === 'string' && publicListeningAudio(saved.track.audio)
+        && Number.isFinite(saved.time) && saved.time >= 0) {
+      reset(); current.value = saved.track; queue.value = [saved.track]; autoAdvance = false
+      resumeTime = Math.min(guestPreviewSeconds, saved.time); time.value = resumeTime; continueFullSong.value = true
+    }
+  }, { flush: 'sync' })
   const recordedDiscoverPlays = new Set<string>()
 
   async function recordPublishedPlayback() {
@@ -60,7 +96,7 @@ export const usePlayer = defineStore('player', () => {
   let restoreSeekGuard=false,reauthCleanup:(()=>void)|null=null
   const same=(track:PlayableTrack)=>current.value?.id===track.id&&current.value?.audio===track.audio
   function stopWaiting(){clearTimeout(waitingTimer);buffering.value=false}
-  function readDuration(){duration.value=audio&&Number.isFinite(audio.duration)?audio.duration:0}
+  function readDuration(){const value=audio&&Number.isFinite(audio.duration)?audio.duration:0;duration.value=guestPreview.value&&value>=29.8&&value<=30?30:value}
   function isSample(){return /^\/media\/(?:sample-[a-z0-9-]+\.mp3|recommendations\/(?:[a-z0-9-]+-[a-f0-9]{12}-preview-128|nyc-summit-[a-z0-9-]+-[a-f0-9]{12}-original)\.mp3)$/.test(current.value?.audio||'')}
   function isPublicCdnAudio(){
     const url = current.value?.audio ?? ''
@@ -158,19 +194,23 @@ export const usePlayer = defineStore('player', () => {
     element.addEventListener('timeupdate',()=>{
       if(!active()||pendingRestore)return
       if(element.currentTime>time.value)stopWaiting();time.value=element.currentTime
+      if (guestPreview.value && time.value >= guestPreviewSeconds) { limitPreview(); return }
       const part=segment.value
       if(part&&current.value?.id===part.track&&!element.paused&&time.value>=part.end){
         if(part.loop){element.currentTime=part.start;time.value=part.start;seekVersion.value++}else{element.pause();segment.value=null}
       }
     })
-    element.addEventListener('seeking',()=>{if(active()&&!pendingRestore)time.value=element.currentTime})
+    element.addEventListener('seeking',()=>{if(active()&&!pendingRestore){time.value=element.currentTime;if(guestPreview.value&&time.value>=guestPreviewSeconds){element.currentTime=guestPreviewSeconds;limitPreview()}}})
     element.addEventListener('seeked',()=>{
       if(!active())return
       time.value=element.currentTime
       if(pendingRestore||restoreSeekGuard){restoreSeekGuard=false;clearTimeout(seekGuardTimer);return}
       seekVersion.value++;if(element.readyState>=3)stopWaiting()
     })
-    element.addEventListener('loadedmetadata',()=>{if(active())readDuration()})
+    element.addEventListener('loadedmetadata',()=>{if(active()){
+      readDuration()
+      if(resumeTime!==undefined&&listeningSignedIn.value){element.currentTime=Math.min(resumeTime,element.duration||resumeTime);time.value=element.currentTime;resumeTime=undefined}
+    }})
     element.addEventListener('durationchange',()=>{if(active())readDuration()})
     element.addEventListener('play',()=>{if(active())playing.value=true})
     element.addEventListener('playing',()=>{
@@ -193,6 +233,8 @@ export const usePlayer = defineStore('player', () => {
     element.addEventListener('ended',()=>{
       if(!active()||pendingRestore)return
       playing.value=false;starting.value=false;stopWaiting()
+      // The server derivative ends just below 30s to account for encoder padding.
+      if (guestPreview.value && element.duration >= 29.8) { time.value=30; limitPreview(); return }
       const part=segment.value
       if(part&&part.track===current.value?.id){
         if(part.loop){element.currentTime=part.start;time.value=part.start;seekVersion.value++;const turn=operation;void element.play().catch(()=>{if(turn===operation){segment.value=null;error.value='暂时无法播放，请点击重试，并检查礼物链接是否有效。'}})}else segment.value=null
@@ -241,6 +283,11 @@ export const usePlayer = defineStore('player', () => {
     setQueue([track], false)
   }
   async function toggle(track:PlayableTrack,fromBeginning=false){
+    if (!listeningSignedIn.value && publicListeningAudio(track.audio) && previewLimited.has(track.audio)) {
+      if (!same(track)) { audio?.pause(); current.value=track; time.value=30; duration.value=30 }
+      limitPreview(true); return
+    }
+    previewPrompt.value=false;continueFullSong.value=false
     cancelReauth()
     const turn=++operation
     // 仅「可重试」的错误路由到重新授权；code 1/3 与非 CDN 的 code 4 保留原有 load() 手动重试入口。
@@ -261,6 +308,7 @@ export const usePlayer = defineStore('player', () => {
       if(!element.getAttribute('src'))element.src=track.audio
       else if(element.error)element.load()
       if((fromBeginning&&element.currentTime>0)||element.ended||Number.isFinite(element.duration)&&element.currentTime>=element.duration)element.currentTime=0
+      if(resumeTime!==undefined&&element.readyState>=1&&listeningSignedIn.value){element.currentTime=Math.min(resumeTime,element.duration||resumeTime);resumeTime=undefined}
       readDuration();time.value=element.currentTime;waitForAudio()
       // 直接在点击处理内调用play，前面不能await整首fetch或其他网络请求。
       const pending=element.play()
@@ -287,7 +335,7 @@ export const usePlayer = defineStore('player', () => {
     const track=queue.value[(queueIndex.value+direction+queue.value.length)%queue.value.length]
     if(track)await toggle(track,fromBeginning)
   }
-  function seek(value:number){restoreSeekGuard=false;clearTimeout(seekGuardTimer);segment.value=null;if(audio&&Number.isFinite(value)&&duration.value>0){try{audio.currentTime=Math.min(duration.value,Math.max(0,value));time.value=audio.currentTime;seekVersion.value++}catch{error.value='当前音频暂不支持跳转进度'}}}
+  function seek(value:number){restoreSeekGuard=false;clearTimeout(seekGuardTimer);segment.value=null;if(audio&&Number.isFinite(value)&&duration.value>0){try{audio.currentTime=Math.min(duration.value,guestPreview.value?guestPreviewSeconds:duration.value,Math.max(0,value));time.value=audio.currentTime;seekVersion.value++;if(guestPreview.value&&value>=guestPreviewSeconds)limitPreview()}catch{error.value='当前音频暂不支持跳转进度'}}}
   async function playSegment(track:PlayableTrack,start:number,end:number,loop=true){
     if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start)return
     segment.value=null
@@ -298,8 +346,8 @@ export const usePlayer = defineStore('player', () => {
     seek(start);segment.value={track:track.id,start,end:until,loop}
   }
   function stopSegment(pause=false){segment.value=null;if(pause){cancelReauth();operation++;starting.value=false;audio?.pause();stopWaiting()}}
-  function close(){cancelReauth();operation++;segment.value=null;setRepeatMode('default');audio?.pause();if(audio)audio.preload='metadata';current.value=null;queue.value=[];time.value=0;duration.value=0;error.value='';starting.value=false;stopWaiting();playing.value=false}
+  function close(){cancelReauth();operation++;segment.value=null;previewPrompt.value=false;continueFullSong.value=false;resumeTime=undefined;setRepeatMode('default');audio?.pause();if(audio)audio.preload='metadata';current.value=null;queue.value=[];time.value=0;duration.value=0;error.value='';starting.value=false;stopWaiting();playing.value=false}
   /** 身份切换和分享失效彻底释放，与普通收起播放器分开。 */
   function reset(){close();audio=undefined;pool.clear()}
-  return {volume,muted,setVolume,toggleMute,current,playing,starting,buffering,time,duration,error,hasQueue,tracks,repeatMode,setRepeatMode,repeatOne,toggleRepeat,seekVersion,adoptGiftPreview,selectIfEmpty,toggle,seek,close,reset,setQueue,next,updateCover,updateTitles,segment,playSegment,stopSegment,discoverPlay}
+  return {guestPreview,previewPrompt,continueFullSong,dismissPreviewPrompt,rememberListeningResume,volume,muted,setVolume,toggleMute,current,playing,starting,buffering,time,duration,error,hasQueue,tracks,repeatMode,setRepeatMode,repeatOne,toggleRepeat,seekVersion,adoptGiftPreview,selectIfEmpty,toggle,seek,close,reset,setQueue,next,updateCover,updateTitles,segment,playSegment,stopSegment,discoverPlay}
 })

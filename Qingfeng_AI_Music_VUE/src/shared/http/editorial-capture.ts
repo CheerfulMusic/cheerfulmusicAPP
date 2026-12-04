@@ -40,7 +40,7 @@ export function editorialCapture(surface: 'home' | 'discover' | 'summit') {
 
 export function editorialPublicationReporter(surface: 'home' | 'discover' | 'summit') {
   const channel = editorialChannel(surface, 'verify')
-  const supported = ['discover.carousel', 'discover.featured', 'discover.genre.jazz-soul', 'summit.new-york',
+  const supported = ['discover.carousel', 'discover.featured', 'discover.vocal', 'discover.genre.jazz-soul', 'summit.new-york',
     'home.trending.mandopop', 'home.trending.electronic', 'home.trending.global-pop', 'home.trending.hip-hop-rnb']
   if (!channel || !supported.includes(channel.key)) return
   const audience = channel.query.get('audience')

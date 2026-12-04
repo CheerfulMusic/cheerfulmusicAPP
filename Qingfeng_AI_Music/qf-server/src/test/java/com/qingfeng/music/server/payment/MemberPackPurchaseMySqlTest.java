@@ -172,7 +172,7 @@ class MemberPackPurchaseMySqlTest {
         }
     }
 
-    @Test void payPalLargeCustomPackRequiresPaidPeriodAndCanSettleAndRefundPrecisely() {
+    @Test void payPalSteppedPackRequiresPaidPeriodAndCanSettleAndRefundPrecisely() {
         initialize("72");
         String gift=UUID.randomUUID().toString();
         db.update("""
@@ -183,14 +183,15 @@ class MemberPackPurchaseMySqlTest {
         db.update("INSERT INTO membership_gift VALUES(?,?,'monthly',NOW(),NOW()+INTERVAL 1 DAY)",gift,buyer.id());
         var wallet=mock(PayPalCheckoutGateway.class);
         var paypal=paypal(wallet);
-        String sku="member-pack-v1-100000000000013-r0-USD";
+        String sku="member-pack-v1-13000-r0-USD";
         assertEquals(403,assertThrows(ResponseStatusException.class,()->paypal.create(buyer.id(),sku,"gift")).getStatusCode().value());
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
         open("paid",clock.get()-10,firstEnd);
         assertEquals("99999999999999999",paypal.catalog(buyer).get("customPackChannelMaxCents"));
-        assertThrows(PayPalCheckoutGateway.AmountLimit.class,()->paypal.create(buyer.id(),"member-pack-v1-100000000000000000-r0-USD","paid"));
+        for (String rejected : List.of("member-pack-v1-100-r0-USD","member-pack-v1-1400-r0-USD","member-pack-v1-14300-r0-USD"))
+            assertEquals(400,assertThrows(ResponseStatusException.class,()->paypal.create(buyer.id(),rejected,"paid")).getStatusCode().value());
         verifyNoInteractions(wallet);
-        var amount=new BigDecimal("1000000000000.13");
+        var amount=new BigDecimal("130.00");
         var created=new PayPalCheckoutGateway.Created("PPBIG","https://www.sandbox.paypal.com/checkoutnow?token=PPBIG");
         when(wallet.create(anyString(),anyString(),eq(amount),eq("USD"),anyString(),anyString())).thenReturn(created);
         String id=(String)paypal.create(buyer.id(),sku,"paid").get("orderId");
@@ -225,17 +226,17 @@ class MemberPackPurchaseMySqlTest {
         ledger.paymentRefund("STRIPE",account,"sandbox","re_historic",buyer.id(),historic,"pi_historic",1300,"USD");
         assertEquals(100,ledger.balance(buyer.id()));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM membership_pack_payment",Integer.class));
-        for (int carry : List.of(0,9)) {
-            assertEquals(carry,json.valueToTree(stripe.catalog(buyer)).at("/topupPeriod/remainderCents").asInt());
-            String id = (String)stripe.create(buyer,"member-pack-v1-100-r"+carry+"-USD","card","one").get("orderId");
+        for (int index : List.of(0,1)) {
+            assertEquals(0,json.valueToTree(stripe.catalog(buyer)).at("/topupPeriod/remainderCents").asInt());
+            String id = (String)stripe.create(buyer,"member-pack-v1-1300-r0-USD","card","one").get("orderId");
             var session = sessions.get(session(id));
-            assertEquals(100,session.path("amount_total").asInt());
-            session.put("status","complete").put("payment_status","paid").put("payment_intent","pi_dollar"+carry);
+            assertEquals(1300,session.path("amount_total").asInt());
+            session.put("status","complete").put("payment_status","paid").put("payment_intent","pi_step"+index);
             deliverPaidTwice(stripe,session);
-            assertEquals(carry==0 ? 7L : 8L,stripe.order(buyer,id).get("credits"));
-            assertEquals(carry==0 ? 107L : 115L,ledger.balance(buyer.id()));
+            assertEquals(100L,stripe.order(buyer,id).get("credits"));
+            assertEquals(200L+index*100,ledger.balance(buyer.id()));
         }
-        assertEquals(5,json.valueToTree(stripe.catalog(buyer)).at("/topupPeriod/remainderCents").asInt());
+        assertEquals(0,json.valueToTree(stripe.catalog(buyer)).at("/topupPeriod/remainderCents").asInt());
     }
 
     @Test void paymentAndReplayUseTheReservedPeriodAcrossProviders() throws Exception {

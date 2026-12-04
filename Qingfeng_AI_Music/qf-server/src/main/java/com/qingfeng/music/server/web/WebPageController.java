@@ -46,12 +46,17 @@ public class WebPageController {
             @PathVariable String version) throws IOException {
         boolean english = isEnglish(request);
         if (!PublicDiscoverDocuments.validPath(song, version)) return missingRecording(request);
+        var destination = WechatSongSharePage.destination(request);
         if (catalog.isEmpty()) {
             // Without an authoritative catalog the client can still open an existing release via its read API.
             var index = new ClassPathResource("static/index.html");
-            if (!index.exists()) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+            if (destination.isPresent() || !index.exists()) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
             return ResponseEntity.ok().contentType(HTML).cacheControl(CacheControl.noStore()).header("X-Robots-Tag", "noindex")
                     .body(index.getContentAsString(StandardCharsets.UTF_8));
+        }
+        if (destination.isPresent()) {
+            var guide = catalog.get().shareGuide(song, version, english, destination.get());
+            return guide.isPresent() ? WechatSongSharePage.response(guide.get()) : missingRecording(request);
         }
         var page = catalog.get().detail(song, version, english);
         if (page.isPresent()) {

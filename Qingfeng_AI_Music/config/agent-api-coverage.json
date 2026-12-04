@@ -2,6 +2,24 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "PayPalMembershipController",
+      "source": "com/qingfeng/music/server/payment/PayPalMembershipController.java",
+      "mappingDeclarations": [
+        "@PostMapping(\"/api/app/paypal/membership/checkout\")",
+        "@PostMapping(\"/api/app/paypal/membership/checkout/{id}/cancel\")",
+        "@PostMapping(\"/api/app/paypal/membership/stop-renewal\")"
+      ],
+      "mode": "native+protocol",
+      "flows": ["authenticated direct PayPal subscription approval, verified cancellation and stopping future billing"]
+    },
+    {
+      "controller": "SummitCertificatePublicController",
+      "source": "com/qingfeng/music/server/summit/SummitCertificatePublicController.java",
+      "mappingDeclarations": ["@GetMapping(\"/api/public/artists/{artist}/summit-certificate\")"],
+      "mode": "native+protocol",
+      "flows": ["public artist honors without private songs or pickup credentials"]
+    },
+    {
       "controller": "SummitRewardController",
       "source": "com/qingfeng/music/server/summit/SummitRewardController.java",
       "mappingDeclarations": [
@@ -142,6 +160,8 @@
         "@PutMapping(\"/orders/{id}/platforms/{platform}/receipt\")",
         "@GetMapping(\"/orders/{id}/platforms/{platform}/mail-draft\")",
         "@GetMapping(\"/orders/{id}/platforms/{platform}/package\")",
+        "@GetMapping(\"/orders/{id}/artwork/{source}\")",
+        "@PostMapping(path = \"/orders/{id}/artwork\", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)",
         "@GetMapping(\"/orders/{id}/files/{kind}\")",
         "@GetMapping(\"/orders/{id}/lyrics\")",
         "@PostMapping(\"/orders/{id}/lyrics/prepare\")",
@@ -149,7 +169,7 @@
       ],
       "mode": "native",
       "flows": [
-        "Employee-only review of submitted distribution applications and versioned snapshot files"
+        "Employee-only review of submitted distribution applications, artwork confirmation, and versioned snapshot files"
       ]
     },
     {
@@ -355,6 +375,7 @@
       "source": "com/qingfeng/music/server/payment/StripePaymentController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/api/app/stripe/membership\")",
+        "@PostMapping(\"/api/app/stripe/membership/upgrade\")",
         "@PostMapping(\"/api/app/stripe/membership/checkout\")",
         "@PostMapping(\"/api/app/stripe/membership/stop-renewal\")",
         "@PostMapping(\"/api/app/stripe/membership/checkout/{id}/cancel\")",
@@ -802,8 +823,11 @@
         "@RequestMapping(\"/api/app/works/{work}/shares\")",
         "@PostMapping",
         "@PostMapping(\"/{asset}/video\")",
+        "@PostMapping(\"/{asset}/video/card\")",
         "@GetMapping(\"/{asset}/video/{video}\")",
         "@GetMapping(\"/{asset}/video/{video}/file\")",
+        "@PostMapping(\"/{asset}/video/{video}/youtube\")",
+        "@GetMapping(\"/{asset}/video/{video}/youtube\")",
         "@GetMapping(\"/{asset}\")",
         "@DeleteMapping(\"/{asset}\")",
         "@DeleteMapping"
@@ -811,7 +835,8 @@
       "mode": "tool",
       "flows": [
         "share",
-        "revoke_share"
+        "revoke_share",
+        "Creator confirms YouTube upload and checks its status in the share panel"
       ]
     },
     {
@@ -1177,6 +1202,22 @@
       "mode": "native",
       "flows": [
         "open_feature:gift"
+      ]
+    },
+    {
+      "controller": "YoutubeAccountController",
+      "source": "com/qingfeng/music/server/web/app/YoutubeAccountController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/youtube\")",
+        "@GetMapping(\"/account\")",
+        "@PostMapping(\"/authorize\")",
+        "@GetMapping(\"/callback\")",
+        "@PostMapping(\"/disconnect\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "Creator connects or disconnects their YouTube channel from the share panel",
+        "Google OAuth callback consumes owner-bound state"
       ]
     },
     {
