@@ -1,0 +1,5 @@
+# Observed locally while preparing this source handoff. Not a wheel hash lock.
+playwright==1.64.1
+cryptography==50.0.2
+PyMySQL==1.2.0
+crcmod==1.7
