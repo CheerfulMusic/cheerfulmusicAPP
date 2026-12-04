@@ -58,7 +58,8 @@ public class UsageConfiguration {
             env.getProperty("qingfeng.inspiration.rewrite.concurrent-per-creator",Integer.class,1));
     }
     @Bean JdbcUsageBudget usageBudget(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment env, com.qingfeng.music.credits.CreditsLedger credits, com.qingfeng.music.credits.CreditConsumptions consumptions, com.qingfeng.music.credits.CreditsPricing pricing,com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance) {
-        boolean bounded=env.getProperty("qingfeng.generation.kie-first-overflow-enabled",Boolean.class,false);
+        boolean bounded=env.getProperty("qingfeng.generation.kie-first-overflow-enabled",Boolean.class,false)
+                || env.getProperty("qingfeng.singer.limited",Boolean.class,false);
         boolean permits=env.getProperty("qingfeng.usage.music.permits-enabled",Boolean.class,false);
         if (bounded && permits) throw new IllegalStateException("Bounded music admission requires permits-enabled=false");
         var budget=new JdbcUsageBudget(jdbc,new TransactionTemplate(manager),Map.of(

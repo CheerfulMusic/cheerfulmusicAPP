@@ -67,11 +67,13 @@ public final class QwenIntentClassifier implements IntentClassifier {
             body.put("enable_thinking", false);
             body.put("stream", false);
             body.put("max_tokens", 500);
+            String serialized = json.writeValueAsString(body);
+            LimitedSupplierSpend.text(endpoint, serialized);
             HttpRequest request = HttpRequest.newBuilder(endpoint)
                     .timeout(Duration.ofSeconds(12))
                     .header("Authorization", "Bearer " + key)
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
+                    .POST(HttpRequest.BodyPublishers.ofString(serialized))
                     .build();
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() / 100 != 2) return null;

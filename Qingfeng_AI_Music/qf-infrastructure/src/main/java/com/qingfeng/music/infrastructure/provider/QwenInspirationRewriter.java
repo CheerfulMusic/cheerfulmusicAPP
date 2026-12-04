@@ -133,6 +133,7 @@ public final class QwenInspirationRewriter implements InspirationRewriter {
             var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(timeoutSeconds))
                 .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+            LimitedSupplierSpend.text(endpoint, body);
             var tokens = AiModelUsage.before("qwen", endpoint, body);
             var response = com.qingfeng.music.common.observability.ProviderObservation.send(client, request, HttpResponse.BodyHandlers.ofString(), com.qingfeng.music.common.observability.ProviderObservation.Operation.INSPIRATION_HTTP);
             if (response.statusCode() / 100 == 2) AiModelUsage.reported(tokens, response.body());

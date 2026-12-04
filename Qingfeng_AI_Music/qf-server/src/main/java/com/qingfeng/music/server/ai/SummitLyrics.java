@@ -314,6 +314,12 @@ public final class SummitLyrics {
                 }
             } catch (DomainException e) {
                 if ("AI_QUEUE_EXPIRED".equals(e.code())) throw e;
+                if (com.qingfeng.music.infrastructure.provider.LimitedSupplierSpend.LIMIT.equals(e.code())
+                        || com.qingfeng.music.infrastructure.provider.LimitedSupplierSpend.CLOSED.equals(e.code())
+                        || com.qingfeng.music.infrastructure.provider.LimitedSupplierSpend.UNAVAILABLE.equals(e.code())) {
+                    rejected(dispatch,"",0,null);
+                    throw e;
+                }
                 if ("LYRICS_PROVIDER_CONNECT_TIMEOUT".equals(e.code())) {
                     if (rejected(dispatch,"",0,null,true)) throw signal(Reason.RETRY,0);
                     requireRequestTime();

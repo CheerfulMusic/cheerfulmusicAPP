@@ -25,6 +25,7 @@ final class TextModelTransport {
     static String post(HttpClient client, URI endpoint, String key, String provider, String body, long deadline)
             throws IOException, InterruptedException {
         ProviderHttp.remaining(deadline);
+        LimitedSupplierSpend.text(endpoint, body);
         var tokens = AiModelUsage.before(provider, endpoint, body);
         var sent = new AtomicBoolean();
         var status = new AtomicInteger();

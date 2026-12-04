@@ -1,0 +1,1 @@
+org.springframework.boot.EnvironmentPostProcessor=com.qingfeng.music.server.config.LimitedReleaseEnvironment

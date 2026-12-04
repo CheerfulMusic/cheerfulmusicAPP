@@ -50,6 +50,7 @@ public final class KieAvatarImageProvider implements AvatarImageProvider {
     }
     public boolean configured() { return enabled && !key.isBlank(); }
     public String submit(String prompt) {
+        com.qingfeng.music.infrastructure.provider.LimitedSupplierSpend.unlisted();
         if (!configured()) throw new IllegalStateException("Avatar generation disabled");
         try { createGate.run(); } catch(RuntimeException refused) { throw new Rejected(); }
         var body = json.writeValueAsString(Map.of("model",MODEL,"input",Map.of("prompt",prompt,"output_format","png","aspect_ratio","1:1")));

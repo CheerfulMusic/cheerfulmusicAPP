@@ -26,6 +26,7 @@ public final class DoubaoSubtitleProvider implements AudioTranscriptionProvider 
     public boolean supportsAlignment(){return true;}
     public String submit(String audioUrl){throw new Rejected("ARCHIVED_AUDIO_REQUIRED");}
     public Result start(Audio audio,Consumer<String> accepted) {
+        LimitedSupplierSpend.unlisted();
         if(audio.source()==null)throw new Rejected("ARCHIVED_AUDIO_REQUIRED");
         if(!Double.isFinite(audio.duration())||audio.duration()<=0||audio.duration()>1200)throw new Rejected("AUDIO_DURATION_UNVERIFIED");
         if(!Set.of("audio/mpeg","audio/mp3","audio/wav","audio/x-wav").contains(audio.contentType()))throw new Rejected("AUDIO_FORMAT_UNSUPPORTED");

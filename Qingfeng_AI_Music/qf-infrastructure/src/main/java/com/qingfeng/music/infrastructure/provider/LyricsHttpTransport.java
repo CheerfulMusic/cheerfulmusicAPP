@@ -86,6 +86,7 @@ final class LyricsHttpTransport {
                 .POST(body);
             if (userAgent != null) request.header("User-Agent", userAgent);
             try {
+                LimitedSupplierSpend.text(endpoint, json);
                 var tokens = journaled ? null : AiModelUsage.before(endpoint, json);
                 var outgoing = request.build();
                 long observation = com.qingfeng.music.common.observability.ProviderObservation.start();

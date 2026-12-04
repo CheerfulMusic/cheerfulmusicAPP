@@ -42,6 +42,7 @@ public final class HttpSemanticGateway implements SemanticGateway {
     private List<Double> embed(String text){
         // Explicit bounded corpus; no chats, profile, orders, credentials, or arbitrary linked documents.
         String bounded=text.substring(0,Math.min(text.length(),8000));
+        com.qingfeng.music.infrastructure.provider.LimitedSupplierSpend.unlisted();
         var node=request(embedding,"POST",Map.of("model",model,"input",bounded,"encoding_format","float"),embeddingKey,false).path("data").path(0).path("embedding");
         if(!node.isArray()||node.size()!=dimensions)throw new IllegalStateException("SEMANTIC_DIMENSION_MISMATCH");
         var values=new ArrayList<Double>();for(var value:node){double n=value.asDouble(Double.NaN);if(!Double.isFinite(n))throw new IllegalStateException("SEMANTIC_INVALID_VECTOR");values.add(n);}return values;

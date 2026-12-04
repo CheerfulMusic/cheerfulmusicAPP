@@ -21,6 +21,7 @@ public final class KieLyricsTimingProvider implements LyricsTimingProvider {
     }
     public boolean isConfigured(){return !key.isBlank();}
     public List<PlaybackLyrics.Word> fetch(String task,String archived){
+        LimitedSupplierSpend.unlisted();
         var data=send("/api/v1/jobs/recordInfo?taskId="+URLEncoder.encode(task,StandardCharsets.UTF_8),null).path("data");
         if(!task.equals(data.path("taskId").asText())||!data.path("state").asText().equals("success"))throw new Rejected();
         var result=data.path("resultJson");if(result.isTextual())result=json.readTree(result.asText());
