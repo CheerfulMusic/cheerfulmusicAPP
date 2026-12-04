@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.creation.QuickCreationRepository;
 import com.qingfeng.music.creation.QuickCreationService;
+import com.qingfeng.music.generation.application.MusicAccounts;
 import com.qingfeng.music.generation.application.port.MusicProvider;
 import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.lyrics.application.LyricsWriter;
@@ -15,6 +16,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,8 @@ import tools.jackson.databind.ObjectMapper;
 @ActiveProfiles("test")
 @Import(LocalQuickCreationIntegrationTest.Offline.class)
 class LocalQuickCreationIntegrationTest {
+    private static final String FIXTURE_QUEUE = "local-quick-test-provider";
+
     @TestConfiguration(proxyBeanMethods = false)
     static class Offline {
         @Bean @Primary BlockingWriter writer() { return new BlockingWriter(); }
@@ -47,6 +51,7 @@ class LocalQuickCreationIntegrationTest {
         }
         @Bean @Primary MusicProvider provider() {
             var provider = org.mockito.Mockito.mock(MusicProvider.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+            org.mockito.Mockito.when(provider.name()).thenReturn(FIXTURE_QUEUE);
             org.mockito.Mockito.when(provider.isConfigured()).thenReturn(true);
             return provider;
         }
@@ -72,6 +77,7 @@ class LocalQuickCreationIntegrationTest {
     @Autowired QuickCreationRepository repository;
     @Autowired BlockingWriter writer;
     @Autowired QuickCreationIntegrationTest.FakeGeneration music;
+    @Autowired MusicProvider provider;
     @Autowired JdbcTemplate jdbc;
     @Autowired LocalQuickCreation local;
     @Autowired QuickCreationService service;
@@ -100,6 +106,7 @@ class LocalQuickCreationIntegrationTest {
     }
 
     @Test void localRequestReservesBeforeGlobalWorkerAndReplayDoesNotPurchaseAgain() throws Exception {
+        assertEquals(List.of(FIXTURE_QUEUE), MusicAccounts.of(provider).queues());
         int songs = music.purchases.get();
         String key = UUID.randomUUID().toString();
         var http = HttpClient.newHttpClient();
