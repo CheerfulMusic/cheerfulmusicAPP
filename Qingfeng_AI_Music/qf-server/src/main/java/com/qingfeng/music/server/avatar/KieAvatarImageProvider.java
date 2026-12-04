@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import tools.jackson.databind.JsonNode;
@@ -95,40 +96,56 @@ public final class KieAvatarImageProvider implements AvatarImageProvider {
     /** Bound the complete response, including a body that stalls after otherwise valid headers. */
     private HttpResponse<String> readResponse(HttpRequest request,boolean submission) throws InterruptedException,ExecutionException,IOException {
         long deadline=System.nanoTime()+responseTimeout.toNanos();
+        var body=new BoundedBody();
         var response=http.sendAsync(request,info->{
             // A definitive HTTP refusal does not require trusting or waiting for its error body.
             if(submission && REJECTED_CODES.contains(info.statusCode()))throw new Rejected();
-            return boundedBody();
+            return body;
         });
+        boolean complete=false;
         try {
             long remaining=deadline-System.nanoTime();
             if(remaining<=0)throw new java.net.http.HttpTimeoutException("Avatar response deadline exceeded");
-            try{return response.get(remaining,TimeUnit.NANOSECONDS);}
+            try {
+                var result=response.get(remaining,TimeUnit.NANOSECONDS);
+                complete=true;
+                return result;
+            }
             catch(TimeoutException expired){throw new java.net.http.HttpTimeoutException("Avatar response deadline exceeded");}
         } finally {
-            // Cancel the original exchange, so a partial response cannot occupy a scheduler thread/socket.
-            if(!response.isDone())response.cancel(true);
+            if(!complete){
+                // The future can finish exceptionally while the HTTP transport is still delivering the body.
+                body.cancel();
+                response.cancel(true);
+            }
         }
     }
 
-    private static HttpResponse.BodySubscriber<String> boundedBody() {
-        return new HttpResponse.BodySubscriber<>() {
-            private final HttpResponse.BodySubscriber<String> delegate=HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8);
-            private java.util.concurrent.Flow.Subscription subscription;
-            private int received;
-            private boolean finished;
-            public java.util.concurrent.CompletionStage<String> getBody(){return delegate.getBody();}
-            public void onSubscribe(java.util.concurrent.Flow.Subscription value){subscription=value;delegate.onSubscribe(value);}
-            public void onNext(List<java.nio.ByteBuffer> buffers){
-                if(finished)return;
-                long bytes=0;for(var buffer:buffers)bytes+=buffer.remaining();
-                if(bytes>MAX_RESPONSE_BYTES-received){
-                    finished=true;subscription.cancel();delegate.onError(new IOException("Avatar response exceeds byte limit"));return;
-                }
-                received+=(int)bytes;delegate.onNext(buffers);
+    private static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
+        private final HttpResponse.BodySubscriber<String> delegate=HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8);
+        private volatile Flow.Subscription subscription;
+        private volatile boolean cancelled;
+        private int received;
+        private boolean finished;
+        public java.util.concurrent.CompletionStage<String> getBody(){return delegate.getBody();}
+        public void onSubscribe(Flow.Subscription value){
+            subscription=value;
+            if(cancelled)value.cancel();else delegate.onSubscribe(value);
+        }
+        void cancel() {
+            cancelled=true;
+            var active=subscription;
+            if(active!=null)active.cancel();
+        }
+        public void onNext(List<java.nio.ByteBuffer> buffers){
+            if(finished||cancelled)return;
+            long bytes=0;for(var buffer:buffers)bytes+=buffer.remaining();
+            if(bytes>MAX_RESPONSE_BYTES-received){
+                finished=true;subscription.cancel();delegate.onError(new IOException("Avatar response exceeds byte limit"));return;
             }
-            public void onError(Throwable error){if(!finished){finished=true;delegate.onError(error);}}
-            public void onComplete(){if(!finished){finished=true;delegate.onComplete();}}
-        };
+            received+=(int)bytes;delegate.onNext(buffers);
+        }
+        public void onError(Throwable error){if(!finished){finished=true;delegate.onError(error);}}
+        public void onComplete(){if(!finished){finished=true;delegate.onComplete();}}
     }
 }

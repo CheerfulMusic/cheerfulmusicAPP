@@ -57,12 +57,19 @@ class ReleaseStepsTest(unittest.TestCase):
 
     def test_migration_receipt_fences_writes_and_binds_replica_and_roles(self):
         rows = [{'version': str(n)} for n in range(78, 85)]
-        guard = {'history': rows, 'newGuardSha256':'a' * 64, 'manifestSha256':'b' * 64}
+        guard = {'history': rows, 'newGuardSha256':'a' * 64, 'manifestSha256':'b' * 64, 'windowStartVersion':'78'}
         primary = {'history': rows, 'readOnly':False, 'primaryGtidSha256':'1' * 64,
                    'migratedVersions':[row['version'] for row in rows[1:]]}
         receipt = singer.check_transition_observations('migration-and-replica','A', primary, guard, None)
         replica = {**primary, 'readOnly':True,'migratedVersions':[],'gtidCaughtUp':True}
         singer.check_transition_observations('migration-and-replica','B', replica, guard, receipt)
+        already_v84 = {**guard, 'windowStartVersion':'84'}
+        singer.check_transition_observations('baseline','A',{'history':rows},already_v84,None)
+        singer.check_transition_observations('migration-and-replica','A',{**primary,'migratedVersions':[]},already_v84,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('baseline','A',{'history':rows},guard,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('migration-and-replica','A',primary,already_v84,None)
         for bad in ({**replica,'history':rows[:5]}, {**replica,'primaryGtidSha256':'2' * 64},
                     {**replica,'readOnly':False}, {**replica,'migratedVersions':['84']}):
             with self.assertRaises(RuntimeError):

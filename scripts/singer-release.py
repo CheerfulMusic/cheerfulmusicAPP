@@ -103,7 +103,10 @@ def verify_writer_transition(folder, plan, contract, jar):
     registry = json.loads(path.with_name('jdbc-artifacts.json').read_text())
     if registry.get('FinalWriterJdbcGate.class') != guard['newGuardSha256']:
         raise ValueError('Writer guard registry differs from the approved class')
-    return guard
+    start = plan.get('observedSchemaVersion')
+    if start not in (guard['baselineVersion'], guard['targetVersion']):
+        raise ValueError('Window must pin an observed canonical V78 or V84 baseline')
+    return {**guard, 'windowStartVersion': start}
 
 
 def verify_rollback_proof(folder, plan, guard):
@@ -130,7 +133,12 @@ def verify_rollback_proof(folder, plan, guard):
 
 
 def check_transition_observations(phase, node, obs, guard, primary_gtid):
-    if phase == 'quiesce-writers':
+    upgrade = guard['windowStartVersion'] == '78'
+    initial_history = guard['history'][:1] if upgrade else guard['history']
+    if phase == 'baseline':
+        if obs.get('history') != initial_history:
+            raise RuntimeError(f'{node}: actual database baseline differs from the approved window')
+    elif phase == 'quiesce-writers':
         if (obs.get('writesPaused') is not True or obs.get('newWorkIntakePaused') is not True
                 or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0
                 or obs.get('paymentPaused') is not True):
@@ -138,7 +146,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid):
     elif phase in ('verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
         before = phase == 'verify-writer-guards'
         roles = ['api'] if node == 'A' else ['api', 'worker']
-        if (obs.get('history') != (guard['history'][:1] if before else guard['history'])
+        if (obs.get('history') != (initial_history if before else guard['history'])
                 or obs.get('guardSha256') != guard['newGuardSha256']
                 or obs.get('guardManifestSha256') != guard['manifestSha256']
                 or obs.get('verifiedRoles') != roles or obs.get('paymentPaused') is not True
@@ -149,9 +157,10 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid):
             raise RuntimeError(f'{node}: migrated Flyway rows differ from the approved artifact')
         if node == 'A':
             gtid = obs.get('primaryGtidSha256')
+            migrated = [r['version'] for r in guard['history'][1:]] if upgrade else []
             if (not isinstance(gtid, str) or not re.fullmatch('[0-9a-f]{64}', gtid)
                     or obs.get('readOnly') is not False
-                    or obs.get('migratedVersions') != [r['version'] for r in guard['history'][1:]]):
+                    or obs.get('migratedVersions') != migrated):
                 raise RuntimeError('Primary migration receipt is incomplete')
             return gtid
         if (obs.get('readOnly') is not True or obs.get('gtidCaughtUp') is not True
@@ -243,6 +252,8 @@ def run(args):
     if args.action in ('deploy', 'rollback'):
         guard = verify_writer_transition(folder, plan, contract, pkg / 'app.jar')
         verify_rollback_proof(folder, plan, guard)
+        if args.action == 'rollback' and guard['windowStartVersion'] != '84':
+            raise ValueError('This rollback must preserve canonical V84 and its records')
     # Reject missing, stale or partial packets before a lock or any production operation.
     checked_file(Path(plan['workbench']), plan['workbenchSha256'])
     for phase in PHASES[args.action]:
