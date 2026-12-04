@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** 持久化每一步后再调用外部服务。中断的提交转待核对，只有查询和归档可自动重试。 */
 public final class GenerationWorker implements AutoCloseable {
     private static final java.util.logging.Logger LOG=java.util.logging.Logger.getLogger(GenerationWorker.class.getName());
+    private static final int MAX_SUBMISSION_ATTEMPTS = 3;
     private final ExecutionRepository repository;
     private final MusicAccounts accounts;
     private final java.util.concurrent.atomic.AtomicIntegerArray cursors =
@@ -161,6 +162,11 @@ public final class GenerationWorker implements AutoCloseable {
 
     private void submit(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
+        // A deferred task holds a fresh queue lease. Only confirmed unaccepted attempts can return here.
+        if (task.errorCode() != null && execution.submitAttempts() >= MAX_SUBMISSION_ATTEMPTS) {
+            repository.failed(task.id(), token, task.errorCode(), now());
+            return;
+        }
         String attempt=repository.attempt(task.id(),"PREPARE",now());
         boolean invoking=false;String externalId=null;
         try {

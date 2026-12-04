@@ -38,10 +38,10 @@ class GenerationWorkerIntegrationTest {
     }
     static class Provider implements MusicProvider {
         String name="offline-"+UUID.randomUUID(); AtomicInteger submissions=new AtomicInteger(),queries=new AtomicInteger();Request received;
-        boolean unknown,rejected,queryFailure,validationFailure,connectFailure; String audioUrl="https://audio.test/song.wav"; CountDownLatch entered,release;
+        String rejectionCode; boolean unknown,queryFailure,validationFailure,connectFailure; String audioUrl="https://audio.test/song.wav"; CountDownLatch entered,release;
         public void validate(Request request){if(validationFailure)throw new com.qingfeng.music.common.exception.DomainException("INVALID_MUSIC_INPUT","offline validation");}
         public String name(){return name;} public boolean isConfigured(){return true;}
-        public Submission submit(Request request,String key){received=request;submissions.incrementAndGet();if(entered!=null){entered.countDown();try{if(!release.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS))throw new IllegalStateException();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException();}}if(unknown)throw new IllegalStateException("模拟断线");if(rejected)throw new Rejected();return new Submission("external-"+key);}
+        public Submission submit(Request request,String key){received=request;submissions.incrementAndGet();if(entered!=null){entered.countDown();try{if(!release.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS))throw new IllegalStateException();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException();}}if(unknown)throw new IllegalStateException("模拟断线");if(rejectionCode!=null)throw new Rejected(rejectionCode);return new Submission("external-"+key);}
         java.util.List<AudioInfo> tracks=java.util.List.of();
         public Result query(String id){queries.incrementAndGet();if(queryFailure){queryFailure=false;throw new IllegalStateException("模拟查询断线");}return new Result(id,GenerationStatus.SAVING,audioUrl,null,tracks);}
     }
@@ -359,7 +359,29 @@ class GenerationWorkerIntegrationTest {
         var f=fixture();f.provider().entered=new CountDownLatch(1);f.provider().release=new CountDownLatch(1);var executor=Executors.newSingleThreadExecutor();
         try{var running=executor.submit(()->worker(f,url->new ByteArrayInputStream(wav())).runOnce());assertTrue(f.provider().entered.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS));assertFalse(worker(f,url->new ByteArrayInputStream(wav())).runOnce());f.provider().release.countDown();assertTrue(running.get(TEST_WAIT_SECONDS,TimeUnit.SECONDS));assertEquals(1,f.provider().submissions.get());}finally{f.provider().release.countDown();executor.shutdownNow();}
     }
-    @Test void explicitRejectionFailsWithoutAutomaticRetry(){var f=fixture();f.provider().rejected=true;var w=worker(f,url->new ByteArrayInputStream(wav()));w.runOnce();assertEquals(GenerationStatus.FAILED,status(f));assertFalse(w.runOnce());assertEquals(1,f.provider().submissions.get());}
+    @Test void pooledRejectionsStopAfterThreeAttemptsAcrossWorkerRestarts() {
+        var f = fixture();
+        f.provider().rejectionCode = "PROVIDER_RATE_LIMITED";
+        var spare = new Provider();
+        for (int scan = 1; scan <= 4; scan++) {
+            var route = new ResilientMusicProvider(f.provider(), f.time());
+            route.withAccounts(new MusicAccounts(route, java.util.Map.of(spare.name(), spare), java.util.Set.of()));
+            try (var restarted = new GenerationWorker(repository, route, url -> new ByteArrayInputStream(wav()),
+                    media, f.time(), Duration.ofMinutes(2), 2)) {
+                assertTrue(restarted.runOnce(ExecutionRepository.Phase.SUBMIT));
+                assertEquals(scan <= 3 ? GenerationStatus.QUEUED : GenerationStatus.FAILED, status(f));
+                assertEquals(Math.min(scan, 3), f.provider().submissions.get());
+                assertFalse(restarted.runOnce(ExecutionRepository.Phase.SUBMIT));
+            }
+            f.time().advance(61);
+        }
+        assertEquals(3, f.provider().submissions.get());
+        assertEquals(0, spare.submissions.get());
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND phase='SUBMIT' AND outcome='REJECTED'",
+                Integer.class, f.id()));
+        assertEquals("PROVIDER_RATE_LIMITED", f.api().list(f.owner(), f.work()).get(0).errorCode());
+    }
+    @Test void explicitRejectionFailsWithoutAutomaticRetry(){var f=fixture();f.provider().rejectionCode="PROVIDER_REJECTED";var w=worker(f,url->new ByteArrayInputStream(wav()));w.runOnce();assertEquals(GenerationStatus.FAILED,status(f));assertFalse(w.runOnce());assertEquals(1,f.provider().submissions.get());}
     @Test void concurrencyLimitOnePreservesSerialDispatchWhenRequested(){var f=fixture();var original=f.api().list(f.owner(),f.work()).get(0);f.api().submit(f.owner(),f.work(),original.revisionId(),UUID.randomUUID().toString());var w=worker(f,url->new ByteArrayInputStream(wav())).withConcurrencyLimit(1);assertTrue(w.runOnce());assertFalse(w.runOnce());assertEquals(1,f.provider().submissions.get());assertEquals(1,f.api().list(f.owner(),f.work()).stream().filter(t->t.status()==GenerationStatus.QUEUED).count());}
 
     @Test void differentCreatorsCanGenerateTogetherUpToTheInFlightLimit(){
