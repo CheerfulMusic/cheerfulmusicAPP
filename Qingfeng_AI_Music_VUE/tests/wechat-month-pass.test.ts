@@ -26,11 +26,12 @@ it('keeps the USD monthly price and requests a CNY quote instead of a recurring 
   request.mockResolvedValueOnce(quote)
   const root=document.createElement('div'),app=createApp(MonthlyMembership)
   app.mount(root);await flush()
+  root.querySelector<HTMLButtonElement>('.subscribe-button')!.click();await flush()
   const radio=root.querySelector<HTMLInputElement>('input[value="wechat_pay"]')!
   radio.checked=true;radio.dispatchEvent(new Event('change',{bubbles:true}));await flush()
   expect(root.querySelector('.membership-price')?.textContent).toContain('9.90')
   expect(root.querySelector('.renewal-note')?.textContent).toContain('不自动续费')
-  root.querySelector<HTMLButtonElement>('.subscribe-button')!.click();await flush()
+  root.querySelector<HTMLButtonElement>('.payment-confirm')!.click();await flush()
   expect(request).toHaveBeenCalledWith('app/wechat/quote','POST',{kind:'MONTH',plan:'basic'},30000)
   expect(root.querySelector('.wechat-quote')?.textContent).toContain('¥71.28')
   expect(root.querySelector('.wechat-quote')?.textContent).toContain('US$9.90')
