@@ -58,10 +58,15 @@ public final class SongShareVideos {
         this.publicMedia = publicMedia;
     }
 
-    public synchronized Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis) {
+    public Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis) {
+        return submit(owner, work, asset, song, startMillis, false);
+    }
+
+    public synchronized Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis, boolean full) {
         var title = display(song.title(), 100, "Cheerful Music");
         var artist = display(song.artist(), 100, "Cheerful Music");
-        var id = hash(TEMPLATE, asset.sha256(), title, artist, song.cover(), Integer.toString(startMillis));
+        var id = hash(full ? "youtube-full-v1" : TEMPLATE, asset.sha256(), title, artist, song.cover(),
+                Integer.toString(full ? 0 : startMillis));
         var key = key(owner, work, asset.id(), id);
 
         var cutoff = Instant.now().minus(RETAIN_JOB);
@@ -73,8 +78,8 @@ public final class SongShareVideos {
         var job = new Job();
         jobs.put(key, job);
         try {
-            executor.execute(() -> render(job, key, owner, work, asset.id(), song, title, artist, startMillis));
-        } catch (RejectedExecutionException full) {
+            executor.execute(() -> render(job, key, owner, work, asset.id(), song, title, artist, startMillis, full));
+        } catch (RejectedExecutionException queueFull) {
             jobs.remove(key, job);
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Share video queue is full");
         }
@@ -93,7 +98,7 @@ public final class SongShareVideos {
     }
 
     private void render(Job job, String key, String owner, String work, String asset, Song song,
-                        String title, String artist, int startMillis) {
+                        String title, String artist, int startMillis, boolean full) {
         Path directory = null;
         try {
             if (!store.ready(key)) {
@@ -101,7 +106,7 @@ public final class SongShareVideos {
                 // The local main-database profile does not mount the live media volume.
                 var audio = publicMedia == null ? media.open(owner, work, asset) : publicMedia.audio(song.publicId(), directory);
                 var artwork = artwork(work, song, directory);
-                renderer.render(directory, audio, artwork, title, artist, startMillis);
+                renderer.render(directory, audio, artwork, title, artist, startMillis, full);
                 store.save(key, directory.resolve("video.mp4"), directory.resolve("audio.m4a"));
             }
             job.state = State.READY;

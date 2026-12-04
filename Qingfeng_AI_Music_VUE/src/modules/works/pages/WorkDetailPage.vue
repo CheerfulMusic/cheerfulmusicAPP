@@ -77,6 +77,17 @@ const musicDirectionChanged=computed(()=>!dismissedDirection.value&&!!lyricBase.
 function quickUpdated(value:{revisionId:string|null}){if(value.revisionId)quickRevision.value=value.revisionId;void refreshTasks()}
 const lyricRecoverable=ref(false),listenAfterLoad=ref(false),giftStage=ref(false),shared=ref(false),cancelling=ref(false)
 const router=useRouter(),covers=ref<CoverState>(),coverOpen=ref(false)
+const youtubeResume = ref<string>()
+watch([() => route.query.youtube, () => asset.value?.id], ([resume, activeAsset]) => {
+  if (typeof resume !== 'string' || !['connected', 'failed', 'cancelled'].includes(resume)
+      || !activeAsset || activeAsset !== route.query.youtubeAsset || awaitingFinalization(asset.value)) return
+  youtubeResume.value = resume
+  giftStage.value = true
+  const query = { ...route.query }
+  delete query.youtube
+  delete query.youtubeAsset
+  void router.replace({ query, hash: route.hash })
+})
 const premiumOpen=ref(false)
 watch(()=>asset.value?.id,()=>{premiumOpen.value=false})
 const sectionEditor=ref<InstanceType<typeof SectionEditor>>()
@@ -777,7 +788,7 @@ async function backToStory(){
           @selected="asset=$event" @selected-version="songVersion=$event" @version-numbers="versionNumbers=$event"
           :finalized-asset="finalizedAsset" :can-finalize="canFinalize"
           @load-state="mediaState=$event" @compare="sectionEditor?.compare($event)" @publish="publishVersion" @finalize="openFinalization"/>
-        <SharePanel v-if="asset && !awaitingFinalization(asset)" :open="giftStage" :cover-id="covers?.currentCoverId" @close="giftStage=false" @created="shared=true" @revoked="shared=false" :work-id="work.id" :revision="giftRevision" :asset="asset" :work-title="generated ? sharedWorkTitle : undefined"/>
+        <SharePanel v-if="asset && !awaitingFinalization(asset)" :open="giftStage" :youtube-resume="youtubeResume" :cover-id="covers?.currentCoverId" @close="giftStage=false;youtubeResume=undefined" @created="shared=true" @revoked="shared=false" :work-id="work.id" :revision="giftRevision" :asset="asset" :work-title="generated ? sharedWorkTitle : undefined"/>
       </div>
       <CreationSettingsSummary v-if="draftReady" :work="work" :revision="lyricBase" :busy="submitting" @edit-music="backToStory"/>
       <aside v-else-if="asset" class="work-overview">

@@ -101,7 +101,38 @@ public final class SharedLoginState {
             catch(Unavailable invalid){new Claim(keys,owner,null).finish(null,0);throw invalid;}
         } catch(DataAccessException failure){throw new Unavailable();}
     }
-    enum Purpose { OAUTH_CALLBACK, GUEST_ASSOCIATION }
+    enum Purpose { OAUTH_CALLBACK, GUEST_ASSOCIATION, YOUTUBE_AUTHORIZATION }
+
+    public void saveYoutubeAuthorization(String owner, String nonce, byte[] payload) {
+        save(Purpose.YOUTUBE_AUTHORIZATION, owner, nonce, payload, System.currentTimeMillis() + FLOW_TTL_MS);
+    }
+
+    public byte[] takeYoutubeAuthorization(String owner, String nonce) {
+        return find(Purpose.YOUTUBE_AUTHORIZATION, owner, nonce, true);
+    }
+
+    public void saveYoutubeConnection(String owner, byte[] credentials) {
+        String record = youtubeConnectionKey(owner);
+        try { redis.opsForValue().set(record, encrypt(record, credentials), java.time.Duration.ofDays(30)); }
+        catch (DataAccessException failure) { throw new Unavailable(); }
+    }
+
+    public byte[] readYoutubeConnection(String owner) {
+        String record = youtubeConnectionKey(owner);
+        try {
+            String value = redis.opsForValue().get(record);
+            return value == null ? null : decrypt(record, value);
+        } catch (DataAccessException failure) { throw new Unavailable(); }
+    }
+
+    public void removeYoutubeConnection(String owner) {
+        try { redis.delete(youtubeConnectionKey(owner)); }
+        catch (DataAccessException failure) { throw new Unavailable(); }
+    }
+
+    private static String youtubeConnectionKey(String owner) {
+        return "qingfeng:youtube:connection:" + fingerprint(owner);
+    }
     static String fingerprint(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));

@@ -17,6 +17,7 @@ import javax.sound.sampled.AudioFileFormat;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioInputStream;
 import javax.sound.sampled.AudioSystem;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -82,6 +83,24 @@ class SongShareVideosTest {
         } finally {
             videos.stop();
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "QF_TEST_SHARE_FFMPEG", matches = ".+")
+    void rendersTheEntireSongAsALandscapeMp4ForYoutube() throws Exception {
+        String ffmpeg = System.getenv("QF_TEST_SHARE_FFMPEG");
+        byte[] source = testAudio();
+        var audio = new MediaApi.Content(source.length, "audio/wav", "song.wav", () -> new ByteArrayInputStream(source));
+        var renderer = new SongShareVideoRenderer(ffmpeg);
+        renderer.render(cache, audio, null, "完整歌曲", "Artist", 3_000, true);
+        var info = new ProcessBuilder(ffmpeg, "-hide_banner", "-i", cache.resolve("video.mp4").toString(),
+                "-t", "0.01", "-f", "null", "-").redirectErrorStream(true).start();
+        assertTrue(info.waitFor(20, TimeUnit.SECONDS));
+        String streams = new String(info.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(0, info.exitValue(), streams);
+        assertTrue(streams.contains("1280x720"), streams);
+        assertTrue(streams.contains("Audio: aac"), streams);
+        assertTrue(streams.contains("Duration: 00:00:20."), streams);
     }
 
     private static void awaitReady(SongShareVideos videos, String id) throws InterruptedException {
