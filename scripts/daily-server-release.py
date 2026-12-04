@@ -14,6 +14,20 @@ import tempfile
 import time
 from zipfile import ZipFile
 
+
+class ReleaseCheckFailed(RuntimeError):
+    '''A named release gate check failed.'''
+    pass
+
+
+def check(name, condition, detail=None):
+    '''Named release gate check: raises in normal and optimized interpreter modes.'''
+    if not condition:
+        message = 'release check failed: ' + name
+        if detail is not None:
+            message += ' (' + str(detail) + ')'
+        raise ReleaseCheckFailed(message)
+
 APP = Path('/opt/qingfeng-music')
 POLICY = Path('/etc/qingfeng-music/release-policy.json')
 SERVICE = 'qingfeng-music'
@@ -97,20 +111,20 @@ def restore(backup):
                         except subprocess.CalledProcessError:
                             time.sleep(1)
                             continue
-                        assert Path(identity[0]).resolve() == root and identity[1] == '1'
-                        assert hashlib.sha256(identity[2].encode()).hexdigest() != (backup/'database-uuid.sha256').read_text().strip()
+                        check('restore-server-identity', Path(identity[0]).resolve() == root and identity[1] == '1')
+                        check('restore-server-uuid-differs', hashlib.sha256(identity[2].encode()).hexdigest() != (backup/'database-uuid.sha256').read_text().strip())
                         break
                     time.sleep(1)
                 else:
                     raise RuntimeError('Isolated restore socket did not start')
                 charset, collation = (backup/'database-defaults.tsv').read_text().strip().split('\t')
-                assert re.fullmatch('[a-z0-9_]+',charset) and re.fullmatch('[a-z0-9_]+',collation)
+                check('restore-database-defaults', re.fullmatch('[a-z0-9_]+',charset) and re.fullmatch('[a-z0-9_]+',collation))
                 sql(f'CREATE DATABASE qingfeng_music CHARACTER SET {charset} COLLATE {collation}',sock)
                 with (backup/'database.sql').open('rb') as dump:
                     run('mysql','--no-defaults','-uroot','--protocol=SOCKET','--socket='+str(sock),DB,
                         stdin=dump,stdout=log,stderr=log,timeout=150)
-                assert sql(HISTORY,sock) == (backup/'flyway-history.tsv').read_bytes()
-                assert sql(TABLES,sock) == (backup/'tables.tsv').read_bytes()
+                check('restore-migration-history', sql(HISTORY,sock) == (backup/'flyway-history.tsv').read_bytes())
+                check('restore-table-set', sql(TABLES,sock) == (backup/'tables.tsv').read_bytes())
                 checked = sql('SELECT COUNT(*) FROM qingfeng_music.site_event',sock).decode().strip()
                 (backup/'restore-verification.json').write_text(json.dumps({
                     'isolatedSocket':True,'tables':len(sql(TABLES,sock).splitlines()),
@@ -138,23 +152,23 @@ def smoke(target):
     with ZipFile(target/'app.jar') as jar:
         prefix='BOOT-INF/classes/static/'
         paths=[p for p in jar.namelist() if re.fullmatch(re.escape(prefix)+r'assets/AnalyticsPage-[A-Za-z0-9_.-]+\.(js|css)',p)]
-        assert any(p.endswith('.js') for p in paths)
+        check('smoke-analytics-js-asset', any(p.endswith('.js') for p in paths))
         for path in paths:
             response=run(*edge,base+'/'+path.removeprefix(prefix),capture_output=True,timeout=14)
-            assert hashlib.sha256(response.stdout).digest()==hashlib.sha256(jar.read(path)).digest()
+            check('smoke-asset-content', hashlib.sha256(response.stdout).digest()==hashlib.sha256(jar.read(path)).digest(), path)
     codes={}
     for endpoint in ('access','summary?days=7&fullLists=true','phone-users?suffix=0000','country-users?country=US'):
         p=subprocess.run([*edge[:1],'-sS','--max-time','10','--resolve',DOMAIN+':443:127.0.0.1',
                           '-w','\n%{http_code}',base+'/api/app/analytics/'+endpoint],capture_output=True,check=True)
         body,code=p.stdout.rsplit(b'\n',1)
-        assert code in (b'401',b'403') or (code==b'200' and json.loads(body).get('allowed') is False)
+        check('smoke-anonymous-analytics-denied', code in (b'401',b'403') or (code==b'200' and json.loads(body).get('allowed') is False), endpoint)
         codes[endpoint.split('?')[0]]=int(code)
     return {'analyticsAssets':len(paths),'anonymousApiResponses':codes}
 
 def deploy():
     plan=json.loads((STAGE/'plan.json').read_text())
     source=plan['sourceCommit']
-    assert re.fullmatch('[a-f0-9]{40}',source)
+    check('plan-source-commit-format', re.fullmatch('[a-f0-9]{40}',source), repr(source))
     name=STAGE.name
     target=APP/'releases'/name
     backup=Path('/var/backups/qingfeng-music')/name
@@ -166,20 +180,20 @@ def deploy():
     policy_changed=restart_attempted=switched=False
     try:
         status('PREFLIGHT')
-        assert str(old)==plan['baselineRelease'] and not target.exists() and not backup.exists()
-        assert digest(old/'app.jar')==plan['baselineJarSha256']
-        assert digest(STAGE/'app.jar')==plan['jarSha256']
-        assert digest(STAGE/'release-contract.json')==plan['contractSha256']
+        check('preflight-baseline', str(old)==plan['baselineRelease'] and not target.exists() and not backup.exists())
+        check('baseline-jar-sha256', digest(old/'app.jar')==plan['baselineJarSha256'])
+        check('stage-jar-sha256', digest(STAGE/'app.jar')==plan['jarSha256'])
+        check('stage-contract-sha256', digest(STAGE/'release-contract.json')==plan['contractSha256'])
         before_contract=json.loads((old/'release-contract.json').read_text())
         contract=json.loads((STAGE/'release-contract.json').read_text())
-        assert before_contract['sourceCommit']==plan['baselineCommit']
-        assert contract['sourceCommit']==source and contract['migrations']==before_contract['migrations']
-        assert contract.get('moduleMigrations', {}) == before_contract.get('moduleMigrations', {})
-        assert sql("SELECT COUNT(*) FROM qingfeng_music.flyway_schema_history WHERE success=0").strip()==b'0'
-        assert len(sql(HISTORY).splitlines())==len(contract['migrations'])
+        check('baseline-contract-source', before_contract['sourceCommit']==plan['baselineCommit'])
+        check('contract-source-and-migrations', contract['sourceCommit']==source and contract['migrations']==before_contract['migrations'])
+        check('contract-module-migrations', contract.get('moduleMigrations', {}) == before_contract.get('moduleMigrations', {}))
+        check('no-failed-migrations', sql("SELECT COUNT(*) FROM qingfeng_music.flyway_schema_history WHERE success=0").strip()==b'0')
+        check('migration-history-size', len(sql(HISTORY).splitlines())==len(contract['migrations']))
         verify_release(old)
         status('BACKING_UP',previousRelease=str(old))
-        assert shutil.disk_usage(backup.parent).free>3*1024**3
+        check('backup-free-space', shutil.disk_usage(backup.parent).free>3*1024**3)
         backup.mkdir(mode=0o700)
         (backup/'release-policy.json').write_bytes(policy_bytes)
         (backup/'flyway-history.tsv').write_bytes(sql(HISTORY))
@@ -193,9 +207,9 @@ def deploy():
                 '--no-tablespaces','--hex-blob','--set-gtid-purged=OFF',
                 '--triggers','--routines','--events',DB,stdout=out,timeout=180)
         with (backup/'database.sql').open('rb') as dump:
-            assert dump.seek(0,os.SEEK_END)>100000
+            check('database-dump-size', dump.seek(0,os.SEEK_END)>100000)
             dump.seek(-500,os.SEEK_END)
-            assert b'Dump completed' in dump.read()
+            check('database-dump-complete', b'Dump completed' in dump.read())
         old_files=[old,Path('/etc/qingfeng-music'),Path('/etc/nginx'),
                    Path('/etc/systemd/system/qingfeng-music.service'),
                    Path('/etc/systemd/system/qingfeng-music.service.d')]
@@ -205,7 +219,7 @@ def deploy():
             for entry in tar:
                 if entry.isfile():
                     with tar.extractfile(entry) as f:
-                        assert hashlib.file_digest(f,'sha256').hexdigest()==digest(Path('/')/entry.name)
+                        check('backup-archive-entry', hashlib.file_digest(f,'sha256').hexdigest()==digest(Path('/')/entry.name), entry.name)
         status('VERIFYING_BACKUP',backup=str(backup))
         run('unshare','--net','--','python3.11',str(STAGE/'daily-server-release.py'),'restore',str(backup),timeout=270)
         evidence={'previousRelease':str(old),'sourceCommit':source,'migrationsUnchanged':True,
@@ -221,26 +235,26 @@ def deploy():
         approved=json.loads(policy_bytes)
         approved['approved'][plan['jarSha256']]={'sourceCommit':source,
             'contractSha256':plan['contractSha256'],'schemaEvidenceSha256':digest(evidence_path)}
-        assert current.resolve()==old and POLICY.read_bytes()==policy_bytes
-        assert sql(HISTORY)==(backup/'flyway-history.tsv').read_bytes()
+        check('policy-unchanged-before-commit', current.resolve()==old and POLICY.read_bytes()==policy_bytes)
+        check('history-unchanged-before-commit', sql(HISTORY)==(backup/'flyway-history.tsv').read_bytes())
         atomic_write(POLICY,json.dumps(approved).encode())
         policy_changed=True
         verify_release(old)
         verify_release(target)
         status('SWITCHING',backup=str(backup))
-        assert current.resolve()==old
+        check('current-before-switch', current.resolve()==old)
         switch(target)
         switched=True
         restart_attempted=True
         run('systemctl','restart',SERVICE,timeout=110)
         wait_health()
         run('systemctl','is-active',SERVICE,timeout=5)
-        assert current.resolve()==target
+        check('current-after-switch', current.resolve()==target)
         smoke_result=smoke(target)
         hook = Path('/usr/local/sbin/qingfeng-release-smoke')
         if hook.exists():
             run(str(hook), source, timeout=120)
-        assert sql(HISTORY)==(backup/'flyway-history.tsv').read_bytes()
+        check('history-unchanged-after-switch', sql(HISTORY)==(backup/'flyway-history.tsv').read_bytes())
         receipt={'sourceCommit':source,'release':str(target),'backup':str(backup),
                  'jarSha256':plan['jarSha256'],'health':'UP',**smoke_result}
         (backup/'deployment-receipt.json').write_text(json.dumps(receipt,sort_keys=True))
