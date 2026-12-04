@@ -78,8 +78,9 @@ final class PayPalMemberships {
             result.put("canStop",!a.cancelling && Set.of("ACTIVE","SUSPENDED","APPROVED").contains(a.state));
             if(Set.of("CREATING","APPROVAL_PENDING").contains(a.state)||a.cancelling)result.put("pendingCheckoutId",a.id);
             result.put("needsReview","MANUAL".equals(a.state));
-            if(a.cancelling && Set.of("APPROVAL_PENDING","APPROVED").contains(a.state))
+            if(a.cancelling && "APPROVAL_PENDING".equals(a.state))
                 result.put("cancellationReason","PAYPAL_APPROVAL_PENDING");
+            result.put("canResumeCheckout","APPROVAL_PENDING".equals(a.state));
         }
         periods().active(owner).filter(p->p.subscription().startsWith(scope())).ifPresent(p->{
             result.put("paidUntil",p.end().toString());result.put("plan",p.plan());result.put("paymentMethod","paypal");
@@ -122,6 +123,23 @@ final class PayPalMemberships {
     void refresh(CreatorPrincipal principal) {
         // A membership GET never creates contracts or depends on provider availability.
         user(principal);
+    }
+    void checkCheckout(CreatorPrincipal principal,String id) {
+        String owner=user(principal);require(installed());
+        var a=rows("id=? AND owner_id=?",id,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        // Explicit refresh checks the existing contract; it never creates a replacement contract.
+        if(a.subscription!=null)reconcile(a);
+    }
+    Map<String,String> resumeCheckout(CreatorPrincipal principal,String id) {
+        String owner=user(principal);require(installed());
+        var a=rows("id=? AND owner_id=? AND active_owner=?",id,owner,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        require(a.subscription!=null && "APPROVAL_PENDING".equals(a.state));
+        var remote=payments.gateway().membership(a.subscription);verifySubscription(a,remote);
+        require("APPROVAL_PENDING".equals(text(remote,"status")));
+        var last=remote.path("billing_info").path("last_payment");require(last.isMissingNode()||last.isNull());
+        // Only an explicit buyer action resumes the same unapproved contract. Keep the cross-channel reservation.
+        tx.executeWithoutResult(t->{lock(owner);require(db.update("UPDATE paypal_membership_checkout SET cancel_requested=FALSE,revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND owner_id=? AND active_owner=? AND revision=? AND state='APPROVAL_PENDING'",a.id,owner,owner,a.revision)==1);});
+        return create(principal,a.plan);
     }
     boolean cancel(CreatorPrincipal principal,String id) {
         String owner=user(principal);require(installed());

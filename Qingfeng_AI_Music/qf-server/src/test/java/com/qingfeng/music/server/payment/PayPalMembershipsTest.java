@@ -137,6 +137,23 @@ class PayPalMembershipsTest {
         env.withProperty("qingfeng.paypal.memberships.enabled","false");
         assertThrows(RuntimeException.class,()->service.create(owner,"basic"));assertEquals(0,creates);
     }
+    @Test void abandonedApprovalCanResumeOnlyTheSameContractWithoutGrantingOrDuplicatingOrders() {
+        service.create(owner,"basic");assertFalse(service.cancel(owner,reference));
+        assertEquals(true,service.status(owner).get("canResumeCheckout"));
+        service.resumeCheckout(owner,reference);
+        assertEquals(1,creates);assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_checkout",Integer.class));
+        assertEquals(false,db.queryForObject("SELECT cancel_requested FROM paypal_membership_checkout",Boolean.class));
+        assertEquals("owner",db.queryForObject("SELECT active_owner FROM paypal_membership_checkout",String.class));
+        assertEquals(0,ledger.balance("owner"));
+        assertThrows(RuntimeException.class,()->service.resumeCheckout(new CreatorPrincipal("other"),reference));
+    }
+    @Test void resumeNeverReopensAnApprovedOrPaidContractAndExplicitRefreshObservesItsRealState() {
+        service.create(owner,"basic");service.cancel(owner,reference);state="APPROVED";
+        assertThrows(RuntimeException.class,()->service.resumeCheckout(owner,reference));
+        assertEquals(true,db.queryForObject("SELECT cancel_requested FROM paypal_membership_checkout",Boolean.class));
+        service.checkCheckout(owner,reference);assertEquals("APPROVED",db.queryForObject("SELECT state FROM paypal_membership_checkout",String.class));
+        assertEquals(0,ledger.balance("owner"));assertEquals(1,creates);
+    }
     @Test void pendingCancellationNeverReleasesTheReservationBeforePaypalConfirms() {
         service.create(owner,"basic");
         doThrow(new IllegalStateException("unconfirmed")).when(gateway).cancelMembership("I-MEMBER");

@@ -120,6 +120,29 @@ it.each(['zh-CN','en'] as const)('checks out annual PayPal through the direct en
   } finally {app.unmount()}
 })
 
+it('restores an abandoned unapproved PayPal checkout and resumes its original contract',async()=>{
+  const current={available:true,provider:'paypal',status:'cancel_requested',plan:'basic',pendingCheckoutId:'original-paypal',
+    canResumeCheckout:true,cancellationReason:'PAYPAL_APPROVAL_PENDING',paymentMethod:'paypal',plans:monthlyPlans,
+    paymentMethods:[{id:'paypal',enabled:true},{id:'card',enabled:true}]}
+  request.mockResolvedValueOnce(current).mockResolvedValueOnce(current).mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  try {
+    expect(root.querySelector('.current-label')?.textContent).toBe('未完成的订阅订单')
+    expect(root.querySelector('.membership-current')?.textContent).not.toContain('正在核对取消结果')
+    const refresh=[...root.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='刷新 PayPal 付款状态')!
+    refresh.click();await settle()
+    expect(request.mock.calls[1]).toEqual(['app/paypal/membership/checkout/original-paypal/refresh','POST',undefined,30000])
+    root.querySelector<HTMLButtonElement>('.subscribe-button')!.click();await settle()
+    const dialog=root.querySelector<HTMLDialogElement>('.payment-dialog')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.querySelector<HTMLFieldSetElement>('fieldset')?.disabled).toBe(true)
+    dialog.querySelector<HTMLButtonElement>('.payment-confirm')!.click();await settle()
+    expect(request.mock.calls[2]).toEqual(['app/paypal/membership/checkout/original-paypal/resume','POST',{plan:'basic'},30000])
+    expect(request.mock.calls.some(call=>call[0]==='app/paypal/membership/checkout')).toBe(false)
+  } finally {app.unmount()}
+})
+
 it('keeps a saved PayPal annual checkout resumable when annual sales are disabled',async()=>{
   request.mockResolvedValueOnce({available:false,annualAvailable:false,status:'open',plan:'basic-annual',provider:'paypal',
     pendingCheckoutId:'saved-paypal-year',paymentMethod:'paypal',plans:monthlyPlans,annualPlans,
