@@ -823,6 +823,7 @@
         "@RequestMapping(\"/api/app/works/{work}/shares\")",
         "@PostMapping",
         "@PostMapping(\"/{asset}/video\")",
+        "@PostMapping(\"/{asset}/video/card\")",
         "@GetMapping(\"/{asset}/video/{video}\")",
         "@GetMapping(\"/{asset}/video/{video}/file\")",
         "@PostMapping(\"/{asset}/video/{video}/youtube\")",

@@ -1,4 +1,3 @@
-import { drawSongShareCard, type SongShareCardInput } from './song-poster'
 import { shareExcerptSeconds } from './song-share-video'
 
 export function browserSongVideoType(): string | undefined {
@@ -31,7 +30,7 @@ async function loadAudio(context: AudioContext, url: string, signal: AbortSignal
 }
 
 /** Call from a click so that the browser can activate Web Audio before fetching the song. */
-export async function recordBrowserSongVideo(card: SongShareCardInput, audioUrl: string, startSeconds: number,
+export async function recordBrowserSongVideo(card: Blob, audioUrl: string, startSeconds: number,
   signal: AbortSignal): Promise<{ blob: Blob; start: number }> {
   const mimeType = browserSongVideoType()
   if (!mimeType || signal.aborted) throw new Error('Recording unavailable')
@@ -39,13 +38,23 @@ export async function recordBrowserSongVideo(card: SongShareCardInput, audioUrl:
   let stream: MediaStream | undefined
   let recorder: MediaRecorder | undefined
   let repaint: ReturnType<typeof setInterval> | undefined
+  let cardUrl: string | undefined
   let abort!: () => void
   const aborted = new Promise<never>((_, reject) => { abort = () => reject(new DOMException('Recording cancelled', 'AbortError')) })
   signal.addEventListener('abort', abort, { once: true })
   try {
-    const [, canvas, audio] = await Promise.race([
-      Promise.all([context.resume(), drawSongShareCard(card), loadAudio(context, audioUrl, signal)]), aborted,
+    cardUrl = URL.createObjectURL(card)
+    const image = new Image()
+    image.src = cardUrl
+    const [, , audio] = await Promise.race([
+      Promise.all([context.resume(), image.decode(), loadAudio(context, audioUrl, signal)]), aborted,
     ])
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    const graphics = canvas.getContext('2d')
+    if (!graphics) throw new Error('Share card canvas unavailable')
+    const paint = () => graphics.drawImage(image, 0, 0)
     const start = startSeconds >= 0 && startSeconds < audio.duration ? startSeconds : 0
     const source = context.createBufferSource()
     source.buffer = audio
@@ -55,6 +64,7 @@ export async function recordBrowserSongVideo(card: SongShareCardInput, audioUrl:
     const clock = context.createConstantSource()
     clock.offset.value = 0
     clock.connect(destination)
+    paint()
     stream = canvas.captureStream(5)
     for (const track of destination.stream.getAudioTracks()) stream.addTrack(track)
     const recording = new MediaRecorder(stream, { mimeType })
@@ -65,13 +75,7 @@ export async function recordBrowserSongVideo(card: SongShareCardInput, audioUrl:
       recording.onerror = () => reject(new Error('Video encoder failed'))
       recording.onstop = () => chunks.length ? resolve(new Blob(chunks, { type: 'video/mp4' })) : reject(new Error('Empty video'))
     })
-    const graphics = canvas.getContext('2d')!
     const when = context.currentTime
-    function paint() {
-      graphics.fillStyle = '#dd482f'
-      const progress = Math.min(1, (context.currentTime - when) / shareExcerptSeconds)
-      graphics.fillRect(0, canvas.height - 5, Math.max(1, canvas.width * progress), 5)
-    }
     clock.onended = () => { if (recording.state === 'recording') recording.stop() }
     recording.start()
     paint()
@@ -82,6 +86,7 @@ export async function recordBrowserSongVideo(card: SongShareCardInput, audioUrl:
     return { blob: await Promise.race([finished, aborted]), start }
   } finally {
     signal.removeEventListener('abort', abort)
+    if (cardUrl) URL.revokeObjectURL(cardUrl)
     clearInterval(repaint)
     if (recorder && recorder.state !== 'inactive') recorder.stop()
     for (const track of stream?.getTracks() ?? []) track.stop()
