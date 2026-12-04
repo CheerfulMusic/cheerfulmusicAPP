@@ -93,3 +93,5 @@ def restore(plan, node, role, commit, run=subprocess.run):
         raise RuntimeError('Restarted service does not hold the approved rollback JAR')
     if WEB in seen:
         run(['systemctl', 'reload', 'qf-singer-us-origin'], check=True)
+    return {'unit': unit, 'pid': int(pid), 'openJarSha256': sha(prior),
+            'restoredConfigCount': len(prepared), 'verifiedConfigCount': len(seen), 'webReloaded': WEB in seen}

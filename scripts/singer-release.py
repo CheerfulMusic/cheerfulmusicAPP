@@ -38,7 +38,7 @@ ALB_STEPS = {'drain-a': ('drain', 'A'), 'canary-a': ('warm', 'A'),
 NODES = {'A': 'i-0xih5o4svh2jansn78nr', 'B': 'i-0xi1umbdz9rv1wxg1wiq'}
 BOTH = ('A', 'B')
 TARGETS = {
-    'baseline': BOTH, 'backup-and-restore-drill': ('A',), 'migration-and-replica': BOTH,
+    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'migration-and-replica': BOTH,
     'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'drain-worker': ('B',),
     'switch-worker-b': ('B',), 'verify-worker-b': ('B',), 'switch-api-b': ('B',),
     'verify-b': ('B',), 'accept': BOTH, 'pause-new-requests': BOTH,
@@ -71,9 +71,30 @@ def rollback_packet(plan, node, phase):
     program = Path(__file__).with_name('singer_rollback_node.py').read_text()
     bound = base64.b64encode(json.dumps(pins).encode('utf-8')).decode('ascii')
     return ("python3 - <<'QF_PY'\n" + program + "\nimport base64, json\n"
-            + f"restore(json.loads(base64.b64decode('{bound}')), '{node}', '{role}', os.environ['QF_RELEASE_COMMIT'])\n"
+            + f"observations=restore(json.loads(base64.b64decode('{bound}')), '{node}', '{role}', os.environ['QF_RELEASE_COMMIT'])\n"
             + f"print(json.dumps(dict(node='{node}', phase='{phase}', status='PASS', sourceCommit=os.environ['QF_RELEASE_COMMIT'], "
-            + "jarSha256=os.environ['QF_JAR_SHA256'], owner=os.environ['QF_LOCK_OWNER'])))\nQF_PY\n")
+            + "jarSha256=os.environ['QF_JAR_SHA256'], owner=os.environ['QF_LOCK_OWNER'], observations=observations)))\nQF_PY\n")
+
+
+def verify_rollback_proof(folder, plan):
+    # A V78 application can start on V82 and still hide valid credits. Require an
+    # actual same-data comparison with a live credit window, not just an UP response.
+    proof = folder / 'rollback-proof.json'
+    checked_file(proof, plan['rollbackProofSha256'])
+    record = json.loads(proof.read_text())
+    pins = {plan['rollback'][node][role]['previousJarSha256']
+            for node, role in (('A', 'api'), ('B', 'api'), ('B', 'worker'))}
+    if (record.get('candidateJarSha256') != plan['jarSha256']
+            or pins != {record.get('rollbackJarSha256')}
+            or not re.fullmatch('[0-9a-f]{64}', record.get('beforeRecordsSha256', ''))
+            or record['beforeRecordsSha256'] != record.get('afterRecordsSha256')
+            or type(record.get('activeWindowCredits')) is not int or record['activeWindowCredits'] <= 0
+            or type(record.get('candidateBalance')) is not int
+            or record['candidateBalance'] < record['activeWindowCredits']
+            or record['candidateBalance'] != record.get('rollbackBalance')
+            or record.get('futureAndExpiredExcluded') is not True):
+        raise ValueError('Rollback artifact has not preserved new records and current credit entitlement')
+
 
 
 def require_drained(alb, node):
@@ -119,7 +140,10 @@ def execute_phase(action, phase, plan, folder, token):
                     'jarSha256': plan['jarSha256'], 'owner': token, 'status': 'PASS'}
         if any(receipt.get(k) != v for k, v in expected.items()):
             raise RuntimeError(f'{node} {phase}: missing bound receipt')
-        print(json.dumps(expected), flush=True)
+        observations = receipt.get('observations')
+        if not isinstance(observations, dict) or not observations:
+            raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        print(json.dumps({**expected, 'observations': observations}), flush=True)
 
 def run(args):
     pkg = args.package.resolve(strict=True)
@@ -142,6 +166,8 @@ def run(args):
     if plan.get('jarSha256') != contract['jarSha256']:
         raise ValueError('Plan JAR differs from this package')
     folder = args.plan.resolve().parent
+    if args.action in ('deploy', 'rollback'):
+        verify_rollback_proof(folder, plan)
     # Reject missing, stale or partial packets before a lock or any production operation.
     checked_file(Path(plan['workbench']), plan['workbenchSha256'])
     for phase in PHASES[args.action]:

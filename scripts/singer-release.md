@@ -20,10 +20,10 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 交接文件包含 sourceCommit、jarSha256、contractSha256、topology（us-api-a-b-worker-b）、approvedActions 数组、blockers 数组、profile、timeoutSeconds、workbench 及其 workbenchSha256、albController 及其 albSha256。albController 使用当前 ALB 运维工具 alb-weight.py 的 status、dry-drain、drain、dry-warm、warm、dry-swap、swap、dry-restore、restore 接口。配置中的程序及其依赖放在经校验、仅发布管理员可写的目录。inspect 打印当前版本的有序阶段列表。
 
-每个需要在节点上执行的窗口专用脚本放在 `<窗口目录>/<动作>/<阶段>-A.sh` 或 `-B.sh`，其 SHA-256 放在 plan.json 的 packets 对象中（键取相对路径）。目标节点由入口固定。先在隔离副本审查和演练完整脚本及回执，再登记哈希。每步由本阶段的实际检查产生 PASS 回执，最后一行是含 node、phase、sourceCommit、jarSha256、owner 和 status 的 JSON。程序提供 QF_RELEASE_NODE、QF_RELEASE_COMMIT、QF_JAR_SHA256、QF_LOCK_OWNER。工作台配置通过现有凭据提供方取值，窗口材料和日志不保存凭据。禁止把手填通过回执当作窗口脚本。
+每个需要在节点上执行的窗口专用脚本放在 `<窗口目录>/<动作>/<阶段>-A.sh` 或 `-B.sh`，其 SHA-256 放在 plan.json 的 packets 对象中（键取相对路径）。目标节点由入口固定。先在隔离副本审查和演练完整脚本及回执，再登记哈希。每步由本阶段的实际检查产生 PASS 回执，最后一行是含 node、phase、sourceCommit、jarSha256、owner 、status 及非空 observations 对象的 JSON。observations 只保留本步实测的无敏感信息数据。程序提供 QF_RELEASE_NODE、QF_RELEASE_COMMIT、QF_JAR_SHA256、QF_LOCK_OWNER。工作台配置通过现有凭据提供方取值，窗口材料和日志不保存凭据。禁止把手填通过回执当作窗口脚本。
 
 1. **baseline。** 两端复核 API、B Worker 的活动 PID、打开的 JAR inode、内嵌 SHA、JAR 哈希、有效 unit 和启动守卫。核对两端 nginx 活动配置、实际网页根目录和文件哈希，核对 ESA、ALB 成员、健康、权重。用当前授权的本机 socket 只读查询 `SELECT DATABASE(), VERSION(), @@server_uuid, @@port, @@read_only, @@super_read_only`，并核对 Flyway 的版本、脚本、校验值及无失败记录。业务数据的 DBA 操作只允许在确认的唯一写主执行。
-2. **backup-and-restore-drill。** A 备份运行制品、Web 树、配置、guard、unit、Nginx、权限及数据库。B 的专属配置和覆盖文件必须另行在其节点留存并回传校验回执。备份业务库使用与服务兼容的 mysqldump，针对 InnoDB 使用 --single-transaction --quick --hex-blob --routines --events --triggers --set-gtid-purged=OFF。冻结同库并行 DDL。在不同 UUID、回环或专用 socket 的实例上实际恢复，核对全表结构、行内容、触发器和迁移史。把备份、恢复回执、binlog/GTID 坐标与候选 SHA 签入窗口。私有备份留在获准的备份存储。
+2. **backup-and-restore-drill。** A 备份运行制品、Web 树、配置、guard、unit、Nginx、权限及数据库。同阶段在 B 备份其运行制品、静态目录和专属配置，分别核验并回传节点回执；数据库备份与隔离恢复由 A 承担。备份业务库使用与服务兼容的 mysqldump，针对 InnoDB 使用 --single-transaction --quick --hex-blob --routines --events --triggers --set-gtid-purged=OFF。冻结同库并行 DDL。在不同 UUID、回环或专用 socket 的实例上实际恢复，核对全表结构、行内容、触发器和迁移史。把备份、恢复回执、binlog/GTID 坐标与候选 SHA 签入窗口。私有备份留在获准的备份存储。
 3. **migration-and-replica。** 当前验收涉及 V78→V82。DBA 仅在 A 用此次 JAR 的 Flyway 迁移内容执行一次，B 此阶段仅验复制追平、DDL、校验值和只读角色。先证明旧 API 和旧 Worker 在扩展后的 schema 上可读、可安全结算及执行启动守卫。若行为不兼容，保持维护状态并换用已经验证的相容回退包。线上日常实例保持关闭自动迁移。
 4. **stage-both。** 上传已验收的 JAR、契约、站点资源及适用的后台资源至 /data/qf-release-staging/<完整 SHA>/，逐一核 SHA-256。使用独立版本目录，重用当前角色的有效配置、服务账户与所有 ExecStartPre 检查。对网站并存的 site、served 和运营素材逐文件核对，保留旧资源路径。生成并留存每台节点的回退清单。A/B 的 Nginx 配置摘要可不同。
 5. **滚动与验收。** ALB 确认两端健康，先将 A 摘至 0，B 维持 100。A 更新 API 和站点，复核进程制品、守卫、本地健康组、实际公网 Host 的首页、只读 API、静态资源哈希和 Core Web 路径。A 权重 1 灰度成功后同一操作换为 A100/B0。排空 B Worker 的在途调度，切换且单独核验，再切换 B API；验证两台和 Worker 后恢复 B100。通过域名复验中英文首页、无缓存和已有缓存资源、登录、创作恢复、作品读取、下载及告警。保留每一步的 UTC、活动哈希、权重与结果。新购开放范围由独立批准的配置控制。
@@ -43,6 +43,8 @@ python3 scripts/singer-release.py pause --repo "$REPO" --package "$PKG" --contra
 ```sh
 python3 scripts/singer-release.py rollback --repo "$REPO" --package "$PKG" --contract-sha256 "$CONTRACT" --plan "$WINDOW/plan.json" --plan-sha256 "$PLAN"
 ```
+
+部署或回退前，入口先核验窗口目录的 rollback-proof.json 及 plan.json 中的 rollbackProofSha256。证明文件绑定 candidateJarSha256、rollbackJarSha256、beforeRecordsSha256、afterRecordsSha256、activeWindowCredits、candidateBalance、rollbackBalance 及 futureAndExpiredExcluded；这些字段从隔离库新订单、流水、作品及有效/未来/过期积分的差分实测回执生成。仅能启动的旧包无法通过权益核验。
 
 rollback 在相同互斥下先暂停新操作，复核当前 schema、旧业务语义、启动守卫及已产生的业务记录。以只读证据记录上线以来的有效订单、积分流水、作品与媒体引用。确认两台处在已声明的起始权重，逐台摘流回退。失败中途产生的混合版本必须按 PID、配置和 ALB 权重重新绑定恢复方案。
 

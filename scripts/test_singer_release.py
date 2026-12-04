@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -21,8 +22,26 @@ class ReleaseStepsTest(unittest.TestCase):
     def test_all_phases_have_destinations_and_rollback_skips_db_stages(self):
         used = set().union(*singer.PHASES.values())
         self.assertEqual(used, set(singer.TARGETS) | set(singer.ALB_STEPS))
+        self.assertEqual(singer.TARGETS['backup-and-restore-drill'], ('A', 'B'))
         self.assertFalse({'backup-and-restore-drill', 'migration-and-replica', 'stage-both'} & set(singer.PHASES['rollback']))
         self.assertEqual(set(singer.RESTORE), {'restore-api-and-web-a', 'restore-api-and-web-b', 'restore-worker-b'})
+
+    def test_old_jar_starts_but_loses_an_active_credit_window(self):
+        digest = 'b' * 64
+        record = {'candidateJarSha256': 'c' * 64, 'rollbackJarSha256': digest, 'beforeRecordsSha256': 'd' * 64,
+                  'afterRecordsSha256': 'd' * 64, 'activeWindowCredits': 100, 'candidateBalance': 116,
+                  'rollbackBalance': 16, 'futureAndExpiredExcluded': True}
+        role = {'previousJarSha256': digest}
+        plan = {'jarSha256': 'c' * 64, 'rollback': {'A': {'api': role}, 'B': {'api': role, 'worker': role}}}
+        proof = self.root / 'rollback-proof.json'
+        proof.write_text(json.dumps(record))
+        plan['rollbackProofSha256'] = singer.digest(proof)
+        with self.assertRaisesRegex(ValueError, 'credit entitlement'):
+            singer.verify_rollback_proof(self.root, plan)
+        record['rollbackBalance'] = 116
+        proof.write_text(json.dumps(record))
+        plan['rollbackProofSha256'] = singer.digest(proof)
+        singer.verify_rollback_proof(self.root, plan)
 
     def test_wrong_packet_and_unhealthy_peer_stop(self):
         packet = self.root / 'pause' / 'baseline-A.sh'
