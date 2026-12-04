@@ -182,8 +182,11 @@ const cumulativeHotSongs = computed(() => dailySongs.value.length || editorialLo
   ? [] : popularSongs.value.filter(item => (item.plays ?? 0) > 0).slice(0, 10))
 const rankedSongs = computed(() => cumulativeHotSongs.value.length ? cumulativeHotSongs.value : dailySongs.value)
 const rankingRows = computed(() => withTracks(rankedSongs.value))
-const vocalRows = computed(() => [...(editorialAccess.value ? vocalPerformanceRows : []), ...withTracks(shelves.value?.vocal ?? [])])
-const upcomingVocal = { title: '唯一的航线', cover: discoverSongArtwork[0].compact }
+const vocalRows = computed(() => {
+  const slot = placed.value['discover.vocal']
+  if (slot) return slot.enabled ? slot.tracks.map(editorialRow) : []
+  return [...(editorialAccess.value ? vocalPerformanceRows : []), ...withTracks(shelves.value?.vocal ?? [])]
+})
 const ranking = computed(() => rankingRows.value.slice(0, 5))
 const genreShelves = computed(() => discoverGenres.map(section => {
   const slot = placed.value['discover.genre.' + section.id]
@@ -616,6 +619,8 @@ async function loadInvitedEditorial(editorial: ReturnType<typeof loadEditorial>)
       }
       if (capture.key === 'discover.featured') return capture.send(failed.has('latest') || failed.has('featured')
         ? undefined : featuredRows.value.map(row => captureRef(row.track)))
+      if (capture.key === 'discover.vocal') return capture.send(shelvesFailed.value ? undefined
+        : vocalRows.value.map(row => captureRef(row.track)))
       const genre = genreShelves.value.find(section => capture.key === 'discover.genre.' + section.id)
       if (genre) return capture.send(shelvesFailed.value || !houseReady || failed.has(genre.id) ? undefined
         : [...genre.square.map(row => captureRef(row.track, 'square')), ...genre.wide.map(row => captureRef(row.track, 'wide'))])
@@ -797,7 +802,7 @@ onBeforeUnmount(() => {
               <button v-if="vocalRows.length" type="button" :aria-expanded="expanded === 'vocal'"
                 @click="expanded = expanded === 'vocal' ? undefined : 'vocal'">{{ t(expanded === 'vocal' ? '收起' : '查看全部') }} ›</button>
             </header>
-            <DiscoverShelf :label="t('真人演唱')" :rows="vocalRows" :upcoming="editorialAccess ? upcomingVocal : undefined" variant="wide"
+            <DiscoverShelf :label="t('真人演唱')" :rows="vocalRows" variant="wide"
               :expanded="expanded === 'vocal'" @play="play($event, vocalRows)" />
           </section>
           <section id="discover-today" class="discover-shelf">

@@ -249,6 +249,7 @@ export const shelves: Record<string, string> = {
 }
 
 export function slotLabel(key: string): string {
+  if (key === 'discover.vocal') return '真人演唱'
   if (key === 'summit.new-york') return 'Sounds of New York'
   if (key === 'discover.featured') return '青风推荐'
   if (key === 'discover.carousel') return '广场轮播'
