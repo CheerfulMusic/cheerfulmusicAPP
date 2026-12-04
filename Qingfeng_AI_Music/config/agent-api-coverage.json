@@ -10,14 +10,20 @@
         "@PostMapping(\"/api/app/paypal/membership/stop-renewal\")"
       ],
       "mode": "native+protocol",
-      "flows": ["authenticated direct PayPal subscription approval, verified cancellation and stopping future billing"]
+      "flows": [
+        "authenticated direct PayPal subscription approval, verified cancellation and stopping future billing"
+      ]
     },
     {
       "controller": "SummitCertificatePublicController",
       "source": "com/qingfeng/music/server/summit/SummitCertificatePublicController.java",
-      "mappingDeclarations": ["@GetMapping(\"/api/public/artists/{artist}/summit-certificate\")"],
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/public/artists/{artist}/summit-certificate\")"
+      ],
       "mode": "native+protocol",
-      "flows": ["public artist honors without private songs or pickup credentials"]
+      "flows": [
+        "public artist honors without private songs or pickup credentials"
+      ]
     },
     {
       "controller": "SummitRewardController",
@@ -31,7 +37,10 @@
         "@PostMapping(\"/code\")"
       ],
       "mode": "native+protocol",
-      "flows": ["personal first-song certificate and one-time celebration", "limited panda voucher and expiring pickup code"]
+      "flows": [
+        "personal first-song certificate and one-time celebration",
+        "limited panda voucher and expiring pickup code"
+      ]
     },
     {
       "controller": "SummitRewardOperationsController",
@@ -43,7 +52,10 @@
         "@PostMapping(\"/redeem\")"
       ],
       "mode": "native+protocol",
-      "flows": ["employee permission-gated reward inventory and code lookup", "atomic one-time redemption with per-request receipt"]
+      "flows": [
+        "employee permission-gated reward inventory and code lookup",
+        "atomic one-time redemption with per-request receipt"
+      ]
     },
     {
       "controller": "SummitController",
@@ -375,6 +387,9 @@
       "source": "com/qingfeng/music/server/payment/StripePaymentController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/api/app/stripe/membership\")",
+        "@PostMapping(\"/api/app/stripe/membership/pricing/check\")",
+        "@PostMapping(\"/api/app/stripe/membership/upgrade/{id}/cancel\")",
+        "@PostMapping(\"/api/app/stripe/membership/upgrade/quote\")",
         "@PostMapping(\"/api/app/stripe/membership/upgrade\")",
         "@PostMapping(\"/api/app/stripe/membership/checkout\")",
         "@PostMapping(\"/api/app/stripe/membership/stop-renewal\")",
@@ -394,7 +409,10 @@
         "get_order",
         "list_orders",
         "recharge",
-        "verified provider callback"
+        "verified provider callback",
+        "native: authenticated, cached price readiness check; no provider writes and no effect on paid rights",
+        "native: owner-scoped cancellation of unpaid upgrade; verified provider void or payment-won race; StripeMembershipUpgradesTest",
+        "tax-inclusive upgrade quote with fixed website total; real HTTP response validation in membership-pricing-contract.test.ts"
       ]
     },
     {
@@ -1290,6 +1308,8 @@
       "source": "com/qingfeng/music/server/operations/MembershipFinanceController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/admin/membership-payment-reviews\")",
+        "@GetMapping(\"/recovery\")",
+        "@PutMapping(\"/recovery\")",
         "@GetMapping",
         "@GetMapping(\"/{invoice}/history\")",
         "@PutMapping(\"/{invoice}\")"
@@ -1297,7 +1317,8 @@
       "mode": "protocol",
       "flows": [
         "staff-only list of pending and previously reviewed membership payment cases",
-        "append-only review notes with expected financial revision and per-action finance permissions; MembershipFinanceControllerTest"
+        "append-only review notes with expected financial revision and per-action finance permissions; MembershipFinanceControllerTest",
+        "finance-only audited inbox retries and verified Stripe/PayPal lost-pointer recovery; MembershipFinanceControllerTest"
       ]
     },
     {
@@ -1317,6 +1338,31 @@
         "restricted staff lookup, preview and permanent manual credit grant",
         "membership gift time only; automatic renewal and pending checkout exclusion",
         "CSRF and per-action RBAC; immutable actor audit and idempotent receipt recovery; UserEntitlementHttpTest"
+      ]
+    },
+    {
+      "controller": "MembershipBillsController",
+      "source": "com/qingfeng/music/server/payment/MembershipBillsController.java",
+      "mode": "native",
+      "flows": [
+        "authenticated owner-scoped subscription, renewal and upgrade bill history; MembershipCreditPeriodsTest and membership-bills.test.ts"
+      ],
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/app/membership/bills\")"
+      ]
+    },
+    {
+      "controller": "ListeningController",
+      "source": "com/qingfeng/music/server/web/publicapi/ListeningController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/public/listening\")",
+        "@GetMapping(\"/status\")",
+        "@GetMapping({\"/samples/{name}\", \"/samples/recommendations/{name}\"})"
+      ],
+      "mode": "protocol",
+      "flows": [
+        "read-only verified listening session without invitation-dependent identity checks",
+        "allowlisted sample playback routes preserving HttpOnly /api cookies and issuing bounded guest or authenticated full CDN URLs"
       ]
     }
   ]

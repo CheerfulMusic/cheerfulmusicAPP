@@ -21,6 +21,16 @@ public final class AudioResponse {
  }
  private static DomainException unreadableCover(){return new DomainException("COVER_STORAGE_UNAVAILABLE","封面暂不可读取");}
  public static ResponseEntity<Resource> from(Content content,boolean download){return from(content,download,null);}
+ /** Visibility must be checked by both suppliers before any signed URL is issued. */
+ public static ResponseEntity<Resource> publicAudio(MediaCdnSigner cdn,
+     java.util.function.Supplier<com.qingfeng.music.media.api.MediaApi.MediaRef> reference,
+     java.util.function.Supplier<Content> content,String range){
+  if(GuestListeningFilter.current()==null&&cdn!=null&&cdn.enabled()){
+   var target=cdn.audio(reference.get().storageKey());
+   if(target.isPresent())return redirect(target.get());
+  }
+  return from(content.get(),false,range);
+ }
  public static ResponseEntity<Resource> from(Content content,boolean download,String range){return from(content,download,range,null);}
  public static ResponseEntity<Resource> from(Content content,boolean download,String range,String downloadFilename){
   var guest=GuestListeningFilter.current();

@@ -125,8 +125,9 @@ class RecommendationOssRedirectTest {
             var response = new MockHttpServletResponse(); var chain = new MockFilterChain();
             filter.doFilter(req, response, chain);
             assertEquals(302, response.getStatus());
-            assertEquals("no-store", response.getHeader("Cache-Control"));
-            assertTrue(response.getHeader("Location").startsWith("https://"));
+            assertEquals("private, no-store", response.getHeader("Cache-Control"));
+            assertEquals("/api/public/listening/samples/sample-red-guofeng-v1.mp3", response.getHeader("Location"));
+            assertTrue(subject.destination(FILE, method, false).orElseThrow().toString().startsWith("https://"));
             assertNull(chain.getRequest());
         }
         verify(client).generatePresignedUrl(eq("private-bucket"), eq(KEY), eq(Date.from(CLOCK.instant().plusSeconds(3600))), eq(HttpMethod.GET));
@@ -177,7 +178,8 @@ class RecommendationOssRedirectTest {
         var req = new MockHttpServletRequest("GET",FILE); req.setServletPath(FILE);
         var res = new MockHttpServletResponse(); var chain = new MockFilterChain();
         new RecommendationOssFilter(enabled).doFilter(req,res,chain);
-        assertSame(req,chain.getRequest());
-        assertNull(res.getHeader("Location"));
+        assertNull(chain.getRequest());
+        assertEquals(302,res.getStatus());
+        assertEquals("/api/public/listening/samples/sample-red-guofeng-v1.mp3",res.getHeader("Location"));
     }
 }

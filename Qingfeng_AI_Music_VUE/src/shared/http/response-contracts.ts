@@ -109,6 +109,7 @@ const quickCreation=(v:unknown)=>obj(v)&&text(v.id)&&text(v.workId)&&['QUEUED','
 export const emptyResponseAllowed=(path:string,method:string)=>method==='DELETE'&&/^app\/artist-albums\/[\w-]+(?:\?version=\d+)?$/.test(path)||method==='DELETE'&&/^app\/works\/[^/]+\/shares(?:\/[^/]+)?$/.test(path)||method==='POST'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/retry-archive$/.test(path)||/^public\/discover\/songs\/[^/]+\/\d+\/play$/.test(path))||method==='GET'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/music-settings$/.test(path)||/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path))
 /** 校验应用实际依赖的字段。HTTP 200只代表传输成功，不代表业务结果完整。 */
 export function validResponse(path:string,method:string,value:unknown,httpStatus?:number):boolean{
+ if(path==='public/listening/status')return obj(value)&&typeof value.authenticated==='boolean'&&value.previewSeconds===30&&str(value.cdnOrigin)
  if(path==='public/summit/status'||path==='app/summit/check-in')
   return obj(value)&&typeof value.open==='boolean'&&typeof value.qualified==='boolean'
     &&typeof value.awaitingLogin==='boolean'&&typeof value.signedIn==='boolean'
@@ -202,6 +203,17 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/^app\/song-listening\/[A-Za-z0-9_-]{43}\/story$/.test(path))return ['GET','PUT'].includes(method)&&obj(value)&&str(value.text)
  if(path==='app/hot-songs/reactions')return method==='GET'&&obj(value)&&list(value.liked,text)&&list(value.favorited,text)
  if(/^app\/hot-songs\/[^/]+\/(?:like|favorite)$/.test(path))return ['POST','DELETE'].includes(method)&&obj(value)&&hotStat(value.stat)&&typeof value.liked==='boolean'&&typeof value.favorited==='boolean'
+ if(path==='app/membership/bills')return method==='GET'&&obj(value)&&typeof value.hasMore==='boolean'&&list(value.items,b=>obj(b)&&text(b.id)&&text(b.kind)&&text(b.plan)&&num(b.amountMinor)&&num(b.credits)&&text(b.currency)&&text(b.state)&&num(b.refundMinor)&&text(b.createdAt)&&(b.startsAt===null||text(b.startsAt))&&(b.endsAt===null||text(b.endsAt)))
+ if(path==='app/stripe/membership/upgrade/quote') {
+  if(method!=='POST'||!obj(value)||!Number.isSafeInteger(value.amountMinor)||!Number.isSafeInteger(value.baseAmountMinor)||Number(value.amountMinor)<=0||Number(value.baseAmountMinor)<=0)return false
+  if(value.taxIncluded===true)return value.amountMinor===value.baseAmountMinor
+    &&(value.taxMinor===undefined?value.pending===true:Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.taxMinor)<=Number(value.amountMinor))
+  return (value.taxIncluded===undefined||value.taxIncluded===false)
+    &&(value.taxMinor===undefined?value.taxIncluded===false&&value.pending===true&&Number(value.amountMinor)>=Number(value.baseAmountMinor)
+      :Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.amountMinor)===Number(value.baseAmountMinor)+Number(value.taxMinor))
+ }
+ if(path==='app/stripe/membership/pricing/check')return method==='POST'&&obj(value)&&typeof value.available==='boolean'
+ if(/^app\/stripe\/membership\/upgrade\/[^/]+\/cancel$/.test(path))return method==='POST'&&obj(value)&&obj(value.result)&&['CLOSED','PAID','CANCEL_REQUESTED','MANUAL'].includes(String(value.result.state))&&obj(value.membership)&&typeof value.membership.available==='boolean'
  if(path==='app/credits')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&num(value.balance)&&num(value.musicCost)
  if(path==='app/referrals')return method==='GET'&&obj(value)&&text(value.code)
  if(path==='app/referrals/accept')return method==='POST'&&obj(value)&&value.accepted===true

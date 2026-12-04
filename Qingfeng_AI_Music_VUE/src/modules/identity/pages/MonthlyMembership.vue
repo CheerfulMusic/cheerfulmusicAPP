@@ -14,8 +14,10 @@ interface Membership {
   paymentMethods?: MethodOption[]; paymentMethod?: PaymentMethod
   provider?: 'stripe' | 'paypal'
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
+  needsReview?: boolean
+  pricing?: {ready: boolean; needsCheck: boolean; reason: string}
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
-  upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; pendingOffer?: UpgradeOffer}
+  upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; needsReview?: boolean; pendingOffer?: UpgradeOffer; pendingUpgradeId?: string; legacyPending?: boolean; cancelling?: boolean}
 }
 defineProps<{ downloadCost?: number | null }>()
 const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; status?: string; canUpgrade: boolean } | undefined] }>()
@@ -42,6 +44,8 @@ watch(info, value => {
 const upgradeOffer = ref<UpgradeOffer>()
 const upgradeDialog = ref<HTMLDialogElement>()
 const upgradeMessage = ref('')
+const upgradeQuote = ref<{amountMinor: number; baseAmountMinor: number; taxMinor?: number; taxIncluded?: boolean}>()
+const quoting = ref(false)
 const returning = new URLSearchParams(window.location.search).get('membership') === 'return'
 const labels: Record<string, [string, string]> = {
   basic: ['基础', 'Basic'], standard: ['创作', 'Standard'], premium: ['进阶', 'Premium']
@@ -49,6 +53,7 @@ const labels: Record<string, [string, string]> = {
 const states: Record<string, [string, string]> = {
   creating: ['正在准备结账', 'Preparing checkout'], open: ['待付款', 'Awaiting payment'],
   cancel_requested: ['正在核对取消结果', 'Confirming cancellation'],
+  review_required: ['订阅待人工核对', 'Subscription under review'],
   processing: ['正在核对首期付款', 'Verifying payment'], active: ['订阅有效', 'Active'],
   past_due: ['续费待付款', 'Payment overdue'], unpaid: ['续费未付', 'Unpaid'],
   incomplete: ['等待首期付款确认', 'Initial payment pending'], paused: ['订阅暂停', 'Paused']
@@ -77,10 +82,20 @@ function updateMembership(updated: Membership) {
 }
 async function openUpgrade(offer: UpgradeOffer) {
   if (busy.value) return
+  if (info.value?.upgrade?.legacyPending || info.value?.upgrade?.cancelling) return
   upgradeOffer.value = offer
   upgradeMessage.value = ''
+  upgradeQuote.value = undefined
+  quoting.value = true
   await nextTick()
   upgradeDialog.value?.showModal()
+  try {
+    const quote = await requestJson<{amountMinor: number; baseAmountMinor: number; taxMinor?: number; taxIncluded?: boolean}>('app/stripe/membership/upgrade/quote', 'POST',
+      {plan: offer.plan, periodRef: offer.periodRef, fromPlan: offer.fromPlan}, 30000)
+    if (quote.amountMinor !== offer.amountMinor || quote.taxIncluded !== true) throw new Error('Unexpected upgrade total')
+    upgradeQuote.value = quote
+  } catch { upgradeMessage.value = en.value ? 'Unable to confirm the total. Close and try again.' : '暂时无法确认含税实付金额，请关闭后重试。' }
+  finally { quoting.value = false }
 }
 defineExpose({ openUpgrade() {
   const offer=info.value?.upgrade?.pendingOffer || info.value?.upgrade?.offers[0]
@@ -88,11 +103,11 @@ defineExpose({ openUpgrade() {
 } })
 async function confirmUpgrade() {
   const offer = upgradeOffer.value
-  if (!offer || busy.value) return
+  if (!offer || busy.value || quoting.value || !upgradeQuote.value) return
   busy.value = true
   try {
     const result = await requestJson<{state: string; invoiceUrl?: string; expired?: boolean}>('app/stripe/membership/upgrade', 'POST',
-      {plan: offer.plan, periodRef: offer.periodRef, fromPlan: offer.fromPlan}, 30000)
+      {plan: offer.plan, periodRef: offer.periodRef, fromPlan: offer.fromPlan, amountMinor: upgradeQuote.value.amountMinor}, 30000)
     if (result.invoiceUrl) {
       const url = new URL(result.invoiceUrl)
       if (url.origin !== 'https://invoice.stripe.com' || url.username || url.password) throw new Error('Invalid invoice URL')
@@ -117,21 +132,48 @@ async function confirmUpgrade() {
 async function refresh() {
   busy.value = true
   error.value = false
-  try { updateMembership(await requestJson<Membership>('app/stripe/membership')) }
+  try {
+    let current=await requestJson<Membership>('app/stripe/membership')
+    if(current.pricing?.needsCheck) {
+      try { current=await requestJson<Membership>('app/stripe/membership/pricing/check','POST',undefined,30000) }
+      catch { /* Keep the confirmed paid state when a purchase-readiness check is offline. */ }
+    }
+    updateMembership(current)
+  }
   catch { error.value = true; statusConfirmed.value = false }
   finally { busy.value = false; loading.value = false }
 }
 async function subscribe(plan: string) {
   if (busy.value || info.value?.nextPurchaseAt || !methodReady.value) return
+  const selectedMethod=paymentMethod.value
   cancelled.value = false
   busy.value = true
   try {
-    const paypal=paymentMethod.value==='paypal'
+    const paypal=selectedMethod==='paypal'
     const result = await requestJson<{checkoutUrl: string}>(paypal?'app/paypal/membership/checkout':'app/stripe/membership/checkout', 'POST',
-      paypal?{plan}:{ plan, paymentMethod: paymentMethod.value }, 30000)
+      paypal?{plan}:{ plan, paymentMethod: selectedMethod }, 30000)
     window.location.assign(trustedCheckoutUrl(result.checkoutUrl, paypal?'paypal':'stripe'))
-  } catch { await refresh(); error.value = !info.value?.nextPurchaseAt }
+  } catch { await refresh(); error.value = !info.value?.nextPurchaseAt && !(selectedMethod!=='paypal' && info.value?.pricing?.ready===false) }
   finally { busy.value = false }
+}
+async function cancelUpgrade() {
+  const upgrade=info.value?.upgrade
+  if(busy.value || !upgrade?.pendingUpgradeId || !upgrade.pendingOffer) return
+  busy.value=true
+  try {
+    const response=await requestJson<{result:{state:string};membership:Membership}>(
+      `app/stripe/membership/upgrade/${encodeURIComponent(upgrade.pendingUpgradeId)}/cancel`,'POST',
+      {periodRef:upgrade.pendingOffer.periodRef},30000)
+    updateMembership(response.membership)
+    upgradeMessage.value=response.result.state==='CLOSED'
+      ? (en.value?'The unpaid upgrade was cancelled. Refresh to view the new quote.':'原升级订单已取消，刷新后可查看新的升级报价。')
+      :response.result.state==='PAID'
+        ? (en.value?'Payment was confirmed. Your upgraded membership has been retained.':'该订单已付款，升级权益已保留。')
+        :response.result.state==='MANUAL'
+          ? (en.value?'This upgrade needs a payment review. Please contact support.':'该升级订单需要人工核对，请联系客服。')
+          : (en.value?'Cancellation is being verified. Refresh before placing another order.':'取消正在核对，请刷新确认后再下单。')
+  } catch { await refresh();upgradeMessage.value=en.value?'Unable to confirm cancellation. Refresh to check.':'暂时无法确认取消结果，请刷新核对。' }
+  finally { busy.value=false }
 }
 async function cancelCheckout() {
   const id = info.value?.pendingCheckoutId
@@ -186,6 +228,7 @@ onMounted(refresh)
       <p>{{ en ? 'This gift includes membership time only, without credits or automatic renewal.' : '本次仅赠送会员时长，不含积分，不自动续费。' }}</p>
     </div>
     <p v-if="info?.cancelAtEnd">{{ en ? 'Automatic renewal is off.' : '已关闭自动续费。' }}</p>
+    <p v-if="info?.needsReview || info?.upgrade?.needsReview" role="status">{{ en ? 'This payment needs a manual check. Existing paid benefits remain available. Please contact support; do not pay again.' : '该笔付款需要人工核对，已验款的当期权益仍可使用。请联系客服核对，请勿重复付款。' }}</p>
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking your payment.' : '正在核对付款结果。' }}</p>
     <p v-if="cancelled" role="status">{{ en ? 'This unpaid order has been cancelled.' : '该笔待付款订单已取消。' }}</p>
     <template v-if="canSubscribe">
@@ -227,7 +270,7 @@ onMounted(refresh)
           <p class="plan-validity">{{ en ? 'Issued monthly. Valid for the paid period.' : '按月发放 · 当期有效' }}</p>
         </article>
       </div>
-      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD using your authorized payment method. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period. Applicable taxes are itemized at checkout before payment.' : '以美元通过已授权的付款方式按月自动续费，可随时关闭。每期未使用的会员积分在该付费周期结束时清零。适用税费将于付款前在收银台列明。' }}</span></p>
+      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
     </template>
     <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
       <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
@@ -243,15 +286,20 @@ onMounted(refresh)
       <p>{{ en ? 'Pay the tier difference and receive extra credits for this paid period. Your expiry date stays the same.' : '补两档差价，获得本期额外积分，订阅到期日保持不变。' }}</p>
       <div class="membership-actions">
         <button v-for="offer in info?.upgrade?.offers" :key="offer.plan" type="button" :disabled="busy" @click="openUpgrade(offer)">{{ en ? 'Upgrade to ' : '升级' }}{{ label(offer.plan, labels) }}{{ en ? '' : '会员' }} · $ {{ (offer.amountMinor / 100).toFixed(2) }}</button>
-        <button v-if="info?.upgrade?.pendingOffer" type="button" :disabled="busy" @click="openUpgrade(info.upgrade.pendingOffer)">{{ en ? 'Continue upgrade payment' : '继续升级付款' }}</button>
+        <button v-if="info?.upgrade?.pendingOffer && !info.upgrade.legacyPending && !info.upgrade.cancelling" type="button" :disabled="busy" @click="openUpgrade(info.upgrade.pendingOffer)">{{ en ? 'Continue upgrade payment' : '继续升级付款' }}</button>
+        <button v-if="info?.upgrade?.pendingUpgradeId" type="button" data-testid="cancel-upgrade" :disabled="busy" @click="cancelUpgrade">{{ info.upgrade.cancelling ? (en?'Check upgrade cancellation':'核对升级取消结果') : (en?'Cancel unpaid upgrade':'取消升级订单') }}</button>
       </div>
+      <p v-if="info?.upgrade?.legacyPending">{{ en?'This unpaid upgrade uses the previous pricing. Cancel it and review a new tax-inclusive quote.':'该待付款升级订单使用旧报价，请先取消，再查看新的含税报价。' }}</p>
+      <p v-if="info?.upgrade?.cancelling" role="status">{{ en?'Upgrade cancellation is being verified.':'正在核对升级订单的取消结果。' }}</p>
     </section>
     <p v-if="upgradeMessage" role="status">{{ upgradeMessage }}</p>
     <dialog v-if="upgradeOffer" ref="upgradeDialog" class="upgrade-dialog" :aria-label="en ? 'Confirm membership upgrade' : '确认会员升级'" @cancel.prevent="!busy && upgradeDialog?.close()" @close="upgradeOffer = undefined">
       <h2>{{ en ? 'Upgrade to ' : '升级为' }}{{ label(upgradeOffer.plan, labels) }}{{ en ? '' : '会员' }}</h2>
       <div class="upgrade-comparison"><span>{{ label(upgradeOffer.fromPlan, labels) }}</span><span aria-hidden="true">→</span><strong>{{ label(upgradeOffer.plan, labels) }}</strong></div>
       <dl>
-        <div><dt>{{ en ? 'Pay the difference' : '本次补差价' }}</dt><dd>$ {{ (upgradeOffer.amountMinor / 100).toFixed(2) }}</dd></div>
+        <div><dt>{{ en ? 'Difference (tax included)' : '本次补差价（含税）' }}</dt><dd>$ {{ (upgradeOffer.amountMinor / 100).toFixed(2) }}</dd></div>
+        <div v-if="upgradeQuote?.taxMinor != null"><dt>{{ en ? 'Included tax' : '其中税额（已包含）' }}</dt><dd>$ {{ (upgradeQuote.taxMinor / 100).toFixed(2) }}</dd></div>
+        <div v-if="upgradeQuote"><dt>{{ en ? 'Total due today' : '本次实际支付' }}</dt><dd>$ {{ (upgradeQuote.amountMinor / 100).toFixed(2) }}</dd></div>
         <div><dt>{{ en ? 'Extra credits this period' : '本期额外获得' }}</dt><dd>{{ upgradeOffer.credits }} {{ en ? 'credits' : '积分' }}</dd></div>
         <div><dt>{{ en ? 'Expiry date stays the same' : '订阅到期日保持不变' }}</dt><dd>{{ new Date(upgradeOffer.endsAt).toLocaleDateString(en ? 'en-US' : 'zh-CN') }}</dd></div>
         <div v-if="!info?.cancelAtEnd"><dt>{{ en ? 'Next monthly renewal' : '下期按月自动续费' }}</dt><dd>$ {{ (upgradeOffer.monthlyMinor / 100).toFixed(2) }} / {{ en ? 'month' : '月' }}</dd></div>
@@ -260,9 +308,11 @@ onMounted(refresh)
       </dl>
       <p>{{ en ? 'Unused upgrade credits expire with the current paid period.' : '升级补发积分仅本期有效，到期未使用自动清零。' }}</p>
       <p v-if="upgradeMessage" role="status">{{ upgradeMessage }}</p>
-      <div class="membership-actions"><button type="button" :disabled="busy" @click="upgradeDialog?.close()">{{ en ? 'Not now' : '暂不升级' }}</button><button type="button" class="upgrade-pay" :disabled="busy" @click="confirmUpgrade">{{ en ? 'Pay $' : '支付 $' }}{{ (upgradeOffer.amountMinor / 100).toFixed(2) }}{{ en ? ' and upgrade' : ' 并升级' }}</button></div>
+      <p v-if="quoting" role="status">{{ en ? 'Confirming total including tax…' : '正在核对含税实付金额…' }}</p>
+      <div class="membership-actions"><button type="button" :disabled="busy || quoting" @click="upgradeDialog?.close()">{{ en ? 'Not now' : '暂不升级' }}</button><button type="button" class="upgrade-pay" :disabled="busy || quoting || !upgradeQuote" @click="confirmUpgrade">{{ en ? 'Pay $' : '支付 $' }}{{ ((upgradeQuote?.amountMinor ?? upgradeOffer.amountMinor) / 100).toFixed(2) }}{{ en ? ' and upgrade' : ' 并升级' }}</button></div>
     </dialog>
     <p v-if="!loading && !error && !info?.available && !info?.status && !info?.paidUntil && !info?.gift" class="membership-unavailable">{{ en ? 'Monthly subscriptions are currently unavailable. You can refresh to check again.' : '月会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
+    <p v-if="!loading && info?.pricing?.ready===false && info.provider!=='paypal'" role="status" data-testid="pricing-unavailable">{{ en ? 'Card and Apple Pay subscriptions are temporarily unavailable. Choose another available payment method or refresh later.' : '银行卡及 Apple Pay 订阅暂未开放，请选择其他已开放的付款方式，或稍后刷新。' }}</p>
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
     <div v-if="returning || info?.status || info?.gift || error" class="membership-actions">
       <button v-if="info?.pendingCheckoutId" type="button" :disabled="busy" @click="cancelCheckout">{{ info.status === 'cancel_requested' ? (en ? 'Check cancellation' : '核对取消结果') : (en ? 'Cancel order' : '取消订单') }}</button>

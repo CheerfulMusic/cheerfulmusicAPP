@@ -532,6 +532,7 @@ it.each(['zh-CN','en'])('uses ten discrete $13 steps and confirms credits and ex
   expect(input.type).toBe('range')
   expect([input.min,input.max,input.step,input.value]).toEqual(['1','10','1','1'])
   expect(root.querySelector('.summary-total')?.textContent).toContain('$13.00')
+  expect(root.querySelector('[data-testid="inclusive-price-notice"]')?.textContent).toContain(language==='en'?'The displayed price is your total payment':'页面标价即实付总额')
   expect(root.querySelector('.pack-expiry-notice')?.textContent).toContain(language==='en'?'do not roll over':'不结转至下一订阅周期')
   for(const [unit,amount,credits] of [['3','39.00','300'],['10','130.00','1000'],['2','26.00','200']]) {
     input.value=unit!;input.dispatchEvent(new Event('input'));await nextTick()

@@ -32,6 +32,16 @@ import static org.mockito.ArgumentMatchers.*;
 
 class StorageBoundaryTest {
     @TempDir Path root;
+    @Test void previewCloseAbortsTheOssResponseInsteadOfDrainingTheWholeOriginal()throws Exception{
+        OSS client=mock(OSS.class);var object=mock(OSSObject.class);
+        when(object.getObjectContent()).thenReturn(new ByteArrayInputStream(new byte[100]));
+        String key="11111111-1111-4111-8111-111111111111.mp3";
+        when(client.getObject("bucket","qingfeng/audio/"+key)).thenReturn(object);
+        var cloud=new OssMediaFileStore(client,"bucket","qingfeng/audio/",new LocalMediaFileStore(root));
+        var routing=new RoutingMediaFileStore(new LocalMediaFileStore(root.resolve("local")),cloud,true);
+        var input=routing.openForPreview("oss:"+key);input.read();input.close();input.close();
+        verify(object,times(1)).forcedClose();verify(object,never()).close();
+    }
     byte[] wav(){var b=ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN);b.put("RIFF".getBytes()).putInt(40).put("WAVEfmt ".getBytes()).putInt(16).putShort((short)1).putShort((short)1).putInt(8000).putInt(16000).putShort((short)2).putShort((short)16).put("data".getBytes()).putInt(4).putInt(0);return b.array();}
     @Test void unlockProbeRequestsOnlyOneByteFromTheCloudOverHttp()throws Exception{
         List<String> ranges=new ArrayList<>();

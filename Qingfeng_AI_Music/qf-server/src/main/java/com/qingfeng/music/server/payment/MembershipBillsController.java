@@ -1,0 +1,77 @@
+package com.qingfeng.music.server.payment;
+
+import com.qingfeng.music.server.security.CreatorPrincipal;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.ObjectMapper;
+
+/** Local verified billing history, never performs provider writes or grants credits. */
+@RestController @Profile({"mysql","test"})
+final class MembershipBillsController {
+    private final JdbcTemplate db;
+    private final ObjectMapper json=new ObjectMapper();
+    MembershipBillsController(JdbcTemplate db){this.db=db;}
+    record Bill(String id,String kind,String plan,long amountMinor,long credits,String currency,String state,
+                Instant startsAt,Instant endsAt,Instant createdAt,long refundMinor) {}
+    record Page(List<Bill> items,boolean hasMore) {}
+    @GetMapping("/api/app/membership/bills")
+    Page list(@AuthenticationPrincipal CreatorPrincipal principal,@RequestParam(defaultValue="0") int page) {
+        if(principal==null||principal.id()==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if(page<0||page>1000)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        String owner=principal.id();
+        if(!installed("membership_period"))return new Page(List.of(),false);
+        var queries=new ArrayList<String>();var args=new ArrayList<Object>();
+        boolean stripe=installed("stripe_membership_payment"),paypal=installed("paypal_membership_payment");
+        queries.add("""
+            SELECT p.invoice_ref id,CASE WHEN EXISTS(SELECT 1 FROM membership_period prior
+              WHERE prior.owner_id=p.owner_id AND prior.subscription_ref=p.subscription_ref AND prior.starts_at<p.starts_at)
+              THEN 'RENEWAL' ELSE 'SUBSCRIPTION' END kind,p.plan_code plan,p.price_minor amount,p.monthly_credits credits,
+              p.currency,p.starts_at,p.ends_at,p.starts_at created_at,
+            """+(stripe?"CASE WHEN f.review_required=TRUE THEN 'REVIEW' WHEN f.unfunded=TRUE THEN 'REFUNDED' WHEN f.refund_minor>0 THEN 'PARTIAL_REFUND' ":"CASE ")+
+            (paypal?"WHEN pp.unfunded=TRUE THEN 'REFUNDED' ":"")+(!stripe&&!paypal?"WHEN 1=0 THEN 'REVIEW' ":"")+"ELSE 'PAID' END state,"+(stripe?"COALESCE(f.refund_minor,0)":"0")+" refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag "+
+            "FROM membership_period p "+(stripe?"LEFT JOIN stripe_membership_payment f ON f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id ":"")+
+            (paypal?"LEFT JOIN paypal_membership_payment pp ON pp.invoice_ref=p.invoice_ref AND pp.owner_id=p.owner_id ":"")+"WHERE p.owner_id=?");
+        args.add(owner);
+        if(installed("stripe_membership_upgrade")) {
+            boolean gross=Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->{try(var r=c.getMetaData().getColumns(c.getCatalog(),null,"stripe_membership_upgrade","total_minor")){return r.next();}}));
+            boolean summary=column("stripe_membership_upgrade","review_required");
+            queries.add("SELECT id,'UPGRADE' kind,to_plan plan,"+(gross?"COALESCE(total_minor,to_minor-from_minor)":"to_minor-from_minor")+" amount,to_credits-from_credits credits,'USD' currency,starts_at,ends_at,created_at,state,0 refund_minor,financial_evidence,"+(summary?"review_required review_flag,unfunded unfunded_flag":"NULL review_flag,NULL unfunded_flag")+" FROM stripe_membership_upgrade WHERE owner_id=?");args.add(owner);
+        }
+        if(installed("stripe_membership_invoice")) {
+            queries.add("SELECT CONCAT(f.merchant,':',f.environment,':',f.invoice_id) id,CASE WHEN EXISTS(SELECT 1 FROM membership_period prior WHERE prior.owner_id=f.owner_id AND prior.subscription_ref=CONCAT(f.merchant,':',f.environment,':',f.subscription_id)) THEN 'RENEWAL' ELSE 'SUBSCRIPTION' END kind,f.plan_code plan,f.amount_minor amount,f.monthly_credits credits,f.currency,f.starts_at,f.ends_at,f.provider_created_at created_at,f.state,0 refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag FROM stripe_membership_invoice f WHERE f.owner_id=? AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=f.owner_id AND p.invoice_ref=CONCAT(f.merchant,':',f.environment,':',f.invoice_id))");args.add(owner);
+        }
+        for(String table:List.of("stripe_membership_checkout","paypal_membership_checkout")) if(installed(table)) {
+            boolean pp=table.startsWith("paypal");
+            queries.add("SELECT c.id,'SUBSCRIPTION' kind,c.plan_code plan,c.price_minor amount,c.monthly_credits credits,'USD' currency,NULL starts_at,NULL ends_at,c.created_at,"+
+                (pp?"c.state":"c.status")+" state,0 refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag FROM "+table+" c WHERE c.owner_id=? AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=c.owner_id AND p.subscription_ref=CONCAT("+(pp?"'paypal:',":"")+"c.merchant,':',c.environment,':',c.subscription_id))"+
+                (!pp&&installed("stripe_membership_invoice")?" AND NOT EXISTS(SELECT 1 FROM stripe_membership_invoice f WHERE f.owner_id=c.owner_id AND f.subscription_id=c.subscription_id AND f.merchant=c.merchant AND f.environment=c.environment)":""));args.add(owner);
+        }
+        args.add(21);args.add(page*20);
+        var rows=db.query("SELECT * FROM ("+String.join(" UNION ALL ",queries)+") bills ORDER BY created_at DESC,id LIMIT ? OFFSET ?",(r,n)->{
+            String state=r.getString("state");long refund=r.getLong("refund_minor");
+            String evidence=r.getString("financial_evidence");
+            if(evidence!=null) {
+                var facts=json.readValue(evidence,StripeMembershipFunds.Evidence.class);
+                refund=facts.refunds().values().stream().mapToLong(Long::longValue).sum();
+                Boolean review=r.getObject("review_flag",Boolean.class),unfunded=r.getObject("unfunded_flag",Boolean.class);
+                boolean lost=facts.loss()!=null||!facts.fullRefundBasis().isEmpty();
+                boolean unresolved=facts.disputes().size()>1||facts.disputes().values().stream().anyMatch(value->!Set.of("won","warning_closed").contains(value.split(":",2)[0]));
+                if(Boolean.TRUE.equals(unfunded)||unfunded==null&&lost)state="REFUNDED";
+                else if(Boolean.TRUE.equals(review)||review==null&&(!facts.refundsForReview().isEmpty()||unresolved||refund>0&&refund<r.getLong("amount")))state="REVIEW";
+                else if(refund>0)state="PARTIAL_REFUND";
+            }
+            var start=r.getTimestamp("starts_at");var end=r.getTimestamp("ends_at");
+            return new Bill(r.getString("id"),r.getString("kind"),r.getString("plan"),r.getLong("amount"),r.getLong("credits"),r.getString("currency"),state,
+                start==null?null:start.toInstant(),end==null?null:end.toInstant(),r.getTimestamp("created_at").toInstant(),refund);
+        },args.toArray());
+        return new Page(rows.stream().limit(20).toList(),rows.size()>20);
+    }
+    private boolean installed(String table){return MembershipChannelReservations.installed(db,table);}
+    private boolean column(String table,String name){return Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->{try(var r=c.getMetaData().getColumns(c.getCatalog(),null,table,name)){return r.next();}}));}
+}

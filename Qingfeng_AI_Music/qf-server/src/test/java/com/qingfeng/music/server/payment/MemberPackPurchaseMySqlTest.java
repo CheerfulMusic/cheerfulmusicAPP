@@ -67,6 +67,10 @@ class MemberPackPurchaseMySqlTest {
             }
         };
         Flyway.configure().dataSource(source).locations("classpath:db/migration").target(version).load().migrate();
+        // Exercise the additive request journal together with historical credit/pack schemas.
+        if(Integer.parseInt(version)>=70 && Integer.parseInt(version)<81)
+            new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/migration/V81__stripe_checkout_requests.sql")).execute(source);
         db=new JdbcTemplate(source);
         tx=new TransactionTemplate(new JdbcTransactionManager(source));
         db.update("UPDATE p0_credit_cutover_state SET status='ACTIVE',activated_at=CURRENT_TIMESTAMP,evidence='isolated new schema' WHERE id=1 AND status='PREPARING'");
@@ -378,7 +382,7 @@ class MemberPackPurchaseMySqlTest {
         var stripe=stripe(gateway);
         // This interruption leaves the durable reservation without a provider session.
         doThrow(new IllegalStateException("interrupted before Checkout")).when(gateway)
-            .createPackSession(anyString(),anyString(),any(),anyString(),anyString(),anyString(),anyLong());
+            .frozenCheckout(eq(StripeCheckoutRequests.PACK),anyString(),any());
         assertThrows(IllegalStateException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one"));
         String id=db.queryForObject("SELECT id FROM payment_order",String.class);
         var page=json.createObjectNode().put("object","list").put("has_more",false);
@@ -411,7 +415,7 @@ class MemberPackPurchaseMySqlTest {
         doAnswer(call->{
             call.callRealMethod();
             throw new IllegalStateException("lost provider response");
-        }).when(gateway).createPackSession(anyString(),anyString(),any(),anyString(),anyString(),anyString(),anyLong());
+        }).when(gateway).frozenCheckout(eq(StripeCheckoutRequests.PACK),anyString(),any());
         assertThrows(IllegalStateException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one"));
         String id=db.queryForObject("SELECT id FROM payment_order",String.class);
         var session=sessions.values().iterator().next();

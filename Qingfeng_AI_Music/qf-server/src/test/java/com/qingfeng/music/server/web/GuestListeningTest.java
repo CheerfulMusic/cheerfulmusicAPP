@@ -34,6 +34,37 @@ class GuestListeningTest {
         assertEquals(0, process.waitFor()); return Double.parseDouble(result);
     }
     @AfterEach void clearRequest() { RequestContextHolder.resetRequestAttributes(); }
+    @Test void firstPreviewStopsReadingTheOriginalAfterTheDecoderHasEnoughAudio() throws Exception {
+        Path original=sine(180);var bytes=new java.util.concurrent.atomic.AtomicLong();
+        var source=new com.qingfeng.music.media.api.MediaApi.Source(){
+            public java.io.InputStream open(){throw new AssertionError("Use the non-draining preview stream");}
+            public java.io.InputStream openForPreview()throws java.io.IOException{
+                return new java.io.FilterInputStream(Files.newInputStream(original)){
+                    public int read(byte[] b,int off,int length)throws java.io.IOException{int n=super.read(b,off,length);if(n>0)bytes.addAndGet(n);return n;}
+                };
+            }
+        };
+        try(var previews=new GuestAudioPreviews(root.resolve("streamed"),ffmpeg(),null,"",cdn)){
+            long start=System.nanoTime();
+            var response=previews.response("large",new Content(Files.size(original),"audio/wav","large.wav",source),null);
+            assertEquals(200,response.getStatusCode().value());
+            assertTrue(bytes.get()<Files.size(original)/3,"Preview must not download the complete recording");
+            Path clip=root.resolve("streamed.mp3");try(var input=response.getBody().getInputStream()){Files.copy(input,clip);}
+            assertTrue(duration(clip)>29&&duration(clip)<=30);
+            System.out.println("LISTENING_STREAM_COLD_MS="+(System.nanoTime()-start)/1_000_000+" INPUT_BYTES="+bytes.get()+" ORIGINAL_BYTES="+Files.size(original));
+        }
+    }
+    @Test void alreadyPreparedCloudClipsSkipRepeatedMetadataReadsAndNeverOpenTheOriginal() {
+        var client=mock(com.aliyun.oss.OSS.class);when(client.doesObjectExist(anyString(),anyString())).thenReturn(true);
+        var signer=new MediaCdnSigner(true,"https://cdn.example.test","key","",600,"0","qingfeng/audio/","");
+        var content=new Content(100,"audio/mpeg","11111111-1111-4111-8111-111111111111.mp3",()->{throw new AssertionError("Do not download ready clips");});
+        try(var previews=new GuestAudioPreviews(root,ffmpeg(),client,"bucket",signer)){
+            assertEquals(302,previews.response("discover",content,null).getStatusCode().value());
+            assertEquals(302,previews.response("share",content,"bytes=0-16").getStatusCode().value());
+            verify(client,times(1)).doesObjectExist(eq("bucket"),anyString());
+            verifyNoMoreInteractions(client);
+        }
+    }
 
     @Test void derivativeIsActuallyUnderThirtySecondsAndRangesCannotReadTheOriginal() throws Exception {
         Path original = sine(45); var reads = new AtomicInteger();

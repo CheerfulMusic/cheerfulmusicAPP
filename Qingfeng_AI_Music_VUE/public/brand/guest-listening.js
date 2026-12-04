@@ -1,11 +1,29 @@
 (() => {
   const english = document.documentElement.lang.startsWith('en')
-  let signedIn = false
-  for (const path of ['/api/public/auth/google/status', '/api/public/auth/logto/status']) {
-    fetch(path, { credentials: 'same-origin', cache: 'no-store' }).then(r => r.ok ? r.json() : {}).then(result => {
-      if (result.authenticated === true) { signedIn = true; for (const audio of document.querySelectorAll('audio')) restore(audio) }
-    }).catch(() => {})
+  let signedIn = null
+  function identify() {
+    return fetch('/api/public/listening/status', { credentials: 'same-origin', cache: 'no-store' })
+      .then(r => { if (!r.ok) throw new Error('Listening status unavailable'); return r.json() }).then(result => {
+        if (typeof result.authenticated !== 'boolean') throw new Error('Invalid listening status')
+        const previous = signedIn
+        signedIn = result.authenticated
+        for (const audio of document.querySelectorAll('audio')) {
+          if (previous !== null && previous !== signedIn) {
+            const source = audio.getAttribute('src'), position = signedIn ? Math.min(30, audio.currentTime) : 0
+            audio.pause(); audio.removeAttribute('src'); audio.load()
+            delete audio.dataset.previewLocked; delete audio.dataset.previewResumeTime
+            if (source) {
+              audio.addEventListener('loadedmetadata', () => { if (signedIn) audio.currentTime = Math.min(position, audio.duration) }, { once: true })
+              audio.setAttribute('src', source)
+            }
+          }
+          if (signedIn) restore(audio)
+          else if (audio.currentTime >= 29.8 && audio.ended) show(audio)
+        }
+      }).catch(() => {})
   }
+  void identify()
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void identify() })
   const dialog = document.createElement('dialog')
   dialog.setAttribute('aria-label', english ? 'Sign in to continue' : '登录后继续听歌')
   dialog.className = 'guest-listening-dialog'
@@ -20,7 +38,7 @@
   close.onclick = () => dialog.close()
   dialog.append(title, message, login, close); document.body.append(dialog)
   function show(audio) {
-    if (signedIn) return
+    if (signedIn !== false) return
     audio.pause(); audio.loop = false
     if (audio.dataset.previewLocked !== 'true') audio.dataset.previewResumeTime = String(Math.min(30, audio.currentTime))
     audio.dataset.previewLocked = 'true'
@@ -35,16 +53,21 @@
     }
   }
   document.getElementById('repeat')?.addEventListener('click', event => {
-    if (!signedIn) { event.stopImmediatePropagation(); event.currentTarget.setAttribute('aria-pressed', 'false') }
+    if (signedIn !== true) { event.stopImmediatePropagation(); event.currentTarget.setAttribute('aria-pressed', 'false') }
   }, true)
   for (const audio of document.querySelectorAll('audio')) {
     let source = audio.getAttribute('src')
     audio.addEventListener('loadstart', () => { if (source !== audio.getAttribute('src')) { source = audio.getAttribute('src'); delete audio.dataset.previewLocked; delete audio.dataset.previewResumeTime } })
-    audio.addEventListener('timeupdate', () => { if (!signedIn) { audio.loop = false; if (audio.currentTime >= 30) show(audio) } })
-    audio.addEventListener('seeking', () => { if (!signedIn && audio.currentTime >= 30) { audio.currentTime = Math.min(30, audio.duration || 30); show(audio) } })
+    audio.addEventListener('timeupdate', () => { if (signedIn === false) { audio.loop = false; if (audio.currentTime >= 30) show(audio) } })
+    audio.addEventListener('seeking', () => { if (signedIn === false && audio.currentTime >= 30) { audio.currentTime = Math.min(30, audio.duration || 30); show(audio) } })
     // Registered before the community queue handler; do not advance past a preview boundary.
-    audio.addEventListener('ended', event => { if (!signedIn && audio.duration >= 29.8) { event.stopImmediatePropagation(); show(audio) } })
-    audio.addEventListener('play', () => { if (!signedIn && audio.dataset.previewLocked === 'true') show(audio) })
+    audio.addEventListener('ended', event => {
+      if (signedIn !== true && audio.duration >= 29.8 && (signedIn === false || audio.duration <= 30)) {
+        event.stopImmediatePropagation(); show(audio)
+        if (signedIn === null) void identify()
+      }
+    })
+    audio.addEventListener('play', () => { if (signedIn === false && audio.dataset.previewLocked === 'true') show(audio) })
     audio.addEventListener('loadedmetadata', () => restore(audio))
   }
 })()

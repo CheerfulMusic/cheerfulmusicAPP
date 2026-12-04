@@ -9,6 +9,42 @@ vi.mock('../src/shared/http/api-client', () => ({ requestJson: vi.fn() }))
 const request = vi.mocked(requestJson)
 const settle = async () => { await Promise.resolve(); await nextTick() }
 beforeEach(() => setLocale('zh-CN'))
+
+it('checks price readiness and shows a disabled card channel without losing the paid membership',async()=>{
+  const current={available:false,plan:'basic',paidUntil:'2027-01-03T00:00:00Z',
+    pricing:{ready:false,needsCheck:true,reason:'PRICING_UNCONFIRMED'},paymentMethods:[{id:'card',enabled:false}]}
+  request.mockResolvedValueOnce(current).mockResolvedValueOnce({...current,pricing:{ready:false,needsCheck:false,reason:'PRICING_UNAVAILABLE'}})
+  const state=vi.fn(),root=document.createElement('div'),app=createApp(MonthlyMembership,{onState:state})
+  app.mount(root);await settle();await settle()
+  expect(request.mock.calls).toEqual([['app/stripe/membership'],['app/stripe/membership/pricing/check','POST',undefined,30000]])
+  expect(root.querySelector('[data-testid="pricing-unavailable"]')?.textContent).toContain('银行卡及 Apple Pay 订阅暂未开放')
+  expect(state).toHaveBeenLastCalledWith(expect.objectContaining({paidUntil:current.paidUntil,planLabel:'基础'}))
+  app.unmount()
+})
+
+it.each(['CLOSED','CANCEL_REQUESTED','PAID'] as const)('cancels a saved legacy upgrade once and handles %s safely',async result=>{
+  const offer={plan:'standard',amountMinor:1920,credits:200,monthlyMinor:2590,monthlyCredits:300,
+    periodRef:'paid-period',fromPlan:'basic',endsAt:'2027-01-03T00:00:00Z'}
+  const current={available:true,plan:'basic',paidUntil:offer.endsAt,upgrade:{available:true,offers:[],pending:true,
+    pendingUpgradeId:'55555555-5555-4555-8555-555555555555',legacyPending:true,pendingOffer:offer}}
+  request.mockResolvedValueOnce(current)
+  let finish!:(value:unknown)=>void
+  request.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  expect(root.textContent).toContain('使用旧报价')
+  expect(root.textContent).not.toContain('继续升级付款')
+  root.querySelector<HTMLButtonElement>('[data-testid="cancel-upgrade"]')!.click()
+  root.querySelector<HTMLButtonElement>('[data-testid="cancel-upgrade"]')!.click();await settle()
+  expect(request.mock.calls.filter(c=>String(c[0]).endsWith('/cancel'))).toHaveLength(1)
+  finish({result:{state:result},membership:result==='CANCEL_REQUESTED'
+    ? {...current,upgrade:{...current.upgrade,cancelling:true}}
+    : {...current,plan:result==='PAID'?'standard':'basic',upgrade:{available:true,offers:[],pending:false}}})
+  await settle();await settle()
+  expect(root.textContent).toContain(result==='CLOSED'?'原升级订单已取消':result==='PAID'?'升级权益已保留':'取消正在核对')
+  expect(!!root.querySelector('[data-testid="cancel-upgrade"]')).toBe(result==='CANCEL_REQUESTED')
+  app.unmount()
+})
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
 
 it.each(['paypal','apple_pay'] as const)('submits the selected %s subscription method once and shows the wallet guidance', async method => {
@@ -79,6 +115,7 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
   const offer = {plan:'standard',amountMinor:1600,credits:200,monthlyMinor:2590,monthlyCredits:300,
     periodRef:'invoice-current',fromPlan:'basic',endsAt:'2027-01-03T00:00:00Z'}
   request.mockResolvedValueOnce({available:true,plan:'basic',paidUntil:offer.endsAt,upgrade:{available:true,offers:[offer],pending:false}})
+  request.mockResolvedValueOnce({amountMinor:1600,baseAmountMinor:1600,taxMinor:267,taxIncluded:true})
   let finish!: (value: unknown) => void
   request.mockImplementationOnce(() => new Promise(resolve => { finish=resolve }))
   request.mockResolvedValueOnce({available:true,plan:'standard',paidUntil:offer.endsAt,upgrade:{available:true,offers:[],pending:false}})
@@ -92,11 +129,13 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
     expect(root.querySelector('dialog')?.textContent).toContain('16.00')
     expect(root.querySelector('dialog')?.textContent).toContain('200')
     expect(root.querySelector('dialog')?.textContent).toContain('25.90')
+    await settle(); await settle()
+    expect(root.querySelector('dialog')?.textContent).toContain('其中税额（已包含）')
     const pay=root.querySelector<HTMLButtonElement>('.upgrade-pay')!
     pay.click();pay.click()
     await settle()
     expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/upgrade')).toEqual([
-      ['app/stripe/membership/upgrade','POST',{plan:'standard',periodRef:'invoice-current',fromPlan:'basic'},30000],
+      ['app/stripe/membership/upgrade','POST',{plan:'standard',periodRef:'invoice-current',fromPlan:'basic',amountMinor:1600},30000],
     ])
     finish({state:'PAID'})
     await Promise.resolve();await settle();await settle()
@@ -108,6 +147,26 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
     else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal
     if(close) Object.defineProperty(HTMLDialogElement.prototype,'close',close)
     else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close
+  }
+})
+
+it('does not enable a new upgrade payment for an older server quote without an inclusive policy',async()=>{
+  const previous=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'showModal')
+  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.open=true}})
+  const offer={plan:'standard',amountMinor:1600,credits:200,monthlyMinor:2590,monthlyCredits:300,
+    periodRef:'period',fromPlan:'basic',endsAt:'2027-01-03T00:00:00Z'}
+  request.mockResolvedValueOnce({available:true,plan:'basic',paidUntil:offer.endsAt,upgrade:{available:true,offers:[offer],pending:false}})
+    .mockResolvedValueOnce({amountMinor:1600,baseAmountMinor:1600,taxMinor:0})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  try {
+    app.mount(root);await settle();root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click()
+    await settle();await settle()
+    expect(root.querySelector<HTMLButtonElement>('.upgrade-pay')?.disabled).toBe(true)
+    expect(request.mock.calls.some(c=>c[0]==='app/stripe/membership/upgrade')).toBe(false)
+  } finally {
+    app.unmount()
+    if(previous)Object.defineProperty(HTMLDialogElement.prototype,'showModal',previous)
+    else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal
   }
 })
 
@@ -132,6 +191,8 @@ it('shows the quoted monthly plans with actual member permissions and download c
   }
   expect(root.textContent).toContain('按月自动续费')
   expect(root.textContent).toContain('付费周期结束时清零')
+  expect(root.textContent).toContain('已含适用税费')
+  expect(root.textContent).toContain('支付渠道手续费由我们承担')
   expect(root.textContent).not.toContain('购买 1 年')
   expect(request.mock.calls).toEqual([['app/stripe/membership']])
   app.unmount()

@@ -7,6 +7,7 @@ import { logtoState } from '../../../shared/identity/logto-state'
 import { t, locale } from '../../../shared/i18n'
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
+import MembershipBills from './MembershipBills.vue'
 import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { canCapturePaypal, paypalReturn } from '../model/paypal-return'
 import { isPendingOrder, mergeOrderHistory, orderAmount, trustedCheckoutUrl, type Order } from '../model/order-history'
@@ -312,6 +313,7 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
       <div v-if="!ordersOnly && credits && (signedIn || credits.enabled)" class="balance"><span>{{ t('可用积分') }}</span><strong>{{ credits.balance }}</strong><small v-if="credits.enabled && !balanceOnly">{{ t('每次歌曲生成消耗 {count} 积分', {count: credits.musicCost}) }}</small></div>
       <p v-if="orderNotice" class="subtle" role="status">{{ t(orderNotice) }}</p>
       <p v-if="balanceUnavailable" class="subtle" role="status">{{ t('暂时无法读取积分信息，请稍后重试。') }}</p>
+      <MembershipBills v-if="signedIn && !balanceOnly && !isPreview" :key="orderOwner" />
       <component :is="ordersOnly ? 'div' : 'details'" v-if="signedIn && !balanceOnly" :class="{ history: !ordersOnly }">
         <summary v-if="!ordersOnly">{{ t('我的订单') }}</summary>
         <p v-if="!ordersOnly" class="history-help">{{ t('待付款订单可继续支付或申请取消；是否可取消由服务端核对付款状态。') }}</p>

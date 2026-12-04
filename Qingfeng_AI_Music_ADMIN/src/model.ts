@@ -94,7 +94,11 @@ export type MembershipFinanceCase = {
   disputes: { id: string; status: string; amountMinor: number }[]
 }
 export type MembershipFinancePage = { items: MembershipFinanceCase[]; hasMore: boolean }
+export type MembershipRecoveryCase = { kind: string; id: string; provider: string; eventType: string; fingerprint: string; revision: number; owner: string; state: string; createdAt: string }
+export type MembershipRecoveryRequest = Pick<MembershipRecoveryCase, 'kind' | 'id' | 'eventType' | 'fingerprint' | 'revision'> & { remoteId: string; note: string }
 export interface MembershipFinanceClient {
+  recovery?(kind: string, page: number): Promise<{items: MembershipRecoveryCase[]; hasMore: boolean}>
+  recover?(body: MembershipRecoveryRequest): Promise<void>
   list(page: number, reviewed: boolean): Promise<MembershipFinancePage>
   history(invoice: string): Promise<MembershipFinanceReview[]>
   review(invoice: string, revision: number, note: string): Promise<void>

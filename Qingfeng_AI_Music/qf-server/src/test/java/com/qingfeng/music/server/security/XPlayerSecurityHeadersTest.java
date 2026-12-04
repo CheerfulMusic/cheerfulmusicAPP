@@ -37,6 +37,18 @@ class XPlayerSecurityHeadersTest {
         assertDenied(headers(forwarded, 200, "text/html"));
     }
 
+    @Test void onlyTheConfiguredHttpsCdnMaySupplyEmbeddedAudio() {
+        var request=new MockHttpServletRequest("GET",PLAYER);
+        var allowed=new MockHttpServletResponse();allowed.setContentType("text/html");
+        WebSecurityConfiguration.writeFrameProtection(request,allowed,"https://media.example.test");
+        assertTrue(allowed.getHeader(POLICY).contains("media-src 'self' https://media.example.test;"));
+        for(String value:List.of("http://media.example.test","https://user@media.example.test","https://media.example.test/; media-src *")){
+            var rejected=new MockHttpServletResponse();rejected.setContentType("text/html");
+            WebSecurityConfiguration.writeFrameProtection(request,rejected,value);
+            assertFalse(rejected.getHeader(POLICY).contains("media-src 'self' https:"));
+        }
+    }
+
     @Test void missingExpiredAndErrorResponsesCannotBeFramed() {
         for (int status : List.of(302, 400, 403, 404, 410, 500)) {
             assertDenied(headers(new MockHttpServletRequest("GET", PLAYER), status, "text/html"));
