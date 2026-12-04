@@ -36,6 +36,8 @@ def window(repo, commit, operation):
                 'commit-tree', tree, '-p', commit, message=f'{operation} {commit} {uuid.uuid4()}\n')
     git(repo, 'push', '--force-with-lease=' + LOCK + ':', 'origin', token + ':' + LOCK)
     print('Production lock owner', token, flush=True)
+    if owner(repo) != token:
+        raise RuntimeError('Lock publication was not confirmed by the read endpoint')
     try:
         yield token
     except BaseException:
