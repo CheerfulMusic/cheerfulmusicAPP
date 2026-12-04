@@ -66,6 +66,17 @@ class GuestListeningTest {
         }
     }
 
+    @Test void archivePreparationAlsoSchedulesCdnBodyWarmupWithoutOpeningAnExistingOriginal() {
+        var client=mock(com.aliyun.oss.OSS.class);when(client.doesObjectExist(anyString(),anyString())).thenReturn(true);
+        var signer=new MediaCdnSigner(true,"https://cdn.example.test","key","",600,"0","qingfeng/audio/","");
+        var warmup=mock(ListeningCdnWarmup.class);
+        var content=new Content(100,"audio/mpeg","11111111-1111-4111-8111-111111111111.mp3",()->{throw new AssertionError("No source download");});
+        try(var previews=new GuestAudioPreviews(root,ffmpeg(),client,"bucket",signer,warmup)){
+            previews.warm(content);
+            verify(warmup,timeout(2000)).warm(matches("[a-f0-9]{64}"));
+        }
+    }
+
     @Test void derivativeIsActuallyUnderThirtySecondsAndRangesCannotReadTheOriginal() throws Exception {
         Path original = sine(45); var reads = new AtomicInteger();
         try (var previews = new GuestAudioPreviews(root.resolve("clips"), ffmpeg(), null, "", cdn)) {
