@@ -225,8 +225,40 @@ final class WeChatPurchases {
         if(q.get("starts_at")!=null)v.put("startsAt",instant(q.get("starts_at")).toString());
         return v;
     }
+    record Receipt(String quote,String owner,String intent,String charge,long amount,long refunded) {}
+
+    /** Native financial reads finish before the inbox or caller acquires the owner lock. */
+    Receipt prepareReceipt(Map<String,Object> order,JsonNode session) {
+        var q=orderQuote((String)order.get("id"));
+        if(q==null || "TOPUP".equals(q.get("kind")))return null;
+        verify(order,session,q);
+        long amount=((Number)q.get("cny_minor")).longValue();
+        String intentId=id(session.path("payment_intent"));
+        require(intentId.matches("pi_[A-Za-z0-9_]{1,125}"),"原始付款缺失");
+        var intent=gateway.retrievePaymentIntent(intentId);
+        require(intentId.equals(id(intent)) && "succeeded".equals(intent.path("status").asString())
+            && "cny".equals(intent.path("currency").asString()) && intent.path("amount_received").isIntegralNumber()
+            && intent.path("amount_received").asLong(-1)==amount && intent.path("livemode").isBoolean()
+            && intent.path("livemode").asBoolean()==gateway.isLive(),"微信原始付款凭据不匹配");
+        var charge=intent.path("latest_charge");String chargeId=id(charge);
+        require(chargeId.matches("ch_[A-Za-z0-9_]{1,125}"),"原始交易缺失");
+        if(charge.isString())charge=gateway.retrieveCharge(chargeId);
+        require(chargeId.equals(id(charge)) && "charge".equals(charge.path("object").asString())
+            && intentId.equals(id(charge.path("payment_intent"))) && "succeeded".equals(charge.path("status").asString())
+            && charge.path("paid").asBoolean() && charge.path("captured").asBoolean()
+            && charge.path("livemode").isBoolean() && charge.path("livemode").asBoolean()==gateway.isLive()
+            && "cny".equals(charge.path("currency").asString()) && charge.path("amount").isIntegralNumber()
+            && charge.path("amount").asLong(-1)==amount && charge.path("amount_captured").isIntegralNumber()
+            && charge.path("amount_captured").asLong(-1)==amount && charge.path("amount_refunded").isIntegralNumber()
+            && "wechat_pay".equals(charge.path("payment_method_details").path("type").asString()),"微信原始交易凭据不匹配");
+        long returned=charge.path("amount_refunded").asLong(-1);
+        require(returned>=0 && returned<=amount && charge.path("refunded").isBoolean()
+            && charge.path("refunded").asBoolean()==(returned==amount),"微信退款金额不匹配");
+        return new Receipt((String)q.get("id"),(String)q.get("owner_id"),intentId,chargeId,amount,returned);
+    }
+
     /** Under the same owner -> order transaction as verified settlement. */
-    boolean credit(Map<String,Object> order,JsonNode session) {
+    boolean credit(Map<String,Object> order,JsonNode session,Receipt receipt) {
         var q=orderQuote((String)order.get("id"));
         if(q==null) { require(!quotedOrder(order),"微信付款快照缺失，需人工核对");return false; }
         verify(order,session,q);
@@ -239,6 +271,9 @@ final class WeChatPurchases {
             }
             return true;
         }
+        require(receipt!=null && id.equals(receipt.quote()) && owner.equals(receipt.owner())
+            && receipt.intent().equals(id(session.path("payment_intent"))) && receipt.amount()==((Number)q.get("cny_minor")).longValue(),
+            "微信收款核验快照缺失或已变化");
         if("MONTH".equals(kind)) {
             Instant start=instant(q.get("starts_at"));
             if(start==null) {
@@ -254,7 +289,20 @@ final class WeChatPurchases {
                 periods().supplement(owner,invoice,MembershipCreditPeriods.Supplement.UPGRADE,id,((Number)q.get("credits")).longValue());
             else db.update("UPDATE wechat_payment_quote SET review_required=TRUE WHERE id=?",id);
         }
+        if(receipt.refunded()>0 || ((Number)q.get("refund_minor")).longValue()>0)applyRefund(q,receipt.refunded());
         return true;
+    }
+
+    private void applyRefund(Map<String,Object> q,long returned) {
+        String owner=(String)q.get("owner_id");
+        long total=((Number)q.get("cny_minor")).longValue();
+        db.update("UPDATE wechat_payment_quote SET refund_minor=GREATEST(refund_minor,?),unfunded=(refund_minor>=cny_minor OR ?>=cny_minor),review_required=TRUE WHERE id=?",returned,returned,q.get("id"));
+        if(Math.max(returned,((Number)q.get("refund_minor")).longValue())==total) {
+            if("MONTH".equals(q.get("kind"))) {
+                periods().setStripePaymentUnfunded(owner,(String)q.get("period_ref"),true);
+                db.update("UPDATE p0_credit_batch SET status='UNFUNDED' WHERE owner_id=? AND membership_period_ref=? AND status='ACTIVE'",owner,q.get("period_ref"));
+            } else periods().setUpgradeUnfunded(owner,(String)q.get("id"),true);
+        }
     }
     void verify(Map<String,Object> order,JsonNode session,Map<String,Object> q) {
         require(Objects.equals(order.get("creator_id"),q.get("owner_id")) && "CNY".equals(order.get("currency"))
@@ -325,14 +373,7 @@ final class WeChatPurchases {
         require(returned>=refund.path("amount").asLong(Long.MAX_VALUE)&&returned<=total,"退款金额不匹配");
         return new StripePaymentService.Resolution(true,"wechat-refund:"+refund.path("id").asString(),()->tx.executeWithoutResult(t->{
             lock(owner);
-            db.update("UPDATE wechat_payment_quote SET refund_minor=GREATEST(refund_minor,?),unfunded=(refund_minor>=cny_minor OR ?>=cny_minor),review_required=TRUE WHERE id=?",returned,returned,q.get("id"));
-            if(returned==total) {
-                if("MONTH".equals(q.get("kind"))) {
-                    periods().setStripePaymentUnfunded(owner,(String)q.get("period_ref"),true);
-                    db.update("UPDATE p0_credit_batch SET status='UNFUNDED' WHERE owner_id=? AND membership_period_ref=? AND status='ACTIVE'",owner,q.get("period_ref"));
-                }
-                else periods().setUpgradeUnfunded(owner,(String)q.get("id"),true);
-            }
+            applyRefund(quoteRow((String)q.get("id"),owner),returned);
         }),owner);
     }
     private static String id(JsonNode n) { return n.isString()?n.asString():n.path("id").asString(""); }

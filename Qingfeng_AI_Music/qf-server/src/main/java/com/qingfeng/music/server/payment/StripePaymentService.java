@@ -583,8 +583,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             verifySession(row,fact);
             if(!session.equals(text(fact.path("id"))))throw new IllegalStateException("Stripe reconciliation session identity mismatch");
             String resolvedSession=session;
-            if("complete".equals(text(fact.path("status")))&&"paid".equals(text(fact.path("payment_status"))))
-                return new Resolution(true,"stripe-order-reconciled:"+session,()->settle(id,resolvedSession,fact),owner);
+            if("complete".equals(text(fact.path("status")))&&"paid".equals(text(fact.path("payment_status")))) {
+                var receipt=prepareWechatReceipt(row,fact);
+                return new Resolution(true,"stripe-order-reconciled:"+session,()->settle(id,resolvedSession,fact,null,receipt),owner);
+            }
             if("expired".equals(text(fact.path("status")))&&"unpaid".equals(text(fact.path("payment_status"))))
                 return new Resolution(true,"stripe-order-expired:"+session,()->linkReconciledSession(row,resolvedSession,"CANCELLED"),owner);
             if("unpaid".equals(text(fact.path("payment_status")))&&Set.of("open","complete").contains(text(fact.path("status"))))
@@ -750,7 +752,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             String intent=idOf(session.path("payment_intent"));
             if (intent.isBlank()) throw new IllegalStateException("Payment reference missing");
             String owner=(String)row.get("creator_id");
-            return new Resolution(true,"stripe-session:"+sessionId,()->settle(orderId,sessionId,session,eventId),owner);
+            var receipt=prepareWechatReceipt(row,session);
+            return new Resolution(true,"stripe-session:"+sessionId,()->settle(orderId,sessionId,session,eventId,receipt),owner);
         }
         if ("checkout.session.expired".equals(kind)&&"expired".equals(providerStatus)) {
             String owner=(String)row.get("creator_id");
@@ -1014,9 +1017,14 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     private void settle(String id,String sessionId,JsonNode session) {
-        settle(id,sessionId,session,null);
+        var row=db.queryForMap("SELECT * FROM payment_order WHERE id=? AND provider=?",id,gateway.provider());
+        settle(id,sessionId,session,null,prepareWechatReceipt(row,session));
     }
-    private void settle(String id,String sessionId,JsonNode session,String callbackId) {
+    private WeChatPurchases.Receipt prepareWechatReceipt(Map<String,Object> row,JsonNode session) {
+        if("PAID".equals(row.get("status")))return null;
+        return wechat==null?null:wechat.prepareReceipt(row,session);
+    }
+    private void settle(String id,String sessionId,JsonNode session,String callbackId,WeChatPurchases.Receipt receipt) {
         // Resolve immutable ownership without a row lock, then follow the common owner -> order sequence.
         var candidates=db.queryForList("SELECT * FROM payment_order WHERE id=? AND provider=?",id,gateway.provider());
         if(candidates.size()!=1)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Payment order not found");
@@ -1041,7 +1049,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             String existingSession=(String)row.get("provider_link_id");
             if(existingSession!=null&&!sessionId.equals(existingSession)) throw new ResponseStatusException(HttpStatus.CONFLICT,"Checkout identity mismatch");
             if(!"PAID".equals(row.get("status"))) {
-                if(wechat==null || !wechat.credit(row,session))packs.credit(row);
+                if(wechat==null || !wechat.credit(row,session,receipt))packs.credit(row);
                 db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=? WHERE id=? AND provider=?",sessionId,intent,id,gateway.provider());
             }
             if(wechat==null || !wechat.recurringOrder(row))
