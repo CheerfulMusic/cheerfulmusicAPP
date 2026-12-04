@@ -52,7 +52,13 @@ public static void main(String[] args)throws Exception{
  var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).locations(MIGRATIONS).target("78").load();assertEquals(78,flyway.migrate().migrationsExecuted);flyway.validate();
  CreditSchemaReadiness.requireInstalled(db);Map<String,Long> counts=tableCounts(db,schema);assertEquals(126,counts.size());assertEquals(CORE_TABLE_NAMES,counts.keySet());assertMigrationHistory(db);assertMigrationSeedSemantics(db);assertExpectedCountsAndEmptyBusinessData(counts);
  assertEquals(17,db.queryForObject("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()",Integer.class));
- var optional=new ClassPathResource(OPTIONAL_ANNOTATION_SQL);byte[] sql;try(var in=optional.getInputStream()){sql=in.readAllBytes();}assertEquals("85eddf44f79d6b3ebbc6ee81c67bb5d29fbfd2263743db01058f7fac41bb508d",sha(sql));
+ var optional=new ClassPathResource(OPTIONAL_ANNOTATION_SQL);
+ byte[] sql;
+ try(var in=optional.getInputStream()){sql=in.readAllBytes();}
+ // Pin the exact CRLF and LF variants of the same migration resource.
+ assertTrue(Set.of("85eddf44f79d6b3ebbc6ee81c67bb5d29fbfd2263743db01058f7fac41bb508d",
+                    "0b882f4812effbbbce9328b2c2955d0a81784c9bad3fe71c5e33c9fce70408c8").contains(sha(sql)),
+     "OPTIONAL_ANNOTATION_SQL_PIN");
  try(var con=ds.getConnection()){ScriptUtils.executeSqlScript(con,new EncodedResource(optional,StandardCharsets.UTF_8));}
  assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM media_asset_annotation",Integer.class));var names=new ArrayList<>(tableCounts(db,schema).keySet());assertEquals(127,names.size());
  assertEquals(1,db.update("UPDATE p0_credit_cutover_state SET status='ACTIVE',activated_at=CURRENT_TIMESTAMP(6),evidence='SYNTHETIC_V78_EMPTY_SCHEMA_TEST' WHERE id=1 AND status='PREPARING'"));CreditSchemaReadiness.requireActive(db);identity(db,d,schema);

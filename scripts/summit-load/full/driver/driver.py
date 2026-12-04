@@ -181,7 +181,7 @@ class Evidence:
     READS = ('index', 'window', 'creator_id', 'api_index', 'scheduled_at', 'started_at', 'finished_at',
              'dispatch_lag_ms', 'status', 'code', 'error')
     PLAYS = ('request_id', 'order_id', 'creator_id', 'cohort', 'played_at', 'api_index', 'task_id', 'provider',
-             'available_tracks', 'asset_id', 'sha256', 'bytes_received', 'http_status', 'media_time',
+             'available_tracks', 'asset_id', 'sha256', 'bytes_received', 'http_status', 'media_time', 'content_type',
              'final_redirect_url_sha256', 'browser_tls_validation')
 
     def __init__(self, directory):
@@ -388,7 +388,8 @@ class Http:
         finally:
             connection.close()
         parsed = urlsplit(location)
-        need(parsed.scheme == 'https' and parsed.hostname == '127.0.0.1' and parsed.port == 55301
+        need(parsed.scheme == 'https' and parsed.hostname == '127.0.0.1'
+             and parsed.port == urlsplit(self.cfg['media']['origin']).port
              and not parsed.username and not parsed.fragment and bool(parsed.query), 'SIGNED_CDN_LOCATION_CONTRACT')
         status, headers, body, observed = self.strict_media(location, self.cfg['media']['leafSpkiSha256Base64'],
                 cap=self.cfg.get('maxAudioBytes', 1048576), range_end=asset['byteSize']-1)
@@ -747,7 +748,8 @@ class Load:
                 result = dict(request_id=row['request_id'], order_id=row['order_id'], creator_id=row['creator_id'],
                     cohort=row['cohort'], played_at=played['played_at'], api_index=api_index, task_id=row['task_id'], provider=provider,
                     available_tracks=len(tracks), asset_id=asset['id'], sha256=asset['sha256'], bytes_received=asset['byteSize'],
-                    http_status=206, media_time=played['media_time'], final_redirect_url_sha256=sha_bytes(actual[0]['url'].encode()),
+                    http_status=206, media_time=played['media_time'], content_type=actual[0]['headers'].get('content-type', ''),
+                    final_redirect_url_sha256=sha_bytes(actual[0]['url'].encode()),
                     browser_tls_validation=self.cfg['browserTlsValidation'])
                 self.ev.row('plays.csv', result)
                 self.ev.event('browser-events.jsonl', dict(result, python_ca_and_hostname_verified=True,
@@ -874,7 +876,7 @@ class Load:
         # Explicit fail-closed controls, not a ConnectionRefused/timeout mistaken for TLS rejection.
         for wrong_host in (False, True):
             self.tls_phase = 'WRONG_HOST_NEGATIVE' if wrong_host else 'EMPTY_CA_NEGATIVE'
-            raw = socket.create_connection(('127.0.0.1', 55301), timeout=3)
+            raw = socket.create_connection(('127.0.0.1', urlsplit(self.cfg['media']['origin']).port), timeout=3)
             rejected = False
             try:
                 bad_context = context if wrong_host else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

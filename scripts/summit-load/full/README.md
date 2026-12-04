@@ -63,6 +63,8 @@
 
 保留本轮固定窗口、计划与实际开始时间、预热、请求日志与至少 480 秒尾随。归档 `B-DESCRIPTOR.json`、`orders.csv`、`plays.csv`、`reads.csv`、私有请求日志以及进程和 WSL 回收回执。只结束本轮进程或已经重新核对身份的 WSL。
 
+媒体适配器、浏览器和 TLS 对照使用清单中同一组本轮回环端口。新 `plays.csv` 记录浏览器实际收到的音频内容类型，可直接用于 `scripts/check-summit-playback.py --require-admission`。评分前按 `cohort` 取正式订单与首播行，输入本轮第一窗起点和 480 秒尾随结束时间。
+
 ```powershell
 & $Python -B .\scoring\score_capacity.py --input $PrivateOutput --output $NewScore --require-read-rate
 ```

@@ -27,13 +27,19 @@ import org.springframework.core.env.Environment;
 /** Compile and load separately for the three owned synthetic processes only. */
 @Configuration(proxyBeanMethods = false)
 public class SummitLoopbackMediaFixture {
-    private static final String ENDPOINT = "http://127.0.0.1:55300";
-    private static final String CDN = "https://127.0.0.1:55301";
+    private static final String ENDPOINT = "http://127.0.0.1:" + loopbackPort("QF_TEST_OSS_PORT");
+    private static final String CDN = "https://127.0.0.1:" + loopbackPort("QF_TEST_CDN_PORT");
     private static final String AUDIO_PREFIX = "qingfeng/audio/";
     private static final Pattern TOKEN = Pattern.compile("SYNTHETIC_ONLY_[A-Za-z0-9_-]{16,96}");
     private static final Pattern BUCKET = Pattern.compile("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]");
     private static final List<String> OSS_SUFFIXES =
         List.of("bucket", "endpoint", "region", "access-key-id", "access-key-secret");
+
+    private static int loopbackPort(String name) {
+        int port = Integer.parseInt(input(name));
+        require(port >= 49152 && port <= 65535, "fixture_high_port_required");
+        return port;
+    }
 
     @Bean(destroyMethod = "shutdown")
     public OSS summitLoopbackOssClient(Environment env) {
