@@ -1,0 +1,160 @@
+{
+  "archiveSha256": "b4b19e8e120d73b47c8b81c2f3fe66d91cce56cd7f17c2481a64b4edf2928f6d",
+  "format": "qf-summit-source-provenance-v1",
+  "originalCandidate": "3b59b90cc10373fac502b74a7299d22673bc8eb2",
+  "originalJarSha256": "b420dc8c8f159fa9fca0b3dfb16491900de3dddf64ce0b1232e5941d11d422d5",
+  "sources": {
+    "assembly/SummitLoopbackMediaFixture.java": {
+      "beforeRedactionSha256": "52a676e2b8d1e1a44c49f6036c8ef2c541f2cda6dfe5fd3a0c03a18e3b7cc675",
+      "handoffSha256": "52a676e2b8d1e1a44c49f6036c8ef2c541f2cda6dfe5fd3a0c03a18e3b7cc675"
+    },
+    "assembly/api-a.properties": {
+      "beforeRedactionSha256": "bfa08b416e3be139204f70e838491ae91df9b44e5b46e71fbc293f33fa3b85b9",
+      "handoffSha256": "bfa08b416e3be139204f70e838491ae91df9b44e5b46e71fbc293f33fa3b85b9"
+    },
+    "assembly/api-b.properties": {
+      "beforeRedactionSha256": "023547084fa86774e2bdccf825043ae13172665781926c3b42667db538cc05e8",
+      "handoffSha256": "023547084fa86774e2bdccf825043ae13172665781926c3b42667db538cc05e8"
+    },
+    "assembly/c-redis-health-agent-overrides.properties": {
+      "beforeRedactionSha256": "827e543efa3a11585c3938440e63556ff3cb5e10af17c80660f9b8e05c43cf2b",
+      "handoffSha256": "e952d453967d07d4d99c99a493b7bd6755448a12561490c0ffbcd099b86d9936"
+    },
+    "assembly/common.properties": {
+      "beforeRedactionSha256": "6544a5c5d2c1738e28a645341fac9ad5e9c06de85651be35250aafbb95fe8a56",
+      "handoffSha256": "6544a5c5d2c1738e28a645341fac9ad5e9c06de85651be35250aafbb95fe8a56"
+    },
+    "assembly/fixture_runtime.py": {
+      "beforeRedactionSha256": "2f7f40da794d68216b628a1261118f7eeac34142107a7c682e024db108a44ccb",
+      "handoffSha256": "2f7f40da794d68216b628a1261118f7eeac34142107a7c682e024db108a44ccb"
+    },
+    "assembly/redis-enhanced-isolated.properties": {
+      "beforeRedactionSha256": "72272c00ef249e0cac09268eba4a52d72dc88231a96ef376e54a5492262093be",
+      "handoffSha256": "72272c00ef249e0cac09268eba4a52d72dc88231a96ef376e54a5492262093be"
+    },
+    "assembly/signed-loopback-oss.properties": {
+      "beforeRedactionSha256": "2d7d978a6176155a6c092ddf0768fb6179b71664e5c277c21511661763481272",
+      "handoffSha256": "2d7d978a6176155a6c092ddf0768fb6179b71664e5c277c21511661763481272"
+    },
+    "assembly/windows_media_fixture.py": {
+      "beforeRedactionSha256": "251c44ce03739ce4f6b579d2bb94fcdba18b634b9db4fcb38ce51f372f236ca9",
+      "handoffSha256": "251c44ce03739ce4f6b579d2bb94fcdba18b634b9db4fcb38ce51f372f236ca9"
+    },
+    "assembly/windows_text_fixture.py": {
+      "beforeRedactionSha256": "b832dff2d6e6946515882e5ef2653d23d99836ba7359bdf647f6cd1c9bea5f05",
+      "handoffSha256": "b832dff2d6e6946515882e5ef2653d23d99836ba7359bdf647f6cd1c9bea5f05"
+    },
+    "assembly/worker-b.properties": {
+      "beforeRedactionSha256": "29cf526154be23644559878ce1f0a82114700c75a5e01ef2e0b17bc16e1d4c47",
+      "handoffSha256": "29cf526154be23644559878ce1f0a82114700c75a5e01ef2e0b17bc16e1d4c47"
+    },
+    "bootstrap-reference/FreshV78Bootstrap.java": {
+      "beforeRedactionSha256": "9f14e96cc2e9e5a77e4405a025db7a9e001fa471f4d0853b4145b80544c46b44",
+      "handoffSha256": "42d7c25d56181f2b4b9da792f24e0725faa416fa2dfd253a0198dbe39d549e1b"
+    },
+    "bootstrap-reference/SummitPopulationInitializer.java": {
+      "beforeRedactionSha256": "95d43be23b19bc1b439b945912cd9523ec64324d30f8f93f22ea83f0ef52496e",
+      "handoffSha256": "95d43be23b19bc1b439b945912cd9523ec64324d30f8f93f22ea83f0ef52496e"
+    },
+    "driver/browser_player.js": {
+      "beforeRedactionSha256": "028820d7b5f5be6378c3b1fcb2dafce41e1362e495a60c4ad9f9a8d69bba3397",
+      "handoffSha256": "028820d7b5f5be6378c3b1fcb2dafce41e1362e495a60c4ad9f9a8d69bba3397"
+    },
+    "driver/driver.py": {
+      "beforeRedactionSha256": "6a6b562c7dbab0a2638ca5fe085180b2b72e3cb1fb8abfb964a921f3ae955e18",
+      "handoffSha256": "a990043e279a405ee601ed9104abcbbe27783198d8292d30ebed532b39e84cb2"
+    },
+    "redis/auth11/com/qingfeng/music/server/security/ActualRedisLoginProbe.java": {
+      "beforeRedactionSha256": "497110b7c9ed03d5090a3737ff3365e60948697000a482323308399fe4559081",
+      "handoffSha256": "497110b7c9ed03d5090a3737ff3365e60948697000a482323308399fe4559081"
+    },
+    "redis/delegation_guard.sh": {
+      "beforeRedactionSha256": "3f12472894fef5a27874258fac9ec52bab0a95fd38b693c16bf7a80a10a8ec03",
+      "handoffSha256": "3f12472894fef5a27874258fac9ec52bab0a95fd38b693c16bf7a80a10a8ec03"
+    },
+    "redis/enhanced13/com/qingfeng/music/server/security/ActualRedisLoginProbe.java": {
+      "beforeRedactionSha256": "3c2452c24e8f20b914d59e0eae16897cae191b1262348a3961521c7145955252",
+      "handoffSha256": "3c2452c24e8f20b914d59e0eae16897cae191b1262348a3961521c7145955252"
+    },
+    "redis/fixture-redis-enhanced.sh": {
+      "beforeRedactionSha256": "712f585eb4cc254b9bfc708d7a177671729447cca2cea10fc22af41ff4d48874",
+      "handoffSha256": "712f585eb4cc254b9bfc708d7a177671729447cca2cea10fc22af41ff4d48874"
+    },
+    "redis/import_probe.py": {
+      "beforeRedactionSha256": "d44f95815b77bde01f760fbce81ec530c0e15bea5ff556b14b9f02c72ae1a879",
+      "handoffSha256": "92972f4e0312407314c8a8ea8b76574c354acdec32bd6dceafdb4f8fae758f17"
+    },
+    "redis/redis_runtime_enhanced_owned.py": {
+      "beforeRedactionSha256": "de2a355c099e1dd345156e187fd2f786863838becf9e5d738c9a7d51cdb76d61",
+      "handoffSha256": "f141dd28a76c0724a17d5c188c8d88ec1b039d587ef740c83b516ac2b38b2f5d"
+    },
+    "redis/rootfs/SOURCE-PINS.json": {
+      "beforeRedactionSha256": "4e64873ffa8f9c36fc1a20223f6b11348fade556972fe74c1b2d5e65a2c99a68",
+      "handoffSha256": "4e64873ffa8f9c36fc1a20223f6b11348fade556972fe74c1b2d5e65a2c99a68"
+    },
+    "redis/rootfs/capability_probe.sh": {
+      "beforeRedactionSha256": "5f92bb7208e65947eea37579a63d861a178b4545f73a93b69713eb1eebc60060",
+      "handoffSha256": "5f92bb7208e65947eea37579a63d861a178b4545f73a93b69713eb1eebc60060"
+    },
+    "redis/rootfs/fixture.sh": {
+      "beforeRedactionSha256": "5514821eebb8e4e7c3be2bae14722ea266fcb9194af0fef50739ec077445ba49",
+      "handoffSha256": "5514821eebb8e4e7c3be2bae14722ea266fcb9194af0fef50739ec077445ba49"
+    },
+    "redis/rootfs/prepare_rootfs.py": {
+      "beforeRedactionSha256": "58dbedaaf9022a588e80d80261964e528aafa637c2efda0990d073ca04856f7c",
+      "handoffSha256": "a86ff6317b58889cb20c6ab96d82c834d7cee0f5c5afcd36caebbeba2ce4ce55"
+    },
+    "runtime/launch_capacity.ps1": {
+      "beforeRedactionSha256": "d10033d7b1b85b066633d25af95391cd0bd6790d6a6123b9d3abfbc523cf2e30",
+      "handoffSha256": "44119facaa4c10ee5a02de56e33632fefd51cbe3478284afde029ab958d45cd9"
+    },
+    "runtime/owned_process.py": {
+      "beforeRedactionSha256": "e9391af4991eba4b8725cd7b9164e38f8bb3e04f83673a9ce9f2a2d45e4fd54e",
+      "handoffSha256": "e9391af4991eba4b8725cd7b9164e38f8bb3e04f83673a9ce9f2a2d45e4fd54e"
+    },
+    "runtime/quick_smoke.py": {
+      "beforeRedactionSha256": "4dc994a3e32998e336c83dad97577c382bc0889274c59e0521e0ce40e9062709",
+      "handoffSha256": "4dc994a3e32998e336c83dad97577c382bc0889274c59e0521e0ce40e9062709"
+    },
+    "runtime/run_capacity.py": {
+      "beforeRedactionSha256": "9ba3b854aaa4c9153ed5180a57afdd02fc750229af0c0969526d2ea73376d771",
+      "handoffSha256": "90c757e5cc63744cc27fd4f58b252f89831077e5f0bac8e845ddc8f02d9e1e0e"
+    },
+    "runtime/stack_runner.py": {
+      "beforeRedactionSha256": "d451fefc4c8048272c99bd7e60360842be8136c89e0b51a3f115630cf00836a7",
+      "handoffSha256": "74e2688609af2df24d9f8d83e2c753c1e99b8c845af80673c4ca39885f97d05a"
+    },
+    "scoring/score_capacity.py": {
+      "beforeRedactionSha256": "2ed08573d2b334da61a7b615be134642bf1f6c8a491dc9fdc72f39602e7c6fd1",
+      "handoffSha256": "2ed08573d2b334da61a7b615be134642bf1f6c8a491dc9fdc72f39602e7c6fd1"
+    },
+    "transport/WindowsTransportSmoke.java": {
+      "beforeRedactionSha256": "0063bcb970506f4ca70c26fdf05feaff4c819d213b9a8a18e59827a958425116",
+      "handoffSha256": "0063bcb970506f4ca70c26fdf05feaff4c819d213b9a8a18e59827a958425116"
+    },
+    "transport/network_fence.py": {
+      "beforeRedactionSha256": "de95ad4c1c6b04d928f41d53bba3b714d39be7ffd6b2f6b7eea388c9b745529b",
+      "handoffSha256": "de95ad4c1c6b04d928f41d53bba3b714d39be7ffd6b2f6b7eea388c9b745529b"
+    },
+    "transport/preflight.py": {
+      "beforeRedactionSha256": "3cfb6841ce4bceae2d61473504793c24824da1120498c2186ba2034374fd2a8e",
+      "handoffSha256": "3cfb6841ce4bceae2d61473504793c24824da1120498c2186ba2034374fd2a8e"
+    },
+    "transport/provider_stub.py": {
+      "beforeRedactionSha256": "48cab90114f9ebf61c2e640650d93fa3565017011556c7c0f393e06fd69caff9",
+      "handoffSha256": "48cab90114f9ebf61c2e640650d93fa3565017011556c7c0f393e06fd69caff9"
+    },
+    "transport/transport_acceptance.py": {
+      "beforeRedactionSha256": "5ff7c0b14ed457f278d2029a167fbaad9622ddc02dd95141e26b897cf0b289fe",
+      "handoffSha256": "efe6ec48856262e2948e5ae6e1575486ec175afd7b65f06a13ccc58dd2282f05"
+    },
+    "transport/windows_connect_proxy.py": {
+      "beforeRedactionSha256": "b25c890bd1fa5a139c75ea9eab76d6a242366e025dc875c971f55b29d376722e",
+      "handoffSha256": "b25c890bd1fa5a139c75ea9eab76d6a242366e025dc875c971f55b29d376722e"
+    },
+    "transport/windows_provider_stub.py": {
+      "beforeRedactionSha256": "12e4250d4dbeae4653cfd581a0b9cccbd6a68593eba8e6e2d1fbea0ce7d3589d",
+      "handoffSha256": "12e4250d4dbeae4653cfd581a0b9cccbd6a68593eba8e6e2d1fbea0ce7d3589d"
+    }
+  }
+}

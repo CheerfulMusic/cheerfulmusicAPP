@@ -1,0 +1,28 @@
+{
+  "format": "qf-redis-isolated-wsl-source-plan-v1",
+  "rootfs": {
+    "version": "3.23.8",
+    "filename": "alpine-minirootfs-3.23.8-x86_64.tar.gz",
+    "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/alpine-minirootfs-3.23.8-x86_64.tar.gz",
+    "sha256": "56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676",
+    "checksumSource": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/alpine-minirootfs-3.23.8-x86_64.tar.gz.sha256"
+  },
+  "redis": {
+    "version": "8.2.11",
+    "filename": "redis-8.2.11.tar.gz",
+    "url": "https://download.redis.io/releases/redis-8.2.11.tar.gz",
+    "sha256": "fba14b77c4bdcb2d5418b6741fc0cdaac4b78bc73eab9b2e5f3c255d597f16fa",
+    "checksumSource": "https://github.com/redis/redis-hashes/blob/master/README",
+    "buildSource": "https://github.com/redis/redis/blob/8.2.11/Makefile"
+  },
+  "officialReferences": {
+    "import": "https://learn.microsoft.com/en-us/windows/wsl/use-custom-distro",
+    "wslConfiguration": "https://learn.microsoft.com/en-us/windows/wsl/wsl-config",
+    "loopback": "https://learn.microsoft.com/en-us/windows/wsl/networking",
+    "cgroup": "https://docs.kernel.org/admin-guide/cgroup-v2.html",
+    "tls": "https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/",
+    "acl": "https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/"
+  },
+  "scope": "Source checksum metadata verified; no archive download, WSL import/start, compilation or Redis execution performed.",
+  "runtimeReady": false
+}
