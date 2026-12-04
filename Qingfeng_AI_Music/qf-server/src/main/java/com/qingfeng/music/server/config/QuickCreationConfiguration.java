@@ -17,9 +17,13 @@ import java.util.concurrent.*;
 @Configuration(proxyBeanMethods=false) @Profile({"mysql","test"})
 public class QuickCreationConfiguration {
     @Bean QuickCreationRepository quickCreationRepository(JdbcTemplate jdbc,PlatformTransactionManager manager,org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.observability.DiagnosticAuthorizations> diagnostics,
-            java.util.Optional<com.qingfeng.music.events.WorkflowEvents> events) {
-        return new JdbcQuickCreationRepository(jdbc, new TransactionTemplate(manager),
+            java.util.Optional<com.qingfeng.music.events.WorkflowEvents> events,Environment env) {
+        boolean bounded=env.getProperty("qingfeng.generation.kie-first-overflow-enabled",Boolean.class,false);
+        int maximum=bounded?env.getRequiredProperty("qingfeng.creation.quick.max-pending",Integer.class):0;
+        if (bounded && maximum<1) throw new IllegalStateException("Bounded Quick creation requires a positive qingfeng.creation.quick.max-pending");
+        var repository=new JdbcQuickCreationRepository(jdbc, new TransactionTemplate(manager),
                 id -> diagnostics.ifAvailable(d -> d.saveTask(id)), events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
+        return bounded?repository.withBoundedPendingAdmission(maximum):repository;
     }
     @Bean QuickCreationService quickCreationService(QuickCreationRepository repository,WorkApi works,LyricsApi lyrics,LyricsCompositionService composer,GenerationApi generation,Environment env,@org.springframework.beans.factory.annotation.Qualifier("quickLyricsWriter") com.qingfeng.music.lyrics.application.LyricsWriter writer,com.qingfeng.music.generation.application.port.MusicProvider provider,com.qingfeng.music.server.web.app.CreationQuotes quotes, org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.tracing.QuickTraceObservation> observation){
         return new QuickCreationService(repository,works,lyrics,composer,generation,writer.isConfigured()&&provider.isConfigured()&&env.getProperty("qingfeng.lyrics.enabled",Boolean.class,false)&&env.getProperty("qingfeng.quick.enabled",Boolean.class,true)&&env.getProperty("qingfeng.generation.enabled",Boolean.class,false)&&acceptEnabled(env)).withStageApproval(quotes::quickStage).withObservation(observation.getIfAvailable());
