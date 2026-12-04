@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the V78/V82 transition against the byte-reproduced US writer guard."""
+"""Build the V78/V84 transition against the byte-reproduced US writer guard."""
 import argparse
 import difflib
 import hashlib
@@ -19,8 +19,10 @@ REGISTERED = {
     "mysql-connector-j-9.7.0.jar": "0353648eaa1c91e0f4020c959abf756bc866ffd583df22ae6b6f6e0cbd43eb44",
 }
 BEFORE_78 = '            if ("78".equals(r.getString(1))) {'
-EXACT_82 = '''            if ("82".equals(r.getString(1))) {
-                require(exactMigration(r,"82","V82__annual_membership_credit_windows.sql",698461210),"UNEXPECTED_FLYWAY_VERSION");
+EXACT_84 = '''            if ("84".equals(r.getString(1))) {
+                require(exactMigration(r,"84","V84__annual_membership_credit_windows.sql",698461210),"UNEXPECTED_FLYWAY_VERSION");
+                require(r.next() && exactMigration(r,"83","V83__wechat_month_pass_quotes.sql",-794417642),"UNEXPECTED_FLYWAY_VERSION");
+                require(r.next() && exactMigration(r,"82","V82__membership_recovery_intents.sql",547694182),"UNEXPECTED_FLYWAY_VERSION");
                 require(r.next() && exactMigration(r,"81","V81__stripe_checkout_requests.sql",-1434001102),"UNEXPECTED_FLYWAY_VERSION");
                 require(r.next() && exactMigration(r,"80","V80__membership_financial_reconciliation.sql",-287199098),"UNEXPECTED_FLYWAY_VERSION");
                 require(r.next() && exactMigration(r,"79","V79__membership_recovery.sql",-548372194),"UNEXPECTED_FLYWAY_VERSION");
@@ -49,7 +51,7 @@ def build(javac, source, out):
     text = original.decode().replace("\r\n", "\n")
     if text.count(BEFORE_78) != 1:
         raise ValueError("Unexpected V78 history check")
-    patched = text.replace(BEFORE_78, EXACT_82 + BEFORE_78)
+    patched = text.replace(BEFORE_78, EXACT_84 + BEFORE_78)
     registered_classes = {k:v for k,v in REGISTERED.items() if k.endswith(".class")}
     with tempfile.TemporaryDirectory(dir=out) as tmpdir:
         tmp = Path(tmpdir)
@@ -66,10 +68,10 @@ def build(javac, source, out):
     (out/"jdbc-artifacts.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
     patch = difflib.unified_diff(text.splitlines(True), patched.splitlines(True),
                                   fromfile="current/FinalWriterJdbcGate.java", tofile="candidate/FinalWriterJdbcGate.java")
-    (out/"v82-transition.patch").write_text("".join(patch))
+    (out/"v84-transition.patch").write_text("".join(patch))
     record = {"baselineSourceSha256": SOURCE_HASH, "reproducedProductionClasses": registered_classes,
               "newGuardSha256": rebuilt[CORE], "manifestSha256": digest((out/"jdbc-artifacts.json").read_bytes()),
-              "patchSha256": digest((out/"v82-transition.patch").read_bytes()),
+              "patchSha256": digest((out/"v84-transition.patch").read_bytes()),
               "compiler": subprocess.check_output([str(javac),"-version"],text=True).strip()}
     (out/"build.json").write_text(json.dumps(record, indent=2) + "\n")
 
