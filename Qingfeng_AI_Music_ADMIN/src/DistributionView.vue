@@ -6,6 +6,7 @@ import type { DeliveryFailure, Distribution, DistributionFilters, DistributionSt
 import { RequestError } from './client'
 import { channelName as channel, channelNames } from './model'
 import DistributionSubmission from './DistributionSubmission.vue'
+import DistributionArtworkReview from './DistributionArtworkReview.vue'
 import DistributionSubmissionDiff from './DistributionSubmissionDiff.vue'
 import DistributionLyricsDownload from './DistributionLyricsDownload.vue'
 import { AudioDownloadError, fetchAudioDownload } from './audio-download'
@@ -69,7 +70,7 @@ const paymentNames: Record<string, string> = {
   PENDING: '待支付', SIMULATED_PAID: '模拟已付', PAID: '支付成功', CANCELLED: '已取消', FAILED: '支付失败',
   EXPIRED: '已过期', REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款', PAYMENT_REVIEW: '付款待核对', FUNDS_LOST: '本金损失已核实',
 }
-const auditNames: Record<string, string> = { ...reviewNames, ...progressNames, CHECKING: '登记重试', RECEIPT: '补录平台回执' }
+const auditNames: Record<string, string> = { ...reviewNames, ...progressNames, CHECKING: '登记重试', RECEIPT: '补录平台回执', COVER_CONFIRMED: '确认发行封面' }
 const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value))
 const amount = (order: DistributionSummary) => order.totalMinor !== null && order.currency
   ? new Intl.NumberFormat('zh-CN', { style: 'currency', currency: order.currency }).format(order.totalMinor / 100)
@@ -80,9 +81,10 @@ const reviewBlocked = computed(() => !!current.value &&
 const decisions: { state: Review; label: string }[] = [
   { state: 'NEEDS_CHANGES', label: '退回补件' }, { state: 'REJECTED', label: '驳回' }, { state: 'APPROVED', label: '审核通过' },
 ]
+const requiredChecks = computed(() => Object.entries(reviewChecks).filter(([key]) => key !== 'COVER' || !current.value?.artworkPending))
 const deliveryContext = computed(() => {
   const order = current.value
-  if (order?.review !== 'APPROVED' || reviewBlocked.value || !selectedChannel.value || selectedChannel.value.refunded) return undefined
+  if (order?.review !== 'APPROVED' || order.artworkPending || reviewBlocked.value || !selectedChannel.value || selectedChannel.value.refunded) return undefined
   const submission = order.submissionRevision ?? (props.client.deliveryPackageUrl ? null : 1)
   return submission === null ? undefined : { id: order.id, platform: selectedChannel.value.id, submission }
 })
@@ -193,7 +195,7 @@ function review(decision: Review) {
   if (!order || busy.value) return
   if (decision !== 'APPROVED' && !note.value.trim()) { error.value = '请先填写处理原因'; return }
   if (decision === 'NEEDS_CHANGES' && !reasons.value.length) { error.value = '请选择退补原因'; return }
-  if (decision === 'APPROVED' && checks.value.length !== Object.keys(reviewChecks).length) {
+  if (decision === 'APPROVED' && requiredChecks.value.some(([key]) => !checks.value.includes(key as ReviewCheck))) {
     error.value = '请先完成全部资料检查'; return
   }
   void update(() => props.client.reviewDistribution(order.id, order.revision, {
@@ -278,7 +280,7 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
             <td class="identifier">{{ order.id }}</td><td class="identifier">{{ order.userId }}</td>
             <td>{{ order.title }} · {{ order.version ?? '—' }}</td>
             <td>{{ paymentNames[order.payment] ?? order.payment }}<template v-if="amount(order)"> · {{ amount(order) }}</template></td>
-            <td><span class="tag">{{ stageNames[order.stage] }}</span></td><td>{{ order.platformCount }}</td>
+            <td><span class="tag">{{ order.artworkPending && order.stage === 'TO_DELIVER' ? '待确认封面' : stageNames[order.stage] }}</span></td><td>{{ order.platformCount }}</td>
             <td><a class="link" :href="orderLink('distribution', order.id, { stage: initialStage })">查看</a></td>
           </tr>
         </tbody>
@@ -324,6 +326,9 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
             :draft="current.draft" :order-id="current.id" :revision="current.submissionRevision" :cover="current.cover" :evidence="current.evidence" />
           <DistributionSubmission :draft="current.draft" :cover="current.cover" :evidence="current.evidence"
             :review-note="current.reviewNote" />
+          <DistributionArtworkReview v-if="current.artworkPending || current.finalArtwork" :key="current.id"
+            :order="current" :client="client" :blocked="reviewBlocked || busy"
+            @confirmed="current = $event" @expired="emit('expired')" />
         </div>
         <section class="panel summary">
           <p v-if="reviewBlocked" role="status">当前为{{ paymentNames[current.payment] ?? current.payment }}，审核和渠道操作已暂停。</p>
@@ -331,7 +336,7 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
             <h2>审核结论</h2>
             <fieldset class="distribution-checks" :disabled="busy">
               <legend>资料检查项</legend>
-              <label v-for="(label, key) in reviewChecks" :key="key"><input type="checkbox" v-model="checks" :value="key">{{ label }}</label>
+              <label v-for="[key, label] in requiredChecks" :key="key"><input type="checkbox" v-model="checks" :value="key">{{ label }}</label>
             </fieldset>
             <fieldset class="distribution-checks" :disabled="busy">
               <legend>退补原因</legend>
@@ -346,6 +351,7 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
           </template>
           <template v-else-if="current.review === 'APPROVED'">
             <h2>逐平台处理</h2>
+            <p v-if="current.artworkPending" role="status">资料已审核。请先确认发行封面，再下载发行包或登记投递。</p>
             <div class="work-list">
               <button v-for="platform in current.platforms" :key="platform.id" type="button" class="platform-row"
                 :aria-pressed="selected === platform.id" :disabled="busy" @click="selectChannel(platform.id)">
@@ -375,7 +381,7 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
                 <div class="actions delivery-files">
                   <button v-if="current.audio" class="link" :disabled="!!downloading" @click="downloadAudio(current.audio, 'wav')">下载录音 WAV</button>
                   <button v-if="current.audio" class="link" :disabled="!!downloading" @click="downloadAudio(current.audio, 'mp3')">下载录音 MP3</button>
-                  <a v-if="current.cover" class="link" :href="downloadFile(current.cover)" download>单独下载封面</a>
+                  <a v-if="current.finalArtwork || current.cover" class="link" :href="downloadFile((current.finalArtwork || current.cover)!)" download>单独下载封面</a>
                 </div>
               </details>
               <template v-if="selectedChannel.progress === 'CHECKING'">
@@ -398,7 +404,7 @@ watch(() => [props.orderId, props.initialStage, props.initialPlatform] as const,
               </label>
               <label v-if="selectedChannel.progress === 'DELIVERED'" class="field">上架链接<input v-model.trim="link" type="url" maxlength="500" placeholder="https://"></label>
               <div class="actions">
-                <button v-if="selectedChannel.progress === 'CHECKING'" class="button primary" :disabled="busy || !recipient" @click="progress('DELIVERED')">登记已发送</button>
+                <button v-if="selectedChannel.progress === 'CHECKING'" class="button primary" :disabled="busy || !recipient || current.artworkPending" @click="progress('DELIVERED')">登记已发送</button>
                 <button v-if="selectedChannel.progress === 'DELIVERED'" class="button primary" :disabled="busy || !link" @click="progress('LIVE')">登记已上架</button>
                 <button v-if="['DELIVERED', 'LIVE'].includes(selectedChannel.progress)" class="button" :disabled="busy || !receipt" @click="recordReceipt">补录平台回执</button>
                 <button v-if="['CHECKING', 'DELIVERED'].includes(selectedChannel.progress)" class="button" :disabled="busy || !note || !failure" @click="progress('FAILED')">记录失败</button>

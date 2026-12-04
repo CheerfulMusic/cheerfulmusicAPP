@@ -39,7 +39,7 @@ final class DistributionDeliveryPackage {
 
     static Map<String, Object> metadata(DeliveryMaterials materials) {
         var submission = materials.submission();
-        var draft = submission.draft();
+        var draft = materials.deliveryDraft();
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("orderId", submission.id());
         values.put("submissionRevision", submission.revision());
@@ -55,6 +55,7 @@ final class DistributionDeliveryPackage {
         values.put("requestedDate", draft.requestedDate());
         values.put("artistProfileUrl", draft.artistProfileUrls().get(materials.platform().id()));
         values.put("aiUses", draft.aiUses());
+        values.put("coverRights", draft.coverRights());
         return values;
     }
 

@@ -15,7 +15,16 @@ const draft = defineModel<Draft>({ required: true })
 const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean; coverReviewMessage?: string; coverPending?: boolean }>()
 const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File, crop?: CoverCrop]; refreshCover: [] }>()
 const coverSource = ref<File>()
-function applyCover(file: File, crop: CoverCrop) { coverSource.value = undefined; emit('upload', 'COVER', file, crop) }
+const operatorArtwork = computed(() => draft.value.coverRights === 'operator' || !props.order.cover)
+function skipArtwork() {
+  draft.value.coverRights = 'operator'
+  draft.value.aiUses = releaseAiUses([])
+}
+function applyCover(file: File, crop: CoverCrop) {
+  coverSource.value = undefined
+  if (draft.value.coverRights === 'operator') draft.value.coverRights = ''
+  emit('upload', 'COVER', file, crop)
+}
 const sections = computed(() => [c('歌曲信息', 'Song details'), c('申请人信息', 'Applicant'), c('版权与发行授权', 'Rights and authorization')])
 const section = ref(0)
 const error = ref('')
@@ -62,26 +71,20 @@ function setArtistProfile(id: string, event: Event) {
   else delete draft.value.artistProfileUrls[id]
   error.value = ''
 }
-const needsEvidence = computed(() => ['licensed', 'cover'].includes(draft.value.rights) || draft.value.coverRights === 'licensed')
+const needsEvidence = computed(() => ['licensed', 'cover'].includes(draft.value.rights) || (!operatorArtwork.value && draft.value.coverRights === 'licensed'))
 const targetSection = computed(() => {
   const d = draft.value
   if (![d.title, d.artist, d.language, d.genre].every(value => value?.trim()) || profileError.value) return 0
   if (!applicantGender.value || ![d.applicant, d.email, d.country].every(value => value?.trim())
       || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return 1
-  if (![d.rights, d.coverRights, d.recordingOwner, d.compositionOwner].every(value => value?.trim())
-      || d.authorizationVersion !== props.authorizationVersion || (needsEvidence.value && !props.order.evidence)) return 2
+  if (![d.rights, d.recordingOwner, d.compositionOwner].every(value => value?.trim())
+      || (!operatorArtwork.value && !d.coverRights?.trim()) || d.authorizationVersion !== props.authorizationVersion || (needsEvidence.value && !props.order.evidence)) return 2
   return -1
 })
 function select(index: number) { section.value = index; error.value = '' }
 function next() {
   if (!form.value?.reportValidity()) return
   if (section.value === 0 && profileError.value) { error.value = profileError.value; return }
-  if (section.value === 0 && (!props.order.cover || (props.order.cover.width != null
-      && (props.order.cover.width !== 3000 || props.order.cover.height !== 3000)))) {
-    error.value = c('提交发行需要 3000 × 3000 封面，请选择高清原图并确认裁剪。当前资料仍可保存草稿。',
-      'Submission needs 3000 × 3000 artwork. Choose a high-resolution original and confirm its crop. You can still save a draft.')
-    return
-  }
   if (section.value < 2) { select(section.value + 1); return }
   if (targetSection.value >= 0) {
     section.value = targetSection.value
@@ -89,6 +92,7 @@ function next() {
       : c('请补全此页所需资料。', 'Complete the required details on this tab.')
     return
   }
+  if (operatorArtwork.value) skipArtwork()
   emit('review')
 }
 function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
@@ -148,12 +152,21 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
           </label>
         </div>
       </fieldset>
-      <label class="distribution-wide">{{ c('发行封面', 'Release artwork') }}
-        <small>{{ order.cover ? order.cover.name : c('可上传 JPG 或 PNG', 'Upload a JPG or PNG') }}</small>
-        <small>{{ c('最大 20 MB。上传后确认方形裁剪；提交发行需为 3000 × 3000，较小图片可留作草稿。', 'Up to 20 MB. Confirm a square crop after uploading. Submission requires 3000 × 3000; smaller images can be kept as drafts.') }}</small>
+      <label class="distribution-wide">{{ c('发行封面（选填）', 'Release artwork (optional)') }}
+        <small>{{ !operatorArtwork && order.cover ? order.cover.name : c('可上传 JPG 或 PNG，也可交由运营准备。', 'Upload JPG or PNG, or let our team prepare the artwork.') }}</small>
+        <small>{{ c('最大 20 MB。确认方形取景后，服务器会转为 3000 × 3000。', 'Up to 20 MB. Confirm the square crop and we will convert it to 3000 × 3000.') }}</small>
         <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="choose('COVER', $event)">
       </label>
-      <div v-if="coverReviewMessage" class="distribution-wide" role="status">
+      <div class="distribution-wide">
+        <button v-if="draft.coverRights !== 'operator'" type="button" class="distribution-button" @click="skipArtwork">
+          {{ c('跳过，由运营准备封面', 'Skip and let our team prepare artwork') }}
+        </button>
+        <p v-else role="status">{{ c('已选由运营准备封面。', 'Our team will prepare the artwork.') }}</p>
+        <button v-if="draft.coverRights === 'operator' && order.cover" type="button" class="distribution-button" @click="draft.coverRights = ''">
+          {{ c('改用当前封面', 'Use the current artwork') }}
+        </button>
+      </div>
+      <div v-if="coverReviewMessage && draft.coverRights !== 'operator'" class="distribution-wide" role="status">
         <p>{{ coverReviewMessage }}</p>
         <button v-if="coverPending" class="distribution-button" type="button" :disabled="busy" @click="emit('refreshCover')">
           {{ c('刷新审核状态', 'Refresh review status') }}
@@ -187,7 +200,7 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
           <option value="cover">{{ c('翻唱或改编', 'Cover or adaptation') }}</option>
         </select>
       </label>
-      <label>{{ c('封面权利来源', 'Artwork rights') }}
+      <label v-if="!operatorArtwork">{{ c('封面权利来源', 'Artwork rights') }}
         <select v-model="draft.coverRights" :aria-label="c('封面权利来源', 'Artwork rights')" required><option disabled value="">{{ c('请选择', 'Select') }}</option>
           <option value="owned">{{ c('自有或无需单独授权', 'Owned or separately cleared') }}</option>
           <option value="licensed">{{ c('第三方授权', 'Third-party license') }}</option>
@@ -204,7 +217,7 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         <label v-for="id in fixedAiContributions" :key="id">
           <input type="checkbox" :value="id" checked disabled>{{ aiLabels[id] }}
         </label>
-        <label><input v-model="artworkAi" type="checkbox" value="artwork">{{ c('封面', 'Artwork') }}</label>
+        <label v-if="!operatorArtwork"><input v-model="artworkAi" type="checkbox" value="artwork">{{ c('封面', 'Artwork') }}</label>
       </fieldset>
       <DistributionAgreement v-if="embedsServiceAuthorization(authorizationVersion)" class="distribution-wide" rights-only />
       <a v-else-if="authorizationUrl" class="distribution-link distribution-wide" :href="authorizationUrl" target="_blank" rel="noopener noreferrer">

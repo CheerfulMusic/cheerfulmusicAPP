@@ -1,6 +1,8 @@
 package com.qingfeng.music.server.operations;
 
+import com.qingfeng.music.distribution.DistributionArtwork;
 import com.qingfeng.music.distribution.DistributionChannels;
+import com.qingfeng.music.distribution.DistributionService.ArtworkSource;
 import com.qingfeng.music.distribution.DistributionRepository.Audit;
 import com.qingfeng.music.distribution.DistributionRepository.Binary;
 import com.qingfeng.music.distribution.DistributionRepository.FailedDeliveryPage;
@@ -20,6 +22,7 @@ import com.qingfeng.music.server.web.AudioResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.time.Instant;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Profile;
@@ -33,6 +36,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import tools.jackson.databind.ObjectMapper;
@@ -113,7 +117,7 @@ public class DistributionReviewController {
                    @Size(max = 1000) String internalNote) {}
 
     record Summary(String id, String userId, String title, Integer version, Payment payment, Review review,
-                   String stage, String currency, Integer totalMinor, int platformCount) {}
+                   String stage, String currency, Integer totalMinor, int platformCount, boolean artworkPending) {}
     record Queue(List<Summary> items, boolean hasMore) {}
     record RecordingView(String title, Integer version) {}
     record Channel(String id, Progress progress, String note, String url, String recipient, boolean refunded) {}
@@ -122,7 +126,9 @@ public class DistributionReviewController {
     record Detail(String id, String userId, long revision, Payment payment, Review review, WorkbenchStage stage,
                   String reviewNote, RecordingView recording, Draft draft, List<Channel> platforms,
                   String audio, String cover, String evidence, List<Audit> history,
-                  Long submissionRevision, Comparison comparison, boolean fundsForDelivery) {}
+                  Long submissionRevision, Comparison comparison, boolean fundsForDelivery,
+                  boolean artworkPending, String originalArtwork, String workArtwork, String finalArtwork,
+                  String finalArtworkRights, Boolean finalArtworkAi) {}
 
     @GetMapping("/todos")
     TodoCounts todos(Authentication authentication) {
@@ -157,7 +163,8 @@ public class DistributionReviewController {
         var order = item.order();
         return new Summary(order.id(), item.owner(), item.submittedTitle() == null ? order.recording().title() : item.submittedTitle(),
                 order.recording().version(), order.payment(), order.review(), item.stage(),
-                viewPayments ? order.currency() : null, viewPayments ? order.totalMinor() : null, order.platforms().size());
+                viewPayments ? order.currency() : null, viewPayments ? order.totalMinor() : null, order.platforms().size(),
+                DistributionService.awaitingArtwork(order));
     }
 
     @GetMapping("/orders/{id}")
@@ -229,6 +236,29 @@ public class DistributionReviewController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("application/zip"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name).build().toString())
                 .body(body);
+    }
+
+    @GetMapping("/orders/{id}/artwork/{source}")
+    ResponseEntity<?> artwork(Authentication authentication, @PathVariable String id,
+                             @PathVariable ArtworkSource source, @RequestParam @Positive long submission,
+                             @RequestParam(defaultValue = "false") boolean download) {
+        requireReviewer(authentication);
+        return fileResponse(FileKind.COVER, distributions.reviewArtwork(id, submission, source), download, null);
+    }
+
+    @PostMapping(path = "/orders/{id}/artwork", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    Detail confirmArtwork(Authentication authentication, @PathVariable String id,
+                          @RequestParam @PositiveOrZero long revision, @RequestParam @Positive long submission,
+                          @RequestParam ArtworkSource source, @RequestParam @Pattern(regexp = "owned|licensed") String rights,
+                          @RequestParam boolean ai, @RequestParam(required = false) MultipartFile file,
+                          @RequestParam(required = false) Integer cropX, @RequestParam(required = false) Integer cropY,
+                          @RequestParam(required = false) Integer cropSize) throws IOException {
+        var staffId = reviewActor(authentication);
+        var crop = cropX == null && cropY == null && cropSize == null ? null : new DistributionArtwork.Crop(
+                cropX == null ? -1 : cropX, cropY == null ? -1 : cropY, cropSize == null ? 0 : cropSize);
+        try (var input = file == null ? null : file.getInputStream()) {
+            return detail(distributions.confirmArtwork(staffId, id, revision, submission, source, rights, ai, input, crop));
+        }
     }
 
     @GetMapping("/orders/{id}/files/{kind}")
@@ -337,6 +367,7 @@ public class DistributionReviewController {
         var submitted = view.submission();
         String files = "/api/admin/distribution/orders/" + order.id() + "/files/";
         String query = submitted == null ? "" : "?submission=" + submitted.revision();
+        String artwork = "/api/admin/distribution/orders/" + order.id() + "/artwork/";
         var settings = distributions.channels().current();
         var channels = order.platforms().stream().map(platform -> new Channel(platform.id(), platform.progress(),
                 platform.note(), platform.url(), settings.recipient(platform.id()).orElseGet(() -> recipient(platform.id())),
@@ -350,7 +381,12 @@ public class DistributionReviewController {
                 submitted == null ? null : submitted.draft(), channels, submitted == null ? null : files + "AUDIO" + query,
                 submitted == null || submitted.cover() == null ? null : files + "COVER" + query,
                 submitted == null || submitted.evidence() == null ? null : files + "EVIDENCE" + query,
-                distributions.reviewHistory(order), submitted == null ? null : submitted.revision(), comparison, order.hasFundsForDelivery());
+                distributions.reviewHistory(order), submitted == null ? null : submitted.revision(), comparison, order.hasFundsForDelivery(),
+                view.artworkPending(), submitted == null || submitted.cover() == null ? null : artwork + "SUBMISSION" + query,
+                submitted == null || order.recording().coverId() == null ? null : artwork + "WORK" + query,
+                view.artworkConfirmed() ? artwork + "FINAL" + query : null,
+                view.artworkConfirmed() ? order.draft().coverRights() : null,
+                view.artworkConfirmed() ? order.draft().aiUses().contains("artwork") : null);
     }
 
     private String configuredRecipient(String platform) {

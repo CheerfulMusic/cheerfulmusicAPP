@@ -72,10 +72,14 @@ public record DistributionOrder(String id, long revision, Recording recording, L
         }
 
         Draft withFixedAiUses() {
+            return withArtwork(coverRights, aiUses != null && aiUses.contains("artwork"));
+        }
+
+        Draft withArtwork(String rightsSource, boolean aiArtwork) {
             var uses = new ArrayList<>(FIXED_AI_USES);
-            if (aiUses.contains("artwork")) uses.add("artwork");
+            if (aiArtwork) uses.add("artwork");
             return new Draft(title, artist, language, genre, lyricist, composer, explicit, requestedDate, applicant, email,
-                    country, rights, coverRights, recordingOwner, compositionOwner, List.copyOf(uses), authorizationVersion,
+                    country, rights, rightsSource, recordingOwner, compositionOwner, List.copyOf(uses), authorizationVersion,
                     applicantGender, hasArtistProfiles, artistProfileUrls);
         }
 
