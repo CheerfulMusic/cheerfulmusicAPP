@@ -191,14 +191,21 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
     } catch (cause) { if (!disposed && request === historyRequest) historyError.value = cause instanceof Error ? cause.message : '历史消息加载失败，请重试。' }
     finally { if (!disposed && request === historyRequest) loadingOlder.value = false }
   }
+  function clearConversationState() {
+    historyRequest++; historyEpoch = undefined; latestSeq = 0; hasNewerMessages = false
+    hasOlderMessages.value = false; loadingOlder.value = false; historyError.value = ''
+    messages.value = []; songCard.value = null; taskId.value = null; shareUrl.value = null; liked.value = false
+    pending.value = null; continuation.value = null; autoStarted.clear(); error.value = ''; refreshError.value = ''
+  }
   async function refresh() {
     if (loading.value || sending.value) return
     loading.value = true; error.value = ''
     const version = ++refreshVersion
-    stopObservation()
+    clearTimeout(timer); stopObservation()
     try {
       const conversation = await getCurrentConversation()
       if (disposed || version !== refreshVersion) return
+      if (conversationId.value !== conversation.id) clearConversationState()
       conversationId.value = conversation.id
       restore()
       const snapshot = await getConversationState(conversation.id)
@@ -257,9 +264,7 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
     try {
       await resetConversation(conversationId.value)
       if (disposed || version !== refreshVersion) return false
-      pending.value = null; remember(); continuation.value = null; autoStarted.clear(); messages.value = []; songCard.value = null
-      historyRequest++; historyEpoch = undefined; latestSeq = 0; hasNewerMessages = false; hasOlderMessages.value = false; loadingOlder.value = false; historyError.value = ''
-      taskId.value = null; shareUrl.value = null; liked.value = false; error.value = ''; refreshError.value = ''
+      clearConversationState(); remember()
       return true
     } catch (cause) {
       if (!disposed && version === refreshVersion) error.value = cause instanceof Error ? cause.message : '清空会话失败，请重试。'
@@ -268,10 +273,8 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
   }
   /** A reply started under a different identity must never repopulate the new account's screen. */
   async function changeIdentity() {
-    refreshVersion++; clearTimeout(timer); stopObservation(); continuation.value = null; autoStarted.clear()
-    historyRequest++; historyEpoch = undefined; latestSeq = 0; hasNewerMessages = false; hasOlderMessages.value = false; loadingOlder.value = false; historyError.value = ''
-    conversationId.value = ''; messages.value = []; songCard.value = null; taskId.value = null
-    shareUrl.value = null; liked.value = false; pending.value = null; error.value = ''; refreshError.value = ''
+    refreshVersion++; clearTimeout(timer); stopObservation(); clearConversationState()
+    conversationId.value = ''
     loading.value = false; sending.value = false
     await refresh()
   }
