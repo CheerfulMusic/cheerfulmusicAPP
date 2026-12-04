@@ -63,7 +63,6 @@ const sharePayload = computed(() => ({
   text: invitation.value,
   url: shareLink.value,
 }))
-const webmailLinks = computed(() => webmailShareLinks(sharePayload.value))
 const stateLabel = { PRIVATE: '未启用歌曲分享页', SHAREABLE: '公开试听已开启', REVOKED: '已撤销公开试听', EXPIRED: '分享链接已过期' }
 const busy = ref(false), error = ref(''), notice = ref(''), sharing = ref(false)
 const posterOpen = ref(false), posterBusy = ref(false), posterUrl = ref(''), posterBlob = ref<Blob>(), posterError = ref('')
@@ -73,7 +72,7 @@ const cardMode = ref<'share' | 'instagram'>('share')
 const videoMode = ref(false), videoTarget = ref<InternationalShareChannel>()
 const fallbackChannel = ref<InternationalShareChannel>()
 const videoComposer = ref<InstanceType<typeof ShareVideoComposer>>()
-const cardCopyStatus = ref<'copied' | 'instagram' | 'manual'>()
+const cardCopyStatus = ref<'instagram' | 'manual'>()
 let cardGeneration = 0
 type PosterPurpose = 'download' | 'customize'
 const posterPurpose = ref<PosterPurpose>('download')
@@ -84,8 +83,10 @@ const insideWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = platform.kind === 'web'
   ? internationalShareClient(navigator.userAgent, navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   : platform.kind
+const webmailLinks = computed(() => webmailShareLinks(sharePayload.value, shareClient))
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
 const desktopYoutube = platform.kind === 'web' && !mobileYoutube
+const fullYoutubeVideo = computed(() => desktopYoutube && videoTarget.value === 'youtube' && !!youtubeConnection.value?.enabled)
 const videoVisible = computed(() => videoMode.value || videoTarget.value === 'instagram'
   || (videoTarget.value === 'youtube' && (mobileYoutube || (desktopYoutube && !insideWechat && !youtubeLoading.value))))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
@@ -107,7 +108,7 @@ function channelHref(channel: (typeof channelRoutes.value)[number]) {
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
 const prepareMobileVideo = mobileYoutube && hasSystemShare && typeof navigator.canShare === 'function'
-const instagramVideoPreparing = computed(() => prepareMobileVideo && (videoComposer.value?.preparingShare ?? true))
+const mobileShareVideoPreparing = computed(() => prepareMobileVideo && !cardFailed.value && (videoComposer.value?.preparingShare ?? true))
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
@@ -115,6 +116,7 @@ const cardShareData = computed(() => {
 })
 const wechatGuideOpen = ref(false), qr = ref(''), qrError = ref(false)
 const wechatDialog = ref<HTMLDialogElement>()
+const wechatQrDetails = ref<HTMLDetailsElement>()
 let wechatTrigger: HTMLElement | undefined
 const shareData = computed(() => ({
   title: [song.value?.title, song.value?.creator].filter(Boolean).join(' · '),
@@ -448,13 +450,13 @@ function focusCardControls() {
     shareCardHeading.value?.focus({ preventScroll: true })
   })
 }
-async function copyForShareCard(success: 'copied' | 'instagram' = 'copied') {
+async function copyForInstagram() {
   if (!checkLink()) return
   const address = shareLink.value, card = cardGeneration, mode = cardMode.value
   const current = () => card === cardGeneration && cardMode.value === mode && shareLink.value === address && valid()
   const copied = await copyInternationalShareLink(address, cardCopyInput.value ?? linkInput.value, current)
   if (!current()) return
-  cardCopyStatus.value = copied ? success : 'manual'
+  cardCopyStatus.value = copied ? 'instagram' : 'manual'
   if (!copied) {
     await nextTick()
     if (current()) { cardCopyInput.value?.focus(); cardCopyInput.value?.select() }
@@ -629,7 +631,7 @@ function closeWechatGuide() {
   wechatTrigger?.focus({ preventScroll: true })
   wechatTrigger = undefined
 }
-async function showWechatGuide() {
+async function showWechatGuide(expandQr = false) {
   if (!checkLink()) return
   const firstOpen = !wechatGuideOpen.value
   clearDestination()
@@ -645,7 +647,10 @@ async function showWechatGuide() {
       if (wechatDialog.value.showModal) wechatDialog.value.showModal()
       else wechatDialog.value.setAttribute('open', '')
       wechatDialog.value.querySelector<HTMLElement>('h2')?.focus()
-    } else if (firstOpen) dialog.value?.querySelector<HTMLElement>('#wechat-friend-guide')?.focus()
+    } else {
+      if (expandQr && wechatQrDetails.value) wechatQrDetails.value.open = true
+      if (firstOpen) dialog.value?.querySelector<HTMLElement>('#wechat-friend-guide')?.focus()
+    }
   })
   try {
     const address = shareLink.value
@@ -806,19 +811,16 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
               <a v-if="shareCard" class="international-secondary" :class="{ 'international-card-primary': !cardShareData }"
                 :href="shareCard.url" :download="shareCardFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('下载图片') }}</a>
-              <button v-if="shareCard" type="button" class="international-secondary"
-                @click="copyForShareCard()">{{ t('复制歌曲链接') }}</button>
               <a class="international-secondary" href="https://www.instagram.com/direct/new/"
                 target="_blank" rel="noopener noreferrer"
-                @click="checkLink() ? copyForShareCard('instagram') : $event.preventDefault()">{{ t('发给 IG 好友') }}</a>
+                @click="checkLink() ? copyForInstagram() : $event.preventDefault()">{{ t('复制链接并打开 IG 私信') }}</a>
             </div>
             <p v-if="shareCard && (cardMode === 'instagram' || insideWechat)" class="international-story-guide">{{ t('也可以长按图片保存。') }}</p>
             <p v-if="cardMode === 'instagram' && shareCard && !cardShareData && instagramHref" class="international-story-guide">
               <a :href="instagramHref" :target="shareClient === 'desktop' ? '_blank' : undefined"
                 rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('打开 Instagram') }}</a>
             </p>
-            <p v-if="cardCopyStatus === 'copied'" role="status">{{ t('复制成功') }}</p>
-            <p v-else-if="cardCopyStatus === 'instagram'" role="status">{{ t('歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。') }}</p>
+            <p v-if="cardCopyStatus === 'instagram'" role="status">{{ t('歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。') }}</p>
             <template v-else-if="cardCopyStatus === 'manual'">
               <p role="status">{{ t('请选中链接手动复制。') }}</p>
               <input ref="cardCopyInput" :value="shareLink" :aria-label="t('歌曲分享链接')"
@@ -842,7 +844,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
             <button v-if="channel.id === 'email' || channel.id === 'instagram' || (channel.id === 'youtube' && platform.kind === 'web')" type="button"
-              :disabled="channel.id === 'instagram' && instagramVideoPreparing"
+              :disabled="mobileShareVideoPreparing && (channel.id === 'instagram' || channel.id === 'youtube')"
               :aria-haspopup="channel.id === 'email' ? 'dialog' : undefined"
               :class="{ 'share-channel-selected': videoVisible && videoTarget === channel.id }"
               :aria-current="(videoVisible && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
@@ -859,7 +861,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             </a>
           </template>
         </div>
-        <p v-if="instagramVideoPreparing" class="international-story-guide" role="status">
+        <p v-if="mobileShareVideoPreparing" class="international-story-guide" role="status">
           {{ t('正在准备分享用的视频文件…') }}
         </p>
         <p v-if="webFallback?.fallback" class="international-story-guide">
@@ -867,19 +869,26 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
           </a>
         </p>
-        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track" id="share-video-composer"
-          :hidden="!videoVisible" :mobile-youtube="mobileYoutube"
-          :key="song.songId + (videoTarget === 'youtube' && youtubeConnection?.enabled ? ':youtube' : '')" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
+        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track && (shareCard || fullYoutubeVideo)" id="share-video-composer"
+          :hidden="!videoVisible" :mobile-youtube="mobileYoutube" :card="shareCard?.image"
+          :key="JSON.stringify([workId, asset.id, shareLink, fullYoutubeVideo])" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
           :youtube-account="youtubeConnection" :youtube-resume="youtubeResume"
           :instagram-href="instagramHref" @youtube-disconnected="clearYoutubeConnection" />
+        <div v-else-if="videoVisible" class="destination-guide" role="status">
+          <template v-if="cardFailed">
+            <p>{{ t('暂时无法生成分享图卡，请重试。') }}</p>
+            <button type="button" class="international-secondary" @click="makeShareCard">{{ t('重试') }}</button>
+          </template>
+          <p v-else>{{ t('正在准备分享用的视频文件…') }}</p>
+        </div>
         <div v-if="videoVisible && videoTarget === 'instagram'" class="destination-guide">
           <button type="button" class="international-secondary" @click="openInstagramStoryImage">
             {{ t('分享快拍图片') }}
           </button>
         </div>
         <button v-if="canUseMobileShareSheet && !wechatGuideOpen" class="wechat-qr-entry"
-          type="button" :disabled="sharing" @click="showWechatGuide()">{{ t('微信扫码发送歌曲卡片') }}</button>
+          type="button" :disabled="sharing" @click="showWechatGuide(true)">{{ t('微信扫码发送歌曲卡片') }}</button>
         <div v-if="youtubeOpen && desktopYoutube && !youtubeConnection?.enabled" class="destination-guide youtube-share-guide" aria-live="polite">
           <p v-if="insideWechat">{{ t('请用电脑浏览器打开此页面，再连接 YouTube 频道。') }}</p>
           <p v-else-if="youtubeLoading" role="status">{{ t('正在检查 YouTube 频道…') }}</p>
@@ -919,14 +928,12 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             <p v-else-if="!qrError" role="status">{{ t('正在生成二维码…') }}</p>
             <p v-else role="status">{{ t('二维码暂时无法生成，请重试。') }}</p>
             <p>{{ t('用手机微信扫描二维码，再点右上角「…」，选择「发送给朋友」或「分享到朋友圈」。') }}</p>
-            <button v-if="qrError" type="button" class="international-secondary" @click="showWechatGuide">{{ t('重试') }}</button>
+            <button v-if="qrError" type="button" class="international-secondary" @click="showWechatGuide()">{{ t('重试') }}</button>
           </div>
         </dialog>
         <div v-else-if="wechatGuideOpen" id="wechat-friend-guide" class="destination-guide" tabindex="-1"
           role="region" :aria-label="t('微信扫码发送歌曲卡片')">
-          <img v-if="qr" :src="qr" width="144" height="144" :alt="t('在微信中打开歌曲的二维码')">
           <div>
-            <p>{{ t('用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。') }}</p>
             <template v-if="client">
               <template v-if="!client.isWindows || manualAddressVisible">
                 <label for="creator-share-draft">{{ t(client.isWindows ? '歌曲页地址' : '待发送内容') }}</label>
@@ -936,18 +943,21 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
               <a class="wechat-open" :href="client.clientUrl">{{ t(client.isWindows ? '打开电脑微信' : '打开微信') }}</a>
             </template>
             <p v-if="handoffMessage" role="status">{{ t(handoffMessage) }}</p>
-            <p v-if="qrError" role="status">{{ t('二维码暂时无法生成，可重新点选分享方式。') }}</p>
-            <p v-else-if="!qr" role="status">{{ t('正在生成二维码…') }}</p>
-            <p v-else-if="qr && shareClient !== 'desktop'">{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
+            <details ref="wechatQrDetails" class="wechat-qr-details">
+              <summary>{{ t('备用方式：微信扫码') }}</summary>
+              <img v-if="qr" :src="qr" width="144" height="144" :alt="t('在微信中打开歌曲的二维码')">
+              <p v-if="qrError" role="status">{{ t('二维码暂时无法生成，可重新点选分享方式。') }}</p>
+              <p v-else-if="!qr" role="status">{{ t('正在生成二维码…') }}</p>
+              <template v-else>
+                <p>{{ t('用微信扫一扫打开歌曲，再点右上角「…」选择「发送给朋友」。') }}</p>
+                <p>{{ t('同一部手机上可截图，再从微信扫一扫的相册打开。') }}</p>
+              </template>
+            </details>
           </div>
         </div>
       </template>
       <template v-if="song && link && !busy">
         <div class="international-share-actions" role="group" :aria-label="t('分享操作')">
-          <button type="button" @click="copy">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 13 4-4m-5 6-2 2a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m4 1 2-2a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0" transform="rotate(-3 12 12)"/></svg>
-            {{ t('复制本曲链接') }}
-          </button>
           <button type="button" :disabled="posterBusy" @click="openPoster('download')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>
             {{ t('下载海报') }}
@@ -1050,6 +1060,8 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
 .wechat-qr-dialog header h2 { margin: 0; font-size: 1.2rem; }
 .wechat-qr-dialog header button { min-width: 2.75rem; min-height: 2.75rem; border: 0; border-radius: 50%; background: #ecf5ef; color: inherit; font-size: 1.35rem; cursor: pointer; }
 .wechat-qr-entry { min-height: 44px; color: var(--accent-text); text-decoration: underline; }
+.wechat-qr-details summary { min-height: 44px; padding-block: 10px; box-sizing: border-box; cursor: pointer; }
+.wechat-qr-details img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; }
 .youtube-share-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
 .share-email-dialog {
   box-sizing: border-box;
