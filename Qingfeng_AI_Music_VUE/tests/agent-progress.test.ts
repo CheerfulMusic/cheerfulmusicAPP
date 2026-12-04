@@ -13,6 +13,8 @@ vi.mock('../src/modules/agent/api/chat', () => ({ getCurrentConversation: api.cu
 vi.mock('../src/modules/agent/api/events', () => ({ observeConversation: api.observe }))
 const snapshot = (extra: Partial<ConversationSnapshot> = {}): ConversationSnapshot => ({ messages: [], songCard: null, taskId: null, action: null, shareUrl: null, liked: false, historyEpoch: 1, latestSeq: 0, ...extra })
 const message = (seq: number, text: string, state: Message['state'] = 'DONE'): Message => ({ id: `m${seq}`, conversationId: 'c1', seq, role: 'assistant', kind: 'TEXT', state, contentJson: JSON.stringify({ text }), taskId: null, createdAt: '' })
+const taskCard = { songId: 'work', revisionId: 'revision', title: '测试歌曲', style: '', lyrics: '', audioUrl: '', status: 'QUEUED', coverUrl: null, revision: 1, taskId: 'task-1' }
+const terminalTask = { ...taskCard, status: 'SUCCEEDED', assetId: 'asset-1', audioUrl: '/api/audio' }
 function deferred<T>() { let resolve!: (value: T) => void, reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 let receive: (state: ConversationSnapshot) => void, observerSignal: AbortSignal
 const scopes: ReturnType<typeof effectScope>[] = []
@@ -84,6 +86,53 @@ describe('Agent progress observation preserves authoritative send/recovery', () 
     expect(observerSignal.aborted).toBe(true); expect(chat.pending.value).toBeNull()
     receive(snapshot({ messages: [message(3, '迟到的进度')], latestSeq: 3 }))
     expect(chat.messages.value).toHaveLength(2)
+  })
+  it('keeps observing a queued song after the turn response and receives its terminal state on the resumed stream', async () => {
+    vi.useFakeTimers()
+    const chat = await conversation(), connection = deferred<void>()
+    api.observe.mockImplementationOnce((_id, _seq, _epoch, onState, signal) => {
+      receive = onState; observerSignal = signal
+      return connection.promise
+    })
+    api.send.mockResolvedValue(snapshot({ songCard: taskCard, taskId: 'task-1', latestSeq: 1 }))
+    await chat.send('生成歌曲', 'zh-CN')
+    expect(chat.sending.value).toBe(false)
+    expect(observerSignal.aborted).toBe(false)
+    receive(snapshot({ songCard: { ...taskCard, status: 'RUNNING' }, taskId: 'task-1', latestSeq: 2 }))
+    await vi.advanceTimersByTimeAsync(60_000)
+    connection.resolve()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.observe.mock.calls.map(args => args.slice(0, 3))).toEqual([['c1', 0, 1], ['c1', 2, 1]])
+
+    receive(snapshot({ songCard: terminalTask, taskId: 'task-1', latestSeq: 3 }))
+    expect(chat.songCard.value?.assetId).toBe('asset-1')
+    expect(chat.taskRunning.value).toBe(false)
+    expect(observerSignal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(api.state).toHaveBeenCalledOnce()
+    expect(api.observe).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenCalledOnce()
+  })
+  it('observes a restored task from the server cursor without sending another turn', async () => {
+    api.state.mockResolvedValue(snapshot({ songCard: taskCard, taskId: 'task-1', latestSeq: 8, historyEpoch: 2 }))
+    const chat = await conversation()
+    expect(api.observe.mock.calls[0]?.slice(0, 3)).toEqual(['c1', 8, 2])
+    receive(snapshot({ songCard: terminalTask, taskId: 'task-1', latestSeq: 9, historyEpoch: 2 }))
+    expect(chat.songCard.value?.status).toBe('SUCCEEDED')
+    expect(observerSignal.aborted).toBe(true)
+    expect(api.send).not.toHaveBeenCalled()
+  })
+  it('keeps the terminal SSE song card when the older queued reply arrives after it', async () => {
+    const chat = await conversation(), post = deferred<ConversationSnapshot>()
+    api.send.mockReturnValue(post.promise)
+    const sending = chat.send('生成歌曲', 'zh-CN')
+    const success = snapshot({ songCard: terminalTask, taskId: 'task-1', latestSeq: 2 })
+    receive(success)
+    api.state.mockResolvedValue(success)
+    post.resolve(snapshot({ songCard: taskCard, taskId: 'task-1', latestSeq: 1 }))
+    expect((await sending)?.songCard?.assetId).toBe('asset-1')
+    expect(chat.songCard.value?.status).toBe('SUCCEEDED')
+    expect(observerSignal.aborted).toBe(true)
   })
   it('falls back to GET polling on a closed stream without invalidating the pending POST', async () => {
     vi.useFakeTimers()

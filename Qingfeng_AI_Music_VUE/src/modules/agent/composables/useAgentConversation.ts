@@ -8,6 +8,8 @@ import { isAgentContinuation, type AgentContinuation, type ConversationSnapshot,
 interface PendingTurn { text: string; requestKey: string; locale: string; displayedContext?: DisplayedContext; rejected?: boolean; historyEpoch?: number }
 export type DeliveredTurn = ConversationSnapshot & { requestKey: string }
 const recoveryKey = (id: string) => `qingfeng.agent.pending.${id}`
+const activeTaskStatuses = ['QUEUED', 'SUBMITTING', 'RUNNING', 'SAVING', 'SUBMISSION_UNKNOWN']
+const terminalTaskStatuses = ['SUCCEEDED', 'FAILED', 'CANCELLED', 'CANCELED']
 
 /** Only unacknowledged requests are kept locally, so retry reuses the original idempotency key. */
 export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) => void) {
@@ -19,7 +21,8 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
   let historyEpoch: number | undefined, latestSeq = 0, historyRequest = 0, hasNewerMessages = false
   const continuation = ref<AgentContinuation | null>(null)
   const autoStarted = new Set<string>()
-  const taskRunning = computed(() => !!taskId.value && ['QUEUED', 'SUBMITTING', 'RUNNING', 'SAVING', 'SUBMISSION_UNKNOWN'].includes(songCard.value?.status || ''))
+  const taskRunning = computed(() => !!taskId.value && activeTaskStatuses.includes(songCard.value?.status ?? ''))
+  const canObserveTask = () => taskRunning.value && (!pending.value || pending.value.rejected === true)
   let disposed = false, timer: ReturnType<typeof setTimeout> | undefined, refreshVersion = 0, pollRequest = 0
   let observation: AbortController | undefined, observationTimer: ReturnType<typeof setTimeout> | undefined
   const progressTransport = ref<'stream' | 'poll' | null>(null)
@@ -53,7 +56,7 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
     messages.value = [...byId.values()].sort((a, b) => a.seq - b.seq)
   }
   function apply(snapshot: ConversationSnapshot, observeOnly = false) {
-    if (snapshot.historyEpoch !== undefined && historyEpoch !== undefined && snapshot.historyEpoch < historyEpoch) return
+    if (snapshot.historyEpoch !== undefined && historyEpoch !== undefined && snapshot.historyEpoch < historyEpoch) return false
     const changed = snapshot.historyEpoch !== undefined && historyEpoch !== undefined && snapshot.historyEpoch !== historyEpoch
     if (changed) { messages.value = []; historyRequest++; loadingOlder.value = false; continuation.value = null; autoStarted.clear() }
     if (snapshot.historyEpoch === undefined || historyEpoch === undefined || changed) messages.value = [...snapshot.messages].sort((a, b) => a.seq - b.seq)
@@ -65,12 +68,17 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
     latestSeq = changed ? snapshot.latestSeq ?? 0 : Math.max(latestSeq, snapshot.latestSeq ?? messages.value.at(-1)?.seq ?? 0)
     hasNewerMessages = snapshot.hasNewerMessages === true
     if (snapshot.messagesMode !== 'append' || changed) hasOlderMessages.value = snapshot.hasOlderMessages ?? false
-    songCard.value = snapshot.songCard
-    taskId.value = snapshot.taskId
+    const staleTask = !changed && !!snapshot.taskId && snapshot.taskId === taskId.value
+      && terminalTaskStatuses.includes(songCard.value?.status ?? '') && activeTaskStatuses.includes(snapshot.songCard?.status ?? '')
+    if (!staleTask) {
+      songCard.value = snapshot.songCard
+      taskId.value = snapshot.taskId
+    }
     shareUrl.value = snapshot.shareUrl
     liked.value = snapshot.liked
     // Only normal recovery or the POST response may arrange the next authorized turn.
     if (!observeOnly) continuation.value = isAgentContinuation(snapshot.continuation) ? snapshot.continuation : null
+    return staleTask
   }
   function stopObservation() {
     observation?.abort(); observation = undefined
@@ -79,16 +87,24 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
   function startObservation(version: number) {
     stopObservation()
     const id = conversationId.value, controller = new AbortController()
-    observation = controller; progressTransport.value = 'stream'
-    const active = () => !disposed && !controller.signal.aborted && version === refreshVersion && id === conversationId.value && sending.value
-    const receive = (snapshot: ConversationSnapshot) => {
-      if (!active()) return
+    observation = controller
+    const active = () => !disposed && !controller.signal.aborted && version === refreshVersion && id === conversationId.value
+      && (sending.value || canObserveTask())
+    const receive = (snapshot: ConversationSnapshot, viaPoll = false) => {
+      if (!active()) return false
       const epoch = historyEpoch
-      apply(snapshot, true); refreshError.value = ''
+      if (!sending.value && epoch !== undefined && snapshot.historyEpoch === epoch && (snapshot.latestSeq ?? latestSeq) < latestSeq) return false
+      apply(snapshot, !viaPoll || sending.value || !!pending.value); refreshError.value = ''
       if (epoch !== undefined && historyEpoch !== epoch) {
         // Another tab reset the conversation. Neither this POST nor its observer may revive it.
         refreshVersion++; sending.value = false; stopObservation(); schedulePoll()
+      } else if (!sending.value && !taskRunning.value) {
+        stopObservation()
+        // Recover any previously authorized continuation through the normal state read.
+        if (!viaPoll && !pending.value && isAgentContinuation(snapshot.continuation)) void poll(true)
+        else schedulePoll()
       }
+      return true
     }
     const fallback = async () => {
       if (!active()) return
@@ -96,16 +112,35 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
       let succeeded = false
       try {
         const snapshot = await getConversationState(id, latestSeq, historyEpoch)
-        receive(snapshot); succeeded = true
+        succeeded = receive(snapshot, true)
       } catch (cause) {
         if (active()) refreshError.value = cause instanceof Error ? cause.message : '暂时无法刷新进度，正在重试。'
       } finally {
         if (active()) observationTimer = setTimeout(() => { void fallback() }, succeeded && hasNewerMessages ? 0 : 3000)
       }
     }
-    // A closed or unsupported stream only changes the read transport. It never resubmits a turn.
-    void observeConversation(id, latestSeq, historyEpoch, receive, controller.signal)
-      .catch(() => undefined).then(() => { if (active()) void fallback() })
+    // Healthy streams can end at the server's time limit. Allow only one retry after a quick close.
+    let quickCloses = 0
+    const open = async () => {
+      if (!active()) return
+      progressTransport.value = 'stream'
+      const started = Date.now()
+      let received = false
+      try {
+        await observeConversation(id, latestSeq, historyEpoch, snapshot => {
+          received = true
+          receive(snapshot)
+        }, controller.signal)
+      } catch {
+        if (active()) void fallback()
+        return
+      }
+      if (!active()) return
+      quickCloses = Date.now() - started < 10_000 ? quickCloses + 1 : 0
+      if (!received || quickCloses > 1) void fallback()
+      else observationTimer = setTimeout(() => { void open() }, 1000)
+    }
+    void open()
   }
   function schedulePoll(readFailed = false) {
     clearTimeout(timer)
@@ -124,9 +159,11 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
       }, 0)
       return
     }
-    if (!disposed && (taskRunning.value || (pending.value && !pending.value.rejected)) && !sending.value) timer = setTimeout(() => { void poll() }, 3000)
+    if (disposed || observation || sending.value) return
+    if (canObserveTask()) startObservation(refreshVersion)
+    else if (pending.value && !pending.value.rejected) timer = setTimeout(() => { void poll() }, 3000)
   }
-  async function poll() {
+  async function poll(recoverTerminal = false) {
     const version = refreshVersion, request = ++pollRequest
     let failed = false
     try {
@@ -136,7 +173,12 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
     } catch (cause) {
       failed = true
       if (!disposed && version === refreshVersion && request === pollRequest) refreshError.value = cause instanceof Error ? cause.message : '暂时无法刷新进度，正在重试。'
-    } finally { if (!disposed && version === refreshVersion && request === pollRequest) schedulePoll(failed) }
+    } finally {
+      if (!disposed && version === refreshVersion && request === pollRequest) {
+        if (failed && recoverTerminal) timer = setTimeout(() => { void poll(true) }, 3000)
+        else schedulePoll(failed)
+      }
+    }
   }
   async function loadOlder() {
     if (!conversationId.value || !hasOlderMessages.value || loadingOlder.value || !messages.value.length) return
@@ -154,6 +196,7 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
     if (loading.value || sending.value) return
     loading.value = true; error.value = ''
     const version = ++refreshVersion
+    stopObservation()
     try {
       const conversation = await getCurrentConversation()
       if (disposed || version !== refreshVersion) return
@@ -174,12 +217,12 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
     const turn = pending.value
     continuation.value = null
     startObservation(version)
+    let recheckTerminal = false
     try {
       const snapshot = await sendMessage(conversationId.value, turn.text, turn.requestKey, turn.locale, turn.displayedContext)
       if (disposed || version !== refreshVersion) return
-      stopObservation()
-      apply(snapshot); pending.value = null; remember(); refreshError.value = ''
-      return { ...snapshot, requestKey: turn.requestKey }
+      recheckTerminal = apply(snapshot); pending.value = null; remember(); refreshError.value = ''
+      return { ...snapshot, songCard: recheckTerminal ? songCard.value : snapshot.songCard, requestKey: turn.requestKey }
     } catch (cause) {
       if (!disposed && version === refreshVersion) {
         error.value = cause instanceof Error ? cause.message : '发送未确认，请重试原请求。'
@@ -194,7 +237,14 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
           pending.value.rejected = true; remember()
         }
       }
-    } finally { if (!disposed && version === refreshVersion) { stopObservation(); sending.value = false; schedulePoll() } }
+    } finally {
+      if (!disposed && version === refreshVersion) {
+        sending.value = false
+        if (!canObserveTask()) stopObservation()
+        if (recheckTerminal) void poll(true)
+        else schedulePoll()
+      }
+    }
   }
   function editRejected(): string | undefined {
     if (sending.value || !pending.value?.rejected) return

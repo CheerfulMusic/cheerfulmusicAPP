@@ -7,7 +7,11 @@ import type { Window as HappyWindow } from 'happy-dom'
 import { musicAccessNotice, resetMusicMembership, updateMusicMembership } from '../src/shared/identity/music-membership'
 import { readFileSync } from 'node:fs'
 const avatarRefs = vi.hoisted(() => ({ account: null as null | { value: string }, profile: null as null | { value: string } }))
-vi.mock('../src/modules/agent/api/events', () => ({ observeConversation: (_id: string, _seq: number, _epoch: number | undefined, _receive: unknown, signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })) }))
+const observe = vi.hoisted(() => vi.fn())
+vi.mock('../src/modules/agent/api/events', () => ({ observeConversation: observe }))
+function failTaskStream() {
+  observe.mockImplementationOnce(() => new Promise<void>((_, reject) => setTimeout(() => reject(new Error('stream unavailable')), 3000)))
+}
 vi.mock('../src/modules/agent/composables/useProfileAvatar', async () => {
   const { ref } = await import('vue')
   return { useProfileAvatar: () => { const imageUrl = ref('/brand/music-person.svg'); avatarRefs.profile = imageUrl; return { imageUrl, refresh: vi.fn(async () => undefined), clear: vi.fn() } } }
@@ -53,6 +57,7 @@ async function page(snapshot = state()) {
 }
 beforeEach(() => {
   vi.clearAllMocks(); sessionStorage.clear(); setLocale('zh-CN')
+  observe.mockReset().mockImplementation((_id, _seq, _epoch, _receive, signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })))
   api.current.mockResolvedValue({ id: 'c1', currentWorkId: null })
   api.state.mockResolvedValue(state()); api.send.mockResolvedValue(state()); api.loadWork.mockReset().mockResolvedValue({ story: '' })
 })
@@ -244,6 +249,7 @@ describe('真实 Agent 对话与作品', () => {
 
   it('任务完成后仍拉完尚未返回的增量消息，再停止轮询', async () => {
     vi.useFakeTimers()
+    failTaskStream()
     api.state.mockResolvedValueOnce(state({ messages: [message('开始', 1)], historyEpoch: 1, latestSeq: 1, songCard: { ...song, status: 'RUNNING' }, taskId: 't' }))
       .mockResolvedValueOnce(state({ messages: [message('一页结果', 2)], messagesMode: 'append', historyEpoch: 1, latestSeq: 2, hasNewerMessages: true, songCard: song }))
       .mockResolvedValue(state({ messages: [message('最后结果', 3)], messagesMode: 'append', historyEpoch: 1, latestSeq: 3, hasNewerMessages: false, songCard: song }))
@@ -257,6 +263,7 @@ describe('真实 Agent 对话与作品', () => {
   })
   it('历史按需前翻，增量轮询按ID更新状态且保留已加载的旧消息', async () => {
     vi.useFakeTimers()
+    failTaskStream()
     api.state.mockResolvedValueOnce(state({ messages: [message('新消息', 41, 'user')], messagesMode: 'replace', hasOlderMessages: true, oldestSeq: 41, latestSeq: 41, historyEpoch: 2, songCard: { ...song, status: 'RUNNING' }, taskId: 't1' }))
       .mockResolvedValue(state({ messages: [message('新消息已确认', 41, 'user'), message('完成', 42)], messagesMode: 'append', latestSeq: 42, historyEpoch: 2, songCard: song }))
     api.history.mockResolvedValue({ messages: [message('更早的灵感', 1), message('旧消息', 40)], hasOlderMessages: false, oldestSeq: 1, latestSeq: 40, historyEpoch: 2 })
@@ -466,6 +473,7 @@ describe('真实 Agent 对话与作品', () => {
 describe('会话恢复与任务生命周期', () => {
   it('任务完成后用服务端派生键继续已授权步骤，重复快照不会形成循环', async () => {
     vi.useFakeTimers()
+    failTaskStream()
     const continuation = { requestKey: '12345678-1234-1234-1234-123456789012', text: '继续已安排的操作' as const }
     const callback = vi.fn()
     const scope = effectScope(), conversation = scope.run(() => useAgentConversation(callback))!
@@ -579,6 +587,7 @@ describe('会话恢复与任务生命周期', () => {
   })
   it('恢复排队任务并轮询真实结果，成功后停止轮询', async () => {
     vi.useFakeTimers()
+    failTaskStream()
     const scope = effectScope(), conversation = scope.run(() => useAgentConversation())!
     api.state.mockResolvedValueOnce(state({ songCard: { ...song, audioUrl: '', status: 'RUNNING' }, taskId: 'task-1' })).mockResolvedValue(state({ songCard: song }))
     await conversation.refresh(); expect(conversation.taskRunning.value).toBe(true)
@@ -591,6 +600,7 @@ describe('会话恢复与任务生命周期', () => {
   })
   it('新消息期间到达的旧轮询不能覆盖新的作品', async () => {
     vi.useFakeTimers()
+    failTaskStream()
     let resolvePoll!: (value: ConversationSnapshot) => void
     const scope = effectScope(), conversation = scope.run(() => useAgentConversation())!
     api.state.mockResolvedValueOnce(state({ songCard: { ...song, audioUrl: '', status: 'RUNNING' }, taskId: 'task-1' }))
