@@ -15,6 +15,10 @@ public interface UsageBudget {
         if (!transition.getAsBoolean()) throw new com.qingfeng.music.common.exception.DomainException(
                 "ARCHIVE_RETRY_CONFLICT","该任务不支持仅重试音频保存，请刷新状态");
     }
+    /** Context-aware admission; legacy implementations retain their original behavior. */
+    default void retryArchive(String owner, String work, String task, java.util.function.BooleanSupplier transition) {
+        retryArchive(transition);
+    }
     /** 必须先锁准入行，再原子撤销尚未提交的任务；避免与生成准入形成逆向锁序。 */
     default boolean cancelMusic(String work,String requestKey,java.util.function.BooleanSupplier cancel){return cancel.getAsBoolean();}
 }
