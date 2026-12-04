@@ -45,7 +45,7 @@ class GenerationFirstDispatchTest {
         var preferences = new MusicSettings.Preferences(1,"recipe",Map.of(),"AUTO","","");
         var arrangement = new MusicSettings.Direction(preferences,"cinematic","no backing vocals","zh","en",1);
         when(tasks.insertOrRead(any())).thenAnswer(call -> call.getArgument(0));
-        var queued = service.submitArrangement("owner","work","revision",key);
+        var queued = service.submitArrangement("owner","work","revision",key,arrangement);
         var request = new MusicProvider.Request("title","原歌词\n第二行","cinematic","AUTO","no backing vocals",true);
         assertEquals(MusicAccounts.UNASSIGNED,queued.provider());
         assertEquals(GenerationStatus.QUEUED,queued.status());
@@ -53,7 +53,7 @@ class GenerationFirstDispatchTest {
         verify(ace).validate(request);
         verify(budget).reserve("owner","work",key,UsageBudget.Kind.MUSIC);
         when(tasks.findRequest("work",key)).thenReturn(Optional.of(queued));
-        assertEquals(queued,service.submitArrangement("owner","work","revision",key));
+        assertEquals(queued,service.submitArrangement("owner","work","revision",key,arrangement));
         verify(tasks,times(1)).insertOrRead(queued);
         verify(ace,never()).submit(any(),anyString());
         verify(kie,never()).submit(any(),anyString());
