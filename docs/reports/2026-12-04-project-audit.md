@@ -32,7 +32,7 @@
 
 **验证。**
 
-- 全量 `mvn clean verify`：2706 项通过、119 项按环境跳过、0 失败。排除 11 个 `*MySql*`（本机无专用 MySQL 8 实例）和 3 个已在基线提交复现同样失败的环境用例（`OperationsWorkflowHttpTest`、`RabbitRoleIntegrationTest`、`RabbitApiRoleIntegrationTest`）。
+- 全量 `mvn clean verify`：2707 项通过、119 项按环境跳过、0 失败（合并最新 `main` 后复跑）。排除 11 个 `*MySql*`（本机无专用 MySQL 8 实例）和 3 个已在基线提交复现同样失败的环境用例（`OperationsWorkflowHttpTest`、`RabbitRoleIntegrationTest`、`RabbitApiRoleIntegrationTest`）。
 - 新增 `BouncyCastleSm3Test`：SM3 标准向量与阿里云 HMAC-SM3 签名 2/2 通过；`StorageBoundaryTest` 的 OSS 签名与 Range 请求随全量通过。
 - 真实 RabbitMQ 4.4.1（本机 15673）：`RabbitTaskIntegrationTest` 2/2；新增 `RabbitDeadLetterIntegrationTest` 1/1，验证 nack 后进入死信队列、正文与路由键保留。
 - 代理 2.33.1 通过 `-javaagent` 加载诊断扩展成功（debug 日志确认 extension jar 已加载），探针 span 正常生成。
