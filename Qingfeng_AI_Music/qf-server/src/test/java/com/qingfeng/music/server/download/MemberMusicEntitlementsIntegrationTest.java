@@ -2,7 +2,13 @@ package com.qingfeng.music.server.download;
 
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.credits.CreditsLedger;
+import com.qingfeng.music.generation.api.GenerationApi.Task;
+import com.qingfeng.music.generation.application.port.GeneratedAudioArchive;
+import com.qingfeng.music.generation.domain.GenerationStatus;
 import com.qingfeng.music.identity.api.IdentityApi;
+import com.qingfeng.music.infrastructure.persistence.generation.MyBatisTaskRepository;
+import com.qingfeng.music.infrastructure.persistence.generation.TaskMapper;
+import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import com.qingfeng.music.server.web.app.MediaController;
@@ -12,8 +18,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -29,6 +37,9 @@ class MemberMusicEntitlementsIntegrationTest {
     @Autowired WorkApi works;
     @Autowired MediaApi media;
     @Autowired MediaController audio;
+    @Autowired GeneratedAudioArchive archive;
+    @Autowired LyricsApi lyrics;
+    @Autowired TaskMapper tasks;
     @Autowired SharedDownloadGrants shares;
     @Autowired CreditsLedger credits;
     @Autowired JdbcTemplate db;
@@ -64,9 +75,12 @@ class MemberMusicEntitlementsIntegrationTest {
             """,UUID.randomUUID().toString(),work,hash,asset);
         return token;
     }
-    @Test void ownersListenForFreeWhileEditingAndDownloadsFollowThePaidPeriod() throws Exception {
+    @BeforeEach void ensureMembershipPeriods() {
         // This profile uses the V44 base schema. The fenced-ledger suite also runs the V69 chain on MySQL.
-        db.execute("CREATE TABLE membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))");
+        db.execute("CREATE TABLE IF NOT EXISTS membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))");
+    }
+
+    @Test void ownersListenForFreeWhileEditingAndDownloadsFollowThePaidPeriod() throws Exception {
         String owner=account(),buyer=account();
         var principal=new CreatorPrincipal(owner);
         var draft=new WorkApi.Draft("","","story","","","song");
@@ -130,5 +144,32 @@ class MemberMusicEntitlementsIntegrationTest {
         assertEquals(0,shares.price(buyer,secondGift));
         shares.unlock(buyer,secondGift);
         assertEquals(20,credits.balance(buyer));
+    }
+
+    @Test void nonMembersCanSwitchBetweenGeneratedCandidatesButStillNeedDownloadAccess() {
+        String owner=account(), other=account();
+        var principal=new CreatorPrincipal(owner);
+        var work=works.create(owner,new WorkApi.Draft("","","story","","","song"));
+        var revision=lyrics.save(owner,work.id(),work.version(),"song","lyrics");
+        lyrics.confirm(owner,work.id(),revision.id());
+        String task=UUID.randomUUID().toString();
+        new MyBatisTaskRepository(tasks).insertOrRead(new Task(task,work.id(),revision.id(),0,UUID.randomUUID().toString(),
+                "song","lyrics","pop","offline",GenerationStatus.SUCCEEDED,Instant.now()));
+        String first=archive.storeCandidate(task,work.id(),"primary",null,wav());
+        String second=archive.storeCandidate(task,work.id(),"second",null,wav());
+        long balance=credits.balance(owner);
+
+        var initial=audio.selection(principal,work.id());
+        assertEquals(first,initial.assetId());
+        var next=audio.select(principal,work.id(),new MediaController.SelectionRequest(second,initial.version()));
+        assertEquals(second,next.assetId());
+        assertEquals(second,audio.selection(principal,work.id()).assetId());
+        assertEquals(206,audio.audio(principal,work.id(),second,false,"bytes=0-1").getStatusCode().value());
+        assertEquals(first,audio.select(principal,work.id(),new MediaController.SelectionRequest(first,next.version())).assetId());
+        assertEquals(balance,credits.balance(owner));
+
+        membershipRequired(()->audio.audio(principal,work.id(),second,true));
+        assertEquals("WORK_NOT_FOUND",assertThrows(DomainException.class,()->audio.select(new CreatorPrincipal(other),work.id(),
+                new MediaController.SelectionRequest(second,next.version()))).code());
     }
 }

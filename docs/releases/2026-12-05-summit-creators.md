@@ -23,3 +23,7 @@
 
 - 后端：`SummitArtistsTest`、`DiscoverShelvesTest`、`SongPublicationIntegrationTest`、`SummitInviteGateIntegrationTest`，共 17 项通过；包含发布前后自动加入/隐藏、49 人分成 24/24/1、8 位预览、重复艺名仍按账号区分、首歌撤下后的排序、匿名与邀请码门禁、参数边界。
 - 前端：名单、翻页、页码恢复、过期响应忽略、空态与重试、英文文案；覆盖清单及翻译校验通过。验证日志位于 D 盘本次任务目录。
+- 前端全量 186 文件、1768 项通过，类型检查和构建通过。浏览器演示请求验证 8 位预览、24/24/1 分页、桌面四列、手机两列，以及刷新、返回和窄屏无横向溢出；浏览器拦截已移除，未向主库注入演示数据。
+- 本地真实 5173 → 8080 匿名读取通过，固定页大小分别为 8/24，`no-store` 生效。当前真实名单为 0，显示发布首歌引导。
+- 现有 IDEA 8080 包含 classpath 专用的发行验收扩展，不能直接替换为普通 JAR。保留原配置与 classpath，通过 D 盘目录优先加载本功能 7 个 class，并同步至已确认位于 D 盘的 IDEA 输出目录；相关旧 class 和原启动记录已备份。没有修改该扩展或切换数据源。扫码资格状态在切换前后一致。
+- 本地运行证据、编译日志、截图与恢复备份：`D:/qingfeng-validation/summit-creators-20261205`。运行元数据标注 `backendLaunchMode=classpath-overlay` 与 `sourceCommitScope=summit-directory-overlay`，不将该局部更新误记为完整 JAR 发布。
