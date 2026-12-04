@@ -28,6 +28,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MembershipCreditPeriodsTest {
+    @Test void taxedMembershipKeepsItsPaidPeriodAfterCancellationAndRefundsTheActualCharge() {
+        new StripeMembershipScenario(db,ledger).taxedPaymentRetainsPaidBenefitsAfterStoppingRenewalAndRefundsUseTheGrossAmount();
+    }
+    @Test void newPayPalSubscriptionsMustUseTheDirectProviderRoute() {
+        new StripeMembershipScenario(db,ledger).exercisePayPal();
+    }
     private JdbcTemplate db;
     private JdbcFencedCreditsLedger ledger;
     private MembershipCreditPeriods periods;
@@ -237,13 +243,14 @@ class MembershipCreditPeriodsTest {
         final StripeCheckoutGateway gateway=mock(StripeCheckoutGateway.class);
         StripeMemberships service;
         ObjectNode session;
+        MockEnvironment settings;
 
         @BeforeEach void prepareMembership() {
             db.update("INSERT INTO creator_oidc_identity(creator_id) VALUES('a'),('b')");
             when(gateway.merchantId()).thenReturn("acct_test");
             when(gateway.environment()).thenReturn("sandbox");
             when(gateway.configured()).thenReturn(true);
-            var settings=new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
+            settings=new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
                     .withProperty("qingfeng.stripe.memberships.standard-price-id","price_Standard")
                     .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium");
             service=new StripeMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),gateway,ledger,settings);
@@ -274,6 +281,33 @@ class MembershipCreditPeriodsTest {
                     .put("currency","usd").put("unit_amount",4990);
             price.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed");
             when(gateway.membershipPrice("price_Premium")).thenReturn(price);
+        }
+
+        @Test void walletCheckoutResumesItsSavedMethodWhileNewSalesArePausedAndCannotSwitchToCard() {
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V77__membership_checkout_payment_method.sql")).execute(db.getDataSource());
+            enablePremium();
+            settings.withProperty("qingfeng.stripe.memberships.paypal-enabled","true")
+                .withProperty("qingfeng.stripe.memberships.paypal-recurring-approved","true");
+            when(gateway.paypalSubscriptionsSupported()).thenReturn(true);
+            var remote=new java.util.concurrent.atomic.AtomicReference<ObjectNode>();
+            {
+                var checkout=openSession(id.toString(),"cs_wallet");
+                ((ObjectNode)checkout.path("metadata")).put("qf_payment_method","paypal");
+                checkout.putArray("payment_method_types").add("paypal");remote.set(checkout);
+            }
+            db.update("INSERT INTO stripe_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,price_id,monthly_credits,price_minor,status,session_id,payment_method) VALUES(?,'a','a','acct_test','sandbox','premium','price_Premium',700,4990,'open','cs_wallet','paypal')",id.toString());
+            when(gateway.retrieveSession("cs_wallet")).thenAnswer(call->remote.get().deepCopy());
+            var first=service.create(owner,"premium","paypal");
+            assertEquals("paypal",service.status(owner,true).get("paymentMethod"));
+            settings.withProperty("qingfeng.stripe.memberships.paypal-enabled","false");
+            assertEquals(first,service.create(owner,"premium","paypal"));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.create(owner,"premium","card")).getStatusCode().value());
+            verify(gateway,never()).membershipCheckout(anyString(),eq("price_Premium"),anyLong(),eq("paypal"));
+            assertEquals(0,ledger.balance("a"));
+            when(gateway.expireSession("cs_wallet")).thenAnswer(call->remote.get().put("status","expired").deepCopy());
+            String saved=db.queryForObject("SELECT id FROM stripe_membership_checkout WHERE active_owner='a'",String.class);
+            assertTrue(service.cancelCheckout(owner,UUID.fromString(saved)));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout WHERE active_owner='a'",Integer.class));
         }
 
         Instant insertGift() {

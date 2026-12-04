@@ -1,5 +1,10 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '登录或注册，继续听完整歌曲': 'Sign in or register to hear the full song',
+  '已试听这首歌的前 30 秒，登录后即可继续播放。': 'You have heard the first 30 seconds. Sign in to keep listening.',
+  '试听前 30 秒，登录听完整版': '30-second preview · Sign in for the full song',
+  '点击继续听完整版': 'Tap to continue the full song',
+  '暂时不了': 'Not now',
   '纽约峰会创作勋章': 'New York Summit Creator',
   '我的勋章': 'My badges',
   '在公开歌手页展示': 'Shown on your public artist page',
@@ -342,6 +347,9 @@ export const english: Record<string, string> = {
   '取消静音': 'Unmute',
   '静音': 'Mute',
   '音量': 'Volume',
+  '展开播放器：{title}': 'Expand player: {title}',
+  '收起播放器': 'Minimize player',
+  '正在播放': 'Now playing',
   '暂无歌词': 'No lyrics available',
   '自动识别歌词': 'Transcribed lyrics',
   '前奏…': 'Intro…',

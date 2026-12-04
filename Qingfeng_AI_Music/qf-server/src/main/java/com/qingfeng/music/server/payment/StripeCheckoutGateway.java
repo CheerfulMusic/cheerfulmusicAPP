@@ -145,17 +145,34 @@ public final class StripeCheckoutGateway {
     }
 
     JsonNode membershipCheckout(String attempt, String price, long expiresAt) {
+        return membershipCheckout(attempt,price,expiresAt,"card");
+    }
+
+    boolean paypalSubscriptionsSupported() {
+        verifyAccount();
+        if (isLive()) refreshPurchaseCapabilityIfExpired();
+        return java.util.Set.of("AT","BE","BG","CH","CY","CZ","DE","DK","EE","ES","FI","FR","GB","GR",
+            "HR","IE","IT","LI","LT","LU","LV","MT","NL","NO","PL","PT","RO","SE","SI","SK").contains(verifiedCountry);
+    }
+
+    JsonNode membershipCheckout(String attempt, String price, long expiresAt, String method) {
+        if (!java.util.Set.of("card","apple_pay","paypal").contains(method)) throw new IllegalArgumentException("Unsupported membership method");
         verifyNewPurchase("card", "USD");
+        if ("paypal".equals(method) && !paypalSubscriptionsSupported())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal subscriptions are unavailable for this merchant");
         String page = URI.create(returnUrl(true).replace("{CHECKOUT_SESSION_ID}", "session"))
                 .resolve("/recharge").toString();
-        return post("/checkout/sessions", Map.ofEntries(
-                Map.entry("mode", "subscription"), Map.entry("payment_method_types[0]", "card"),
+        var fields=new LinkedHashMap<String,String>(Map.ofEntries(
+                Map.entry("mode", "subscription"), Map.entry("payment_method_types[0]", "paypal".equals(method)?"paypal":"card"),
                 Map.entry("line_items[0][price]", price), Map.entry("line_items[0][quantity]", "1"),
                 Map.entry("client_reference_id", attempt), Map.entry("expires_at", Long.toString(expiresAt)),
                 Map.entry("metadata[qf_membership]", attempt),
                 Map.entry("subscription_data[metadata][qf_membership]", attempt),
                 Map.entry("success_url", page + "?membership=return"),
-                Map.entry("cancel_url", page + "?membership=cancel")), "membership-checkout:" + attempt);
+                Map.entry("cancel_url", page + "?membership=cancel")));
+        // Preserve the old card request byte-for-byte for attempts whose response may have been lost.
+        if (!"card".equals(method)) fields.put("metadata[qf_payment_method]",method);
+        return post("/checkout/sessions",fields,"membership-checkout:" + attempt);
     }
 
     JsonNode subscription(String id) {

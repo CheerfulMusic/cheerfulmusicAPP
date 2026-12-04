@@ -239,6 +239,7 @@ class DistributionLocalAcceptanceHttpTest {
         var approved = ok(send(staff, "PUT", detail + "/review",
                 Map.of("revision", revision(resubmitted), "review", "APPROVED",
                         "checks", List.of("AUDIO", "COVER", "CREDITS", "RIGHTS", "AI_DISCLOSURE"))));
+        approved = confirmArtwork(staff, detail, approved, submission);
         String spotify = detail + "/platforms/spotify";
         var mail = ok(send(staff, "GET", spotify + "/mail-draft?submission=" + submission, null));
         assertTrue(mail.path("subject").asString().contains("Spotify"));
@@ -273,7 +274,7 @@ class DistributionLocalAcceptanceHttpTest {
         finished.path("platforms").forEach(platform -> progress.put(platform.path("id").asString(), platform.path("progress").asString()));
         assertEquals(Map.of("spotify", "LIVE", "qq", "FAILED", "apple", "CHECKING"), progress);
         var review = ok(send(staff, "GET", detail, null));
-        assertEquals(6, review.path("history").size());
+        assertEquals(7, review.path("history").size());
         assertEquals("本机验收管理员", review.path("history").get(0).path("operator").asString());
         assertEquals(1, ok(send(staff, "GET", ADMIN + "/failed-deliveries", null)).path("items").size());
         var retry = ok(send(staff, "PUT", detail + "/platforms/qq", Map.of(
@@ -345,6 +346,18 @@ class DistributionLocalAcceptanceHttpTest {
         var submitted = ok(send(owner, "POST", path + "/submit", Map.of("revision", revision(saved))));
         assertEquals("SUBMITTED", submitted.path("review").asString());
         return submitted;
+    }
+
+    private JsonNode confirmArtwork(Browser staff, String path, JsonNode order, long submission) throws Exception {
+        String url = "http://127.0.0.1:" + port + path + "/artwork?revision=" + revision(order)
+                + "&submission=" + submission + "&rights=owned&ai=false";
+        String boundary = "artwork-fixture";
+        String body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"source\"\r\n\r\n"
+                + "SUBMITTED_CROP\r\n--" + boundary + "--\r\n";
+        var request = HttpRequest.newBuilder(URI.create(url)).header("X-CSRF-TOKEN", staff.csrf())
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        return ok(staff.client().send(request, HttpResponse.BodyHandlers.ofString()));
     }
 
     private static long revision(JsonNode order) { return order.path("revision").asLong(); }

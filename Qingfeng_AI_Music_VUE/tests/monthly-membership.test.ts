@@ -11,6 +11,66 @@ const settle = async () => { await Promise.resolve(); await nextTick() }
 beforeEach(() => setLocale('zh-CN'))
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
 
+it.each(['paypal','apple_pay'] as const)('submits the selected %s subscription method once and shows the wallet guidance', async method => {
+  request.mockResolvedValueOnce({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],
+    paymentMethods:['card','apple_pay','paypal'].map(id=>({id,enabled:true}))})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  const radio=root.querySelector<HTMLInputElement>(`input[value="${method}"]`)!
+  radio.checked=true;radio.dispatchEvent(new Event('change',{bubbles:true}));await settle()
+  expect(root.querySelector('.subscription-method-note')?.textContent).toContain(method==='paypal'?'PayPal':'Apple Pay')
+  const buy=root.querySelector<HTMLButtonElement>('.subscribe-button')!
+  buy.click();buy.click();await settle()
+  expect(request.mock.calls.filter(call=>call[0].endsWith('/membership/checkout'))).toEqual([
+    [method==='paypal'?'app/paypal/membership/checkout':'app/stripe/membership/checkout','POST',method==='paypal'?{plan:'basic'}:{plan:'basic',paymentMethod:method},30000],
+  ])
+  expect(root.querySelector('fieldset')?.disabled).toBe(true)
+  app.unmount()
+})
+
+it('shows unavailable PayPal without allowing selection, and omits WeChat subscriptions', async () => {
+  request.mockResolvedValue({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],paymentMethods:[
+    {id:'card',enabled:true},{id:'apple_pay',enabled:true},{id:'paypal',enabled:false,reason:'RECURRING_NOT_ENABLED'},
+  ]})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  expect(root.querySelectorAll('.subscription-method-list input')).toHaveLength(3)
+  expect(root.querySelector<HTMLInputElement>('input[value="paypal"]')?.disabled).toBe(true)
+  expect(root.querySelector<HTMLInputElement>('input[value="card"]')?.checked).toBe(true)
+  expect(root.querySelector('.subscription-methods')?.textContent).not.toContain('微信')
+  app.unmount()
+})
+
+it('locks a pending PayPal order to its saved method even when new PayPal subscriptions are paused', async () => {
+  request.mockResolvedValue({available:true,plan:'basic',status:'open',pendingCheckoutId:'saved',paymentMethod:'paypal',
+    plans:[{code:'basic',priceMinor:990,credits:100}],paymentMethods:[{id:'card',enabled:true},{id:'paypal',enabled:false}]})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  expect(root.querySelector<HTMLInputElement>('input[value="paypal"]')?.checked).toBe(true)
+  expect(root.querySelector('fieldset')?.disabled).toBe(true)
+  expect(root.querySelector<HTMLButtonElement>('.subscribe-button')?.disabled).toBe(false)
+  expect(root.textContent).toContain('先取消该笔待付订单')
+  app.unmount()
+})
+
+it('cancels and stops renewal through the direct PayPal provider without opening Stripe billing', async () => {
+  const pending={available:true,provider:'paypal',plan:'basic',status:'open',pendingCheckoutId:'saved',paymentMethod:'paypal',plans:[{code:'basic',priceMinor:990,credits:100}]}
+  request.mockResolvedValueOnce(pending).mockResolvedValueOnce({cancelled:true,membership:{available:true,plans:pending.plans}})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  Array.from(root.querySelectorAll('button')).find(b=>b.textContent?.trim()==='取消订单')!.click();await settle()
+  expect(request.mock.calls[1]?.slice(0,2)).toEqual(['app/paypal/membership/checkout/saved/cancel','POST'])
+  app.unmount();request.mockReset()
+  request.mockResolvedValueOnce({available:true,provider:'paypal',plan:'basic',status:'active',paidUntil:'2027-01-03T00:00:00Z',canStop:true})
+    .mockResolvedValueOnce({available:true,provider:'paypal',plan:'basic',status:'active',paidUntil:'2027-01-03T00:00:00Z',cancelAtEnd:true})
+  const root2=document.createElement('div'),app2=createApp(MonthlyMembership)
+  app2.mount(root2);await settle()
+  Array.from(root2.querySelectorAll('button')).find(b=>b.textContent?.trim()==='关闭自动续费')!.click();await settle()
+  expect(request.mock.calls[1]?.slice(0,2)).toEqual(['app/paypal/membership/stop-renewal','POST'])
+  expect(root2.textContent).toContain('已关闭自动续费');app2.unmount()
+})
+
 it('confirms the $16 upgrade, sends server period identifiers once and refreshes the member tier', async () => {
   const show = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
   const close = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')

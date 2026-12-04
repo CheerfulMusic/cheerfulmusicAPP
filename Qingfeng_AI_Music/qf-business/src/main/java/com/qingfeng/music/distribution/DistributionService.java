@@ -25,6 +25,10 @@ public final class DistributionService {
     public static final String SERVICE_AUTHORIZATION = SERVICE_AGREEMENT + "-rights";
     public static final String AUTHORIZATION = "preview-" + SERVICE_AUTHORIZATION;
     private static final int MAX_AUDIO = 20 * 1024 * 1024;
+    public static final String OPERATOR_ARTWORK = "operator";
+    private static final String COVER_REVIEW_REQUIRED = "COVER_REVIEW_REQUIRED";
+    private static final String COVER_CONFIRMED = "COVER_CONFIRMED";
+    private static final Set<String> ARTWORK_RIGHTS = Set.of("owned", "licensed");
     private static final int MAX_ATTACHMENT = 5 * 1024 * 1024;
     private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Set<String> AI_USES = Set.of("writing", "voice", "production", "artwork");
@@ -292,21 +296,21 @@ public final class DistributionService {
         if (before.review() == Review.SUBMITTED && before.revision() == revision + 1) return before;
         checkEditable(before, revision);
         var draft = before.draft();
-        var cover = repository.file(owner, id, FileKind.COVER).orElseThrow(() -> new DomainException("INVALID_DISTRIBUTION_COVER", "请上传 3000 × 3000 的发行封面。"));
-        if (!DistributionArtwork.inspect(cover.bytes()).ready())
-            throw new DomainException("INVALID_DISTRIBUTION_COVER", "发行封面须为 3000 × 3000，请上传高清原图并确认方形裁剪。小图可保存草稿，但不能提交发行。");
+        boolean operatorArtwork = before.cover() == null || blank(draft.coverRights()) || OPERATOR_ARTWORK.equals(draft.coverRights());
+        if (operatorArtwork) draft = draft.withArtwork(OPERATOR_ARTWORK, false);
         validate(draft, before.platforms());
         if (!"male".equals(draft.applicantGender()) && !"female".equals(draft.applicantGender()))
             invalid("请选择申请人性别。");
         if (Boolean.TRUE.equals(draft.hasArtistProfiles()) && draft.artistProfileUrls().values().stream().allMatch(String::isBlank))
             invalid("请选择至少一个已选发行平台并填写艺人主页链接。");
         if (blank(draft.title(), draft.artist(), draft.language(), draft.genre(), draft.applicant(), draft.email(),
-                draft.country(), draft.rights(), draft.coverRights(), draft.recordingOwner(), draft.compositionOwner())
+                draft.country(), draft.rights(), draft.recordingOwner(), draft.compositionOwner())
                 || !baseCatalog.authorizationVersion().equals(draft.authorizationVersion()))
             invalid("请补全发行资料并确认授权声明。");
         if ((!"owned".equals(draft.rights()) || "licensed".equals(draft.coverRights())) && before.evidence() == null)
             invalid("请上传授权证明。");
-        var next = changed(before, before.payment(), Review.SUBMITTED, draft.withFixedAiUses(), before.cover(), before.evidence(), "SUBMITTED");
+        var next = changed(before, before.payment(), Review.SUBMITTED, draft.withFixedAiUses(),
+                operatorArtwork ? null : before.cover(), before.evidence(), "SUBMITTED");
         if (repository.update(owner, next, null, null)) return next;
         var actual = get(owner, id);
         if (actual.review() != Review.SUBMITTED || actual.revision() != revision + 1) conflict();
@@ -331,19 +335,99 @@ public final class DistributionService {
         return repository.previousSubmission(submission.id(), submission.revision());
     }
 
-    public record ReviewView(String owner, DistributionOrder current, DistributionOrder submission) {}
-    public record DeliveryMaterials(DistributionOrder submission, Platform platform) {}
+    public record ReviewView(String owner, DistributionOrder current, DistributionOrder submission) {
+        public boolean artworkPending() {
+            return submission != null && awaitingArtwork(current);
+        }
+
+        public boolean artworkConfirmed() { return hasEvent(current, COVER_CONFIRMED); }
+    }
+
+    public record DeliveryMaterials(DistributionOrder submission, Platform platform, String owner, DistributionOrder current) {
+        public Draft deliveryDraft() { return hasEvent(current, COVER_CONFIRMED) ? current.draft() : submission.draft(); }
+    }
+
+    public enum ArtworkSource { SUBMITTED_CROP, SUBMISSION, WORK, UPLOAD, FINAL }
+
+    public static boolean awaitingArtwork(DistributionOrder order) {
+        return (order.review() == Review.SUBMITTED || order.review() == Review.APPROVED)
+                && hasEvent(order, COVER_REVIEW_REQUIRED) && !hasEvent(order, COVER_CONFIRMED);
+    }
+
+    private static boolean hasEvent(DistributionOrder order, String event) {
+        return order.events().stream().anyMatch(item -> event.equals(item.type()));
+    }
+
+    public Binary reviewArtwork(String id, long submissionRevision, ArtworkSource source) {
+        var view = previewReviewDetail(id);
+        if (view.submission() == null || view.submission().revision() != submissionRevision) conflict();
+        return artworkSource(view, source);
+    }
+
+    private Binary artworkSource(ReviewView view, ArtworkSource source) {
+        var order = view.current();
+        return switch (source) {
+            case SUBMITTED_CROP, SUBMISSION -> {
+                var cover = repository.previewReviewFile(order.id(), view.submission().revision(), FileKind.COVER)
+                        .orElseThrow(() -> missing("用户未提交封面。"));
+                yield source == ArtworkSource.SUBMISSION ? repository.coverSource(order.id(), cover.bytes()).orElse(cover) : cover;
+            }
+            case WORK -> {
+                var work = order.recording().workId();
+                var cover = order.recording().coverId();
+                if (cover == null) throw missing("作品暂无可选封面，可上传新图。");
+                var original = snapshot(covers.open(view.owner(), work, cover), DistributionArtwork.MAX_BYTES);
+                var info = DistributionArtwork.inspect(original.bytes());
+                yield new Binary(new Attachment("work-cover", info.type(), info.width(), info.height()), original.bytes());
+            }
+            case FINAL -> {
+                if (!view.artworkConfirmed()) throw missing("发行封面尚未确认。");
+                yield file(view.owner(), order.id(), FileKind.COVER);
+            }
+            case UPLOAD -> throw missing("请选择要上传的封面。");
+        };
+    }
+
+    public ReviewView confirmArtwork(String staff, String id, long revision, long submissionRevision,
+                                     ArtworkSource source, String rights, boolean ai, InputStream upload,
+                                     DistributionArtwork.Crop crop) throws IOException {
+        var view = previewReviewDetail(id);
+        var order = view.current();
+        if (!editablePayment(order) || order.review() != Review.APPROVED || order.revision() != revision
+                || !view.artworkPending() || view.submission().revision() != submissionRevision) conflict();
+        if (!ARTWORK_RIGHTS.contains(rights) || source == ArtworkSource.FINAL
+                || ((upload != null) != (source == ArtworkSource.UPLOAD))) invalid("请核对封面及权利来源。");
+        var candidate = upload == null ? artworkSource(view, source) : null;
+        byte[] original = candidate == null ? bounded(upload, DistributionArtwork.MAX_BYTES) : candidate.bytes();
+        var info = DistributionArtwork.inspect(original);
+        boolean keepCrop = source == ArtworkSource.SUBMITTED_CROP && crop == null && info.ready()
+                && "image/jpeg".equals(info.type());
+        var prepared = keepCrop ? candidate : DistributionArtwork.prepare(original, crop);
+        var events = new ArrayList<>(order.events());
+        events.add(new Event(COVER_CONFIRMED, clock.instant()));
+        var next = new DistributionOrder(order.id(), order.revision() + 1, order.recording(), order.platforms(),
+                order.currency(), order.totalMinor(), order.payment(), order.review(), order.paymentTermsVersion(),
+                order.draft().withArtwork(rights, ai), prepared.attachment(), order.evidence(), order.reviewNote(),
+                List.copyOf(events), order.createdAt(), order.refundsAllocated());
+        var action = new DistributionRepository.Action(staff, COVER_CONFIRMED, null, source.name(), null, null,
+                null, null, clock.instant(), null);
+        if (!repository.updateReview(view.owner(), next, action, prepared)) conflict();
+        return new ReviewView(view.owner(), next, view.submission());
+    }
 
     public DeliveryMaterials deliveryMaterials(String id, String platformId, long submissionRevision) {
         var entry = previewEntry(id);
         var order = entry.order();
         if (!editablePayment(order) || order.review() != Review.APPROVED
                 || entry.submission() == null || entry.submission().revision() != submissionRevision) conflict();
-        return new DeliveryMaterials(entry.submission(), activeDeliveryPlatform(order, platformId));
+        requireArtworkReady(entry);
+        return new DeliveryMaterials(entry.submission(), activeDeliveryPlatform(order, platformId), entry.owner(), order);
     }
 
     public Optional<Binary> deliveryFile(DeliveryMaterials materials, FileKind kind) {
         var snapshot = materials.submission();
+        if (kind == FileKind.COVER && hasEvent(materials.current(), COVER_CONFIRMED))
+            return Optional.of(file(materials.owner(), snapshot.id(), kind));
         return repository.previewReviewFile(snapshot.id(), snapshot.revision(), kind);
     }
 
@@ -376,7 +460,10 @@ public final class DistributionService {
         if (!Set.of(Review.APPROVED, Review.NEEDS_CHANGES, Review.REJECTED).contains(decision)) invalid("审核结论无效。");
         String explanation = note == null ? "" : note.strip();
         if (decision != Review.APPROVED && explanation.isEmpty()) invalid("请填写处理原因。");
-        if (decision == Review.APPROVED && !details.checks().containsAll(java.util.EnumSet.allOf(DistributionReview.Check.class)))
+        var required = java.util.EnumSet.allOf(DistributionReview.Check.class);
+        if (entry.submission() != null && hasEvent(entry.submission(), COVER_REVIEW_REQUIRED))
+            required.remove(DistributionReview.Check.COVER);
+        if (decision == Review.APPROVED && !details.checks().containsAll(required))
             invalid("请完成所有资料检查项。");
         if (decision == Review.NEEDS_CHANGES && details.returnReasons().isEmpty()) invalid("请至少选择一项退补原因。");
         var reviewDetails = new DistributionReview.Details(details.checks(),
@@ -410,6 +497,7 @@ public final class DistributionService {
         String link = progress == Progress.LIVE ? safeReleaseLink(url) : "";
         String recipientEmail = recipient == null ? "" : recipient.strip();
         if (progress == Progress.DELIVERED) {
+            requireArtworkReady(entry);
             if (recipientEmail.length() > 320 || !EMAIL.matcher(recipientEmail).matches()
                     || recipientEmail.chars().anyMatch(Character::isISOControl))
                 invalid("请填写有效的投递收件邮箱。");
@@ -449,6 +537,11 @@ public final class DistributionService {
                 new DistributionReview.Details(null, null, internalNote, null)));
     }
 
+    private static void requireArtworkReady(DistributionRepository.ReviewEntry entry) {
+        if (new ReviewView(entry.owner(), entry.order(), entry.submission()).artworkPending())
+            throw new DomainException("INVALID_DISTRIBUTION_COVER", "请先确认最终发行封面。");
+    }
+
     private static Platform activeDeliveryPlatform(DistributionOrder order, String id) {
         var platform = order.platforms().stream().filter(item -> item.id().equals(id)).findFirst()
                 .orElseThrow(() -> missing("发行平台不存在。"));
@@ -464,7 +557,7 @@ public final class DistributionService {
 
     private ReviewView saveReview(DistributionRepository.ReviewEntry before, DistributionOrder changed,
                                   DistributionRepository.Action action) {
-        if (!repository.updateReview(before.owner(), changed, action)) conflict();
+        if (!repository.updateReview(before.owner(), changed, action, null)) conflict();
         return new ReviewView(before.owner(), changed, before.submission());
     }
 
@@ -498,6 +591,7 @@ public final class DistributionService {
     private DistributionOrder changed(DistributionOrder order, Payment payment, Review review, Draft draft,
                                       Attachment cover, Attachment evidence, String event) {
         var events = new ArrayList<>(order.events());
+        if ("SUBMITTED".equals(event)) events.add(new Event(COVER_REVIEW_REQUIRED, clock.instant()));
         if (event != null) events.add(new Event(event, clock.instant()));
         return new DistributionOrder(order.id(), order.revision()+1, order.recording(), order.platforms(), order.currency(),
                 order.totalMinor(), payment, review, order.paymentTermsVersion(), draft, cover, evidence,
@@ -559,7 +653,7 @@ public final class DistributionService {
             catch (DateTimeParseException error) { invalid("请输入有效的期望发行日。"); }
         }
         checkOption(draft.rights(), Set.of("owned", "licensed", "cover"));
-        checkOption(draft.coverRights(), Set.of("owned", "licensed"));
+        checkOption(draft.coverRights(), Set.of("owned", "licensed", OPERATOR_ARTWORK));
         checkOption(draft.applicantGender(), Set.of("male", "female", "other", "undisclosed"));
         for (var link : draft.artistProfileUrls().entrySet()) {
             if (platforms.stream().noneMatch(platform -> platform.id().equals(link.getKey())))

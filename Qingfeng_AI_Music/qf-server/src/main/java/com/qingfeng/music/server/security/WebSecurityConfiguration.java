@@ -53,6 +53,9 @@ public class WebSecurityConfiguration {
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.server.observability.DiagnosticRequestFilter diagnosticRequests;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.server.web.GuestAudioPreviews guestPreviews;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.identity.api.IdentityApi listeningIdentity;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.jdbc.core.JdbcTemplate listeningDb;
     @Bean @org.springframework.core.annotation.Order(2) SecurityFilterChain apiSecurity(HttpSecurity http, ObjectProvider<CreatorSessionFilter> sessionFilter, ObjectProvider<GoogleOAuthFlow> googleFlow, ObjectProvider<InviteGateFilter> inviteGate,org.springframework.core.env.Environment env,ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis,ObjectProvider<com.qingfeng.music.server.web.RecommendationOssRedirect> recommendationOss) throws Exception {
         var google=googleFlow.getIfAvailable();if(google!=null)google.configure(http);
         var filter=sessionFilter.getIfAvailable();
@@ -65,7 +68,12 @@ public class WebSecurityConfiguration {
         var invite=inviteGate.getIfAvailable();
         if (invite!=null) http.addFilterBefore(invite, org.springframework.security.web.csrf.CsrfFilter.class);
         var samples = recommendationOss.getIfAvailable();
-        if (samples != null) http.addFilterAfter(new com.qingfeng.music.server.web.RecommendationOssFilter(samples), org.springframework.security.web.access.intercept.AuthorizationFilter.class);
+        if (guestPreviews != null && listeningIdentity != null && listeningDb != null
+                && env.getProperty("qingfeng.listening.guest-preview.enabled", Boolean.class, !env.matchesProfiles("test"))) {
+            var listening = new com.qingfeng.music.server.web.GuestListeningFilter(listeningIdentity, listeningDb, guestPreviews);
+            http.addFilterAfter(listening, org.springframework.security.web.access.intercept.AuthorizationFilter.class);
+            if (samples != null) http.addFilterAfter(new com.qingfeng.music.server.web.RecommendationOssFilter(samples), com.qingfeng.music.server.web.GuestListeningFilter.class);
+        } else if (samples != null) http.addFilterAfter(new com.qingfeng.music.server.web.RecommendationOssFilter(samples), org.springframework.security.web.access.intercept.AuthorizationFilter.class);
         if (filter!=null) http.addFilterAfter(new ApiRateLimitFilter(java.time.Clock.systemUTC(),env.getProperty("qingfeng.redis.enabled",Boolean.class,false)&&env.getProperty("qingfeng.redis.api-rate-limit-enabled",Boolean.class,true)?new RedisApiRateGate(redis.getObject()):null,env.getProperty("qingfeng.payment.webhook.rate-limit-per-minute",Integer.class,600),LoginTrafficPolicy.from(env)),diagnosticRequests==null?CreatorSessionFilter.class:com.qingfeng.music.server.observability.DiagnosticRequestFilter.class);
         var coverNotice = org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.withDefaults()
             .matcher(HttpMethod.POST, com.qingfeng.music.server.ai.CoverCapacityCallbacks.PATH);
@@ -93,7 +101,7 @@ public class WebSecurityConfiguration {
                 .requestMatchers(HttpMethod.HEAD, SHORT_SONG_PAGE).permitAll()
                 .requestMatchers(HttpMethod.GET,"/assets/**","/brand/**","/media/**","/gift/*","/song/*","/api/songs/*/public","/api/songs/*/community","/api/songs/*/audio","/api/songs/*/cover","/api/songs/*/thumbnail.png","/api/songs/*/whatsapp-cover.jpg","/api/wechat/jssdk-config","/legal/**").permitAll()
                 .requestMatchers(HttpMethod.HEAD,"/gift/*","/song/*","/api/songs/*/public","/api/songs/*/community","/api/songs/*/audio","/api/songs/*/cover","/api/songs/*/thumbnail.png","/api/songs/*/whatsapp-cover.jpg","/brand/share-default-cover.png","/brand/logo-mark.svg").permitAll()
-                .requestMatchers(HttpMethod.HEAD,"/brand/x-player.css","/brand/x-player.js","/brand/logo-symbol.svg").permitAll()
+                .requestMatchers(HttpMethod.HEAD,"/brand/x-player.css","/brand/x-player.js","/brand/guest-listening.js","/brand/guest-listening.css","/brand/logo-symbol.svg").permitAll()
                 .requestMatchers(request -> "HEAD".equals(request.getMethod()) && com.qingfeng.music.server.web.RecommendationOssRedirect.isSamplePath(request.getServletPath())).permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/public/artists/*/summit-certificate").permitAll()
                 .requestMatchers("/api/public/system/info", "/api/public/csrf", "/api/public/session", "/actuator/health").permitAll()

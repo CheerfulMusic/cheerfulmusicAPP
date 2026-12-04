@@ -26,7 +26,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
       vue(),
       previewMediaPlugin(),
       siteSeoPlugin(),
-      ...(summitProperties ? [summitCdnPreview(recommendationRegistry, resolve(projectDirectory, summitProperties))] : []),
+      ...(summitProperties ? [summitCdnPreview(recommendationRegistry, resolve(projectDirectory, summitProperties), true)] : []),
       ...(localDistributionBackend ? [distributionRecordingSource(mainApiTarget)] : []),
       // 微信/老版本内置 WebView 对 <script type="module" crossorigin> 有静默失败坑，
       // 会整页白屏（#app 为空、仅 <title> 显示）。生成一份 nomodule 的 ES5 兜底，

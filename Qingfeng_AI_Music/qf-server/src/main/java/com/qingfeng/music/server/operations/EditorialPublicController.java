@@ -33,11 +33,14 @@ public class EditorialPublicController {
     }
 
     @GetMapping("/api/public/editorial/uploads/{id}/audio")
-    public ResponseEntity<?> uploadedAudio(@PathVariable UUID id, HttpServletRequest request) {
+    public ResponseEntity<?> uploadedAudio(@PathVariable UUID id, HttpServletRequest request) throws java.io.IOException {
         var editorialService = editorial.getIfAvailable();
         var uploadService = uploads.getIfAvailable();
         if (editorialService == null || uploadService == null || !editorialService.uploadedTrackVisible(id, publicVisitor(request)))
             return ResponseEntity.notFound().build();
+        if (com.qingfeng.music.server.web.GuestListeningFilter.current(request) != null)
+            return AudioResponse.from(com.qingfeng.music.server.web.GuestListeningFilter.current(request).service()
+                .storedAudio(uploadService.require(id).storageKey()), false, request.getHeader("Range"));
         return uploadService.playback(id).map(AudioResponse::redirect)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }

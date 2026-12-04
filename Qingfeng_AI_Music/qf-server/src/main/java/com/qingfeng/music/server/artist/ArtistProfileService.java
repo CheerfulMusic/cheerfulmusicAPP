@@ -813,7 +813,7 @@ public class ArtistProfileService {
 
     private MediaApi.Content songAudio(String work, String asset) {
         var content = audio.content(work, asset);
-        String filename = "audio/wav".equals(content.contentType()) ? "song.wav" : "song.mp3";
+        String filename = content.filename();
         return new MediaApi.Content(content.size(), content.contentType(), filename, content.source());
     }
 

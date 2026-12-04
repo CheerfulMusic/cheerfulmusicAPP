@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class MembershipCreditPeriods {
     public enum Supplement { TOPUP, UPGRADE }
 
+    /** priceMinor is the verified payment total, including any tax; the checkout retains the base plan price. */
     public record Period(String invoice, String subscription, String plan, Instant start, Instant end,
                          long credits, long priceMinor, String currency) {
         public Period {
