@@ -47,11 +47,12 @@ class CreditMigrationContractTests(unittest.TestCase):
         actual = {p.name: gate.normalized_migration_sha(p.read_bytes()) for p in SQL.glob("V*__*.sql")}
         contract = gate.verify_migration_set(actual)
         self.assertEqual("e6c351f21ece6fb096ff425ca4b690232632de21", contract["coreSourceCommit"])
-        self.assertEqual(84, len(actual))
+        self.assertEqual(85, len(actual))
         self.assertEqual("63", contract["creationQuoteVersion"])
         self.assertEqual("82", contract["membershipRecoveryIntentVersion"])
         self.assertEqual("83", contract["wechatMonthPassVersion"])
         self.assertEqual("84", contract["annualMembershipCreditVersion"])
+        self.assertEqual("85", contract["stripeMembershipReceiptCheckVersion"])
         self.assertTrue(set(gate.FEATURE_MIGRATION_SHA256) <= set(actual))
         self.assertEqual("61", contract["imageModerationVersion"])
         self.assertEqual("60", contract["songFinalizationVersion"])
@@ -116,7 +117,8 @@ class CreditMigrationContractTests(unittest.TestCase):
 
     def test_complete_packaged_chain_is_verified(self):
         actual = gate.inspect_artifact(self.fixture.jar())
-        self.assertEqual(84, len(actual["migrations"]))
+        self.assertEqual(85, len(actual["migrations"]))
+        self.assertEqual("85", actual["migrationContract"]["stripeMembershipReceiptCheckVersion"])
         self.assertEqual("63", actual["migrationContract"]["creationQuoteVersion"])
         self.assertEqual("62", actual["migrationContract"]["summitCheckInVersion"])
         self.assertEqual("61", actual["migrationContract"]["imageModerationVersion"])
