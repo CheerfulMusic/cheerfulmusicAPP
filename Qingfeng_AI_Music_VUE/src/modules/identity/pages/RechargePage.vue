@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import MonthlyMembership from './MonthlyMembership.vue'
 import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
+import { usePaymentRefresh } from '../model/payment-refresh'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { locale } from '../../../shared/i18n'
 import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
@@ -184,7 +185,7 @@ function availabilityMessage(reason?: string) {
 }
 async function refreshMembershipBalance() {
   announceCreditsChanged()
-  if (memberPackMode.value) { await refresh(); return }
+  if (memberPackMode.value && !loading.value) { await refresh(); return }
   try {
     const credits = await requestJson<{ enabled: boolean; balance: number }>('app/credits')
     if (credits.enabled) balance.value = credits.balance
@@ -285,7 +286,11 @@ async function refresh() {
       assertOwner(owner)
       pendingStripeOrders.value=unresolvedStripe
       blocked.value=hasUnresolved
-      if(stripePaid){announceCreditsChanged();try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}}
+      if(stripePaid) announceCreditsChanged()
+      // Credits and membership must be read after reconciliation, regardless of whether
+      // the webhook or the status lookup confirmed payment first.
+      try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}
+      if(run===refreshRun) await monthlyMembership.value?.refresh()
     }
   } catch { if(run===refreshRun){blocked.value=true; pendingStripeOrders.value=[]; balance.value=null; quoteReadFailed.value={paypal:true,stripe:true}} }
   finally {
@@ -429,6 +434,10 @@ async function checkout() {
   finally { busy.value=false }
 }
 function restoredPage(event: PageTransitionEvent) { if(event.persisted && !busy.value && !loading.value) void refresh() }
+usePaymentRefresh({ enabled: () => signedIn.value, busy: () => busy.value || loading.value || !!monthlyMembership.value?.isBusy,
+  pending: () => blocked.value || ['open','creating','processing','incomplete'].includes(membershipState.value?.status ?? ''),
+  refresh: () => refresh(),
+})
 onMounted(() => { quoteTimer=setInterval(() => {quoteNow.value=Date.now()},1000); window.addEventListener('pageshow',restoredPage); void refresh() })
 onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)clearInterval(quoteTimer); window.removeEventListener('pageshow',restoredPage) })
 </script>
@@ -457,7 +466,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
       </div>
     </div>
     <section v-show="activeView === 'membership'" class="subscription-view">
-      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Membership · USD · applicable taxes included' : '会员订阅 · 美元结算 · 已含适用税费' }}</p>
+      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Membership · USD pricing · applicable taxes included' : '会员订阅 · 美元定价 · 已含适用税费' }}</p>
       <MonthlyMembership v-if="signedIn" ref="monthlyMembership" :key="currentCreatorId() ?? undefined" :download-cost="downloadCost" @state="membershipState = $event" @paid="refreshMembershipBalance" />
       <div v-else class="membership-signin">
         <NavIcon name="music" />
@@ -542,9 +551,10 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
             <p v-if="selectedStatus === 'membership-required'">{{ en ? 'An active paid subscription is required to purchase extra credits.' : '增量包仅限有效付费订阅会员购买，请先开通会员。' }}</p>
             <button v-if="selectedStatus === 'membership-required'" type="button" class="subscribe-from-pack" @click="activeView = 'membership'">{{ en ? 'View memberships' : '去订阅' }}</button>
           </div>
-          <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
-          <div class="summary-total"><span>{{ en?'Total due (tax included)':'实付金额（含税）' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div>
-          <p class="explain" data-testid="inclusive-price-notice">{{ en ? 'The displayed price is your total payment, including applicable taxes. We cover payment processing fees.' : '页面标价即实付总额，已含适用税费，支付渠道手续费由我们承担。' }}</p><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
+          <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ paymentChoice==='wechat_pay' && memberPackMode ? 'CNY' : currency }}</strong></div>
+          <div class="summary-total"><span>{{ paymentChoice==='wechat_pay' && memberPackMode ? (en?'Catalog price (USD)':'商品美元价格') : (en?'Total due (tax included)':'实付金额（含税）') }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div>
+          <p v-if="paymentChoice==='wechat_pay' && memberPackMode" class="explain" data-testid="inclusive-price-notice">{{ en ? 'Priced in USD. Your fixed CNY payment total and exchange rate are shown for confirmation before checkout.' : '美元统一定价，下一步会显示汇率和本订单固定的人民币实付金额，确认后再付款。' }}</p>
+          <p v-else class="explain" data-testid="inclusive-price-notice">{{ en ? 'The displayed price is your total payment, including applicable taxes. We cover payment processing fees.' : '页面标价即实付总额，已含适用税费，支付渠道手续费由我们承担。' }}</p><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
           <section v-if="paymentChoice==='apple_pay'" class="apple-guidance" data-testid="apple-pay-compatibility" role="note" :aria-label="en?'Apple Pay instructions':'Apple Pay 付款说明'">
             <h3>{{ appleGuide.title }}</h3><p>{{ appleGuide.detail }}</p>
             <p v-if="appleGuide.scan" class="apple-region">{{ en?'This cross-device flow is unavailable in China mainland. Choose another available payment method there.':'中国大陆不支持此跨设备扫码流程，请选择其他已开通的支付方式。' }}</p>

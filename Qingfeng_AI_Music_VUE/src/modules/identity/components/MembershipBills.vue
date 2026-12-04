@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { requestJson } from '../../../shared/http/api-client'
 interface Bill { id: string; kind: string; plan: string; amountMinor: number; credits: number; currency: string; state: string; startsAt: string | null; endsAt: string | null; createdAt: string; refundMinor: number }
+const props = defineProps<{ excludeWeChat?: boolean; filter?: string; refreshToken?: number }>()
 const en = computed(() => locale.value === 'en')
 const items = ref<Bill[]>([]), page = ref(0), more = ref(false), busy = ref(false), error = ref(false)
 const names: Record<string, [string,string]> = {
@@ -18,16 +19,22 @@ const names: Record<string, [string,string]> = {
 const label = (key: string) => names[key]?.[en.value ? 1 : 0] ?? (en.value ? 'Checking' : '核对中')
 const time = (value: string | null) => value ? new Date(value).toLocaleString(en.value ? 'en-US' : 'zh-CN') : '—'
 const money = (b: Bill, amount = b.amountMinor) => new Intl.NumberFormat(en.value ? 'en-US' : 'zh-CN', {style:'currency',currency:b.currency}).format(amount / 100)
+let epoch = 0
 async function load(next = page.value) {
-  if (busy.value) return
+  const run = ++epoch
   busy.value = true; error.value = false
   try {
-    const result = await requestJson<{items: Bill[]; hasMore: boolean}>(`app/membership/bills?page=${next}`)
+    const suffix = props.excludeWeChat ? `&excludeWeChat=true&filter=${encodeURIComponent(props.filter ?? 'all')}` : ''
+    const result = await requestJson<{items: Bill[]; hasMore: boolean}>(`app/membership/bills?page=${next}${suffix}`)
+    if(run !== epoch) return
     items.value = result.items; more.value = result.hasMore; page.value = next
-  } catch { error.value = true }
-  finally { busy.value = false }
+  } catch { if(run === epoch) error.value = true }
+  finally { if(run === epoch) busy.value = false }
 }
 onMounted(() => load(0))
+watch(() => [props.filter, props.excludeWeChat], () => { void load(0) })
+watch(() => props.refreshToken, () => { void load(page.value) })
+onUnmounted(() => { ++epoch })
 </script>
 <template>
   <section class="membership-bills" :aria-label="en ? 'Membership bills' : '会员账单'">

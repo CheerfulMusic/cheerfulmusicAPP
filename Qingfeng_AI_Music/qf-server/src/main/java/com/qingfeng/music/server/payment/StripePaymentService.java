@@ -396,13 +396,17 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> orders(CreatorPrincipal creator) {
-        var rows=db.queryForList("SELECT * FROM payment_order WHERE creator_id=? AND provider=? ORDER BY created_at DESC,id DESC LIMIT 50",creator.id(),gateway.provider())
+        return orders(creator,0);
+    }
+    public Map<String,Object> orders(CreatorPrincipal creator,int page) {
+        int offset=PaymentOrderPages.offset(page);
+        var rows=db.queryForList("SELECT * FROM payment_order WHERE creator_id=? AND provider=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",creator.id(),gateway.provider(),PaymentOrderPages.SIZE+1,offset)
             .stream().map(row -> {
                 var view=orderView((String)row.get("id"),row);
                 view.put("createdAt",((java.sql.Timestamp)row.get("created_at")).toInstant().toString());
                 return view;
             }).toList();
-        return Map.of("orders",rows);
+        return PaymentOrderPages.view(rows);
     }
 
     public Map<String,Object> webhook(String signature,byte[] rawBody) {

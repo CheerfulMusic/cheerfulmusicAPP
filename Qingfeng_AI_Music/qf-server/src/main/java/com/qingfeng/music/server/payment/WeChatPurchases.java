@@ -100,6 +100,8 @@ final class WeChatPurchases {
     private Product product(String owner,String kind,String code,String sku,String expected) {
         Instant time=now();
         if("TOPUP".equals(kind)) {
+            // The wallet selector supplies its channel suffix; catalog prices use the canonical USD SKU.
+            if(sku!=null && sku.endsWith("-wechat_pay"))sku=sku.substring(0,sku.length()-"-wechat_pay".length());
             require(catalog.memberPacksEnabled(),"会员增量包未开放");
             packs().requireSchema();packs().requireCurrentOffer(sku);
             var period=packs().requireQuote(owner,expected,MemberPackOrders.STRIPE_WINDOW);
@@ -256,7 +258,14 @@ final class WeChatPurchases {
         var q=orderQuote((String)order.get("id"));if(q==null)return;
         view.put("originalUsdMinor",q.get("usd_minor"));view.put("exchangeRate",q.get("exchange_rate"));
         view.put("purchaseKind",q.get("kind"));view.put("paymentReviewRequired",q.get("review_required"));
+        if("TOPUP".equals(q.get("kind")) && view.containsKey("financialState")) {
+            if(Boolean.TRUE.equals(q.get("review_required")) && !"REFUNDED".equals(view.get("financialState")))view.put("financialState","REVIEW");
+            return; // Top-up refunds and reversals belong to the verified native payment ledger.
+        }
         view.put("refundMinor",q.get("refund_minor"));
+        view.put("financialState",Boolean.TRUE.equals(q.get("unfunded"))?"REFUNDED"
+            :Boolean.TRUE.equals(q.get("review_required"))?"REVIEW"
+            :((Number)q.get("refund_minor")).longValue()>0?"PARTIAL_REFUND":"PAID");
     }
     void enrich(String owner,Map<String,Object> view,boolean selling) {
         if(!installed())return;

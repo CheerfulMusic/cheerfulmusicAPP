@@ -376,6 +376,9 @@ class StripeMembershipUpgradesTest {
         for(String state:new String[]{"warning_closed","won","under_review"}) {
             dispute.put("status",state);upgrades.invoice(invoice(),"",invoice()).apply().run();
             assertEquals("under_review".equals(state)?"REVIEW":"PAID",controller.list(owner,0).items().stream().filter(b->b.kind().equals("UPGRADE")).findFirst().orElseThrow().state());
+            String matching="under_review".equals(state)?"pending":"paid",other="under_review".equals(state)?"paid":"pending";
+            assertTrue(controller.list(owner,0,true,matching).items().stream().anyMatch(b->b.kind().equals("UPGRADE")));
+            assertTrue(controller.list(owner,0,true,other).items().stream().noneMatch(b->b.kind().equals("UPGRADE")));
         }
     }
 }

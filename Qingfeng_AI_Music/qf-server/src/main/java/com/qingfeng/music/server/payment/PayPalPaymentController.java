@@ -20,7 +20,8 @@ public class PayPalPaymentController {
     @GetMapping("/api/app/paypal/catalog") public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal principal){return service.catalog(principal);}
     @GetMapping("/api/app/paypal/sdk-config") public Map<String,Object> sdkConfig(){return service.sdkConfig();}
     @PostMapping("/api/app/paypal/orders") public Map<String,Object> create(@AuthenticationPrincipal CreatorPrincipal principal,@RequestBody OrderRequest req){return service.create(principal.id(),req.packageId(),req.periodRef());}
-    @GetMapping("/api/app/paypal/orders") public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal principal){return service.orders(principal.id());}
+    @GetMapping("/api/app/paypal/orders") public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal principal,@RequestParam(defaultValue="0") int page){return service.orders(principal.id(),page);}
+    public Map<String,Object> orders(CreatorPrincipal principal){return service.orders(principal.id());}
     @GetMapping("/api/app/paypal/orders/{id}") public Map<String,Object> order(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id){return service.order(principal.id(),id);}
     @PostMapping("/api/app/paypal/orders/{id}/close") public Map<String,Object> close(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id){return service.close(principal.id(),id);}
     @PostMapping("/api/app/paypal/orders/{id}/resume") public Map<String,Object> resume(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id){return service.resume(principal.id(),id);}

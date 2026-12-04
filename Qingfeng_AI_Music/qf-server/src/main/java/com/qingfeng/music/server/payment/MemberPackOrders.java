@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.server.ResponseStatusException;
@@ -161,6 +162,19 @@ final class MemberPackOrders {
 
     void describe(Map<String,Object> view, Map<String,Object> row) {
         if (!isPack(row)) return;
+        if("PAID".equals(row.get("status")) && MembershipChannelReservations.installed(db,"p0_credit_refund")
+                && MembershipChannelReservations.installed(db,"p0_credit_refund_return")) {
+            String id=(String)row.get("id"),owner=(String)row.get("creator_id");
+            long net=db.queryForObject("""
+                SELECT (SELECT COALESCE(SUM(amount_minor),0) FROM p0_credit_refund WHERE order_id=? AND owner_id=?)
+                     - (SELECT COALESCE(SUM(amount_minor),0) FROM p0_credit_refund_return WHERE order_id=? AND owner_id=?)
+                """,Long.class,id,owner,id,owner);
+            long paid=((java.math.BigDecimal)row.get("amount")).movePointRight(2).longValueExact();
+            var batches=db.queryForList("SELECT status,held FROM p0_credit_batch WHERE reference=? AND owner_id=?","payment:"+id,owner);
+            boolean review=net<0 || net>paid || batches.stream().anyMatch(b->Set.of("REVIEW","UNFUNDED").contains(b.get("status")) || ((Number)b.get("held")).longValue()>0);
+            view.put("refundMinor",Math.max(0,net));
+            view.put("financialState",net==paid?"REFUNDED":review?"REVIEW":net>0?"PARTIAL_REFUND":"PAID");
+        }
         Instant expires = end(row);
         var custom = com.qingfeng.music.credits.CustomMemberPack.fromSku((String)row.get("package_id"));
         if (custom.isPresent()) {

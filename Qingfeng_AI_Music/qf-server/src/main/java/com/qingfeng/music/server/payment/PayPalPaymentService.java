@@ -332,9 +332,13 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
                 && (snapshot.captureStatus() == null || snapshot.captureStatus().isBlank());
     }
     public Map<String,Object> orders(String owner){
+        return orders(owner,0);
+    }
+    public Map<String,Object> orders(String owner,int page){
+        int offset=PaymentOrderPages.offset(page);
         var activation=legacyBoundary().activation();
-        var rows=orderRows("WHERE o.creator_id=? AND o.provider=? ORDER BY o.created_at DESC,o.id DESC LIMIT 50",owner,provider());
-        return Map.of("orders",rows.stream().map(row -> {
+        var rows=orderRows("WHERE o.creator_id=? AND o.provider=? ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?",owner,provider(),PaymentOrderPages.SIZE+1,offset);
+        return PaymentOrderPages.view(rows.stream().map(row -> {
             var view=orderView((String)row.get("id"),row);
             if (!needsOrderReview(row)) view.remove("paymentReviewRequired");
             var created=(java.sql.Timestamp)row.get("created_at");

@@ -135,7 +135,7 @@ async function openUpgrade(offer: UpgradeOffer) {
   } catch { upgradeMessage.value = en.value ? 'Unable to confirm the total. Close and try again.' : '暂时无法确认含税实付金额，请关闭后重试。' }
   finally { quoting.value = false }
 }
-defineExpose({ openUpgrade() {
+defineExpose({ refresh: refreshWhenIdle, isBusy: busy, openUpgrade() {
   const offer=info.value?.upgrade?.pendingOffer || info.value?.upgrade?.offers[0]
   if (offer) return openUpgrade(offer)
 } })
@@ -167,7 +167,9 @@ async function confirmUpgrade() {
     upgradeMessage.value = en.value ? 'Upgrade status needs checking. Refresh before trying again.' : '升级结果暂时无法确认，请刷新核对后继续。'
   } finally { busy.value = false }
 }
+let refreshEpoch = 0
 async function refresh() {
+  const epoch = ++refreshEpoch
   busy.value = true
   error.value = false
   try {
@@ -179,16 +181,22 @@ async function refresh() {
       try { current=await requestJson<Membership>(endpoint,'POST',undefined,30000) }
       catch { /* Keep the confirmed paid state when a purchase-readiness check is offline. */ }
     }
-    updateMembership(current)
+    if (epoch === refreshEpoch) updateMembership(current)
   }
-  catch { error.value = true; statusConfirmed.value = false }
-  finally { busy.value = false; loading.value = false }
+  catch { if(epoch === refreshEpoch) { error.value = true; statusConfirmed.value = false } }
+  finally { if(epoch === refreshEpoch) { busy.value = false; loading.value = false } }
 }
 function selectBilling(value: 'month' | 'year') {
   if (busy.value || methodLocked.value) return
   billing.value = value
   if ((value === 'year' ? info.value?.annualPricing : info.value?.pricing)?.needsCheck) void refresh()
 }
+let refreshQueued = false
+function refreshWhenIdle() {
+  if(busy.value) { refreshQueued=true;return }
+  return refresh()
+}
+watch(busy,value=>{ if(!value && refreshQueued) { refreshQueued=false;void refresh() } })
 async function subscribe(plan: string) {
   if (busy.value || !canSubscribe.value || !checkoutReady.value || checkoutPlan.value?.code !== plan) return
   const selectedMethod=paymentMethod.value
