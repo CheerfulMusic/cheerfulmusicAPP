@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.function.LongConsumer;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -37,18 +38,16 @@ public final class AiTextQuota implements AiModelUsage.Gate {
         Instant now = databaseTime();
         Timestamp day = limits.day(now);
         Timestamp minute = Timestamp.from(now.truncatedTo(ChronoUnit.MINUTES));
-        tx.executeWithoutResult(status -> {
+        Timestamp second = tx.execute(status -> {
             holdDay(limits,day,estimatedTokens,1);
-            if(sharesDraftBudget) takeLyricMinute(limits,minute,estimatedTokens,0);
-            else takeMinute(limits,minute,estimatedTokens);
+            return takeMinute(limits,minute,estimatedTokens,sharesDraftBudget);
         });
         return actual -> {
             try {
                 long delta = Math.subtractExact(actual, estimatedTokens);
                 tx.executeWithoutResult(status -> {
                     adjust(limits.scope(), "DAY", day, delta);
-                    adjust(limits.scope(), "MINUTE", minute, delta);
-                    if(sharesDraftBudget) adjust(limits.scope(), "DRAFT", minute, delta);
+                    adjustMinute(limits.scope(), minute, second, delta, sharesDraftBudget, limits.reserveOutputLimit());
                 });
             } catch (RuntimeException error) {
                 LOG.log(System.Logger.Level.WARNING, "AI quota settlement unavailable: {0}", error.getClass().getSimpleName());
@@ -56,7 +55,7 @@ public final class AiTextQuota implements AiModelUsage.Gate {
         };
     }
 
-    record Limits(String scope,long rpm,long tpm,long dailyTokens,long rpd,java.time.ZoneId zone,int reviewPercent) {
+    record Limits(String scope,long rpm,long tpm,long dailyTokens,long rpd,java.time.ZoneId zone,int reviewPercent,boolean reserveOutputLimit) {
         Timestamp day(Instant now) { return Timestamp.from(now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant()); }
     }
 
@@ -85,7 +84,9 @@ public final class AiTextQuota implements AiModelUsage.Gate {
             "gemini".equals(provider) ? "America/Los_Angeles" : "UTC"));
         int reviewPercent=environment.getProperty(prefix+"review-minute-percent",Integer.class,40);
         if (reviewPercent<1 || reviewPercent>99) throw new IllegalArgumentException("Invalid lyric review minute share");
-        return new Limits(scope,requestsPerMinute,tokensPerMinute,tokensPerDay,requestsPerDay,dayZone,reviewPercent);
+        boolean reserveOutputLimit = environment.getProperty(prefix+"reserve-output-limit",Boolean.class,
+            "openai".equals(provider) || "byteplus".equals(provider));
+        return new Limits(scope,requestsPerMinute,tokensPerMinute,tokensPerDay,requestsPerDay,dayZone,reviewPercent,reserveOutputLimit);
     }
 
     void holdDay(Limits limits,Timestamp day,long tokens,int requests) {
@@ -107,15 +108,61 @@ public final class AiTextQuota implements AiModelUsage.Gate {
             """,Integer.class,limits.scope(),minute,rpm,tpm-estimate)==0;
     }
 
-    void takeLyricMinute(Limits limits,Timestamp minute,long tokens,int step) {
-        takeMinute(limits,minute,tokens);
-        if (step==0) reserveWindow(limits.scope(),"DRAFT",minute,tokens,1,
-            draftShare(limits.tpm(),limits.reviewPercent()),draftShare(limits.rpm(),limits.reviewPercent()));
+    Timestamp takeLyricMinute(Limits limits,Timestamp minute,long tokens,int step) {
+        return takeMinute(limits,minute,tokens,step==0);
     }
 
-    void takeMinute(Limits limits,Timestamp minute,long tokens) {
+    private Timestamp takeMinute(Limits limits,Timestamp minute,long tokens,boolean draft) {
         if (tokens < 1) throw limited();
         reserveWindow(limits.scope(),"MINUTE",minute,tokens,1,limits.tpm(),limits.rpm());
+        long draftTpm = draftShare(limits.tpm(),limits.reviewPercent());
+        long draftRpm = draftShare(limits.rpm(),limits.reviewPercent());
+        if (draft) reserveWindow(limits.scope(),"DRAFT",minute,tokens,1,draftTpm,draftRpm);
+
+        // This account-wide row also serializes reservations on opposite sides of midnight.
+        db.update("""
+            INSERT INTO ai_capacity_model_usage(account_scope,period_kind,period_start,requests,tokens)
+            VALUES(?,'LOCK',?,0,0) ON DUPLICATE KEY UPDATE account_scope=account_scope
+            """,limits.scope(),Timestamp.from(Instant.EPOCH.plusSeconds(86400)));
+        Instant now = databaseTime().truncatedTo(ChronoUnit.SECONDS);
+        Timestamp second = Timestamp.from(now);
+        // A partial oldest second can still contain an unexpired send.
+        Timestamp oldest = Timestamp.from(now.minusSeconds(60));
+        db.update("""
+            DELETE FROM ai_capacity_model_usage WHERE account_scope=?
+            AND period_kind IN ('SEC','DSEC') AND period_start<?
+            """,limits.scope(),oldest);
+        reserveSecond(limits.scope(),"SEC",second,tokens,limits.tpm(),limits.rpm());
+        if (draft) reserveSecond(limits.scope(),"DSEC",second,tokens,draftTpm,draftRpm);
+        return second;
+    }
+
+    private void reserveSecond(String scope,String kind,Timestamp second,long tokens,long tpm,long rpm) {
+        db.query("""
+            SELECT requests,tokens FROM ai_capacity_model_usage
+            WHERE account_scope=? AND period_kind=? ORDER BY period_start FOR UPDATE
+            """,(ResultSetExtractor<Void>) rows -> {
+                long remainingRequests = rpm;
+                long remainingTokens = tpm;
+                while (rows.next()) {
+                    remainingRequests -= rows.getLong(1);
+                    remainingTokens -= rows.getLong(2);
+                    if (remainingRequests < 1 || remainingTokens < tokens) throw limited();
+                }
+                return null;
+            },scope,kind);
+        db.update("""
+            INSERT INTO ai_capacity_model_usage(account_scope,period_kind,period_start,requests,tokens)
+            VALUES(?,?,?,1,?) ON DUPLICATE KEY UPDATE requests=requests+1,tokens=tokens+?
+            """,scope,kind,second,tokens,tokens);
+    }
+
+    void adjustMinute(String scope,Timestamp minute,Timestamp second,long delta,boolean draft,boolean reserveOutputLimit) {
+        adjust(scope,"MINUTE",minute,delta);
+        if (draft) adjust(scope,"DRAFT",minute,delta);
+        // Late receipts update their original second only while that bucket is still present.
+        if (delta > 0 || !reserveOutputLimit) adjust(scope,"SEC",second,delta);
+        if (draft) adjust(scope,"DSEC",second,delta);
     }
 
     void releaseHold(String scope,Timestamp day,long tokens,int requests) {

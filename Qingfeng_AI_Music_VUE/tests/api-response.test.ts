@@ -2,6 +2,39 @@ import {afterEach,describe,it,expect,vi} from 'vitest'
 import {requestJson,uploadForm,resetCreatorSession} from '../src/shared/http/api-client'
 afterEach(()=>{vi.unstubAllGlobals();resetCreatorSession()})
 const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
+describe('网关切换后的请求恢复', () => {
+ it.each([502, 504])('作品列表在 %s 后使用同一截止时间重读一次', async status => {
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(reply({}, status)).mockResolvedValueOnce(reply([]))
+  vi.stubGlobal('fetch', send)
+  await expect(requestJson('app/works?page=0')).resolves.toEqual([])
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls[0]?.[1]?.signal).toBe(send.mock.calls[1]?.[1]?.signal)
+ })
+ it('第二次网关错误原样返回', async () => {
+  const send = vi.fn(async () => reply({}, 502))
+  vi.stubGlobal('fetch', send)
+  await expect(requestJson('app/works')).rejects.toMatchObject({ status: 502 })
+  expect(send).toHaveBeenCalledTimes(2)
+ })
+ it.each([['POST', 'app/works/w/generations', 502], ['PUT', 'app/works/w', 504],
+          ['GET', 'app/works', 503], ['GET', 'app/paypal/orders', 502]] as const)(
+  '%s %s 在 %s 时保留原结果供业务核对', async (method, path, status) => {
+   const send = vi.fn(async () => reply({}, status))
+   vi.stubGlobal('fetch', send)
+   await expect(requestJson(path, method)).rejects.toMatchObject({ status })
+   expect(send).toHaveBeenCalledTimes(1)
+  })
+ it('到达原截止时间或收到 Retry-After 时不发出第二次读取', async () => {
+  const slow = vi.fn(async () => reply({}, 502))
+  vi.stubGlobal('fetch', slow)
+  await expect(requestJson('app/works', 'GET', undefined, 10)).rejects.toMatchObject({ status: 408 })
+  expect(slow).toHaveBeenCalledTimes(1)
+  const advised = vi.fn(async () => new Response('{}', { status: 504, headers: { 'Retry-After': '3' } }))
+  vi.stubGlobal('fetch', advised)
+  await expect(requestJson('app/works')).rejects.toMatchObject({ status: 504, retryAfter: 3 })
+  expect(advised).toHaveBeenCalledTimes(1)
+ })
+})
 describe('R1 响应读取与业务结果校验',()=>{
  it.each(['public/discover/songs/song/2/lyrics','public/artists/artist/songs/song/2/profile-lyrics'])(
   '%s 接受播放歌词并拒绝编辑历史',async path=>{

@@ -3,7 +3,6 @@ package com.qingfeng.music.server.moderation;
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.cover.api.CoverApi;
 import com.qingfeng.music.distribution.DistributionOrder;
-import com.qingfeng.music.distribution.DistributionOrder.FileKind;
 import com.qingfeng.music.distribution.DistributionService;
 import com.qingfeng.music.infrastructure.storage.CoverImageStore;
 import com.qingfeng.music.server.artist.ArtistProfileService;
@@ -17,15 +16,25 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
@@ -43,6 +52,15 @@ public class ImageModerationWorkflow {
     private final FinalizedSongPublication publications;
     private final boolean enabled;
     private final TextReviewWorkflow texts;
+    private final TransactionTemplate coverReviewTx;
+    // Queue IDs only. Images remain durable and private in the database, including after a restart.
+    private final ThreadPoolExecutor coverChecks = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16), task -> {
+                var thread = new Thread(task, "distribution-cover-review");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private static final String MANUAL_REVIEW = "自动审核暂不可用，已转人工复核";
 
     public ImageModerationWorkflow(JdbcTemplate db, TransactionTemplate tx, ArtistProfileService profiles,
             CoverApi covers, ObjectProvider<DistributionService> distributions, ImageModerationGateway gateway,
@@ -55,6 +73,9 @@ public class ImageModerationWorkflow {
         this.gateway = gateway;
         this.publications = publications;
         this.texts = texts;
+        coverReviewTx = new TransactionTemplate(tx.getTransactionManager());
+        coverReviewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        coverChecks.allowCoreThreadTimeOut(true);
         enabled = env.getProperty("qingfeng.image-review.enabled", Boolean.class, false);
     }
 
@@ -143,32 +164,96 @@ public class ImageModerationWorkflow {
             com.qingfeng.music.distribution.DistributionRepository.Binary prepared) throws IOException {
         var picture = new Picture(prepared.bytes(), prepared.attachment().contentType());
         if (!enabled) return service.uploadPreparedCover(owner, order, revision, stream(picture));
-        service.requireEditable(owner, order, revision);
-        var checked = check(Kind.DISTRIBUTION_COVER, picture);
-        var result = tx.execute(status -> {
+        return tx.execute(status -> {
             lockOwner(owner);
             service.requireEditable(owner, order, revision);
-            record(owner, order, Kind.DISTRIBUTION_COVER, null, checked);
-            return checked.approved() == null ? null : applyDistribution(service, owner, order, revision, checked.image());
+            // This is a private application attachment. Delivery still requires the operator's final artwork confirmation.
+            var saved = applyDistribution(service, owner, order, revision, picture);
+            var id = record(owner, order, Kind.DISTRIBUTION_COVER, saved.revision(),
+                    new Checked(picture, new Result(Status.PROCESSING, null, "封面已保存，正在自动审核")));
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { dispatchCoverReview(owner, id); }
+            });
+            return saved;
         });
-        requireApproved(checked.result().status());
-        return result;
     }
+
+    private void dispatchCoverReview(String owner, String id) {
+        try {
+            coverChecks.execute(() -> {
+                try { checkSavedCover(owner, id); }
+                catch (RuntimeException error) {
+                    LoggerFactory.getLogger(getClass()).warn("Distribution cover review could not finish ({})", error.getClass().getSimpleName());
+                    // A database outage leaves a durable PROCESSING row visible to staff and recoverable on the next status read.
+                    fallbackCoverReview(owner, id);
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            fallbackCoverReview(owner, id);
+        }
+    }
+
+    private void fallbackCoverReview(String owner, String id) {
+        try { finishCoverReview(owner, id, new Result(Status.PENDING, null, MANUAL_REVIEW)); }
+        catch (RuntimeException error) {
+            LoggerFactory.getLogger(getClass()).warn("Distribution cover review fallback deferred ({})", error.getClass().getSimpleName());
+        }
+    }
+
+    private void checkSavedCover(String owner, String id) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var candidates = db.query("SELECT " + SUMMARY + ",target_version,media_type,image_bytes FROM image_moderation "
+                    + "WHERE id=? AND status='PROCESSING'", (rs, index) -> candidate(rs), id);
+            if (candidates.isEmpty()) return;
+            var image = candidates.get(0).image();
+            try {
+                var result = gateway.check(Kind.DISTRIBUTION_COVER, image.bytes(), image.mediaType());
+                if (!List.of(Status.APPROVED, Status.PENDING, Status.REJECTED).contains(result.status()))
+                    throw new IllegalStateException("Unexpected image review result");
+                finishCoverReview(owner, id, result);
+                return;
+            } catch (RuntimeException unavailable) {
+                if (attempt == 1) finishCoverReview(owner, id, new Result(Status.PENDING, null, MANUAL_REVIEW));
+            }
+        }
+    }
+
+    private void finishCoverReview(String owner, String id, Result result) {
+        coverReviewTx.executeWithoutResult(transaction -> {
+            lockOwner(owner);
+            // A newer upload or a human decision always wins over a late cloud response.
+            db.update("""
+                    UPDATE image_moderation SET status=?,provider_request_id=?,provider_labels=?,
+                        image_bytes=CASE WHEN ?='PENDING' THEN image_bytes ELSE NULL END,reviewed_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND status='PROCESSING'
+                    """, result.status().name(), limit(result.requestId(), 128), limit(result.labels(), 1000), result.status().name(), id);
+        });
+    }
+
+    @PreDestroy void stopCoverReviews() { coverChecks.shutdownNow(); }
 
     public DistributionOrder submitDistribution(DistributionService service, String owner, String order, long revision) {
         if (!enabled) return service.submit(owner, order, revision);
         return tx.execute(transaction -> {
             lockOwner(owner);
-            if (!DistributionService.OPERATOR_ARTWORK.equals(service.get(owner, order).draft().coverRights())
-                    && status(owner, order).stream().anyMatch(review ->
-                    review.kind() == Kind.DISTRIBUTION_COVER && review.status() == Status.PENDING))
+            var application = service.get(owner, order);
+            // Legacy pending candidates were not attached to the order; keep their previous approval requirement.
+            if (!DistributionService.OPERATOR_ARTWORK.equals(application.draft().coverRights()) && db.queryForObject("""
+                    SELECT COUNT(*) FROM image_moderation WHERE creator_id=? AND target_id=? AND kind='DISTRIBUTION_COVER'
+                      AND status='PENDING' AND target_version IS NULL
+                    """, Integer.class, owner, order) > 0)
                 throw new DomainException("IMAGE_REVIEW_PENDING", "发行封面正在审核，审核通过后可提交发行。");
+            if (!DistributionService.OPERATOR_ARTWORK.equals(application.draft().coverRights()) && application.cover() != null
+                    && status(owner, order).stream().anyMatch(review ->
+                    review.kind() == Kind.DISTRIBUTION_COVER && review.status() == Status.REJECTED))
+                throw new DomainException("IMAGE_REVIEW_REJECTED", "发行封面未通过审核，请更换图片或选择由运营准备封面。");
             return service.submit(owner, order, revision);
         });
     }
 
     public List<OwnerReview> status(String owner, String target) {
         if (!enabled) return List.of();
+        recoverCoverReviews(owner);
         return db.query("""
                 SELECT kind,status FROM image_moderation WHERE queue_position IN (
                     SELECT MAX(queue_position) FROM image_moderation WHERE creator_id=? AND target_id=? GROUP BY kind
@@ -179,7 +264,7 @@ public class ImageModerationWorkflow {
 
     public List<Review> pending(int limit) {
         if (!enabled) return List.of();
-        return db.query("SELECT " + SUMMARY + " FROM image_moderation WHERE status='PENDING'"
+        return db.query("SELECT " + SUMMARY + " FROM image_moderation WHERE status IN ('PENDING','PROCESSING')"
                 + " ORDER BY queue_position LIMIT ?", (rs, index) -> review(rs), limit);
     }
 
@@ -187,7 +272,7 @@ public class ImageModerationWorkflow {
 
     public void decide(String id, boolean approve, String actor, String note) {
         if (!enabled) throw missing();
-        var owner = db.query("SELECT creator_id FROM image_moderation WHERE id=? AND status='PENDING'",
+        var owner = db.query("SELECT creator_id FROM image_moderation WHERE id=? AND status IN ('PENDING','PROCESSING')",
                 (rs, index) -> rs.getString(1), id).stream().findFirst().orElseThrow(ImageModerationWorkflow::missing);
         var publication = tx.execute(status -> {
             lockOwner(owner);
@@ -206,7 +291,7 @@ public class ImageModerationWorkflow {
             }
             db.update("""
                     UPDATE image_moderation SET status=?,image_bytes=NULL,reviewed_by=?,review_note=?,reviewed_at=CURRENT_TIMESTAMP
-                    WHERE id=? AND status='PENDING'
+                    WHERE id=? AND status IN ('PENDING','PROCESSING')
                     """, decision.name(), actor, note, id);
             return approve && event != null ? new ApprovedPublication(review.target(), event) : null;
         });
@@ -231,6 +316,8 @@ public class ImageModerationWorkflow {
                     candidate.image().bytes());
             case SONG_COVER -> throw new IllegalStateException("Song cover review requires publication coordination");
             case DISTRIBUTION_COVER -> {
+                // New asynchronous candidates have already been saved; approval must not rewrite a later draft or submission.
+                if (candidate.targetVersion() != null) break;
                 var service = distributions.getObject();
                 var order = service.get(review.owner(), review.target());
                 try {
@@ -263,31 +350,44 @@ public class ImageModerationWorkflow {
         db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE", String.class, owner);
     }
 
-    private void record(String owner, String target, Kind kind, Long version, Checked checked) {
+    private String record(String owner, String target, Kind kind, Long version, Checked checked) {
         supersede(owner, target, kind);
         var result = checked.result();
-        byte[] pending = result.status() == Status.PENDING ? checked.image().bytes() : null;
+        byte[] pending = result.status() == Status.PENDING || result.status() == Status.PROCESSING ? checked.image().bytes() : null;
+        String id = UUID.randomUUID().toString();
         db.update("""
                 INSERT INTO image_moderation
                     (id,creator_id,target_id,kind,status,target_version,media_type,image_bytes,provider_request_id,provider_labels)
                 VALUES (?,?,?,?,?,?,?,?,?,?)
-                """, UUID.randomUUID().toString(), owner, target, kind.name(), result.status().name(), version,
+                """, id, owner, target, kind.name(), result.status().name(), version,
                 checked.image().mediaType(), pending, limit(result.requestId(), 128), limit(result.labels(), 1000));
+        return id;
     }
 
     private void supersede(String owner, String target, Kind kind) {
         db.update("""
                 UPDATE image_moderation SET status='SUPERSEDED',image_bytes=NULL
-                WHERE creator_id=? AND target_id=? AND kind=? AND status='PENDING'
+                WHERE creator_id=? AND target_id=? AND kind=? AND status IN ('PENDING','PROCESSING')
                 """, owner, target, kind.name());
     }
 
     private Candidate candidate(String id) {
         if (!enabled) throw missing();
         return db.query("SELECT " + SUMMARY + ",target_version,media_type,image_bytes FROM image_moderation "
-                + "WHERE id=? AND status='PENDING'", (rs, index) -> new Candidate(review(rs),
-                rs.getObject("target_version", Long.class), new Picture(rs.getBytes("image_bytes"), rs.getString("media_type"))),
+                + "WHERE id=? AND status IN ('PENDING','PROCESSING')", (rs, index) -> candidate(rs),
                 id).stream().findFirst().orElseThrow(ImageModerationWorkflow::missing);
+    }
+
+    private static Candidate candidate(ResultSet rs) throws SQLException {
+        return new Candidate(review(rs), rs.getObject("target_version", Long.class),
+                new Picture(rs.getBytes("image_bytes"), rs.getString("media_type")));
+    }
+
+    private void recoverCoverReviews(String owner) {
+        db.update("""
+                UPDATE image_moderation SET status='PENDING',provider_labels=?
+                WHERE creator_id=? AND kind='DISTRIBUTION_COVER' AND status='PROCESSING' AND created_at<?
+                """, MANUAL_REVIEW, owner, Timestamp.from(Instant.now().minusSeconds(120)));
     }
 
     private static Review review(ResultSet rs) throws SQLException {

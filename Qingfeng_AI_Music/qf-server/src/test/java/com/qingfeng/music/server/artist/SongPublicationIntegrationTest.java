@@ -85,10 +85,15 @@ class SongPublicationIntegrationTest {
         profiles.finishPublication(profiles.readyPublications().get(0));
         assertTrue(profiles.selection(song.owner(), song.work()).summitWork());
         assertTrue(profiles.discoverShelves().summit().isEmpty());
+        var summitArtists = new com.qingfeng.music.server.summit.SummitArtists(jdbc);
+        assertTrue(summitArtists.list(true, 1).artists().isEmpty());
         var manual = profiles.publishEverywhere(song.owner(), song.work(), asset, null, song.task().title(), null);
         assertEquals(manual.song().id(), profiles.discoverShelves().summit().get(0).song().id());
+        assertEquals(manual.publicId(), summitArtists.list(true, 1).artists().get(0).artistId());
+        assertEquals(1L, summitArtists.list(true, 1).artists().get(0).songs());
         profiles.makePrivate(song.owner(), song.work());
         assertTrue(profiles.discoverShelves().summit().isEmpty());
+        assertTrue(summitArtists.list(true, 1).artists().isEmpty());
     }
 
     @Test void privateGenerationDoesNotQueuePublicationAndCanLaterPublishWithAnArtistName() throws Exception {

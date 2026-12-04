@@ -36,6 +36,27 @@ class CatalogSafetyTest(unittest.TestCase):
                 MODULE.main()
         self.assertEqual(error.exception.code, 2)
 
+    def test_annual_preview_uses_eighty_percent_of_twelve_months_without_network(self):
+        output = io.StringIO()
+        with patch('sys.argv', ['catalog', '--interval', 'year']), patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')), contextlib.redirect_stdout(output):
+            MODULE.main()
+        data = json.loads(output.getvalue())
+        self.assertEqual([p['billing_cycles'][0]['pricing_scheme']['fixed_price']['value'] for p in data['plans']],
+                         ['95.04', '248.64', '479.04'])
+        self.assertEqual([tier[0] for tier in MODULE.ANNUAL_TIERS], ['basic-annual', 'standard-annual', 'premium-annual'])
+        for plan in data['plans']:
+            self.assertTrue(plan['name'].endswith('Annual'))
+            self.assertEqual(plan['billing_cycles'][0]['frequency'], dict(interval_unit='YEAR', interval_count=1))
+            self.assertEqual(plan['billing_cycles'][0]['total_cycles'], 0)
+            self.assertFalse(plan['payment_preferences']['auto_bill_outstanding'])
+            self.assertEqual(plan['taxes'], dict(percentage='0', inclusive=True))
+
+    def test_annual_apply_requires_explicit_private_inputs_too(self):
+        with patch('sys.argv', ['catalog', '--interval', 'year', '--apply']), patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                MODULE.main()
+        self.assertEqual(error.exception.code, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

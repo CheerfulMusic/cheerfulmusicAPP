@@ -63,7 +63,7 @@ class PayPalFundsServiceTest {
         db.update("UPDATE payment_order SET status='PENDING' WHERE id=?",order);ReflectionTestUtils.setField(service,"legacyOrdersReadOnly",true);
         var paid=new PayPalCheckoutGateway.Snapshot("REMOTE1",order,"COMPLETED","MERCHANT123","CAPTURE1","COMPLETED",new java.math.BigDecimal("9.90"),"USD");
         when(gateway.retrieve("REMOTE1")).thenThrow(failure).thenReturn(paid);
-        var d=event("PAYMENT.CAPTURE.COMPLETED","CAPTURE1");assertTrue(service.processNextEvent());verify(inbox).retry(d);verify(inbox,never()).markManual(any(),anyString());
+        var d=event("PAYMENT.CAPTURE.COMPLETED","CAPTURE1");assertTrue(service.processNextEvent());verify(inbox).retry(eq(d),any(RuntimeException.class));verify(inbox,never()).markManual(any(),anyString());
         assertEquals("PENDING",db.queryForObject("SELECT status FROM payment_order WHERE id=?",String.class,order));verify(ledger,never()).credit(anyString(),anyLong(),anyString());
         assertTrue(service.processNextEvent());verify(inbox).completeOwned(eq(d),eq(owner),any());
         verify(ledger,times(1)).credit(owner,100,"payment:"+order);verify(ledger,times(1)).bindPayment("PAYPAL","MERCHANT123","sandbox",owner,order,"CAPTURE1","USD");
@@ -172,7 +172,7 @@ class PayPalFundsServiceTest {
         var d=event("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");assertTrue(service.processNextEvent());
         verify(ledger).settlePayPalReportedLoss(eq("MERCHANT123"),eq("sandbox"),eq("PP-D-1"),eq(owner),eq(order),eq("CAPTURE1"),eq(990L),eq("USD"),eq(java.time.Instant.parse(PayPalFundsProofTest.UPDATED).toEpochMilli()),eq(330L),matches("[a-f0-9]{64}"));
         assertEquals(330,db.queryForObject("SELECT loss_minor FROM p0_stripe_dispute_proof WHERE provider='PAYPAL'",Long.class));assertEquals("WITHDRAWAL1",db.queryForObject("SELECT withdrawal_id FROM p0_stripe_dispute_proof",String.class));
-        verify(inbox).completeOwned(eq(d),eq(owner),any());verify(inbox,never()).retry(any());verify(gateway,times(2)).retrieveCapture("CAPTURE1");
+        verify(inbox).completeOwned(eq(d),eq(owner),any());verify(inbox,never()).retry(any(),any(RuntimeException.class));verify(gateway,times(2)).retrieveCapture("CAPTURE1");
     }
     @Test void wonAfterRecordedLossRequiresNativeExactReturnAndPreservesProviderNamespace(){
         facts.withdrawal();event("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");assertTrue(service.processNextEvent());clearInvocations(ledger,inbox);
@@ -201,7 +201,7 @@ class PayPalFundsServiceTest {
     }
     @Test void failedLedgerMutationRollsBackPersistedPrincipalAndKeepsEventRetryable(){
         facts.withdrawal();doThrow(new IllegalStateException("isolated ledger failure")).when(ledger).settlePayPalReportedLoss(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString(),anyLong(),eq(990L),anyString());
-        var d=event("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");assertTrue(service.processNextEvent());verify(inbox).retry(d);assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM p0_stripe_dispute_proof",Integer.class));
+        var d=event("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");assertTrue(service.processNextEvent());verify(inbox).retry(eq(d),any(RuntimeException.class));assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM p0_stripe_dispute_proof",Integer.class));
     }
     @Test void wonWithoutMerchantLossReleasesOnlyAfterCompleteReportAndKeepsPermanentAdjustmentAbsent(){
         facts.won();facts.noMovements();var snapshot=review();var d=event("CUSTOMER.DISPUTE.RESOLVED","PP-D-1");assertTrue(service.processNextEvent());

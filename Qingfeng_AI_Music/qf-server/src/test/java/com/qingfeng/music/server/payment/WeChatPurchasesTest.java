@@ -1,0 +1,222 @@
+package com.qingfeng.music.server.payment;
+
+import com.qingfeng.music.infrastructure.persistence.credits.*;
+import com.qingfeng.music.server.security.CreatorPrincipal;
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.*;
+import java.util.*;
+import org.junit.jupiter.api.*;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class WeChatPurchasesTest {
+    JdbcTemplate db;TransactionTemplate tx;JdbcFencedCreditsLedger ledger;WeChatPurchases purchases;
+    StripeCheckoutGateway gateway;WeChatExchangeRates rates;MockEnvironment env;
+    java.sql.Connection schemaConnection;
+    ObjectMapper json=new ObjectMapper();CreatorPrincipal a=new CreatorPrincipal("a");
+    @BeforeEach void setup() throws Exception {
+        var ds=new DriverManagerDataSource("jdbc:h2:mem:wechat_"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");
+        db=new JdbcTemplate(ds);tx=new TransactionTemplate(new JdbcTransactionManager(ds));
+        schemaConnection=ds.getConnection();
+        db.execute("CREATE TABLE creator(id VARCHAR(36) PRIMARY KEY)");db.update("INSERT INTO creator VALUES('a'),('b')");
+        db.execute("CREATE TABLE credit_account(owner_id VARCHAR(36) PRIMARY KEY,balance BIGINT,updated_at TIMESTAMP(6))");
+        migrate("V15__credits_ledger.sql");
+        db.execute("CREATE TABLE p0_credit_batch(reference VARCHAR(160) PRIMARY KEY,owner_id VARCHAR(36),source_type VARCHAR(24),source_id VARCHAR(160),original BIGINT,consumed BIGINT DEFAULT 0,adjusted BIGINT DEFAULT 0,held BIGINT DEFAULT 0,status VARCHAR(16) DEFAULT 'ACTIVE',created_at TIMESTAMP(6))");
+        db.execute("CREATE TABLE p0_credit_allocation(debit_reference VARCHAR(160),batch_reference VARCHAR(160),owner_id VARCHAR(36),amount BIGINT,restored TINYINT,PRIMARY KEY(debit_reference,batch_reference))");
+        db.execute("CREATE TABLE p0_credit_writer_policy(id INT PRIMARY KEY,protocol INT,epoch VARCHAR(40))");db.update("INSERT INTO p0_credit_writer_policy VALUES(1,3,'isolated')");
+        db.execute("CREATE TABLE p0_credit_cutover_state(id INT PRIMARY KEY,status VARCHAR(16))");db.update("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
+        db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(120),amount DECIMAL(18,2),currency VARCHAR(3),credits BIGINT,status VARCHAR(24),created_at TIMESTAMP(6),provider VARCHAR(24),provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),topup_period_ref VARCHAR(120),topup_ends_at TIMESTAMP(6),failure_code VARCHAR(64),reconcile_after TIMESTAMP(6))");
+        migrate("V68__membership_credit_periods.sql","V69__stripe_membership_checkout.sql","V72__member_pack_cent_carry.sql","V81__stripe_checkout_requests.sql","V83__wechat_month_pass_quotes.sql");
+        for(String table:List.of("creator_google_identity","creator_oidc_identity","creator_authing_identity"))db.execute("CREATE TABLE "+table+"(creator_id VARCHAR(36))");
+        db.update("INSERT INTO creator_google_identity VALUES('a'),('b')");
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        gateway=mock(StripeCheckoutGateway.class);rates=mock(WeChatExchangeRates.class);
+        when(gateway.merchantId()).thenReturn("acct_wechat_fixture");when(gateway.environment()).thenReturn("sandbox");when(gateway.provider()).thenReturn("STRIPE_SANDBOX");
+        doCallRealMethod().when(gateway).packRequest(anyString(),anyString(),any(BigDecimal.class),anyString(),anyString(),anyString(),anyLong());
+        when(rates.current()).thenReturn(new WeChatExchangeRates.Rate(new BigDecimal("7.20000000"),Instant.now().minusSeconds(60)));
+        env=new MockEnvironment().withProperty("qingfeng.wechat.month-passes-enabled","true").withProperty("qingfeng.stripe.payment-methods.wechat-pay.enabled","true").withProperty("qingfeng.membership.packs-enabled","true");
+        purchases=new WeChatPurchases(db,tx,ledger,gateway,rates,new PaymentCatalog(env),env);
+        var packs=spy(new MemberPackOrders(db,ledger));doReturn(true).when(packs).schemaReady();doReturn(true).when(packs).customReady();
+        ReflectionTestUtils.setField(purchases,"packOrders",packs);
+    }
+    // H2 2.4 retains a DDL session in constant-set CHECKs; keep that session alive for the test.
+    void migrate(String...files) throws Exception { for(String name:files)new ResourceDatabasePopulator(new ClassPathResource("db/migration/"+name)).populate(schemaConnection); }
+    @AfterEach void closeSchemaConnection() throws Exception { if(schemaConnection!=null)schemaConnection.close(); }
+    Map<String,Object> quote(String kind,String plan,String sku,String period) { return purchases.quote(a,kind,plan,sku,period); }
+    String reserve(Map<String,Object> quote) { return purchases.reserve(a,(String)quote.get("quoteId")); }
+    ObjectNode session(String id) {
+        var q=db.queryForMap("SELECT * FROM wechat_payment_quote WHERE order_id=?",id);
+        return (ObjectNode)json.readTree("{\"id\":\"cs_fixture\",\"metadata\":{\"order_id\":\""+id+"\",\"member_pack_period\":\""+q.get("period_ref")+"\"},\"client_reference_id\":\""+id+"\",\"mode\":\"payment\",\"currency\":\"cny\",\"amount_total\":"+q.get("cny_minor")+",\"livemode\":false,\"payment_method_types\":[\"wechat_pay\"],\"status\":\"complete\",\"payment_status\":\"paid\",\"payment_intent\":\"pi_"+id.replace("-","")+"\"}");
+    }
+    void paid(String id) {
+        tx.executeWithoutResult(t->{
+            var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+            if(!"PAID".equals(row.get("status")))purchases.credit(row,session(id));
+            db.update("UPDATE payment_order SET status='PAID',provider_capture_id=? WHERE id=?",session(id).path("payment_intent").asString(),id);
+        });
+    }
+    String buy() { String id=reserve(quote("MONTH","basic",null,null));paid(id);return id; }
+    @Test void cnyQuotePreservesUsdCatalogAndFrozenRequestAcrossRateChanges() {
+        var q=quote("MONTH","basic",null,null);
+        assertEquals(990L,q.get("usdMinor"));assertEquals(7128L,q.get("cnyMinor"));
+        when(rates.current()).thenReturn(new WeChatExchangeRates.Rate(new BigDecimal("8"),Instant.now()));
+        String id=reserve(q);assertEquals(id,reserve(q));
+        assertEquals(new BigDecimal("71.28"),db.queryForObject("SELECT amount FROM payment_order WHERE id=?",BigDecimal.class,id));
+        var frozen=new StripeCheckoutRequests(db,gateway).find(StripeCheckoutRequests.PACK,id);
+        assertEquals("payment",frozen.get("mode"));assertEquals("wechat_pay",frozen.get("payment_method_types[0]"));
+        assertEquals("7128",frozen.get("line_items[0][price_data][unit_amount]"));assertFalse(frozen.keySet().stream().anyMatch(k->k.startsWith("subscription_data")));
+        paid(id);paid(id);assertEquals(100,ledger.balance("a"));
+        var status=new LinkedHashMap<String,Object>();purchases.enrich("a",status,true);
+        assertEquals("wechat",status.get("provider"));assertEquals("basic",status.get("plan"));assertEquals(false,status.get("canStop"));
+    }
+    @Test void aQuoteIsOwnerScopedAndExpiresBeforeAnyProviderCreate() {
+        var q=quote("MONTH","basic",null,null);String id=(String)q.get("quoteId");
+        assertThrows(ResponseStatusException.class,()->purchases.reserve(new CreatorPrincipal("b"),id));
+        db.update("UPDATE wechat_payment_quote SET expires_at=TIMESTAMPADD(MINUTE,20,CURRENT_TIMESTAMP(6)) WHERE id=?",id);
+        assertThrows(ResponseStatusException.class,()->reserve(q));assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+        verify(gateway,never()).frozenCheckout(any(),any(),any());
+    }
+    @Test void earlyRenewalPreservesCurrentCreditsAndOnlyAllowsOneFutureCycle() {
+        buy();var current=ledger.membershipPeriods().active("a").orElseThrow();
+        String next=reserve(quote("MONTH","basic",null,null));paid(next);
+        assertEquals(100,ledger.balance("a"));assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        assertEquals(current.end(),db.queryForObject("SELECT starts_at FROM wechat_payment_quote WHERE id=?",Timestamp.class,next).toInstant());
+        assertThrows(ResponseStatusException.class,()->quote("MONTH","basic",null,null));
+        db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",current.invoice());
+        assertEquals(0,ledger.balance("a")); // No future credits become spendable early.
+    }
+    @Test void upgradeAddsOnlyTheUsdDifferenceAndDoesNotExtendExpiry() {
+        buy();var before=ledger.membershipPeriods().active("a").orElseThrow();
+        var q=quote("UPGRADE","standard",null,before.invoice());
+        assertEquals(1600L,q.get("usdMinor"));assertEquals(11520L,q.get("cnyMinor"));assertEquals(200L,q.get("credits"));
+        String id=reserve(q);paid(id);paid(id);assertEquals(300,ledger.balance("a"));
+        assertEquals(before.end(),ledger.membershipPeriods().active("a").orElseThrow().end());
+        var status=new LinkedHashMap<String,Object>();purchases.enrich("a",status,true);assertEquals("standard",status.get("plan"));
+    }
+    @Test void oldUpgradeQuoteIsRejectedAfterAnotherUpgradeChangesThePlan() {
+        buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();
+        var stale=quote("UPGRADE","premium",null,period);String changed=reserve(quote("UPGRADE","standard",null,period));paid(changed);
+        assertThrows(ResponseStatusException.class,()->reserve(stale));assertEquals(300,ledger.balance("a"));
+    }
+    @Test void renewalAndUpgradeCannotCreateConflictingPeriodsOrConcurrentOrders() {
+        String first=reserve(quote("MONTH","basic",null,null));
+        assertThrows(ResponseStatusException.class,()->reserve(quote("MONTH","basic",null,null)));
+        assertThrows(ResponseStatusException.class,()->MembershipChannelReservations.requireOtherChannelFree(db,"a",false));
+        paid(first);assertThrows(ResponseStatusException.class,()->quote("MONTH","premium",null,null));
+        String next=reserve(quote("MONTH","basic",null,null));paid(next);
+        assertThrows(ResponseStatusException.class,()->quote("UPGRADE","standard",null,ledger.membershipPeriods().active("a").orElseThrow().invoice()));
+    }
+    @Test void activeAutoRenewingContractMustBeStoppedBeforeWechatContinuation() {
+        db.update("INSERT INTO stripe_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,price_id,monthly_credits,price_minor,subscription_id,status) VALUES('old','a','a','acct','sandbox','basic','price_basic',100,990,'sub_old','active')");
+        assertThrows(ResponseStatusException.class,()->quote("MONTH","basic",null,null));
+        db.update("UPDATE stripe_membership_checkout SET cancel_at_end=TRUE WHERE id='old'");
+        assertDoesNotThrow(()->quote("MONTH","basic",null,null));
+    }
+    @Test void topupsUseExistingUsdSliderAndExpireWithTheCurrentPeriod() {
+        assertThrows(ResponseStatusException.class,()->quote("TOPUP",null,"member-pack-v1-1300-r0-USD","none"));
+        buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();
+        var q=quote("TOPUP",null,"member-pack-v1-1300-r0-USD",period);
+        assertEquals(1300L,q.get("usdMinor"));assertEquals(9360L,q.get("cnyMinor"));
+        String id=reserve(q);paid(id);assertEquals(200,ledger.balance("a"));
+        assertEquals(1300,db.queryForObject("SELECT principal_cents FROM membership_pack_payment WHERE order_id=?",Integer.class,id));
+        assertThrows(ResponseStatusException.class,()->quote("TOPUP",null,"member-pack-v1-1400-r0-USD",period));
+        db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",period);assertEquals(0,ledger.balance("a"));
+    }
+    @Test void mismatchedWechatEvidenceCannotGrantMembership() {
+        String id=reserve(quote("MONTH","basic",null,null));var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        var wrong=session(id);wrong.putArray("payment_method_types").add("card");
+        assertThrows(ResponseStatusException.class,()->tx.executeWithoutResult(t->purchases.credit(row,wrong)));
+        assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
+    }
+    @Test void fullRefundRevokesOnlyItsOwnPeriodAndDuplicateRefundsDoNotGrantAnything() {
+        String id=buy();var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        var refund=json.readTree("{\"id\":\"re_fixture\",\"status\":\"succeeded\",\"charge\":\"ch_fixture\",\"amount\":7128}");
+        var charge=json.readTree("{\"id\":\"ch_fixture\",\"payment_intent\":\""+row.get("provider_capture_id")+"\",\"paid\":true,\"livemode\":false,\"currency\":\"cny\",\"amount\":7128,\"amount_refunded\":7128}");
+        when(gateway.retrieveCharge("ch_fixture")).thenReturn(charge);
+        purchases.refund(row,refund).apply().run();purchases.refund(row,refund).apply().run();
+        assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
+        assertEquals(100,db.queryForObject("SELECT original FROM p0_credit_batch WHERE source_type='MONTHLY'",Integer.class));
+    }
+    @Test void calendarMonthHandlesMonthEndAndLeapYear() {
+        assertEquals(Instant.parse("2027-02-28T10:00:00Z"),WeChatPurchases.monthEnd(Instant.parse("2027-01-31T10:00:00Z")));
+        assertEquals(Instant.parse("2028-02-29T10:00:00Z"),WeChatPurchases.monthEnd(Instant.parse("2028-01-31T10:00:00Z")));
+    }
+    @Test void paymentWinningTheCancellationRaceRetainsThePaidMonth() {
+        String id=reserve(quote("MONTH","basic",null,null));
+        db.update("UPDATE payment_order SET provider_link_id='cs_fixture',status='PENDING' WHERE id=?",id);
+        var open=session(id);open.put("status","open").put("payment_status","unpaid");
+        when(gateway.retrieveSession("cs_fixture")).thenReturn(open,session(id));
+        var payments=spy(new StripePaymentService(db,tx,ledger,new PaymentCatalog(env),gateway,json,new PaymentInbox(db,tx),env));
+        doReturn(true).when(payments).schemaReady();ReflectionTestUtils.setField(payments,"wechat",purchases);
+        assertEquals("PAID",payments.cancel(a,id).get("status"));
+        assertEquals(100,ledger.balance("a"));assertEquals("PAID",payments.cancel(a,id).get("status"));assertEquals(100,ledger.balance("a"));
+        verify(gateway,times(1)).expireSession("cs_fixture");
+    }
+    @Test void aVerifiedExpiredCheckoutCanCloseWithoutGrantingCredits() {
+        String id=reserve(quote("MONTH","basic",null,null));
+        db.update("UPDATE payment_order SET provider_link_id='cs_fixture',status='PENDING' WHERE id=?",id);
+        var expired=session(id);expired.put("status","expired").put("payment_status","unpaid");
+        when(gateway.retrieveSession("cs_fixture")).thenReturn(expired);
+        var payments=spy(new StripePaymentService(db,tx,ledger,new PaymentCatalog(env),gateway,json,new PaymentInbox(db,tx),env));
+        doReturn(true).when(payments).schemaReady();ReflectionTestUtils.setField(payments,"wechat",purchases);
+        assertEquals("CANCELLED",payments.cancel(a,id).get("status"));assertEquals(0,ledger.balance("a"));
+        assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+    }
+    @Test void cnyTopupPartialAndFullRefundsUseOriginalUsdCreditsRatherThanCnyCents() throws Exception {
+        // The real financial ledger is exercised against an isolated H2 schema.
+        db.execute("CREATE TABLE p0_credit_payment_binding(order_id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant VARCHAR(80),environment VARCHAR(16),owner_id VARCHAR(36),capture_id VARCHAR(128))");
+        db.execute("CREATE TABLE payment_risk_case(id VARCHAR(36),order_id VARCHAR(36),owner_id VARCHAR(36),provider VARCHAR(24),status VARCHAR(24))");
+        try(var connection=db.getDataSource().getConnection();var ddl=connection.createStatement()) {
+            String schema=new ClassPathResource("db/migration/V45__credit_entitlement_integration.sql").getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            for(String table:List.of("refund","dispute","return","financial_audit","refund_terminal","refund_return","native_identity")) {
+                int start=schema.indexOf("CREATE TABLE p0_credit_"+table+" (");
+                ddl.execute(schema.substring(start,schema.indexOf(") ENGINE=InnoDB;",start)+1).replace(" CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",""));
+            }
+            buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();
+            String id=reserve(quote("TOPUP",null,"member-pack-v1-1300-r0-USD",period));paid(id);
+            String capture=db.queryForObject("SELECT provider_capture_id FROM payment_order WHERE id=?",String.class,id);
+            ledger.bindPayment("STRIPE",gateway.merchantId(),"sandbox","a",id,capture,"CNY");
+            ledger.paymentRefund("STRIPE",gateway.merchantId(),"sandbox","re_half","a",id,capture,4680,"CNY");
+            assertEquals(150,ledger.balance("a"));
+            ledger.paymentRefund("STRIPE",gateway.merchantId(),"sandbox","re_rest","a",id,capture,4680,"CNY");
+            ledger.paymentRefund("STRIPE",gateway.merchantId(),"sandbox","re_rest","a",id,capture,4680,"CNY");
+            assertEquals(100,ledger.balance("a"));
+            assertEquals(100,db.queryForObject("SELECT adjusted FROM p0_credit_batch WHERE reference=?",Integer.class,"payment:"+id));
+        }
+    }
+    @Test void disabledFeatureCannotCreateQuotes() {
+        env.withProperty("qingfeng.wechat.month-passes-enabled","false");
+        assertThrows(ResponseStatusException.class,()->quote("MONTH","basic",null,null));verifyNoInteractions(rates);
+    }
+    @Test void aPaidTopupCannotBecomeSpendableAfterItsBaseMembershipWasRefunded() {
+        String monthly=buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();
+        String pack=reserve(quote("TOPUP",null,"member-pack-v1-1300-r0-USD",period));
+        ledger.membershipPeriods().setStripePaymentUnfunded("a",period,true);
+        db.update("UPDATE wechat_payment_quote SET unfunded=TRUE,refund_minor=cny_minor WHERE id=?",monthly);
+        paid(pack);
+        assertEquals(0,ledger.balance("a"));assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+        assertEquals(true,db.queryForObject("SELECT review_required FROM wechat_payment_quote WHERE id=?",Boolean.class,pack));
+        assertEquals("UNFUNDED",db.queryForObject("SELECT status FROM p0_credit_batch WHERE reference=?",String.class,"payment:"+pack));
+    }
+    @Test void billingHistoryIncludesCnyUpgradesAndNeverExposesAnotherOwnersOrders() {
+        buy();String period=ledger.membershipPeriods().active("a").orElseThrow().invoice();
+        String upgrade=reserve(quote("UPGRADE","standard",null,period));paid(upgrade);
+        var bills=new MembershipBillsController(db).list(a,0);
+        assertEquals(2,bills.items().size());
+        var upgraded=bills.items().stream().filter(b->b.kind().equals("UPGRADE")).findFirst().orElseThrow();
+        assertEquals("CNY",upgraded.currency());assertEquals(11520,upgraded.amountMinor());assertEquals(200,upgraded.credits());
+        assertTrue(new MembershipBillsController(db).list(new CreatorPrincipal("b"),0).items().isEmpty());
+    }
+}

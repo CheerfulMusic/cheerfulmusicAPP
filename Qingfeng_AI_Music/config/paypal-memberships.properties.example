@@ -1,0 +1,12 @@
+# Merge into the existing private PayPal production configuration only after merchant acceptance.
+# Credentials, merchant ID, live gates and webhook ID remain in private configuration.
+qingfeng.paypal.memberships.enabled=false
+qingfeng.paypal.memberships.basic-plan-id=
+qingfeng.paypal.memberships.standard-plan-id=
+qingfeng.paypal.memberships.premium-plan-id=
+# Annual plans: ACTIVE, USD, YEAR x 1, unlimited renewal, no extra setup fee or exclusive tax.
+# Requires the existing V84 credit-window migration and financial/history columns (V80/V82).
+# Full-year prices: 95.04 / 248.64 / 479.04 USD; credits remain 100 / 300 / 700 each month.
+qingfeng.paypal.memberships.basic-annual-plan-id=
+qingfeng.paypal.memberships.standard-annual-plan-id=
+qingfeng.paypal.memberships.premium-annual-plan-id=

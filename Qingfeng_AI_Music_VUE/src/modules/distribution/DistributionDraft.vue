@@ -12,7 +12,7 @@ import DistributionCoverCrop from './DistributionCoverCrop.vue'
 import type { CoverCrop } from './cover-crop'
 
 const draft = defineModel<Draft>({ required: true })
-const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean; coverReviewMessage?: string; coverPending?: boolean }>()
+const props = defineProps<{ order: Order; authorizationVersion: string; authorizationUrl?: string | null; busy: boolean; coverReviewMessage?: string; coverPending?: boolean; coverUploadMessage?: string; uploadProgress?: number }>()
 const emit = defineEmits<{ save: []; review: []; upload: [kind: 'COVER' | 'EVIDENCE', file: File, crop?: CoverCrop]; refreshCover: [] }>()
 const coverSource = ref<File>()
 const operatorArtwork = computed(() => draft.value.coverRights === 'operator' || !props.order.cover)
@@ -157,6 +157,10 @@ function choose(kind: 'COVER' | 'EVIDENCE', event: Event) {
         <small>{{ c('最大 20 MB。确认方形取景后，服务器会转为 3000 × 3000。', 'Up to 20 MB. Confirm the square crop and we will convert it to 3000 × 3000.') }}</small>
         <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="choose('COVER', $event)">
       </label>
+      <div v-if="coverUploadMessage" class="distribution-wide" role="status" aria-live="polite">
+        <p>{{ coverUploadMessage }}</p>
+        <progress :value="uploadProgress" max="100" :aria-label="c('封面上传进度', 'Artwork upload progress')" />
+      </div>
       <div class="distribution-wide">
         <button v-if="draft.coverRights !== 'operator'" type="button" class="distribution-button" @click="skipArtwork">
           {{ c('跳过，由运营准备封面', 'Skip and let our team prepare artwork') }}

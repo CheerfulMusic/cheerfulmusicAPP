@@ -36,7 +36,11 @@ class StorageBoundaryTest {
         OSS client=mock(OSS.class);var object=mock(OSSObject.class);
         when(object.getObjectContent()).thenReturn(new ByteArrayInputStream(new byte[100]));
         String key="11111111-1111-4111-8111-111111111111.mp3";
-        when(client.getObject("bucket","qingfeng/audio/"+key)).thenReturn(object);
+        when(client.getObject(any(GetObjectRequest.class))).thenAnswer(call->{
+            var request=(GetObjectRequest)call.getArgument(0);
+            assertEquals("bucket",request.getBucketName());assertEquals("qingfeng/audio/"+key,request.getKey());
+            assertArrayEquals(new long[]{0,-1},request.getRange());return object;
+        });
         var cloud=new OssMediaFileStore(client,"bucket","qingfeng/audio/",new LocalMediaFileStore(root));
         var routing=new RoutingMediaFileStore(new LocalMediaFileStore(root.resolve("local")),cloud,true);
         var input=routing.openForPreview("oss:"+key);input.read();input.close();input.close();

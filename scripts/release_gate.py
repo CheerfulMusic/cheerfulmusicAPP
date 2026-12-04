@@ -106,7 +106,9 @@ FEATURE_MIGRATION_SHA256 = {
     "V75__stripe_membership_payment.sql": "4dfd6dc161c3975171b7854d3ae3e6c9f2fd74d2cd33449437ed2bb830b288cf",
     "V80__membership_financial_reconciliation.sql": "4706d505d86a65b17aca9c2bd8f90b09050b7da00e7214b6cde6ab760dcb9d69",
     "V81__stripe_checkout_requests.sql": "eb472e0dc5ac2c3eb67950fc83cf09b2a2c26a993b2854242f5681f80140947d",
-    "V82__annual_membership_credit_windows.sql": "9f26cafeea0362965bf905ba53ad16ae57d0658719e0257b30b47265760ca55b",
+    "V83__wechat_month_pass_quotes.sql": "91dc696be3b03e004ca1deec0de48bf0fdbba7047d7466a4f31cdb97fc2425ca",
+    "V82__membership_recovery_intents.sql": "ab8cf825d49a205c929fb4c315a00627c229c565db414a42aed353743e2efba5",
+    "V84__annual_membership_credit_windows.sql": "9f26cafeea0362965bf905ba53ad16ae57d0658719e0257b30b47265760ca55b",
     "V79__membership_recovery.sql": "c399e22686bbdb62615dba99a46ce986c01e1a236073b52c45e5492d464d5440",
     "V78__paypal_direct_memberships.sql": "5f5a0fb6d68ac62dfa58af70b5551eb93c2734cdc0894ff5fc4b1a73d5c3c386",
     "V77__membership_checkout_payment_method.sql": "898e29cc67dc75c6c452a40fadc69a844efdc7cf91f8f8a2098c3eb5b86c6328",
@@ -285,7 +287,9 @@ def verify_migration_set(normalized):
         ("V79__membership_recovery.sql", "membershipRecoveryVersion"),
         ("V80__membership_financial_reconciliation.sql", "membershipFinancialReconciliationVersion"),
         ("V81__stripe_checkout_requests.sql", "stripeCheckoutRequestVersion"),
-        ("V82__annual_membership_credit_windows.sql", "annualMembershipCreditVersion"),
+        ("V82__membership_recovery_intents.sql", "membershipRecoveryIntentVersion"),
+        ("V83__wechat_month_pass_quotes.sql", "wechatMonthPassVersion"),
+        ("V84__annual_membership_credit_windows.sql", "annualMembershipCreditVersion"),
     ):
         if name not in normalized:
             break

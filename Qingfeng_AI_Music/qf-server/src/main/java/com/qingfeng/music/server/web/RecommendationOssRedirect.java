@@ -129,7 +129,9 @@ public final class RecommendationOssRedirect {
     }
 
     private java.io.InputStream openObject(String key, boolean preview) {
-        var object = client.getObject(bucket, key);
+        var request = new com.aliyun.oss.model.GetObjectRequest(bucket, key);
+        if (preview) request.setRange(0, -1);
+        var object = preview ? client.getObject(request) : client.getObject(bucket, key);
         return new java.io.FilterInputStream(object.getObjectContent()) {
             private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
             @Override public void close() throws java.io.IOException {

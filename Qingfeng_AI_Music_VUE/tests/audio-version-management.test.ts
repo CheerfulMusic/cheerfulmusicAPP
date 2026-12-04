@@ -5,14 +5,18 @@ import AudioPanel from '../src/modules/works/components/AudioPanel.vue'
 import type {AudioAsset} from '../src/modules/works/api/detail'
 import type {Work} from '../src/modules/studio'
 import type {Order, Platform} from '../src/modules/distribution/api'
-const api=vi.hoisted(()=>({list:vi.fn(),selection:vi.fn(),select:vi.fn(),save:vi.fn(),remove:vi.fn(),close:vi.fn(),queue:vi.fn(),orders:vi.fn(),publish:vi.fn(),finalize:vi.fn()}))
+const api=vi.hoisted(()=>({list:vi.fn(),selection:vi.fn(),select:vi.fn(),save:vi.fn(),remove:vi.fn(),close:vi.fn(),queue:vi.fn(),toggle:vi.fn(),orders:vi.fn(),publish:vi.fn(),finalize:vi.fn()}))
 vi.mock('../src/modules/distribution/api',async original=>({
  ...await original<typeof import('../src/modules/distribution/api')>(),
  distributionFormal:true,distributionApi:{list:api.orders},
 }))
 vi.mock('../src/modules/works/api/detail',()=>({listAudio:api.list,saveAudioNote:api.save,deleteAudioVersion:api.remove,audioUrl:(w:string,a:string)=>`/audio/${w}/${a}`}))
 vi.mock('../src/modules/works/api/section-edits',()=>({getAudioSelection:api.selection,selectAudio:api.select}))
-vi.mock('../src/shared/player/store',()=>({usePlayer:()=>({setQueue:api.queue,close:api.close,tracks:[],updateTitles:vi.fn()})}))
+vi.mock('../src/shared/identity/music-membership', async original => ({
+ ...await original<typeof import('../src/shared/identity/music-membership')>(),
+ memberMusicLocked: { value: true },
+}))
+vi.mock('../src/shared/player/store',()=>({usePlayer:()=>({setQueue:api.queue,toggle:api.toggle,close:api.close,tracks:[],updateTitles:vi.fn()})}))
 const asset=(id:string,versionNumber:number):AudioAsset=>({id,versionNumber,note:'',noteVersion:0,workId:'work',origin:'GENERATED',contentType:'audio/mpeg',byteSize:12000,createdAt:'2026-11-18T00:00:00Z'})
 const first=asset('a',1),second=asset('b',2),work={id:'work',title:'晚风'} as Work
 let app:App|undefined
@@ -29,6 +33,27 @@ function row(id='a'){return document.querySelector<HTMLInputElement>(`input[valu
 function button(text:string,root:ParentNode=document){return [...root.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.trim()===text)!}
 beforeEach(()=>{vi.clearAllMocks();api.list.mockResolvedValue([second,first]);api.selection.mockResolvedValue({asset:second,version:3});api.remove.mockResolvedValue({deleted:true,assetId:'a'});api.orders.mockResolvedValue([]);vi.spyOn(window,'confirm').mockReturnValue(true)})
 afterEach(()=>{app?.unmount();app=undefined;document.body.innerHTML='';vi.restoreAllMocks()})
+it('lets a non-member play one generated version and immediately switch back to the other',async()=>{
+ let finishFirst!:(selection:{asset:AudioAsset;version:number})=>void
+ api.select.mockReturnValueOnce(new Promise(resolve=>{finishFirst=resolve})).mockResolvedValueOnce({asset:second,version:5})
+ mount();await flush()
+ button('试听',row()).click();await flush()
+ expect(api.toggle).toHaveBeenCalledWith(expect.objectContaining({id:'a'}))
+ expect(api.select).toHaveBeenNthCalledWith(1,'work','a',3)
+
+ button('试听',row('b')).click();await flush()
+ expect(api.toggle).toHaveBeenCalledWith(expect.objectContaining({id:'b'}))
+ expect(api.select).toHaveBeenCalledTimes(1)
+ finishFirst({asset:first,version:4});await flush()
+ expect(api.select).toHaveBeenNthCalledWith(2,'work','b',4)
+ expect(row('b').textContent).toContain('当前选中')
+
+ api.select.mockResolvedValueOnce({asset:first,version:6})
+ row().querySelector('input')!.click();await flush()
+ expect(api.select).toHaveBeenNthCalledWith(3,'work','a',5)
+ expect(row().textContent).toContain('当前选中')
+})
+
 it('saves a private per-version note and renders the saved text after remount',async()=>{
  api.save.mockResolvedValue({...first,note:'婚礼入场用',noteVersion:1});mount();await flush();button('添加备注',row()).click();await flush()
  const textarea=row().querySelector('textarea')!;textarea.value='婚礼入场用';textarea.dispatchEvent(new Event('input'));button('保存备注',row()).click();await flush()

@@ -60,13 +60,13 @@ class PayPalCaptureRecoveryServiceTest {
         var d=event("PAYMENT.CAPTURE.COMPLETED","CAPTURE123");assertTrue(service.processNextEvent());assertEquals("PAID",status());verify(ledger).credit(owner,100,"payment:"+order);verify(ledger,never()).paymentRefund(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());verify(inbox).waitForProvider(eq(d),eq(owner),any(),eq("paypal-capture-risk-needs-funds-evidence"));
     }
     @Test void wrongPayeeOrMissingProofNeverFallsBackToRefundAsPaymentEvidence(){
-        completeEvidence=false;var d=event("PAYMENT.CAPTURE.REFUNDED","REFUND123");assertTrue(service.processNextEvent());assertEquals("PENDING",status());verify(inbox).retry(d);verifyNoInteractions(ledger);
+        completeEvidence=false;var d=event("PAYMENT.CAPTURE.REFUNDED","REFUND123");assertTrue(service.processNextEvent());assertEquals("PENDING",status());verify(inbox).retry(eq(d),any(RuntimeException.class));verifyNoInteractions(ledger);
     }
     @Test void reversedCaptureIsNotRecoveryEvidenceAndNeverCreatesOriginalCredits(){
-        captureState="REVERSED";var d=event("PAYMENT.CAPTURE.REFUNDED","REFUND123");assertTrue(service.processNextEvent());assertEquals("PENDING",status());verify(inbox).retry(d);verifyNoInteractions(ledger);
+        captureState="REVERSED";var d=event("PAYMENT.CAPTURE.REFUNDED","REFUND123");assertTrue(service.processNextEvent());assertEquals("PENDING",status());verify(inbox).retry(eq(d),any(RuntimeException.class));verifyNoInteractions(ledger);
     }
     @Test void failedFinancialApplyRollsBackLocalRecoveredOrderAndReturnsEventToRetry(){
         doThrow(new IllegalStateException("synthetic financial write failure")).when(ledger).paymentRefund(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());
-        var d=event("PAYMENT.CAPTURE.REFUNDED","REFUND123");assertTrue(service.processNextEvent());assertEquals("PENDING",status());assertNull(db.queryForObject("SELECT provider_capture_id FROM payment_order WHERE id=?",String.class,order));verify(inbox).retry(d);
+        var d=event("PAYMENT.CAPTURE.REFUNDED","REFUND123");assertTrue(service.processNextEvent());assertEquals("PENDING",status());assertNull(db.queryForObject("SELECT provider_capture_id FROM payment_order WHERE id=?",String.class,order));verify(inbox).retry(eq(d),any(RuntimeException.class));
     }
 }

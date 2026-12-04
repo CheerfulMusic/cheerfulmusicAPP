@@ -82,17 +82,17 @@ class StripeInboxProcessingTest {
     @Test void verifiedPendingRefundUsesWaitRatherThanCompletionOrBlindPermanentAdjustment(){
         var d=due("refund.updated");refund("pending");assertTrue(service.reconcileOne());
         var mutation=ArgumentCaptor.forClass(Runnable.class);verify(inbox).waitForProvider(eq(d),eq(OWNER),mutation.capture(),eq("stripe-refund-pending:"+RESOURCE+":pending"));
-        mutation.getValue().run();verifyNoInteractions(ledger);verify(inbox,never()).completeOwned(any(),anyString(),any(),any());verify(inbox,never()).retry(any());
+        mutation.getValue().run();verifyNoInteractions(ledger);verify(inbox,never()).completeOwned(any(),anyString(),any(),any());verify(inbox,never()).retry(any(),any(RuntimeException.class));
     }
     @Test void pointerScopeAndEventIdentityMustBothMatchTheClaimBeforeAnyProviderRead(){
         for(var d:List.of(delivery("acct_foreign12345678",EVENT,"refund.updated"),delivery(MERCHANT,"evt_foreign12345678","refund.updated"))){
-            when(inbox.claim(PROVIDER,MERCHANT,ENV)).thenReturn(Optional.of(d));assertTrue(service.processNextEvent());verify(inbox).retry(d);
+            when(inbox.claim(PROVIDER,MERCHANT,ENV)).thenReturn(Optional.of(d));assertTrue(service.processNextEvent());verify(inbox).retry(eq(d),any(RuntimeException.class));
         }
         verify(gateway,never()).retrieveRefund(anyString());verifyNoInteractions(ledger);verify(inbox,never()).completeOwned(any(),anyString(),any(),any());
     }
     @Test void unsupportedOrUnknownRefundStateUsesBoundedTechnicalRetryAndNoMutation(){
         var d=due("refund.updated");refund("unrecognized_supplier_state");assertTrue(service.processNextEvent());
-        verify(inbox).retry(d);verifyNoInteractions(ledger);verify(inbox,never()).waitForProvider(any(),anyString(),any(),anyString());verify(inbox,never()).completeOwned(any(),anyString(),any(),any());
+        verify(inbox).retry(eq(d),any(RuntimeException.class));verifyNoInteractions(ledger);verify(inbox,never()).waitForProvider(any(),anyString(),any(),anyString());verify(inbox,never()).completeOwned(any(),anyString(),any(),any());
     }
     private CreditSchemaReadiness.Check readinessCheck(String fragment){return CreditSchemaReadiness.CHECKS.values().stream().filter(c->c.sql().contains(fragment)).findFirst().orElseThrow();}
     private void rejectReadiness(CreditSchemaReadiness.Check check){when(db.queryForObject(check.sql(),Integer.class)).thenReturn(check.expected()+1);}

@@ -99,7 +99,9 @@ public class PaymentInbox {
             if(changed==1){
                 var delivery=db.queryForObject("SELECT event_type,payload,attempts FROM payment_webhook_inbox WHERE provider=? AND merchant_scope=? AND env_scope=? AND event_id=? AND lease_token=?",(rs,n)->new Delivery(provider,id,rs.getString(1),rs.getString(2),token,rs.getInt(3),merchant,environment),provider,merchant,environment,id,token);
                 // A process dying before retry() must not create an unlimited poison-message loop.
-                if(delivery.attempt()>8){markManual(delivery,"LEASE_RECOVERY_EXHAUSTED");continue;}
+                if(delivery.attempt()>8 && !transientWindow(delivery,true)){
+                    markManual(delivery,"LEASE_RECOVERY_EXHAUSTED");continue;
+                }
                 return Optional.of(delivery);
             }
         }
@@ -152,6 +154,9 @@ public class PaymentInbox {
         if(db.update("UPDATE payment_webhook_inbox SET lease_until=TIMESTAMPADD(SECOND,180,CURRENT_TIMESTAMP) WHERE provider=? AND merchant_scope=? AND env_scope=? AND event_id=? AND lease_token=? AND status='PROCESSING' AND lease_until>CURRENT_TIMESTAMP",delivery.provider(),delivery.merchant(),delivery.environment(),delivery.eventId(),delivery.token())!=1)throw new IllegalStateException("Payment event lease changed");
     }
     public void retry(Delivery delivery){
+        retry(delivery,null);
+    }
+    public void retry(Delivery delivery,RuntimeException failure){
         if(layout()==Layout.LEGACY){
             requireLegacyDelivery(delivery);
             long delay=Math.min(3600,5L<<Math.min(9,delivery.attempt()));
@@ -159,10 +164,24 @@ public class PaymentInbox {
             return;
         }
         tx.executeWithoutResult(s->{
-            boolean exhausted=delivery.attempt()>=8;long delay=Math.min(3600,5L<<Math.min(9,delivery.attempt()));
-            int changed=db.update("UPDATE payment_webhook_inbox SET status=?,lease_token=NULL,lease_until=NULL,next_attempt_at=TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP),last_error='PROCESSING_FAILED',updated_at=CURRENT_TIMESTAMP WHERE provider=? AND merchant_scope=? AND env_scope=? AND event_id=? AND lease_token=? AND status='PROCESSING' AND lease_until>CURRENT_TIMESTAMP",exhausted?"MANUAL":"PENDING",delay,delivery.provider(),delivery.merchant(),delivery.environment(),delivery.eventId(),delivery.token());
+            boolean temporary=PaymentRetryPolicy.transientFailure(failure);
+            boolean exhausted=temporary?!transientWindow(delivery,false):delivery.attempt()>=8;
+            long delay=Math.min(3600,5L<<Math.min(10,delivery.attempt()));
+            String reason=temporary?(exhausted?"PROVIDER_RECOVERY_EXPIRED":"PROVIDER_UNAVAILABLE"):"PROCESSING_FAILED";
+            int changed=db.update("UPDATE payment_webhook_inbox SET status=?,lease_token=NULL,lease_until=NULL,next_attempt_at=TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP),last_error=?,updated_at=CURRENT_TIMESTAMP WHERE provider=? AND merchant_scope=? AND env_scope=? AND event_id=? AND lease_token=? AND status='PROCESSING' AND lease_until>CURRENT_TIMESTAMP",exhausted?"MANUAL":"PENDING",delay,reason,delivery.provider(),delivery.merchant(),delivery.environment(),delivery.eventId(),delivery.token());
             if(changed==1)audit(delivery,exhausted?"MANUAL":"FAILED",null);
+            if(changed==1 && temporary && (exhausted || delivery.attempt()==8 || delivery.attempt()%24==0))
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit(){log.warn("Payment provider recovery: provider={}, event={}, attempt={}, reason={}",
+                            delivery.provider(),delivery.eventId(),delivery.attempt(),reason);}
+                    });
         });
+    }
+    private boolean transientWindow(Delivery delivery,boolean requireMarker) {
+        return Integer.valueOf(1).equals(db.queryForObject("SELECT COUNT(*) FROM payment_webhook_inbox WHERE provider=? AND merchant_scope=? AND env_scope=? AND event_id=? AND lease_token=? AND status='PROCESSING' AND lease_until>CURRENT_TIMESTAMP AND created_at>TIMESTAMPADD(HOUR,-72,CURRENT_TIMESTAMP)"
+            +(requireMarker?" AND last_error='PROVIDER_UNAVAILABLE'":""),Integer.class,
+            delivery.provider(),delivery.merchant(),delivery.environment(),delivery.eventId(),delivery.token()));
     }
     /** Quarantine a verified pointer without claiming that the provider or order is resolved. */
     public void markManual(Delivery delivery,String reason){

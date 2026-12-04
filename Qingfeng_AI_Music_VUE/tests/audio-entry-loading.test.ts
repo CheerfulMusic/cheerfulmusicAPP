@@ -39,13 +39,17 @@ it('retries reads explicitly after failure without creating or choosing audio',a
 it('ignores late responses after the song page unmounts',async()=>{
  const pending=deferred<{asset:AudioAsset;version:number}>();api.selection.mockReturnValue(pending.promise);const {selected,state}=mount();await flush();app!.unmount();app=undefined;pending.resolve({asset:asset(),version:3});await flush();expect(selected).not.toHaveBeenCalled();expect(state.mock.calls).toEqual([['loading']])
 })
-it('plays an alternate version for a nonmember without attempting to save a selection',async()=>{
+it('plays and saves an alternate generated version for a nonmember',async()=>{
  updateMusicMembership(true, null)
- api.list.mockResolvedValue([asset(),asset('audio-b')])
- mount();await flush()
+ const alternate=asset('audio-b')
+ api.list.mockResolvedValue([asset(),alternate])
+ api.select.mockResolvedValue({asset:alternate,version:4})
+ const {selected}=mount();await flush()
  document.querySelector<HTMLButtonElement>('#audio-version-audio-b .audio-actions button')!.click()
  expect(api.toggle).toHaveBeenCalledWith(expect.objectContaining({id:'audio-b'}))
- expect(api.select).not.toHaveBeenCalled()
+ await flush()
+ expect(api.select).toHaveBeenCalledWith('work-a','audio-b',3)
+ expect(selected.mock.lastCall).toEqual([alternate])
 })
 it('starts preview before saving the preferred version and keeps playing if membership just expired',async()=>{
  const save=deferred<{asset:AudioAsset;version:number}>()
@@ -54,6 +58,7 @@ it('starts preview before saving the preferred version and keeps playing if memb
  mount();await flush()
  document.querySelector<HTMLButtonElement>('#audio-version-audio-b .audio-actions button')!.click()
  expect(api.toggle).toHaveBeenCalledWith(expect.objectContaining({id:'audio-b'}))
+ await flush()
  expect(api.select).toHaveBeenCalledWith('work-a','audio-b',3)
  save.reject(new ApiError('已到期',403,'MEMBERSHIP_REQUIRED'))
  await flush()

@@ -32,6 +32,11 @@ public final class MembershipPaymentFunding {
             String name=c.getMetaData().storesUpperCaseIdentifiers()?"PAYPAL_MEMBERSHIP_PAYMENT":"paypal_membership_payment";
             try(var rows=c.getMetaData().getTables(c.getCatalog(),null,name,new String[]{"TABLE"})){return rows.next();}
         }));
-        return filter+(paypal?" AND NOT EXISTS (SELECT 1 FROM paypal_membership_payment f WHERE f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.unfunded=TRUE) ":"");
+        boolean wechat=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) c->{
+            String name=c.getMetaData().storesUpperCaseIdentifiers()?"WECHAT_PAYMENT_QUOTE":"wechat_payment_quote";
+            try(var rows=c.getMetaData().getTables(c.getCatalog(),null,name,new String[]{"TABLE"})){return rows.next();}
+        }));
+        return filter+(paypal?" AND NOT EXISTS (SELECT 1 FROM paypal_membership_payment f WHERE f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.unfunded=TRUE) ":"")
+            +(wechat?" AND NOT EXISTS (SELECT 1 FROM wechat_payment_quote f WHERE f.period_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.kind='MONTH' AND f.unfunded=TRUE) ":"");
     }
 }

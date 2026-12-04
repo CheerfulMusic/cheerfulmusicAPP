@@ -22,6 +22,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     final MemberPackCarry packCarry;
     final boolean creditWindowsInstalled;
     private final String excludedBatch;
+    private final String lockedExcludedBatch;
     private final JdbcCreditNativeIdentity nativeIdentity;
     public JdbcFencedCreditsLedger(CreditsLedger delegate,JdbcTemplate db,TransactionTemplate tx){
         if(!(delegate instanceof JdbcCreditsLedger actual))throw new IllegalArgumentException("stored-balance JDBC delegate required");
@@ -48,10 +49,20 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
                  ELSE b.status <> 'TIMED' OR CURRENT_TIMESTAMP(6)<b.available_from
                     OR CURRENT_TIMESTAMP(6)>=b.available_until END
             """ : "b.status <> 'ACTIVE'";
-        this.excludedBatch = """
+        this.excludedBatch = exclusion(inactive,false);
+        this.lockedExcludedBatch = exclusion(inactive,mysql);
+    }
+    private String exclusion(String inactive,boolean locking) {
+        String unfundedParent = periods == null ? "FALSE" : """
+            (b.source_type IN ('TOPUP','UPGRADE') AND EXISTS (
+                SELECT 1 FROM p0_credit_batch parent WHERE parent.owner_id=b.owner_id
+                AND parent.membership_period_ref=b.membership_period_ref
+                AND parent.source_type='MONTHLY' AND parent.status='UNFUNDED'%s))
+            """.formatted(locking?" FOR SHARE":"");
+        return """
             ((%s) OR b.held > 0 OR
-             (p.invoice_ref IS NOT NULL AND (CURRENT_TIMESTAMP(6)<p.starts_at OR CURRENT_TIMESTAMP(6)>=p.ends_at)))
-            """.formatted(inactive);
+             (p.invoice_ref IS NOT NULL AND (CURRENT_TIMESTAMP(6)<p.starts_at OR CURRENT_TIMESTAMP(6)>=p.ends_at)) OR %s)
+            """.formatted(inactive, unfundedParent);
     }
     public boolean hasMembershipPeriods() { return periods != null; }
 
@@ -121,7 +132,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         // of period boundaries without requiring UPDATE on the read-only period table.
         var batches = periods == null
             ? db.queryForList("SELECT * FROM p0_credit_batch WHERE owner_id=? ORDER BY created_at,reference FOR UPDATE",owner)
-            : db.queryForList("SELECT b.*, CASE WHEN " + excludedBatch + """
+            : db.queryForList("SELECT b.*, CASE WHEN " + lockedExcludedBatch + """
                 OR (? AND b.source_type='CREATION_GIFT') THEN 1 ELSE 0 END excluded
                 FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
                 WHERE b.owner_id=? ORDER BY CASE WHEN p.ends_at IS NULL THEN 1 ELSE 0 END,
@@ -309,12 +320,16 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         String id = (String)order.get("id");
         long paid = minor(order.get("amount"));
         long newTarget;
-        if (com.qingfeng.music.credits.CustomMemberPack.fromSku((String)order.get("package_id")).isPresent()) {
+        var customPack=com.qingfeng.music.credits.CustomMemberPack.fromSku((String)order.get("package_id"));
+        if (customPack.isPresent()) {
             // This batch covers whole credits from this order alone. The period owns the combined residual cents.
             long net = Math.subtractExact(paid,lost);
+            long original=customPack.get().cents();
+            if("CNY".equals(order.get("currency")))
+                net=BigInteger.valueOf(original).multiply(BigInteger.valueOf(net)).divide(BigInteger.valueOf(paid)).longValueExact();
             packCarry.updateNet(id,net,verifiedReturn);
             int rate = com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT;
-            newTarget = paid / rate - net / rate;
+            newTarget = original / rate - net / rate;
         } else {
             long credits = ((Number)order.get("credits")).longValue();
             newTarget = BigInteger.valueOf(credits).multiply(BigInteger.valueOf(lost)).add(BigInteger.valueOf(paid-1))

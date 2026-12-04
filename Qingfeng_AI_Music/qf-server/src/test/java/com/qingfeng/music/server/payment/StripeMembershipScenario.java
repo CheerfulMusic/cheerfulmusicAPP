@@ -353,7 +353,7 @@ final class StripeMembershipScenario {
         var full = service.verifyFinancial("refund.updated",finalPart,"pi_in_first");
         full.apply().run();
         assertThrows(IllegalStateException.class, stale.apply()::run);
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a")); // Add-on receipt survives; spendability follows base funding.
         assertNull(packs.quote("a",java.time.Duration.ZERO));
         assertNull(access.paidUntil("a"));
         subscriptionState="canceled";
@@ -368,19 +368,19 @@ final class StripeMembershipScenario {
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
         service.verifyFinancial("refund.updated",partial,"pi_in_first").apply().run();
         service.verifyInvoice("in_first").apply().run();
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a"));
         assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment", Long.class));
 
         finalPart.put("status","failed");
         var incomplete = service.verifyFinancial("refund.failed",finalPart,"pi_in_first");
         assertTrue(incomplete.pending());
         incomplete.apply().run();
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a"));
         finalPart.put("balance_transaction","txn_refund_debit").put("failure_balance_transaction","txn_refund_return");
         var returned = service.verifyFinancial("refund.failed",finalPart,"pi_in_first");
         assertFalse(returned.pending());
         returned.apply().run();
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a"));
         assertEquals(200,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment", Long.class));
         assertTrue(db.queryForObject("SELECT review_required FROM stripe_membership_payment",Boolean.class));
         partial.put("status","failed").put("balance_transaction","txn_partial_debit").put("failure_balance_transaction","txn_partial_return");
@@ -565,6 +565,30 @@ final class StripeMembershipScenario {
         assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
     }
 
+    void auditLatePaidInvoiceAfterContractCloses() {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
+            new org.springframework.core.io.ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),
+            new org.springframework.core.io.ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(db.getDataSource());
+        start=Instant.now().getEpochSecond()-86400-300;inclusiveTax=true;taxMinor=165;
+        var service=service();var owner=new CreatorPrincipal("a");service.create(owner,"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();assertEquals(0,ledger.balance("a"));
+        nextPeriod=true;invoiceStatus="open";subscriptionState="past_due";
+        db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP");
+        service.reconcileDue(i->fail("No new paid invoice yet"));
+        assertEquals("PENDING",db.queryForObject("SELECT state FROM stripe_membership_invoice WHERE invoice_id='in_second'",String.class));
+        subscriptionState="canceled";db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP");
+        service.reconcileDue(i->fail("No new paid invoice yet"));
+        assertNull(db.queryForObject("SELECT active_owner FROM stripe_membership_checkout",String.class));
+        invoiceStatus="paid";
+        for(int pass=0;pass<3;pass++) {
+            var pending=new ArrayList<String>();service.reconcileDue(pending::add);
+            for(String invoice:pending)service.verifyInvoice(invoice).apply().run();
+        }
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class),"A fetched, authenticated paid invoice must recover even if its contract has already closed");
+        assertEquals(100,ledger.balance("a"));
+    }
+
     void pendingRenewalHistory(boolean paidAfterwards) {
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
             new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
@@ -646,7 +670,7 @@ final class StripeMembershipScenario {
             var movements = dispute.putArray("balance_transactions");
             movements.add(movement("txn_withdrawal", "du_membership", "adjustment", -990, "available"));
             signed(http, payments, "evt_verifiedloss", "charge.dispute.closed", dispute);
-            assertEquals(5L, ledger.balance("a"));
+            assertEquals(0L, ledger.balance("a")); // Retained add-on is frozen with its base period.
             assertTrue(ledger.membershipPeriods().active("a").isEmpty());
             if (expired) renewBeforeFundsReturn(http,payments);
             dispute.put("status", "won");

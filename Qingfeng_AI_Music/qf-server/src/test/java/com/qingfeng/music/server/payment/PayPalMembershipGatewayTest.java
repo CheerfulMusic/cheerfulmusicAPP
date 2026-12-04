@@ -10,6 +10,15 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PayPalMembershipGatewayTest {
+    @Test void subscriptionRefundsUseNativeV1AndRejectUntrustedResourcePaths() {
+        var calls=new ArrayList<String>();var json=new ObjectMapper();
+        var gateway=new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,"merchant","webhook",(method,path,headers,body)->{
+            calls.add(method+" "+path);return json.createObjectNode().put("id","REFUND1").put("sale_id","SALE1");
+        });
+        assertEquals("SALE1",gateway.membershipRefund("REFUND1").path("sale_id").asString());
+        assertEquals(List.of("GET /v1/payments/refund/REFUND1"),calls);
+        assertThrows(IllegalArgumentException.class,()->gateway.membershipRefund("../../secrets"));
+    }
     @Test void createUsesSubscriptionApiAndSavedIdempotencyKeyWithoutCreatingAnOrdersCapture() {
         var json=new ObjectMapper();var calls=new ArrayList<String>();
         var gateway=new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,"merchant","webhook",(method,path,headers,body)->{

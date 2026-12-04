@@ -11,6 +11,11 @@ import time
 import uuid
 import hashlib
 import subprocess
+import tempfile
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 import datetime
 import urllib.request
 import urllib.error
@@ -122,6 +127,26 @@ def http_check(url, timeout=20):
 
 def send_mail(subject, body):
     try:
+        config_file = os.environ.get("QF_ALERT_SMTP_CONFIG")
+        if config_file:
+            with open(config_file, encoding="utf-8") as f:
+                cfg = json.load(f)
+            with open(cfg["passwordFile"], encoding="utf-8") as f:
+                password = f.read().rstrip("\r\n")
+            message = EmailMessage()
+            message["To"], message["From"] = MAIL_TO, cfg.get("sender", cfg["username"])
+            message["Subject"], message["Date"], message["Message-ID"] = subject, formatdate(localtime=True), make_msgid()
+            message.set_content(body)
+            context = ssl.create_default_context()
+            if cfg.get("starttls", False):
+                client = smtplib.SMTP(cfg["host"], cfg.get("port", 587), timeout=20)
+            else:
+                client = smtplib.SMTP_SSL(cfg["host"], cfg.get("port", 465), timeout=20, context=context)
+            with client:
+                if cfg.get("starttls", False):
+                    client.starttls(context=context)
+                client.login(cfg["username"], password)
+                return not client.send_message(message)
         p = subprocess.run(["mail", "-s", subject, MAIL_TO],
                            input=body, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True, timeout=20)
@@ -165,8 +190,23 @@ def read_status():
         return {}
 
 
+def save_status(state):
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(STATUS))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, STATUS)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def write_status(state, detail, effective_url="", oss_baseline="", last_alert_ts=0):
     st = read_status()
+    if "notified_state" not in st:
+        st["notified_state"] = "FAIL" if st.get("state") == "FAIL" and st.get("last_alert_ts") else None
     st.update({
         "state": state,
         "detail": detail,
@@ -175,29 +215,25 @@ def write_status(state, detail, effective_url="", oss_baseline="", last_alert_ts
         "checked_at": now_ts(),
         "last_alert_ts": st.get("last_alert_ts", 0) if last_alert_ts == 0 else last_alert_ts,
     })
-    try:
-        with open(STATUS, "w", encoding="utf-8") as f:
-            json.dump(st, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    save_status(st)
 
 
-def maybe_alert(subject, body):
+def maybe_alert(subject, body, recovery=False):
     st = read_status()
+    prior = st.get("notified_state")
+    if recovery and prior != "FAIL":
+        return
     last = st.get("last_alert_ts", 0) or 0
-    if time.time() - last < ALERT_INTERVAL:
+    if not recovery and prior == "FAIL" and time.time() - last < ALERT_INTERVAL:
         log("（告警邮件限流中，跳过；距上次 %ds）" % int(time.time() - last))
         return
     ok = send_mail(subject, body)
     if ok:
         st = read_status()
         st["last_alert_ts"] = int(time.time())
-        try:
-            with open(STATUS, "w", encoding="utf-8") as f:
-                json.dump(st, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
-        log("已发送告警邮件 -> %s" % MAIL_TO)
+        st["notified_state"] = "OK" if recovery else "FAIL"
+        save_status(st)
+        log("监控邮件已交给本机邮件服务")
     else:
         log("（邮件发送失败，请检查本机 mail 配置；日志已记录）")
 
@@ -274,6 +310,9 @@ def probe(props):
     if cdn_ok and source_private:
         log("OK: signed CDN probe succeeded; anonymous source rejected")
         write_status("OK", "signed CDN reachable; unsigned source rejected", oss_baseline=anonymous_status)
+        if read_status().get("notified_state") == "FAIL":
+            maybe_alert("【%s·监控】媒体访问已恢复" % SITE_NAME,
+                        build_body("已恢复", "媒体可读取，源站匿名访问按预期受限。", []), recovery=True)
         return 0
     detail = "CDN HTTP %s; anonymous source HTTP %s; automatic actions disabled" % (status, anonymous_status)
     log("FAIL: " + detail)

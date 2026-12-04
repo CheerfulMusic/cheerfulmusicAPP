@@ -313,7 +313,7 @@ class SummitModelsMySqlTest {
         assertFalse(service.drafted(job));
         String attempt=db.queryForObject("SELECT attempt_key FROM summit_lyric_call WHERE job_id=? AND provider='openai'",
             String.class,job.id());
-        var late=new SummitLyrics.Dispatch(attempt,null,null,null,0,account+"openai");
+        var late=new SummitLyrics.Dispatch(attempt,null,null,null,null,0,account+"openai");
         assertEquals(LyricsDispatchSignal.Reason.STALE,assertThrows(LyricsDispatchSignal.class,
             ()->primary.saveReceipt(0,late,SAVED.body(),"late-primary-reply")).reason());
         assertEquals(1,sum("SELECT COUNT(*) FROM summit_lyric_call WHERE attempt_key=? AND state='UNKNOWN'",attempt));
@@ -519,6 +519,88 @@ class SummitModelsMySqlTest {
         tx.executeWithoutResult(status->right.takeLyricMinute(limits,minute,40,1));
         assertEquals(100,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='MINUTE'",account));
         assertEquals(60,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DRAFT'",account));
+    }
+
+    @Test void rollingReservationsAndLateReceiptsUseTheOriginalSecondAcrossTwoNodes() throws Exception {
+        String scope=id();
+        var limits=new AiTextQuota.Limits(scope,4,100,10000,1000,java.time.ZoneOffset.UTC,40,false);
+        try (var firstConnection=pool.getConnection(); var secondConnection=pool.getConnection()) {
+            var a=new SingleConnectionDataSource(firstConnection,true);
+            var b=new SingleConnectionDataSource(secondConnection,true);
+            var firstDb=new JdbcTemplate(a);
+            var secondDb=new JdbcTemplate(b);
+            var first=new AiTextQuota(firstDb,new TransactionTemplate(new DataSourceTransactionManager(a)),new StandardEnvironment());
+            var second=new AiTextQuota(secondDb,new TransactionTemplate(new DataSourceTransactionManager(b)),new StandardEnvironment());
+            try {
+                // Independent database sessions, 100 milliseconds apart across a UTC minute boundary.
+                long boundary=Instant.parse("2026-01-02T12:00:00Z").getEpochSecond();
+                firstDb.execute("SET timestamp = "+(boundary-1)+".950");
+                secondDb.execute("SET timestamp = "+boundary+".050");
+                var settle=first.reserve(limits,60,true);
+                assertThrows(DomainException.class,()->second.reserve(limits,1,true));
+                second.reserve(limits,40,false);
+                assertThrows(DomainException.class,()->second.reserve(limits,1,false));
+                settle.accept(50);
+                second.reserve(limits,10,true);
+                assertThrows(DomainException.class,()->second.reserve(limits,1,true));
+                assertEquals(100,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='SEC'",scope));
+                assertEquals(3,sum("SELECT SUM(requests) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+                secondDb.execute("SET timestamp = "+(boundary+59)+".050");
+                assertThrows(DomainException.class,()->second.reserve(limits,1,false));
+                secondDb.execute("SET timestamp = "+(boundary+60)+".050");
+                second.reserve(limits,50,false);
+                assertEquals(100,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='SEC'",scope));
+                assertEquals(150,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+            } finally {
+                firstDb.execute("SET timestamp=0");
+                secondDb.execute("SET timestamp=0");
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings={"openai","byteplus"})
+    void aSmallBilledOutputPreservesTheReservedProviderTpm(String provider) {
+        String scope=id(),prefix="qingfeng.ai.capacity.text."+provider+".";
+        var env=new StandardEnvironment();
+        env.getPropertySources().addFirst(new MapPropertySource("provider limits",java.util.Map.of(
+            prefix+"account",scope,prefix+"rpm",100,prefix+"tpm",100)));
+        var gate=new AiTextQuota(db,new TransactionTemplate(manager),env);
+        URI endpoint=provider.equals("byteplus") ? SEED : GPT;
+        gate.reserve(provider,endpoint,90).accept(5);
+        assertThrows(DomainException.class,()->gate.reserve(provider,endpoint,11));
+        gate.reserve(provider,endpoint,10).accept(12);
+        assertEquals(102,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='SEC'",scope));
+        assertEquals(17,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+    }
+
+    @Test void simultaneousReservationsFromTwoInstancesCannotSpendTheSameRollingSlots() throws Exception {
+        String scope=id();
+        var limits=new AiTextQuota.Limits(scope,4,1000,10000,1000,java.time.ZoneOffset.UTC,40,false);
+        var tx=new TransactionTemplate(manager);
+        var first=new AiTextQuota(db,tx,new StandardEnvironment());
+        var second=new AiTextQuota(db,tx,new StandardEnvironment());
+        var start=new java.util.concurrent.CountDownLatch(1);
+        var workers=Executors.newFixedThreadPool(12);
+        var pending=new ArrayList<java.util.concurrent.Future<Boolean>>();
+        try {
+            for (int i=0;i<24;i++) {
+                var node=(i%2==0)?first:second;
+                pending.add(workers.submit(()->{
+                    start.await();
+                    try { node.reserve(limits,20,false); return true; }
+                    catch (DomainException limited) {
+                        assertEquals("AI_PROVIDER_RATE_LIMITED",limited.code());
+                        return false;
+                    }
+                }));
+            }
+            start.countDown();
+            int accepted=0;
+            for (var attempt : pending) if (attempt.get(10,java.util.concurrent.TimeUnit.SECONDS)) accepted++;
+            assertEquals(4,accepted);
+            assertEquals(4,sum("SELECT SUM(requests) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='SEC'",scope));
+            assertEquals(4,sum("SELECT SUM(requests) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+        } finally { workers.shutdownNow(); }
     }
 
     @Test void retryAfterDeadlineAndCanonicalRequestSurviveProcessOrdering() {

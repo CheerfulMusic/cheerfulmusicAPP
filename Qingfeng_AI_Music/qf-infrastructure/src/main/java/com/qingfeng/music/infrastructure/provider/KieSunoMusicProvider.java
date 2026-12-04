@@ -202,7 +202,8 @@ public final class KieSunoMusicProvider implements MusicProvider {
     }
     private JsonNode send(String path, String body, boolean submitting) {
         if(submitting){
-            try{createGate.run();}catch(RuntimeException notDispatched){throw new NotSubmitted("PROVIDER_DISPATCH_UNAVAILABLE");}
+            try{createGate.run();}catch(NotSubmitted paused){throw paused;}
+            catch(RuntimeException notDispatched){throw new NotSubmitted("PROVIDER_DISPATCH_UNAVAILABLE");}
         }else readGate.run();
         var bodyStarted=new java.util.concurrent.atomic.AtomicBoolean();
         try {
@@ -228,11 +229,13 @@ public final class KieSunoMusicProvider implements MusicProvider {
                 com.qingfeng.music.common.observability.ProviderObservation.finish(com.qingfeng.music.common.observability.ProviderObservation.Operation.MUSIC_HTTP, observation, observedSuccess);
             }
             int status=response.statusCode();
-            if(submitting && java.util.Set.of(400,401,402,403,404,422,429).contains(status))throw rejected(status);
+            if (!submitting && status==429)throw new QueryRateLimited(retryAfter(response));
+            if(submitting && java.util.Set.of(400,401,402,403,404,422,429).contains(status))throw rejected(status,response);
             if(status!=200)throw new IllegalStateException("KIE HTTP请求未完成");
             var payload=json.readTree(response.body()); int code=payload.path("code").asInt(-1);
             if(code!=200) {
-                if(submitting && java.util.Set.of(400,401,402,403,404,422,429).contains(code))throw rejected(code);
+                if (!submitting && code==429)throw new QueryRateLimited(retryAfter(response));
+                if(submitting && java.util.Set.of(400,401,402,403,404,422,429).contains(code))throw rejected(code,response);
                 throw new IllegalStateException("KIE业务响应未完成");
             }
             return payload;
@@ -240,5 +243,10 @@ public final class KieSunoMusicProvider implements MusicProvider {
         catch(java.net.ConnectException | java.net.http.HttpConnectTimeoutException e) { if(submitting&&!bodyStarted.get())throw new NotSubmitted("PROVIDER_CONNECT_FAILED");throw new IllegalStateException("音乐服务连接失败"); }
         catch(java.io.IOException e) { throw new IllegalStateException("KIE连接或响应异常，禁止重复提交"); }
     }
-    private Rejected rejected(int code){return new Rejected(switch(code){case 401,403->"PROVIDER_AUTH_FAILED";case 402->"PROVIDER_BALANCE_LOW";case 429->"PROVIDER_RATE_LIMITED";case 404->"PROVIDER_ENDPOINT_UNAVAILABLE";default->"PROVIDER_INPUT_REJECTED";});}
+    private java.time.Duration retryAfter(HttpResponse<?> response) {
+        return RetryAfter.parse(response.headers().firstValue("Retry-After").orElse(null),java.time.Instant.now());
+    }
+    private Rejected rejected(int code,HttpResponse<?> response){
+        if(code==429)return new Rejected("PROVIDER_RATE_LIMITED",retryAfter(response));
+        return new Rejected(switch(code){case 401,403->"PROVIDER_AUTH_FAILED";case 402->"PROVIDER_BALANCE_LOW";case 404->"PROVIDER_ENDPOINT_UNAVAILABLE";default->"PROVIDER_INPUT_REJECTED";});}
 }

@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import CreationActionBar from '../components/CreationActionBar.vue'
 import LyricLanguagePicker from '../components/LyricLanguagePicker.vue'
 import LyricsTemplatePicker from '../../works/components/LyricsTemplatePicker.vue'
 import { normalizeLyricsStructure, type LyricsStructure } from '../../works/model/lyrics-structure'
 import { lyricLanguageError, selectedLyricLanguage } from '../../../shared/i18n/lyric-language'
 import { lyricFailureMessage, lyricNewRequestConfirmation, lyricOutcomeUnknownMessage } from '../../works/model/lyric-recovery'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, currentCreatorId, ensureCreator } from '../../../shared/http/api-client'
 import { getPhotoLyricsAvailable } from '../../../shared/http/system'
@@ -15,7 +16,7 @@ import CreditCostHint from '../../../shared/credits/CreditCostHint.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { loadWork, saveWork } from '../api/works'
 import { generatePhotoLyrics, getLyricsRequest } from '../../works/api/detail'
-import { canSelectPhoto, maxPhotoCount, preparePhoto } from '../model/photo-upload'
+import { canSelectPhoto, maxPhotoCount, PhotoTooLargeError, preparePhoto } from '../model/photo-upload'
 
 interface PhotoDraft {
   id: string
@@ -42,6 +43,10 @@ const needsCheck = ref(false)
 const outcomeUnknown = ref(false)
 const locked = ref(false)
 const error = ref('')
+const photoSizeDialog = ref<HTMLDialogElement>()
+const photoSizeDialogId = useId()
+const photoSizeMessage = ref('')
+const photoBatchSizeError = '上传的照片合计不能超过 5 MB。'
 const creditShort = ref(false)
 watch(language, () => { if (error.value === lyricLanguageError) error.value = '' })
 const storyInput = ref<HTMLTextAreaElement>()
@@ -104,6 +109,12 @@ function removePhoto(index: number) {
   if (removed) URL.revokeObjectURL(removed.preview)
 }
 
+async function showPhotoSizeError(message: string) {
+  photoSizeMessage.value = message
+  await nextTick()
+  if (!photoSizeDialog.value?.open) photoSizeDialog.value?.showModal()
+}
+
 async function choosePhotos(event: Event) {
   const input = event.target as HTMLInputElement
   const selected = Array.from(input.files ?? [])
@@ -116,7 +127,7 @@ async function choosePhotos(event: Event) {
     return
   }
   if (!selected.every(canSelectPhoto)) {
-    error.value = '请选择 10 MB 以内的 JPG 或 PNG 照片。'
+    error.value = '请选择有效的 JPG 或 PNG 照片。'
     return
   }
   preparing.value = true
@@ -126,9 +137,10 @@ async function choosePhotos(event: Event) {
         const file = await preparePhoto(original)
         if (!alive) return
         photos.value.push({ file, preview: URL.createObjectURL(file) })
-      } catch {
+      } catch (cause) {
         if (!alive) return
-        error.value = '部分照片无法处理，请更换照片后重试。'
+        if (cause instanceof PhotoTooLargeError) await showPhotoSizeError(cause.message)
+        else error.value = '部分照片无法处理，请更换照片后重试。'
       }
     }
   } finally {
@@ -246,6 +258,13 @@ async function submit(startNew = false) {
     if (alive && draft) needsCheck.value = true
   } catch (cause) {
     if (!alive) return
+    if (draft?.submitted && cause instanceof ApiError &&
+        (cause.status === 413 || cause.code === 'INVALID_LYRICS_REQUEST' && cause.message === photoBatchSizeError)) {
+      draft.submitted = false
+      remember()
+      await showPhotoSizeError(cause.status === 413 ? '照片上传超过大小限制，请减少照片数量或换用较小的照片。' : photoBatchSizeError)
+      return
+    }
     needsCheck.value = draft?.submitted === true
     error.value = cause instanceof Error ? cause.message : '照片歌词生成失败，请稍后再试。'
     if (needsCheck.value) await checkOriginal()
@@ -321,7 +340,7 @@ onBeforeUnmount(() => {
             <NavIcon name="upload"/>
             <span>{{ t(photos.length ? '添加照片' : '选择照片') }}</span>
           </label>
-          <small class="photo-upload-help">{{ t('支持 1–5 张 JPG 或 PNG，单张不超过 10 MB') }}</small>
+          <small class="photo-upload-help">{{ t('支持 1–5 张 JPG 或 PNG，上传前自动压缩') }}</small>
           <small v-if="preparing || photos.length" class="photo-upload-status" role="status">
             {{ preparing ? t('正在处理照片…') : t('已选 {count}/{max} 张', { count: photos.length, max: maxPhotoCount }) }}
           </small>
@@ -362,23 +381,35 @@ onBeforeUnmount(() => {
           <RouterLink v-else-if="creditShort" to="/recharge">{{ t('去充值') }}</RouterLink>
         </p>
         <div class="photo-actions">
-          <button v-if="needsCheck || outcomeUnknown" class="photo-cta photo-submit" type="button" :disabled="checking || busy" @click="checkOriginal">
-            <NavIcon name="recovery"/>
-            {{ t(checking ? '正在核对歌词进度…' : '核对歌词进度') }}
-          </button>
-          <button v-else class="photo-cta photo-submit" type="submit" :disabled="!canEditPhotos || !photos.length">
-            <NavIcon name="music"/>
-            {{ t(busy ? '正在准备照片并编写歌词…' : '生成歌词') }}
-          </button>
+          <CreationActionBar class="photo-submit-bar" :fixed="!props.embedded" :note="needsCheck || outcomeUnknown ? t('先核对原请求，避免重复提交') : t('确认歌词后再生成音乐')">
+            <button v-if="needsCheck || outcomeUnknown" class="photo-cta photo-submit" type="button" :disabled="checking || busy" @click="checkOriginal">
+              <NavIcon name="recovery"/>
+              <span class="studio-desktop-label">{{ t(checking ? '正在核对歌词进度…' : '核对歌词进度') }}</span>
+              <span class="studio-mobile-label">{{ t(checking ? '核对中…' : '核对进度') }}</span>
+            </button>
+            <button v-else class="photo-cta photo-submit" type="submit" :disabled="!canEditPhotos || !photos.length">
+              <NavIcon name="music"/>
+              <span class="studio-desktop-label">{{ t(busy ? '正在准备照片并编写歌词…' : '生成歌词') }}</span>
+              <span class="studio-mobile-label">{{ t(busy ? '编写中…' : '生成歌词') }}</span>
+            </button>
+            <template #cost>
+              <small v-if="props.embedded && credits && credits.lyricsNextCost !== null && !needsCheck">{{ credits.lyricsNextCost===0?t('本次生成歌词免费'):t('本次生成消耗 {cost} 积分', { cost: credits.lyricsNextCost }) }}</small>
+              <CreditCostHint v-else-if="credits && credits.lyricsNextCost !== null && !needsCheck" :cost="credits.lyricsNextCost" :paid-cost="credits.lyricsCost" :balance="credits.balance" :busy="busy"/>
+            </template>
+          </CreationActionBar>
           <button v-if="outcomeUnknown" type="button" class="text-button" :disabled="busy || checking || !photos.length" @click="submit(true)">{{ t('另起一次编写') }}</button>
-          <small v-if="props.embedded && credits && credits.lyricsNextCost !== null && !needsCheck">{{ credits.lyricsNextCost===0?t('本次生成歌词免费'):t('本次生成消耗 {cost} 积分', { cost: credits.lyricsNextCost }) }}</small>
-          <CreditCostHint v-else-if="credits && credits.lyricsNextCost !== null && !needsCheck" :cost="credits.lyricsNextCost" :paid-cost="credits.lyricsCost" :balance="credits.balance" :busy="busy"/>
           <small v-if="busy && draftWorkId && !needsCheck" role="status">{{ t('正在编写歌词，必要时会自动补齐段落或切换模型。') }}</small>
           <small class="photo-privacy">{{ t('照片会发送给 AI 用于本次创作。分享作品时不会公开原图。') }}</small>
         </div>
         <button v-if="locked && !busy && !needsCheck" type="button" class="text-button" @click="reset">{{ t('修改创作素材') }}</button>
       </div>
     </form>
+    <dialog ref="photoSizeDialog" class="photo-size-dialog" role="alertdialog"
+      :aria-labelledby="photoSizeDialogId + '-title'" :aria-describedby="photoSizeDialogId + '-message'">
+      <h2 :id="photoSizeDialogId + '-title'">{{ t('照片太大') }}</h2>
+      <p :id="photoSizeDialogId + '-message'">{{ t(photoSizeMessage) }}</p>
+      <button type="button" class="photo-cta" autofocus @click="photoSizeDialog?.close()">{{ t('知道了') }}</button>
+    </dialog>
   </section>
 </template>
 
@@ -396,6 +427,11 @@ onBeforeUnmount(() => {
   background:radial-gradient(ellipse at 48% 43%,#fffdfd 0%,#fdf5f8 61%,#fdf0f5 100%);
 }
 .photo-intro,.photo-form { max-width:1200px; margin-inline:auto; }
+.photo-size-dialog { width:min(420px,calc(100% - 32px)); margin:auto; padding:24px; border:1px solid var(--photo-line); border-radius:20px; background:#fffaf9; color:var(--photo-ink); }
+.photo-size-dialog::backdrop { background:#30282e66; }
+.photo-size-dialog h2 { margin:0 0 8px; font-size:21px; }
+.photo-size-dialog p { margin:0 0 20px; color:var(--photo-muted); line-height:1.6; }
+.photo-size-dialog .photo-cta { margin-inline-start:auto; }
 .photo-intro { padding-inline:4px; margin-bottom:24px; }
 .photo-intro .detail-back { min-height:38px; margin:0 0 12px; color:var(--photo-muted); font-weight:650; }
 .photo-intro .detail-back:hover { color:var(--photo-accent); }
@@ -566,6 +602,7 @@ onBeforeUnmount(() => {
 .photo-inspiration-options svg { flex:none; width:17px; height:17px; }
 .photo-fields .notice { margin:0; }
 .photo-actions { display:flex; flex-direction:column; align-items:center; gap:8px; margin-top:auto; padding-top:17px; }
+.photo-submit-bar { display:flex; flex-direction:column; align-items:center; gap:8px; width:100%; }
 .photo-submit { width:100%; min-height:52px; padding:10px 18px; font-size:20px; line-height:1.3; }
 .photo-actions small { color:var(--photo-muted); font-size:13px; text-align:center; }
 .photo-studio-embedded { padding:16px 0 8px; background:none; }
@@ -588,7 +625,10 @@ onBeforeUnmount(() => {
   .photo-upload-card,.photo-fields { border-radius:19px; }
   .photo-upload-card { padding:12px; }
   .photo-frame { padding:12px 15px 18px; border-radius:14px; }
-  .photo-stage { min-height:165px; }
+  .photo-stage { min-height:125px; }
+  .photo-previews { gap:10px; }
+  .photo-previews img { max-height:130px; object-fit:cover; }
+  .photo-example-strip { display:none; }
   .photo-collage { max-width:326px; }
   .photo-picker { margin-top:10px; }
   .photo-example-strip { margin-top:16px; padding-top:12px; }
@@ -597,6 +637,7 @@ onBeforeUnmount(() => {
   .photo-inspiration { margin-top:5px; }
   .photo-inspiration-options button { min-height:44px; }
   .photo-actions { padding-top:5px; }
+  .photo-actions .studio-submit-anchor { width:100%; }
 }
 @media(max-width:380px) {
   .photo-title-flourish { display:none; }

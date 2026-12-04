@@ -12,6 +12,8 @@ import { editorialPreviewTrack } from '../src/modules/home/model/editorial-track
 import { loadEditorialPage } from '../src/shared/http/editorial'
 import { usePlayer } from '../src/shared/player/store'
 
+vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
+
 vi.mock('../src/modules/artist/api/artist', async original => ({
   ...await original<typeof import('../src/modules/artist/api/artist')>(),
   getDiscoverShelves: vi.fn().mockResolvedValue({ listeningDataAvailable: true, today: [], vocal: [], genres: {} }),

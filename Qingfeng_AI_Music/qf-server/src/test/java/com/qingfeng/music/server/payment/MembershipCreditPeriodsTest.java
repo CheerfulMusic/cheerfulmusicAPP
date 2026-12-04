@@ -58,7 +58,7 @@ class MembershipCreditPeriodsTest {
     @Test void annualStripeInvoicesReleaseOnlyTheCurrentMonthlyAllowance() {
         periods.open("b",period);
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
-            new ClassPathResource("db/migration/V82__annual_membership_credit_windows.sql"))
+            new ClassPathResource("db/migration/V84__annual_membership_credit_windows.sql"))
             .execute(db.getDataSource());
         var tx = new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
         var migrated = new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
@@ -578,16 +578,16 @@ class MembershipCreditPeriodsTest {
         var beforeLoss = funding.find(original.intent());
         funding.recordFinancial(beforeLoss, loss);
         funding.recordFinancial(beforeLoss, loss);
-        assertEquals(4L, ledger.balance("a"));
+        assertEquals(0L, ledger.balance("a"));
         assertTrue(periods.active("a").isEmpty());
         assertThrows(IllegalStateException.class, () -> funding.recordFinancial(beforeLoss, review));
-        ledger.debit("a", 2, "already-paid-independent-pack");
-        assertEquals(2L, ledger.balance("a"));
+        assertThrows(DomainException.class,()->ledger.debit("a", 2, "frozen-independent-pack"));
+        assertEquals(0L, ledger.balance("a"));
 
         var beforeReturn = funding.find(original.intent());
         funding.recordFinancial(beforeReturn, paid);
         funding.recordFinancial(beforeReturn, paid);
-        assertEquals(19L, ledger.balance("a")); // 17 monthly and 2 independently purchased credits remain.
+        assertEquals(21L, ledger.balance("a")); // Funding recovery restores all retained, unspent add-on credits.
         assertEquals(period, periods.active("a").orElseThrow());
 
         funding.recordFinancial(funding.find(original.intent()), loss);
@@ -628,7 +628,7 @@ class MembershipCreditPeriodsTest {
         new StripeMembershipScenario(db,ledger).missingInvoicePriceCannotMatchBlankLegacyConfiguration();
     }
 
-    @Test void provesHistoricalRefundsAndKeepsTheIndependentAddOnAndRenewal() {
+    @Test void provesHistoricalRefundsAndFreezesTheAddOnWithoutChangingItsReceiptOrRenewal() {
         new StripeMembershipScenario(db,ledger).refundLifecycle();
     }
 
