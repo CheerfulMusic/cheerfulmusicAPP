@@ -31,7 +31,7 @@ final class SongShareVideoRenderer {
         this.ffmpeg = ffmpeg;
     }
 
-    void render(Path directory, Content audio, Content cover, String title, String artist, int startMillis)
+    void render(Path directory, Content audio, Content cover, String title, String artist, int startMillis, boolean full)
             throws IOException, InterruptedException {
         if (audio.size() <= 0 || audio.size() > MAX_AUDIO_BYTES) throw new IOException("Audio exceeds share rendering limits");
         Path source = directory.resolve("source-audio");
@@ -52,6 +52,16 @@ final class SongShareVideoRenderer {
                 artwork = ImageIO.read(content);
             }
         }
+        if (full) {
+            horizontalFrame(directory.resolve("cover.png"), artwork, title, artist);
+            run(directory, 90, "-loop", "1", "-framerate", "2", "-protocol_whitelist", "file", "-i", "cover.png",
+                    "-protocol_whitelist", "file", "-i", "source-audio", "-map", "0:v:0", "-map", "1:a:0",
+                    "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage,zerolatency",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
+                    "-shortest", "-movflags", "+faststart", "video.mp4");
+            exportAudio(directory);
+            return;
+        }
         frame(directory.resolve("cover.png"), artwork, title, artist);
         String start = java.math.BigDecimal.valueOf(startMillis, 3).toPlainString();
         run(directory, "-ss", start, "-protocol_whitelist", "file", "-i", "source-audio", "-map", "0:a:0", "-t", Integer.toString(SECONDS),
@@ -63,18 +73,26 @@ final class SongShareVideoRenderer {
                 "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
                 "-metadata", "title=" + title, "-metadata", "artist=" + artist, "video.mp4");
+        exportAudio(directory);
+    }
+
+    private void exportAudio(Path directory) throws IOException, InterruptedException {
         run(directory, "-protocol_whitelist", "file", "-i", "video.mp4", "-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", "audio.m4a");
     }
 
     private void run(Path directory, String... arguments) throws IOException, InterruptedException {
+        run(directory, 40, arguments);
+    }
+
+    private void run(Path directory, int timeout, String... arguments) throws IOException, InterruptedException {
         var command = new java.util.ArrayList<>(List.of(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"));
         command.addAll(Arrays.asList(arguments));
         var process = new ProcessBuilder(command).directory(directory.toFile())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {
-            if (!process.waitFor(40, TimeUnit.SECONDS) || process.exitValue() != 0)
-                throw new IOException("FFmpeg could not render the song excerpt");
+            if (!process.waitFor(timeout, TimeUnit.SECONDS) || process.exitValue() != 0)
+                throw new IOException("FFmpeg could not render the share video");
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }
@@ -128,6 +146,37 @@ final class SongShareVideoRenderer {
         ImageIO.write(image, "png", file.toFile());
     }
 
+    private static void horizontalFrame(Path file, BufferedImage artwork, String title, String artist) throws IOException {
+        var image = new BufferedImage(1280, 720, BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            graphics.setPaint(new GradientPaint(0, 0, new Color(36, 27, 34), 1280, 720, new Color(102, 24, 42)));
+            graphics.fillRect(0, 0, 1280, 720);
+            if (artwork != null) {
+                int square = Math.min(artwork.getWidth(), artwork.getHeight());
+                int x = (artwork.getWidth() - square) / 2, y = (artwork.getHeight() - square) / 2;
+                graphics.drawImage(artwork, 80, 80, 640, 640, x, y, x + square, y + square, null);
+            } else {
+                graphics.setColor(new Color(230, 162, 151));
+                graphics.fillOval(170, 170, 380, 380);
+                graphics.setColor(new Color(102, 24, 42));
+                graphics.fillOval(310, 310, 100, 100);
+            }
+            var font = typeface();
+            int next = drawAt(graphics, font.deriveFont(53f), title, 714, 500, 305, 3, new Color(255, 244, 236));
+            drawAt(graphics, font.deriveFont(32f), artist, 714, 500, next + 8, 2, new Color(232, 216, 214));
+            graphics.setColor(new Color(254, 218, 201));
+            graphics.setFont(font.deriveFont(25f));
+            graphics.drawString("Cheerful Music", 714, 601);
+            graphics.drawString("cheerfulmusic.com", 714, 635);
+        } finally {
+            graphics.dispose();
+        }
+        ImageIO.write(image, "png", file.toFile());
+    }
+
     private static Font typeface() throws IOException {
         try (var input = SongShareVideoRenderer.class.getResourceAsStream("/fonts/NotoSansCJKsc-Bold.otf")) {
             if (input == null) throw new IOException("Share cover font missing");
@@ -138,17 +187,22 @@ final class SongShareVideoRenderer {
     }
 
     private static int draw(Graphics2D graphics, Font font, String text, int baseline, int maxLines, Color color) {
+        return drawAt(graphics, font, text, ART_X, ART_SIZE - 35, baseline, maxLines, color);
+    }
+
+    private static int drawAt(Graphics2D graphics, Font font, String text, int x, int width,
+                              int baseline, int maxLines, Color color) {
         if (text.isBlank()) return baseline;
         var attributed = new AttributedString(text);
         attributed.addAttribute(TextAttribute.FONT, font);
         var lines = new LineBreakMeasurer(attributed.getIterator(), graphics.getFontRenderContext());
         graphics.setColor(color);
         for (int i = 0; i < maxLines && lines.getPosition() < text.length(); i++) {
-            var layout = lines.nextLayout(ART_SIZE - 35);
-            layout.draw(graphics, ART_X, baseline);
+            var layout = lines.nextLayout(width);
+            layout.draw(graphics, x, baseline);
             if (i + 1 == maxLines && lines.getPosition() < text.length()) {
                 graphics.setFont(font);
-                graphics.drawString("…", ART_X + layout.getAdvance(), baseline);
+                graphics.drawString("…", x + layout.getAdvance(), baseline);
             }
             baseline += (int) (layout.getAscent() + layout.getDescent()) + 8;
         }

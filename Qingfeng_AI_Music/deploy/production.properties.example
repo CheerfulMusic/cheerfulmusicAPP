@@ -106,3 +106,12 @@ qingfeng.agent.retrieval.scheduler-enabled=false
 # qingfeng.image-review.aliyun.cover-service=baselineCheck
 # qingfeng.image-review.aliyun.access-key-id=
 # qingfeng.image-review.aliyun.access-key-secret=
+
+# Optional YouTube upload. Requires Redis shared authentication state.
+# The two optional overrides below default to the existing Google sign-in OAuth client.
+# For a dedicated YouTube client, set both overrides in private configuration.
+# Enable YouTube Data API v3 in the selected client's project and register the exact YouTube callback on that client.
+# qingfeng.sharing.youtube.enabled=false
+# qingfeng.sharing.youtube.client-id=
+# qingfeng.sharing.youtube.client-secret=
+# qingfeng.sharing.youtube.redirect-uri=https://cheerfulmusic.com/api/app/youtube/callback
