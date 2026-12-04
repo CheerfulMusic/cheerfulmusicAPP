@@ -242,6 +242,10 @@ public final class StripeCheckoutGateway {
         return get("/invoices", "limit=10&status=paid&subscription=" + safeId(subscription)
                 + (after == null ? "" : "&starting_after=" + safeId(after)));
     }
+    JsonNode membershipOpenInvoices(String subscription,String after) {
+        verifyAccount();
+        return get("/invoices","limit=10&status=open&subscription="+safeId(subscription)+(after==null?"":"&starting_after="+safeId(after)));
+    }
 
     JsonNode membershipUpgradeInvoices(String subscription,long since,String after) {
         verifyAccount();

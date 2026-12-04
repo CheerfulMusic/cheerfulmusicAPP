@@ -256,7 +256,7 @@ final class StripeMembershipUpgrades {
         verifyLines(u.from,u.to,u.start,u.end,invoice.path("lines"));
         var allocations=invoice.path("payments");
         if (allocations.path("has_more").asBoolean()) allocations=gateway.paidMembershipPayments(text(invoice,"id"));
-        var allocation=only(allocations);
+        var allocation=StripeMemberships.singlePaidPayment(allocations);
         require("paid".equals(text(allocation,"status")) && text(invoice,"id").equals(text(allocation,"invoice"))
             && allocation.path("amount_paid").asLong(-1)==u.amount() && "usd".equals(text(allocation,"currency"))
             && "payment_intent".equals(text(allocation.path("payment"),"type")));
@@ -289,6 +289,7 @@ final class StripeMembershipUpgrades {
                 UPDATE stripe_membership_upgrade SET state='PAID',active_owner=NULL,invoice_id=?,financial_evidence=?,
                     revision=revision+1,next_check=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP) WHERE id=? AND revision=?
                 """,text(invoice,"id"),json.writeValueAsString(funds.evidence()),u.id,u.revision);
+            if(financialSummaryInstalled())db.update("UPDATE stripe_membership_upgrade SET review_required=?,unfunded=? WHERE id=?",funds.reviewRequired(),funds.unfunded(),u.id);
         }),u.owner,funds.pending());
     }
 
@@ -309,7 +310,8 @@ final class StripeMembershipUpgrades {
 
     void reconcileDue() {
         if (!installed()) return;
-        for (var upgrade:rows("(active_owner IS NOT NULL OR ends_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)) AND next_check<=CURRENT_TIMESTAMP AND state IN ('CREATING','PENDING','PAID','CANCEL_REQUESTED') ORDER BY next_check LIMIT 10")) {
+        for (var upgrade:rows("(active_owner IS NOT NULL OR ends_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)) AND next_check<=CURRENT_TIMESTAMP AND state IN ('CREATING','PENDING','PAID','MANUAL','CANCEL_REQUESTED') ORDER BY next_check LIMIT 10")) {
+            // Manual and cancellation cases can only reconcile the original operation.
             try { reconcile(upgrade); }
             catch (RuntimeException failure) {
                 if(upgrade.invoice==null && (!upgrade.end.isAfter(Instant.now()) || !upgrade.created.plusSeconds(72000).isAfter(Instant.now())))
@@ -318,6 +320,12 @@ final class StripeMembershipUpgrades {
                 org.slf4j.LoggerFactory.getLogger(getClass()).warn("Membership upgrade awaiting reconciliation {}",upgrade.id);
             }
         }
+    }
+
+    private boolean financialSummaryInstalled() {
+        return Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->{
+            try(var columns=c.getMetaData().getColumns(c.getCatalog(),null,"stripe_membership_upgrade","review_required")){return columns.next();}
+        }));
     }
 
     /** A complete authenticated scan can close an absent expired operation; partial/ambiguous scans require finance review. */

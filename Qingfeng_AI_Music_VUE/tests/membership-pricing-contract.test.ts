@@ -17,6 +17,7 @@ it.each([
   {amountMinor:1600,baseAmountMinor:1600,taxMinor:0,taxIncluded:true,pending:false},
   {amountMinor:1600,baseAmountMinor:1600,taxIncluded:true,pending:true},
   {amountMinor:1920,baseAmountMinor:1600,taxIncluded:false,pending:true},
+  {amountMinor:1920,baseAmountMinor:1600,taxMinor:320},
 ])('keeps zero-tax and saved pending quotes readable (%j)',async quote=>{
   await expect(readQuote(quote)).resolves.toEqual(quote)
 })
@@ -26,7 +27,6 @@ it.each([
   {amountMinor:1600,baseAmountMinor:1600,taxMinor:1601,taxIncluded:true},
   {amountMinor:1600,baseAmountMinor:1600,taxMinor:-1,taxIncluded:true},
   {amountMinor:1600,baseAmountMinor:1600,taxIncluded:true,pending:false},
-  {amountMinor:1920,baseAmountMinor:1600,taxMinor:320},
 ])('rejects an inconsistent or obsolete new-payment quote (%j)',async quote=>{
   await expect(readQuote(quote)).rejects.toMatchObject({code:'INVALID_RESPONSE'})
 })

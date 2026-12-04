@@ -207,7 +207,9 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
   if(method!=='POST'||!obj(value)||!Number.isSafeInteger(value.amountMinor)||!Number.isSafeInteger(value.baseAmountMinor)||Number(value.amountMinor)<=0||Number(value.baseAmountMinor)<=0)return false
   if(value.taxIncluded===true)return value.amountMinor===value.baseAmountMinor
     &&(value.taxMinor===undefined?value.pending===true:Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.taxMinor)<=Number(value.amountMinor))
-  return value.taxIncluded===false&&value.pending===true&&Number(value.amountMinor)>=Number(value.baseAmountMinor)
+  return (value.taxIncluded===undefined||value.taxIncluded===false)
+    &&(value.taxMinor===undefined?value.taxIncluded===false&&value.pending===true&&Number(value.amountMinor)>=Number(value.baseAmountMinor)
+      :Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.amountMinor)===Number(value.baseAmountMinor)+Number(value.taxMinor))
  }
  if(path==='app/stripe/membership/pricing/check')return method==='POST'&&obj(value)&&typeof value.available==='boolean'
  if(/^app\/stripe\/membership\/upgrade\/[^/]+\/cancel$/.test(path))return method==='POST'&&obj(value)&&obj(value.result)&&['CLOSED','PAID','CANCEL_REQUESTED','MANUAL'].includes(String(value.result.state))&&obj(value.membership)&&typeof value.membership.available==='boolean'

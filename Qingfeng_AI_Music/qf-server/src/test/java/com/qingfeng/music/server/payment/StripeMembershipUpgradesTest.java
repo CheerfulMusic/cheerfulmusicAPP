@@ -60,6 +60,7 @@ class StripeMembershipUpgradesTest {
               status VARCHAR(24),cancel_at_end BOOLEAN)
             """);
         db.update("INSERT INTO stripe_membership_checkout VALUES('attempt','owner','owner','acct_upgrade','sandbox','sub_member','cus_member','active',FALSE)");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),new ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(ds);
         var tx=new TransactionTemplate(new JdbcTransactionManager(ds));
         ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
         Instant start=Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(300);
@@ -335,5 +336,43 @@ class StripeMembershipUpgradesTest {
         assertEquals("CLOSED",db.queryForObject("SELECT state FROM stripe_membership_upgrade",String.class));
         assertNull(db.queryForObject("SELECT active_owner FROM stripe_membership_upgrade",String.class));
         assertEquals(0,ledger.balance("owner"));verify(gateway).voidMembershipInvoice("in_upgrade");
+    }
+    @Test void successfulUpgradeIgnoresCanceledPaymentAttemptsButNeverAcceptsMultiplePaidAllocations() {
+        var mixed=invoice();((tools.jackson.databind.node.ArrayNode)mixed.path("payments").path("data")).addObject().put("status","canceled");
+        doReturn(mixed).when(gateway).membershipInvoice("in_upgrade");
+        assertEquals("PAID",upgrades.start("owner","standard",period.invoice(),"basic").get("state"));assertEquals(200,ledger.balance("owner"));
+        upgrades.invoice(mixed,"",mixed).apply().run();assertEquals(200,ledger.balance("owner"));
+        ((tools.jackson.databind.node.ArrayNode)mixed.path("payments").path("data")).add(mixed.path("payments").path("data").get(0).deepCopy());
+        assertThrows(RuntimeException.class,()->upgrades.invoice(mixed,"",mixed));assertEquals(200,ledger.balance("owner"));
+    }
+    @Test void aManualExpiredInvoiceClosesAfterProviderVoidWithoutAnyAdditionalUpgradeWrite() {
+        paid=false;upgrades.start("owner","standard",period.invoice(),"basic");
+        db.update("UPDATE stripe_membership_upgrade SET ends_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP),next_check=CURRENT_TIMESTAMP");
+        upgrades.reconcileDue();assertEquals("MANUAL",db.queryForObject("SELECT state FROM stripe_membership_upgrade",String.class));
+        int writes=providerWrites;doReturn(invoice().put("status","void")).when(gateway).membershipInvoice("in_upgrade");
+        db.update("UPDATE stripe_membership_upgrade SET next_check=CURRENT_TIMESTAMP");upgrades.reconcileDue();
+        assertEquals("CLOSED",db.queryForObject("SELECT state FROM stripe_membership_upgrade",String.class));assertNull(db.queryForObject("SELECT active_owner FROM stripe_membership_upgrade",String.class));
+        assertEquals(writes,providerWrites);assertEquals(0,ledger.balance("owner"));
+    }
+    private void historySchema() {
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V75__stripe_membership_payment.sql")).execute(db.getDataSource());
+        db.execute("ALTER TABLE stripe_membership_checkout ADD COLUMN plan_code VARCHAR(40) DEFAULT 'basic'");
+        db.execute("ALTER TABLE stripe_membership_checkout ADD COLUMN price_minor BIGINT DEFAULT 990");
+        db.execute("ALTER TABLE stripe_membership_checkout ADD COLUMN monthly_credits BIGINT DEFAULT 100");
+        db.execute("ALTER TABLE stripe_membership_checkout ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP");
+    }
+    @Test void aClosedWarningAndAWonDisputeArePaidInHistoryWhileAnOpenCaseRemainsUnderReview() {
+        upgrades.start("owner","standard",period.invoice(),"basic");historySchema();
+        var intent=(ObjectNode)gateway.retrievePaymentIntent("pi_upgrade");((ObjectNode)intent.path("latest_charge")).put("disputed",true);
+        doReturn(intent).when(gateway).retrievePaymentIntent("pi_upgrade");
+        var page=json.createObjectNode().put("object","list").put("has_more",false);
+        var dispute=page.putArray("data").addObject().put("object","dispute").put("id","du_closed").put("status","warning_closed")
+            .put("charge","ch_upgrade").put("payment_intent","pi_upgrade").put("amount",1600).put("currency","usd").put("livemode",false);
+        doReturn(page).when(gateway).disputesForCharge("ch_upgrade");
+        var controller=new MembershipBillsController(db);var owner=new com.qingfeng.music.server.security.CreatorPrincipal("owner");
+        for(String state:new String[]{"warning_closed","won","under_review"}) {
+            dispute.put("status",state);upgrades.invoice(invoice(),"",invoice()).apply().run();
+            assertEquals("under_review".equals(state)?"REVIEW":"PAID",controller.list(owner,0).items().stream().filter(b->b.kind().equals("UPGRADE")).findFirst().orElseThrow().state());
+        }
     }
 }

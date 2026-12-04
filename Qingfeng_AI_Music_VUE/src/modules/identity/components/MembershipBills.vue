@@ -9,6 +9,7 @@ const names: Record<string, [string,string]> = {
   SUBSCRIPTION:['会员订阅','Subscription'], RENEWAL:['会员续费','Renewal'], UPGRADE:['会员升级','Upgrade'],
   basic:['基础','Basic'], standard:['创作','Standard'], premium:['进阶','Premium'],
   PAID:['已付款','Paid'], PENDING:['待付款','Pending'], CREATING:['结果待确认','Checking'], MANUAL:['待人工核对','Under review'],
+  PROCESSING:['付款核对中','Verifying payment'], past_due:['续费待付款','Renewal payment due'], unpaid:['续费未付','Renewal unpaid'],
   CLOSED:['已关闭','Closed'], REFUNDED:['资金已撤回','Payment withdrawn'], PARTIAL_REFUND:['部分退款','Partially refunded'], REVIEW:['资金待核对','Payment under review'],
   active:['付款核对中','Checking payment'], open:['待付款','Pending'], creating:['结果待确认','Checking'], canceled:['已取消','Cancelled'], expired:['已过期','Expired'],
   CANCELLED:['已取消','Cancelled'], EXPIRED:['已过期','Expired'], APPROVAL_PENDING:['待授权','Awaiting approval'], APPROVED:['正在核对付款','Checking payment'],
