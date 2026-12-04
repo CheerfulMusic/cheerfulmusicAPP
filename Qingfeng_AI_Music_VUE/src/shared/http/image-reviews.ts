@@ -1,7 +1,7 @@
 import { ApiError, getJson } from './api-client'
 
 export type ImageReviewKind = 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
-export type ImageReviewStatus = 'APPROVED' | 'PENDING' | 'REJECTED'
+export type ImageReviewStatus = 'APPROVED' | 'PENDING' | 'REJECTED' | 'PROCESSING'
 type ImageReview = { kind: ImageReviewKind; status: ImageReviewStatus }
 
 export async function getImageReviews(target?: string) {

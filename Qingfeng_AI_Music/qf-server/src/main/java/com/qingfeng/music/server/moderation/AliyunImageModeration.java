@@ -7,6 +7,8 @@ import com.aliyun.green20220302.models.ImageModerationResponse;
 import com.aliyun.green20220302.models.ImageModerationResponseBody.ImageModerationResponseBodyData;
 import com.aliyun.oss.ClientBuilderConfiguration;
 import com.aliyun.oss.OSSClientBuilder;
+import com.aliyun.oss.OSS;
+import com.aliyun.oss.OSSException;
 import com.aliyun.oss.common.comm.Protocol;
 import com.aliyun.oss.model.ObjectMetadata;
 import com.aliyun.teaopenapi.models.Config;
@@ -18,6 +20,8 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
@@ -32,20 +36,36 @@ final class AliyunImageModeration implements ImageModerationGateway {
     private final Client client;
     private final String avatarService;
     private final String coverService;
-    private DescribeUploadTokenResponseBodyData uploadToken;
+    private volatile DescribeUploadTokenResponseBodyData uploadToken;
+    private final ReentrantLock tokenLock = new ReentrantLock();
 
+    @FunctionalInterface interface Storage {
+        OSS open(DescribeUploadTokenResponseBodyData token, ClientBuilderConfiguration options);
+    }
+    private final Storage storage;
+
+    @org.springframework.beans.factory.annotation.Autowired
     AliyunImageModeration(Environment env, ObjectMapper json) {
+        this(env, json, createClient(env), (token, options) -> new OSSClientBuilder().build(
+                token.getOssInternetEndPoint(), token.getAccessKeyId(), token.getAccessKeySecret(), token.getSecurityToken(), options));
+    }
+
+    AliyunImageModeration(Environment env, ObjectMapper json, Client client, Storage storage) {
         this.json = json;
+        this.client = client;
+        this.storage = storage;
         avatarService = env.getProperty(PREFIX + "avatar-service", "profilePhotoCheck");
         coverService = env.getProperty(PREFIX + "cover-service", "baselineCheck");
+    }
+
+    private static Client createClient(Environment env) {
         String accessId = env.getProperty(PREFIX + "access-key-id", "");
         String secret = env.getProperty(PREFIX + "access-key-secret", "");
         if (accessId.isBlank() || secret.isBlank()) {
-            client = null;
-            return;
+            return null;
         }
         try {
-            client = new Client(new Config().setAccessKeyId(accessId).setAccessKeySecret(secret)
+            return new Client(new Config().setAccessKeyId(accessId).setAccessKeySecret(secret)
                     .setEndpoint(env.getProperty(PREFIX + "endpoint", "green-cip.cn-shanghai.aliyuncs.com"))
                     .setProtocol("HTTPS").setConnectTimeout(2500).setReadTimeout(5500));
         } catch (Exception error) {
@@ -55,7 +75,12 @@ final class AliyunImageModeration implements ImageModerationGateway {
 
     @Override
     public Result check(Kind kind, byte[] image, String mediaType) {
-        if (client == null) throw unavailable();
+        if (client == null) {
+            LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation unavailable stage=configuration");
+            throw unavailable();
+        }
+        long started = System.nanoTime();
+        String stage = "upload-token";
         try {
             var token = token();
             String object = token.getFileNamePrefix() + UUID.randomUUID()
@@ -63,10 +88,13 @@ final class AliyunImageModeration implements ImageModerationGateway {
             var options = new ClientBuilderConfiguration();
             options.setConnectionTimeout(2500);
             options.setSocketTimeout(5500);
+            options.setConnectionRequestTimeout(2500);
+            options.setRequestTimeoutEnabled(true);
+            options.setRequestTimeout(10000);
             options.setMaxErrorRetry(0);
             options.setProtocol(Protocol.HTTPS);
-            var oss = new OSSClientBuilder().build(token.getOssInternetEndPoint(), token.getAccessKeyId(),
-                    token.getAccessKeySecret(), token.getSecurityToken(), options);
+            stage = "staging-upload";
+            var oss = storage.open(token, options);
             try {
                 var metadata = new ObjectMetadata();
                 metadata.setContentLength(image.length);
@@ -75,6 +103,7 @@ final class AliyunImageModeration implements ImageModerationGateway {
             } finally {
                 oss.shutdown();
             }
+            stage = "moderation";
             String service = kind == Kind.PROFILE_AVATAR ? avatarService : coverService;
             if (kind == Kind.DISTRIBUTION_COVER) {
                 return moderate(service, token.getBucketName(), object, false);
@@ -87,7 +116,12 @@ final class AliyunImageModeration implements ImageModerationGateway {
             var visual = moderate(VISUAL_SERVICE, token.getBucketName(), object, true);
             return visual.status() == Status.REJECTED || primary.status() == Status.APPROVED ? visual : primary;
         } catch (Exception error) {
-            LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation unavailable ({})", error.getClass().getSimpleName());
+            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+            // Expired temporary credentials and transient upload failures must not poison later attempts.
+            if (stage.equals("staging-upload")) uploadToken = null;
+            LoggerFactory.getLogger(getClass()).warn(
+                    "Alibaba image moderation unavailable stage={} elapsedMs={} error={} code={}",
+                    stage, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), error.getClass().getSimpleName(), providerCode(error));
             throw unavailable();
         }
     }
@@ -98,18 +132,53 @@ final class AliyunImageModeration implements ImageModerationGateway {
         if (enhanced) parameters.put("infoType", "textInImage");
         var request = new ImageModerationRequest().setService(service)
                 .setServiceParameters(json.writeValueAsString(parameters));
-        return result(client.imageModerationWithOptions(request, new RuntimeOptions()), enhanced);
+        var response = client.imageModerationWithOptions(request, runtime());
+        if (response.getBody() == null || !Objects.equals(response.getStatusCode(), 200)
+                || !Objects.equals(response.getBody().getCode(), 200) || response.getBody().getData() == null) {
+            LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation response stage=moderation httpStatus={} providerCode={}",
+                    response.getStatusCode(), response.getBody() == null ? null : response.getBody().getCode());
+        }
+        return result(response, enhanced);
     }
 
-    private synchronized DescribeUploadTokenResponseBodyData token() throws Exception {
-        if (uploadToken == null || uploadToken.getExpiration() <= Instant.now().getEpochSecond() + 60) {
-            var response = client.describeUploadToken();
-            if (response.getBody() == null || !Objects.equals(response.getBody().getCode(), 200)
-                    || response.getBody().getData() == null || response.getBody().getData().getExpiration() == null)
+    private DescribeUploadTokenResponseBodyData token() throws Exception {
+        var cached = uploadToken;
+        if (valid(cached)) return cached;
+        if (!tokenLock.tryLock(1, TimeUnit.SECONDS)) throw unavailable();
+        try {
+            if (valid(uploadToken)) return uploadToken;
+            var response = client.describeUploadTokenWithOptions(runtime());
+            if (response.getBody() == null || !Objects.equals(response.getStatusCode(), 200)
+                    || !Objects.equals(response.getBody().getCode(), 200)
+                    || response.getBody().getData() == null || response.getBody().getData().getExpiration() == null) {
+                LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation response stage=upload-token httpStatus={} providerCode={}",
+                        response.getStatusCode(), response.getBody() == null ? null : response.getBody().getCode());
                 throw unavailable();
+            }
             uploadToken = response.getBody().getData();
+            return uploadToken;
+        } finally {
+            tokenLock.unlock();
         }
-        return uploadToken;
+    }
+
+    private static boolean valid(DescribeUploadTokenResponseBodyData token) {
+        return token != null && token.getExpiration() > Instant.now().getEpochSecond() + 60;
+    }
+
+    private static RuntimeOptions runtime() {
+        return new RuntimeOptions().setConnectTimeout(2500).setReadTimeout(5500).setAutoretry(false).setMaxAttempts(1);
+    }
+
+    private static String providerCode(Exception error) {
+        // SDK exception messages can include signed URLs and credentials. Log only an allowlisted error code.
+        Throwable cause = error;
+        for (int depth = 0; cause != null && depth < 4; depth++, cause = cause.getCause()) {
+            String code = cause instanceof OSSException oss ? oss.getErrorCode() : null;
+            if (cause instanceof com.aliyun.tea.TeaException tea) code = tea.getCode();
+            if (code != null && code.matches("[A-Za-z0-9_.-]{1,80}")) return code;
+        }
+        return "unavailable";
     }
 
     static Result result(ImageModerationResponse response, boolean enhanced) {

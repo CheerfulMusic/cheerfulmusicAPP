@@ -146,16 +146,17 @@ const serverDistributionApi = {
   cancel: (id: string) => call<Order>(path(id) + '/cancel-payment', 'POST'),
   save: (id: string, revision: number, draft: Draft) => call<Order>(path(id) + '/draft', 'PUT', { revision, draft }),
   submit: (id: string, revision: number) => call<Order>(path(id) + '/submit', 'POST', { revision }),
-  upload: async (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File, crop?: import('./cover-crop').CoverCrop) => {
+  upload: async (id: string, revision: number, kind: 'COVER' | 'EVIDENCE', file: File, crop?: import('./cover-crop').CoverCrop,
+    progress?: (percent: number | undefined) => void) => {
     const body = new FormData()
     body.set('file', file)
     if (kind === 'COVER' && crop) {
       body.set('cropX', String(crop.x)); body.set('cropY', String(crop.y)); body.set('cropSize', String(crop.size))
     }
     const url = path(id) + '/files/' + kind + '?revision=' + revision
-    if (distributionLocalAcceptance.value) return uploadForm<Order>(acceptancePath(url), body, await acceptanceWriteScope())
+    if (distributionLocalAcceptance.value) return uploadForm<Order>(acceptancePath(url), body, await acceptanceWriteScope(), progress)
     const scope = distributionLocalBackend ? await ensurePreviewSession() : undefined
-    return uploadForm<Order>(url, body, scope)
+    return uploadForm<Order>(url, body, scope, progress)
   },
 }
 

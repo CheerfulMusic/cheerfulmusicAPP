@@ -77,6 +77,7 @@ onMounted(load)
       <li v-for="row in rows" :key="row.id">
         <div>
           <strong>{{ names[row.kind] }}</strong>
+          <small v-if="row.status === 'PROCESSING'">自动审核中，可直接人工复核</small>
           <small>{{ new Date(row.createdAt).toLocaleString() }}</small>
           <small>{{ row.labels || '疑似风险' }}</small>
         </div>

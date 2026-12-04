@@ -133,7 +133,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='public/csrf')return obj(value)&&text(value.token)
  if(path==='app/image-reviews')return method==='GET'&&list(value,row=>obj(row)
    &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER'].includes(String(row.kind))
-   &&['APPROVED','PENDING','REJECTED'].includes(String(row.status)))
+   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status)))
  if(/^public\/discover\/songs\/[^/]+\/\d+$/.test(path))return method==='GET'&&obj(value)&&discoverSong(value.release)
    &&(value.durationSeconds===null||num(value.durationSeconds))&&str(value.lyrics)&&str(value.description)
    &&typeof value.signedIn==='boolean'&&typeof value.canEditDescription==='boolean'&&discoverLikes(value.likes)
