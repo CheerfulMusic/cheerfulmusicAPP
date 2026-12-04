@@ -16,7 +16,7 @@
 
 - 完整 `mvn verify`：3365 次测试执行，3048 次通过、317 次条件跳过，0 失败、0 错误，BUILD SUCCESS。计数是执行数，包含 JUnit 继承用例的重复执行。
 - `MemberPackPurchaseMySqlTest`：10 项通过、0 跳过；`PaymentAuditFixesTest`：6 项通过；`WeChatExchangeRatesHttpTest`：4 项通过；原支付租约、历史订单边界与原 PayPal 订阅保护回归通过。
-- 当前本地 main 新增的手机端操作栏提交 `405b527c` 已保留并合并；匹配前端 `npm test`：184 个测试文件、1748 项通过；`npm run build`（含类型检查）通过。
+- 当前本地 main 新增的手机端操作栏 `405b527c`、积分充值入口 `8372e155` 已保留并合并；匹配前端 `npm test`：185 个测试文件、1751 项通过；`npm run build`（含类型检查）通过。
 - 脚本工具：104 项通过。
 - 首轮完整回归发现两处故障标记旧断言，已修正并重新执行完整回归；未关闭或跳过这两项测试。
 - 条件跳过包括 V76 专用 writer 验证环境、峰会专用 MySQL 环境及需要外部服务凭据的数据集/模型测试，详细原因逐项保存在 `D:/qf-payment-fixes-1205-artifacts/validation-summary.json`，不能将其视为已执行的生产验收。
