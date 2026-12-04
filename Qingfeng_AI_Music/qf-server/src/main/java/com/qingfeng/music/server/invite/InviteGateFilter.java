@@ -56,6 +56,12 @@ public final class InviteGateFilter extends OncePerRequestFilter {
         boolean summitScan = post && "/api/public/summit/scan".equals(path);
         boolean summitLogin = ("GET".equals(request.getMethod()) && SUMMIT_LOGIN_GET.contains(path))
                 || (post && SUMMIT_LOGIN_POST.contains(path));
+        // Public listening may identify/sign in a visitor without granting creation or staff access.
+        boolean publicLogin = summitLogin && !"/api/app/summit/check-in".equals(path);
+        boolean listening = (("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))
+                && path.startsWith("/api/public/listening/"));
+        boolean legacySample = ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))
+                && path.endsWith(".mp3") && RecommendationOssRedirect.isSamplePath(path);
         boolean read = "GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod());
         boolean publicGift = read && path.matches("/api/public/gifts/[A-Za-z0-9_-]{43}(?:/audio|/cover)?")
                 && !CreatorSessionFilter.isGiftDownload(request);
@@ -75,7 +81,7 @@ public final class InviteGateFilter extends OncePerRequestFilter {
                 || ("POST".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[A-Za-z0-9_-]{1,64}/play"));
         boolean summitMedia = read && RecommendationOssRedirect.isSummitMediaPath(path);
         if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist
-                || publicDiscoverSong || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
+                || publicDiscoverSong || listening || legacySample || publicLogin || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
                 || logout || summitScan || (summitLogin && gate.hasPendingSummitScan(request)) || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response);
             return;

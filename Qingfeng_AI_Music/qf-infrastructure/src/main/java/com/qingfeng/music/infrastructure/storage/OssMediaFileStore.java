@@ -143,6 +143,15 @@ public final class OssMediaFileStore implements MediaFileStore {
             };
         }catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
+    @Override public InputStream openForPreview(String value)throws IOException{
+        try {
+            var object=client.getObject(bucket,key(value));
+            return new FilterInputStream(object.getObjectContent()){
+                private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
+                @Override public void close()throws IOException{if(closed.compareAndSet(false,true))object.forcedClose();}
+            };
+        }catch(RuntimeException failure){throw new IOException("云端音频暂不可用",failure);}
+    }
     @Override public void restore(String value, Saved staged) throws IOException {
         if (ImportedAudioKey.matches(value)) throw new IOException("手工导入的音频不能用生成任务覆盖");
         var metadata = new ObjectMetadata();

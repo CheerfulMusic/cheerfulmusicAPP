@@ -1350,6 +1350,20 @@
       "mappingDeclarations": [
         "@GetMapping(\"/api/app/membership/bills\")"
       ]
+    },
+    {
+      "controller": "ListeningController",
+      "source": "com/qingfeng/music/server/web/publicapi/ListeningController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/public/listening\")",
+        "@GetMapping(\"/status\")",
+        "@GetMapping({\"/samples/{name}\", \"/samples/recommendations/{name}\"})"
+      ],
+      "mode": "protocol",
+      "flows": [
+        "read-only verified listening session without invitation-dependent identity checks",
+        "allowlisted sample playback routes preserving HttpOnly /api cookies and issuing bounded guest or authenticated full CDN URLs"
+      ]
     }
   ]
 }

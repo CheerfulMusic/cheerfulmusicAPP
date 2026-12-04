@@ -73,18 +73,19 @@ class InviteGateIntegrationTest {
         assertEquals(200, enter(first).statusCode());
     }
 
-    @Test void noInvitationBlocksAccountGoogleAndDirectMediaRequests() throws Exception {
+    @Test void noInvitationKeepsCreationPrivateWhileAllowingListeningAndLogin() throws Exception {
         var browser = browser();
-        for (String path : List.of("/api/public/system/info", "/api/public/auth/google/status", "/api/app/works", "/api/public/gifts/some-token", "/media/sample-love-v2.mp3")) {
+        for (String path : List.of("/api/public/system/info", "/api/app/works", "/api/public/gifts/some-token")) {
             var response = send(browser.http(), "GET", path, null, null);
             assertEquals(403, response.statusCode(), path); assertTrue(response.body().contains("INVITE_REQUIRED"), response.body());
             assertNotEquals(302, response.statusCode(), path + " 门禁下不得签发 302");
         }
         for (String path : List.of("/api/public/session", "/api/public/auth/google/start")) {
             var response = send(browser.http(), "POST", path, "{}", browser.csrf());
-            assertEquals(403, response.statusCode(), path); assertTrue(response.body().contains("INVITE_REQUIRED"));
+            assertFalse(response.body().contains("INVITE_REQUIRED"), path + response.body());
         }
-        assertEquals(403, send(browser.http(), "HEAD", "/media/sample-love-v2.mp3", null, null).statusCode());
+        assertEquals(200, send(browser.http(), "GET", "/api/public/auth/google/status", null, null).statusCode());
+        assertEquals(302, send(browser.http(), "HEAD", "/media/sample-love-v2.mp3", null, null).statusCode());
         var summit = send(browser.http(), "GET", "/api/public/editorial?surface=summit", null, null);
         assertEquals(200, summit.statusCode());
         assertEquals("{}", summit.body());
@@ -102,7 +103,7 @@ class InviteGateIntegrationTest {
         assertTrue(authorization >= 0 && authorization < redirect, "security authorization must run before redirect");
         assertEquals(200, send(browser.http(), "GET", "/actuator/health", null, null).statusCode());
         var callback = send(browser.http(), "GET", "/api/public/auth/google/callback?code=not-real&state=not-real", null, null);
-        assertEquals(302, callback.statusCode()); assertEquals("/account", callback.headers().firstValue("location").orElseThrow());
+        assertFalse(callback.body().contains("INVITE_REQUIRED"));
     }
     @Test void logoutStillRevokesOnlyTheCurrentSessionAfterInvitationExpires() throws Exception {
         var browser = browser();
@@ -122,7 +123,7 @@ class InviteGateIntegrationTest {
         var noCsrf = send(browser.http(), "POST", "/api/public/session/logout", "{}", null);
         assertEquals(403, noCsrf.statusCode());
         assertTrue(identity.resolve(original).isPresent());
-        for (String path : List.of("/api/public/session", "/api/public/session/logout/other")) {
+        for (String path : List.of("/api/public/session/logout/other")) {
             var blocked = send(browser.http(), "POST", path, "{}", csrf);
             assertEquals(403, blocked.statusCode());
             assertTrue(blocked.body().contains("INVITE_REQUIRED"));

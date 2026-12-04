@@ -29,6 +29,8 @@ public final class RecommendationOssRedirect {
         new ArrayBlockingQueue<>(8), task -> { var thread = new Thread(task, "recommendation-oss-check"); thread.setDaemon(true); return thread; });
     private record Availability(boolean available, long untilNanos) {}
     private final ConcurrentHashMap<String, Availability> availability = new ConcurrentHashMap<>();
+    private record SampleSize(long size, long untilNanos) {}
+    private final ConcurrentHashMap<String, SampleSize> sizes = new ConcurrentHashMap<>();
     private final OSS client;
     private final String bucket;
     private final boolean enabled;
@@ -107,12 +109,16 @@ public final class RecommendationOssRedirect {
         String key = objectKey(path.substring("/media/".length())).orElseThrow(() -> new java.io.IOException("Unknown sample"));
         if (client != null && bucket != null && !bucket.isBlank()) {
             try {
-                long size = client.getObjectMetadata(bucket, key).getContentLength();
-                return new com.qingfeng.music.media.api.MediaApi.Content(size, "audio/mpeg", "sample.mp3", () -> {
-                    var object = client.getObject(bucket, key);
-                    return new java.io.FilterInputStream(object.getObjectContent()) {
-                        @Override public void close() throws java.io.IOException { object.close(); }
-                    };
+                var cached = sizes.get(key);
+                long now = System.nanoTime();
+                long size = cached != null && now < cached.untilNanos() ? cached.size() : client.getObjectMetadata(bucket, key).getContentLength();
+                if (cached == null || now >= cached.untilNanos()) {
+                    if (sizes.size() >= 512) sizes.clear();
+                    sizes.put(key, new SampleSize(size, now + TimeUnit.MINUTES.toNanos(1)));
+                }
+                return new com.qingfeng.music.media.api.MediaApi.Content(size, "audio/mpeg", "sample.mp3", new com.qingfeng.music.media.api.MediaApi.Source() {
+                    public java.io.InputStream open() { return openObject(key, false); }
+                    public java.io.InputStream openForPreview() { return openObject(key, true); }
                 });
             } catch (com.aliyun.oss.OSSException missing) {
                 if (!"NoSuchKey".equals(missing.getErrorCode())) throw missing;
@@ -120,5 +126,15 @@ public final class RecommendationOssRedirect {
         }
         var resource = new org.springframework.core.io.ClassPathResource("static" + path);
         return new com.qingfeng.music.media.api.MediaApi.Content(resource.contentLength(), "audio/mpeg", "sample.mp3", resource::getInputStream);
+    }
+
+    private java.io.InputStream openObject(String key, boolean preview) {
+        var object = client.getObject(bucket, key);
+        return new java.io.FilterInputStream(object.getObjectContent()) {
+            private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+            @Override public void close() throws java.io.IOException {
+                if (closed.compareAndSet(false, true)) { if (preview) object.forcedClose(); else object.close(); }
+            }
+        };
     }
 }

@@ -78,7 +78,7 @@ public class WebSecurityConfiguration {
         var coverNotice = org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.withDefaults()
             .matcher(HttpMethod.POST, com.qingfeng.music.server.ai.CoverCapacityCallbacks.PATH);
         return http.headers(headers -> headers.frameOptions(frame -> frame.disable())
-            .addHeaderWriter(WebSecurityConfiguration::writeFrameProtection)
+            .addHeaderWriter((request, response) -> writeFrameProtection(request, response, env.getProperty("qingfeng.cdn.domain", "")))
             .addHeaderWriter((request, response) -> {
                 if (request.getDispatcherType() == DispatcherType.REQUEST && "/index.html".equals(request.getServletPath())) {
                     response.setHeader("X-Robots-Tag", "noindex");
@@ -90,6 +90,8 @@ public class WebSecurityConfiguration {
             .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()).csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
             .authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/public/listening/status", "/api/public/listening/samples/**").permitAll()
+                .requestMatchers(HttpMethod.HEAD, "/api/public/listening/samples/**").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status", "/api/public/summit/status").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/invite/enter", "/api/public/summit/scan").permitAll()
                 .requestMatchers(HttpMethod.GET, SPA_PAGES).permitAll()
@@ -161,10 +163,22 @@ public class WebSecurityConfiguration {
     }
 
     static void writeFrameProtection(HttpServletRequest request, HttpServletResponse response) {
+        writeFrameProtection(request, response, "");
+    }
+
+    static void writeFrameProtection(HttpServletRequest request, HttpServletResponse response, String cdnDomain) {
         String type = response.getContentType();
         if (isXPlayerRequest(request) && response.getStatus() == HttpServletResponse.SC_OK
                 && type != null && (type.equals("text/html") || type.startsWith("text/html;"))) {
-            response.setHeader("Content-Security-Policy", X_PLAYER_POLICY);
+            String source = "";
+            try {
+                var uri = java.net.URI.create(cdnDomain);
+                if ("https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
+                        && uri.getQuery() == null && uri.getFragment() == null
+                        && (uri.getPath().isEmpty() || "/".equals(uri.getPath())))
+                    source = " https://" + uri.getRawAuthority();
+            } catch (IllegalArgumentException ignored) { /* No untrusted policy text. */ }
+            response.setHeader("Content-Security-Policy", X_PLAYER_POLICY.replace("media-src 'self'", "media-src 'self'" + source));
         } else {
             DENY_FRAMING.writeHeaders(request, response);
         }

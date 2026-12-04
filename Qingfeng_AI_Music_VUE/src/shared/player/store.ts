@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { NativeAudioPool } from './audio-cache'
 import type { LyricLine } from '../../modules/works/api/detail'
 import { recordDiscoverPlay, type DiscoverSong } from '../../modules/artist/api/artist'
-import { guestPreviewSeconds, listeningSignedIn, publicListeningAudio } from './listening-access'
+import { guestPreviewSeconds, listeningSignedIn, listeningGuest, listeningIdentityPending, publicListeningAudio, listeningAudioUrl } from './listening-access'
 export interface PlayableTrack {
   id: string
   title: string
@@ -23,7 +23,7 @@ export const usePlayer = defineStore('player', () => {
   const current=ref<PlayableTrack|null>(null),playing=ref(false),starting=ref(false),buffering=ref(false),time=ref(0),duration=ref(0),error=ref(''),queue=ref<PlayableTrack[]>([])
   const discoverPlay = ref<PlayableTrack['publication']>()
   const previewPrompt = ref(false), continueFullSong = ref(false)
-  const guestPreview = computed(() => !listeningSignedIn.value && !!current.value && publicListeningAudio(current.value.audio))
+  const guestPreview = computed(() => listeningGuest.value && !!current.value && publicListeningAudio(current.value.audio))
   const previewLimited = new Set<string>()
   let resumeTime: number | undefined
   let inMemoryResume: { track: PlayableTrack; time: number; at: number } | undefined
@@ -44,9 +44,10 @@ export const usePlayer = defineStore('player', () => {
     return true
   }
   function dismissPreviewPrompt() { previewPrompt.value = false }
-  watch(listeningSignedIn, signedIn => {
+  watch([listeningSignedIn, listeningGuest], ([signedIn], [previousSignedIn, wasGuest]) => {
+    if (signedIn === previousSignedIn) return
     if (!signedIn) { reset(); inMemoryResume=undefined; try { sessionStorage.removeItem(resumeKey) } catch { /* optional storage */ }; return }
-    if (current.value && publicListeningAudio(current.value.audio)) rememberListeningResume()
+    if (wasGuest && current.value && publicListeningAudio(current.value.audio)) rememberListeningResume()
     let saved = inMemoryResume
     try { saved = JSON.parse(sessionStorage.getItem(resumeKey) || 'null') ?? saved; sessionStorage.removeItem(resumeKey) } catch { /* optional storage */ }
     inMemoryResume=undefined
@@ -183,8 +184,8 @@ export const usePlayer = defineStore('player', () => {
     clearTimeout(restoreTimer)
     restoreTimer=setTimeout(()=>{if(reauthPending)finishReauth(false)},15000)
     // 只改 element.src 强制重新命中同源地址；路径不变、后端忽略该参数；active() 仍比对闭包里的原始 source。
-    const separator=track.audio.includes('?')?'&':'?'
-    element.src=track.audio+separator+'reauth='+(++reauthSequence)
+    const source=listeningAudioUrl(track.audio),separator=source.includes('?')?'&':'?'
+    element.src=source+separator+'reauth='+(++reauthSequence)
     return true
   }
   const pool=new NativeAudioPool((source, provided)=>{
@@ -235,6 +236,10 @@ export const usePlayer = defineStore('player', () => {
       playing.value=false;starting.value=false;stopWaiting()
       // The server derivative ends just below 30s to account for encoder padding.
       if (guestPreview.value && element.duration >= 29.8) { time.value=30; limitPreview(); return }
+      if (listeningIdentityPending.value && current.value && publicListeningAudio(current.value.audio)
+          && element.duration >= 29.8 && element.duration <= 30) {
+        error.value='暂时无法确认登录状态，请刷新后重试。'; return
+      }
       const part=segment.value
       if(part&&part.track===current.value?.id){
         if(part.loop){element.currentTime=part.start;time.value=part.start;seekVersion.value++;const turn=operation;void element.play().catch(()=>{if(turn===operation){segment.value=null;error.value='暂时无法播放，请点击重试，并检查礼物链接是否有效。'}})}else segment.value=null
@@ -283,7 +288,7 @@ export const usePlayer = defineStore('player', () => {
     setQueue([track], false)
   }
   async function toggle(track:PlayableTrack,fromBeginning=false){
-    if (!listeningSignedIn.value && publicListeningAudio(track.audio) && previewLimited.has(track.audio)) {
+    if (listeningGuest.value && publicListeningAudio(track.audio) && previewLimited.has(track.audio)) {
       if (!same(track)) { audio?.pause(); current.value=track; time.value=30; duration.value=30 }
       limitPreview(true); return
     }
@@ -305,7 +310,7 @@ export const usePlayer = defineStore('player', () => {
     if(!queue.value.some(item=>item.id===track.id&&item.audio===track.audio)){queue.value=[track];autoAdvance=false}
     try{
       const element=pool.acquire(track.audio);audio=element;applyVolume();element.preload='auto'
-      if(!element.getAttribute('src'))element.src=track.audio
+      if(!element.getAttribute('src'))element.src=listeningAudioUrl(track.audio)
       else if(element.error)element.load()
       if((fromBeginning&&element.currentTime>0)||element.ended||Number.isFinite(element.duration)&&element.currentTime>=element.duration)element.currentTime=0
       if(resumeTime!==undefined&&element.readyState>=1&&listeningSignedIn.value){element.currentTime=Math.min(resumeTime,element.duration||resumeTime);resumeTime=undefined}

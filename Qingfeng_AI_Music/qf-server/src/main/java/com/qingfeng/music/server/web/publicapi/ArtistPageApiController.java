@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/public/artists/{artist}")
 public class ArtistPageApiController {
     private final ArtistProfileService profiles;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.qingfeng.music.server.web.MediaCdnSigner cdn;
 
     public ArtistPageApiController(ArtistProfileService profiles) {
         this.profiles = profiles;
@@ -53,13 +55,15 @@ public class ArtistPageApiController {
     @GetMapping("/songs/{song}/{version}/audio")
     public ResponseEntity<Resource> legacyAudio(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version, @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
-        return AudioResponse.from(profiles.legacyPublicAudio(artist, song, version), false, range);
+        return AudioResponse.publicAudio(cdn, () -> profiles.legacyPublicAudioRef(artist, song, version),
+            () -> profiles.legacyPublicAudio(artist, song, version), range);
     }
 
     @GetMapping("/songs/{song}/{version}/profile-audio")
     public ResponseEntity<Resource> audio(@PathVariable String artist, @PathVariable String song,
             @PathVariable long version, @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
-        return AudioResponse.from(profiles.publicAudio(artist, song, version), false, range);
+        return AudioResponse.publicAudio(cdn, () -> profiles.publicAudioRef(artist, song, version),
+            () -> profiles.publicAudio(artist, song, version), range);
     }
 
     @GetMapping("/songs/{song}/{version}/cover")

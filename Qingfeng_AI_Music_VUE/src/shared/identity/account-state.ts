@@ -4,6 +4,7 @@ import { refreshCsrfToken, requestJson, resetCreatorSession } from '../http/api-
 import { usePlayer } from '../player/store'
 import { resetLogtoState } from './logto-state'
 import { listeningSignedIn, updateListeningIdentity } from '../player/listening-access'
+import { clearListeningSession } from '../player/listening-session'
 
 const status = ref<GoogleIdentityStatus>({ enabled: false, authenticated: false })
 const loading = ref(false), loggingOut = ref(false)
@@ -51,6 +52,7 @@ export function logoutAccount(): Promise<void> {
     await refreshCsrfToken()
     await requestJson<{ loggedOut: true }>('public/session/logout', 'POST', {})
     generation++
+    clearListeningSession()
     pending = undefined
     resetCreatorSession()
     player.reset()
