@@ -7,6 +7,50 @@ import { discoverLocale, landingLinks, sitePage, sitePagePaths, socialMetadata, 
 
 type SitePage = NonNullable<ReturnType<typeof sitePage>>
 
+const initialHomeStyles = readFileSync('src/app/styles/seo-landing.css', 'utf8')
+// Run before the entry module and stylesheet: either download may fail.
+const homeRecoveryHead = `<style data-home-recovery>${initialHomeStyles}
+.seo-landing { font-family: system-ui, sans-serif; }
+#qf-home-load-error[hidden] { display: none; }
+#qf-home-load-error { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; z-index: 10000; max-width: 38rem; margin: auto; padding: 1rem; box-sizing: border-box; border: 1px solid #d9cbd0; border-radius: .75rem; background: #fffafb; color: #30282d; font: 1rem/1.5 system-ui, sans-serif; box-shadow: 0 4px 24px #30282d20; }
+#qf-home-load-error p { margin: 0 0 .75rem; }
+#qf-home-load-error button { padding: .5rem 1rem; border: 1px solid #59424e; border-radius: .5rem; background: #59424e; color: white; font: inherit; cursor: pointer; }
+</style><script data-home-recovery>${String.raw`(function () {
+  var failed = false;
+  var styleFailed = false;
+  function mounted() {
+    var app = document.getElementById('app');
+    return app && !app.querySelector('.seo-landing');
+  }
+  function update() {
+    var notice = document.getElementById('qf-home-load-error');
+    if (notice) notice.hidden = !(styleFailed || failed && !mounted());
+  }
+  window.addEventListener('error', function (event) {
+    var resource = event.target;
+    if (!resource || !resource.getAttribute) return;
+    var url = resource.getAttribute('src') || resource.getAttribute('href') || '';
+    if (resource.tagName === 'LINK' && resource.rel === 'stylesheet' && /^\/assets\/index-[^/]+\.css(?:[?#]|$)/.test(url)) {
+      styleFailed = failed = true;
+    } else if (!mounted() && resource.tagName === 'SCRIPT' && (url.indexOf('/assets/') === 0 || url === '/src/main.ts')) {
+      failed = true;
+    }
+    update();
+  }, true);
+  document.addEventListener('DOMContentLoaded', function () {
+    update();
+    document.getElementById('qf-home-reload').addEventListener('click', function () { window.location.reload(); });
+    var app = document.getElementById('app');
+    if (app && !mounted()) {
+      var observer = new MutationObserver(function () {
+        update();
+        if (mounted()) observer.disconnect();
+      });
+      observer.observe(app, { childList: true });
+    }
+  }, { once: true });
+})();`}</script>`
+
 function escapeHtml(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
@@ -54,6 +98,8 @@ export function renderSitePage(html: string, page: SitePage) {
   const introClass = home ? ' class="beta-access-intro"' : ''
   const brandIntro = page.intro ? `<p><span data-nosnippet>${escapeHtml(page.intro)}</span></p>` : ''
   const content = home ? `${brandIntro}${publicHomeDetails(page.language)}<div data-nosnippet>${navigation}</div>` : guideContent + navigation
+  const recovery = !home ? '' : `<aside id="qf-home-load-error" role="alert" data-nosnippet hidden><p>${page.language === 'en'
+    ? 'This page did not finish loading. Please reload.' : '页面加载未完成，请重新加载。'}</p><button id="qf-home-reload" type="button">${page.language === 'en' ? 'Reload' : '重新加载'}</button></aside>`
   let initialContent = `<main class="seo-landing">${heading}<p${introClass}>${intro}</p>${content}</main>`
   if (discoverLocale(page.path)) {
     initialContent = `<main class="beta-access-entry"><section class="beta-access-dialog beta-access-card">
@@ -66,11 +112,12 @@ export function renderSitePage(html: string, page: SitePage) {
     </section></main>`
   }
   return html
+    .replace('<meta charset="UTF-8">', `<meta charset="UTF-8">${home ? homeRecoveryHead : ''}`)
     .replace(/<html lang="[^"]*">/, `<html lang="${page.language}">`)
     .replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(page.title)}</title>`)
     .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${escapeHtml(page.description)}">`)
     .replace('</head>', `${metadata.join('\n')}\n</head>`)
-    .replace('<div id="app"></div>', `<div id="app">${initialContent}</div>`)
+    .replace('<div id="app"></div>', `${recovery}<div id="app">${initialContent}</div>`)
 }
 
 const homeReleasePages = (['en', 'zh-CN'] as const).map(language => {
