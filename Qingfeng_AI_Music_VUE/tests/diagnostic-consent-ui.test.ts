@@ -21,6 +21,7 @@ const open = async () => { consent.manage(); await flushPromises() }
 beforeEach(() => {
   vi.clearAllMocks()
   identity.owner = 'current-account'
+  consent.privacyIssue.value = ''
   clearDiagnosticToken(); consent.reject(); localStorage.clear(); sessionStorage.clear(); consent.sync(); consent.closeSettings(); setLocale('zh-CN')
   vi.mocked(ensureCreator).mockResolvedValue()
   vi.mocked(requestJson).mockImplementation(async (_p, method) => method === 'POST' ? { enabled: true, token: 'grant' } : method === 'DELETE' ? { deleted: true } : { authorized: true })
@@ -52,6 +53,51 @@ it('retains old analytics consent without expanding it into diagnostic consent',
   expect(diagnosticToken()).toBe('')
 })
 
+it('finishes accept all in one selection when diagnostics are unavailable', async () => {
+  vi.mocked(requestJson).mockRejectedValueOnce(new Error('diagnostics unavailable'))
+  await click('全部同意')
+  expect(analyticsEnabled()).toBe(true)
+  expect(diagnosticToken()).toBe('')
+  expect(wrapper.find('.consent-banner').exists()).toBe(false)
+  const link = mount(PrivacySettingsLink)
+  expect(link.text()).toContain('诊断暂不可用（未开启）')
+  await link.get('button').trigger('click'); await flushPromises()
+  expect(wrapper.findAll('input').map(input => (input.element as HTMLInputElement).checked)).toEqual([true, true])
+  expect(wrapper.text()).toContain('已同意性能诊断，当前未开启')
+  expect(wrapper.text()).not.toContain('本页面诊断已开启')
+  expect(requestJson).toHaveBeenCalledTimes(1)
+  link.unmount()
+})
+
+it('revokes a late server grant even while the earlier deletion response is pending', async () => {
+  let grant!: (value: unknown) => void, deletion!: (value: unknown) => void
+  let serverAuthorized = false, deletions = 0
+  const grantReply = new Promise(resolve => { grant = resolve })
+  const deletionReply = new Promise(resolve => { deletion = resolve })
+  vi.mocked(requestJson).mockImplementation(async (_p, method) => {
+    if (method === 'POST') { const result = await grantReply; serverAuthorized = true; return result }
+    if (method === 'DELETE') { serverAuthorized = false; return ++deletions === 1 ? deletionReply : { deleted: true } }
+    return { authorized: serverAuthorized }
+  })
+  await click('全部同意'); await open(); await click('全部拒绝')
+  grant({ enabled: true, token: 'late-grant' }); await flushPromises()
+  deletion({ deleted: true }); await flushPromises()
+  expect(serverAuthorized).toBe(false)
+  expect(deletions).toBe(2)
+  expect(diagnosticToken()).toBe('')
+})
+
+it('clears an unavailable diagnostic choice when another tab withdraws it', async () => {
+  vi.mocked(requestJson).mockRejectedValueOnce(new Error('unavailable'))
+  await click('全部同意')
+  window.dispatchEvent(new StorageEvent('storage', { key: 'qf.diagnostics.revokedAt' }))
+  await open()
+  expect(analyticsEnabled()).toBe(true)
+  expect((wrapper.get('[aria-label="性能诊断"]').element as HTMLInputElement).checked).toBe(false)
+  expect(diagnosticToken()).toBe('')
+  expect(requestJson).toHaveBeenCalledTimes(1)
+})
+
 it('keeps consent state consistent when browser storage is blocked', async () => {
   vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } })
   await click('自定义')
@@ -71,6 +117,8 @@ it('respects browser Do Not Track even when accept all is selected', async () =>
   expect(analyticsEnabled()).toBe(false)
   expect(diagnosticToken()).toBe('')
   expect(requestJson).not.toHaveBeenCalled()
+  expect(wrapper.find('.consent-banner').exists()).toBe(false)
+  await open()
   expect(wrapper.text()).toContain('未开启')
 })
 
@@ -95,6 +143,9 @@ it('rejects all immediately even while server deletion is unavailable, and allow
   expect(analyticsEnabled()).toBe(false)
   expect(diagnosticToken()).toBe('')
   track('pageview'); expect(beacon).not.toHaveBeenCalled()
+  expect(wrapper.find('.consent-banner').exists()).toBe(false)
+  expect(consent.privacyIssue.value).toBe('cleanup-unconfirmed')
+  await open()
   expect(wrapper.text()).toContain('未能确认删除服务端记录')
   expect(wrapper.text()).not.toContain('服务端记录已清除')
   await click('重试清理')
@@ -125,6 +176,7 @@ it('does not retain a late grant returned after all consent was withdrawn', asyn
   const delayed = new Promise(resolve => { finish = resolve })
   vi.mocked(requestJson).mockImplementation(async (_p, method) => method === 'POST' ? delayed : { deleted: true })
   await click('全部同意')
+  await open()
   expect(wrapper.get('.consent-choice').attributes('disabled')).toBeDefined()
   await click('全部拒绝')
   finish({ enabled: true, token: 'late-grant' }); await flushPromises()
@@ -141,6 +193,7 @@ it('does not enable a grant belonging to an account that has changed', async () 
   identity.owner = 'another-account'
   finish({ enabled: true, token: 'old-account-grant' }); await flushPromises()
   expect(diagnosticToken()).toBe('')
+  await open()
   expect(wrapper.text()).toContain('未开启')
 })
 
@@ -159,6 +212,8 @@ it.each([{ enabled: false, token: '' }, { enabled: true, token: '' }, new Error(
   else vi.mocked(requestJson).mockResolvedValueOnce(result)
   await click('全部同意')
   expect(diagnosticToken()).toBe('')
+  expect(wrapper.find('.consent-banner').exists()).toBe(false)
+  await open()
   expect(wrapper.text()).toContain('未开启')
   expect(wrapper.text()).not.toContain('本页面诊断已开启')
 })

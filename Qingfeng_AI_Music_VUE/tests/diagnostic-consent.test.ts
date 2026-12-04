@@ -1,10 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearDiagnosticToken, diagnosticToken, setDiagnosticToken } from '../src/shared/analytics/diagnostic-consent'
+import { acceptDiagnostics, diagnosticAccepted, clearDiagnosticToken, diagnosticToken, setDiagnosticToken } from '../src/shared/analytics/diagnostic-consent'
 import { setAnalyticsEnabled } from '../src/shared/analytics/track'
 import { requestJson, resetCreatorSession, uploadForm } from '../src/shared/http/api-client'
 
 afterEach(() => { clearDiagnosticToken(); vi.unstubAllGlobals(); vi.useRealTimers() })
 describe('separate diagnostic consent', () => {
+  it('remembers a page-only choice independently of service availability, without authorizing requests', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('localStorage', { getItem: () => '0' })
+    vi.stubGlobal('navigator', { doNotTrack: '0' })
+    acceptDiagnostics()
+    expect(diagnosticAccepted()).toBe(true)
+    expect(diagnosticToken()).toBe('')
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000)
+    expect(diagnosticAccepted()).toBe(false)
+    expect(diagnosticToken()).toBe('')
+  })
   it('expires a page grant after 24 hours without silently renewing it', () => {
     vi.useFakeTimers()
     vi.stubGlobal('localStorage', { getItem: () => '0' })

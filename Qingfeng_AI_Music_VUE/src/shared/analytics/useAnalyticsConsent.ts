@@ -11,6 +11,7 @@ function readState(): ConsentState {
 // 单例响应式状态：全站共享同一份同意决定。
 const state = ref<ConsentState>(readState())
 const settingsOpen = ref(false)
+const privacyIssue = ref<'' | 'diagnostics-unavailable' | 'cleanup-unconfirmed'>('')
 
 /**
  * 分析数据采集同意的轻量状态管理。
@@ -28,6 +29,7 @@ export function useAnalyticsConsent() {
   return {
     state,
     settingsOpen,
+    privacyIssue,
     isUndecided: computed(() => state.value === 'undecided'),
     isAccepted: computed(() => state.value === 'accepted'),
     isRejected: computed(() => state.value === 'rejected'),

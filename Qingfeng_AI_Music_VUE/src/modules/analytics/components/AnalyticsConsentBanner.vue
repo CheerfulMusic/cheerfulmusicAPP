@@ -3,16 +3,16 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { analyticsEnabled, syncAnalyticsStorage } from '../../../shared/analytics/track'
 import { useAnalyticsConsent } from '../../../shared/analytics/useAnalyticsConsent'
-import { diagnosticCleanupNeeded, clearDiagnosticCleanup, diagnosticGranted, diagnosticToken, clearDiagnosticToken, setDiagnosticToken } from '../../../shared/analytics/diagnostic-consent'
+import { acceptDiagnostics, diagnosticAccepted, diagnosticCleanupNeeded, clearDiagnosticCleanup, diagnosticGranted, diagnosticToken, clearDiagnosticToken, setDiagnosticToken } from '../../../shared/analytics/diagnostic-consent'
 import { currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
 
-const { isUndecided, isAccepted, accept, reject, sync, settingsOpen, closeSettings } = useAnalyticsConsent()
+const { isUndecided, isAccepted, accept, reject, sync, settingsOpen, closeSettings, privacyIssue } = useAnalyticsConsent()
 const tr = (zh: string, en: string) => locale.value === 'en' ? en : zh
 const offline = () => navigator.onLine === false
 const dismissed = ref(false), customizing = ref(false), draftAnalytics = ref(false), draftDiagnostics = ref(false)
 const pending = ref(0), error = ref(''), notice = ref(''), cleanupPending = ref(false), cleanupFailed = ref(false)
 const busy = computed(() => pending.value > 0)
-const visible = computed(() => settingsOpen.value || busy.value || (isUndecided.value && !dismissed.value))
+const visible = computed(() => settingsOpen.value || (!dismissed.value && (busy.value || isUndecided.value)))
 const card = ref<HTMLElement>(), space = ref(0)
 const REVOKED_KEY = 'qf.diagnostics.revokedAt'
 let revision = 0, revoking: Promise<boolean> | undefined, opener: HTMLElement | undefined
@@ -20,17 +20,17 @@ let revision = 0, revoking: Promise<boolean> | undefined, opener: HTMLElement | 
 function close() { dismissed.value = true; closeSettings(); opener?.focus({ preventScroll: true }) }
 function customize() {
   draftAnalytics.value = isAccepted.value
-  draftDiagnostics.value = !!diagnosticToken()
+  draftDiagnostics.value = diagnosticAccepted()
   customizing.value = true
 }
 watch(draftAnalytics, value => { if (!value) draftDiagnostics.value = false })
-watch(() => !!diagnosticToken(), enabled => { if (!enabled) draftDiagnostics.value = false })
+watch(diagnosticAccepted, accepted => { if (!accepted) draftDiagnostics.value = false })
 
 function revoke(): Promise<boolean> {
   revision++
   clearDiagnosticToken() // Stop all diagnostic headers before attempting server cleanup.
   if (revoking) return revoking
-  pending.value++; error.value = ''; cleanupFailed.value = false
+  pending.value++; error.value = ''; cleanupFailed.value = false; privacyIssue.value = ''
   revoking = (async () => {
     try {
       await ensureCreator()
@@ -44,8 +44,8 @@ function revoke(): Promise<boolean> {
       return true
     } catch {
       cleanupFailed.value = true
+      privacyIssue.value = 'cleanup-unconfirmed'
       error.value = tr('诊断已停止发送，但未能确认删除服务端记录，请重试清理。', 'Diagnostic sending has stopped, but server deletion could not be confirmed. Please retry cleanup.')
-      settingsOpen.value = true
       return false
     } finally { pending.value--; revoking = undefined }
   })()
@@ -61,14 +61,19 @@ async function enableDiagnostics(): Promise<boolean> {
     if (started !== revision || !analyticsEnabled()) return false
     const owner = currentCreatorId()
     const result = await requestJson<{ enabled: boolean; token: string }>('app/analytics/trace-consent', 'POST', {})
-    if (owner !== currentCreatorId() || offline()) throw new Error('Account changed or offline')
+    if (owner !== currentCreatorId()) { clearDiagnosticToken(); throw new Error('Account changed') }
+    if (offline()) throw new Error('Offline')
     if (result.enabled !== true || typeof result.token !== 'string' || !result.token.trim()) throw new Error('Unavailable')
-    if (started !== revision || !analyticsEnabled()) { await revoke(); return false }
+    if (started !== revision || !analyticsEnabled()) {
+      // A pending DELETE may have run before this late POST on the server.
+      if (revoking) await revoking
+      await revoke(); return false
+    }
     setDiagnosticToken(result.token)
     return true
   } catch {
     if (started === revision) {
-      clearDiagnosticToken(); draftDiagnostics.value = false
+      clearDiagnosticToken(true); privacyIssue.value = 'diagnostics-unavailable'
       error.value = tr('性能诊断当前不可用，未开启。请稍后重试。', 'Performance diagnostics are unavailable and remain off. Please try again later.')
     }
     return false
@@ -87,11 +92,13 @@ async function verify() {
     }
     if (current && diagnosticToken() === current && result.authorized !== true) {
       clearDiagnosticToken(); draftDiagnostics.value = false
+      privacyIssue.value = 'diagnostics-unavailable'
       error.value = tr('诊断授权已失效，已停止发送；需再次同意才能开启。', 'Diagnostic authorization expired. Sending has stopped; consent is required to enable it again.')
     }
   } catch {
     if (current && diagnosticToken() === current) {
       clearDiagnosticToken(); draftDiagnostics.value = false
+      privacyIssue.value = 'diagnostics-unavailable'
       error.value = tr('无法确认诊断授权，已停止发送。请稍后重试。', 'Diagnostic authorization could not be verified. Sending has stopped; please try again later.')
     }
   }
@@ -101,22 +108,26 @@ function stopDiagnostics() {
   // Broadcast withdrawals only; grants are never persisted or shared between tabs.
   try { localStorage.setItem(REVOKED_KEY, `${Date.now()}-${Math.random()}`) } catch { /* 本页仍立即停止。 */ }
   if (diagnosticGranted() || diagnosticCleanupNeeded() || busy.value || cleanupPending.value || cleanupFailed.value) return revoke()
+  clearDiagnosticToken()
   return Promise.resolve(true)
 }
 async function save(analysis: boolean, diagnostics: boolean) {
-  const started = revision
+  privacyIssue.value = ''
   draftAnalytics.value = analysis; draftDiagnostics.value = analysis && diagnostics
   if (analysis) accept(); else reject()
-  if (!analysis || !diagnostics) {
-    if (!await stopDiagnostics()) { customizing.value = true; return }
-  } else if (!diagnosticToken() && !await enableDiagnostics()) {
-    if (started === revision) { customizing.value = true; settingsOpen.value = true }
-    return
-  }
   close()
+  if (!analysis || !diagnostics) {
+    await stopDiagnostics()
+  } else if (!diagnosticToken()) {
+    acceptDiagnostics()
+    await enableDiagnostics()
+  }
 }
 watch(isAccepted, accepted => {
-  if (!accepted && (diagnosticGranted() || busy.value)) void revoke()
+  if (!accepted) {
+    if (diagnosticGranted() || busy.value) void revoke()
+    else clearDiagnosticToken()
+  }
 }, { flush: 'sync' })
 watch(settingsOpen, async value => {
   if (!value) return
@@ -127,11 +138,15 @@ watch(settingsOpen, async value => {
 })
 const onStorage = (event: StorageEvent) => {
   if (event.key === 'qf.analytics.optout' || event.key === null) { syncAnalyticsStorage(); sync() }
-  if ((event.key === REVOKED_KEY || event.key === null) && (diagnosticGranted() || busy.value)) void revoke()
+  if (event.key === REVOKED_KEY || event.key === null) {
+    if (diagnosticGranted() || busy.value) void revoke()
+    else clearDiagnosticToken()
+  }
 }
 const onOffline = () => {
   if (!diagnosticGranted()) return
   clearDiagnosticToken(); draftDiagnostics.value = false
+  privacyIssue.value = 'diagnostics-unavailable'
   error.value = tr('网络不可用，诊断已停止发送。恢复后需重新开启。', 'The network is unavailable. Diagnostic sending has stopped; enable it again after reconnecting.')
 }
 let timer: ReturnType<typeof setInterval> | undefined, observer: ResizeObserver | undefined
@@ -181,7 +196,7 @@ onUnmounted(() => {
       </label>
       <p id="diagnostic-consent-limits" class="consent-detail">{{ tr('诊断需先同意使用分析，关闭分析会同时停止诊断。诊断仅本页面有效，最长 24 小时；刷新后需重新同意。两项默认关闭，旧的分析同意不会开启诊断。', 'Diagnostics require usage analytics consent; turning analytics off also stops diagnostics. Diagnostic consent applies only to this page for up to 24 hours; refreshing requires new consent. Both default to off. Earlier analytics consent never enables diagnostics.') }}</p>
       <p class="consent-detail">{{ tr('以上可选采集不包含歌词、邮箱或手机号；服务自身仍可能记录不关联账号的运行汇总。', 'These optional collections exclude lyrics, email addresses and phone numbers. The service may still keep operational aggregates without account links.') }} <a href="/legal/privacy.html">{{ tr('隐私政策', 'Privacy policy') }}</a></p>
-      <p class="consent-detail" role="status">{{ isAccepted && analyticsEnabled() ? tr('已同意使用分析', 'Usage analytics accepted') : tr('使用分析未采集', 'Usage analytics is not collecting') }} · {{ diagnosticToken() ? tr('本页面诊断已开启', 'Diagnostics are enabled for this page') : tr('性能诊断未开启', 'Performance diagnostics are off') }}</p>
+      <p class="consent-detail" role="status">{{ isAccepted && analyticsEnabled() ? tr('已同意使用分析', 'Usage analytics accepted') : tr('使用分析未采集', 'Usage analytics is not collecting') }} · {{ diagnosticToken() ? tr('本页面诊断已开启', 'Diagnostics are enabled for this page') : diagnosticAccepted() ? tr('已同意性能诊断，当前未开启', 'Performance diagnostics accepted, currently off') : tr('性能诊断未开启', 'Performance diagnostics are off') }}</p>
       <button class="consent-save" type="button" :disabled="busy" @click="save(draftAnalytics, draftDiagnostics)">{{ tr('保存选择', 'Save choices') }}</button>
     </div>
     <p v-if="busy" class="consent-detail" role="status">{{ tr('正在确认设置…', 'Confirming settings…') }}</p>

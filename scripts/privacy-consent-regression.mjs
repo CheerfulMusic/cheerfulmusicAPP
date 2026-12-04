@@ -19,6 +19,7 @@ async function check(mode) {
   const context = await browser.newContext({ ...(mode === 'mobile' ? devices['iPhone 13'] : { viewport: { width: 1440, height: 960 } }), storageState: { cookies: [], origins: [] } })
   const calls = [], events = [], failures = []
   let grantAvailable = true, deleteAvailable = true
+  let grantDelay
   await context.route(`${base}/api/**`, async route => {
     const request = route.request(), path = new URL(request.url()).pathname
     calls.push({ path, method: request.method(), diagnostic: request.headers()['x-qf-diagnostic-consent'] || '' })
@@ -31,6 +32,7 @@ async function check(mode) {
     else if (path.endsWith('/status')) data = { enabled: false, authenticated: false }
     else if (path.endsWith('/hot-songs')) data = { songs: [] }
     else if (path.endsWith('/trace-consent')) {
+      if (request.method() === 'POST' && grantDelay) await grantDelay
       if (request.method() === 'POST' && !grantAvailable || request.method() === 'DELETE' && !deleteAvailable) return route.fulfill({ status: 503, json: { error: 'DIAGNOSTICS_UNAVAILABLE' } })
       data = request.method() === 'POST' ? { enabled: true, token: 'fixture-grant' } : request.method() === 'DELETE' ? { deleted: true } : { authorized: true }
     } else return route.fulfill({ status: 404, json: { error: 'NO_REGRESSION_FIXTURE' } })
@@ -132,8 +134,18 @@ async function check(mode) {
   assert.ok(calls.slice(callsAfterReject).every(c => !c.diagnostic), 'No diagnostic headers after rejection')
 
   await open(); grantAvailable = false
+  let releaseGrant
+  grantDelay = new Promise(resolve => { releaseGrant = resolve })
   await button('全部同意').click()
+  await off() // A slow or failed service must never require a second selection.
+  await screenshot('accepted-service-pending')
+  releaseGrant(); grantDelay = undefined
+  await page.locator('footer .privacy-settings-status:visible').last().waitFor()
+  assert.match(await page.locator('footer .privacy-settings-status:visible').last().innerText(), /未开启/)
+  await open()
   await card.getByRole('alert').waitFor()
+  assert.equal(await diagnostic.isChecked(), true, 'The explicit choice is retained even when the service is off')
+  assert.match(await card.innerText(), /已同意性能诊断，当前未开启/)
   assert.match(await card.innerText(), /未开启/)
   assert.ok(!(await card.innerText()).includes('本页面诊断已开启'))
   await screenshot('unavailable')
@@ -141,6 +153,9 @@ async function check(mode) {
   await button('全部同意').click(); await off(); await open()
   deleteAvailable = false
   await button('全部拒绝').click()
+  await off()
+  await page.waitForFunction(() => [...document.querySelectorAll('footer .privacy-settings-status')].some(node => node.textContent.includes('清理待确认')))
+  await open()
   await card.getByRole('alert').waitFor()
   assert.match(await card.innerText(), /未能确认删除服务端记录/)
   assert.ok(!(await card.innerText()).includes('服务端记录已清除'))
@@ -172,7 +187,7 @@ async function check(mode) {
   assert.equal(await card.getByRole('switch', { name: 'Usage analytics', exact: true }).isChecked(), false)
   await screenshot('english')
   assert.deepEqual(failures, [], 'No uncaught page errors')
-  results.push({ mode, status: 'passed', viewport: page.viewportSize(), analyticsPayloadKeys: Object.keys(event), assertions: ['default off', 'equal choices', 'main action visible', 'separate diagnostic grant', 'analytics dependency', 'refresh resets diagnostics', 'rejection stops both', 'service failure stays off', 'cleanup retry', 'cross-tab withdrawal', 'English root', 'language switch preserves URL parameters and fragment', 'home canonical and x-default', 'initial HTML SEO'], eventsCaptured: events.length })
+  results.push({ mode, status: 'passed', viewport: page.viewportSize(), analyticsPayloadKeys: Object.keys(event), assertions: ['default off', 'equal choices', 'main action visible', 'separate diagnostic grant', 'analytics dependency', 'refresh resets diagnostics', 'rejection stops both', 'accept all completes before service response', 'unavailable service retains choice without enabling diagnostics', 'cleanup retry', 'cross-tab withdrawal', 'English root', 'language switch preserves URL parameters and fragment', 'home canonical and x-default', 'initial HTML SEO'], eventsCaptured: events.length })
   await context.close()
 }
 try {
