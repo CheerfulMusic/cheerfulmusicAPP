@@ -36,6 +36,7 @@ public final class WanVideoProvider implements VideoProvider {
         return "tasks/" + id;
     }
     public String submit(String prompt, int seconds, String ratio, String resolution, String requestId) {
+        com.qingfeng.music.infrastructure.provider.LimitedSupplierSpend.unlisted();
         if (!available()) throw new Failure("VIDEO_NOT_CONFIGURED", false);
         if (!Set.of("480P","720P","1080P").contains(resolution) || seconds < 2 || seconds > 30 || !Set.of("21:9", "16:9", "4:3", "1:1", "3:4", "9:16").contains(ratio))
             throw new Failure("VIDEO_INVALID_PARAMETERS", false);

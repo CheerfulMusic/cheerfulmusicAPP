@@ -19,6 +19,7 @@ public final class KieImageEditProvider implements ImageEditProvider {
   return submit(jpeg, prompt, model, null);
  }
  @Override public String submit(byte[] jpeg, String prompt, String model, URI callback) {
+     LimitedSupplierSpend.unlisted();
   if(!model().equals(model)||jpeg.length>5*1024*1024||jpeg.length<3||jpeg[0]!=(byte)0xff||jpeg[1]!=(byte)0xd8||prompt==null||prompt.isBlank()||prompt.length()>1000)throw new IllegalArgumentException("图片编辑参数无效");
   var file=send(upload,json.writeValueAsString(Map.of("base64Data","data:image/jpeg;base64,"+Base64.getEncoder().encodeToString(jpeg),"uploadPath","qingfeng/covers","fileName",UUID.randomUUID()+".jpg")),true);
   if(!file.path("success").asBoolean())throw new IllegalStateException("封面上传未完成");

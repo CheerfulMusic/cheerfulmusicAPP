@@ -221,6 +221,11 @@ public final class KieSunoMusicProvider implements MusicProvider {
             }
             long observation = com.qingfeng.music.common.observability.ProviderObservation.start();
             boolean observedSuccess = false;
+            if (submitting) {
+                try { LimitedSupplierSpend.music(model, body); }
+                catch (com.qingfeng.music.common.exception.DomainException paused) { throw new Rejected(paused.code()); }
+                catch (RuntimeException unavailable) { throw new NotSubmitted("PROVIDER_DISPATCH_UNAVAILABLE"); }
+            }
             HttpResponse<String> response;
             try {
                 response=client.send(request.build(),HttpResponse.BodyHandlers.ofString());

@@ -45,7 +45,7 @@ final class KieMusicAccounts {
                 if (credential.isEmpty() || !credentials.add(credential))
                     throw new IllegalArgumentException("KIE 音乐账号 "+alias+" 的凭据缺失或重复");
                 var limiter = limiter(db,tx,env,metrics,scope);
-                list.add(new Account("kie-suno:"+alias,credential,limiter,env.getProperty(prefix+"accept-new",Boolean.class,true)));
+                list.add(new Account("kie-suno:"+alias,credential,limiter,!env.getProperty("qingfeng.singer.limited",Boolean.class,false) && env.getProperty(prefix+"accept-new",Boolean.class,true)));
             }
         }
         accounts = List.copyOf(list);

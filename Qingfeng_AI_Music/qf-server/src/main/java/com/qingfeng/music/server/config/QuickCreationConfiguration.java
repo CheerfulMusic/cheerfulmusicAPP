@@ -18,7 +18,8 @@ import java.util.concurrent.*;
 public class QuickCreationConfiguration {
     @Bean QuickCreationRepository quickCreationRepository(JdbcTemplate jdbc,PlatformTransactionManager manager,org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.observability.DiagnosticAuthorizations> diagnostics,
             java.util.Optional<com.qingfeng.music.events.WorkflowEvents> events,Environment env) {
-        boolean bounded=env.getProperty("qingfeng.generation.kie-first-overflow-enabled",Boolean.class,false);
+        boolean bounded=env.getProperty("qingfeng.generation.kie-first-overflow-enabled",Boolean.class,false)
+                || env.getProperty("qingfeng.singer.limited",Boolean.class,false);
         int maximum=bounded?env.getRequiredProperty("qingfeng.creation.quick.max-pending",Integer.class):0;
         if (bounded && maximum<1) throw new IllegalStateException("Bounded Quick creation requires a positive qingfeng.creation.quick.max-pending");
         var repository=new JdbcQuickCreationRepository(jdbc, new TransactionTemplate(manager),

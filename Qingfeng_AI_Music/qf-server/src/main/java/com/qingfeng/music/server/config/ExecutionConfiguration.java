@@ -29,11 +29,12 @@ public class ExecutionConfiguration {
                 .withFirstDispatch(MusicAccounts.of(provider).firstDispatch())
                 .withCredits(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),credits)
                 .withLyricFreeAllowance(lyricFreeAllowance).withPermitReset(budget::resetMusicPermits).withWorkflowEvents(events.orElse(com.qingfeng.music.events.WorkflowEvents.NONE));
-        coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
+        boolean limited=env.getProperty("qingfeng.singer.limited",Boolean.class,false);
+        if (!limited) coverJobs.ifAvailable(jobs -> repository.withAutomaticCover(jobs::enqueue));
         repository.withCompletedMusic(task -> {
             if (summitCertificates.getObject().issueForFirstSong(task)) summitRewards.getObject().musicCompleted(task);
         });
-        if(env.getProperty("qingfeng.lyrics.preparation.enabled",Boolean.class,false)
+        if(!limited && env.getProperty("qingfeng.lyrics.preparation.enabled",Boolean.class,false)
                 &&env.getProperty("qingfeng.lyrics.preparation.scheduler-enabled",Boolean.class,false)
                 &&env.getProperty("qingfeng.lyrics.timing.enabled",Boolean.class,true)
                 &&!env.matchesProfiles("sg-reader"))

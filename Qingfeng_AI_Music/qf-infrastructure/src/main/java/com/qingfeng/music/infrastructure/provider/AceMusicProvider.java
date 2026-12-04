@@ -52,6 +52,8 @@ public final class AceMusicProvider implements MusicProvider {
     }
 
     public Submission submit(Request request, String idempotencyKey) {
+        try { LimitedSupplierSpend.unlisted(); }
+        catch (DomainException paused) { throw new Rejected(paused.code()); }
         validate(request);
         var params = Map.of("model", "acemusic1.0", "caption", caption(request),
             "lyrics", request.confirmedLyrics() == null ? "" : request.confirmedLyrics(), "formats", List.of("mp3"));

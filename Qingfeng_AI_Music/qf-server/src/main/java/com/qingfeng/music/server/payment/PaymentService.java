@@ -21,6 +21,7 @@ public class PaymentService {
     private final PaymentGateway gateway;
     private final PaymentCatalog catalog;
     @Value("${qingfeng.payments.enabled:false}") private boolean enabled;
+    @Value("${qingfeng.payments.accepting-new-orders:true}") private boolean acceptingNewOrders = true;
     @Value("${qingfeng.payment.legacy-orders-read-only:false}") private boolean legacyOrdersReadOnly;
     private PaymentInbox inbox;
     @org.springframework.beans.factory.annotation.Autowired void inbox(PaymentInbox inbox){this.inbox=inbox;}
@@ -34,12 +35,12 @@ public class PaymentService {
     }
     private boolean configured() { return gateway.configured(); }
     public Map<String,Object> catalog() {
-        boolean selling = ready() && !catalog.memberPacksEnabled();
+        boolean selling = acceptingNewOrders && ready() && !catalog.memberPacksEnabled();
         return Map.of("enabled",selling,"packages",selling?catalog.packages().stream().map(PaymentCatalog.Package::asMap).toList():List.of());
     }
     public record OrderRequest(String packageId) {}
     public Map<String,Object> create(CreatorPrincipal creator, OrderRequest req) {
-        if(!ready() || catalog.memberPacksEnabled()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"支付尚未开放");
+        if(!acceptingNewOrders || !ready() || catalog.memberPacksEnabled()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"支付尚未开放");
         var selected=catalog.find(req.packageId()).orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"套餐不存在"));
         String id=UUID.randomUUID().toString();
         reserve(creator.id(),id,selected.id(),selected.amount(),selected.currency(),selected.credits());

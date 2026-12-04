@@ -33,6 +33,7 @@ public final class ArkCoverTitleVerifier implements CoverTitleVerifier {
     }
 
     @Override public boolean matches(byte[] image, String title) throws IOException, InterruptedException {
+        LimitedSupplierSpend.unlisted();
         if(image==null || image.length==0 || image.length>5*1024*1024 || title==null || title.isBlank())
             throw new IOException("Invalid cover verification input");
         // Do not supply the expected title: the model must transcribe, not guess or correct it.

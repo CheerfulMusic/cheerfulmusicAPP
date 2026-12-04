@@ -22,6 +22,7 @@ public final class SeedanceVideoProvider implements VideoProvider {
     private HttpRequest.Builder request(String path){return HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(120)).header("Authorization","Bearer "+key);}
     private String task(String id){if(id==null||!id.matches("[A-Za-z0-9_-]{1,200}"))throw new Failure("VIDEO_INVALID_TASK_ID",true);return "videos/"+id;}
     public String submit(String prompt,int seconds,String ratio,String resolution,String requestId){
+        com.qingfeng.music.infrastructure.provider.LimitedSupplierSpend.unlisted();
         if(!available())throw new Failure("VIDEO_NOT_CONFIGURED",false);
         var body=Map.of("model",model,"prompt",prompt,"seconds",seconds,"user",requestId,"metadata",Map.of("ratio",ratio,"resolution",resolution.toLowerCase(Locale.ROOT),"generate_audio",false,"watermark",false));
         try{

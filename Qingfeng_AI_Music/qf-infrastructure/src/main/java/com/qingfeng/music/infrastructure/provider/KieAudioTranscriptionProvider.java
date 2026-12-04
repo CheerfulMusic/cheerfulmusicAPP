@@ -28,6 +28,7 @@ public final class KieAudioTranscriptionProvider implements AudioTranscriptionPr
     }
     public boolean isConfigured() { return !key.isBlank(); }
     public String submit(String audioUrl) {
+        LimitedSupplierSpend.unlisted();
         var response=send("/api/v1/jobs/createTask",json.writeValueAsString(Map.of("model","nvidia/nemotron-3-5-transcribe",
                 "input",Map.of("audio_url",audioUrl,"timestamps",true))));
         String task=response.path("data").path("taskId").asText("");
