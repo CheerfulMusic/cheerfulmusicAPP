@@ -62,6 +62,8 @@ final class StripeMemberships {
         return new StripeMembershipUpgrades(db,tx,gateway,(JdbcFencedCreditsLedger)ledger,env);
     }
 
+    private MembershipPaymentMethods methods() { return new MembershipPaymentMethods(db,env,gateway); }
+
     Map<String,Object> upgrade(CreatorPrincipal principal, String plan, String periodRef, String fromPlan) {
         String owner=user(principal);
         requireNoGift(owner);
@@ -102,16 +104,17 @@ final class StripeMemberships {
     }
     private record Attempt(String id,String owner,String plan,String price,long amount,long credits,
                            String session,String subscription,String customer,String state,boolean stopping,
-                           long created,String cursor,long revision) {}
+                           long created,String cursor,long revision,String method) {}
     private List<Attempt> rows(String where,Object... args) {
         var params = new ArrayList<Object>(List.of(gateway.merchantId(),gateway.environment()));
         params.addAll(Arrays.asList(args));
+        boolean methodColumn=methods().installed();
         return db.query("SELECT * FROM stripe_membership_checkout WHERE merchant=? AND environment=? AND "+where,
                 (r,n)->new Attempt(r.getString("id"),r.getString("owner_id"),r.getString("plan_code"),
                 r.getString("price_id"),r.getLong("price_minor"),r.getLong("monthly_credits"),
                 r.getString("session_id"),r.getString("subscription_id"),r.getString("customer_id"),
                 r.getString("status"),r.getBoolean("cancel_at_end"),r.getTimestamp("created_at").toInstant().getEpochSecond(),
-                r.getString("scan_cursor"),r.getLong("revision")),params.toArray());
+                r.getString("scan_cursor"),r.getLong("revision"),methodColumn?r.getString("payment_method"):"card"),params.toArray());
     }
     private boolean installed() {
         return ledger instanceof JdbcFencedCreditsLedger && gateway.configured()
@@ -135,8 +138,10 @@ final class StripeMemberships {
         }
         view.put("available",allowSale && available());
         view.put("plans",PLANS);
+        view.put("paymentMethods",methods().describe());
         rows("active_owner=?",owner).stream().findFirst().ifPresent(a->{
             view.put("plan",a.plan); view.put("status",a.state); view.put("cancelAtEnd",a.stopping);
+            view.put("paymentMethod",a.method);
             view.put("canStop",a.subscription!=null && !a.stopping);
             if (a.subscription==null && Set.of("creating","open",CANCEL_REQUESTED).contains(a.state))
                 view.put("pendingCheckoutId",a.id);
@@ -155,9 +160,18 @@ final class StripeMemberships {
     }
 
     Map<String,String> create(CreatorPrincipal principal,String code) {
+        return create(principal,code,"card");
+    }
+
+    Map<String,String> create(CreatorPrincipal principal,String code,String suppliedMethod) {
         String owner=user(principal);
         requireNoGift(owner);
         if (!available() || !installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        String method=suppliedMethod==null?"card":suppliedMethod;
+        if (!List.of("card","apple_pay","paypal").contains(method))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"不支持的订阅付款方式");
+        // A paused wallet gate blocks new purchases, while an already saved session can still be resumed.
+        if (rows("active_owner=?",owner).isEmpty()) methods().require(method);
         Plan plan=PLANS.stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(
                 ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
         String priceId=price(plan);
@@ -174,7 +188,7 @@ final class StripeMemberships {
             var existing=rows("active_owner=?",owner);
             if (!existing.isEmpty()) {
                 Attempt previous=existing.get(0);
-                if (!previous.plan.equals(code) || previous.subscription!=null || !Set.of("creating","open").contains(previous.state))
+                if (!previous.plan.equals(code) || !previous.method.equals(method) || previous.subscription!=null || !Set.of("creating","open").contains(previous.state))
                     throw new ResponseStatusException(HttpStatus.CONFLICT,"Membership checkout already exists");
                 return previous;
             }
@@ -186,6 +200,7 @@ final class StripeMemberships {
                 INSERT INTO stripe_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,
                   price_id,price_minor,monthly_credits) VALUES(?,?,?,?,?,?,?,?,?)
                 """,id,owner,owner,gateway.merchantId(),gateway.environment(),code,priceId,plan.priceMinor,plan.credits);
+            if (methods().installed()) db.update("UPDATE stripe_membership_checkout SET payment_method=? WHERE id=?",method,id);
             return rows("id=?",id).get(0);
         });
         JsonNode session;
@@ -193,7 +208,8 @@ final class StripeMemberships {
         else {
             if (Instant.now().getEpochSecond()>a.created+4800)
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"Checkout is being reconciled");
-            session=gateway.membershipCheckout(a.id,a.price,a.created+7200);
+            session="card".equals(a.method)?gateway.membershipCheckout(a.id,a.price,a.created+7200)
+                :gateway.membershipCheckout(a.id,a.price,a.created+7200,a.method);
         }
         applySession(a,session);
         Attempt current=rows("id=?",a.id).get(0);
@@ -205,6 +221,12 @@ final class StripeMemberships {
     }
 
     private void verifySessionIdentity(Attempt a, JsonNode session) {
+        if (!"card".equals(a.method)) {
+            var methodTypes=session.path("payment_method_types");
+            check(a.method.equals(str(session.path("metadata"),"qf_payment_method"))
+                && methodTypes.isArray() && methodTypes.size()==1
+                && ("paypal".equals(a.method)?"paypal":"card").equals(methodTypes.get(0).asString("")));
+        }
         String id=str(session,"id");
         check(id.startsWith("cs_") && (a.session==null || a.session.equals(id))
             && a.id.equals(attempt(session)) && a.id.equals(str(session,"client_reference_id"))

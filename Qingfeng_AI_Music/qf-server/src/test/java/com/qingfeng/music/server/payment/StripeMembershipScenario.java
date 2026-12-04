@@ -24,6 +24,7 @@ final class StripeMembershipScenario {
     private long start=Instant.now().getEpochSecond()-300;
     private String reference, subscriptionState="active", currency="usd", invoiceStatus="paid";
     private boolean completed, stopped, nextPeriod, externalPayment, upgradedCycle;
+    private String checkoutMethod="card";
     private final List<JsonNode> refunds=new ArrayList<>();
     private ObjectNode dispute;
     private int invoiceReads;
@@ -35,6 +36,10 @@ final class StripeMembershipScenario {
             .put("client_reference_id",reference).put("status",completed?"complete":"open")
             .put("url","https://checkout.stripe.com/c/pay/cs_member");
         s.putObject("metadata").put("qf_membership",reference);
+        if (!"card".equals(checkoutMethod)) {
+            ((ObjectNode)s.path("metadata")).put("qf_payment_method",checkoutMethod);
+            s.putArray("payment_method_types").add(checkoutMethod);
+        }
         if (completed) s.put("subscription","sub_member").put("customer","cus_member");
         return s;
     }
@@ -82,14 +87,14 @@ final class StripeMembershipScenario {
     private JsonNode transport(String method,String path,Map<String,String> fields) {
         if (path.startsWith("/invoice")) invoiceReads++;
         switch(path) {
-            case "/account": return json.createObjectNode().put("id","acct_offline12345678");
+            case "/account": return json.createObjectNode().put("id","acct_offline12345678").put("country","GB").put("charges_enabled",true);
             case "/prices/price_Basic": {
                 var p=json.createObjectNode().put("id","price_Basic").put("active",true).put("livemode",false).put("currency","usd").put("unit_amount",990);
                 p.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed"); return p;
             }
             case "/checkout/sessions": {
                 assertEquals("POST",method); assertEquals("subscription",fields.get("mode"));
-                assertEquals("card",fields.get("payment_method_types[0]")); assertEquals("price_Basic",fields.get("line_items[0][price]"));
+                assertEquals(checkoutMethod,fields.get("payment_method_types[0]")); assertEquals("price_Basic",fields.get("line_items[0][price]"));
                 reference=fields.get("client_reference_id"); assertEquals(reference,fields.get("subscription_data[metadata][qf_membership]"));
                 return session();
             }
@@ -137,7 +142,9 @@ final class StripeMembershipScenario {
         var service=new StripeMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),gateway,ledger,
                 new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
                     .withProperty("qingfeng.stripe.memberships.standard-price-id","price_Standard")
-                    .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium"));
+                    .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium")
+                    .withProperty("qingfeng.stripe.memberships.paypal-enabled",Boolean.toString("paypal".equals(checkoutMethod)))
+                    .withProperty("qingfeng.stripe.memberships.paypal-recurring-approved",Boolean.toString("paypal".equals(checkoutMethod))));
         ReflectionTestUtils.setField(service,"selling",true);
         return service;
     }
@@ -172,11 +179,19 @@ final class StripeMembershipScenario {
         assertEquals(300,ledger.balance("a"));
     }
 
+    void exercisePayPal() {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V77__membership_checkout_payment_method.sql")).execute(db.getDataSource());
+        checkoutMethod="paypal";
+        exercise();
+        assertEquals("paypal",db.queryForObject("SELECT payment_method FROM stripe_membership_checkout WHERE owner_id='a'",String.class));
+    }
+
     void exercise() {
         var service = service();
         var principal=new CreatorPrincipal("a");
         assertThrows(ResponseStatusException.class,()->service.create(new CreatorPrincipal("b"),"basic"));
-        assertEquals(service.create(principal,"basic"),service.create(principal,"basic"));
+        assertEquals(service.create(principal,"basic",checkoutMethod),service.create(principal,"basic",checkoutMethod));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
         assertThrows(IllegalStateException.class,()->service.verifyInvoice("in_first"));
         completed=true;

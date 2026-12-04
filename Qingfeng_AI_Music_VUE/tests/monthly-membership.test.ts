@@ -11,6 +11,49 @@ const settle = async () => { await Promise.resolve(); await nextTick() }
 beforeEach(() => setLocale('zh-CN'))
 afterEach(() => { request.mockReset(); history.replaceState({}, '', '/') })
 
+it.each(['paypal','apple_pay'] as const)('submits the selected %s subscription method once and shows the wallet guidance', async method => {
+  request.mockResolvedValueOnce({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],
+    paymentMethods:['card','apple_pay','paypal'].map(id=>({id,enabled:true}))})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  const radio=root.querySelector<HTMLInputElement>(`input[value="${method}"]`)!
+  radio.checked=true;radio.dispatchEvent(new Event('change',{bubbles:true}));await settle()
+  expect(root.querySelector('.subscription-method-note')?.textContent).toContain(method==='paypal'?'PayPal':'Apple Pay')
+  const buy=root.querySelector<HTMLButtonElement>('.subscribe-button')!
+  buy.click();buy.click();await settle()
+  expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/checkout')).toEqual([
+    ['app/stripe/membership/checkout','POST',{plan:'basic',paymentMethod:method},30000],
+  ])
+  expect(root.querySelector('fieldset')?.disabled).toBe(true)
+  app.unmount()
+})
+
+it('shows unavailable PayPal without allowing selection, and omits WeChat subscriptions', async () => {
+  request.mockResolvedValue({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],paymentMethods:[
+    {id:'card',enabled:true},{id:'apple_pay',enabled:true},{id:'paypal',enabled:false,reason:'RECURRING_NOT_ENABLED'},
+  ]})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  expect(root.querySelectorAll('.subscription-method-list input')).toHaveLength(3)
+  expect(root.querySelector<HTMLInputElement>('input[value="paypal"]')?.disabled).toBe(true)
+  expect(root.querySelector<HTMLInputElement>('input[value="card"]')?.checked).toBe(true)
+  expect(root.querySelector('.subscription-methods')?.textContent).not.toContain('微信')
+  app.unmount()
+})
+
+it('locks a pending PayPal order to its saved method even when new PayPal subscriptions are paused', async () => {
+  request.mockResolvedValue({available:true,plan:'basic',status:'open',pendingCheckoutId:'saved',paymentMethod:'paypal',
+    plans:[{code:'basic',priceMinor:990,credits:100}],paymentMethods:[{id:'card',enabled:true},{id:'paypal',enabled:false}]})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  expect(root.querySelector<HTMLInputElement>('input[value="paypal"]')?.checked).toBe(true)
+  expect(root.querySelector('fieldset')?.disabled).toBe(true)
+  expect(root.querySelector<HTMLButtonElement>('.subscribe-button')?.disabled).toBe(false)
+  expect(root.textContent).toContain('先取消该笔待付订单')
+  app.unmount()
+})
+
 it('confirms the $16 upgrade, sends server period identifiers once and refreshes the member tier', async () => {
   const show = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
   const close = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')

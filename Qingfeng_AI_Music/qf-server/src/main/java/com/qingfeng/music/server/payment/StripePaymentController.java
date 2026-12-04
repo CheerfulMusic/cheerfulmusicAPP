@@ -18,7 +18,9 @@ public class StripePaymentController {
         return memberships.status(creator,payments.membershipSalesAllowed(creator));
     }
 
-    public record SubscriptionRequest(String plan) {}
+    public record SubscriptionRequest(String plan,String paymentMethod) {
+        public SubscriptionRequest(String plan) { this(plan,null); }
+    }
     public record UpgradeRequest(String plan, String periodRef, String fromPlan) {}
 
     @PostMapping("/api/app/stripe/membership/upgrade")
@@ -32,7 +34,7 @@ public class StripePaymentController {
     public Map<String,String> subscribe(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody SubscriptionRequest request) {
         if (!payments.membershipSalesAllowed(creator))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
-        return memberships.create(creator,request.plan());
+        return memberships.create(creator,request.plan(),request.paymentMethod());
     }
 
     @PostMapping("/api/app/stripe/membership/stop-renewal")
