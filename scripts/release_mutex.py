@@ -27,7 +27,7 @@ def release(repo, token):
 
 
 @contextmanager
-def window(repo, commit, operation):
+def window(repo, commit, operation, *, prepare=None):
     if owner(repo):
         raise RuntimeError('A production window is already open. Check its owner and receipts.')
     # A unique object prevents same-SHA callers from sharing a lock, even within one second.
@@ -38,6 +38,13 @@ def window(repo, commit, operation):
     print('Production lock owner', token, flush=True)
     if owner(repo) != token:
         raise RuntimeError('Lock publication was not confirmed by the read endpoint')
+    try:
+        if prepare is not None:
+            prepare()
+    except BaseException:
+        # Preparation only stages artifacts. No remote release job has been started.
+        release(repo, token)
+        raise
     try:
         yield token
     except BaseException:
