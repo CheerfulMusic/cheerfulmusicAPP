@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.sql.Timestamp;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.State;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 public final class JdbcQuickCreationRepository implements QuickCreationRepository {
@@ -16,6 +17,7 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
     private final java.util.function.Consumer<String> diagnosticTask;
     public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions){this(jdbc,transactions,id->{});}
     private final WorkflowEvents events;
+    private final String lyricJobMatch;
     public JdbcQuickCreationRepository(JdbcTemplate jdbc, TransactionTemplate transactions, java.util.function.Consumer<String> diagnosticTask) {
         this(jdbc, transactions, diagnosticTask, WorkflowEvents.NONE);
     }
@@ -25,6 +27,13 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
         this.transactions = transactions;
         this.diagnosticTask = diagnosticTask;
         this.events = events;
+        boolean mysql = Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                "MySQL".equals(connection.getMetaData().getDatabaseProductName())));
+        // Legacy workflow tables can retain a different collation from the AI queue.
+        // Cast the workflow keys only so the queue's indexed columns remain available.
+        lyricJobMatch = mysql
+                ? "j.scope_id=CAST(q.work_id AS BINARY) AND j.request_key=CAST(q.lyrics_key AS BINARY)"
+                : "j.scope_id=q.work_id AND j.request_key=q.lyrics_key";
     }
     public Entry create(Entry entry){return transactions.execute(tx->{
         // 与额度准入及访客迁移保持相同顺序：创建者锁在作品锁之前。
@@ -104,9 +113,9 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
             var rows = jdbc.query("""
                 SELECT q.next_attempt_at,CURRENT_TIMESTAMP(6),j.state FROM quick_creation q
                 LEFT JOIN ai_capacity_job j ON q.status='WRITING' AND j.lane='LYRICS'
-                  AND j.scope_id=q.work_id AND j.request_key=q.lyrics_key
+                  AND %s
                 WHERE q.id=? AND q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
-                """, (r,n) -> new FollowUp(r.getTimestamp(1).toInstant(), r.getTimestamp(2).toInstant(), r.getString(3)), id);
+                """.formatted(lyricJobMatch), (r,n) -> new FollowUp(r.getTimestamp(1).toInstant(), r.getTimestamp(2).toInstant(), r.getString(3)), id);
             if (rows.isEmpty()) return;
             var row = rows.get(0);
             var due = row.due();
