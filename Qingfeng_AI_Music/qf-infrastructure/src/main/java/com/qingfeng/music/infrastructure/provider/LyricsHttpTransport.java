@@ -68,11 +68,12 @@ final class LyricsHttpTransport {
     private static LyricsWireJournal.Reply transmit(HttpClient client, URI endpoint, String key, String json,
                                                     long deadline, String userAgent, boolean journaled, boolean reportConnectTimeout)
             throws IOException, InterruptedException {
+        String wireBody = LimitedSupplierSpend.wireText(endpoint, json);
         for (int attempt = 0; ; attempt++) {
             com.qingfeng.music.common.concurrent.AgentRequestScope.check();
             if (System.nanoTime() >= deadline) throw new java.net.http.HttpTimeoutException("Lyrics transport budget exhausted");
             var bodyStarted = new AtomicBoolean();
-            var delegate = HttpRequest.BodyPublishers.ofString(json);
+            var delegate = HttpRequest.BodyPublishers.ofString(wireBody);
             var body = new HttpRequest.BodyPublisher() {
                 @Override public long contentLength() { return delegate.contentLength(); }
                 @Override public void subscribe(Flow.Subscriber<? super ByteBuffer> subscriber) {
@@ -86,8 +87,8 @@ final class LyricsHttpTransport {
                 .POST(body);
             if (userAgent != null) request.header("User-Agent", userAgent);
             try {
-                LimitedSupplierSpend.text(endpoint, json);
-                var tokens = journaled ? null : AiModelUsage.before(endpoint, json);
+                LimitedSupplierSpend.text(endpoint, wireBody);
+                var tokens = journaled ? null : AiModelUsage.before(endpoint, wireBody);
                 var outgoing = request.build();
                 long observation = com.qingfeng.music.common.observability.ProviderObservation.start();
                 boolean observedSuccess = false;

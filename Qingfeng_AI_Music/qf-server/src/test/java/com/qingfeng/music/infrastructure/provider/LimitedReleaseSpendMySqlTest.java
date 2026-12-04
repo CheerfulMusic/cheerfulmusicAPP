@@ -64,10 +64,14 @@ class LimitedReleaseSpendMySqlTest {
             assertEquals("false",env.getProperty("qingfeng.distribution.accepting-new-payments"));
             assertEquals("true",env.getProperty("qingfeng.paypal.enabled"));
             boolean music=env.getRequiredProperty("music",Boolean.class);
+            String wire=LimitedSupplierSpend.wireText(OPENAI,TEXT);
+            assertEquals("default",new tools.jackson.databind.ObjectMapper().readTree(wire).path("service_tier").asText());
+            assertEquals(LimitedSupplierSpend.CLOSED,assertThrows(DomainException.class,()->LimitedSupplierSpend.wireText(
+                    OPENAI,TEXT.replace("8000","8000,\"service_tier\":\"priority\""))).code());
             for (int i=0;i<10;i++) {
                 try {
                     if (music) LimitedSupplierSpend.music("V6",SONG);
-                    else LimitedSupplierSpend.text(OPENAI,TEXT);
+                    else LimitedSupplierSpend.text(OPENAI,wire);
                 } catch (DomainException e) { assertEquals(LimitedSupplierSpend.LIMIT,e.code()); }
             }
             assertEquals(LimitedSupplierSpend.CLOSED,assertThrows(DomainException.class,LimitedSupplierSpend::unlisted).code());

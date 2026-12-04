@@ -53,6 +53,17 @@ public final class LimitedSupplierSpend {
         reserve(gate, 6);
     }
 
+    // The Responses API otherwise inherits the project tier, which can have different rates.
+    static String wireText(URI endpoint, String serialized) {
+        if (active() == null || !URI.create("https://api.openai.com/v1/responses").equals(endpoint)) return serialized;
+        var request = JSON.readTree(serialized);
+        if (!(request instanceof tools.jackson.databind.node.ObjectNode object)
+                || (request.has("service_tier") && !"default".equals(request.path("service_tier").asText())))
+            throw new DomainException(CLOSED, "限量写词使用标准服务档位。");
+        object.put("service_tier","default");
+        return JSON.writeValueAsString(object);
+    }
+
     static void text(URI endpoint, String serialized) {
         var gate = active();
         if (gate == null) return;
@@ -64,7 +75,8 @@ public final class LimitedSupplierSpend {
         var input = request.path("input");
         if (!input.isArray() || input.size() != 1 || !input.get(0).path("content").isString()
                 || !"gpt-6.1-sol".equals(request.path("model").asText()) || output < 1 || output > 8000
-                || request.has("tools") || request.has("service_tier") || request.has("previous_response_id"))
+                || request.has("tools") || !"default".equals(request.path("service_tier").asText())
+                || request.has("previous_response_id"))
             throw new DomainException(CLOSED, "本次模型或上下文超出限量开放范围。");
         // 64 KiB of serialized text, room for envelope tokens, and <=8K output, at public standard-tier prices.
         reserve(gate, 30);
