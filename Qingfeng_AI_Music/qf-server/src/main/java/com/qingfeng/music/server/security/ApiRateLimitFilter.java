@@ -74,7 +74,7 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
         }
         boolean allowed;
         try{allowed=allow(key,limit);}
-        catch(RuntimeException unavailable){response.setStatus(503);response.setHeader("Retry-After","30");response.setContentType("application/json;charset=UTF-8");response.getWriter().write("{\"code\":\"RATE_LIMIT_UNAVAILABLE\",\"message\":\"请求调度暂不可用，请稍后重试\"}");return;}
+        catch(RuntimeException unavailable){response.setStatus(503);response.setHeader("Retry-After","30");response.setHeader("Cache-Control","no-store");response.setContentType("application/json;charset=UTF-8");response.getWriter().write("{\"code\":\"RATE_LIMIT_UNAVAILABLE\",\"message\":\"请求调度暂不可用，请稍后重试\"}");return;}
         if(!allowed){
             response.setStatus(429);response.setHeader("Retry-After","60");response.setHeader("Cache-Control","no-store");response.setContentType("application/json;charset=UTF-8");response.getWriter().write("{\"code\":\"RATE_LIMITED\",\"message\":\"操作较频繁，请稍后再试\"}");return;
         }
