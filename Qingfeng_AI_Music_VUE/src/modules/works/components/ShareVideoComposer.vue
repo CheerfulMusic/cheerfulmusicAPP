@@ -12,7 +12,8 @@ import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
-  link: string; card?: Blob; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
+  link: string; card?: Blob; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean;
+  desktopUploadHref?: string; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
 const emit = defineEmits<{ youtubeDisconnected: [] }>()
 const youtubeHandoff = computed(() => props.mobileYoutube && props.target === 'youtube')
 const youtubeIntegrated = computed(() => !props.mobileYoutube && props.target === 'youtube' && props.youtubeAccount?.enabled)
@@ -123,7 +124,8 @@ async function generate() {
     localAvailable.value = false
     clearTimeout(offerTimer)
     // Stream the preview immediately. Only devices that can hand off a file need a copy in memory.
-    if (props.insideWechat || typeof navigator.canShare !== 'function' || typeof navigator.share !== 'function') return
+    if (props.desktopUploadHref || props.insideWechat || typeof navigator.canShare !== 'function'
+      || typeof navigator.share !== 'function') return
     const controller = new AbortController()
     transfer = controller
     preparingFile.value = true
@@ -190,9 +192,9 @@ function shareData(target: Channel | undefined) {
   const filesOnly = target === 'instagram' || (target === 'youtube' && !!props.mobileYoutube)
   return videoShareData(video.value, props.track.title, props.link, filesOnly)
 }
-const canSend = computed(() => !props.insideWechat && !!shareData(props.target))
+const canSend = computed(() => !props.desktopUploadHref && !props.insideWechat && !!shareData(props.target))
 function send(target = props.target) {
-  if (props.insideWechat || sending.value || !preview.value) return false
+  if (props.desktopUploadHref || props.insideWechat || sending.value || !preview.value) return false
   const data = shareData(target)
   if (!data) return false
   sending.value = true
@@ -245,6 +247,7 @@ onBeforeUnmount(() => {
           : '保存视频后，在微信聊天中发送，好友可直接播放。') }}</p>
         <p v-if="target === 'wechat'">{{ t('如果微信只带入了视频，请一并发送完整歌曲链接。') }}</p>
         <p v-else-if="target === 'instagram'">{{ t('上传到 Instagram 快拍后，用链接贴纸添加歌曲短链。') }}</p>
+        <p v-else-if="desktopUploadHref && target === 'youtube'">{{ t('选择要上传的视频，再把歌曲链接粘贴到视频简介里。') }}</p>
         <template v-else-if="youtubeHandoff">
           <p v-if="canSend">{{ t('在系统分享菜单中选择 YouTube。') }}</p>
           <p v-if="!insideWechat && !preparingFile">{{ t('也可以保存视频，再打开 YouTube 选择该视频上传。') }}</p>
@@ -262,11 +265,16 @@ onBeforeUnmount(() => {
       <button v-if="canSend && !youtubeIntegrated" type="button" class="primary" :disabled="sending" @click="send()">
         {{ t(youtubeHandoff ? '继续分享到 YouTube' : target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
-      <a v-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">{{ t('保存视频') }}</a>
-      <a v-if="videoDownload && target === 'instagram' && !canSend && instagramHref"
+      <a v-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">
+        {{ t(desktopUploadHref ? (target === 'youtube' ? '下载 Shorts 视频' : '下载 Instagram 视频') : '保存视频') }}
+      </a>
+      <a v-if="videoDownload && desktopUploadHref" :href="desktopUploadHref" target="_blank" rel="noopener noreferrer">
+        {{ t(target === 'youtube' ? '打开 YouTube 上传页面' : '打开 Instagram') }}
+      </a>
+      <a v-else-if="videoDownload && target === 'instagram' && !canSend && instagramHref"
         :href="instagramHref" target="_blank" rel="noopener noreferrer">{{ t('打开 Instagram') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
-      <a v-if="audioDownload" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
+      <a v-if="audioDownload && !desktopUploadHref" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
