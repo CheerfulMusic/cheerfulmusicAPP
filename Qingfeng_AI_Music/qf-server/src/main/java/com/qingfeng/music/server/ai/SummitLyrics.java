@@ -46,7 +46,7 @@ public final class SummitLyrics {
     }
     private record Hold(String provider,String model,String scope,Timestamp day,long tokens,int requests) {}
     private record Attempt(String state,String hash,String body,String receipt) {}
-    record Dispatch(String key,ReplyCache cache,Timestamp day,Timestamp minute,long estimate,String scope) {}
+    record Dispatch(String key,ReplyCache cache,Timestamp day,Timestamp minute,Timestamp second,long estimate,String scope) {}
     record ReplyCache(String body,String receipt) {}
     private record Budget(long requestDeadline, long providerDeadline) {
         Duration remainingRequest() { return remaining(requestDeadline); }
@@ -358,8 +358,7 @@ public final class SummitLyrics {
                         long delta=actual-dispatch.estimate();
                         quota.adjust(dispatch.scope(),"DAY",dispatch.day(),delta);
                         if (delta>0) {
-                            quota.adjust(dispatch.scope(),"MINUTE",dispatch.minute(),delta);
-                            if (phase==0) quota.adjust(dispatch.scope(),"DRAFT",dispatch.minute(),delta);
+                            quota.adjustMinute(dispatch.scope(),dispatch.minute(),dispatch.second(),delta,phase==0,true);
                         }
                     }
                     return null;
@@ -410,7 +409,7 @@ public final class SummitLyrics {
                 job.id(),phase,route.name(),route.model()).stream().findFirst().orElse(null);
             if (last!=null && !"REJECTED".equals(last.state())) {
                 if ("SAVED".equals(last.state()) && hash.equals(last.hash()) && last.body()!=null)
-                    return new Dispatch(null,new ReplyCache(last.body(),last.receipt()),null,null,0,null);
+                    return new Dispatch(null,new ReplyCache(last.body(),last.receipt()),null,null,null,0,null);
                 throw signal(Reason.UNKNOWN,0);
             }
             requireRequestTime();
@@ -437,7 +436,7 @@ public final class SummitLyrics {
             long held=Math.min(estimate,Math.max(0,plan.tokens()-(phase==0?route.reviewTokens():0)));
             int reserved=plan.requests()>(phase==0?1:0)?1:0;
             if (held<estimate || reserved==0) quota.holdDay(limits,day,estimate-held,1-reserved);
-            quota.takeLyricMinute(limits,minute,estimate,phase);
+            Timestamp second=quota.takeLyricMinute(limits,minute,estimate,phase);
             db.update("UPDATE summit_lyric_run SET held_tokens=held_tokens-?,held_requests=held_requests-?,updated_at=CURRENT_TIMESTAMP(6) WHERE job_id=?",
                 held,reserved,job.id());
             String key=UUID.randomUUID().toString();
@@ -445,7 +444,7 @@ public final class SummitLyrics {
                 INSERT INTO summit_lyric_call(job_id,step_no,attempt,provider,model_name,attempt_key,state,input_hash,reserved_tokens,sent_at)
                 VALUES(?,?,?,?,?,?,'SENDING',?,?,CURRENT_TIMESTAMP(6))
                 """,job.id(),phase,attempt,route.name(),route.model(),key,hash,estimate);
-            return new Dispatch(key,null,day,minute,estimate,plan.scope());
+            return new Dispatch(key,null,day,minute,second,estimate,plan.scope());
         }
         void rejected(Dispatch dispatch,String id,int code,Duration cooldown) {
             rejected(dispatch,id,code,cooldown,false);
@@ -460,7 +459,7 @@ public final class SummitLyrics {
                 if (changed!=1) throw signal(Reason.STALE,0);
                 if (code==0) {
                     quota.releaseHold(dispatch.scope(),dispatch.day(),dispatch.estimate(),1);
-                    quota.adjust(dispatch.scope(),"MINUTE",dispatch.minute(),-dispatch.estimate());
+                    quota.adjustMinute(dispatch.scope(),dispatch.minute(),dispatch.second(),-dispatch.estimate(),false,false);
                 }
                 if (cooldown!=null) {
                     long seconds=Math.min(30L*86400,Math.max(1,cooldown.toSeconds()+ (cooldown.getNano()==0?0:1)));
