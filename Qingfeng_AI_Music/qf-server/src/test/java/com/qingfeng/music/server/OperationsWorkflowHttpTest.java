@@ -686,7 +686,7 @@ class OperationsWorkflowHttpTest {
         var tiny = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_RGB);
         var tinyBytes = new ByteArrayOutputStream(); ImageIO.write(tiny, "png", tinyBytes); tiny.flush();
         var low = ok(uploadBanner(creator, path + "/files/COVER?revision=" + paid.path("revision").asLong(), tinyBytes.toByteArray(), csrf));
-        assertEquals(1024, low.path("cover").path("width").asInt());
+        assertEquals(3000, low.path("cover").path("width").asInt());
         assertEquals(400, send(creator, "POST", path + "/submit", Map.of("revision", low.path("revision").asLong()), "X-XSRF-TOKEN", csrf).statusCode());
         var image = new BufferedImage(4000, 3000, BufferedImage.TYPE_INT_RGB);
         var g = image.createGraphics(); g.setColor(java.awt.Color.RED); g.fillRect(0, 0, 4000, 3000);
@@ -710,7 +710,17 @@ class OperationsWorkflowHttpTest {
         String staffPath = STAFF_ORDERS + "/" + id;
         var download = staff.send(HttpRequest.newBuilder(uri(staffPath + "/files/COVER?submission=" + submitted + "&download=true")).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
         assertArrayEquals(delivery.body(), download.body());
-        ok(send(staff, "PUT", staffPath + "/review", Map.of("revision", submitted, "review", "APPROVED", "checks", REVIEW_CHECKS), "X-CSRF-TOKEN", staffCsrf));
+        var approved = ok(send(staff, "PUT", staffPath + "/review", Map.of("revision", submitted, "review", "APPROVED",
+                "checks", List.of("AUDIO", "CREDITS", "RIGHTS", "AI_DISCLOSURE")), "X-CSRF-TOKEN", staffCsrf));
+        assertTrue(approved.path("artworkPending").asBoolean());
+        assertEquals(400, get(staff, staffPath + "/platforms/spotify/package?submission=" + submitted).statusCode());
+        String confirm = artworkConfirmation(staffPath, approved, submitted, "SUBMITTED_CROP");
+        var confirmed = ok(confirmSubmittedArtwork(staff, staffCsrf, confirm));
+        assertFalse(confirmed.path("artworkPending").asBoolean());
+        assertEquals(409, confirmSubmittedArtwork(staff, staffCsrf, confirm).statusCode());
+        var finalArt = staff.send(HttpRequest.newBuilder(uri(confirmed.path("finalArtwork").asString())).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertArrayEquals(delivery.body(), finalArt.body());
         var zip = staff.send(HttpRequest.newBuilder(uri(staffPath + "/platforms/spotify/package?submission=" + submitted)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, zip.statusCode());
         boolean found = false;
@@ -848,8 +858,10 @@ class OperationsWorkflowHttpTest {
         assertEquals("补充后的资料", approved.path("draft").path("title").asText());
         assertEquals(400, send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", approved.path("revision").asLong(),
                 "progress", "DELIVERED"), "X-CSRF-TOKEN", staffCsrf).statusCode());
+        var confirmed = ok(confirmSubmittedArtwork(staff, staffCsrf,
+                artworkConfirmation(staffOrder, approved, second, "SUBMITTED_CROP")));
         String sentAt = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
-        var delivered = ok(send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", approved.path("revision").asLong(),
+        var delivered = ok(send(staff, "PUT", staffOrder + "/platforms/spotify", Map.of("revision", confirmed.path("revision").asLong(),
                 "progress", "DELIVERED", "recipient", "spotify@example.test", "receipt", "mail-001", "sentAt", sentAt), "X-CSRF-TOKEN", staffCsrf));
         assertTrue(ok(get(staff, QUEUE + "?q=" + id + "&stage=TO_DELIVER&platform=spotify")).path("items").isEmpty());
         assertEquals(1, ok(get(staff, QUEUE + "?q=" + id + "&stage=TO_DELIVER&platform=apple")).path("items").size());
@@ -891,7 +903,8 @@ class OperationsWorkflowHttpTest {
         assertTrue(ok(get(staff, failedDeliveries)).path("items").isEmpty());
         assertTrue(ok(get(staff, todos)).path("queues").path("TO_DELIVER").asInt() >= 1);
         var history = retried.path("history");
-        assertEquals(6, history.size());
+        assertEquals(7, history.size());
+        assertEquals("COVER_CONFIRMED", history.get(4).path("type").asText());
         assertEquals("CHECKING", history.get(0).path("type").asText());
         assertEquals("apple-ack-001", history.get(1).path("receipt").asText());
         assertEquals("封面需要补充信息", history.get(1).path("note").asText());
@@ -900,7 +913,7 @@ class OperationsWorkflowHttpTest {
         assertEquals("mail-001", history.get(3).path("receipt").asText());
         assertEquals(sentAt, history.get(3).path("sentAt").asText());
         assertEquals("演示运营员工", history.get(3).path("operator").asText());
-        assertEquals(6L, jdbc.queryForObject("SELECT COUNT(*) FROM distribution_review_audit WHERE order_id=?", Long.class, id));
+        assertEquals(7L, jdbc.queryForObject("SELECT COUNT(*) FROM distribution_review_audit WHERE order_id=?", Long.class, id));
     }
 
     @Test void queueFiltersBeforePaginationByOwnerTitleAndChannel() throws Exception {
@@ -1002,14 +1015,34 @@ class OperationsWorkflowHttpTest {
             assertEquals(500, retry.path("platforms").get(0).path("usdPriceMinor").asInt());
 
             var paid = ok(send(creator, "POST", DISTRIBUTION + "/" + id + "/simulate-payment", null, "X-XSRF-TOKEN", csrf));
-            long submitted = submit(creator, csrf, DISTRIBUTION + "/" + id, paid.path("revision").asLong(), "停用前已下单");
+            var withoutCover = json.valueToTree(draft("停用前已下单"));
+            ((tools.jackson.databind.node.ObjectNode) withoutCover).put("coverRights", "operator");
+            var savedDraft = ok(send(creator, "PUT", DISTRIBUTION + "/" + id + "/draft",
+                    Map.of("revision", paid.path("revision").asLong(), "draft", withoutCover), "X-XSRF-TOKEN", csrf));
+            var submittedOrder = ok(send(creator, "POST", DISTRIBUTION + "/" + id + "/submit",
+                    Map.of("revision", savedDraft.path("revision").asLong()), "X-XSRF-TOKEN", csrf));
+            assertTrue(submittedOrder.path("cover").isNull());
+            long submitted = submittedOrder.path("revision").asLong();
             String staffOrder = STAFF_ORDERS + "/" + id;
             var reviewed = ok(send(staff, "PUT", staffOrder + "/review", Map.of("revision", submitted, "review", "APPROVED", "checks", REVIEW_CHECKS),
                     "X-CSRF-TOKEN", staffCsrf));
             String recipient = reviewed.path("platforms").get(0).path("recipient").asText();
             assertEquals("apple-delivery@example.test", recipient);
+            assertTrue(reviewed.path("artworkPending").asBoolean());
+            assertTrue(reviewed.path("originalArtwork").isNull());
+            var miniature = new BufferedImage(100, 200, BufferedImage.TYPE_INT_RGB);
+            var artwork = new ByteArrayOutputStream(); ImageIO.write(miniature, "png", artwork); miniature.flush();
+            var confirmed = ok(uploadBanner(staff, artworkConfirmation(staffOrder, reviewed, submitted, "UPLOAD"),
+                    artwork.toByteArray(), staffCsrf));
+            assertFalse(confirmed.path("artworkPending").asBoolean());
+            var finalImage = staff.send(HttpRequest.newBuilder(uri(staffOrder + "/artwork/FINAL?submission=" + submitted)).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertTrue(com.qingfeng.music.distribution.DistributionArtwork.inspect(finalImage.body()).ready());
+            assertEquals("operator", confirmed.path("draft").path("coverRights").asText());
+            assertEquals("owned", confirmed.path("finalArtworkRights").asText());
+            assertEquals(404, get(staff, staffOrder + "/files/COVER?submission=" + submitted).statusCode());
             var delivered = ok(send(staff, "PUT", staffOrder + "/platforms/apple", Map.of(
-                    "revision", reviewed.path("revision").asLong(), "progress", "DELIVERED", "recipient", recipient,
+                    "revision", confirmed.path("revision").asLong(), "progress", "DELIVERED", "recipient", recipient,
                     "sentAt", java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()),
                     "X-CSRF-TOKEN", staffCsrf));
             assertEquals("DELIVERED", delivered.path("platforms").get(0).path("progress").asText());
@@ -1019,6 +1052,20 @@ class OperationsWorkflowHttpTest {
             jdbc.update("UPDATE distribution_channel_revision SET revision=0 WHERE id=1");
             jdbc.update("DELETE FROM distribution_channel_staff");
         }
+    }
+
+    private static String artworkConfirmation(String path, JsonNode order, long submission, String source) {
+        return path + "/artwork?revision=" + order.path("revision").asLong() + "&submission=" + submission
+                + "&source=" + source + "&rights=owned&ai=false";
+    }
+
+    private HttpResponse<String> confirmSubmittedArtwork(HttpClient staff, String csrf, String path) throws Exception {
+        String boundary = "artwork-test-" + UUID.randomUUID();
+        String body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"confirm\"\r\n\r\ntrue\r\n--"
+                + boundary + "--\r\n";
+        return staff.send(HttpRequest.newBuilder(uri(path)).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .header("X-CSRF-TOKEN", csrf).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     private static Map<String, Object> channelOrder(String work, String asset, String platform, long revision) {

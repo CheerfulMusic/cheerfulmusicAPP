@@ -20,7 +20,7 @@ public final class EditorialService {
     private static final String CAROUSEL = "discover.carousel";
     public static final String SUMMIT_PLAYLIST = "summit.new-york";
     private static final Set<String> SHARED_PUBLIC_PLACEMENTS = Set.of(
-            SUMMIT_PLAYLIST, "discover.featured", "discover.genre.jazz-soul",
+            SUMMIT_PLAYLIST, "discover.featured", "discover.vocal", "discover.genre.jazz-soul",
             "home.trending.mandopop", "home.trending.electronic",
             "home.trending.global-pop", "home.trending.hip-hop-rnb");
     public record Layout(boolean enabled, List<TrackRef> items, List<TrackRef> publicItems) {

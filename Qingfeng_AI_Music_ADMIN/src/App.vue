@@ -54,6 +54,7 @@ const groups = [
   { label: '', links: [{ key: 'workspace', name: '工作台', icon: '⌂' }] },
   { label: '内容运营', links: [
     { key: 'featured', name: '青风推荐', icon: '☆' },
+    { key: 'vocal', name: '真人演唱', icon: '♫' },
     { key: 'carousel', name: '广场轮播', icon: '▣' },
     { key: 'playlists', name: '风格歌单', icon: '♫' },
     { key: 'trending', name: '首页热歌', icon: '♬' },

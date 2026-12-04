@@ -137,9 +137,9 @@ public final class JdbcDistributionRepository implements DistributionRepository 
     }
 
     @Override
-    public boolean updateReview(String owner, DistributionOrder order, Action action) {
+    public boolean updateReview(String owner, DistributionOrder order, Action action, Binary cover) {
         return Boolean.TRUE.equals(transactions.execute(transaction -> {
-            if (!update(owner, order, null, null)) return false;
+            if (!update(owner, order, cover == null ? null : FileKind.COVER, cover)) return false;
             jdbc.update("""
                     INSERT INTO distribution_review_audit
                       (order_id, revision, staff_id, action, platform_id, created_at, note, release_url, recipient, receipt, sent_at, details_json)
@@ -230,9 +230,9 @@ public final class JdbcDistributionRepository implements DistributionRepository 
             if (changed == 1 && submitted) {
                 jdbc.update("""
                         INSERT INTO distribution_submission (order_id, revision, payload, cover_data, evidence_data)
-                        SELECT id, revision, payload, cover_data, evidence_data FROM distribution_order
+                        SELECT id, revision, payload, CASE WHEN ? THEN cover_data ELSE NULL END, evidence_data FROM distribution_order
                         WHERE id = ? AND creator_id = ?
-                        """, order.id(), owner);
+                        """, order.cover() != null, order.id(), owner);
             }
             return changed == 1;
         }));
@@ -258,6 +258,15 @@ public final class JdbcDistributionRepository implements DistributionRepository 
                 com.qingfeng.music.distribution.DistributionArtwork.digest(cover.original()), info.type(), cover.original(), id, owner);
     }
 
+    @Override
+    public Optional<Binary> coverSource(String id, byte[] cover) {
+        return jdbc.query("""
+                SELECT original_type,original_data FROM distribution_cover_source
+                WHERE order_id=? AND delivery_digest=?
+                """, (row, n) -> new Binary(new Attachment("original", row.getString(1)), row.getBytes(2)),
+                id, com.qingfeng.music.distribution.DistributionArtwork.digest(cover)).stream().findFirst();
+    }
+
     private Optional<Binary> readBinary(java.sql.ResultSet row, FileKind kind) throws java.sql.SQLException {
         if (!row.next()) return Optional.empty();
         byte[] bytes = row.getBytes(1);
@@ -268,7 +277,7 @@ public final class JdbcDistributionRepository implements DistributionRepository 
             case COVER -> order.cover();
             case EVIDENCE -> order.evidence();
         };
-        return Optional.of(new Binary(metadata, bytes));
+        return metadata == null ? Optional.empty() : Optional.of(new Binary(metadata, bytes));
     }
 
     private static String column(FileKind kind) {

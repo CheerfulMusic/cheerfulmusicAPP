@@ -652,7 +652,8 @@ const reviewFields = computed(() => {
     [c('联系邮箱', 'Contact email'), d.email], [c('国家或地区', 'Country or region'), releaseCountryLabel(d.country)],
     [c('录音权利人', 'Recording rights holder'), d.recordingOwner], [c('词曲权利人', 'Composition rights holder'), d.compositionOwner],
     [c('权利来源', 'Rights source'), option(d.rights, { owned: c('自有 / 满足发行授权', 'Owned or cleared'), licensed: c('第三方授权', 'Third-party license'), cover: c('翻唱或改编', 'Cover or adaptation') })],
-    [c('封面权利来源', 'Artwork rights'), d.coverRights === 'licensed' ? c('第三方授权', 'Third-party license') : c('自有或无需单独授权', 'Owned or separately cleared')],
+    [c('封面权利来源', 'Artwork rights'), option(d.coverRights, { owned: c('自有或无需单独授权', 'Owned or separately cleared'),
+      licensed: c('第三方授权', 'Third-party license'), operator: c('由运营准备封面', 'Artwork prepared by our team') })],
     [c('AI 参与', 'AI contributions'), d.aiUses.map(key => option(key, { writing: c('词曲', 'Writing'), voice: c('人声', 'Vocals'), production: c('制作', 'Production'), artwork: c('封面', 'Artwork') })).join(' / ')],
   ]
 })
@@ -661,6 +662,7 @@ function eventName(type: string) {
   if (type === 'SIMULATED_PAID') return c('模拟支付已确认', 'Simulated payment confirmed')
   if (type === 'REFUND_ALLOCATION_UPDATED') return c('渠道退款已核对', 'Channel refund verified')
   if (['PAID', 'FAILED', 'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED', 'PAYMENT_REVIEW', 'FUNDS_LOST'].includes(type)) return paymentLabel(type as Order['payment'])
+  if (type === 'COVER_CONFIRMED') return c('发行封面已确认', 'Release artwork confirmed')
   if (type === 'SUBMITTED') return c('已提交发行申请', 'Application submitted')
   return c('进度已更新', 'Progress updated')
 }
@@ -797,11 +799,11 @@ function eventName(type: string) {
             <div><dt>{{ c('授权证明', 'Proof of rights') }}</dt><dd><a v-if="order.evidence" :href="distributionFile(order, 'EVIDENCE')">{{ order.evidence.name }}</a><template v-else>—</template></dd></div>
             <div><dt>{{ c('发行授权声明', 'Authorization statement') }}</dt><dd>{{ c('已确认', 'Accepted') }}</dd></div>
           </dl>
-          <p v-if="coverReviewMessage" class="distribution-subtitle" role="status">{{ coverReviewMessage }}</p>
+          <p v-if="coverReviewMessage && order.draft.coverRights !== 'operator'" class="distribution-subtitle" role="status">{{ coverReviewMessage }}</p>
           <div class="distribution-actions">
             <button type="button" class="distribution-button" :disabled="busy" @click="advance(3)">{{ c('返回修改', 'Edit details') }}</button>
-            <button v-if="coverReview === 'PENDING'" type="button" class="distribution-button" :disabled="busy" @click="refreshArtwork">{{ c('刷新审核状态', 'Refresh review status') }}</button>
-            <button type="button" class="distribution-button primary" :disabled="busy || coverReview === 'PENDING'" @click="submit">{{ c('提交人工审核', 'Submit for review') }}</button>
+            <button v-if="coverReview === 'PENDING' && order.draft.coverRights !== 'operator'" type="button" class="distribution-button" :disabled="busy" @click="refreshArtwork">{{ c('刷新审核状态', 'Refresh review status') }}</button>
+            <button type="button" class="distribution-button primary" :disabled="busy || (coverReview === 'PENDING' && order.draft.coverRights !== 'operator')" @click="submit">{{ c('提交人工审核', 'Submit for review') }}</button>
           </div>
         </section>
 
@@ -977,7 +979,7 @@ function eventName(type: string) {
           </ul>
           <details class="distribution-divider">
             <summary>{{ c('处理记录', 'Activity') }}</summary>
-            <ol class="distribution-history"><li v-for="(event, index) in order.events" :key="index">{{ eventName(event.type) }} · {{ formatDate(event.at) }}</li></ol>
+            <ol class="distribution-history"><li v-for="(event, index) in order.events.filter(event => event.type !== 'COVER_REVIEW_REQUIRED')" :key="index">{{ eventName(event.type) }} · {{ formatDate(event.at) }}</li></ol>
           </details>
         </section>
         <aside class="distribution-panel distribution-summary">

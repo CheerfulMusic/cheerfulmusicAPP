@@ -52,7 +52,7 @@ onBeforeUnmount(() => { controller.abort(); image.value?.release(); dialog.value
       <template v-if="image">
         <p>{{ c('原图', 'Original') }} {{ width }} × {{ height }} · {{ c('裁剪区域', 'Crop') }} {{ crop.size }} × {{ crop.size }}</p>
         <p v-if="ready" role="status">{{ c('发行封面将生成为 3000 × 3000。', 'Release artwork will be 3000 × 3000.') }}</p>
-        <p v-else role="status">{{ c('图片分辨率不足，可保存草稿；提交发行前请更换至少 3000 × 3000 的高清原图。', 'Resolution is too low. You can save a draft, but need a high-resolution original of at least 3000 × 3000 before submitting.') }}</p>
+        <p v-else role="status">{{ c('服务器仍会生成 3000 × 3000 的封面。原图放大后可能偏模糊。', 'The server will still create 3000 × 3000 artwork. Enlarging the original may make it look soft.') }}</p>
         <label>{{ c('水平位置', 'Horizontal position') }}<input v-model.number="x" type="range" min="0" max="1" step="0.001" :disabled="width === crop.size"></label>
         <label>{{ c('垂直位置', 'Vertical position') }}<input v-model.number="y" type="range" min="0" max="1" step="0.001" :disabled="height === crop.size"></label>
         <label>{{ c('放大取景', 'Crop zoom') }}<input v-model.number="zoom" type="range" min="1" :max="maxZoom" step="0.001" :disabled="maxZoom === 1"></label>
@@ -61,7 +61,7 @@ onBeforeUnmount(() => { controller.abort(); image.value?.release(); dialog.value
       <div class="distribution-actions">
         <button type="button" class="distribution-button" @click="emit('close')">{{ c('取消', 'Cancel') }}</button>
         <button type="button" class="distribution-button primary" :disabled="!image || !!error" @click="emit('apply', file, crop)">
-          {{ ready ? c('确认裁剪并上传', 'Confirm crop and upload') : c('保存草稿封面', 'Save draft artwork') }}
+          {{ c('确认裁剪并上传', 'Confirm crop and upload') }}
         </button>
       </div>
     </dialog>

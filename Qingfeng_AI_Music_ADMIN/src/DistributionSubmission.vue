@@ -12,7 +12,7 @@ const props = defineProps<{
 const languages = { zh: '中文', en: '英文', instrumental: '纯音乐', other: '其他 / 多语言' }
 const genres = { pop: '流行', rock: '摇滚', electronic: '电子', 'hip-hop': '嘻哈', other: '其他' }
 const rights = { owned: '自有 / 满足发行授权', licensed: '使用第三方授权素材', cover: '翻唱或改编' }
-const coverRights = { owned: '自有或无需单独授权', licensed: '第三方授权' }
+const coverRights = { owned: '自有或无需单独授权', licensed: '第三方授权', operator: '由运营准备封面' }
 const aiUses = { writing: '词曲', voice: '人声', production: '制作', artwork: '封面' }
 const genders = { male: '男', female: '女', other: '其他', undisclosed: '不便透露' }
 const artistProfiles = computed(() => {

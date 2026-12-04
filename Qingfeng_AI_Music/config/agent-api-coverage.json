@@ -160,6 +160,8 @@
         "@PutMapping(\"/orders/{id}/platforms/{platform}/receipt\")",
         "@GetMapping(\"/orders/{id}/platforms/{platform}/mail-draft\")",
         "@GetMapping(\"/orders/{id}/platforms/{platform}/package\")",
+        "@GetMapping(\"/orders/{id}/artwork/{source}\")",
+        "@PostMapping(path = \"/orders/{id}/artwork\", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)",
         "@GetMapping(\"/orders/{id}/files/{kind}\")",
         "@GetMapping(\"/orders/{id}/lyrics\")",
         "@PostMapping(\"/orders/{id}/lyrics/prepare\")",
@@ -167,7 +169,7 @@
       ],
       "mode": "native",
       "flows": [
-        "Employee-only review of submitted distribution applications and versioned snapshot files"
+        "Employee-only review of submitted distribution applications, artwork confirmation, and versioned snapshot files"
       ]
     },
     {

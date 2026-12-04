@@ -57,12 +57,9 @@ public final class DistributionArtwork {
         if (crop != null && (crop.x() < 0 || crop.y() < 0 || crop.size() < 1
                 || (long) crop.x() + crop.size() > info.width() || (long) crop.y() + crop.size() > info.height()))
             throw invalid("裁剪范围无效，请重新选择。");
-        // Small images remain editable drafts. Never manufacture resolution by upscaling them.
-        boolean square = crop != null || info.width() == info.height();
         int size = crop == null ? Math.min(info.width(), info.height()) : crop.size();
-        boolean ready = square && size >= SIDE;
-        int width = ready ? SIDE : crop == null ? info.width() : size;
-        int height = ready ? SIDE : crop == null ? info.height() : size;
+        int x = crop == null ? (info.width() - size) / 2 : crop.x();
+        int y = crop == null ? (info.height() - size) / 2 : crop.y();
         try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(original))) {
             var reader = ImageIO.getImageReaders(input).next();
             BufferedImage decoded;
@@ -70,15 +67,13 @@ public final class DistributionArtwork {
             finally { reader.dispose(); }
             if (decoded == null) throw invalid("封面无法解码，请更换图片。");
             BufferedImage oriented = orient(decoded, orientation(original));
-            var output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+            var output = new BufferedImage(SIDE, SIDE, BufferedImage.TYPE_INT_RGB);
             try {
                 var graphics = output.createGraphics();
                 try {
-                    graphics.setColor(Color.WHITE); graphics.fillRect(0, 0, width, height);
+                    graphics.setColor(Color.WHITE); graphics.fillRect(0, 0, SIDE, SIDE);
                     graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-                    if (crop != null) graphics.drawImage(oriented, 0, 0, width, height,
-                            crop.x(), crop.y(), crop.x() + size, crop.y() + size, null);
-                    else graphics.drawImage(oriented, 0, 0, width, height, null);
+                    graphics.drawImage(oriented, 0, 0, SIDE, SIDE, x, y, x + size, y + size, null);
                 } finally { graphics.dispose(); }
                 var encoded = new ByteArrayOutputStream();
                 var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
@@ -89,7 +84,7 @@ public final class DistributionArtwork {
                     writer.write(null, new IIOImage(output, null, null), params);
                 } finally { writer.dispose(); }
                 if (encoded.size() > 15 * 1024 * 1024) throw invalid("处理后的封面过大，请更换图片。");
-                return new Binary(new Attachment("cover-" + width + "x" + height + ".jpg", "image/jpeg", width, height), encoded.toByteArray(), original);
+                return new Binary(new Attachment("cover-3000x3000.jpg", "image/jpeg", SIDE, SIDE), encoded.toByteArray(), original);
             } finally { decoded.flush(); if (oriented != decoded) oriented.flush(); output.flush(); }
         } catch (IOException error) { throw invalid("封面处理失败，请更换图片。"); }
     }
