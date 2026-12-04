@@ -8,6 +8,51 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GenerationSubmissionDrainTest {
+    @SuppressWarnings("unchecked")
+    private static java.util.concurrent.ScheduledThreadPoolExecutor submitPool(GenerationDispatcher runner) throws Exception {
+        var field = GenerationDispatcher.class.getDeclaredField("pools");
+        field.setAccessible(true);
+        return ((java.util.List<java.util.concurrent.ScheduledThreadPoolExecutor>) field.get(runner)).get(0);
+    }
+
+    @Test void fullBatchYieldsToAlreadyQueuedWork() throws Exception {
+        var first = new CountDownLatch(1); var release = new CountDownLatch(1);
+        var ninth = new CountDownLatch(1); var calls = new AtomicInteger();
+        var callsAtQueuedWork = new AtomicInteger(-1);
+        try (var runner = new GenerationDispatcher(Duration.ofSeconds(60), 1, 0, 0, phase -> {
+            int n = calls.incrementAndGet();
+            if (n == 1) {
+                first.countDown();
+                try { if (!release.await(3, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            if (n == 9) ninth.countDown();
+            return n < 9;
+        }, true)) {
+            runner.start(); assertTrue(first.await(3, TimeUnit.SECONDS));
+            submitPool(runner).execute(() -> callsAtQueuedWork.set(calls.get()));
+            release.countDown(); assertTrue(ninth.await(3, TimeUnit.SECONDS));
+        } finally { release.countDown(); }
+        assertEquals(8, callsAtQueuedWork.get());
+    }
+
+    @Test void shutdownDuringFirstCallPreventsAnotherClaim() throws Exception {
+        var first = new CountDownLatch(1); var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        try (var runner = new GenerationDispatcher(Duration.ofSeconds(60), 1, 0, 0, phase -> {
+            calls.incrementAndGet(); first.countDown();
+            try { if (!release.await(3, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout"); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            return true;
+        }, true)) {
+            runner.start(); assertTrue(first.await(3, TimeUnit.SECONDS));
+            var pool = submitPool(runner);
+            pool.shutdown(); // Same executor state set by close(), observed before releasing the active call.
+            release.countDown(); assertTrue(pool.awaitTermination(3, TimeUnit.SECONDS));
+        } finally { release.countDown(); }
+        assertEquals(1, calls.get());
+    }
+
     @Test void readySubmissionsContinueAcrossBatchesWithoutWaitingForScanInterval() throws Exception {
         var calls = new AtomicInteger();
         var completed = new CountDownLatch(24);
