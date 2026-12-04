@@ -324,31 +324,35 @@ describe('Discover editorial layout with real content', () => {
       if (tab === 'latest' && !query) return page(latest.slice(offset, offset + 24), !offset)
       return page([song(tab)])
     })
-    const wrapper = await open()
+    mocks.invite.mockResolvedValue({ enabled: true, admitted: true })
+    const wrapper = await open(true)
     expect(wrapper.findAll('#discover-featured .shelf-square li')).toHaveLength(7)
     expect(wrapper.findAll('#discover-latest .shelf-compact li')).toHaveLength(32)
-    expect(wrapper.findAll('.discover-shelf').slice(1, 4).map(section => section.attributes('id'))).toEqual([
-      'discover-latest', 'discover-vocal', 'discover-today',
+    expect(wrapper.findAll('.discover-shelf').slice(1, 5).map(section => section.attributes('id'))).toEqual([
+      'discover-summit', 'discover-latest', 'discover-vocal', 'discover-today',
     ])
     expect(wrapper.get('#discover-vocal .shelf-wide').text()).toContain('歌曲真人')
     expect(wrapper.get('#discover-featured header').text()).toContain('编辑精选')
     expect(wrapper.get('#discover-today header').text()).toContain('新发布优先，同日按发布当天播放量排序')
     const tiles = wrapper.findAll('.discover-playlist-tiles button')
-    expect(tiles.map(tile => tile.get('strong').text())).toEqual(['华语流行', '电子', '欧美流行', 'Hip-Hop&R&B', '圣诞'])
+    expect(wrapper.findAll('.discover-playlist-tiles li strong').map(title => title.text())).toEqual([
+      '纽约 AI 峰会', '欧美流行', 'Hip-Hop&R&B', '圣诞', '华语流行', '电子',
+    ])
+    expect(tiles.map(tile => tile.get('strong').text())).toEqual(['欧美流行', 'Hip-Hop&R&B', '圣诞', '华语流行', '电子'])
     expect(tiles.map(tile => tile.get('.discover-playlist-title > span').text())).toEqual([
-      '14 首作品', '12 首作品', '6 首作品', '6 首作品', '4 首作品',
+      '6 首作品', '6 首作品', '4 首作品', '14 首作品', '12 首作品',
     ])
     expect(tiles.map(tile => tile.get('img').attributes('src')?.split('/').at(-1))).toEqual([
-      'mandopop.webp', 'electronic.webp', 'global-pop.webp', 'house.webp', 'christmas.webp',
+      'global-pop.webp', 'house.webp', 'christmas.webp', 'mandopop.webp', 'electronic.webp',
     ])
-    await tiles[1]!.trigger('click')
+    await tiles[4]!.trigger('click')
     expect(wrapper.findAll('.test-playlist span').slice(-4).map(track => track.text())).toEqual([
       'Body Language', 'Into the Sun', 'One More Night', 'Gravity',
     ])
-    await tiles[3]!.trigger('click')
+    await tiles[1]!.trigger('click')
     expect(wrapper.findAll('.test-playlist span')).toHaveLength(6)
     expect(wrapper.get('.test-playlist').text()).toContain('WESTSIDE SUMMER')
-    await tiles[4]!.trigger('click')
+    await tiles[2]!.trigger('click')
     expect(wrapper.findAll('.test-playlist span').map(track => track.text())).toEqual([
       'Christmas Sky', 'Snow on the Floor', 'Navidad', 'Nochebuena en la Mesa',
     ])
@@ -391,8 +395,8 @@ describe('Discover editorial layout with real content', () => {
     const wrapper = await open()
     const tiles = wrapper.findAll('.discover-playlist-tiles button')
     expect(tiles).toHaveLength(5)
-    expect(tiles[4]!.get('strong').text()).toBe('圣诞')
-    await tiles[4]!.trigger('click')
+    expect(tiles[2]!.get('strong').text()).toBe('圣诞')
+    await tiles[2]!.trigger('click')
     expect(wrapper.get('.test-playlist').text()).toContain('圣诞')
     expect(wrapper.findAll('.test-playlist span')).toHaveLength(0)
   })
