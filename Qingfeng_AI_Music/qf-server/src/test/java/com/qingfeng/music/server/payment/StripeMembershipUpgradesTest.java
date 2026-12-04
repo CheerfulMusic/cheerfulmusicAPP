@@ -244,7 +244,10 @@ class StripeMembershipUpgradesTest {
         doThrow(new StripeCheckoutGateway.StripeRemoteException(0)).when(gateway).voidMembershipInvoice("in_upgrade");
         assertEquals("CANCEL_REQUESTED",upgrades.cancel("owner",id,period.invoice()).get("state"));
         assertEquals("owner",db.queryForObject("SELECT active_owner FROM stripe_membership_upgrade",String.class));
+        assertTrue(db.queryForObject("SELECT next_check FROM stripe_membership_upgrade",java.sql.Timestamp.class).toInstant().isAfter(Instant.now().plusSeconds(60)));
+        upgrades.reconcileDue();verify(gateway,times(1)).voidMembershipInvoice("in_upgrade");
         doAnswer(i->{voided=true;return invoice();}).when(gateway).voidMembershipInvoice("in_upgrade");
+        db.update("UPDATE stripe_membership_upgrade SET next_check=CURRENT_TIMESTAMP");
         upgrades.reconcileDue();assertEquals("CLOSED",db.queryForObject("SELECT state FROM stripe_membership_upgrade",String.class));
         assertEquals(1,providerWrites);assertEquals(0,ledger.balance("owner"));
     }

@@ -419,8 +419,14 @@ final class StripeMembershipUpgrades {
         try { return reconcileCancellation(requested); }
         catch(RuntimeException uncertain) {
             // The durable cancellation intent keeps the reservation; no new upgrade POST is issued.
-            return Map.of("state",CANCEL_REQUESTED);
+            return waitForCancellation(requested);
         }
+    }
+
+    private Map<String,Object> waitForCancellation(Upgrade u) {
+        db.update("UPDATE stripe_membership_upgrade SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=? AND state='CANCEL_REQUESTED'",
+            u.id,u.revision);
+        return Map.of("state",CANCEL_REQUESTED);
     }
 
     private JsonNode cancellationSubscription(Upgrade u) {
@@ -464,7 +470,7 @@ final class StripeMembershipUpgrades {
             }
             if(complete&&candidates.isEmpty()&&!u.created.plusSeconds(72000).isAfter(Instant.now())&&originalSubscription(u,sub))
                 return markRecovery(u,"CLOSED");
-            return Map.of("state",CANCEL_REQUESTED);
+            return waitForCancellation(u);
         }
         var invoice=gateway.membershipInvoice(u.invoice);live(invoice);require(matches(u,invoice));
         verifyLines(u.from,u.to,u.start,u.end,invoice.path("lines"));
@@ -486,7 +492,7 @@ final class StripeMembershipUpgrades {
         }
         if("void".equals(text(invoice,"status")) && invoice.path("amount_paid").asLong(-1)==0
             && originalSubscription(u,cancellationSubscription(u)))return markRecovery(u,"CLOSED");
-        return Map.of("state",CANCEL_REQUESTED);
+        return waitForCancellation(u);
     }
 
     StripeMemberships.Plan invoicedPlan(String attempt, String price) {
