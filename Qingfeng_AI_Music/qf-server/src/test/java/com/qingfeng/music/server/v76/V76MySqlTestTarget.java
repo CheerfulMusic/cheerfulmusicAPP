@@ -20,6 +20,7 @@ public final class V76MySqlTestTarget {
     public static final String RUN_ID = "20261204T045408Z-c530cbb0";
     public static final String DATADIR = "D:\\it_ai\\audits\\summit-c-20261204\\mysql\\20261204T045408Z-c530cbb0\\data";
     public static final List<String> SCHEMAS = List.of("qf_summit_2026120401", "qf_summit_2026120402");
+    public static final String CORE_TABLE_INVENTORY_SHA256 = "8f9bcb5de87ca0049c1ef6246a9da59fe8e54ef0001289f1d337f66f2a70046c";
     private static final String JDBC_PREFIX = "jdbc:mysql://127.0.0.1:" + MYSQL_PORT + "/";
     private static final String JDBC_SUFFIX = "?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true";
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -34,7 +35,8 @@ public final class V76MySqlTestTarget {
             default -> throw new IllegalArgumentException("Unknown V76 schema kind");
         };
         requireKnownSchema(schema);
-        requireCreatedReceipt();
+        try { requireCreatedReceipt(); }
+        catch (IOException e) { throw new IllegalStateException("Unable to verify same-run SCHEMA-CREATED receipt", e); }
         verifyActivatedReceipt(schema, requiredProperty("qf.v76.activated-sha256-" + schemaKind));
         verifyServer(schema);
 
@@ -123,6 +125,7 @@ public final class V76MySqlTestTarget {
                     || !"127.0.0.1".equals(text(receipt, "bindAddress"))
                     || number(receipt, "flywayVersion") != 76
                     || !"PASS".equals(text(receipt, "flywayValidation"))
+                    || !CORE_TABLE_INVENTORY_SHA256.equals(text(receipt, "coreTableInventorySha256"))
                     || !receipt.path("businessTablesEmptyBeforeAndAfter").asBoolean(false)
                     || !receipt.path("writerActivated").asBoolean(false))
                 throw new IllegalStateException("Schema activation receipt does not match the requested target");

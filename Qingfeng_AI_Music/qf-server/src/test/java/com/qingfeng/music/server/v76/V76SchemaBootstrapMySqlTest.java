@@ -11,6 +11,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,131 @@ import static org.junit.jupiter.api.Assertions.*;
 class V76SchemaBootstrapMySqlTest {
     private static final String MIGRATIONS = "classpath:db/migration";
     private static final Path RECEIPT_DIR = Path.of("D:/it_ai/audits/summit-c-20261204/v76-writer-gate-plan");
+    private static final Set<String> CORE_TABLE_NAMES = Set.of(
+            "agent_admission_lock",
+            "agent_chat_allowance",
+            "agent_conversation",
+            "agent_conversation_state",
+            "agent_message",
+            "agent_request_admission",
+            "agent_semantic_index_job",
+            "ai_capacity_job",
+            "ai_capacity_model_usage",
+            "ai_capacity_slot",
+            "artist_profile",
+            "artist_song_release",
+            "avatar_generation_task",
+            "cover_asset",
+            "cover_edit_task",
+            "creation_quote",
+            "creation_quote_use",
+            "creator",
+            "creator_authing_identity",
+            "creator_avatar",
+            "creator_google_identity",
+            "creator_oidc_identity",
+            "creator_phone_binding",
+            "creator_session",
+            "credit_account",
+            "credit_consumption",
+            "credit_ledger",
+            "credit_lock",
+            "daily_quota",
+            "discover_daily_play",
+            "discover_song_comment",
+            "discover_song_description",
+            "discover_song_like",
+            "discover_vocal_approval",
+            "flyway_schema_history",
+            "generation_attempt",
+            "generation_audio_candidates",
+            "generation_audio_reference",
+            "generation_audio_source",
+            "generation_music_preferences",
+            "generation_task",
+            "generation_worker_lock",
+            "gift_daily_budget",
+            "hot_song_metric",
+            "hot_song_reaction",
+            "image_moderation",
+            "lyric_creative_plan",
+            "lyric_revision",
+            "lyrics_composition_request",
+            "lyrics_preparation_candidate",
+            "lyrics_preparation_control",
+            "lyrics_preparation_job",
+            "media_asset",
+            "media_lyrics_timeline",
+            "membership_gift",
+            "membership_pack_carry",
+            "membership_pack_payment",
+            "membership_period",
+            "membership_subscription",
+            "model_usage_lock",
+            "model_usage_reservation",
+            "music_listening_feedback",
+            "music_video_project",
+            "music_video_shot",
+            "music_work",
+            "ops_user_entitlement_operation",
+            "p0_credit_allocation",
+            "p0_credit_batch",
+            "p0_credit_cutover_state",
+            "p0_credit_dispute",
+            "p0_credit_financial_audit",
+            "p0_credit_native_identity",
+            "p0_credit_payment_binding",
+            "p0_credit_recovery",
+            "p0_credit_recovery_approval",
+            "p0_credit_recovery_audit",
+            "p0_credit_refund",
+            "p0_credit_refund_return",
+            "p0_credit_refund_terminal",
+            "p0_credit_return",
+            "p0_credit_writer_policy",
+            "p0_legacy_debit_mapping",
+            "p0_stripe_dispute_proof",
+            "payment_inbox_attempt",
+            "payment_inbox_review",
+            "payment_order",
+            "payment_reconciliation_cursor",
+            "payment_risk_case",
+            "payment_risk_event",
+            "payment_risk_review",
+            "payment_webhook_inbox",
+            "quick_creation",
+            "referral_pending",
+            "rewrite_admission_lock",
+            "rewrite_consumption",
+            "section_edit",
+            "share_link",
+            "shared_download_entitlement",
+            "site_event",
+            "stripe_membership_checkout",
+            "stripe_membership_payment",
+            "stripe_membership_payment_review",
+            "stripe_membership_upgrade",
+            "summit_cover_attempt",
+            "summit_cover_gate",
+            "summit_creator_certificate",
+            "summit_lyric_call",
+            "summit_lyric_run",
+            "summit_participant",
+            "summit_pending_check_in",
+            "summit_reward",
+            "summit_reward_campaign",
+            "summit_reward_code",
+            "summit_reward_staff_limit",
+            "summit_text_gate",
+            "summit_work",
+            "task_event_outbox",
+            "text_moderation",
+            "wechat_card_binding",
+            "wechat_card_delivery",
+            "welcome_dialog_receipt",
+            "work_audio_selection",
+            "work_cover",
+            "work_music_preferences");
     private static final Map<String, Long> MIGRATION_ROWS = Map.ofEntries(
             Map.entry("flyway_schema_history", 76L),
             Map.entry("model_usage_lock", 4L),
@@ -74,7 +200,8 @@ class V76SchemaBootstrapMySqlTest {
         CreditSchemaReadiness.requireInstalled(jdbc);
 
         Map<String, Long> beforeCounts = tableCounts(jdbc, schema);
-        assertEquals(153, beforeCounts.size(), "V76 base-table inventory changed; review the allowlist before activation");
+        assertEquals(124, beforeCounts.size(), "core V1..V76 migration table inventory changed; review before activation");
+        assertEquals(CORE_TABLE_NAMES, beforeCounts.keySet(), "base-table set must exactly match fixed core V1..V76 migrations and Flyway history");
         assertMigrationHistory(jdbc);
         assertMigrationSeedSemantics(jdbc);
         assertExpectedCountsAndEmptyBusinessData(beforeCounts);
@@ -107,6 +234,7 @@ class V76SchemaBootstrapMySqlTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_capacity_slot WHERE job_id IS NOT NULL", Integer.class));
         assertEquals(6, jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT lane,purpose FROM ai_capacity_slot GROUP BY lane,purpose) seed_groups", Integer.class));
         assertEquals(118, jdbc.queryForObject("SELECT capacity FROM summit_reward_campaign WHERE id='new-york-2026'", Integer.class));
+        assertEquals(110, jdbc.queryForObject("SELECT voucher_capacity FROM summit_reward_campaign WHERE id='new-york-2026'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT issued FROM summit_reward_campaign WHERE id='new-york-2026'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM summit_creator_certificate", Integer.class));
         List<Map<String, Object>> capacityGroups = jdbc.queryForList("SELECT lane,purpose,COUNT(*) slot_count,COUNT(job_id) assigned_count FROM ai_capacity_slot GROUP BY lane,purpose");
@@ -191,6 +319,7 @@ class V76SchemaBootstrapMySqlTest {
         receipt.put("datadir", V76MySqlTestTarget.DATADIR);
         receipt.put("flywayVersion", 76);
         receipt.put("flywayValidation", "PASS");
+        receipt.put("coreTableInventorySha256", V76MySqlTestTarget.CORE_TABLE_INVENTORY_SHA256);
         receipt.put("migrationTableRowCounts", beforeCounts);
         receipt.put("postActivationTableRowCounts", afterCounts);
         receipt.put("businessTablesEmptyBeforeAndAfter", true);
