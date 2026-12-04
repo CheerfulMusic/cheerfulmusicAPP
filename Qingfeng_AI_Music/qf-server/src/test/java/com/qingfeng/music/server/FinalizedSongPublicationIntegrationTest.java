@@ -8,28 +8,39 @@ import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.media.application.MediaService;
 import com.qingfeng.music.server.artist.ArtistProfileService;
 import com.qingfeng.music.server.artist.FinalizedSongPublication;
+import com.qingfeng.music.server.download.MusicMembershipAccess;
 import com.qingfeng.music.server.moderation.ImageModerationGateway;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Kind;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Result;
 import com.qingfeng.music.server.moderation.ImageModerationGateway.Status;
 import com.qingfeng.music.server.moderation.ImageModerationWorkflow;
+import com.qingfeng.music.server.security.CreatorPrincipal;
+import com.qingfeng.music.server.web.app.ShareController;
 import com.qingfeng.music.work.api.WorkApi;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.time.Duration;
 import java.util.UUID;
 import javax.imageio.ImageIO;
+import javax.sound.sampled.AudioFileFormat;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioInputStream;
+import javax.sound.sampled.AudioSystem;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -54,6 +65,8 @@ class FinalizedSongPublicationIntegrationTest {
     @Autowired ArtistProfileService artists;
     @Autowired ImageModerationWorkflow images;
     @Autowired FinalizedSongPublication publications;
+    @Autowired MusicMembershipAccess membership;
+    @Autowired ShareController shares;
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean CoverApi covers;
     @Autowired JdbcTemplate db;
 
@@ -186,6 +199,56 @@ class FinalizedSongPublicationIntegrationTest {
         assertEquals(asset.id(), release.assetId());
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "QF_TEST_SHARE_FFMPEG", matches = ".+")
+    @Sql(scripts = {"/db/migration/V54__song_share_statistics.sql", "/db/optional/public_song_listening.sql"})
+    void nonmemberCanGeneratePreviewAndDownloadSoundCover() throws Exception {
+        var song = song();
+        db.update("DELETE FROM membership_period WHERE owner_id=?", song.owner());
+        assertTrue(membership.enabled());
+        assertFalse(membership.allowsMemberActions(song.owner()));
+        byte[] samples = new byte[16_000];
+        var wave = new ByteArrayOutputStream();
+        try (var audio = new AudioInputStream(new ByteArrayInputStream(samples), new AudioFormat(8000, 16, 1, true, false),
+                samples.length / 2)) {
+            AudioSystem.write(audio, AudioFileFormat.Type.WAVE, wave);
+        }
+        var asset = recording(song, wave.toByteArray());
+        var owner = new CreatorPrincipal(song.owner());
+        String work = song.work().id();
+        publications.finalizePrivately(song.owner(), work, asset.id(), asset.versionNumber(), song.work().version(), "Test title");
+        assertNotNull(shares.create(owner, work, new ShareController.Request(song.revision(), asset.id(), null, true)).songId());
+
+        var video = shares.createVideo(owner, work, asset.id(), new ShareController.VideoRequest(0, null));
+        assertTimeoutPreemptively(Duration.ofSeconds(25), () -> {
+            while (true) {
+                var status = shares.videoStatus(owner, work, asset.id(), video.id()).getBody();
+                assertNotNull(status);
+                if ("READY".equals(status.state())) return;
+                assertEquals("PENDING", status.state());
+                Thread.sleep(100);
+            }
+        });
+        var preview = shares.videoFile(owner, work, asset.id(), video.id(), false, false, "bytes=0-15");
+        assertEquals(HttpStatus.PARTIAL_CONTENT, preview.getStatusCode());
+        assertEquals("video/mp4", preview.getHeaders().getContentType().toString());
+        var download = shares.videoFile(owner, work, asset.id(), video.id(), false, true, null);
+        assertEquals(HttpStatus.OK, download.getStatusCode());
+        assertEquals("attachment", download.getHeaders().getContentDisposition().getType());
+        assertTrue(download.getHeaders().getContentLength() > 0);
+        assertNotNull(download.getBody());
+        try (var data = download.getBody().getInputStream()) {
+            var header = data.readNBytes(8);
+            assertEquals(8, header.length);
+            assertEquals("ftyp", new String(header, 4, 4, java.nio.charset.StandardCharsets.US_ASCII));
+        }
+        var audioDownload = shares.videoFile(owner, work, asset.id(), video.id(), true, true, null);
+        assertEquals("audio/mp4", audioDownload.getHeaders().getContentType().toString());
+        shares.revokeVersion(owner, work, asset.id());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> shares.videoFile(owner, work, asset.id(), video.id(), false, false, null)).getStatusCode());
+    }
+
     private Song song() {
         String owner = identity.create().creatorId();
         db.update("INSERT INTO membership_period(owner_id,starts_at,ends_at) VALUES(?,CURRENT_TIMESTAMP,DATEADD(DAY,1,CURRENT_TIMESTAMP))", owner);
@@ -200,8 +263,12 @@ class FinalizedSongPublicationIntegrationTest {
     }
 
     private com.qingfeng.music.media.api.MediaApi.Asset recording(Song song) throws Exception {
+        return recording(song, new GiftWorkflowIntegrationTest().wav());
+    }
+
+    private com.qingfeng.music.media.api.MediaApi.Asset recording(Song song, byte[] audio) throws Exception {
         var task = generation.submit(song.owner(), song.work().id(), song.revision(), UUID.randomUUID().toString());
-        var id = media.store(task.id(), task.workId(), new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+        var id = media.store(task.id(), task.workId(), new ByteArrayInputStream(audio));
         db.update("UPDATE generation_task SET status='SUCCEEDED',asset_id=? WHERE id=?", id, task.id());
         return media.get(song.owner(), song.work().id(), id);
     }
