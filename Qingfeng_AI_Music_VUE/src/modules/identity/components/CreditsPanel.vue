@@ -8,6 +8,7 @@ import { t, locale } from '../../../shared/i18n'
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import MembershipBills from './MembershipBills.vue'
+import WeChatQuoteDialog, { type WeChatPayment } from './WeChatQuoteDialog.vue'
 import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { canCapturePaypal, paypalReturn } from '../model/paypal-return'
 import { isPendingOrder, mergeOrderHistory, orderAmount, orderMatchesFilter, trustedCheckoutUrl, type Order, type Provider } from '../model/order-history'
@@ -29,6 +30,7 @@ const credits = ref<Credits>(), loading = ref(true), busy = ref(false), error = 
 const historyUnavailable = ref(false)
 const orderNotice = ref('')
 const recentOrders = ref<Order[]>([])
+const wechatDialog = ref<InstanceType<typeof WeChatQuoteDialog>>()
 const historyPages = ref<Record<Provider,number>>({airwallex:0,paypal:0,stripe:0})
 const moreHistory = ref<Record<Provider,boolean>>({airwallex:false,paypal:false,stripe:false})
 const loadingMore = ref(false), billsRefresh = ref(0)
@@ -241,7 +243,7 @@ async function resumeStripe(order: Order) {
   if (!creatorId) return
   busy.value = true; error.value = ''; orderNotice.value = ''
   try {
-    const result = await requestJson<Pick<Order, 'orderId' | 'status'> & {checkoutUrl?:string}>(`app/stripe/orders/${encodeURIComponent(order.orderId)}/resume`, 'POST', undefined, 60000)
+    const result = await requestJson<Pick<Order, 'orderId' | 'status'> & WeChatPayment>(`app/stripe/orders/${encodeURIComponent(order.orderId)}/resume`, 'POST', undefined, 60000)
     if (creatorId !== currentCreatorId() || result.orderId !== order.orderId) throw new Error('Identity or order changed')
     if (result.status === 'PAID' || result.status === 'CANCELLED' || result.status === 'FAILED') {
       if (result.status === 'PAID') announceCreditsChanged()
@@ -252,6 +254,7 @@ async function resumeStripe(order: Order) {
       }
       return
     }
+    if (result.wechatQrData) { await wechatDialog.value?.showPayment(result); return }
     if (result.checkoutUrl) { window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe')); return }
     if (isPendingOrder(result.status)) orderNotice.value = '原订单仍在核对中，请勿重复付款。'
   } catch {
@@ -335,6 +338,7 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
 })
 </script>
 <template>
+  <WeChatQuoteDialog ref="wechatDialog" @refresh="load()" />
   <section :id="balanceOnly ? undefined : 'payment-orders'" :class="ordersOnly ? 'order-page' : ['credits-section', { 'balance-only': balanceOnly }]" :aria-label="t(ordersOnly ? '我的订单' : '创作积分')">
     <header v-if="ordersOnly" class="order-heading">
       <h1>{{ t('我的订单') }}</h1>

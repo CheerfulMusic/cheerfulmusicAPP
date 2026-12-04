@@ -142,6 +142,8 @@ class PayPalMembershipsTest {
         doThrow(new IllegalStateException("unconfirmed")).when(gateway).cancelMembership("I-MEMBER");
         assertFalse(service.cancel(owner,reference));
         assertEquals("cancel_requested",service.status(owner).get("status"));
+        assertEquals("PAYPAL_APPROVAL_PENDING",service.status(owner).get("cancellationReason"));
+        verify(gateway,never()).cancelMembership("I-MEMBER");
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_checkout WHERE active_owner='owner'",Integer.class));
     }
     @Test void renewalCreatesANewPaidPeriodWithoutCarryingExpiredCreditsOrGrantingOnFailedRenewal() {

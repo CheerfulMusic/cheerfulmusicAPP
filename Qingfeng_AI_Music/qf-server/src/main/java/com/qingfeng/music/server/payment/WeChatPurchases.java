@@ -163,6 +163,12 @@ final class WeChatPurchases {
         return reserve(principal,quoteId,row->{});
     }
     String reserve(CreatorPrincipal principal,String quoteId,java.util.function.Consumer<Map<String,Object>> recovery) {
+        return reserve(principal,quoteId,recovery,false);
+    }
+    String reserveQr(CreatorPrincipal principal,String quoteId,java.util.function.Consumer<Map<String,Object>> recovery) {
+        return reserve(principal,quoteId,recovery,true);
+    }
+    private String reserve(CreatorPrincipal principal,String quoteId,java.util.function.Consumer<Map<String,Object>> recovery,boolean qr) {
         String owner=owner(principal);
         require(available(),"微信付款尚未开放");
         gateway.verifyNewPurchase("wechat_pay","CNY");
@@ -194,7 +200,17 @@ final class WeChatPurchases {
                 fields.put("success_url",membershipReturn(fields.get("success_url"),"return"));
                 fields.put("cancel_url",membershipReturn(fields.get("cancel_url"),"cancel"));
             }
-            new StripeCheckoutRequests(db,gateway).save(StripeCheckoutRequests.PACK,quoteId,fields);
+            if(qr) {
+                var nativeFields=new LinkedHashMap<String,String>();
+                nativeFields.put("client_reference_id",quoteId);
+                nativeFields.put("qr_deadline",Long.toString(((Timestamp)q.get("expires_at")).toInstant().getEpochSecond()));
+                nativeFields.put("amount",q.get("cny_minor").toString());nativeFields.put("currency","cny");
+                nativeFields.put("payment_method_types[0]","wechat_pay");nativeFields.put("payment_method_data[type]","wechat_pay");
+                nativeFields.put("payment_method_options[wechat_pay][client]","web");nativeFields.put("confirm","true");
+                nativeFields.put("metadata[qf_recharge_wechat_qr]",quoteId);nativeFields.put("metadata[order_id]",quoteId);
+                nativeFields.put("metadata[member_pack_period]",(String)q.get("period_ref"));
+                new StripeCheckoutRequests(db,gateway).save(StripeCheckoutRequests.WECHAT_QR,quoteId,nativeFields);
+            } else new StripeCheckoutRequests(db,gateway).save(StripeCheckoutRequests.PACK,quoteId,fields);
             recovery.accept(db.queryForMap("SELECT * FROM payment_order WHERE id=?",quoteId));
             return quoteId;
         });
@@ -246,7 +262,7 @@ final class WeChatPurchases {
             && Objects.equals(order.get("package_id"),q.get("sku"))
             && ((Number)order.get("credits")).longValue()==((Number)q.get("credits")).longValue()
             && Objects.equals(q.get("period_ref"),session.path("metadata").path("member_pack_period").asString())
-            && session.path("livemode").isBoolean() && session.path("amount_total").isIntegralNumber()
+            && session.path("livemode").isBoolean() && session.path("payment_intent".equals(session.path("object").asString(""))?"amount":"amount_total").isIntegralNumber()
             && session.path("payment_method_types").isArray() && session.path("payment_method_types").size()==1
             && "wechat_pay".equals(session.path("payment_method_types").get(0).asString()),"微信付款快照不匹配");
     }

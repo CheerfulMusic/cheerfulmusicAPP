@@ -78,6 +78,8 @@ final class PayPalMemberships {
             result.put("canStop",!a.cancelling && Set.of("ACTIVE","SUSPENDED","APPROVED").contains(a.state));
             if(Set.of("CREATING","APPROVAL_PENDING").contains(a.state)||a.cancelling)result.put("pendingCheckoutId",a.id);
             result.put("needsReview","MANUAL".equals(a.state));
+            if(a.cancelling && Set.of("APPROVAL_PENDING","APPROVED").contains(a.state))
+                result.put("cancellationReason","PAYPAL_APPROVAL_PENDING");
         }
         periods().active(owner).filter(p->p.subscription().startsWith(scope())).ifPresent(p->{
             result.put("paidUntil",p.end().toString());result.put("plan",p.plan());result.put("paymentMethod","paypal");
@@ -146,7 +148,8 @@ final class PayPalMemberships {
             return reconcile(rows("id=?",a.id).get(0));
         }
         JsonNode sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
-        if(a.cancelling&&!Set.of("CANCELLED","EXPIRED").contains(text(sub,"status"))) {
+        // PayPal only permits cancel on ACTIVE/SUSPENDED. Never claim that an unapproved link is revoked.
+        if(a.cancelling&&Set.of("ACTIVE","SUSPENDED").contains(text(sub,"status"))) {
             gateway.cancelMembership(a.subscription);sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
         }
         JsonNode finalSub=sub;

@@ -348,10 +348,11 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
   busy.value=true; error.value=''; recoveryMessage.value=''
   try {
     const path=`app/stripe/orders/${encodeURIComponent(order.orderId)}`
-    const result=await requestJson<{orderId:string;status?:OrderStatus;checkoutUrl?:string}>(action==='check'?path:`${path}/${action}`,action==='check'?'GET':'POST',undefined,30000)
+    const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(action==='check'?path:`${path}/${action}`,action==='check'?'GET':'POST',undefined,30000)
     assertOwner(owner)
     if (result.orderId!==order.orderId) throw new Error('Payment order changed')
     const terminal=result.status==='PAID' || result.status==='CANCELLED' || result.status==='FAILED'
+    if (action==='resume' && result.wechatQrData && !terminal) { await wechatDialog.value?.showPayment(result); return }
     if (action==='resume' && result.checkoutUrl && !terminal) {
       const url=trustedCheckoutUrl(result.checkoutUrl,'stripe')
       rememberOrder(owner,order.orderId,'stripe')

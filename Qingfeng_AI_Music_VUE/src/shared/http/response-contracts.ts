@@ -214,7 +214,8 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/wechat/quote')return method==='POST'&&obj(value)&&text(value.quoteId)&&['MONTH','TOPUP','UPGRADE'].includes(String(value.kind))
   &&['usdMinor','cnyMinor','credits'].every(k=>Number.isSafeInteger(value[k])&&Number(value[k])>0)
   &&num(value.exchangeRate)&&Number(value.exchangeRate)>0&&text(value.rateAt)&&text(value.expiresAt)&&value.rateSource==='https://www.exchangerate-api.com'
- if(path==='app/wechat/checkout')return method==='POST'&&obj(value)&&text(value.orderId)&&(text(value.checkoutUrl)||value.status==='PAID')
+ if(path==='app/wechat/checkout')return method==='POST'&&obj(value)&&text(value.orderId)&&(text(value.checkoutUrl)||value.status==='PAID'
+   ||paymentOrder(value)&&(value.wechatQrData===undefined||value.status==='PENDING'&&text(value.wechatQrData)&&String(value.wechatQrData).length<=2048&&text(value.qrExpiresAt)&&Number.isFinite(Date.parse(String(value.qrExpiresAt)))))
  if(path==='app/stripe/membership/upgrade/quote') {
   if(method!=='POST'||!obj(value)||!Number.isSafeInteger(value.amountMinor)||!Number.isSafeInteger(value.baseAmountMinor)||Number(value.amountMinor)<=0||Number(value.baseAmountMinor)<=0)return false
   if(value.taxIncluded===true)return value.amountMinor===value.baseAmountMinor

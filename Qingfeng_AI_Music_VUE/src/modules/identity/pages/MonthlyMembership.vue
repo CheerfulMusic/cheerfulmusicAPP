@@ -19,6 +19,7 @@ interface Membership {
   annualPaymentMethods?: MethodOption[]
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   needsReview?: boolean
+  cancellationReason?: string
   pricing?: PricingStatus; annualPricing?: PricingStatus
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
   upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; needsReview?: boolean; pendingOffer?: UpgradeOffer; pendingUpgradeId?: string; legacyPending?: boolean; cancelling?: boolean}
@@ -30,6 +31,7 @@ const info = ref<Membership>()
 const busy = ref(false)
 const error = ref(false)
 const cancelled = ref(false)
+const cancellationMessage = ref('')
 const loading = ref(true)
 const statusConfirmed = ref(false)
 const billing = ref<'month' | 'year'>('month')
@@ -254,11 +256,19 @@ async function cancelCheckout() {
   busy.value = true
   cancelled.value = false
   error.value = false
+  cancellationMessage.value = ''
   try {
     const result = await requestJson<{cancelled: boolean; membership: Membership}>(
       `app/${info.value?.provider==='paypal'?'paypal':'stripe'}/membership/checkout/${encodeURIComponent(id)}/cancel`, 'POST', undefined, 30000)
     updateMembership(result.membership)
     cancelled.value = result.cancelled
+    if (!result.cancelled) cancellationMessage.value = result.membership.cancellationReason === 'PAYPAL_APPROVAL_PENDING'
+      ? (en.value ? 'PayPal has not received buyer approval and does not allow cancellation in this state. Do not approve the old link. Contact support with the order ID to close it with PayPal; we will keep checking the original order.' : 'PayPal 订单尚未授权，渠道暂不允许取消。请勿批准旧付款链接；请携订单号联系客服在 PayPal 侧核销，本站会继续核对原单。')
+      : result.membership.pendingCheckoutId
+      ? (en.value ? 'Cancellation is recorded, but the payment provider has not confirmed it yet. Retry this check; do not place another order.' : '取消请求已记录，支付渠道尚未确认。请稍后再点核对，勿重复下单。')
+      : result.membership.paidUntil || ['active','processing'].includes(result.membership.status ?? '')
+        ? (en.value ? 'Payment or an active subscription was found. Paid benefits were retained; this did not cancel renewal.' : '检测到付款或已生效订阅，已保留原有权益；本次没有关闭自动续费。')
+        : (en.value ? 'The result needs verification. Refresh or contact support with the original order ID.' : '结果仍需核对，请刷新或携原订单号联系客服。')
   } catch { await refresh(); error.value = true }
   finally { busy.value = false }
 }
@@ -282,7 +292,8 @@ async function wechatOrder(action: 'resume' | 'cancel') {
   if(busy.value || !info.value?.wechatPendingOrderId) return
   busy.value=true
   try {
-    const result=await requestJson<{checkoutUrl?:string}>(`app/stripe/orders/${encodeURIComponent(info.value.wechatPendingOrderId)}/${action}`,'POST',undefined,30000)
+    const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(`app/stripe/orders/${encodeURIComponent(info.value.wechatPendingOrderId)}/${action}`,'POST',undefined,30000)
+    if(action==='resume' && result.wechatQrData) { await wechatDialog.value?.showPayment(result); return }
     if(action==='resume' && result.checkoutUrl) window.location.assign(trustedCheckoutUrl(result.checkoutUrl,'stripe'))
     else await refresh()
   } catch { await refresh(); error.value=true }
@@ -293,6 +304,7 @@ onMounted(refresh)
 
 <template>
   <section class="membership" :aria-label="en ? 'Membership plans' : '会员方案'" :aria-busy="loading">
+    <p v-if="cancellationMessage" role="status" data-testid="membership-cancellation-message">{{ cancellationMessage }}</p>
     <WeChatQuoteDialog ref="wechatDialog" @refresh="refresh" />
     <p v-if="loading" class="membership-loading" role="status">{{ en ? 'Loading membership plans…' : '正在读取会员方案…' }}</p>
     <div v-if="info?.plan || info?.paidUntil" class="membership-current">
@@ -317,6 +329,7 @@ onMounted(refresh)
     <p v-if="info?.wechatNextPeriod">{{ en ? 'The next month is paid and will start when the current period ends. Paid through ' : '下期月卡已付款，将于当前周期结束后生效。已购有效期至 ' }}{{ new Date(info.wechatNextPeriod).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
     <div v-if="info?.wechatPendingOrderId" class="membership-actions"><button type="button" :disabled="busy" @click="wechatOrder('resume')">{{ en ? 'Continue WeChat payment' : '继续微信付款' }}</button><button type="button" :disabled="busy" @click="wechatOrder('cancel')">{{ en ? 'Cancel unpaid order' : '取消微信待付订单' }}</button></div>
     <p v-if="info?.needsReview || info?.upgrade?.needsReview" role="status">{{ en ? 'This payment needs a manual check. Existing paid benefits remain available. Please contact support; do not pay again.' : '该笔付款需要人工核对，已验款的当期权益仍可使用。请联系客服核对，请勿重复付款。' }}</p>
+    <p v-if="info?.cancellationReason==='PAYPAL_APPROVAL_PENDING' && !cancellationMessage" role="status">{{ en ? 'The unapproved PayPal order cannot be cancelled through its API yet. Do not approve the old link. Contact support with the order ID; the original order remains under review.' : '该 PayPal 订单尚未授权，渠道暂不允许取消。请勿批准旧链接；请携订单号联系客服核销，原单仍在核对。' }}</p>
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking your payment.' : '正在核对付款结果。' }}</p>
     <p v-if="cancelled" role="status">{{ en ? 'This unpaid order has been cancelled.' : '该笔待付款订单已取消。' }}</p>
     <template v-if="canSubscribe">

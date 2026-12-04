@@ -22,6 +22,9 @@ public class StripePaymentController {
         var paypal=paypalMemberships==null?Map.<String,Object>of():paypalMemberships.status(creator);
         boolean selected=paypal.containsKey("status")||paypal.containsKey("paidUntil");
         var result=new java.util.LinkedHashMap<String,Object>(selected?paypal:stripe);
+        // Stripe purchase readiness is independent of the currently selected subscription provider.
+        for(String key:java.util.List.of("pricing","annualPricing"))
+            if(stripe.containsKey(key))result.put(key,stripe.get(key));
         result.put("provider",selected?"paypal":"stripe");
         result.put("available",Boolean.TRUE.equals(stripe.get("available"))||Boolean.TRUE.equals(paypal.get("available")));
         var options=new java.util.ArrayList<Map<String,Object>>();
@@ -100,7 +103,7 @@ public class StripePaymentController {
     @PostMapping("/api/app/stripe/membership/checkout/{id}/cancel")
     public Map<String,Object> cancelCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id) {
         boolean cancelled=memberships.cancelCheckout(creator,id);
-        return Map.of("cancelled",cancelled,"membership",memberships.status(creator,payments.membershipSalesAllowed(creator)));
+        return Map.of("cancelled",cancelled,"membership",membership(creator));
     }
 
     @PostMapping("/api/app/stripe/membership/payment-page")
