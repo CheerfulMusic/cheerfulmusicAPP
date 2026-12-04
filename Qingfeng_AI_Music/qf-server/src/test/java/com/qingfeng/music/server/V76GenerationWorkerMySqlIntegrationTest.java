@@ -17,6 +17,6 @@ class V76GenerationWorkerMySqlIntegrationTest extends GenerationWorkerMySqlInteg
 
     @DynamicPropertySource
     static void v76Target(DynamicPropertyRegistry registry) {
-        V76MySqlTestTarget.registerWriterProperties(registry, "execution");
+        V76MySqlTestTarget.registerWriterProperties(registry, "execution-worker");
     }
 }

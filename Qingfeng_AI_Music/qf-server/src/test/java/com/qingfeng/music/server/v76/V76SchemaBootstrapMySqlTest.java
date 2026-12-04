@@ -29,7 +29,6 @@ import static org.junit.jupiter.api.Assertions.*;
 class V76SchemaBootstrapMySqlTest {
     private static final String MIGRATIONS = "classpath:db/migration";
     private static final String OPTIONAL_ANNOTATION_SQL = "db/optional/audio_version_annotations.sql";
-    private static final Path RECEIPT_DIR = Path.of("D:/it_ai/audits/summit-c-20261204/v76-writer-gate-plan");
     private static final Set<String> CORE_TABLE_NAMES = Set.of(
             "agent_admission_lock",
             "agent_chat_allowance",
@@ -170,23 +169,25 @@ class V76SchemaBootstrapMySqlTest {
     @Test
     void migrateAndActivateExactlyOneExplicitlyCreatedEmptySchema() throws Exception {
         V76MySqlTestTarget.requireBootstrapOptIn();
+        var target = V76MySqlTestTarget.descriptor();
         var createdReceipt = V76MySqlTestTarget.requireCreatedReceipt();
-        String schema = required("qf.v76.schema");
-        assertTrue(V76MySqlTestTarget.SCHEMAS.contains(schema), "schema must be in this run's exact allowlist");
-        String createdSha = required("qf.v76.schema-created-sha256");
-        assertEquals(createdSha, sha(Files.readAllBytes(Path.of(required("qf.v76.schema-created-file")))));
-        String candidateCommit = required("qf.v76.candidate-commit");
+        String schema = V76MySqlTestTarget.bootstrapSchema();
+        assertTrue(target.schemas().contains(schema), "schema must be in this run's exact allowlist");
+        String createdSha = V76MySqlTestTarget.createdReceiptSha256();
+        assertEquals(createdSha, sha(Files.readAllBytes(target.createdReceiptPath())));
+        String candidateCommit = target.candidateCommit();
         assertEquals(candidateCommit, createdReceipt.path("candidateCommit").asText());
 
+        var bootstrap = V76MySqlTestTarget.bootstrapCredentials();
         String url = V76MySqlTestTarget.jdbcUrl(schema);
-        verifyIdentity(url, schema);
-        try (Connection connection = DriverManager.getConnection(url, "root", "")) {
+        V76MySqlTestTarget.verifyBootstrapServer(schema);
+        try (Connection connection = DriverManager.getConnection(url, bootstrap.username(), bootstrap.password())) {
             assertEquals(0, baseTableCount(connection, schema), "SCHEMA-CREATED must still be empty before Flyway");
             assertEquals(0, viewCount(connection, schema), "fresh schema must not contain pre-existing views");
         }
 
         Flyway flyway = Flyway.configure()
-                .dataSource(url, "root", "")
+                .dataSource(url, bootstrap.username(), bootstrap.password())
                 .schemas(schema)
                 .defaultSchema(schema)
                 .locations(MIGRATIONS)
@@ -196,12 +197,12 @@ class V76SchemaBootstrapMySqlTest {
         assertEquals(76, migrated.migrationsExecuted, "must execute the complete versioned schema through V76");
         flyway.validate();
 
-        DriverManagerDataSource source = new DriverManagerDataSource(url, "root", "");
+        DriverManagerDataSource source = new DriverManagerDataSource(url, bootstrap.username(), bootstrap.password());
         source.setDriverClassName("com.mysql.cj.jdbc.Driver");
         JdbcTemplate jdbc = new JdbcTemplate(source);
         assertEquals(schema, jdbc.queryForObject("SELECT DATABASE()", String.class));
-        assertEquals(V76MySqlTestTarget.MYSQL_UUID, jdbc.queryForObject("SELECT @@server_uuid", String.class));
-        assertEquals(V76MySqlTestTarget.MYSQL_PORT, jdbc.queryForObject("SELECT @@port", Integer.class));
+        assertEquals(target.mysqlUuid(), jdbc.queryForObject("SELECT @@server_uuid", String.class));
+        assertEquals(target.mysqlPort(), jdbc.queryForObject("SELECT @@port", Integer.class));
         CreditSchemaReadiness.requireInstalled(jdbc);
 
         Map<String, Long> beforeCounts = tableCounts(jdbc, schema);
@@ -219,10 +220,10 @@ class V76SchemaBootstrapMySqlTest {
         Map<String, Long> afterCounts = tableCounts(jdbc, schema);
         assertEquals(beforeCounts, afterCounts, "activation may change state fields but must not add/remove rows");
         assertExpectedCountsAndEmptyBusinessData(afterCounts);
-        verifyIdentity(url, schema);
-        var optionalRuntime = installOptionalRuntimeSupport(jdbc, url, schema);
+        V76MySqlTestTarget.verifyBootstrapServer(schema);
+        var optionalRuntime = installOptionalRuntimeSupport(jdbc, url, schema, bootstrap);
 
-        writeActivatedReceipt(schema, candidateCommit, createdSha, beforeCounts, afterCounts, optionalRuntime);
+        writeActivatedReceipt(target, schema, candidateCommit, createdSha, beforeCounts, afterCounts, optionalRuntime);
     }
 
     private static void assertMigrationHistory(JdbcTemplate jdbc) {
@@ -279,7 +280,8 @@ class V76SchemaBootstrapMySqlTest {
         return result;
     }
 
-    private static OptionalRuntimeSupport installOptionalRuntimeSupport(JdbcTemplate jdbc, String url, String schema) throws Exception {
+    private static OptionalRuntimeSupport installOptionalRuntimeSupport(JdbcTemplate jdbc, String url, String schema,
+            V76MySqlTestTarget.Credentials bootstrap) throws Exception {
         ClassPathResource optionalSql = new ClassPathResource(OPTIONAL_ANNOTATION_SQL);
         assertTrue(optionalSql.exists(), "the pinned optional media annotation SQL must be available from qf-infrastructure");
         byte[] scriptBytes;
@@ -288,7 +290,7 @@ class V76SchemaBootstrapMySqlTest {
         assertEquals(V76MySqlTestTarget.OPTIONAL_RUNTIME_SQL_SHA256, scriptSha,
                 "optional runtime support must use the exact reviewed non-Flyway SQL resource");
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME='media_asset_annotation'", Integer.class, schema));
-        try (Connection connection = DriverManager.getConnection(url, "root", "")) {
+        try (Connection connection = DriverManager.getConnection(url, bootstrap.username(), bootstrap.password())) {
             ScriptUtils.executeSqlScript(connection, new EncodedResource(optionalSql, StandardCharsets.UTF_8));
         }
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM media_asset_annotation", Integer.class));
@@ -320,36 +322,22 @@ class V76SchemaBootstrapMySqlTest {
         }
     }
 
-    private static void verifyIdentity(String url, String schema) throws Exception {
-        try (Connection connection = DriverManager.getConnection(url, "root", "");
-             var statement = connection.createStatement();
-             var rows = statement.executeQuery("SELECT @@server_uuid,@@port,@@bind_address,@@datadir,@@read_only,@@super_read_only,DATABASE()")) {
-            assertTrue(rows.next());
-            assertEquals(V76MySqlTestTarget.MYSQL_UUID, rows.getString(1));
-            assertEquals(V76MySqlTestTarget.MYSQL_PORT, rows.getInt(2));
-            assertEquals("127.0.0.1", rows.getString(3));
-            assertEquals(Path.of(V76MySqlTestTarget.DATADIR).toAbsolutePath().normalize(), Path.of(rows.getString(4)).toAbsolutePath().normalize());
-            assertEquals(0, rows.getInt(5));
-            assertEquals(0, rows.getInt(6));
-            assertEquals(schema, rows.getString(7));
-        }
-    }
-
-    private static void writeActivatedReceipt(String schema, String candidateCommit, String createdSha,
+    private static void writeActivatedReceipt(V76MySqlTestTarget.RunDescriptor target, String schema, String candidateCommit, String createdSha,
             Map<String, Long> beforeCounts, Map<String, Long> afterCounts, OptionalRuntimeSupport optionalRuntime) throws IOException {
-        Path outputDir = RECEIPT_DIR.toAbsolutePath().normalize();
-        Files.createDirectories(outputDir);
-        Path output = outputDir.resolve("SCHEMA-ACTIVATED-" + schema + ".json");
+        Path output = target.activatedReceiptPath(schema);
+        if (Files.exists(output, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalStateException("Refusing to overwrite an existing V76 activation receipt");
         var receipt = new LinkedHashMap<String, Object>();
         receipt.put("format", "qf-c-v76-schema-activated-v1");
-        receipt.put("runId", V76MySqlTestTarget.RUN_ID);
+        receipt.put("runId", target.runId());
+        receipt.put("runDescriptorSha256", target.sha256());
         receipt.put("candidateCommit", candidateCommit);
         receipt.put("schemaCreatedReceiptSha256", createdSha);
         receipt.put("schema", schema);
-        receipt.put("mysqlUuid", V76MySqlTestTarget.MYSQL_UUID);
-        receipt.put("mysqlPort", V76MySqlTestTarget.MYSQL_PORT);
-        receipt.put("bindAddress", "127.0.0.1");
-        receipt.put("datadir", V76MySqlTestTarget.DATADIR);
+        receipt.put("mysqlUuid", target.mysqlUuid());
+        receipt.put("mysqlPort", target.mysqlPort());
+        receipt.put("bindAddress", target.bindAddress());
+        receipt.put("datadir", target.datadir().toString());
         receipt.put("flywayVersion", 76);
         receipt.put("flywayValidation", "PASS");
         receipt.put("coreTableInventorySha256", V76MySqlTestTarget.CORE_TABLE_INVENTORY_SHA256);
@@ -365,7 +353,7 @@ class V76SchemaBootstrapMySqlTest {
         receipt.put("writerActivated", true);
         receipt.put("activationEvidence", "SYNTHETIC_V76_EMPTY_SCHEMA_TEST");
         byte[] bytes = JSON_BYTES(receipt);
-        Files.write(output, bytes);
+        Files.write(output, bytes, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
         System.out.println("V76 synthetic schema activated; non-secret evidence=" + output.toAbsolutePath().normalize());
         System.out.println("V76 synthetic schema receipt sha256=" + sha(bytes));
     }
@@ -373,12 +361,6 @@ class V76SchemaBootstrapMySqlTest {
     private static byte[] JSON_BYTES(Map<String, Object> value) {
         try { return new tools.jackson.databind.ObjectMapper().writeValueAsBytes(value); }
         catch (Exception e) { throw new IllegalStateException("Unable to serialize test receipt", e); }
-    }
-
-    private static String required(String name) {
-        String value = System.getProperty(name);
-        if (value == null || value.isBlank()) throw new IllegalStateException("Missing explicit V76 bootstrap property: " + name);
-        return value;
     }
 
     private static String sha(byte[] input) {
