@@ -107,7 +107,7 @@ function channelHref(channel: (typeof channelRoutes.value)[number]) {
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
 const prepareMobileVideo = mobileYoutube && hasSystemShare && typeof navigator.canShare === 'function'
-const instagramVideoPreparing = computed(() => prepareMobileVideo && (videoComposer.value?.preparingShare ?? true))
+const mobileShareVideoPreparing = computed(() => prepareMobileVideo && (videoComposer.value?.preparingShare ?? true))
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
@@ -842,7 +842,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
             <button v-if="channel.id === 'email' || channel.id === 'instagram' || (channel.id === 'youtube' && platform.kind === 'web')" type="button"
-              :disabled="channel.id === 'instagram' && instagramVideoPreparing"
+              :disabled="mobileShareVideoPreparing && (channel.id === 'instagram' || channel.id === 'youtube')"
               :aria-haspopup="channel.id === 'email' ? 'dialog' : undefined"
               :class="{ 'share-channel-selected': videoVisible && videoTarget === channel.id }"
               :aria-current="(videoVisible && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
@@ -859,7 +859,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             </a>
           </template>
         </div>
-        <p v-if="instagramVideoPreparing" class="international-story-guide" role="status">
+        <p v-if="mobileShareVideoPreparing" class="international-story-guide" role="status">
           {{ t('正在准备分享用的视频文件…') }}
         </p>
         <p v-if="webFallback?.fallback" class="international-story-guide">
