@@ -169,7 +169,11 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
             mapper.interruptArchiveAttempts(id, now);
             mapper.attempt(token, id, "ARCHIVE", now);
         }
-        return new Execution(MyBatisTaskRepository.toTask(row),row.providerTaskId,row.audioUrl,row.submitAttempts,row.archiveAttempts,row.queryFailures,token);
+        // The queue counter resets after a proven rejection so cancellation remains safe.
+        // Its durable attempt history survives requeues, worker restarts and upgrades.
+        int submitAttempts = "QUEUED".equals(row.status) && row.lastErrorCode != null
+                ? mapper.submissionAttempts(id) : row.submitAttempts;
+        return new Execution(MyBatisTaskRepository.toTask(row),row.providerTaskId,row.audioUrl,submitAttempts,row.archiveAttempts,row.queryFailures,token);
     }
     private boolean gate(String queue,String token,Instant now,boolean shared) {
         String held=shared ? mapper.sharedGate(queue,token,now) : mapper.claimGate(queue,token,now);
