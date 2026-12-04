@@ -13,6 +13,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MusicRetryAfterHttpTest {
+    @Test void allHttpDateFormatsHonorTheSameUtcDeadline() {
+        Instant now=Instant.parse("2026-12-06T12:00:00Z");
+        for (String date:List.of("Sun, 06 Dec 2026 12:00:31 GMT","Sunday, 06-Dec-26 12:00:31 GMT",
+                "Sun Dec  6 12:00:31 2026")) {
+            assertEquals(Duration.ofSeconds(31), RetryAfter.parse(date, now), date);
+        }
+        assertEquals(Duration.ZERO, RetryAfter.parse("Saturday, 25-Dec-76 00:00:00 GMT", now));
+        assertNull(RetryAfter.parse("Saturday, 06-Dec-26 12:00:31 GMT", now));
+    }
+
     @Test void bothAdaptersPreserveNumericAndDatedInstructionsAndKieBusinessRateLimits() throws Exception {
         var contentBody=new AtomicReference<String>("{\"code\":429}");
         var status=new AtomicInteger(429); var header=new AtomicReference<String>("181"); var calls=new AtomicInteger();
