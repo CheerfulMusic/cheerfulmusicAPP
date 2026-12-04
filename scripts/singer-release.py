@@ -149,6 +149,14 @@ def public_canary(folder, plan, token):
 
 
 def execute_phase(action, phase, plan, folder, token):
+    hooks = {'stage-both': ('stage-upload.py', 'stageUploadSha256'),
+             'drain-a': ('seed-affinity.py', 'seedAffinitySha256')} if action in ('prestage', 'deploy') else {}
+    if phase in hooks:
+        name, key = hooks[phase]
+        checked_file(folder / name, plan[key])
+        subprocess.run([sys.executable, '-B', str(folder / name)], cwd=folder, check=True, timeout=900,
+                       env=dict(os.environ, QF_RELEASE_COMMIT=plan['sourceCommit'], QF_LOCK_OWNER=token,
+                                QF_JAR_SHA256=plan['jarSha256']))
     if phase in ALB_STEPS:
         verb, node = ALB_STEPS[phase]
         alb = Path(plan['albController'])
@@ -163,6 +171,7 @@ def execute_phase(action, phase, plan, folder, token):
     else:
         jobs = [(node, path.read_text()) for node, path in packets(folder, action, phase, plan)]
     canary = public_canary(folder, plan, token) if phase == 'verify-public-a' else None
+    watermark = None
     for node, body in jobs:
         if phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
             alb = Path(plan['albController'])
@@ -172,6 +181,8 @@ def execute_phase(action, phase, plan, folder, token):
         if canary:
             body = (f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_CREATION_ID={canary["creationId"]}\n'
                     + body)
+        if watermark:
+            body = 'export A_GTID_WATERMARK=' + watermark + '\n' + body
         script = ('set -eu\n' + f'export QF_RELEASE_COMMIT={plan["sourceCommit"]} QF_LOCK_OWNER={token} '
                   + f'QF_RELEASE_NODE={node} QF_JAR_SHA256={plan["jarSha256"]}\n' + body)
         cmd = [str(wb), 'exec', '-r', 'us-east-1', '-i', NODES[node], '-o', 'json',
@@ -189,10 +200,27 @@ def execute_phase(action, phase, plan, folder, token):
         observations = receipt.get('observations')
         if not isinstance(observations, dict) or not observations:
             raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        if phase in ('verify-writer-guards', 'migration-and-replica') and node == 'A':
+            watermark = observations.get('aGtidWatermark', '')
+            if not re.fullmatch(r'[0-9a-fA-F:,-]{36,16000}', watermark):
+                raise RuntimeError('Missing A replication watermark')
         if canary and (observations.get('requestId') != canary['requestId']
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
         print(json.dumps({**expected, 'observations': observations}), flush=True)
+
+def revert_failed_a(plan, folder, repo, token):
+    steps = ('pause-new-requests', 'drain-a', 'restore-api-and-web-a', 'verify-old-a')
+    for phase in steps:
+        if owner(repo) != token:
+            raise RuntimeError('Lost release lock before A rollback')
+        execute_phase('rollback', phase, plan, folder, token)
+    alb = Path(plan['albController'])
+    checked_file(alb, plan['albSha256'])
+    require_drained(alb, 'A')
+    for command in ('dry-restore', 'restore'):
+        subprocess.run([sys.executable, '-B', str(alb), command, 'A'], check=True)
+
 
 def run(args):
     pkg = args.package.resolve(strict=True)
@@ -218,6 +246,13 @@ def run(args):
     if args.action == 'deploy':
         print(json.dumps(check_entry_cache(pkg, folder, plan)), flush=True)
         checked_file(folder / 'public-canary.py', plan['publicCanarySha256'])
+        checked_file(folder / 'seed-affinity.py', plan['seedAffinitySha256'])
+        if 'rollback' not in plan['approvedActions']:
+            raise ValueError('A deploy window must include compatible rollback')
+        for phase in ('pause-new-requests', 'verify-old-a'):
+            list(packets(folder, 'rollback', phase, plan))
+    if args.action in ('prestage', 'deploy'):
+        checked_file(folder / 'stage-upload.py', plan['stageUploadSha256'])
     if args.action in ('deploy', 'rollback'):
         verify_rollback_proof(folder, plan)
     # Reject missing, stale or partial packets before a lock or any production operation.
@@ -251,7 +286,13 @@ def run(args):
             if digest(args.plan) != args.plan_sha256:
                 raise RuntimeError('Release inputs changed during execution')
             print(args.action, phase, flush=True)
-            execute_phase(args.action, phase, plan, folder, token)
+            try:
+                execute_phase(args.action, phase, plan, folder, token)
+            except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
+                    revert_failed_a(plan, folder, repo, token)
+                    raise RuntimeError('A acceptance stopped. Compatible A restored, new requests remain paused.') from error
+                raise
 
 
 if __name__ == '__main__':
