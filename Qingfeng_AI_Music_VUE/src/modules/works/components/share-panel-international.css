@@ -405,7 +405,7 @@
 
 .international-share-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: .95fr 1.22fr 1fr;
   align-items: stretch;
   margin-top: 14px;
   margin-top: clamp(14px, 3.5vw, 23px);

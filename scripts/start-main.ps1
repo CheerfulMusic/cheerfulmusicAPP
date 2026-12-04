@@ -26,7 +26,7 @@ function Get-VerifiedFeatureWithdrawal($configuration) {
 }
 $gateRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $gatePython = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-# Gate runs before lock/state creation, secret configuration loading, SSH or Start-Process.
+# Gate runs before lock/state creation, secret configuration loading, gateway, SSH or Start-Process.
 & $gatePython (Join-Path $PSScriptRoot 'release_gate.py') startup --workspace $gateRoot --manifest (Join-Path $gateRoot '.secrets/production-main.manifest.json') --jar (Join-Path $gateRoot '.cache/runtime/production-main/app.jar')
 if ($LASTEXITCODE -ne 0) { throw '启动门禁未通过：没有建立生产连接或启动进程。' }
 $gateManifest = Get-Content -LiteralPath (Join-Path $gateRoot '.secrets/production-main.manifest.json') -Raw | ConvertFrom-Json
@@ -35,7 +35,7 @@ $featureWithdrawal = Get-VerifiedFeatureWithdrawal $gateManifest
 $developmentFeatures = $gateManifest.localDevelopmentFeatures -eq $true
 if ($developmentFeatures) { $featureWithdrawal = $null }
 if ($CheckOnly) { return }
-if (-not $AllowProductionConnection) { throw '此入口会通过 SSH 连接生产主库；实际启动须显式指定 -AllowProductionConnection。' }
+if (-not $AllowProductionConnection) { throw '此入口会连接生产主库和线上API；实际启动须显式指定 -AllowProductionConnection。' }
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw '请使用 PowerShell 7 运行此脚本。' }
 # Run from the installed <workspace>/scripts entry point.
 $workspaceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -45,6 +45,7 @@ $runtimeRoot = Join-Path $runtimeBase 'production-main'
 $statePath = Join-Path $runtimeBase 'local.json'
 $privatePath = Join-Path $workspaceRoot '.secrets\production-main.local.properties'
 $manifestPath = Join-Path $workspaceRoot '.secrets\production-main.manifest.json'
+$gatewayPath = Join-Path $workspaceRoot '.secrets\production-main.gateway.json'
 $runtimeJar = Join-Path $runtimeRoot 'app.jar'
 $sshKey = $env:QF_SSH_KEY_PATH
 if (-not $sshKey) {
@@ -194,6 +195,14 @@ try {
     $ssh = (Get-Command ssh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $javaVersion = (& $java -version 2>&1) -join ' '
     if ($LASTEXITCODE -ne 0 -or $javaVersion -notmatch '(?:version\s+"|openjdk\s+|java\s+)17(?:[.\s"]|$)') { throw '此入口要求 Java 17，请先核对 PATH 指向的 Java。' }
+    $gatewayReady=$false
+    if(Test-Path -LiteralPath $gatewayPath){$gateway=Get-Content -LiteralPath $gatewayPath -Raw|ConvertFrom-Json;$gatewayReady=$gateway.upstream -eq 'https://cheerfulmusic.com' -and [long]$gateway.expiresAt -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+300}
+    if (-not $gatewayReady) {
+        if ($dbHost -ne '120.77.19.199') { throw '请通过正式音乐站邀请流程准备有效的本地网关配置，再启动美东主库入口。' }
+        & $gatePython (Join-Path $workspaceRoot 'scripts/prepare-main-gateway.py')
+        if ($LASTEXITCODE -ne 0) { throw '线上业务接口通行配置未准备完成。' }
+    }
+
     $tunnel = Start-Tracked $ssh @('-F', 'none', '-N', '-T', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$knownHosts", '-o', 'GlobalKnownHostsFile=none', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', '127.0.0.1:13306:127.0.0.1:3306', '-i', $sshKey, "qf-local-db@$dbHost") $runtimeRoot 'ssh'
     Wait-Ready $tunnel { Test-TunnelPort } 20 '主库 SSH 隧道启动失败，请查看 .cache/runtime/production-main/ssh.err.log。'
     $privateUri = ([Uri]$privatePath).AbsoluteUri
@@ -209,6 +218,7 @@ try {
 
     # Load only the installed Vue plugin. Ignore all old Vite dotenv files and force the loopback proxy.
     $frontendJson = ConvertTo-Json -InputObject $frontendRoot -Compress
+    $gatewayJson = ConvertTo-Json -InputObject $gatewayPath -Compress
     $developmentFeaturesJson = ConvertTo-Json -InputObject $developmentFeatures -Compress
     $withdrawalJson = ConvertTo-Json -InputObject $featureWithdrawal -Depth 4 -Compress
     $safeViteConfig = @"
@@ -217,6 +227,7 @@ import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const frontendRoot = $frontendJson;
+const gateway = JSON.parse(readFileSync($gatewayJson, 'utf8'));
 const withdrawal = $withdrawalJson;
 const developmentFeatures = $developmentFeaturesJson;
 const withdrawalAssets = new Map();
@@ -257,19 +268,44 @@ const withdrawalPlugins = withdrawal ? [{
     });
   }
 }] : [];
+if (gateway.upstream !== 'https://cheerfulmusic.com') throw new Error('Invalid main backend');
 const require = createRequire(pathToFileURL(frontendRoot + '/package.json'));
 const vue = (await import(pathToFileURL(require.resolve('@vitejs/plugin-vue')).href)).default;
 const target = process.env.VITE_API_PROXY_TARGET;
 if (target !== 'http://127.0.0.1:8080') throw new Error('Invalid main database API proxy');
+const production = {
+  target: gateway.upstream, changeOrigin: true, secure: true,
+  configure(proxy) {
+    proxy.on('proxyReq', (outgoing, incoming) => {
+      const pieces = String(incoming.headers.cookie || '').split(';').map(x => x.trim()).filter(x => x && !x.startsWith('QF_BETA_ACCESS='));
+      if (gateway.inviteCookie) pieces.push(gateway.inviteCookie);
+      if (pieces.length) outgoing.setHeader('cookie', pieces.join('; '));
+      outgoing.setHeader('origin', gateway.upstream);
+    });
+  }
+};
 export default {
   root: frontendRoot, base: '/', envDir: false, plugins: [vue(), ...withdrawalPlugins],
-  define: developmentFeatures ? { 'import.meta.env.VITE_SONG_SHARE_ORIGIN': JSON.stringify('https://cheerfulmusic.com') } : {},
+  define: developmentFeatures ? { 'import.meta.env.VITE_SONG_SHARE_ORIGIN': JSON.stringify(gateway.upstream) } : {},
   server: { host: '127.0.0.1', port: 5173, strictPort: true, cors: false,
     allowedHosts: ['127.0.0.1', 'localhost'], fs: { strict: true, allow: [frontendRoot] },
     proxy: {
-      '/song/': { target, changeOrigin: true },
-      '/s/': { target, changeOrigin: true },
-      '/media': { target, changeOrigin: true },
+      ...(developmentFeatures ? {
+        '^/api/app/(?:agent|music-videos|works/[^/?]+/shares/[^/?]+/video)(?:/|[?]|$)': { target, changeOrigin: true },
+        // The loopback Java process does not have the published songs' media files.
+        '^/api/songs/[A-Za-z0-9_-]{43}/(?:audio|cover|thumbnail[.]png)(?:[?]|$)': {
+          target: gateway.upstream, changeOrigin: true, secure: true,
+          configure(proxy) {
+            proxy.on('proxyReq', outgoing => {
+              for (const name of ['cookie', 'authorization', 'origin', 'referer']) outgoing.removeHeader(name);
+            });
+          }
+        }
+      } : {}),
+      '^/api/public/auth/native(?:/|[?]|$)': production,
+      '^/api/app(?:/|[?]|$)': production,
+      '^/api/public/(?!(?:auth|session|csrf|invite)(?:/|[?]|$))': production,
+      '/media': production,
       '/api': { target, changeOrigin: true }
     } }
 };

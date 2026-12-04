@@ -86,8 +86,7 @@ public class StorageConfiguration {
         var store = new SongShareVideoStore(videos.resolve("share-covers"), localPublicMedia ? null : client,
                 setting(env, "qingfeng.oss.bucket"), prefix);
         return new SongShareVideos(store, media, covers, env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"),
-                localPublicMedia ? new PublicSongRenderMedia() : null,
-                env.getProperty("qingfeng.sharing.public-base-url", "https://cheerfulmusic.com"));
+                localPublicMedia ? new PublicSongRenderMedia() : null);
     }
 
     private String required(Environment env,String name){String value=setting(env,name);if(value.isBlank())throw new IllegalArgumentException("缺少存储配置项："+name);return value;}

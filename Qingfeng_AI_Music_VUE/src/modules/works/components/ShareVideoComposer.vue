@@ -12,7 +12,7 @@ import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
-  link: string; card?: Blob; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
+  link: string; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string }>()
 const emit = defineEmits<{ youtubeDisconnected: [] }>()
 const youtubeHandoff = computed(() => props.mobileYoutube && props.target === 'youtube')
 const youtubeIntegrated = computed(() => !props.mobileYoutube && props.target === 'youtube' && props.youtubeAccount?.enabled)
@@ -83,7 +83,7 @@ async function awaitRender(start: number, current: () => boolean) {
   let job = pendingJob ? await getSongShareVideo(props.work, props.asset, pendingJob)
     : youtubeIntegrated.value
       ? await createSongShareVideo(props.work, props.asset, 0, true)
-      : await createSongShareVideo(props.work, props.asset, start, false, props.card)
+      : await createSongShareVideo(props.work, props.asset, start)
   const full = youtubeIntegrated.value
   const deadline = Date.now() + (full ? 120_000 : 25_000)
   while (current() && (job.state === 'PENDING' || (full && job.state === 'MISSING')) && Date.now() < deadline) {
@@ -154,7 +154,7 @@ async function generate() {
   }
 }
 async function generateLocally() {
-  if (!props.card || !localAvailable.value || localRecording.value) return
+  if (!localAvailable.value || localRecording.value) return
   const task = ++turn
   clearVideo()
   const controller = new AbortController()
@@ -164,7 +164,10 @@ async function generateLocally() {
   generationFailed.value = false
   const timeout = setTimeout(() => controller.abort(), 60_000)
   try {
-    const result = await recordBrowserSongVideo(props.card, props.track.audio, startMillis / 1000, controller.signal)
+    const result = await recordBrowserSongVideo({
+      title: props.track.title, artist: props.artist, cover: props.track.cover, link: props.link,
+      scanLabel: t('扫码试听'),
+    }, props.track.audio, startMillis / 1000, controller.signal)
     if (!alive || task !== turn) return
     if (result.start === 0) hasChorus.value = false
     video.value = new File([result.blob], filename.value, { type: 'video/mp4' })

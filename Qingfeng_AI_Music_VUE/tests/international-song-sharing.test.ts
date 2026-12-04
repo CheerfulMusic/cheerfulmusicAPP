@@ -110,10 +110,7 @@ describe('international share destinations', () => {
     const email = new URL(internationalAppShareRoute('email', draft, 'desktop').href)
     const subject = email.searchParams.get('subject')
     const body = email.searchParams.get('body')
-    const links = webmailShareLinks(draft, 'desktop')
-    for (const client of ['android', 'ios', 'harmony'] as const) {
-      expect(webmailShareLinks(draft, client)).toEqual(links.slice(0, 1))
-    }
+    const links = webmailShareLinks(draft)
     expect(links.map(({ label }) => label)).toEqual(['Gmail', 'Outlook'])
     const [gmail, outlook] = links.map(({ href }) => new URL(href))
     expect(gmail!.origin + gmail!.pathname).toBe('https://mail.google.com/mail/')

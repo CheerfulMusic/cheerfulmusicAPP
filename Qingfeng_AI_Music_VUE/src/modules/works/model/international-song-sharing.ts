@@ -57,12 +57,10 @@ function emailDraft({ title, text, url }: SongSharePayload) {
   return { subject: encodeShareValue(subject), body: encodeShareValue(`${description}\r\n\r\n${url}`) }
 }
 
-export function webmailShareLinks(payload: SongSharePayload, client: ShareClient) {
+export function webmailShareLinks(payload: SongSharePayload) {
   const { subject, body } = emailDraft(payload)
-  const gmail = { label: 'Gmail', href: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}` }
-  if (client !== 'desktop') return [gmail]
   return [
-    gmail,
+    { label: 'Gmail', href: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}` },
     { label: 'Outlook', href: `https://outlook.live.com/mail/0/deeplink/compose?subject=${subject}&body=${body}` },
   ]
 }

@@ -20,7 +20,7 @@ vi.mock('../src/shared/i18n/index', async () => ({
 
 const props = {
   work: 'work', asset: 'asset', artist: 'Artist', lyrics: '', link: 'https://example.com/s/fixture',
-  card: new Blob(['card'], { type: 'image/png' }), insideWechat: false, track: { id: 'track', title: 'Song', cover: '/cover', audio: '/audio' },
+  insideWechat: false, track: { id: 'track', title: 'Song', cover: '/cover', audio: '/audio' },
 }
 async function settle() { await vi.advanceTimersByTimeAsync(0); await nextTick() }
 let wrapper: ReturnType<typeof mount> | undefined
@@ -86,7 +86,7 @@ it('offers device rendering on a slow server and keeps its result after the serv
   expect(api.record).not.toHaveBeenCalled()
   await wrapper.get('button.primary').trigger('click')
   await settle()
-  expect(api.record).toHaveBeenCalledWith(props.card, '/audio', 0, expect.any(AbortSignal))
+  expect(api.record).toHaveBeenCalledWith(expect.objectContaining({ cover: '/cover', link: props.link }), '/audio', 0, expect.any(AbortSignal))
   reply({ id: 'job', state: 'READY' })
   await settle()
   expect(wrapper.get('video').attributes('src')).toBe('blob:local-video')
