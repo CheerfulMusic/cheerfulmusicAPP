@@ -40,7 +40,7 @@ class PayPalMembershipsTest {
         db.execute("CREATE TABLE p0_credit_writer_policy(id INT PRIMARY KEY,protocol INT,epoch VARCHAR(40))");db.execute("INSERT INTO p0_credit_writer_policy VALUES(1,3,'isolated')");
         db.execute("CREATE TABLE p0_credit_cutover_state(id INT PRIMARY KEY,status VARCHAR(16))");db.execute("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql"),
-            new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql")).execute(ds);
+            new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),new ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(ds);
         var tx=new TransactionTemplate(new JdbcTransactionManager(ds));ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
         var payments=mock(PayPalPaymentService.class);gateway=mock(PayPalCheckoutGateway.class);
         when(payments.membershipSettlementReady()).thenReturn(true);when(payments.membershipPurchasingReady(any())).thenReturn(true);when(payments.gateway()).thenReturn(gateway);
@@ -172,5 +172,76 @@ class PayPalMembershipsTest {
         doThrow(new IllegalStateException("offline")).when(gateway).membership(anyString());
         service.refresh(owner);assertEquals("open",service.status(owner).get("status"));
         verifyNoInteractions(gateway);
+    }
+
+    private ObjectNode dispute(String id,String status,String outcome) {
+        var dispute=json.createObjectNode().put("dispute_id",id).put("status",status);
+        dispute.putObject("dispute_outcome").put("outcome_code",outcome);
+        dispute.putArray("disputed_transactions").addObject().put("seller_transaction_id",sale);
+        return dispute;
+    }
+    private void activate(){service.create(owner,"basic");paid=true;state="ACTIVE";settle();assertEquals(100,ledger.balance("owner"));}
+    @Test void sellerWonDisputePreservesBenefitsAndResolvesAnEarlierHoldWithoutGrantingAgain() {
+        activate();ledger.debit("owner",20,"used-before-dispute");
+        var current=dispute("PP-D-CASE","WAITING_FOR_SELLER_RESPONSE","NONE");
+        doAnswer(i->current.deepCopy()).when(gateway).retrieveDispute("PP-D-CASE");
+        service.verifiedEvent("CUSTOMER.DISPUTE.CREATED","PP-D-CASE","");assertEquals(0,ledger.balance("owner"));
+        current.put("status","RESOLVED");((ObjectNode)current.path("dispute_outcome")).put("outcome_code","RESOLVED_SELLER_FAVOUR");
+        service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-CASE","");
+        assertEquals(80,ledger.balance("owner"));assertTrue(service.status(owner).containsKey("paidUntil"));
+        settle();assertEquals(80,ledger.balance("owner"));assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+    }
+    @Test void aResolvedDisputeCannotUndoARealRefundEvenIfLaterTransactionReadsAreStale() {
+        activate();transactionState="REFUNDED";settle();assertEquals(0,ledger.balance("owner"));
+        transactionState="COMPLETED";
+        doReturn(dispute("PP-D-WON","RESOLVED","RESOLVED_SELLER_FAVOUR")).when(gateway).retrieveDispute("PP-D-WON");
+        service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-WON","");assertEquals(0,ledger.balance("owner"));
+        assertEquals(true,db.queryForObject("SELECT unfunded FROM paypal_membership_payment",Boolean.class));
+    }
+    @Test void allKnownDisputesMustClearAndPeriodicReadsCanRecoverAMissedResolvedWebhook() {
+        activate();var first=dispute("PP-D-FIRST","OPEN","NONE");var second=dispute("PP-D-SECOND","OPEN","NONE");
+        doAnswer(i->first.deepCopy()).when(gateway).retrieveDispute("PP-D-FIRST");doAnswer(i->second.deepCopy()).when(gateway).retrieveDispute("PP-D-SECOND");
+        service.verifiedEvent("CUSTOMER.DISPUTE.CREATED","PP-D-FIRST","");service.verifiedEvent("CUSTOMER.DISPUTE.CREATED","PP-D-SECOND","");
+        first.put("status","RESOLVED");((ObjectNode)first.path("dispute_outcome")).put("outcome_code","RESOLVED_SELLER_FAVOUR");
+        settle();assertEquals(0,ledger.balance("owner"));
+        second.put("status","RESOLVED");((ObjectNode)second.path("dispute_outcome")).put("outcome_code","CANCELED_BY_BUYER");
+        settle();assertEquals(100,ledger.balance("owner"));
+    }
+    @Test void unrelatedNativeCasesCannotChangeAnotherOwnersFunding() {
+        activate();var wrong=dispute("PP-D-OTHER","RESOLVED","RESOLVED_SELLER_FAVOUR");
+        ((ObjectNode)wrong.path("disputed_transactions").get(0)).put("seller_transaction_id","OTHER-SALE");
+        doReturn(wrong).when(gateway).retrieveDispute("PP-D-OTHER");
+        assertFalse(service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-OTHER",""));
+        var tx=new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+        var funding=new PayPalMembershipFunds(db,tx,gateway,ledger.membershipPeriods(),"merchant","sandbox");
+        assertThrows(RuntimeException.class,()->funding.reconcile(sale,"PP-D-OTHER"));assertEquals(100,ledger.balance("owner"));
+    }
+    @Test void verifiedRenewalSettlesEvenWhenAnOldTransactionLookupFailsPermanently() {
+        anchor=Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(40,ChronoUnit.DAYS);paidAt=anchor.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
+        service.create(owner,"basic");paid=true;state="ACTIVE";settle();assertEquals(0,ledger.balance("owner"));
+        paidAt=next.plusSeconds(20);next=next.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();sale="SALE2";
+        doAnswer(i->{Instant from=i.getArgument(1);if(from.isBefore(anchor.plusSeconds(21)))throw new IllegalStateException("old receipt unavailable");return transactions(from,i.getArgument(2));})
+            .when(gateway).membershipTransactions(eq("I-MEMBER"),any(),any());
+        settle();assertEquals(100,ledger.balance("owner"));assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        settle();assertEquals(100,ledger.balance("owner"));
+    }
+    @Test void aConcurrentFinancialObservationMustBeRereadBeforeItsOldResultCanApply() {
+        activate();var current=dispute("PP-D-RACE","RESOLVED","RESOLVED_SELLER_FAVOUR");
+        doAnswer(i->{db.update("UPDATE paypal_membership_payment SET revision=revision+1");return current;}).when(gateway).retrieveDispute("PP-D-RACE");
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-RACE",""));
+        assertEquals(100,ledger.balance("owner"));
+        doReturn(current).when(gateway).retrieveDispute("PP-D-RACE");service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-RACE","");assertEquals(100,ledger.balance("owner"));
+    }
+    @Test void legacyHoldsRequireBothClosedNativeCasesAndTheOriginalCompletedSale() {
+        activate();db.update("UPDATE paypal_membership_payment SET financial_evidence=NULL,unfunded=TRUE");
+        ledger.membershipPeriods().setStripePaymentUnfunded("owner","paypal:merchant:sandbox:"+sale,true);
+        var won=dispute("PP-D-LEGACY","RESOLVED","RESOLVED_SELLER_FAVOUR");
+        doReturn(won).when(gateway).retrieveDispute("PP-D-LEGACY");
+        var cases=json.createObjectNode();cases.putArray("items").addObject().put("dispute_id","PP-D-LEGACY");
+        doReturn(cases).when(gateway).disputesForCapture(sale);
+        var original=json.createObjectNode().put("id",sale).put("state","refunded");original.putObject("amount").put("currency","USD").put("total","9.90");
+        doReturn(original).when(gateway).membershipSale(sale);
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-LEGACY",""));assertEquals(0,ledger.balance("owner"));
+        original.put("state","completed");service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-LEGACY","");assertEquals(100,ledger.balance("owner"));
     }
 }

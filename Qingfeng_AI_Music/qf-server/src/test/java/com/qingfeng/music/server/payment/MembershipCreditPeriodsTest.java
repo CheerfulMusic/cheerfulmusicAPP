@@ -28,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MembershipCreditPeriodsTest {
+    @Test void pendingRenewalIsVisibleWithoutGrantingAndPaidSettlementDeduplicatesTheCachedInvoice() {new StripeMembershipScenario(db,ledger).pendingRenewalHistory(true);}
+    @Test void aVoidedUnpaidRenewalClosesItsCachedBillWithoutChangingPaidCredits() {new StripeMembershipScenario(db,ledger).pendingRenewalHistory(false);}
     @Test void financialSweepFindsAMissedRefundEvenAfterTheSubscriptionIsClosed() {
         new StripeMembershipScenario(db,ledger).missedRefundIsFoundBySweep();
     }

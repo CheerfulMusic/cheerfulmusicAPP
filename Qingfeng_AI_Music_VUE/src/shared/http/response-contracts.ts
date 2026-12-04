@@ -204,7 +204,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/hot-songs/reactions')return method==='GET'&&obj(value)&&list(value.liked,text)&&list(value.favorited,text)
  if(/^app\/hot-songs\/[^/]+\/(?:like|favorite)$/.test(path))return ['POST','DELETE'].includes(method)&&obj(value)&&hotStat(value.stat)&&typeof value.liked==='boolean'&&typeof value.favorited==='boolean'
  if(path==='app/membership/bills')return method==='GET'&&obj(value)&&typeof value.hasMore==='boolean'&&list(value.items,b=>obj(b)&&text(b.id)&&text(b.kind)&&text(b.plan)&&num(b.amountMinor)&&num(b.credits)&&text(b.currency)&&text(b.state)&&num(b.refundMinor)&&text(b.createdAt)&&(b.startsAt===null||text(b.startsAt))&&(b.endsAt===null||text(b.endsAt)))
- if(path==='app/stripe/membership/upgrade/quote')return method==='POST'&&obj(value)&&num(value.amountMinor)&&num(value.baseAmountMinor)&&num(value.taxMinor)&&Number(value.amountMinor)===Number(value.baseAmountMinor)+Number(value.taxMinor)
+ if(path==='app/stripe/membership/upgrade/quote'){
+  if(method!=='POST'||!obj(value)||!Number.isSafeInteger(value.amountMinor)||!Number.isSafeInteger(value.baseAmountMinor)||Number(value.amountMinor)<=0||Number(value.baseAmountMinor)<=0)return false
+  if(value.taxIncluded===true)return value.amountMinor===value.baseAmountMinor&&(value.taxMinor===undefined||Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.taxMinor)<=Number(value.amountMinor))
+  return (value.taxIncluded===undefined||value.taxIncluded===false)&&Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.amountMinor)===Number(value.baseAmountMinor)+Number(value.taxMinor)
+ }
  if(path==='app/credits')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&num(value.balance)&&num(value.musicCost)
  if(path==='app/referrals')return method==='GET'&&obj(value)&&text(value.code)
  if(path==='app/referrals/accept')return method==='POST'&&obj(value)&&value.accepted===true
