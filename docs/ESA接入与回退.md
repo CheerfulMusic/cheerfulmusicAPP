@@ -1,0 +1,173 @@
+# cheerfulmusic.com ESA 接入与回退
+
+变更日期：2026-12-04。范围为现有 ESA 基础版的 DNS 托管和官网代理接入，不发布应用、不执行数据库迁移、不触发真实付款、发信或付费生成。
+
+## 现场核实及接入状态
+
+| 项目 | 现场结果 |
+| --- | --- |
+| ESA 站点 | `192562614474880`，`cheerfulmusic.com` |
+| 已有套餐 | `basic`，实例 `esa-site-bzot0yufxerk` |
+| 实际加速区域 | `domestic`（中国内地），本次未改变区域或购买新服务 |
+| 原接入方式 | CNAME；归属 TXT 已实际存在并通过验证 |
+| 新接入方式 | NS；注册商任务成功，ESA `VerifySite.Passed=true` |
+| 注册商／原权威 DNS | 阿里云／万网、AliDNS |
+| 旧 NS | `dns17.hichina.com`、`dns18.hichina.com` |
+| 新 NS | `rainier.ns.atrustdns.com`、`michigan.ns.atrustdns.com` |
+| 注册商变更时间 | 2026-12-04 09:15:54 UTC 提交，09:15:55 UTC 成功 |
+| DNSSEC | 迁移前 AliDNS OFF，`.com` 父域无 DS；未开启新 DNSSEC |
+| 传播情况 | `.com` 父域、1.1.1.1、8.8.8.8、223.5.5.5 已返回新 NS；119.29.29.29 本轮仍有旧 NS 缓存 |
+| 代理验收 | 根域与 www 均已开启；两个新权威 NS 均已返回 ESA 节点；边缘直连 HTTPS 和 HTTP 验收通过 |
+
+已先读本仓库 `AGENTS.md`、`docs/主库日常运行.md`、`docs/本机线上主库入口.md` 和 `docs/跨地域只读验证.md`。本次 fetch 后的 `origin/main` 为 `bf6d489adbfccb048ef8a0d7df0805b6b80c4a11`；该提交及本地 main 都不存在 `docs/collaboration/ledger.md`，不将缺失台账当作已读取。本地另有此前的 BytePlus 提交，本次没有推送或发布它们。
+
+## DNS 迁移清单
+
+原 AliDNS 共 25 条：24 条启用、1 条停用。默认／境外线路的根域及 www 记录值、TTL 完全相同，迁为等效单组；根域两个 A 合并在 ESA 的一条 A/AAAA 记录中。ESA 共 20 条有效记录，全部先以“仅 DNS”迁入，新旧四个权威服务器的 25 组查询共 100 项比对通过后才修改注册商 NS。
+
+| 主机／类型 | 目标或处理方式 |
+| --- | --- |
+| `@` A | `43.112.127.109`、`47.85.92.28`；来自当前 ALB API，不沿用历史机器 IP |
+| `www` CNAME | `alb-ye7v5lyu4w9nczbrsh.us-east-1.alb.aliyuncsslbintl.com` |
+| `admin`、`payments`、`id` CNAME | 同一 ALB，保持仅 DNS |
+| `auth` CNAME | `domains.logto.app`，保持仅 DNS |
+| `media` CNAME | `media.cheerfulmusic.com.queniuaa.com`，保持仅 DNS，不叠加 ESA 代理 |
+| Bing 验证 CNAME | 原值完整保留 |
+| 根域、`_acme-challenge`、`_acme-challenge.www`、`_esaauth`、`_dnsauth.media`、`verification` TXT | 完整保留；验证值在私有快照，不在文档重复 |
+| `login` MX | 优先级 1，`mx01.dm.aliyun.com` |
+| `login` SPF、`_dmarc.login`、两种 DKIM 主机 TXT | 完整保留；2048 位 DKIM 主机原有两条不同 TXT 均保留 |
+| 停用的 `app` CNAME | 原记录为 `cname.vercel-dns.com`，留在旧 DNS 和私有归档，未意外启用 |
+| 根域 MX、CAA、AAAA、泛解析、子域 NS 委派 | 原配置不存在；迁移没有新增此类记录 |
+
+原业务记录 TTL 为 600 秒；旧 NS / 父域委派 TTL 最长为 172800 秒。传播期间保留原 AliDNS 全部记录，不删除旧区，也不假定本机解析已代表全网。
+
+## 真实源站、证书和媒体链路
+
+源站是美国东部 ALB `alb-ye7v5lyu4w9nczbrsh`，仅发现 HTTPS 443 监听 `lsn-jcdzyfco4vcud47hmp`。两区公网地址为上表两个 A，后端继续使用原美国 A/B；没有改成深圳或直接绕过 ALB。
+
+ESA 对根域、www 分别使用原主机名作为回源 Host 与 SNI，HTTPS 443 回源，证书验证开启。两个 IP × 两个主机名的源站 TLS 验证通过。
+
+复用已有 CAS 证书 `28895476`（cn-hangzhou），ESA 证书 ID `baba145d81974075acad03b3ae9aa834`，覆盖根域和 www，API 状态 OK。证书有效期至 **2027-03-01 16:36:19 UTC**；后续续期需要同时核实 ALB 与 ESA 上的新证书，不能假定导入动作已建立自动续期同步。
+
+媒体原 CDN 为 online / global，仍回源 `cheerfulmusic-singer-us-media-qf261201.oss-us-east-1.aliyuncs.com:443`。保留原媒体签名、跳转和 OSS 鉴权；不把媒体 CDN 当作根域源站，不更改存储权限。
+
+## ESA 配置位置及语义
+
+在 ESA 控制台选择上述站点：
+
+| 位置／规则 | 配置 |
+| --- | --- |
+| DNS → 记录 | 根域记录 ID `192566296510596`；www `192566311678076`；仅这两个主机已开启代理，其余 18 条保持仅 DNS |
+| SSL/TLS | 已有证书导入；TLS 1.0/1.1 关闭，TLS 1.2/1.3、HTTP/2、HTTP/3 开启 |
+| 规则 → 缓存：`qf-private-and-dynamic-bypass` | 除根域/www 的 GET/HEAD `/assets/` 外全部绕过缓存；`no_cache`、POST 缓存关闭、过期缓存关闭、查询参数全部保留 |
+| 规则 → 缓存：`qf-public-assets-cache` | 仅根域/www GET/HEAD `/assets/`；遵守源站禁止缓存指令，缺少源站 TTL 时 86400 秒；3xx/4xx/5xx TTL=0；浏览器遵守源站 |
+| 规则 → 回源：`qf-https-origin-0/1` | 分别固定根域/www Host、SNI，HTTPS 443、校验证书、读超时 180 秒、Range 开启、不跟随 302 |
+| 规则 → HTTPS：`qf-website-https` | 根域/www HTTP 308 到 HTTPS |
+| 规则 → 压缩：`qf-public-assets-compression` | 只压缩 `/assets/` 的 GET/HEAD，gzip/Brotli 开启，避免处理动态 SSE |
+| 规则 → 修改出站请求头：`qf-origin-client-ip` | 仅根域/www；添加并覆盖 `X-Forwarded-For=ip.src`，不信任客户端提供的转发头 |
+| 网络优化 | WebSocket 开启；收费智能路由保持关闭 |
+| 安全 → 源站防护 | 基础功能已开启用于取得当前回源 IP 清单；自动确认新 IP 关闭。额外 `OriginConverge=on` 请求被套餐配额拒绝，未开启、未升级套餐 |
+
+动态绕缓存范围包括 `/api/`、登录、支付、OAuth 回调、账户页面、个人数据及站内媒体 URL。缓存规则互斥，不靠规则覆盖顺序保护个人数据。不新增跨境加速、GA、日志投递、存储或其他收费产品。
+
+## 美国源站访客 IP 兼容
+
+原 Nginx 只信任 ALB 六个私网地址、`real_ip_recursive off`。新增 ESA 后需要剥离已验证的代理链，避免把 ESA 节点 IP 当作所有用户的 IP。
+
+仅根域/www 的 server 增加 `esa-realip-20261204.conf`：重申原 ALB 六个地址，加上本次 API 返回的 146 段 IPv4 和 105 段 IPv6，使用 X-Forwarded-For 并启用递归解析。其它 server 保持原规则；`$realip_remote_addr` 入站白名单不变；没有放宽防火墙或暴露数据库。
+
+两台文件位置均为 `/etc/nginx/qf-singer-us-origin-v1/nginx.conf`，备份均为 `/var/backups/qf-esa-20261204/nginx.before.conf`。每台修改前核对完整 SHA-256，候选 `nginx -t` 通过后平滑 reload，不重启 API 或 worker。
+
+最终完整文件比对确认：仅根域/www server 多出上述 include，没有其它配置差异。A 最终 SHA-256 为 `1e781a810bedaa177ac01940e778df21914e09d4bb7593d9debda5788a63da01`；B 为 `12a94a2922fde7bae689cd6ed386ebedbb01994ba19c54537cbcd82005aee0af`。A/B API 均 active，唯一 worker 仍在 B，A worker 保持 inactive。
+
+通过四个实际 ESA 边缘 IP，分别测试根域/www（共 8 次），源站还原的访客 IP 与直连时相同；伪造的 X-Forwarded-For 没有成为访客 IP。临时随机诊断路由已从两台删除，边缘复查该路径返回 404，不留调试入口或新增访客日志。以后收到 ESA IP 清单更新通知，应先更新两台信任清单、检查配置和访问，再在 ESA 确认新清单；不自动信任所有公网地址。
+
+## 验收记录
+
+- 迁移前新旧权威 DNS：100 / 100 通过，包括完整 DKIM TXT、MX、SPF、DMARC、验证值，以及不存在记录的核对。
+- 直接源站基线：首页、中文首页、账户、创作入口 200；公开发现 API 200；公开封面 200；公开音频 Range 0–65535 返回 206 / 65536 字节。
+- 未认证 API（基线所用三个路径）返回 403 且 no-store。它们只是切换前后拒绝行为基线，不代表已认证业务或 SSE 全链路通过。
+- 原媒体 CDN 的签名跳转后 Range 返回 206、缓存 HIT；仍保持独立 CDN。
+- 原 ALB 没有 HTTP 80 监听，直连 HTTP 在基线超时；ESA HTTP 请求已实际验证返回 HTTPS 308。
+- 实际边缘证书验证通过，根域 17 项 HTTP 检查通过：除 HTTP 现按规则返回 308 外，其余响应状态及完整解压后正文 SHA-256 与源站基线一致。样本包括两个首页、账户/创作入口、公开 API、封面、音频 Range、静态 JS、www 页面和原媒体 CDN 跳转。
+- 两个静态 JS 重复请求均出现边缘缓存 HIT（Via 的 H、Age），gzip 生效，TTL 86400；首页、API、不同测试 Cookie 下的邀请码状态均 no-store / 动态透传，无缓存命中。缺失静态文件连续两次 404，缓存 TTL=0。
+- HTTP → HTTPS 为 308；www 首页的原 301 保留；无授权码的 Google/Logto 回调保持 302 和 no-store，没有跟随重定向缓存登录页面。
+- 原 CDN 的有效签名媒体 Range 返回 206；去掉签名的同一媒体资源返回 403。没有取消鉴权或把源站私有资源变成公开资源。
+- 仅 DNS 的 admin / payments / id / auth 均通过 TLS 校验，入口分别返回 200 / 404 / 302 / 204；没有向支付回调发送请求。
+- **SSE 核对边界**：本轮读取的 `origin/main` 代码中 SSE 响应设置 `Cache-Control: no-store` 与 `X-Accel-Buffering: no`；ESA 全 `/api/` 绕缓存，压缩规则仅 `/assets/`，读超时 180 秒；原 ALB idle/request 为 15/60 秒，本次未改。没有可用的已认证验收会话，因此未实测登录后长连接、事件恢复或真实交易回调，不能把未认证的 403 检查或 main 的代码审查视为线上这些功能通过。
+- 上述登录状态接口的 403 正文为原有 `INVITE_REQUIRED`，切换前后相同，源于现有内测邀请码门禁；没有为了验收放宽门禁。
+
+### 待传播与待验证
+
+根域与 www 的新权威 DNS 已完成下发，切换后的四个权威服务器合计 **100 / 100** 检查通过（旧区保留原值，新区根域/www 为 ESA 节点，其余原值一致）。`.com` 父域确认新 NS，仍无 DS。1.1.1.1 已返回根域/www 的 ESA 节点，8.8.8.8 已查到根域边缘 IP；对这些实际返回的不同节点再次绑定验证 HTTPS，通过且返回 `Server: ESA`。
+
+递归缓存尚未全部更新：119.29.29.29 仍曾返回旧 NS；223.5.5.5 一轮仍有数秒旧业务缓存；本机不绑定 IP 的普通访问仍走原站但响应和 TLS 正常。部分 8.8.8.8 UDP 查询在本机超时，不将超时当作解析已通过。最终时间和逐项结果在 `dns-authoritative-after.json`、`public-dns-after.json`、`public-http-after.json`；全网传播仍可能需要 0–48 小时，不能凭控制台或一个解析器判定全部完成。
+
+已认证登录及 SSE 是后续真实会话验收项；真实付款、发信、付费生成不在本轮允许的验证范围。既有基础版范围为中国内地，本轮样本不构成全国多运营商或海外性能承诺。
+
+本轮云 API、注册商和源站操作无剩余权限阻塞。没有请求用户额外登录阿里云。当前对话无法接管本机浏览器，不把用户已有官网会话视为可自动访问的验收凭据。
+
+## 私有备份与凭据
+
+本机工作区 `work/esa-onboarding/private/`（目录 0700、文件 0600）保存全部原 AliDNS 记录、完整 TXT 值、域名注册商查询、DNSSEC/DS、ESA 前后配置、证书元数据、原 Nginx 压缩快照、迁移计划、比对结果和 HTTP 检查。此目录位于应用仓库之外，不提交 Git。
+
+复用现有 `work/aliyun-wb/operate.py provider` 和私有连接引用 `.secrets/collaboration/connections.json`；不在本文复制 AccessKey、Secret、TXT 验证值、证书私钥或个人注册资料。Workbench 会话凭据只在本机既有安全位置加载。
+
+## 回退
+
+1. **优先回退代理**：在 ESA → DNS → 记录，把根域与 www 改为“仅 DNS”，保留原 ALB 值。这样已使用新 NS 的客户端仍可直接访问原站。检查两个权威 NS 的答案及 HTTPS；注意已有边缘 DNS 缓存不会立即消失。
+2. **需要回退托管时**：先完成上一步，再在阿里云域名控制台的“DNS 服务器 / Nameservers”恢复 `dns17.hichina.com`、`dns18.hichina.com`。也可使用 Domain `SaveBatchTaskForModifyingDomainDns`，`AliyunDns=false`，显式传这两个 NS。核实任务成功及 `.com` 父域 NS，不删除 ESA 区和旧 AliDNS 区，覆盖传播期间两边请求。
+3. 原 DNSSEC 为关闭，无旧 DS 需要恢复。不要在传播期间直接添加新 DS；以后启用须另走完整 DNSSEC 链验证。
+4. 如需回退源站 IP 兼容配置，先确认代理关闭并考虑尚未过期的边缘连接。逐台比较现配置与本次最终快照，确认没有同事后续变更，再恢复 `/var/backups/qf-esa-20261204/nginx.before.conf`，运行 `nginx -t -c /etc/nginx/qf-singer-us-origin-v1/nginx.conf`，通过后 `nginx -c /etc/nginx/qf-singer-us-origin-v1/nginx.conf -s reload`。不要重启 Java 或 worker，不覆盖同事新配置。
+5. 复查首页/API/媒体 Range、邮箱 DNS、回调域名解析。不能通过伪造付款成功、发送测试邮件或付费生成来做回退验收。
+
+## 官方依据
+
+- [NS/CNAME 接入方式转换](https://help.aliyun.com/zh/edge-security-acceleration/esa/user-guide/convert-dns-setup)
+- [NS 接入与传播验证](https://help.aliyun.com/zh/edge-security-acceleration/esa/getting-started/add-your-website-to-esa)
+- [ESA 修改回源请求头](https://help.aliyun.com/zh/edge-security-acceleration/esa/user-guide/modify-outgoing-request-header)
+- [ESA 源站防护及 IP 清单确认](https://help.aliyun.com/zh/edge-security-acceleration/esa/user-guide/origin-protection)
+- [Nginx realip 信任链和递归行为](https://nginx.org/en/docs/http/ngx_http_realip_module.html)
+
+## 中国大陆专项验收（2026-12-04 02:02 PST）
+
+本轮只读验证，没有变更境外配置、生产数据或应用版本。权威 DNS 100/100 通过；普通系统解析和绑定实际 ESA 节点两轮各 17 项状态/TLS 验证通过。普通访问现已返回 Server: ESA。页面入口、公开 API、封面、音频 Range 正常；静态脚本命中缓存，动态接口 no-store。114 DNS 返回的其他节点 HTTPS 也通过。
+
+判定：加速基础链路通过，全业务验收尚未完成。阿里/114 DNS 已指向 ESA；腾讯 DNS 根域仍返回旧美国源站，www 已返回 ESA。登录、个人歌曲、实际创作及登录后 SSE 缺可用的已认证官网验收会话；未发送短信或触发付费生成，403 邀请码门禁不算业务成功。需要在有访问权限的官网会话中补验，不需要阿里云管理员登录。
+
+本轮私有证据：china-acceptance-dns.json、http-china-acceptance.json、http-china-acceptance-edge.json、china-acceptance-extra-edges.json。公共 DNS 查询不等同于全国多运营商终端测速。
+
+## ESA-20261204-01 接入收尾
+
+2026-12-04 02:23（PST）采样。注册商、两个 `.com` 父域服务器和 ESA 控制面均确认新 NS 为 `rainier.ns.atrustdns.com`、`michigan.ns.atrustdns.com`，父域委派 TTL 172800 秒，DS 无记录。新旧四个权威服务器 100/100 检查通过。ESA 保留 20 条记录，其中根域和 www 代理开启，其余仅 DNS。旧 AliDNS 的 25 条记录与切换前的记录 ID 和业务值一致。抽样的 `login` MX 均为优先级 1 `mx01.dm.aliyun.com`，SPF、DKIM、DMARC 与其余业务记录通过权威比对。
+
+| 查询对象 | NS 结果及 TTL | 根域 A 结果及 TTL | www 结果及 TTL |
+| --- | --- | --- | --- |
+| ESA 两台权威 | 新 NS，3600 秒 | `113.96.140.99`、`113.96.140.100`、`113.96.181.22`、`113.96.181.43`，60–180 秒 | `113.96.181.12`、`113.96.140.97`、`113.96.140.106`、`113.96.140.107`，180 秒 |
+| 旧 AliDNS 两台权威 | 旧 NS，86400 秒 | 美国 ALB `43.112.127.109`、`47.85.92.28`，600 秒 | 原 ALB CNAME，600 秒 |
+| 腾讯 `119.29.29.29` | 旧 NS，3600 秒 | 原 ALB 两个 A，548 秒 | 原 ALB CNAME 600 秒、终端 A 60 秒 |
+| 腾讯 `182.254.116.116` | 新 NS，3600 秒 | ESA `113.96.*` 地址，180 秒 | 原 ALB CNAME 600 秒、终端 A 60 秒 |
+| 阿里 `223.5.5.5` | 新 NS，2283 秒 | ESA `113.96.*` 地址，180 秒 | ESA `113.96.*` 地址，180 秒 |
+| 114 DNS `114.114.114.114` | 新 NS，1851 秒 | ESA `122.228.243.*`、`117.68.90.163`，606 秒 | ESA `117.68.90.166`、`122.228.243.*`，606 秒 |
+| Cloudflare `1.1.1.1` | 新 NS，3600 秒 | `220.181.141.186`，60 秒 | `220.181.141.159`，180 秒 |
+| Google `8.8.8.8` | 本轮超时 | ESA `113.96.*` 地址，180 秒 | ESA `113.96.*` 地址，180 秒 |
+
+腾讯样本中出现旧 NS 和旧业务记录，也观察到新 NS、根域新 A 与 www 旧 CNAME 并存。新权威配置和父域委派一致，旧答案来自递归缓存继续使用原委派或原记录的过渡期行为。旧区作为过渡与回退保留；下一复查窗口为 12 月 4 日 03:30 PST（北京时间 19:30），检查两台腾讯解析器。如果仍有旧委派，在 12 月 6 日 01:16 PST（北京时间 17:16，距父域变更约 48 小时）复查两个父域、腾讯两个端点和所在网络，届时若继续返回旧答案，带查询时刻和 TTL 向解析服务方定位。TTL 是回答当时的值，同一解析 IP 可能有不同缓存节点，不能据此保证所有地区同时生效。[阿里云 DNS 服务器变更说明](https://help.aliyun.com/zh/dws/user-guide/modify-dns-server)
+
+02:30 PST 再查，腾讯 `119.29.29.29` 仍见旧 NS，TTL 3473 秒；根域仍是旧 ALB，TTL 98 秒；www 返回旧 ALB CNAME，TTL 600 秒。腾讯 `182.254.116.116` 的两个域名均已返回 ESA A 记录，TTL 60 秒，NS 为 ESA，TTL 3150 秒。补充证据为 `closeout-20261204-dns-tencent-recheck.json`。
+
+测试 C 独立采样确认腾讯旧缓存，官网根域经 ESA 返回 200、www 返回 301。公开歌曲 `Range: bytes=0-65535` 返回 206、`Content-Range: bytes 0-65535/4332692` 及 65536 字节。独立回执为工作区 `work/esa-onboarding/qa-c/ESA-20261204-01-C/report.txt`。
+
+登录后验收在原生 Safari 进行。账户页已加载并显示 `Log in / Sign up`，等待用户在同一标签页完成登录。账户列表、个人歌曲实际播放、一次创作及 SSE 终态分别登记；公开接口和未登录门禁检查只作为排障基线。使用已有明确的测试额度，若只能用付费额度，先核实并报告最小报价。
+
+两台美国 API 的实际运行 JAR 均为 `US-short-cover-bf6d489a/app.jar`，对应源码 `bf6d489adbfccb048ef8a0d7df0805b6b80c4a11`。Nginx 现役配置哈希与接入后快照一致。ESA 与 Nginx 的回源读超时均为 180 秒，ALB 配置为空闲 15 秒、请求 60 秒。匿名事件请求通过边缘与直连源站均返回原有 `403 INVITE_REQUIRED`；已认证 SSE 仍需独立验证。
+
+运行版本的 `useAgentConversation.ts` 在创作提交的响应到达后关闭 SSE，并通过轮询跟进异步音乐任务。此前能看到音乐任务结束的页面结果不足以证明终态由 SSE 传送。此问题交全栈 A 在隔离分支修复，由测试 C 回归。新写歌词可走 Agent 本次报价 0 积分的路径，仍须核对页面报价；完整音乐生成单独看当前会话的实时报价和测试额度。
+
+修复及回归已完成本地集成。SSE 会在排队后继续观察，支持刷新恢复、按最新游标续连和连续异常时的有界轮询回退，旧提交响应不会覆盖已收到的终态。C 独立回归 68 项通过。以当时生产 SHA 为基础重建的候选 `c0a72cdd3f4c0f28bb058cae70d42a5e26870abe` 通过前端 1,621 项测试、构建和隔离 MySQL 的 Maven `verify`；JAR SHA-256 为 `fbbe55cd4dcbaed663bc414521e0e59527a73af9b294af482c9d9e824b8b0b89`。
+
+用户告知同事正在部署，主对话暂停上传、推送和线上切换。以上是交接前的验证结果。交接后先重新获取 A/B API、唯一 B Worker、站点静态入口和 ALB 的现役指纹，再基于同事实际部署版本生成只含本项修复的候选。首次发布预检已确认两节点的 `/agent` HTML 由 API JAR 提供，`/assets/` 由 Nginx 独立目录提供，须先对两端补齐并校验对应内容寻址资源。现役后端与本机重建制品存在字节差异，后续发布前须对新基线重新核对差异。原营销页面覆层和历史静态资源纳入备份与回退。
+
+本轮 DNS 及控制面原始证据保存在既有私有目录，文件分别为 `closeout-20261204-dns.json` 和 `closeout-20261204-control-plane.json`。任务分工、缺陷、提交及证据索引见[协作台账](collaboration/ledger.md)。
+
+2026-12-04 02:49 PST，在用户已登录的 Safari 官网会话中确认 Google 登录、我的音乐列表和实际播放。抽样歌曲时长 03:27，进度从 00:04 前进到 00:29，随后暂停成功。创作任务及 SSE 终态等待发布交接。

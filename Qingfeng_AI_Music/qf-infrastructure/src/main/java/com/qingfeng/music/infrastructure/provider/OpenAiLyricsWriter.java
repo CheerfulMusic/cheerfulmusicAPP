@@ -14,11 +14,12 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Full-song creation returns structured metadata, then refines only lyrics within one shared deadline. */
 public final class OpenAiLyricsWriter implements LyricsWriter {
-    public static final String DEFAULT_MODEL = "gpt-6.1-sol";
+    public static final String DEFAULT_MODEL = "gpt-6.2-sol";
     private static final System.Logger LOG = System.getLogger(OpenAiLyricsWriter.class.getName());
     private final String key, model;
     private final URI endpoint;
     private final HttpClient client;
+    private final boolean reportCapacityForFallback;
     private final ObjectMapper json = new ObjectMapper();
 
     public OpenAiLyricsWriter(String key, String model) {
@@ -26,7 +27,11 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
     }
 
     public OpenAiLyricsWriter(String key, String model, String proxyUrl) {
-        this(key, model, URI.create("https://api.openai.com/v1/responses"), newClient(proxyUrl));
+        this(key, model, proxyUrl, false);
+    }
+
+    public OpenAiLyricsWriter(String key, String model, String proxyUrl, boolean reportCapacityForFallback) {
+        this(key, model, URI.create("https://api.openai.com/v1/responses"), newClient(proxyUrl), reportCapacityForFallback);
     }
 
     static HttpClient newClient(String proxyUrl) {
@@ -37,10 +42,15 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
 
     // 可注入传输用于离线协议验证，应用配置不接受任意第三方端点。
     public OpenAiLyricsWriter(String key, String model, URI endpoint, HttpClient client) {
+        this(key, model, endpoint, client, false);
+    }
+
+    public OpenAiLyricsWriter(String key, String model, URI endpoint, HttpClient client, boolean reportCapacityForFallback) {
         this.key = key == null ? "" : key.trim();
         this.model = model == null || model.isBlank() ? DEFAULT_MODEL : model.trim();
         this.endpoint = Objects.requireNonNull(endpoint);
         this.client = Objects.requireNonNull(client);
+        this.reportCapacityForFallback = reportCapacityForFallback;
     }
 
     @Override public boolean isConfigured() { return !key.isBlank(); }
@@ -102,11 +112,15 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
             "reasoning", Map.of("effort", "medium"), "max_output_tokens", 8000, "store", false, "stream", false));
         try {
             var response = LyricsHttpTransport.post(client, endpoint, key, body, fullNew
-                ? LyricsQualityReview.remaining(deadline, LyricsQualityReview.GENERATION_TIMEOUT) : Duration.ofSeconds(90));
+                ? LyricsQualityReview.remaining(deadline, LyricsQualityReview.GENERATION_TIMEOUT) : Duration.ofSeconds(90),
+                null, reportCapacityForFallback);
             int status = response.statusCode();
             if (status != 200) {
                 // 不记录响应正文、请求素材、认证头或传输异常，防止密钥和用户故事进入日志。
                 LOG.log(System.Logger.Level.WARNING, "GPT lyrics HTTP failure: work={0}, status={1}", work.id(), status);
+                if (reportCapacityForFallback && status == 429) throw LyricsHttpTransport.rateLimited();
+                if (reportCapacityForFallback && (status == 408 || status == 504))
+                    throw new HttpTimeoutException("Lyrics generation timed out");
                 if (status == 401 || status == 403 || status == 404 || status == 429)
                     throw new DomainException("LYRICS_PROVIDER_REJECTED", "歌词服务暂时无法接受请求，请稍后再试；已有内容仍会保留。");
                 if (status == 408 || status >= 500)
@@ -141,12 +155,17 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
             "input",List.of(Map.of("role","user","content",json.writeValueAsString(Map.of("originalMaterial",material,"candidate",LyricsQualityReview.candidate(draft))))),
             "text",Map.of("format",Map.of("type","text")),"reasoning",Map.of("effort","medium"),"max_output_tokens",8000,"store",false,"stream",false));
         try {
-            var response=LyricsHttpTransport.post(client,endpoint,key,body,LyricsQualityReview.remaining(deadline));
+            var response=LyricsHttpTransport.post(client,endpoint,key,body,LyricsQualityReview.remaining(deadline),
+                null,reportCapacityForFallback);
             if (response.statusCode() == 408 || response.statusCode() == 504) throw new HttpTimeoutException("Lyrics refinement timed out");
+            if (reportCapacityForFallback && response.statusCode()==429) throw LyricsHttpTransport.rateLimited();
             if(response.statusCode()!=200){LOG.log(System.Logger.Level.WARNING,"Lyrics refinement incomplete: work={0}, status={1}",workId,response.statusCode());throw LyricsQualityReview.unverified();}
             return LyricsWritingPrompt.refined(draft,outputText(response.body()));
-        } catch (DomainException | tools.jackson.core.JacksonException invalid) {
-            // A failed refinement must never trigger a second provider generation or return the initial draft.
+        } catch (DomainException invalid) {
+            if (reportCapacityForFallback && ("AI_PROVIDER_RATE_LIMITED".equals(invalid.code())
+                    || "LYRICS_PROVIDER_CONNECT_TIMEOUT".equals(invalid.code()))) throw invalid;
+            throw LyricsQualityReview.unverified();
+        } catch (tools.jackson.core.JacksonException invalid) {
             throw LyricsQualityReview.unverified();
         }
     }
@@ -158,7 +177,7 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
             "input", List.of(Map.of("role", "user", "content", json.writeValueAsString(LyricsSectionRepair.material(request)))),
             "text", Map.of("format", Map.of("type", "json_schema", "name", "missing_lyric_sections", "strict", true, "schema", object(properties))),
             "reasoning", Map.of("effort", "low"), "max_output_tokens", 4000, "store", false, "stream", false));
-        return LyricsSectionRepair.post(client, endpoint, key, body, request, this::outputText);
+        return LyricsSectionRepair.post(client, endpoint, key, body, request, this::outputText, reportCapacityForFallback);
     }
 
     private String outputText(String body) {

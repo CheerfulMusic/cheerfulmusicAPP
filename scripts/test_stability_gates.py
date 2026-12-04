@@ -311,6 +311,8 @@ class GateTests(unittest.TestCase):
             ({**scripts, gate.USER_ENTITLEMENT_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
             ({**scripts, gate.WECHAT_QR_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
             ({**scripts, gate.DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({**scripts, gate.VOCAL_PLACEMENT_MODULE_MIGRATION: b"SELECT 1;"}, "Module migration source changed"),
+            ({name: data for name, data in scripts.items() if name != gate.DISTRIBUTION_FINANCIAL_EVENTS_MIGRATION}, "Incomplete module"),
             ({name: data for name, data in scripts.items() if name != gate.WECHAT_QR_MODULE_MIGRATION}, "Incomplete module"),
             ({**scripts, "db/distribution/V9__unreviewed.sql": b"SELECT 1;"}, "Unexpected module"),
             ({name: data for name, data in scripts.items() if name != gate.ARTWORK_MODULE_MIGRATION}, "Incomplete module"),
@@ -325,6 +327,7 @@ class GateTests(unittest.TestCase):
     def test_previous_module_set_remains_valid_for_approved_rollback(self):
         resources = ROOT / "Qingfeng_AI_Music/qf-infrastructure/src/main/resources"
         for previous in (
+            gate.PRE_VOCAL_PLACEMENT_MODULE_MIGRATIONS,
             gate.PRE_FINANCIAL_EVENTS_MODULE_MIGRATIONS,
             gate.PRE_WECHAT_QR_MODULE_MIGRATIONS,
             gate.PRE_ENTITLEMENT_MODULE_MIGRATIONS,

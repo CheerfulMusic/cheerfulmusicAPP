@@ -1,5 +1,7 @@
 package com.qingfeng.music.server.ai;
 
+import com.qingfeng.music.common.concurrent.AgentRequestScope;
+import com.qingfeng.music.common.concurrent.LyricsRequestBudget;
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Job;
 import com.qingfeng.music.infrastructure.provider.AiModelUsage;
@@ -7,9 +9,11 @@ import com.qingfeng.music.infrastructure.provider.LyricsWireJournal;
 import com.qingfeng.music.lyrics.application.LyricsCompositionService;
 import com.qingfeng.music.lyrics.application.LyricsDispatchSignal;
 import com.qingfeng.music.lyrics.application.LyricsDispatchSignal.Reason;
+import com.qingfeng.music.lyrics.application.FallbackLyricsWriter;
 import com.qingfeng.music.lyrics.application.LyricsWriter;
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -23,6 +27,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongConsumer;
+import java.util.function.Supplier;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -40,9 +45,18 @@ public final class SummitLyrics {
         }
     }
     private record Hold(String provider,String model,String scope,Timestamp day,long tokens,int requests) {}
-    private record Attempt(String state,String hash,String key,String body,String receipt,int number) {}
+    private record Attempt(String state,String hash,String body,String receipt) {}
     record Dispatch(String key,ReplyCache cache,Timestamp day,Timestamp minute,long estimate,String scope) {}
     record ReplyCache(String body,String receipt) {}
+    private record Budget(long requestDeadline, long providerDeadline) {
+        Duration remainingRequest() { return remaining(requestDeadline); }
+        Duration remainingProvider() { return remaining(providerDeadline); }
+        private static Duration remaining(long deadline) {
+            return Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
+        }
+    }
+    private static final String PRIMARY_BUDGET_EXPIRED = "LYRICS_PRIMARY_BUDGET_EXPIRED";
+    private static final String BYTEPLUS = "byteplus";
     private static final ObjectMapper JSON=new ObjectMapper();
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
@@ -50,11 +64,22 @@ public final class SummitLyrics {
     private final Route primary,backup;
     private final int backupShare, maxAttempts;
     private final boolean acceptNew;
+    private final Duration primaryTimeout;
+    private final List<Route> drainingRoutes;
 
     public SummitLyrics(JdbcTemplate db,PlatformTransactionManager manager,AiTextQuota quota,Route primary,Route backup,
                         int backupShare,int maxAttempts,boolean acceptNew) {
+        this(db,manager,quota,primary,backup,backupShare,maxAttempts,acceptNew,null,List.of());
+    }
+
+    public SummitLyrics(JdbcTemplate db,PlatformTransactionManager manager,AiTextQuota quota,Route primary,Route backup,
+                        int backupShare,int maxAttempts,boolean acceptNew,Duration primaryTimeout,List<Route> drainingRoutes) {
         if (backupShare<0 || backupShare>100 || (backupShare>0 && backup==null) || maxAttempts<1 || maxAttempts>8)
             throw new IllegalArgumentException("Invalid staged lyric routing configuration");
+        if (primaryTimeout!=null && (backupShare!=0 || backup==null || !BYTEPLUS.equals(backup.name())
+                || primaryTimeout.isZero() || primaryTimeout.isNegative()
+                || primaryTimeout.compareTo(FallbackLyricsWriter.TOTAL_TIME.minus(FallbackLyricsWriter.MINIMUM_BACKUP_TIME))>0))
+            throw new IllegalArgumentException("Invalid staged lyric fallback budget");
         this.db=db;
         tx=new TransactionTemplate(manager);
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -64,6 +89,9 @@ public final class SummitLyrics {
         this.backupShare=backupShare;
         this.maxAttempts=maxAttempts;
         this.acceptNew=acceptNew;
+        this.primaryTimeout=primaryTimeout;
+        this.drainingRoutes=List.copyOf(drainingRoutes);
+        if (primaryTimeout!=null) quota.limits(backup.name(),backup.endpoint());
         db.queryForList("SELECT held_tokens,held_requests,outcome,finished_at FROM summit_lyric_run WHERE 1=0");
         db.queryForList("SELECT attempt_key,input_hash,response_body FROM summit_lyric_call WHERE 1=0");
         db.queryForList("SELECT next_send_at FROM summit_text_gate WHERE 1=0");
@@ -84,7 +112,8 @@ public final class SummitLyrics {
     }
 
     public boolean handles(Job job,LyricsCompositionService.Command cmd) {
-        return !usesVariantWriter(cmd) && (acceptNew || exists(job));
+        return cmd.mode()!=LyricsCompositionService.Mode.PHOTO
+            && (exists(job) || acceptNew && (primaryTimeout!=null || !usesVariantWriter(cmd)));
     }
     public boolean exists(Job job) {
         return db.queryForObject("SELECT COUNT(*) FROM summit_lyric_run WHERE job_id=?",Integer.class,job.id())>0;
@@ -101,28 +130,43 @@ public final class SummitLyrics {
             """,String.class,job.id(),job.token()).isEmpty()) throw signal(Reason.STALE,0);
     }
     public void guarded(Job job,Runnable mutation) {
-        tx.executeWithoutResult(status->{
+        guardedResult(job,()->{
+            mutation.run();
+            return null;
+        });
+    }
+    private <T> T guardedResult(Job job,Supplier<T> mutation) {
+        return tx.execute(status->{
             db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,job.owner());
             fence(job);
-            mutation.run();
+            return mutation.get();
         });
     }
     private static LyricsDispatchSignal signal(Reason reason,long seconds) {
         return new LyricsDispatchSignal(reason,Duration.ofSeconds(seconds));
     }
-    private List<Route> candidates(Job job) {
+    private List<Route> candidates(Job job,Hold current) {
+        if (current!=null && (BYTEPLUS.equals(current.provider()) || pinned(job,current))) {
+            return java.util.stream.Stream.concat(java.util.stream.Stream.of(primary,backup).filter(java.util.Objects::nonNull),
+                drainingRoutes.stream()).filter(route->matches(current,route)).findFirst().map(List::of).orElseGet(List::of);
+        }
         if (backup==null) return List.of(primary);
         return Math.floorMod(job.id().hashCode(),100)<backupShare ? List.of(backup,primary) : List.of(primary,backup);
     }
-    private boolean pinned(Job job) {
-        return db.queryForObject("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND state<>'REJECTED'",
-            Integer.class,job.id())>0;
+    private boolean matches(Hold hold,Route route) {
+        return hold.provider().equals(route.name()) && hold.model().equals(route.model())
+            && hold.scope().equals(quota.limits(route.name(),route.endpoint()).scope());
+    }
+    private boolean pinned(Job job,Hold current) {
+        return db.queryForObject("""
+            SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND provider=? AND model_name=? AND state<>'REJECTED'
+            """,Integer.class,job.id(),current.provider(),current.model())>0;
     }
     public Session open(Job job) {
-        for (Route route : candidates(job)) {
+        for (Route route : candidates(job,hold(job))) {
             try {
                 boolean selected=Boolean.TRUE.equals(tx.execute(status->select(job,route)));
-                if (selected) return new Session(job,route);
+                if (selected) return new Session(job,route,budget(job,route));
             } catch (DomainException limited) {
                 if (!"AI_PROVIDER_RATE_LIMITED".equals(limited.code())) throw limited;
             }
@@ -134,10 +178,11 @@ public final class SummitLyrics {
         Hold old=hold(job);
         var limit=quota.limits(route.name(),route.endpoint());
         boolean same=old!=null && old.provider().equals(route.name()) && old.model().equals(route.model()) && old.scope().equals(limit.scope());
-        if (old!=null && !same && pinned(job)) return false;
+        boolean pinned=old!=null && pinned(job,old);
+        if (old!=null && !same && (pinned || BYTEPLUS.equals(old.provider()))) return false;
         Instant now=quota.databaseTime();
         Timestamp day=limit.day(now);
-        if (!same || !pinned(job)) {
+        if (!same || !pinned) {
             if (cooling(limit.scope())) return false;
             Timestamp minute=Timestamp.from(now.truncatedTo(ChronoUnit.MINUTES));
             if (!quota.draftAvailable(limit,minute,route.songTokens()-route.reviewTokens())) return false;
@@ -146,9 +191,10 @@ public final class SummitLyrics {
                 AND period_start=? AND (requests>=? OR tokens>?)
                 """,Integer.class,limit.scope(),minute,limit.rpm(),limit.tpm()-(route.songTokens()-route.reviewTokens()))>0) return false;
         }
-        if (same && (old.day().equals(day) || pinned(job))) return true;
-        long target=same ? old.tokens() : route.songTokens();
-        int count=same ? old.requests() : 2;
+        boolean reserved=same && (pinned || old.requests()>0 || old.tokens()>0);
+        if (reserved && (old.day().equals(day) || pinned)) return true;
+        long target=reserved ? old.tokens() : route.songTokens();
+        int count=reserved ? old.requests() : 2;
         if (old!=null) quota.releaseHold(old.scope(),old.day(),old.tokens(),old.requests());
         quota.holdDay(limit,day,target,count);
         db.update("""
@@ -158,17 +204,38 @@ public final class SummitLyrics {
             """,job.id(),route.name(),route.model(),limit.scope(),day,target,count,route.name(),route.model(),limit.scope(),day,target,count);
         return true;
     }
+    private Budget budget(Job job,Route route) {
+        // Existing pinned models retain their original per-claim replay and review budget.
+        if (!BYTEPLUS.equals(route.name()) && (primaryTimeout==null || route!=primary)) return null;
+        Timestamp first=db.queryForObject("SELECT MIN(sent_at) FROM summit_lyric_call WHERE job_id=?",Timestamp.class,job.id());
+        Instant now=quota.databaseTime();
+        Instant started=first==null ? now : first.toInstant();
+        Instant total=started.plus(FallbackLyricsWriter.TOTAL_TIME);
+        if (total.isAfter(job.queueUntil())) total=job.queueUntil();
+        long nanos=System.nanoTime();
+        long requestEnd=nanos+Duration.between(now,total).toNanos();
+        long providerEnd=requestEnd;
+        if (primaryTimeout!=null && route==primary)
+            providerEnd=Math.min(requestEnd,nanos+Duration.between(now,started.plus(primaryTimeout)).toNanos());
+        return new Budget(requestEnd,providerEnd);
+    }
     private boolean cooling(String scope) {
         return db.queryForObject("SELECT COUNT(*) FROM summit_text_gate WHERE account_scope=? AND next_send_at>CURRENT_TIMESTAMP(6)",
             Integer.class,scope)>0;
     }
     public boolean unresolved(Job job) {
-        return db.queryForObject("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND state IN ('SENDING','UNKNOWN')",
-            Integer.class,job.id())>0;
+        return db.queryForObject("""
+            SELECT COUNT(*) FROM summit_lyric_call c JOIN summit_lyric_run r
+              ON r.job_id=c.job_id AND r.provider=c.provider AND r.model_name=c.model_name
+            WHERE c.job_id=? AND c.state IN ('SENDING','UNKNOWN')
+            """,Integer.class,job.id())>0;
     }
     public boolean drafted(Job job) {
-        return db.queryForObject("SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND step_no=0 AND state='SAVED'",
-            Integer.class,job.id())>0;
+        return db.queryForObject("""
+            SELECT COUNT(*) FROM summit_lyric_call c JOIN summit_lyric_run r
+              ON r.job_id=c.job_id AND r.provider=c.provider AND r.model_name=c.model_name
+            WHERE c.job_id=? AND c.step_no=0 AND c.state='SAVED'
+            """,Integer.class,job.id())>0;
     }
     /** Called while holding the queue row, including from expired-lease recovery. */
     public void restoreQueued(Job job) {
@@ -195,10 +262,19 @@ public final class SummitLyrics {
     public final class Session implements LyricsWireJournal,LyricsCompositionService.QueuedExecution {
         private final Job job;
         private final Route route;
+        private final Budget budget;
         private int step;
-        Session(Job job,Route route) { this.job=job; this.route=route; }
+        Session(Job job,Route route,Budget budget) { this.job=job; this.route=route; this.budget=budget; }
         @Override public LyricsWriter writer() { return route.writer(); }
         @Override public void guarded(Runnable change) { SummitLyrics.this.guarded(job,change); }
+        @Override public void beforeDelivery() { requireRequestTime(); }
+        LyricsRequestBudget enterRequestBudget() {
+            if (budget==null) return null;
+            requireRequestTime();
+            Duration remaining=budget.remainingRequest();
+            if (remaining.isZero()) throw requestExpired();
+            return LyricsRequestBudget.enter(remaining,true);
+        }
         @Override public LongConsumer reserve(String provider,URI endpoint,long estimatedTokens) {
             throw new IllegalStateException("A staged lyric call must pass its transport journal");
         }
@@ -213,17 +289,46 @@ public final class SummitLyrics {
                 long estimate=AiModelUsage.estimate(request);
                 dispatch=reserveCall(phase,hash,estimate);
             } catch (DomainException limited) {
-                if ("AI_PROVIDER_RATE_LIMITED".equals(limited.code())) throw signal(Reason.RETRY,5);
+                boolean clockExpired=PRIMARY_BUDGET_EXPIRED.equals(limited.code());
+                if (clockExpired || "AI_PROVIDER_RATE_LIMITED".equals(limited.code())) {
+                    if (recordProviderOutcome(this::switchToSeed)) throw signal(Reason.RETRY,0);
+                    requireRequestTime();
+                    if (clockExpired) throw requestExpired();
+                    throw signal(Reason.RETRY,5);
+                }
                 throw limited;
             }
             if (dispatch.cache()!=null) return new Reply(200,dispatch.cache().body(),dispatch.cache().receipt(),null);
             Reply reply;
             try {
-                reply=network.send();
+                if (budget==null) reply=network.send();
+                else {
+                    Duration remaining=budget.remainingProvider();
+                    if (remaining.isZero()) {
+                        if (rejected(dispatch,"",0,null,true)) throw signal(Reason.RETRY,0);
+                        throw requestExpired();
+                    }
+                    try(var ignored=LyricsRequestBudget.enter(remaining,true)) {
+                        reply=network.send();
+                    }
+                }
             } catch (DomainException e) {
+                if ("AI_QUEUE_EXPIRED".equals(e.code())) throw e;
+                if ("LYRICS_PROVIDER_CONNECT_TIMEOUT".equals(e.code())) {
+                    if (rejected(dispatch,"",0,null,true)) throw signal(Reason.RETRY,0);
+                    requireRequestTime();
+                    throw e;
+                }
                 if (!"LYRICS_PROVIDER_CONNECT_FAILED".equals(e.code())) throw signal(Reason.UNKNOWN,0);
+                if (seedPrimary()) {
+                    rejected(dispatch,"",0,null);
+                    throw e;
+                }
                 rejected(dispatch,"",0,Duration.ofSeconds(3));
                 throw signal(Reason.RETRY,3);
+            } catch (HttpTimeoutException timeout) {
+                if (seedPrimary() && unknown(dispatch,null,null)) throw signal(Reason.RETRY,0);
+                throw signal(Reason.UNKNOWN,0);
             } catch (IOException e) {
                 throw signal(Reason.UNKNOWN,0);
             } catch (InterruptedException e) {
@@ -244,6 +349,7 @@ public final class SummitLyrics {
         void saveReceipt(int phase,Dispatch dispatch,String body,String receiptId) {
             long actual=reported(body);
             recordProviderOutcome(()->{
+                    activeHold();
                     if(db.update("""
                         UPDATE summit_lyric_call SET state='SAVED',response_body=?,actual_tokens=?,receipt_id=?,
                         http_status=200,resolved_at=CURRENT_TIMESTAMP(6) WHERE job_id=? AND step_no=? AND attempt_key=? AND state='SENDING'
@@ -256,14 +362,14 @@ public final class SummitLyrics {
                             if (phase==0) quota.adjust(dispatch.scope(),"DRAFT",dispatch.minute(),delta);
                         }
                     }
+                    return null;
             });
         }
         // The transport has finished. Retry only the transaction recording its known outcome.
-        private void recordProviderOutcome(Runnable write) {
+        private <T> T recordProviderOutcome(Supplier<T> write) {
             for (int attempt=1;;attempt++) {
                 try {
-                    guarded(write);
-                    return;
+                    return guardedResult(job,write);
                 } catch (PessimisticLockingFailureException contention) {
                     if (attempt>=3 || Thread.currentThread().isInterrupted()) throw contention;
                     try {
@@ -277,12 +383,18 @@ public final class SummitLyrics {
         }
         private Reply handleRejection(int phase,Dispatch dispatch,Reply reply) {
             int code=reply.statusCode();
+            if (seedPrimary() && (code==408 || code==504)) {
+                if (unknown(dispatch,reply.receipt(),code)) throw signal(Reason.RETRY,0);
+                throw signal(Reason.UNKNOWN,0);
+            }
             if (code>=400 && code<500 && code!=408 && code!=409) {
                 Duration wait=reply.retryAfter();
                 if (code==429 && wait==null) wait=Duration.ofSeconds(20);
-                if (code==401 || code==403 || code==404) wait=Duration.ofMinutes(5);
-                rejected(dispatch,reply.receipt(),code,wait);
-                if (code==429 || (phase==0 && backup!=null && (code==401 || code==403 || code==404)))
+                boolean unavailable=code==401 || code==403 || code==404;
+                if (unavailable) wait=seedPrimary() ? null : Duration.ofMinutes(5);
+                if (rejected(dispatch,reply.receipt(),code,wait,code==429)) throw signal(Reason.RETRY,0);
+                if (code==429) requireRequestTime();
+                if (code==429 || (phase==0 && backup!=null && primaryTimeout==null && unavailable))
                     throw signal(Reason.RETRY,3);
                 return reply;
             }
@@ -290,21 +402,30 @@ public final class SummitLyrics {
         }
         private Dispatch begin(int phase,String hash,long estimate) {
             fence(job);
-            Hold plan=hold(job);
-            if (plan==null || !plan.provider().equals(route.name())) throw signal(Reason.STALE,0);
+            Hold plan=activeHold();
             Attempt last=db.query("""
-                SELECT state,input_hash,attempt_key,response_body,receipt_id,attempt FROM summit_lyric_call
-                WHERE job_id=? AND step_no=? ORDER BY attempt DESC LIMIT 1
-                """,(row,i)->new Attempt(row.getString(1),row.getString(2),row.getString(3),row.getString(4),row.getString(5),row.getInt(6)),
-                job.id(),phase).stream().findFirst().orElse(null);
+                SELECT state,input_hash,response_body,receipt_id FROM summit_lyric_call
+                WHERE job_id=? AND step_no=? AND provider=? AND model_name=? ORDER BY attempt DESC LIMIT 1
+                """,(row,i)->new Attempt(row.getString(1),row.getString(2),row.getString(3),row.getString(4)),
+                job.id(),phase,route.name(),route.model()).stream().findFirst().orElse(null);
             if (last!=null && !"REJECTED".equals(last.state())) {
                 if ("SAVED".equals(last.state()) && hash.equals(last.hash()) && last.body()!=null)
                     return new Dispatch(null,new ReplyCache(last.body(),last.receipt()),null,null,0,null);
                 throw signal(Reason.UNKNOWN,0);
             }
-            int attempt=last==null ? 1 : last.number()+1;
-            if (attempt>maxAttempts) throw new DomainException("LYRICS_RETRIES_EXHAUSTED","写词服务多次明确拒绝了请求。");
-            if (cooling(plan.scope())) throw signal(Reason.RETRY,5);
+            requireRequestTime();
+            if (budget!=null && budget.remainingProvider().isZero())
+                throw new DomainException(PRIMARY_BUDGET_EXPIRED,"歌词服务未在可用时间内完成。");
+            int count=db.queryForObject("""
+                SELECT COUNT(*) FROM summit_lyric_call WHERE job_id=? AND step_no=? AND provider=? AND model_name=?
+                """,Integer.class,job.id(),phase,route.name(),route.model());
+            if (count>=maxAttempts) throw new DomainException("LYRICS_RETRIES_EXHAUSTED","写词服务多次明确拒绝了请求。");
+            if (cooling(plan.scope())) {
+                if (seedPrimary()) throw new DomainException("AI_PROVIDER_RATE_LIMITED","模型服务当前额度已满，请稍后重试。");
+                throw signal(Reason.RETRY,5);
+            }
+            int attempt=db.queryForObject("SELECT COALESCE(MAX(attempt),0)+1 FROM summit_lyric_call WHERE job_id=? AND step_no=?",
+                Integer.class,job.id(),phase);
             Instant now=quota.databaseTime();
             var limits=quota.limits(route.name(),route.endpoint());
             Timestamp day=limits.day(now),minute=Timestamp.from(now.truncatedTo(ChronoUnit.MINUTES));
@@ -327,7 +448,11 @@ public final class SummitLyrics {
             return new Dispatch(key,null,day,minute,estimate,plan.scope());
         }
         void rejected(Dispatch dispatch,String id,int code,Duration cooldown) {
-            recordProviderOutcome(()->{
+            rejected(dispatch,id,code,cooldown,false);
+        }
+        private boolean rejected(Dispatch dispatch,String id,int code,Duration cooldown,boolean switchAllowed) {
+            return recordProviderOutcome(()->{
+                activeHold();
                 int changed=db.update("""
                     UPDATE summit_lyric_call SET state='REJECTED',http_status=?,receipt_id=?,resolved_at=CURRENT_TIMESTAMP(6)
                     WHERE job_id=? AND attempt_key=? AND state='SENDING'
@@ -345,7 +470,47 @@ public final class SummitLyrics {
                         next_send_at=GREATEST(next_send_at,?)
                         """,dispatch.scope(),until,until);
                 }
+                return switchAllowed && switchToSeed();
             });
+        }
+        private boolean unknown(Dispatch dispatch,String id,Integer code) {
+            return recordProviderOutcome(()->{
+                activeHold();
+                if(db.update("""
+                    UPDATE summit_lyric_call SET state='UNKNOWN',http_status=?,receipt_id=?,resolved_at=CURRENT_TIMESTAMP(6)
+                    WHERE job_id=? AND attempt_key=? AND state='SENDING'
+                    """,code,receipt(id),job.id(),dispatch.key())!=1) throw signal(Reason.STALE,0);
+                return switchToSeed();
+            });
+        }
+        private Hold activeHold() {
+            Hold active=hold(job);
+            if (active==null || !matches(active,route)) throw signal(Reason.STALE,0);
+            return active;
+        }
+        private boolean seedPrimary() { return primaryTimeout!=null && route==primary; }
+        /** Called under the lease lock. The marker is durable even if Seed has to wait for capacity. */
+        private boolean switchToSeed() {
+            if (!seedPrimary() || !FallbackLyricsWriter.hasTimeForBackup()
+                    || budget.remainingRequest().compareTo(FallbackLyricsWriter.MINIMUM_BACKUP_TIME)<0) return false;
+            Hold old=activeHold();
+            var limit=quota.limits(backup.name(),backup.endpoint());
+            quota.releaseHold(old.scope(),old.day(),old.tokens(),old.requests());
+            db.update("""
+                UPDATE summit_lyric_run SET provider=?,model_name=?,account_scope=?,day_start=?,
+                  held_tokens=0,held_requests=0,updated_at=CURRENT_TIMESTAMP(6) WHERE job_id=?
+                """,backup.name(),backup.model(),limit.scope(),limit.day(quota.databaseTime()),job.id());
+            return true;
+        }
+        private void requireRequestTime() {
+            if (budget==null) return;
+            AgentRequestScope.check();
+            if (Thread.currentThread().isInterrupted())
+                throw new DomainException("LYRICS_REQUEST_INTERRUPTED","歌词请求已中断，结果尚未确认。");
+            if (budget.remainingRequest().isZero()) throw requestExpired();
+        }
+        private DomainException requestExpired() {
+            return new DomainException("AI_QUEUE_EXPIRED","本次歌词请求已超过可用时间。");
         }
     }
     private static String receipt(String s) { return s!=null && s.matches("[a-zA-Z0-9._:/-]{1,160}") ? s : null; }

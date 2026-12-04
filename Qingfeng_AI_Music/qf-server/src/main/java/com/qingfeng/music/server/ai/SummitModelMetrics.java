@@ -22,7 +22,7 @@ public final class SummitModelMetrics {
         this.lyrics = lyrics;
         this.covers = covers;
         if (lyrics) {
-            for (String provider : List.of("openai","gemini")) {
+            for (String provider : List.of("openai","gemini","byteplus")) {
                 for (String stage : List.of("draft","review","repair")) registerCalls(registry,provider,stage);
                 for (String outcome : List.of("SUCCEEDED","FAILED","UNKNOWN"))
                     register(registry,"qingfeng.summit.lyrics.finished.last.minute",new Series(provider,"song",outcome));
