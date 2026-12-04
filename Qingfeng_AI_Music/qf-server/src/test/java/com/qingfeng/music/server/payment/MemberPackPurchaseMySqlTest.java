@@ -380,6 +380,8 @@ class MemberPackPurchaseMySqlTest {
         assertEquals(legacy,legacyService.resume(buyer,legacy).get("orderId"));
         assertEquals("PENDING",legacyService.order(buyer,legacy).get("status"));
         assertEquals(1,sessions.size());
+        verify(gateway,times(1)).createPackSession(eq(legacy),anyString(),eq(new BigDecimal("13.00")),
+            eq("USD"),eq("card"),eq("one"),anyLong());
         for(String version:List.of("71","78","80")){
             Flyway.configure().dataSource(db.getDataSource()).target(version).load().migrate();
             assertEquals(version,db.queryForObject("SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank DESC LIMIT 1",String.class));
