@@ -128,7 +128,7 @@ public final class MusicAccounts {
     }
 
     public boolean pooled(){return !extra.isEmpty();}
-    public Set<String> coolingQueues(){return pooled() ? cooling.get() : Set.of();}
+    public Set<String> coolingQueues(){return cooling.get();}
 
     public List<String> queues() {
         var result = new ArrayList<String>();

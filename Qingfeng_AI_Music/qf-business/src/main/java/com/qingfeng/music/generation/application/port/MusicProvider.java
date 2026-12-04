@@ -37,8 +37,16 @@ public interface MusicProvider {
     class Rejected extends RuntimeException {
         private final String code;
         public Rejected(){this("PROVIDER_REJECTED");}
-        public Rejected(String code){super("供应商明确拒绝请求");this.code=code;}
+        private final java.time.Duration retryAfter;
+        public Rejected(String code){this(code,null);}
+        public Rejected(String code,java.time.Duration retryAfter){super("供应商明确拒绝请求");this.code=code;this.retryAfter=retryAfter;}
+        public java.time.Duration retryAfter(){return retryAfter;}
         public String code(){return code;}
+    }
+    class QueryRateLimited extends RuntimeException {
+        private final java.time.Duration retryAfter;
+        public QueryRateLimited(java.time.Duration retryAfter){super("供应商要求暂停查询");this.retryAfter=retryAfter;}
+        public java.time.Duration retryAfter(){return retryAfter;}
     }
     /** 仅在可证明尚未发出HTTP请求时使用，不能用于超时、断连或5xx。 */
     class NotSubmitted extends RuntimeException {
