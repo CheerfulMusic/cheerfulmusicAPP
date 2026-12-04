@@ -64,7 +64,11 @@ async function check() {
   }
 }
 async function submit() {
-  if (busy.value || !status.value) return
+  if (busy.value) return
+  if (!status.value) {
+    await check()
+    if (disposed || accessible.value || !status.value || !code.value.trim()) return
+  }
   if (!code.value.trim()) { error.value = '请输入内测邀请码。'; input.value?.focus(); return }
   submitting.value = true; error.value = ''
   try {
@@ -130,13 +134,12 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(expiryTimer); window.remov
       <div data-nosnippet>
         <p v-if="homeBrand" class="beta-access-prompt">{{ homeSeo[locale].invitePrompt }}</p>
         <p v-if="checking" class="beta-access-checking" role="status">{{ t('正在验证内测资格…') }}</p>
-        <form v-else-if="status" @submit.prevent="submit">
+        <form @submit.prevent="submit">
           <label for="beta-invite-code">{{ t('内测邀请码') }}</label>
-          <input id="beta-invite-code" ref="input" v-model="code" type="text" maxlength="128" autocomplete="off" autocapitalize="characters" spellcheck="false" :placeholder="t('请输入邀请码')" :disabled="submitting" :aria-invalid="!!error || undefined" :aria-describedby="error ? 'beta-access-error' : undefined">
+          <input id="beta-invite-code" ref="input" v-model="code" type="text" maxlength="128" autocomplete="off" autocapitalize="characters" spellcheck="false" :placeholder="t('请输入邀请码')" :disabled="submitting" :aria-invalid="!!status && !!error || undefined" :aria-describedby="error ? 'beta-access-error' : undefined">
           <p v-if="error" id="beta-access-error" class="beta-access-error" role="alert">{{ t(error) }}</p>
-          <button class="beta-access-primary" type="submit" :disabled="submitting">{{ t(submitting ? '正在验证…' : '开启我的音乐之旅') }}<span v-if="!submitting" aria-hidden="true">↗</span></button>
+          <button class="beta-access-primary" type="submit" :disabled="busy">{{ t(submitting ? '正在验证…' : status || code.trim() ? '开启我的音乐之旅' : '重新验证') }}<span v-if="!submitting" aria-hidden="true">↗</span></button>
         </form>
-        <div v-else-if="error"><p class="beta-access-error" role="alert">{{ t(error) }}</p><button class="beta-access-primary" type="button" @click="check">{{ t('重新验证') }}</button></div>
         <p class="beta-access-note">{{ t('邀请码由内测邀请人提供。') }}</p>
       </div>
       <HomePublicInfo v-if="homeBrand && !accessible && (status || error || actionRequiresInvite) && platform.kind === 'web'" show-steps />
