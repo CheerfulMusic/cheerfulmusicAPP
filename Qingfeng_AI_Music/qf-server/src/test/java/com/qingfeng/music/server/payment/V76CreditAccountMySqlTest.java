@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.payment;
 
 import com.qingfeng.music.server.v76.V76MySqlTestTarget;
+import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,7 +26,13 @@ class V76CreditAccountMySqlTest extends CreditAccountMySqlTest {
         DataAccessException rejected = assertThrows(DataAccessException.class, () -> fencedDb.update(
                 "INSERT INTO credit_ledger(entry_type,reference_id,owner_id,amount,created_at) VALUES('CREDIT',?,?,70,CURRENT_TIMESTAMP)",
                 legacyReference, owner));
-        assertTrue(rejected.getMessage().contains("OLD_CREDIT_WRITER_FENCED"));
+        SQLException sql = null;
+        for (Throwable cause = rejected; cause != null; cause = cause.getCause())
+            if (cause instanceof SQLException candidate) { sql = candidate; break; }
+        assertNotNull(sql, "legacy writer rejection must retain the originating SQL exception");
+        assertEquals("45000", sql.getSQLState());
+        assertEquals(1644, sql.getErrorCode());
+        assertTrue(sql.getMessage().contains("OLD_CREDIT_WRITER_FENCED"));
         assertEquals(0, fencedDb.queryForObject("SELECT COUNT(*) FROM credit_ledger WHERE reference_id=?", Integer.class, legacyReference));
         assertEquals(0, fencedDb.queryForObject("SELECT COUNT(*) FROM credit_account WHERE owner_id=?", Integer.class, owner));
 

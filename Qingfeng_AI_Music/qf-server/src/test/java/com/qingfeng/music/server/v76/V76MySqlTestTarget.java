@@ -17,9 +17,9 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 public final class V76MySqlTestTarget {
     public static final int MYSQL_PORT = 57346;
     public static final String MYSQL_UUID = "2a75ec43-ef9f-11f1-a873-84a938421519";
-    public static final String RUN_ID = "20261204T060215Z-v76fix01";
+    public static final String RUN_ID = "20261204T061700Z-v76fix02";
     public static final String DATADIR = "D:\\it_ai\\audits\\summit-c-20261204\\mysql\\20261204T045408Z-c530cbb0\\data";
-    public static final List<String> SCHEMAS = List.of("qf_summit_2026120403", "qf_summit_2026120404");
+    public static final List<String> SCHEMAS = List.of("qf_summit_2026120405", "qf_summit_2026120406");
     public static final String CORE_TABLE_INVENTORY_SHA256 = "8f9bcb5de87ca0049c1ef6246a9da59fe8e54ef0001289f1d337f66f2a70046c";
     public static final String OPTIONAL_RUNTIME_SQL_SHA256 = "85eddf44f79d6b3ebbc6ee81c67bb5d29fbfd2263743db01058f7fac41bb508d";
     public static final String POST_OPTIONAL_TABLE_INVENTORY_SHA256 = "5eebe67b0e8c03daa79bf24bfcf94456f096ded6153f617b642cd3537fc3b369";

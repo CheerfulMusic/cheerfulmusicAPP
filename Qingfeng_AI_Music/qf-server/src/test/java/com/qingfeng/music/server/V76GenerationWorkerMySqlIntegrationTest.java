@@ -11,7 +11,7 @@ class V76GenerationWorkerMySqlIntegrationTest extends GenerationWorkerMySqlInteg
     @Override
     Fixture fixture() {
         Provider provider = new Provider();
-        provider.name = "suno";
+        provider.name = "kie-suno:v76-" + java.util.UUID.randomUUID();
         return fixture(provider, new Time());
     }
 
