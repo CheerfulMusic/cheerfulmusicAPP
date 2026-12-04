@@ -74,8 +74,10 @@ public class ShareController {
  public SongShareVideos.Status createVideo(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
          @PathVariable String asset, @Valid @RequestBody VideoRequest request) {
      boolean full = Boolean.TRUE.equals(request.full());
-     if (full) youtubePublisher();
-     membership.requireMember(creator.id());
+     if (full) {
+         youtubePublisher();
+         membership.requireMember(creator.id());
+     }
      var mediaAsset = requireVisibleVersion(creator.id(), work, asset, false);
      var share = latestShare(creator.id(), work, asset);
      var card = share.status().card();
@@ -97,7 +99,6 @@ public class ShareController {
          @RequestParam(defaultValue = "false") boolean download, @RequestHeader(value = "Range", required = false) String range)
          throws IOException {
      requireVideoAccess(creator.id(), work, asset);
-     membership.requireMember(creator.id());
      return AudioResponse.from(videos.open(creator.id(), work, asset, video, audio), download, range);
  }
 
