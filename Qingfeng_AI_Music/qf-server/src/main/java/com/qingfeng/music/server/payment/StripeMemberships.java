@@ -6,6 +6,7 @@ import com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPer
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
@@ -23,6 +24,9 @@ final class StripeMemberships {
     record Plan(String code, int priceMinor, int credits) {}
     static final List<Plan> PLANS = List.of(new Plan("basic",990,100), new Plan("standard",2590,300),
             new Plan("premium",4990,700));
+    private static final List<Plan> ANNUAL_PLANS = PLANS.stream()
+            .map(plan -> new Plan(plan.code() + Period.ANNUAL_SUFFIX, plan.priceMinor() * 12 * 80 / 100, plan.credits()))
+            .toList();
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final StripeCheckoutGateway gateway;
@@ -35,7 +39,7 @@ final class StripeMemberships {
     private String lastBackfillInvoice = "";
     private String lastFinancialInvoice = "";
     private record PricingCheck(String fingerprint,boolean ready,String reason,long until) {}
-    private volatile PricingCheck pricing=new PricingCheck("",false,"PRICING_UNCONFIRMED",0);
+    private final Map<Boolean,PricingCheck> pricing = new ConcurrentHashMap<>();
     private StripeCheckoutRequests requests() { return new StripeCheckoutRequests(db,gateway); }
     private String lastPendingInvoice = "";
 
@@ -48,40 +52,51 @@ final class StripeMemberships {
     private String price(Plan plan) {
         return env.getProperty("qingfeng.stripe.memberships."+plan.code()+"-price-id","");
     }
-    private boolean available() {
-        return selling && PLANS.stream().allMatch(plan -> price(plan).matches("price_[A-Za-z0-9]+"))
-                && PLANS.stream().map(this::price).distinct().count()==PLANS.size();
+    private static List<Plan> plans(boolean annual) {
+        return annual ? ANNUAL_PLANS : PLANS;
+    }
+    private boolean available(boolean annual) {
+        var plans = plans(annual);
+        return selling && plans.stream().allMatch(plan -> price(plan).matches("price_[A-Za-z0-9]+"))
+                && plans.stream().map(this::price).distinct().count()==plans.size()
+                && (!annual || financialTrackingInstalled()
+                    && ((JdbcFencedCreditsLedger) ledger).membershipPeriods().annualInstalled());
     }
 
-    private String pricingFingerprint() {
-        return gateway.merchantId()+":"+gateway.environment()+":"+PLANS.stream().map(this::price).toList();
+    private String pricingFingerprint(boolean annual) {
+        return gateway.merchantId()+":"+gateway.environment()+":"+plans(annual).stream().map(this::price).toList();
     }
-    private Map<String,Object> pricingStatus() {
-        if(!available())return Map.of("ready",false,"needsCheck",false,"reason","SALES_DISABLED");
+    private Map<String,Object> pricingStatus(boolean annual) {
+        if(!available(annual))return Map.of("ready",false,"needsCheck",false,"reason","SALES_DISABLED");
         if(!requests().installed())return Map.of("ready",false,"needsCheck",false,"reason","CHECKOUT_UPDATING");
-        var checked=pricing;
-        boolean fresh=checked.fingerprint.equals(pricingFingerprint()) && checked.until>System.nanoTime();
+        var checked=pricing.get(annual);
+        boolean fresh=checked!=null && checked.fingerprint.equals(pricingFingerprint(annual)) && checked.until>System.nanoTime();
         return Map.of("ready",fresh&&checked.ready,"needsCheck",!fresh,"reason",fresh?checked.reason:"PRICING_UNCONFIRMED");
     }
     private void verifyPrice(Plan plan,JsonNode quote) {
         MembershipPricing.requireInclusivePrice(quote);
+        String interval = plan.code().endsWith(Period.ANNUAL_SUFFIX) ? "year" : "month";
         check(price(plan).equals(str(quote,"id")) && quote.path("active").asBoolean()
             && quote.path("livemode").isBoolean() && quote.path("livemode").asBoolean()==gateway.isLive()
             && "usd".equals(str(quote,"currency")) && quote.path("unit_amount").asLong(-1)==plan.priceMinor
-            && "month".equals(str(quote.path("recurring"),"interval"))
+            && interval.equals(str(quote.path("recurring"),"interval"))
             && "licensed".equals(str(quote.path("recurring"),"usage_type")) && quote.path("recurring").path("interval_count").asInt()==1);
     }
-    private synchronized void refreshPricing() {
-        if(!available()||!requests().installed())return;
-        String fingerprint=pricingFingerprint();
-        if(pricing.fingerprint.equals(fingerprint)&&pricing.until>System.nanoTime())return;
+    private synchronized void refreshPricing(boolean annual) {
+        if(!available(annual)||!requests().installed())return;
+        String fingerprint=pricingFingerprint(annual);
+        var checked = pricing.get(annual);
+        if(checked!=null && checked.fingerprint.equals(fingerprint) && checked.until>System.nanoTime())return;
         boolean ready=false;String reason="PRICING_UNAVAILABLE";
-        try { for(var plan:PLANS)verifyPrice(plan,gateway.membershipPrice(price(plan)));ready=true;reason=""; }
+        try { for(var plan:plans(annual))verifyPrice(plan,gateway.membershipPrice(price(plan)));ready=true;reason=""; }
         catch(RuntimeException unavailable) { /* Purchase readiness never controls paid rights or historical reconciliation. */ }
-        pricing=new PricingCheck(fingerprint,ready,reason,System.nanoTime()+java.time.Duration.ofSeconds(60).toNanos());
+        pricing.put(annual,new PricingCheck(fingerprint,ready,reason,System.nanoTime()+java.time.Duration.ofSeconds(60).toNanos()));
     }
     void checkPricing(CreatorPrincipal principal,boolean allowSale) {
-        user(principal);if(allowSale&&installed())refreshPricing();
+        checkPricing(principal,allowSale,false);
+    }
+    void checkPricing(CreatorPrincipal principal,boolean allowSale,boolean annual) {
+        user(principal);if(allowSale&&installed())refreshPricing(annual);
     }
 
     boolean financialTrackingInstalled() {
@@ -112,7 +127,7 @@ final class StripeMemberships {
     Map<String,Object> upgrade(CreatorPrincipal principal, String plan, String periodRef, String fromPlan, Long approved, boolean quoteOnly) {
         String owner=user(principal);
         requireNoGift(owner);
-        if (!installed() || !available()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!installed() || !available(false)) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         return upgrades().start(owner,plan,periodRef,fromPlan,approved,quoteOnly);
     }
     private String user(CreatorPrincipal principal) {
@@ -181,17 +196,18 @@ final class StripeMemberships {
             if(until!=null)view.put("paidUntil",until.toString());
             return view;
         }
-        var readiness=pricingStatus();
+        var readiness=pricingStatus(false);
+        var annualReadiness=pricingStatus(true);
         boolean ready=Boolean.TRUE.equals(readiness.get("ready"));
         view.put("pricing",readiness);
         view.put("available",allowSale && ready);
         view.put("plans",PLANS);
-        view.put("paymentMethods",methods().describe().stream().map(method->{
-            var option=new LinkedHashMap<String,Object>(method);
-            option.put("enabled",ready&&Boolean.TRUE.equals(method.get("enabled")));
-            if(!ready)option.put("reason",readiness.get("reason"));
-            return option;
-        }).toList());
+        view.put("annualPricing",annualReadiness);
+        view.put("annualAvailable",allowSale && Boolean.TRUE.equals(annualReadiness.get("ready")));
+        view.put("annualPlans",ANNUAL_PLANS);
+        var options = methods().describe();
+        view.put("paymentMethods",paymentOptions(options,readiness,false));
+        view.put("annualPaymentMethods",paymentOptions(options,annualReadiness,true));
         rows("active_owner=?",owner).stream().findFirst().ifPresent(a->{
             view.put("plan",a.plan); view.put("status",a.state); view.put("cancelAtEnd",a.stopping);
             view.put("paymentMethod",a.method);
@@ -212,6 +228,16 @@ final class StripeMemberships {
         return view;
     }
 
+    private List<Map<String,Object>> paymentOptions(List<Map<String,Object>> methods, Map<String,Object> readiness, boolean annual) {
+        boolean ready = Boolean.TRUE.equals(readiness.get("ready"));
+        return methods.stream().filter(method -> !annual || !"paypal".equals(method.get("id"))).<Map<String,Object>>map(method -> {
+            var option = new LinkedHashMap<String,Object>(method);
+            option.put("enabled",ready && Boolean.TRUE.equals(method.get("enabled")));
+            if (!ready) option.put("reason",readiness.get("reason"));
+            return option;
+        }).toList();
+    }
+
     Map<String,String> create(CreatorPrincipal principal,String code) {
         return create(principal,code,"card");
     }
@@ -219,21 +245,24 @@ final class StripeMemberships {
     Map<String,String> create(CreatorPrincipal principal,String code,String suppliedMethod) {
         String owner=user(principal);
         requireNoGift(owner);
-        if (!available() || !installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        boolean annual = code != null && code.endsWith(Period.ANNUAL_SUFFIX);
+        if (!available(annual) || !installed()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         String method=suppliedMethod==null?"card":suppliedMethod;
         if (!List.of("card","apple_pay","paypal").contains(method))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"不支持的订阅付款方式");
         // A paused wallet gate blocks new purchases, while an already saved session can still be resumed.
         if (rows("active_owner=?",owner).isEmpty()) {
-            if("paypal".equals(method))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"PayPal 月订阅请使用 PayPal 直连付款入口");
+            if("paypal".equals(method))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,annual
+                    ? "年付订阅支持银行卡和 Apple Pay" : "PayPal 月订阅请使用 PayPal 直连付款入口");
             methods().require(method);
         }
-        Plan plan=PLANS.stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(
-                ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
+        Plan plan=plans(annual).stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(
+                ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown membership plan"));
         String priceId=price(plan);
         try { verifyPrice(plan,gateway.membershipPrice(priceId)); }
         catch(RuntimeException unavailable) {
-            pricing=new PricingCheck(pricingFingerprint(),false,"PRICING_UNAVAILABLE",System.nanoTime()+java.time.Duration.ofSeconds(60).toNanos());
+            pricing.put(annual,new PricingCheck(pricingFingerprint(annual),false,"PRICING_UNAVAILABLE",
+                    System.nanoTime()+java.time.Duration.ofSeconds(60).toNanos()));
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"该付款方式暂未开放，请选择其他方式或稍后重试");
         }
         requests().requireInstalled();
@@ -409,7 +438,7 @@ final class StripeMemberships {
                 && a.id.equals(attempt(parent)) && a.customer.equals(str(invoice,"customer"))
                 && invoice.path("livemode").isBoolean() && invoice.path("livemode").asBoolean()==gateway.isLive()
                 && "usd".equals(str(invoice,"currency")) && "open".equals(str(invoice,"status"))
-                && invoice.path("amount_remaining").asLong(-1)==billedMinor(invoice,plan.priceMinor()));
+                && invoice.path("amount_remaining").asLong(-1)==membershipInvoiceTotal(invoice,plan.code(),plan.priceMinor()));
         var url=java.net.URI.create(str(invoice,"hosted_invoice_url"));
         check("https".equals(url.getScheme()) && "invoice.stripe.com".equals(url.getHost())
                 && url.getUserInfo()==null && url.getPort()==-1);
@@ -427,6 +456,7 @@ final class StripeMemberships {
     private Plan invoicedPlan(Attempt a, JsonNode invoice) {
         String price=str(only(invoice.path("lines")).path("pricing").path("price_details"),"price");
         check(price.matches("price_[A-Za-z0-9]+"));
+        if (a.plan.endsWith(Period.ANNUAL_SUFFIX)) check(a.price.equals(price));
         Plan plan=a.price.equals(price)?new Plan(a.plan,Math.toIntExact(a.amount),Math.toIntExact(a.credits))
             :upgrades().invoicedPlan(a.id,price);
         // A tax-only Price replacement keeps the same subscription, attempt and monthly entitlement.
@@ -478,7 +508,7 @@ final class StripeMemberships {
         var charge = invoice.charge();
         boolean originalFundsIntact = charge.path("amount_refunded").asLong() == 0 && !charge.path("disputed").asBoolean();
         if (!financialTrackingInstalled()) {
-            check(originalFundsIntact);
+            check(!invoice.period().annual() && originalFundsIntact);
             var periods = ((JdbcFencedCreditsLedger)ledger).membershipPeriods();
             return new StripePaymentService.Resolution(true,"stripe-membership:"+id,
                     () -> periods.open(p.owner(),invoice.period()),p.owner());
@@ -586,7 +616,7 @@ final class StripeMemberships {
         var charge=intent.path("latest_charge");
         if (MembershipPricing.POLICY.equals(str(parent.path("metadata"),"qf_tax_policy")))
             check(invoice.path("total").isIntegralNumber() && invoice.path("total").asLong(-1)==amount);
-        long charged=billedMinor(invoice,amount);
+        long charged=membershipInvoiceTotal(invoice,plan,amount);
         check(id.startsWith("in_") && subscription.equals(str(parent,"subscription")) && attemptId.equals(attempt(parent))
             && customer.equals(str(invoice,"customer")) && "paid".equals(str(invoice,"status"))
             && Set.of("subscription_create","subscription_cycle").contains(str(invoice,"billing_reason"))
@@ -611,6 +641,14 @@ final class StripeMemberships {
         check(start>0 && end>start);
         return new Period(scope+id,scope+subscription,plan,Instant.ofEpochSecond(start),Instant.ofEpochSecond(end),
                 credits,charged,"USD");
+    }
+
+    private static long membershipInvoiceTotal(JsonNode invoice, String plan, long amount) {
+        if (!plan.endsWith(Period.ANNUAL_SUFFIX)) return billedMinor(invoice,amount);
+        var metadata = invoice.path("parent").path("subscription_details").path("metadata");
+        check(MembershipPricing.POLICY.equals(str(metadata,"qf_tax_policy")));
+        MembershipPricing.includedTax(invoice,amount);
+        return amount;
     }
 
     /** Keep the snapshotted plan price separate from the authenticated invoice's tax-inclusive charge. */
@@ -668,7 +706,7 @@ final class StripeMemberships {
 
     void reconcileDue(java.util.function.Consumer<String> enqueueInvoice) {
         if (!installed()) return;
-        refreshPricing();
+        refreshPricing(false);
         upgrades().reconcileDue();
         for (Attempt a:rows("active_owner IS NOT NULL AND next_check<=CURRENT_TIMESTAMP ORDER BY next_check,id LIMIT 10")) {
             if (db.update("""
@@ -822,7 +860,7 @@ final class StripeMemberships {
         check(line.path("quantity").asInt()==1&&line.path("amount").asLong(-1)==plan.priceMinor()
             &&!line.path("parent").path("subscription_item_details").path("proration").asBoolean());
         long start=line.path("period").path("start").asLong(-1),end=line.path("period").path("end").asLong(-1),created=invoice.path("created").asLong(-1);
-        check(start>=0&&end>start&&created>=0);long amount=billedMinor(invoice,plan.priceMinor());
+        check(start>=0&&end>start&&created>=0);long amount=membershipInvoiceTotal(invoice,plan.code(),plan.priceMinor());
         if(MembershipPricing.POLICY.equals(str(parent.path("metadata"),"qf_tax_policy")))check(amount==plan.priceMinor());
         String next="paid".equals(state)?"PROCESSING":"PENDING";
         tx.executeWithoutResult(t->{

@@ -55,6 +55,18 @@ class MembershipCreditPeriodsTest {
     @Test void newPayPalSubscriptionsMustUseTheDirectProviderRoute() {
         new StripeMembershipScenario(db,ledger).exercisePayPal();
     }
+    @Test void annualStripeInvoicesReleaseOnlyTheCurrentMonthlyAllowance() {
+        periods.open("b",period);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
+            new ClassPathResource("db/migration/V82__annual_membership_credit_windows.sql"))
+            .execute(db.getDataSource());
+        var tx = new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+        var migrated = new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        assertEquals(20,migrated.balance("b"));
+        migrated.debit("b",1,"legacy-monthly-credit");
+        assertEquals(19,migrated.balance("b"));
+        new StripeMembershipScenario(db,migrated).annualCheckoutAndRenewal();
+    }
     private JdbcTemplate db;
     private JdbcFencedCreditsLedger ledger;
     private MembershipCreditPeriods periods;

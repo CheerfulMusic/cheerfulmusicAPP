@@ -173,7 +173,7 @@ function methodStatusLabel(id: PaymentChoice) {
 function availabilityMessage(reason?: string) {
   if (selectedStatus.value === 'quote-error') return en.value ? 'The quote for this payment method is temporarily unavailable. Refresh and try again.' : '当前支付方式的报价暂不可用，请刷新后重试。'
   if (selectedStatus.value === 'schema-unavailable') return en.value ? 'Member pack purchases are temporarily unavailable. Prices are shown below.' : '增量包暂未开放购买，可先查看下方价格。'
-  if (selectedStatus.value === 'membership-required') return en.value ? 'Extra credits require an active paid membership period. Gift and trial access do not include top-ups.' : '仅有效月会员的付费周期可加购积分。赠送或试用会员可在开通付费订阅后加购。'
+  if (selectedStatus.value === 'membership-required') return en.value ? 'Extra credits require an active paid membership period. Gift and trial access do not include top-ups.' : '仅有效付费会员可加购积分。赠送或试用会员可在开通付费订阅后加购。'
   if (selectedStatus.value === 'window-closed') return en.value ? 'This payment method’s purchase window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。'
   if (reason === 'METHOD_DISABLED') return en.value ? 'This payment method is awaiting activation.' : '此支付方式待开通，当前可查看报价。'
   if (reason === 'ACCOUNT_COUNTRY_UNSUPPORTED') return en.value ? 'This payment method is not supported for the merchant account location.' : '当前商户账户地区暂不支持此支付方式。'
@@ -445,17 +445,17 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
       <h1>{{ activeView === 'membership' ? (en ? 'Find your creative rhythm' : '选择适合你的创作节奏') : (en ? 'More credits for your next idea' : '为本期创作，加一点灵感') }}</h1>
       <p>{{ activeView === 'membership' ? (en ? 'From your first song to your next collection' : '从第一首歌，到持续创作') : (memberPackMode ? (en ? 'One-time credit purchases for your current paid period' : '按需加购，积分在当前付费周期内有效') : (en ? 'Choose the credits you need for your music' : '选择适合你的创作积分套餐')) }}</p>
       <div class="recharge-tabs" role="group" :aria-label="en ? 'Membership and credits' : '会员与积分'">
-        <button type="button" :aria-pressed="activeView === 'membership'" @click="activeView = 'membership'">{{ en ? 'Monthly membership' : '会员订阅' }}</button>
+        <button type="button" :aria-pressed="activeView === 'membership'" @click="activeView = 'membership'">{{ en ? 'Membership' : '会员订阅' }}</button>
         <button type="button" :aria-pressed="activeView === 'credits'" @click="activeView = 'credits'">{{ en ? 'Extra credits' : '积分加购' }}</button>
       </div>
     </div>
     <section v-show="activeView === 'membership'" class="subscription-view">
-      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Monthly subscription · USD · applicable taxes included' : '连续包月 · 美元结算 · 已含适用税费' }}</p>
+      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Membership · USD · applicable taxes included' : '会员订阅 · 美元结算 · 已含适用税费' }}</p>
       <MonthlyMembership v-if="signedIn" ref="monthlyMembership" :key="currentCreatorId() ?? undefined" :download-cost="downloadCost" @state="membershipState = $event" @paid="refreshMembershipBalance" />
       <div v-else class="membership-signin">
         <NavIcon name="music" />
         <h2>{{ en ? 'Your next song starts here' : '让下一个灵感，成为一首歌' }}</h2>
-        <p>{{ en ? 'Sign in to choose a monthly plan and manage your membership.' : '登录后即可查看会员方案，管理订阅与创作积分。' }}</p>
+        <p>{{ en ? 'Sign in to choose a plan and manage your membership.' : '登录后即可查看会员方案，管理订阅与创作积分。' }}</p>
         <button v-if="props.embedded" type="button" class="pay-button" @click="emit('login')">{{ en ? 'Sign in to view plans' : '登录查看会员方案' }}</button>
         <RouterLink v-else class="pay-button" to="/account">{{ en ? 'Sign in to view plans' : '登录查看会员方案' }}</RouterLink>
       </div>
@@ -471,7 +471,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
           {{ en ? `Credits expire on ${periodDate} with your current paid period. Unused credits do not roll over. This is a one-time purchase.` : `增量包仅在本期有效，未使用积分将于 ${periodDate} 清零。增量包为单次付款，不会自动续购。` }}
           <span v-if="!topupPeriod.canBuy || !(quoteNow < Date.parse(topupPeriod.salesUntil))">{{ en ? 'This checkout window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。' }}</span>
         </template>
-        <template v-else>{{ en ? 'You can buy extra credits during a paid subscription period. Gift and trial access do not include top-ups.' : '仅有效月会员的付费周期可加购积分。赠送或试用会员可在开通付费订阅后加购。' }}</template>
+        <template v-else>{{ availabilityMessage() }}</template>
       </p>
       <div class="recharge-body">
         <div class="main-column">

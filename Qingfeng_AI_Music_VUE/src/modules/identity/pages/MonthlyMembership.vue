@@ -8,14 +8,16 @@ import NavIcon from '../../../shared/ui/NavIcon.vue'
 interface Plan { code: string; priceMinor: number; credits: number }
 type PaymentMethod = 'card' | 'apple_pay' | 'paypal'
 interface MethodOption { id: PaymentMethod; enabled: boolean; reason?: string }
+interface PricingStatus { ready: boolean; needsCheck: boolean; reason: string }
 interface UpgradeOffer { plan: string; amountMinor: number; credits: number; monthlyMinor: number; monthlyCredits: number; periodRef: string; fromPlan: string; endsAt: string }
 interface Membership {
-  available: boolean; plans?: Plan[]; plan?: string; status?: string
+  available: boolean; plans?: Plan[]; annualAvailable?: boolean; annualPlans?: Plan[]; plan?: string; status?: string
   paymentMethods?: MethodOption[]; paymentMethod?: PaymentMethod
+  annualPaymentMethods?: MethodOption[]
   provider?: 'stripe' | 'paypal'
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   needsReview?: boolean
-  pricing?: {ready: boolean; needsCheck: boolean; reason: string}
+  pricing?: PricingStatus; annualPricing?: PricingStatus
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
   upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; needsReview?: boolean; pendingOffer?: UpgradeOffer; pendingUpgradeId?: string; legacyPending?: boolean; cancelling?: boolean}
 }
@@ -28,17 +30,26 @@ const error = ref(false)
 const cancelled = ref(false)
 const loading = ref(true)
 const statusConfirmed = ref(false)
+const billing = ref<'month' | 'year'>('month')
 const paymentMethod = ref<PaymentMethod>('card')
 const methodLabels: Record<PaymentMethod, [string,string]> = {
   card:['银行卡','Credit / debit card'],apple_pay:['Apple Pay','Apple Pay'],paypal:['PayPal','PayPal'],
 }
-const methodOptions = computed(() => (['card','apple_pay','paypal'] as const).map(id =>
-  info.value?.paymentMethods?.find(method => method.id === id) ?? {id,enabled:id === 'card'}))
 const methodLocked = computed(() => !!info.value?.pendingCheckoutId)
-const methodReady = computed(() => methodLocked.value || methodOptions.value.some(method=>method.id===paymentMethod.value && method.enabled))
-watch(info, value => {
-  if (value?.pendingCheckoutId) paymentMethod.value=value.paymentMethod ?? 'card'
-  else if (!methodOptions.value.some(method=>method.id===paymentMethod.value && method.enabled))
+const isAnnualPlan = (code: string) => code.endsWith('-annual')
+const annual = computed(() => info.value?.plan ? isAnnualPlan(info.value.plan) : billing.value === 'year')
+const methodOptions = computed(() => {
+  const available = annual.value ? info.value?.annualPaymentMethods : info.value?.paymentMethods
+  return (['card','apple_pay','paypal'] as const).map(id =>
+    available?.find(method => method.id === id) ?? {id,enabled:!annual.value && id === 'card'})
+})
+const checkoutReady = computed(() => (annual.value ? info.value?.annualAvailable : info.value?.available)
+  && (methodLocked.value || methodOptions.value.some(method=>method.id===paymentMethod.value && method.enabled)))
+watch([info, annual], ([value]) => {
+  if (value?.pendingCheckoutId) {
+    paymentMethod.value = value.paymentMethod ?? 'card'
+    billing.value = annual.value ? 'year' : 'month'
+  } else if (!methodOptions.value.some(method=>method.id===paymentMethod.value && method.enabled))
     paymentMethod.value=methodOptions.value.find(method=>method.enabled)?.id ?? 'card'
 })
 const upgradeOffer = ref<UpgradeOffer>()
@@ -63,15 +74,24 @@ const planDescriptions: Record<string, [string, string]> = {
   standard: ['给持续创作的你', 'Keep your ideas flowing'],
   premium: ['为更多音乐灵感而来', 'More room to create'],
 }
-const canSubscribe = computed(() => info.value?.available && !info.value.gift
+const showPlans = computed(() => info.value && (info.value.available || info.value.annualAvailable || info.value.annualPricing?.needsCheck)
+  && !info.value.gift
   && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
-const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
+const visiblePlans = computed(() => ((annual.value ? info.value?.annualPlans : info.value?.plans) ?? [])
+  .filter(plan => !info.value?.plan || plan.code === info.value.plan))
 watch([info, en, statusConfirmed], ([value, , confirmed]) => {
-  emit('state', value && confirmed ? { planLabel: label(value.gift?.plan ?? value.plan ?? '', labels), paidUntil: value.paidUntil, status: value.status,
+  emit('state', value && confirmed ? { planLabel: planName(value.gift?.plan ?? value.plan ?? ''), paidUntil: value.paidUntil, status: value.status,
     canUpgrade: !!(value.upgrade?.offers.length || value.upgrade?.pendingOffer) } : undefined)
 }, { immediate: true })
 function label(key: string, items: typeof labels) {
   return items[key]?.[en.value ? 1 : 0] ?? key
+}
+function tierCode(code: string) {
+  return code.replace(/-annual$/, '')
+}
+function planName(code: string) {
+  const tier = label(tierCode(code), labels)
+  return isAnnualPlan(code) ? tier + (en.value ? ' Annual' : '年付') : tier
 }
 function updateMembership(updated: Membership) {
   const previousEnd = info.value?.paidUntil
@@ -134,8 +154,11 @@ async function refresh() {
   error.value = false
   try {
     let current=await requestJson<Membership>('app/stripe/membership')
-    if(current.pricing?.needsCheck) {
-      try { current=await requestJson<Membership>('app/stripe/membership/pricing/check','POST',undefined,30000) }
+    const checkAnnual = current.plan ? isAnnualPlan(current.plan) : billing.value === 'year'
+    const pricing = checkAnnual ? current.annualPricing : current.pricing
+    if(pricing?.needsCheck) {
+      const endpoint = checkAnnual ? 'app/stripe/membership/pricing/check?annual=true' : 'app/stripe/membership/pricing/check'
+      try { current=await requestJson<Membership>(endpoint,'POST',undefined,30000) }
       catch { /* Keep the confirmed paid state when a purchase-readiness check is offline. */ }
     }
     updateMembership(current)
@@ -143,8 +166,13 @@ async function refresh() {
   catch { error.value = true; statusConfirmed.value = false }
   finally { busy.value = false; loading.value = false }
 }
+function selectBilling(value: 'month' | 'year') {
+  if (busy.value || methodLocked.value) return
+  billing.value = value
+  if ((value === 'year' ? info.value?.annualPricing : info.value?.pricing)?.needsCheck) void refresh()
+}
 async function subscribe(plan: string) {
-  if (busy.value || info.value?.nextPurchaseAt || !methodReady.value) return
+  if (busy.value || !showPlans.value || !checkoutReady.value) return
   const selectedMethod=paymentMethod.value
   cancelled.value = false
   busy.value = true
@@ -153,7 +181,11 @@ async function subscribe(plan: string) {
     const result = await requestJson<{checkoutUrl: string}>(paypal?'app/paypal/membership/checkout':'app/stripe/membership/checkout', 'POST',
       paypal?{plan}:{ plan, paymentMethod: selectedMethod }, 30000)
     window.location.assign(trustedCheckoutUrl(result.checkoutUrl, paypal?'paypal':'stripe'))
-  } catch { await refresh(); error.value = !info.value?.nextPurchaseAt && !(selectedMethod!=='paypal' && info.value?.pricing?.ready===false) }
+  } catch {
+    await refresh()
+    const pricing = isAnnualPlan(plan) ? info.value?.annualPricing : info.value?.pricing
+    error.value = !info.value?.nextPurchaseAt && !(selectedMethod!=='paypal' && pricing?.ready===false)
+  }
   finally { busy.value = false }
 }
 async function cancelUpgrade() {
@@ -209,12 +241,12 @@ onMounted(refresh)
 </script>
 
 <template>
-  <section class="membership" :aria-label="en ? 'Monthly membership' : '月度会员'" :aria-busy="loading">
+  <section class="membership" :aria-label="en ? 'Membership plans' : '会员方案'" :aria-busy="loading">
     <p v-if="loading" class="membership-loading" role="status">{{ en ? 'Loading membership plans…' : '正在读取会员方案…' }}</p>
     <div v-if="info?.plan || info?.paidUntil" class="membership-current">
       <div>
         <span class="current-label">{{ en ? 'Your membership' : '当前会员' }}</span>
-        <strong v-if="info?.plan">{{ label(info.plan, labels) }}{{ en ? ' membership' : '会员' }} <span>{{ info.nextPurchaseAt ? (en ? 'No active paid period' : '当前没有可用的付费周期') : label(info.status ?? '', states) }}</span></strong>
+        <strong v-if="info?.plan">{{ planName(info.plan) }}{{ en ? ' membership' : '会员' }} <span>{{ info.nextPurchaseAt ? (en ? 'No active paid period' : '当前没有可用的付费周期') : label(info.status ?? '', states) }}</span></strong>
         <strong v-else>{{ en ? 'Membership benefits' : '会员权益' }}</strong>
       </div>
       <p v-if="info?.paidUntil">{{ en ? 'Benefits until ' : '权益有效期至 ' }}{{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
@@ -231,14 +263,21 @@ onMounted(refresh)
     <p v-if="info?.needsReview || info?.upgrade?.needsReview" role="status">{{ en ? 'This payment needs a manual check. Existing paid benefits remain available. Please contact support; do not pay again.' : '该笔付款需要人工核对，已验款的当期权益仍可使用。请联系客服核对，请勿重复付款。' }}</p>
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking your payment.' : '正在核对付款结果。' }}</p>
     <p v-if="cancelled" role="status">{{ en ? 'This unpaid order has been cancelled.' : '该笔待付款订单已取消。' }}</p>
-    <template v-if="canSubscribe">
+    <template v-if="showPlans">
+      <div v-if="info?.annualPlans?.length" class="billing-options" role="group" :aria-label="en ? 'Billing interval' : '付费周期'">
+        <button type="button" :aria-pressed="!annual" :disabled="busy || methodLocked" @click="selectBilling('month')">{{ en ? 'Monthly' : '按月付费' }}</button>
+        <button type="button" :aria-pressed="annual" :disabled="busy || methodLocked" @click="selectBilling('year')">{{ en ? 'Annual · Save 20%' : '按年付费 · 8 折' }}</button>
+      </div>
+      <p v-if="annual && !info?.annualAvailable" class="annual-unavailable" role="status">{{ en ? 'Annual checkout is currently unavailable.' : '年付暂未开放购买。' }}</p>
       <fieldset class="subscription-methods" :disabled="busy || methodLocked">
         <legend>{{ en ? 'Subscription payment method' : '订阅付款方式' }}</legend>
         <div class="subscription-method-list">
           <label v-for="method in methodOptions" :key="method.id" :class="{ selected: paymentMethod === method.id, unavailable: !method.enabled }">
             <input v-model="paymentMethod" type="radio" name="subscription-payment-method" :value="method.id" :disabled="!method.enabled" />
             <strong>{{ methodLabels[method.id][en ? 1 : 0] }}</strong>
-            <span>{{ method.enabled ? (en ? 'Monthly renewal' : '支持按月续费') : (en ? 'Not available yet' : '暂未开通') }}</span>
+            <span v-if="method.enabled">{{ annual ? (en ? 'Annual renewal' : '支持按年续费') : (en ? 'Monthly renewal' : '支持按月续费') }}</span>
+            <span v-else-if="annual && method.id === 'paypal'">{{ en ? 'Unavailable for annual plans' : '年付暂不可用' }}</span>
+            <span v-else>{{ en ? 'Not available yet' : '暂未开通' }}</span>
           </label>
         </div>
       </fieldset>
@@ -246,17 +285,17 @@ onMounted(refresh)
       <p v-else-if="paymentMethod === 'apple_pay'" class="subscription-method-note">{{ en ? 'Continue to checkout. Apple Pay appears when your device and wallet are eligible. You can also pay by card there.' : '前往收银台后，符合设备及钱包条件时会显示 Apple Pay，也可使用银行卡付款。' }}</p>
       <p v-else-if="paymentMethod === 'paypal'" class="subscription-method-note">{{ en ? 'You will authorize monthly renewal with PayPal at checkout. You can turn off renewal at any time.' : '将在收银台通过 PayPal 授权按月续费，可随时关闭。' }}</p>
       <div class="monthly-plans" :class="{ 'single-plan': visiblePlans.length === 1 }">
-        <article v-for="plan in visiblePlans" :key="plan.code" class="membership-plan" :class="{ featured: plan.code === 'standard' }">
+        <article v-for="plan in visiblePlans" :key="plan.code" class="membership-plan" :class="{ featured: tierCode(plan.code) === 'standard' }">
           <div class="plan-heading">
-            <h2>{{ label(plan.code, labels) }}</h2>
-            <span v-if="plan.code === 'standard'" class="plan-recommendation">{{ en ? 'Recommended' : '推荐' }}</span>
+            <h2>{{ label(tierCode(plan.code), labels) }}</h2>
+            <span v-if="tierCode(plan.code) === 'standard'" class="plan-recommendation">{{ en ? 'Recommended' : '推荐' }}</span>
           </div>
-          <p class="plan-description">{{ label(plan.code, planDescriptions) }}</p>
-          <p class="membership-price"><span class="price-currency">$</span><strong>{{ (plan.priceMinor / 100).toFixed(2) }}</strong><span class="price-period">{{ en ? '/ month' : '/ 月' }}</span></p>
-          <button class="subscribe-button" type="button" :disabled="busy || !methodReady" @click="subscribe(plan.code)">
+          <p class="plan-description">{{ label(tierCode(plan.code), planDescriptions) }}</p>
+          <p class="membership-price"><span class="price-currency">$</span><strong>{{ (plan.priceMinor / 100).toFixed(2) }}</strong><span class="price-period">{{ annual ? (en ? '/ year' : '/ 年') : (en ? '/ month' : '/ 月') }}</span></p>
+          <button class="subscribe-button" type="button" :disabled="busy || !checkoutReady" @click="subscribe(plan.code)">
             {{ info?.pendingCheckoutId
               ? (en ? 'Continue payment' : '继续付款')
-              : (en ? 'Subscribe to ' + label(plan.code, labels) : '订阅' + label(plan.code, labels) + '会员') }}
+              : (en ? 'Subscribe to ' + planName(plan.code) : '订阅' + planName(plan.code) + '会员') }}
           </button>
           <div class="monthly-credits"><span>{{ en ? 'Credits each month' : '每月创作积分' }}</span><span><strong>{{ plan.credits }}</strong> {{ en ? 'credits' : '积分' }}</span></div>
           <ul class="plan-benefits">
@@ -267,12 +306,16 @@ onMounted(refresh)
               : (en ? 'Unlock song downloads with credits' : '使用积分解锁歌曲下载') }}</li>
             <li>{{ en ? 'Access to extra credit purchases' : '支持会员积分加购' }}</li>
           </ul>
-          <p class="plan-validity">{{ en ? 'Issued monthly. Valid for the paid period.' : '按月发放 · 当期有效' }}</p>
+          <p v-if="annual" class="plan-validity">{{ en ? 'Issued monthly. Unused credits expire each month.' : '按月发放 · 每期到期清零' }}</p>
+          <p v-else class="plan-validity">{{ en ? 'Issued monthly. Valid for the paid period.' : '按月发放 · 当期有效' }}</p>
         </article>
       </div>
-      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
+      <p class="renewal-note"><NavIcon name="clock" />
+        <span v-if="annual">{{ en ? 'The full year is charged upfront in USD and renews annually at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time.' : '以美元一次性支付全年费用，按页面标价每年自动续费。标价已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。' }}</span>
+        <span v-else>{{ en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。' }}</span>
+      </p>
     </template>
-    <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
+    <div v-if="!loading && !showPlans && (info?.paidUntil || info?.gift)" class="member-benefits">
       <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
       <ul>
         <li><NavIcon name="sliders" /><span>{{ en ? 'Adjust music' : '调整音乐' }}</span></li>
@@ -311,8 +354,8 @@ onMounted(refresh)
       <p v-if="quoting" role="status">{{ en ? 'Confirming total including tax…' : '正在核对含税实付金额…' }}</p>
       <div class="membership-actions"><button type="button" :disabled="busy || quoting" @click="upgradeDialog?.close()">{{ en ? 'Not now' : '暂不升级' }}</button><button type="button" class="upgrade-pay" :disabled="busy || quoting || !upgradeQuote" @click="confirmUpgrade">{{ en ? 'Pay $' : '支付 $' }}{{ ((upgradeQuote?.amountMinor ?? upgradeOffer.amountMinor) / 100).toFixed(2) }}{{ en ? ' and upgrade' : ' 并升级' }}</button></div>
     </dialog>
-    <p v-if="!loading && !error && !info?.available && !info?.status && !info?.paidUntil && !info?.gift" class="membership-unavailable">{{ en ? 'Monthly subscriptions are currently unavailable. You can refresh to check again.' : '月会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
-    <p v-if="!loading && info?.pricing?.ready===false && info.provider!=='paypal'" role="status" data-testid="pricing-unavailable">{{ en ? 'Card and Apple Pay subscriptions are temporarily unavailable. Choose another available payment method or refresh later.' : '银行卡及 Apple Pay 订阅暂未开放，请选择其他已开放的付款方式，或稍后刷新。' }}</p>
+    <p v-if="!loading && !error && !showPlans && !info?.status && !info?.paidUntil && !info?.gift" class="membership-unavailable">{{ en ? 'Subscriptions are currently unavailable. You can refresh to check again.' : '会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
+    <p v-if="!loading && !annual && info?.pricing?.ready===false && info.provider!=='paypal'" role="status" data-testid="pricing-unavailable">{{ en ? 'Card and Apple Pay subscriptions are temporarily unavailable. Choose another available payment method or refresh later.' : '银行卡及 Apple Pay 订阅暂未开放，请选择其他已开放的付款方式，或稍后刷新。' }}</p>
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
     <div v-if="returning || info?.status || info?.gift || error" class="membership-actions">
       <button v-if="info?.pendingCheckoutId" type="button" :disabled="busy" @click="cancelCheckout">{{ info.status === 'cancel_requested' ? (en ? 'Check cancellation' : '核对取消结果') : (en ? 'Cancel order' : '取消订单') }}</button>
@@ -363,6 +406,9 @@ onMounted(refresh)
 .membership-price strong { font-size: clamp(35px, 3.2vw, 48px); letter-spacing: -.035em; line-height: 1.2; font-weight: 750; }
 .price-period { margin-left: 9px; color: #595151; font-size: 14px; }
 .membership button { min-height: 42px; border: 1px solid #d6cecc; border-radius: 24px; padding: 9px 18px; background: #fff; color: #423936; font: inherit; font-size: 13px; cursor: pointer; }
+.billing-options { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 24px; }
+.membership .billing-options button[aria-pressed=true] { border-color: #eb7769; background: #fff2ed; color: #aa3f32; font-weight: 700; }
+.annual-unavailable { margin: -10px 0 20px; text-align: center; color: #766b67; font-size: 13px; }
 .membership .subscribe-button { width: 100%; margin-bottom: 20px; font-size: 15px; font-weight: 700; border-color: #b5aaa7; transition: background .15s; }
 .membership .subscribe-button:hover { background: #fff1ec; }
 .featured .subscribe-button { border-color: #ef5747; background: #ef5747; color: #fff; }
