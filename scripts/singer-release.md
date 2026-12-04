@@ -46,6 +46,17 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 | 逐角色验证与 `accept` | 活动版本对应角色实测 `paymentPaused=true` 和 `lyricsModel="gpt-6.1-sol"` |
 
 同窗口的回退证明额外绑定 `schemaVersion="84"`、`paymentPaused=true` 和 `guardSha256`。V82 候选、守卫、窗口脚本和回执不能混用于本轮。实际服务器脚本需在批准环境生成并按原规范逐项固定摘要。
+## 首访与登录资源缓存检查
+
+前端构建自动生成 `.vite/manifest.json`，随站点进入 JAR。发布入口在取得生产锁和执行任何节点操作前，遍历现代浏览器入口、中英文首页共用页面、发现页及按需登录组件的静态 JS/CSS 依赖，检查文件确实存在，并与 ESA 的精确缓存名单和成功响应头名单同时比较。其他按需路由及 legacy 资源不在本项新增检查范围。
+
+窗口目录必须提供 `esa-cache-snapshot.json`，在独立评审的 `plan.json` 中登记 `esaCacheSnapshotSha256`。快照结构为 `{"siteId":192562614474880,"observedAt":"<UTC ISO 时间>","listSiteFunctions":<ListSiteFunctions 完整响应>}`；必须完整取得单页配置、距检查时间不超过 30 分钟。由现有受控云凭据入口实时导出，禁止手填通过材料。可提前独立检查：
+
+```sh
+python3 scripts/entry_cache.py --jar "$PKG/app.jar" --esa-snapshot "$WINDOW/esa-cache-snapshot.json"
+```
+
+检查只读，不自动修改云配置；缺文件、缺名单、规则被禁用或放宽、状态码缓存或优先级改变都会阻止部署并列出原因。新增文件须先在两台源站暂存并核对实际字节，再按既有精确名单流程更新缓存规则、重新导出并评审快照。检查配置快照不能代替发布后的公网文件哈希、响应头、命中与错误状态码验收。旧资源及可回退名单继续保留。
 
 ## 暂停与停止条件
 

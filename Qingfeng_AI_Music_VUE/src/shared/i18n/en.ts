@@ -2341,6 +2341,8 @@ export const english: Record<string, string> = {
   '暂时无法确认 Logto 登录服务，请稍后重试。': 'Could not check Logto availability. Try again later.',
   '服务协议与隐私政策将在正式开放前提供。': 'Terms of service and privacy policy will be provided before launch.',
   '登录/注册': 'Log in / Sign up',
+  '正在加载登录…': 'Loading sign-in…',
+  '登录暂时无法加载。请先保存当前内容，再重新加载页面。': 'Could not load sign-in. Save your current work before reloading the page.',
   '音乐账号': 'Music account',
   '暂时无法读取账号状态，请刷新后重试。': 'Could not check your account. Refresh and try again.',
   '登录状态尚未确认，请刷新后重试。': 'Sign-in could not be confirmed. Refresh and try again.',
