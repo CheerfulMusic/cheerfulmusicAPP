@@ -40,7 +40,7 @@ class PayPalMembershipsTest {
         db.execute("CREATE TABLE p0_credit_writer_policy(id INT PRIMARY KEY,protocol INT,epoch VARCHAR(40))");db.execute("INSERT INTO p0_credit_writer_policy VALUES(1,3,'isolated')");
         db.execute("CREATE TABLE p0_credit_cutover_state(id INT PRIMARY KEY,status VARCHAR(16))");db.execute("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql"),
-            new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),new ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(ds);
+            new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),new ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),new ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql"),new ClassPathResource("db/migration/V82__membership_recovery_intents.sql")).execute(ds);
         var tx=new TransactionTemplate(new JdbcTransactionManager(ds));ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
         var payments=mock(PayPalPaymentService.class);gateway=mock(PayPalCheckoutGateway.class);
         when(payments.membershipSettlementReady()).thenReturn(true);when(payments.membershipPurchasingReady(any())).thenReturn(true);when(payments.gateway()).thenReturn(gateway);
@@ -53,6 +53,12 @@ class PayPalMembershipsTest {
         when(gateway.membershipApproval(any())).thenReturn("https://www.sandbox.paypal.com/webapps/billing/subscriptions?ba_token=fixture");
         doAnswer(i->{cancels++;state="CANCELLED";return null;}).when(gateway).cancelMembership("I-MEMBER");
         when(gateway.membershipTransactions(eq("I-MEMBER"),any(),any())).thenAnswer(i->transactions(i.getArgument(1),i.getArgument(2)));
+        when(gateway.disputesForCapture(anyString())).thenAnswer(i->{var p=json.createObjectNode();p.putArray("items");return p;});
+        when(gateway.membershipSale(anyString())).thenAnswer(i->{
+            String id=i.getArgument(0);var item=history.get(id);if(item==null)throw new IllegalStateException("Unknown native sale");
+            var p=json.createObjectNode().put("id",id).put("billing_agreement_id","I-MEMBER").put("create_time",item.path("time").asString()).put("state","completed");
+            p.putObject("amount").put("currency","USD").put("total",item.path("amount_with_breakdown").path("gross_amount").path("value").asString());return p;
+        });
         service=new PayPalMemberships(db,tx,payments,ledger,env);
     }
     private void settle() { db.update("UPDATE paypal_membership_checkout SET next_check=CURRENT_TIMESTAMP"); service.reconcileDue(); }
@@ -87,7 +93,7 @@ class PayPalMembershipsTest {
     }
     JsonNode transactions(Instant from,Instant to) {
         var t=json.createObjectNode().put("id",sale).put("status",transactionState).put("time",paidAt.toString());
-        t.putObject("amount_with_breakdown").putObject("gross_amount").put("currency_code","USD").put("value",java.math.BigDecimal.valueOf(amount,2).toPlainString());history.put(sale,t);
+        t.putObject("amount_with_breakdown").putObject("gross_amount").put("currency_code","USD").put("value",java.math.BigDecimal.valueOf(amount,2).toPlainString());if(paid)history.put(sale,t);
         var p=json.createObjectNode().put("total_pages",1);var list=p.putArray("transactions");
         for(var item:history.values()) {var at=Instant.parse(item.path("time").asString());if(!at.isBefore(from)&&!at.isAfter(to))list.add(item);}
         return p;
@@ -243,5 +249,80 @@ class PayPalMembershipsTest {
         doReturn(original).when(gateway).membershipSale(sale);
         assertThrows(RuntimeException.class,()->service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-LEGACY",""));assertEquals(0,ledger.balance("owner"));
         original.put("state","completed");service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-LEGACY","");assertEquals(100,ledger.balance("owner"));
+    }
+
+    @Test void firstReceiptChecksNativeCasesBeforeAnyCreditsBecomeSpendable() {
+        service.create(owner,"basic");paid=true;state="ACTIVE";
+        var cases=json.createObjectNode();cases.putArray("items").addObject().put("dispute_id","PP-D-FIRST");
+        doAnswer(i->{assertEquals(0,ledger.balance("owner"));return cases;}).when(gateway).disputesForCapture(sale);
+        doReturn(dispute("PP-D-FIRST","OPEN","NONE")).when(gateway).retrieveDispute("PP-D-FIRST");
+        settle();assertEquals(0,ledger.balance("owner"));assertTrue(ledger.membershipPeriods().active("owner").isEmpty());
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+    }
+
+    @Test void fundingRecoveryDoesNotDependOnTheCancelledContractEndpointBeingAvailable() {
+        activate();ledger.debit("owner",20,"used");service.stop(owner);
+        var current=dispute("PP-D-OFFLINE","OPEN","NONE");doAnswer(i->current.deepCopy()).when(gateway).retrieveDispute("PP-D-OFFLINE");
+        service.verifiedEvent("CUSTOMER.DISPUTE.CREATED","PP-D-OFFLINE","");assertEquals(0,ledger.balance("owner"));
+        doThrow(new IllegalStateException("contract endpoint offline")).when(gateway).membership("I-MEMBER");
+        current.put("status","RESOLVED");((ObjectNode)current.path("dispute_outcome")).put("outcome_code","RESOLVED_SELLER_FAVOUR");
+        settle();assertEquals(80,ledger.balance("owner"));settle();assertEquals(80,ledger.balance("owner"));
+    }
+
+    @Test void incompleteNativeDisputeListsCannotClearAnExistingHold() {
+        activate();var current=dispute("PP-D-PAGE","OPEN","NONE");doAnswer(i->current.deepCopy()).when(gateway).retrieveDispute("PP-D-PAGE");
+        service.verifiedEvent("CUSTOMER.DISPUTE.CREATED","PP-D-PAGE","");assertEquals(0,ledger.balance("owner"));
+        current.put("status","RESOLVED");((ObjectNode)current.path("dispute_outcome")).put("outcome_code","RESOLVED_SELLER_FAVOUR");
+        var incomplete=json.createObjectNode();incomplete.putArray("items");incomplete.putArray("links").addObject().put("rel","next");
+        doReturn(incomplete).when(gateway).disputesForCapture(sale);
+        assertThrows(RuntimeException.class,()->service.verifiedEvent("CUSTOMER.DISPUTE.RESOLVED","PP-D-PAGE",""));assertEquals(0,ledger.balance("owner"));
+        var complete=json.createObjectNode();complete.putArray("items");doReturn(complete).when(gateway).disputesForCapture(sale);
+        settle();assertEquals(100,ledger.balance("owner"));
+    }
+
+    @Test void boundedHistoryBackfillRecoversMissingCyclesAfterRestartWithoutTheirWebhooks() {
+        anchor=Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(70,ChronoUnit.DAYS);paidAt=anchor.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
+        service.create(owner,"basic");paid=true;state="ACTIVE";transactions(paidAt.minusSeconds(1),paidAt.plusSeconds(1));
+        paidAt=next.plusSeconds(20);next=next.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();sale="SALE2";transactions(paidAt.minusSeconds(1),paidAt.plusSeconds(1));
+        paidAt=next.plusSeconds(20);next=next.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();sale="SALE3";settle();
+        var payments=mock(PayPalPaymentService.class);when(payments.membershipSettlementReady()).thenReturn(true);when(payments.gateway()).thenReturn(gateway);
+        service=new PayPalMemberships(db,new TransactionTemplate(new JdbcTransactionManager(db.getDataSource())),payments,ledger,env);
+        for(int pass=0;pass<4;pass++)settle();
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));assertEquals(100,ledger.balance("owner"));
+    }
+
+    @Test void monthEndHistoryDoesNotOverlapTheLatestVerifiedPeriod() {
+        var month=YearMonth.from(Instant.now().atZone(ZoneOffset.UTC)).minusMonths(1);
+        while(month.lengthOfMonth()!=31||month.plusMonths(1).lengthOfMonth()==31)month=month.minusMonths(1);
+        int prior=month.minusMonths(1).lengthOfMonth()==31?1:2;
+        anchor=month.minusMonths(prior).atDay(31).atStartOfDay(ZoneOffset.UTC).toInstant();
+        paidAt=anchor.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();service.create(owner,"basic");paid=true;state="ACTIVE";
+        for(int cycle=0;cycle<=prior;cycle++) {
+            paidAt=anchor.atZone(ZoneOffset.UTC).plusMonths(cycle).toInstant().plusSeconds(20);
+            next=anchor.atZone(ZoneOffset.UTC).plusMonths(cycle+1).toInstant();sale="SALE"+(cycle+1);
+            transactions(paidAt.minusSeconds(1),paidAt.plusSeconds(1));
+        }
+        for(int pass=0;pass<5;pass++)settle();
+        assertEquals(prior+1,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));assertEquals(next.isAfter(Instant.now())?100:0,ledger.balance("owner"));
+        assertEquals(month.atDay(31).atStartOfDay(ZoneOffset.UTC).toInstant(),db.queryForObject("SELECT starts_at FROM membership_period WHERE invoice_ref=?",java.sql.Timestamp.class,"paypal:merchant:sandbox:"+sale).toInstant());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void aDelayedEventUsesTheOriginalSalesScopeAndCannotUndoItsNativeRefund(boolean refund) {
+        anchor=Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(70,ChronoUnit.DAYS);paidAt=anchor.plusSeconds(20);next=anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
+        service.create(owner,"basic");paid=true;state="ACTIVE";settle();db.update("UPDATE paypal_membership_checkout SET history_through=CURRENT_TIMESTAMP(6)");
+        paidAt=next.plusSeconds(20);next=next.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();sale="SALE2";transactions(paidAt.minusSeconds(1),paidAt.plusSeconds(1));
+        paidAt=next.plusSeconds(20);next=next.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();sale="SALE3";settle();
+        var original=(ObjectNode)gateway.membershipSale("SALE2");
+        if(refund)original.put("state","refunded");else original.put("billing_agreement_id","I-OTHER");
+        doReturn(original).when(gateway).membershipSale("SALE2");
+        if(refund) {
+            assertTrue(service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE2","I-MEMBER"));
+            assertEquals(true,db.queryForObject("SELECT unfunded FROM paypal_membership_payment WHERE transaction_id='SALE2'",Boolean.class));
+        } else {
+            assertThrows(RuntimeException.class,()->service.verifiedEvent("PAYMENT.SALE.COMPLETED","SALE2","I-MEMBER"));
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+        }
+        assertEquals(100,ledger.balance("owner"));
     }
 }

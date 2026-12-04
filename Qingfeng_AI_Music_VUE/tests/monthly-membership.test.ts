@@ -59,6 +59,30 @@ afterEach(() => {
   else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close
 })
 
+it.each(['zh-CN','en'] as const)('resumes a saved checkout while new catalog purchases are unavailable (%s)',async lang=>{
+  setLocale(lang)
+  request.mockResolvedValueOnce({available:false,status:'open',plan:'basic',pendingCheckoutId:'saved',paymentMethod:'card',
+    plans:[{code:'basic',priceMinor:990,credits:100}],pricing:{ready:false,needsCheck:false,reason:'PRICING_UNAVAILABLE'},
+    paymentMethods:[{id:'card',enabled:false}]})
+  request.mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle()
+  const button=root.querySelector<HTMLButtonElement>('.subscribe-button')!
+  expect(button).not.toBeNull();expect(button.disabled).toBe(false)
+  button.click();await settle()
+  expect(root.querySelector<HTMLDialogElement>('.payment-dialog')?.open).toBe(true)
+  expect(root.querySelector('fieldset')?.disabled).toBe(true)
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  const confirm=root.querySelector<HTMLButtonElement>('.payment-confirm')!
+  expect(confirm.disabled).toBe(false)
+  confirm.click();confirm.click();await settle()
+  expect(request.mock.calls.filter(call=>call[0]==='app/stripe/membership/checkout')).toEqual([
+    ['app/stripe/membership/checkout','POST',{plan:'basic',paymentMethod:'card'},30000],
+  ])
+  expect(root.querySelector('[data-testid="pricing-unavailable"]')).toBeNull()
+  app.unmount()
+})
+
 it.each(['paypal','apple_pay'] as const)('submits the selected %s subscription method once and shows the wallet guidance', async method => {
   request.mockResolvedValueOnce({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],
     paymentMethods:['card','apple_pay','paypal'].map(id=>({id,enabled:true}))})

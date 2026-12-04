@@ -1190,9 +1190,12 @@ class OperationsWorkflowHttpTest {
                 .header("Range", "bytes=4-15").GET().build();
         var anonymous = browser();
         var played = anonymous.send(range, HttpResponse.BodyHandlers.ofByteArray());
-        assertEquals(206, played.statusCode());
-        assertArrayEquals(java.util.Arrays.copyOfRange(wav.array(), 4, 16), played.body());
-        assertTrue(played.headers().firstValue("location").isEmpty());
+        assertEquals(302, played.statusCode());
+        URI sharedAudio=URI.create(played.headers().firstValue("location").orElseThrow());
+        assertEquals("https",sharedAudio.getScheme());assertEquals("cdn.example.test",sharedAudio.getHost());
+        assertEquals("/qingfeng/audio/"+key.substring(4),sharedAudio.getPath());
+        assertTrue(sharedAudio.getRawQuery().startsWith("auth_key="));
+        assertEquals("no-store",played.headers().firstValue("cache-control").orElseThrow());
         ok(send(owner, "DELETE", workApi + "/shares", null, "X-XSRF-TOKEN", csrf));
         assertEquals(404, anonymous.send(range, HttpResponse.BodyHandlers.discarding()).statusCode());
     }

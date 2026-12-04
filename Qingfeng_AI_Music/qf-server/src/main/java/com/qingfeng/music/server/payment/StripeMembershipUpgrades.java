@@ -25,7 +25,7 @@ final class StripeMembershipUpgrades {
     private record Tier(String code, String price, int minor, int credits) {}
     private record Upgrade(String id, String owner, String attempt, String subscription, String customer, String item,
         String period, Instant start, Instant end, Tier from, Tier to, String state, String invoice,
-        String evidence, long revision, Instant created, Long total) {
+        String evidence, long revision, Instant created, Long total, boolean cancelling) {
         long amount() { return total == null ? to.minor - from.minor : total; }
         int credits() { return to.credits - from.credits; }
     }
@@ -47,6 +47,7 @@ final class StripeMembershipUpgrades {
         var args=new ArrayList<Object>(List.of(gateway.merchantId(),gateway.environment()));
         args.addAll(Arrays.asList(values));
         boolean amounts=approvedAmountsInstalled();
+        boolean intents=cancellationIntentsInstalled();
         return db.query("SELECT * FROM stripe_membership_upgrade WHERE merchant=? AND environment=? AND "+where,
             (r,n)->new Upgrade(r.getString("id"),r.getString("owner_id"),r.getString("attempt_id"),
                 r.getString("subscription_id"),r.getString("customer_id"),r.getString("item_id"),r.getString("period_ref"),
@@ -54,7 +55,14 @@ final class StripeMembershipUpgrades {
                 new Tier(r.getString("from_plan"),r.getString("from_price"),r.getInt("from_minor"),r.getInt("from_credits")),
                 new Tier(r.getString("to_plan"),r.getString("to_price"),r.getInt("to_minor"),r.getInt("to_credits")),
                 r.getString("state"),r.getString("invoice_id"),r.getString("financial_evidence"),
-                r.getLong("revision"),r.getTimestamp("created_at").toInstant(),amounts?r.getObject("total_minor",Long.class):null),args.toArray());
+                r.getLong("revision"),r.getTimestamp("created_at").toInstant(),amounts?r.getObject("total_minor",Long.class):null,
+                CANCEL_REQUESTED.equals(r.getString("state"))||intents&&r.getBoolean("cancel_requested")),args.toArray());
+    }
+
+    private boolean cancellationIntentsInstalled() {
+        return Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->{
+            try(var r=c.getMetaData().getColumns(c.getCatalog(),null,"stripe_membership_upgrade","cancel_requested")){return r.next();}
+        }));
     }
 
     private boolean approvedAmountsInstalled() {
@@ -95,7 +103,7 @@ final class StripeMembershipUpgrades {
         result.put("offers",offers);
         result.put("pending",open);
         result.put("needsReview",open && "MANUAL".equals(pending.get(0).state));
-        result.put("cancelling",open && CANCEL_REQUESTED.equals(pending.get(0).state));
+        result.put("cancelling",open && pending.get(0).cancelling);
         if (open) {
             var u=pending.get(0);
             result.put("pendingUpgradeId",u.id);
@@ -182,7 +190,7 @@ final class StripeMembershipUpgrades {
     }
 
     private Map<String,Object> reconcile(Upgrade upgrade) {
-        if(CANCEL_REQUESTED.equals(upgrade.state))return reconcileCancellation(upgrade);
+        if(upgrade.cancelling&&!Set.of("PAID","CLOSED").contains(upgrade.state))return reconcileCancellation(upgrade);
         String invoice=upgrade.invoice;
         if (invoice==null) {
             var sub=gateway.subscription(upgrade.subscription);
@@ -314,7 +322,8 @@ final class StripeMembershipUpgrades {
             // Manual and cancellation cases can only reconcile the original operation.
             try { reconcile(upgrade); }
             catch (RuntimeException failure) {
-                if(upgrade.invoice==null && (!upgrade.end.isAfter(Instant.now()) || !upgrade.created.plusSeconds(72000).isAfter(Instant.now())))
+                if(upgrade.cancelling)waitForCancellation(upgrade);
+                else if(upgrade.invoice==null && (!upgrade.end.isAfter(Instant.now()) || !upgrade.created.plusSeconds(72000).isAfter(Instant.now())))
                     markRecovery(upgrade,"MANUAL");
                 else db.update("UPDATE stripe_membership_upgrade SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=?",upgrade.id,upgrade.revision);
                 org.slf4j.LoggerFactory.getLogger(getClass()).warn("Membership upgrade awaiting reconciliation {}",upgrade.id);
@@ -354,11 +363,12 @@ final class StripeMembershipUpgrades {
     }
 
     private Map<String,Object> markRecovery(Upgrade u,String state) {
+        String next=u.cancelling&&"MANUAL".equals(state)&&!cancellationIntentsInstalled()?CANCEL_REQUESTED:state;
         tx.executeWithoutResult(t->{lock(u.owner);
             require(db.update("UPDATE stripe_membership_upgrade SET state=?,active_owner=?,revision=revision+1,next_check=TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP) WHERE id=? AND revision=?",
-                state,"CLOSED".equals(state)?null:u.owner,u.id,u.revision)==1);
+                next,"CLOSED".equals(next)?null:u.owner,u.id,u.revision)==1);
         });
-        return Map.of("state",state);
+        return Map.of("state",next);
     }
 
     void bindReviewedInvoice(String id,long revision,String invoiceId) {
@@ -413,6 +423,7 @@ final class StripeMembershipUpgrades {
             if(Set.of("PAID","CLOSED").contains(current.state))return current;
             require(db.update("UPDATE stripe_membership_upgrade SET state='CANCEL_REQUESTED',revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
                 current.id,current.revision)==1);
+            if(cancellationIntentsInstalled())db.update("UPDATE stripe_membership_upgrade SET cancel_requested=TRUE WHERE id=?",current.id);
             return rows("id=?",id).get(0);
         });
         if(!CANCEL_REQUESTED.equals(requested.state))return Map.of("state",requested.state);
@@ -424,7 +435,7 @@ final class StripeMembershipUpgrades {
     }
 
     private Map<String,Object> waitForCancellation(Upgrade u) {
-        db.update("UPDATE stripe_membership_upgrade SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=? AND state='CANCEL_REQUESTED'",
+        db.update("UPDATE stripe_membership_upgrade SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=? AND active_owner IS NOT NULL",
             u.id,u.revision);
         return Map.of("state",CANCEL_REQUESTED);
     }

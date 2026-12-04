@@ -38,7 +38,7 @@ class WeChatPurchasesTest {
         db.execute("CREATE TABLE p0_credit_writer_policy(id INT PRIMARY KEY,protocol INT,epoch VARCHAR(40))");db.update("INSERT INTO p0_credit_writer_policy VALUES(1,3,'isolated')");
         db.execute("CREATE TABLE p0_credit_cutover_state(id INT PRIMARY KEY,status VARCHAR(16))");db.update("INSERT INTO p0_credit_cutover_state VALUES(1,'ACTIVE')");
         db.execute("CREATE TABLE payment_order(id VARCHAR(36) PRIMARY KEY,creator_id VARCHAR(36),package_id VARCHAR(120),amount DECIMAL(18,2),currency VARCHAR(3),credits BIGINT,status VARCHAR(24),created_at TIMESTAMP(6),provider VARCHAR(24),provider_link_id VARCHAR(128),provider_capture_id VARCHAR(128),topup_period_ref VARCHAR(120),topup_ends_at TIMESTAMP(6),failure_code VARCHAR(64),reconcile_after TIMESTAMP(6))");
-        migrate("V68__membership_credit_periods.sql","V69__stripe_membership_checkout.sql","V72__member_pack_cent_carry.sql","V81__stripe_checkout_requests.sql","V82__wechat_month_pass_quotes.sql");
+        migrate("V68__membership_credit_periods.sql","V69__stripe_membership_checkout.sql","V72__member_pack_cent_carry.sql","V81__stripe_checkout_requests.sql","V83__wechat_month_pass_quotes.sql");
         for(String table:List.of("creator_google_identity","creator_oidc_identity","creator_authing_identity"))db.execute("CREATE TABLE "+table+"(creator_id VARCHAR(36))");
         db.update("INSERT INTO creator_google_identity VALUES('a'),('b')");
         ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
