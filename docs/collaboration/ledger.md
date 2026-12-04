@@ -9,6 +9,7 @@
 | ESA-20261204-01-B | 全栈 B | 核对 ESA、美国 ALB 和 Nginx。确认代理层缺陷后交修复提交及回退证据 | 已验证 Nginx 配置哈希、ALB 超时和实际运行版本。继续核对生产容量模式和 SSE 时序。证据 `work/esa-audit/fullstack-b/`。 |
 | ESA-20261204-01-C | 测试 C | 独立复核 DNS、公开网络、音频 Range；对已认证入口及经修复的缺陷独立回归 | 公开 DNS、边缘 HTTPS、公开音频 Range 独立验收通过；最终候选 `e6ac176a68f31e05799ccd2d715bf3b808785e5f` 的 68 项独立回归通过，证据 `work/esa-onboarding/qa-c/ESA-20261204-01-C/report.txt`。真实业务等待 Safari 已认证会话。 |
 | ESA-20261204-02 | 主对话 | 中国大陆版本化 JS/CSS 浏览器缓存、公开品牌资源边缘缓存、错误响应和动态路径绕缓存 | 已上线。深圳 44 项和美国 3 项对照通过，回执 `work/china-origin-followup/static-caching-20261204/acceptance.json`。跨境偶发回源错误已由工单 `000EASXDA7` 反馈。 |
+| ESA-20261204-03 | 主对话 | 修复纽约请求被送入国内节点，保留国内规则并复测 | 用户授权后将加速区域切为 global，沿用原 basic 套餐。纽约首页中位数 1765.5 → 293 ms，主脚本缓存样本 927 → 195 ms；国内首页/脚本抽查正常。DNS 业务值、站点规则和源站白名单核对一致，备份与回滚位于 Mac 专用构建目录的 `operations/new-york-20261204/`。 |
 
 本地 `main` 基线 `8f61019e207b6c808c6a3b771b6f9e27f04039ad`，本次读取的 `origin/main` 为 `37245d00e10ba0ee85915301a7b16d7477cd495a`。现役生产两台 API 对应 `bf6d489adbfccb048ef8a0d7df0805b6b80c4a11`。本台账和运维文档由主对话单独集成，文档提交可用 `git log -1 -- docs/collaboration/ledger.md` 查询。运行时变更和独立回归结果有证据后在对应行更新。
 
