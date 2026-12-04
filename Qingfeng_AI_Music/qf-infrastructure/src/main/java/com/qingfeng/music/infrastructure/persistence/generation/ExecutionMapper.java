@@ -59,8 +59,13 @@ public interface ExecutionMapper {
     List<AccountLoad> accountLoad(@Param("queues") List<String> queues, @Param("now") Instant now);
 
     @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)
-    @Select("SELECT CURRENT_TIMESTAMP(6)")
-    Instant databaseNow();
+    // A SQL wall clock can have a different zone from the JDBC connection. Leases require an instant.
+    @Select("SELECT CAST(UNIX_TIMESTAMP() AS DECIMAL(20,0))*1000000 + EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))")
+    long databaseEpochMicros();
+
+    default Instant databaseNow() {
+        return Instant.EPOCH.plus(databaseEpochMicros(), java.time.temporal.ChronoUnit.MICROS);
+    }
 
     @Update("""
         UPDATE generation_task SET provider=#{provider}, lease_token=#{token}, lease_until=#{until}
