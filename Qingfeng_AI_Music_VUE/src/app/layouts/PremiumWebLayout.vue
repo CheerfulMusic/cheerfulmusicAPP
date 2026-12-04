@@ -165,7 +165,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="music-shell consumer-shell" :class="{'gift-shell':publicListening && !hasFullNavigation, 'home-light-shell':isHome, 'agent-shell':isAgent, 'discover-shell':isDiscover, 'discover-song-shell':isDiscoverSong, 'music-event-shell':isMusicEvent, 'account-shell':route.name === 'identity', 'orders-shell':route.name === 'account-orders', 'recharge-shell':route.name === 'recharge'}">
     <a class="skip-link" href="#main-content">{{ t('跳到主要内容') }}</a>
-    <header v-if="!isDiscoverSong && !isMusicEvent" class="consumer-header" :class="{ 'site-navigation-header':hasFullNavigation }">
+    <header v-if="!isDiscoverSong && !isMusicEvent" class="consumer-header" :class="{ 'site-navigation-header':hasFullNavigation, 'discover-mobile-header': route.name === 'discover' }">
       <div class="consumer-header-inner">
         <RouterLink class="consumer-brand" :to="homePath" :aria-label="t('Cheerful Music 青风音乐首页')"><BrandLogo :compact="mobile || !hasFullNavigation"/></RouterLink>
         <nav v-if="hasFullNavigation" ref="desktopNavigation" class="consumer-navigation" :aria-label="t('主导航')">
@@ -179,6 +179,11 @@ onBeforeUnmount(() => {
                 :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined" @click="moreOpen=false">{{ t(item.label) }}</RouterLink>
             </div>
           </div>
+        </nav>
+        <nav v-if="route.name === 'discover'" class="discover-mobile-navigation" :aria-label="t('音乐广场')">
+          <RouterLink :to="{ path: discoverHref, hash: '#main-content' }" aria-current="page">{{ t('广场') }}</RouterLink>
+          <a href="#discover-artists">{{ t('歌手') }}</a>
+          <a class="discover-mobile-playlists" href="#discover-playlists">{{ t('歌单') }}</a>
         </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
@@ -208,6 +213,7 @@ onBeforeUnmount(() => {
           </template>
           <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
         </nav>
+        <div v-if="route.name === 'discover'" class="discover-mobile-menu-actions"><LanguageSwitcher/><RewardsMenu/></div>
         <RouterLink class="consumer-menu-create" to="/create">{{ t('去制作一首歌') }} <NavIcon name="arrow"/></RouterLink>
         <p v-if="creditBalance !== null" class="consumer-menu-credits">{{ t('可用积分') }}：{{ creditBalance }}</p>
         <RouterLink class="consumer-recovery-link" to="/recharge" :aria-current="isActive('/recharge') ? 'page' : undefined">{{ locale === 'en' ? 'Recharge credits' : '充值创作积分' }}</RouterLink>
@@ -357,6 +363,26 @@ onBeforeUnmount(() => {
 .discover-shell :deep(.q-player-toggle) { border:0; background:#ff4438; color:#fff; }
 .discover-song-shell :deep(.q-player-toggle) { background:#202020; }
 .discover-song-shell, .discover-song-shell .music-shell-body { background:#fcfcfc; }
+.discover-mobile-navigation, .discover-mobile-menu-actions { display: none; }
+@media (max-width:760px) {
+  .discover-mobile-header { --site-header-height: 60px; background: #fff; border-color: #e9ece8; }
+  .discover-mobile-header .consumer-header-inner { gap: 8px; }
+  .discover-mobile-header .consumer-brand :deep(.brand-logo) { --brand-lockup-width: min(112px, 30vw); }
+  .discover-mobile-navigation { display: flex; align-items: center; gap: clamp(9px, 3vw, 20px); margin-inline-start: auto; }
+  .discover-mobile-navigation a { height: 59px; display: flex; align-items: center; white-space: nowrap; font-size: 14px; }
+  .discover-mobile-navigation a[aria-current='page'] { color: #c63b2a; border-bottom: 2px solid #c63b2a; font-weight: 700; }
+  .discover-shell:not(:has(#discover-playlists)) .discover-mobile-playlists { display: none; }
+  .discover-mobile-header .consumer-header-actions > :not(.mobile-menu-toggle) { display: none; }
+  .discover-mobile-header .consumer-header-actions .mobile-menu-toggle {
+    width: 34px;
+    min-height: 42px;
+    padding: 0;
+    border: 0;
+    justify-content: center;
+  }
+  .discover-mobile-header .mobile-menu-toggle .navigation-label { display: none; }
+  .discover-mobile-menu-actions { display: flex; align-items: center; justify-content: space-between; margin: 8px 14px; }
+}
 @media (max-width:700px) {
   .discover-shell :deep(.q-player) { gap:10px; padding:10px 16px; }
   .discover-shell :deep(.q-player-info) { flex:1; width:auto; max-width:none; }

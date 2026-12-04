@@ -18,9 +18,18 @@ const props = defineProps<{
   showPlays?: boolean
   expanded?: boolean
   upcoming?: { title: string; cover: string }
+  mobileList?: 'latest' | 'ranked'
+  mobileExtraRows?: DiscoverShelfTrack[]
 }>()
 const emit = defineEmits<{ play: [row: DiscoverShelfTrack]; retry: [] }>()
 const player = usePlayer()
+const entries = computed(() => {
+  const visible = new Set(props.rows.map(row => row.track.audio))
+  return [
+    ...props.rows.map(row => ({ row, mobileOnly: false })),
+    ...(props.mobileExtraRows ?? []).filter(row => !visible.has(row.track.audio)).map(row => ({ row, mobileOnly: true })),
+  ]
+})
 const formatCount = computed(() => new Intl.NumberFormat(locale.value, {
   notation: 'compact', maximumFractionDigits: 2, useGrouping: true,
 }))
@@ -40,12 +49,15 @@ function clock(seconds: number) {
 </script>
 
 <template>
-  <ul v-if="rows.length" class="shelf-tracks" :class="[`shelf-${variant}`, { 'is-expanded': expanded }]" :aria-label="label" tabindex="0">
-    <li v-for="row in rows" :key="row.track.audio">
+  <ul v-if="entries.length" class="shelf-tracks" :class="[`shelf-${variant}`, { 'is-expanded': expanded, 'shelf-mobile-list': mobileList, 'shelf-mobile-ranked': mobileList === 'ranked', 'shelf-mobile-only': !rows.length }]" :aria-label="label" tabindex="0">
+    <li v-for="({ row, mobileOnly }, index) in entries" :key="row.track.audio" :class="{ 'shelf-mobile-only': mobileOnly }">
       <div class="shelf-track" :class="{ 'is-playing': isPlaying(row) }">
+        <span v-if="mobileList === 'ranked'" class="mobile-rank">{{ String(index + 1).padStart(2, '0') }}</span>
         <button type="button" class="shelf-track-play" :aria-pressed="isPlaying(row)"
           :aria-label="t(isPlaying(row) ? '暂停 {title}' : '试听 {title}', { title: row.track.title })"
-          @click="emit('play', row)"></button>
+          @click="emit('play', row)">
+          <span v-if="mobileList" class="mobile-track-play" aria-hidden="true"><PlaybackIcon :playing="isPlaying(row)" /></span>
+        </button>
         <span class="track-art">
           <img :src="row.track.cover" alt="" loading="lazy" decoding="async" @error="useDiscoverCoverFallback"
             :style="variant === 'wide' && row.wideCoverPosition ? { objectPosition: row.wideCoverPosition } : undefined">
@@ -163,6 +175,7 @@ a.track-artist:is(:hover, :focus-visible), a.track-title:is(:hover, :focus-visib
 .shelf-wide .track-title { font-size: 16px; font-weight: 600; }
 .shelf-wide .track-meta { color: #f0f5ef; font-size: 11px; }
 .shelf-track-upcoming .track-meta { width: fit-content; padding: 2px 7px; border-radius: 4px; background: #162824d9; }
+.mobile-rank, .mobile-track-play, .shelf-mobile-only { display: none; }
 .shelf-status { margin: 0; padding: 14px 0; color: var(--discover-muted); font-size: 13px; }
 .shelf-status button { margin-inline-start: 6px; }
 @media (max-width: 1100px) {
@@ -171,11 +184,73 @@ a.track-artist:is(:hover, :focus-visible), a.track-title:is(:hover, :focus-visib
 }
 @media (max-width: 760px) {
   .shelf-compact { grid-template-rows: 54px; }
+  li.shelf-mobile-only { display: list-item; }
+  .shelf-square.shelf-mobile-only { display: grid; }
+  .shelf-square:not(.shelf-mobile-list), .shelf-wide:not(.is-expanded) {
+    margin-inline-end: calc(-1 * var(--discover-gutter));
+    padding-inline-end: var(--discover-gutter);
+    gap: 12px;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  .shelf-square:not(.shelf-mobile-list) { grid-auto-columns: clamp(97px, 32.3vw, 143px); }
+  .shelf-wide:not(.is-expanded) { grid-auto-columns: clamp(188px, 55vw, 245px); }
+  .shelf-square:not(.shelf-mobile-list) li, .shelf-wide:not(.is-expanded) li { scroll-snap-align: start; }
+  .shelf-square:not(.shelf-mobile-list) .track-title { font-weight: 600; }
+  .shelf-wide .shelf-track { height: 107px; }
+  .shelf-mobile-list, .shelf-mobile-list.is-expanded {
+    display: block;
+    padding: 0;
+    overflow: visible;
+  }
+  .shelf-mobile-list:not(.is-expanded) > li:nth-child(n+4) { display: none; }
+  .shelf-mobile-list .shelf-track {
+    display: grid;
+    grid-template-columns: 46px minmax(0, 1fr) 44px;
+    align-items: center;
+    column-gap: 10px;
+    height: auto;
+    min-height: 60px;
+    border-bottom: 1px solid var(--discover-line);
+  }
+  .shelf-mobile-ranked .shelf-track { grid-template-columns: 19px 40px minmax(0, 1fr) 44px; }
+  .shelf-mobile-list .track-art { grid-column: 1; grid-row: 1; width: 46px; height: 46px; }
+  .shelf-mobile-ranked .track-art { grid-column: 2; width: 40px; height: 40px; }
+  .shelf-mobile-list .track-text { grid-column: 2; grid-row: 1; margin: 0; padding: 0; }
+  .shelf-mobile-ranked .track-text { grid-column: 3; }
+  .shelf-mobile-list .track-title { font-size: 14px; font-weight: 600; }
+  .shelf-mobile-list .track-meta { margin-top: 2px; font-size: 12px; }
+  .shelf-mobile-list .track-play, .shelf-mobile-list .track-progress { display: none; }
+  .shelf-mobile-list .shelf-track-play {
+    position: static;
+    grid-column: 3;
+    grid-row: 1;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+  .shelf-mobile-ranked .shelf-track-play { grid-column: 4; }
+  .mobile-track-play {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    color: #293b32;
+    background: #eef2ec;
+  }
+  .mobile-track-play svg { width: 13px; height: 13px; }
+  .mobile-rank { display: block; grid-column: 1; grid-row: 1; color: var(--discover-muted); font-variant-numeric: tabular-nums; }
+  .shelf-mobile-ranked li:first-child .mobile-rank { color: var(--discover-accent); font-weight: 700; }
 }
 @media (max-width: 600px) {
-  .shelf-square { grid-auto-columns: 122px; gap: 16px; }
   .shelf-square.is-expanded { grid-template-columns: repeat(auto-fill, 122px); }
   .shelf-compact { grid-auto-columns: 150px; column-gap: 14px; }
-  .shelf-compact .shelf-track { gap: 8px; }
+  .shelf-compact:not(.shelf-mobile-list) .shelf-track { gap: 8px; }
+}
+@media (max-width: 760px) and (hover: none) {
+  .shelf-square:not(.shelf-mobile-list) .track-play { opacity: 1; }
 }
 </style>
