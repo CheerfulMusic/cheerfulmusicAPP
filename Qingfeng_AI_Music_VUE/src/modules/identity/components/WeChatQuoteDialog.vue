@@ -89,7 +89,7 @@ async function checkPayment() {
   finally { busy.value = false }
 }
 function closed() { opened.value=false; qrImage.value=''; payment.value=undefined; ++run }
-watch(() => currentCreatorId(), owner => { if (opened.value && owner !== quoteOwner) { dialog.value?.close(); closed() } })
+watch(() => opened.value ? currentCreatorId() : '', owner => { if (opened.value && owner !== quoteOwner) { dialog.value?.close(); closed() } })
 const expiryTimer = window.setInterval(() => {
   if (qrImage.value && payment.value?.qrExpiresAt && Date.parse(payment.value.qrExpiresAt) <= Date.now()) {
     qrImage.value = ''; message.value = en.value ? 'The code expired. Check the original order before paying again.' : '二维码已过期，请先核对原订单，勿重复付款。'
