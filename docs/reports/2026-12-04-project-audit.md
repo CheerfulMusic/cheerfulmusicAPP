@@ -36,11 +36,13 @@
 
 **修复方案与验收。** 将这些检查改为条件不符即抛出带检查名称的异常，恢复证明只在全部比对成功后写入。用临时目录和模拟进程测试摘要、恢复历史或基线不符，在普通和优化模式下均须退出失败，且不能切换版本或重启服务。
 
-## 用户端开发工具链仍有高危依赖
+## 用户端开发工具链的 7 项告警已修复
 
-按本次锁文件的 npm 审计，剩余 7 个受影响依赖项，含 1 项严重、3 项高危、3 项中危。严重项 `cross-spawn 7.0.6` 由 Capacitor CLI 间接引入，通告涉及 Windows 上处理不受信任的参数。高危项是 `tar`、`minimatch` 和 `ws`。排除开发依赖后的用户端审计为 0，管理端全依赖审计也为 0。[用户端锁文件](../../Qingfeng_AI_Music_VUE/package-lock.json) · [cross-spawn 安全通告](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+审计起点的用户端锁文件有 1 项严重、3 项高危和 3 项中危告警。严重项 `cross-spawn 7.0.6` 由 Capacitor CLI 间接引入，通告涉及 Windows 子进程参数。[cross-spawn 安全通告](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
 
-**修复方案与验收。** 优先将 `cross-spawn` 更新到含修复的 7.1.0 或兼容的后续版本。分别通过 Capacitor CLI、测试工具和现有依赖约束更新其余受影响项，逐项核对版本兼容性。复查完整锁文件，运行 Windows 原生工程同步、Web 和原生前端构建及全量测试，确认严重和高危告警清零。
+**修复与复查。** 锁文件更新了 `cross-spawn 7.1.2`、`tar 8.1.2`、`glob 14.0.7`、`minimatch 11.0.10` 和 `ws 8.23.1`。Capacitor CLI 8.6.0 仍声明依赖 `tar 7`，因此仅为 CLI 指定 `tar 8`。新锁文件的全依赖和生产依赖 npm 审计均为 0，147 条生产依赖记录与修复前一致。[用户端依赖声明](../../Qingfeng_AI_Music_VUE/package.json) · [用户端锁文件](../../Qingfeng_AI_Music_VUE/package-lock.json)
+
+**验证。** 用户端 1,728 项测试全部通过，包括新增的真实 CLI 建立 Android 工程、解包模板和同步网页的回归。在 macOS 完成 Web 和原生资源构建、Android 工程同步及 iOS 资源复制。Windows x64 通过按目标平台安装锁文件的检查，仍缺 Windows 主机上的同步验证。iOS 完整同步受本机 CocoaPods 和 Xcode 工具链限制。[原生模板回归](../../Qingfeng_AI_Music_VUE/tests/capacitor-templates.test.ts)
 
 ## 已修复的小问题
 
