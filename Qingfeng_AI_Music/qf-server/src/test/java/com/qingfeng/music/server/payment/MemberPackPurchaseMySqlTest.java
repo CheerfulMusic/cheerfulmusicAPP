@@ -348,8 +348,11 @@ class MemberPackPurchaseMySqlTest {
         verifyNoInteractions(wallet);
         Flyway.configure().dataSource(db.getDataSource()).target("70").load().migrate();
         assertEquals(false,oldWriter.catalog(buyer).get("enabled"));
-        assertEquals(true,stripe(gateway).catalog(buyer).get("enabled"));
+        assertEquals(false,stripe(gateway).catalog(buyer).get("enabled"));
         assertEquals(true,paypal(wallet).catalog(buyer).get("enabled"));
+        Flyway.configure().dataSource(db.getDataSource()).target("81").load().migrate();
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        assertEquals(true,stripe(gateway).catalog(buyer).get("enabled"));
     }
 
     @Test void recoveringAnAlreadyPaidPaypalOrderRetainsRefundReviewAndVerifiedRefund() {

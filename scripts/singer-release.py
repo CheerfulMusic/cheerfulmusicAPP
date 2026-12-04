@@ -1,0 +1,224 @@
+"""Control the US A/B release from an operator checkout. Use Python 3.11+."""
+import argparse
+import ast
+import base64
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from release_gate import verify_contract
+from release_mutex import git, owner, release, window
+
+
+# A/B route changes use the existing guarded US ALB controller. Node packets are
+# window-specific, reviewed against each node's active systemd, web roots and schema.
+# Rollback selects existing application/static/worker versions against the current schema.
+PHASES = {
+    'deploy': ('baseline', 'backup-and-restore-drill', 'migration-and-replica', 'stage-both',
+               'drain-a', 'switch-api-a', 'verify-a', 'canary-a', 'drain-b', 'drain-worker',
+               'switch-worker-b', 'verify-worker-b', 'switch-api-b', 'verify-b', 'restore-traffic', 'accept'),
+    'pause': ('baseline', 'pause-new-requests', 'verify-callbacks-and-reads'),
+    'rollback': ('baseline', 'pause-new-requests', 'verify-rollback-compatibility', 'drain-a',
+                 'restore-api-and-web-a', 'verify-old-a', 'canary-a', 'drain-b', 'drain-worker',
+                 'restore-worker-b', 'verify-old-worker-b', 'restore-api-and-web-b', 'verify-old-b',
+                 'restore-traffic', 'verify-post-release-records'),
+}
+
+
+def digest(path):
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+ALB_STEPS = {'drain-a': ('drain', 'A'), 'canary-a': ('warm', 'A'),
+             'drain-b': ('swap', 'A'), 'restore-traffic': ('restore', 'B')}
+NODES = {'A': 'i-0xih5o4svh2jansn78nr', 'B': 'i-0xi1umbdz9rv1wxg1wiq'}
+BOTH = ('A', 'B')
+TARGETS = {
+    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'migration-and-replica': BOTH,
+    'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'drain-worker': ('B',),
+    'switch-worker-b': ('B',), 'verify-worker-b': ('B',), 'switch-api-b': ('B',),
+    'verify-b': ('B',), 'accept': BOTH, 'pause-new-requests': BOTH,
+    'verify-callbacks-and-reads': BOTH, 'verify-rollback-compatibility': BOTH,
+    'restore-api-and-web-a': ('A',), 'verify-old-a': ('A',),
+    'restore-worker-b': ('B',), 'verify-old-worker-b': ('B',),
+    'restore-api-and-web-b': ('B',), 'verify-old-b': ('B',), 'verify-post-release-records': BOTH,
+}
+
+
+def checked_file(path, expected):
+    if not re.fullmatch('[0-9a-f]{64}', expected) or digest(path) != expected:
+        raise ValueError('Release input digest mismatch: ' + path.name)
+
+
+def packets(folder, action, phase, plan):
+    for node in TARGETS[phase]:
+        name = f'{action}/{phase}-{node}.sh'
+        path = folder / name
+        checked_file(path, plan['packets'][name])
+        yield node, path
+
+
+RESTORE = {'restore-api-and-web-a': 'api', 'restore-api-and-web-b': 'api', 'restore-worker-b': 'worker'}
+
+
+def rollback_packet(plan, node, phase):
+    role = RESTORE[phase]
+    pins = plan['rollback'][node][role]
+    program = Path(__file__).with_name('singer_rollback_node.py').read_text()
+    bound = base64.b64encode(json.dumps(pins).encode('utf-8')).decode('ascii')
+    return ("python3 - <<'QF_PY'\n" + program + "\nimport base64, json\n"
+            + f"observations=restore(json.loads(base64.b64decode('{bound}')), '{node}', '{role}', os.environ['QF_RELEASE_COMMIT'])\n"
+            + f"print(json.dumps(dict(node='{node}', phase='{phase}', status='PASS', sourceCommit=os.environ['QF_RELEASE_COMMIT'], "
+            + "jarSha256=os.environ['QF_JAR_SHA256'], owner=os.environ['QF_LOCK_OWNER'], observations=observations)))\nQF_PY\n")
+
+
+def verify_rollback_proof(folder, plan):
+    # A V78 application can start on V82 and still hide valid credits. Require an
+    # actual same-data comparison with a live credit window, not just an UP response.
+    proof = folder / 'rollback-proof.json'
+    checked_file(proof, plan['rollbackProofSha256'])
+    record = json.loads(proof.read_text())
+    pins = {plan['rollback'][node][role]['previousJarSha256']
+            for node, role in (('A', 'api'), ('B', 'api'), ('B', 'worker'))}
+    if (record.get('candidateJarSha256') != plan['jarSha256']
+            or pins != {record.get('rollbackJarSha256')}
+            or not re.fullmatch('[0-9a-f]{64}', record.get('beforeRecordsSha256', ''))
+            or record['beforeRecordsSha256'] != record.get('afterRecordsSha256')
+            or type(record.get('activeWindowCredits')) is not int or record['activeWindowCredits'] <= 0
+            or type(record.get('candidateBalance')) is not int
+            or record['candidateBalance'] < record['activeWindowCredits']
+            or record['candidateBalance'] != record.get('rollbackBalance')
+            or record.get('futureAndExpiredExcluded') is not True):
+        raise ValueError('Rollback artifact has not preserved new records and current credit entitlement')
+
+
+
+def require_drained(alb, node):
+    result = subprocess.check_output([sys.executable, '-B', str(alb), 'status'], text=True)
+    m = re.search(r'^members (.+?) unhealthy (.+?) unused-at-zero ', result, re.MULTILINE)
+    peer = 'B' if node == 'A' else 'A'
+    if (not m or ast.literal_eval(m[1]) != {node: (0, 'Available'), peer: (100, 'Available')}
+            or ast.literal_eval(m[2])):
+        raise RuntimeError('Target must be drained and peer healthy before service changes')
+
+
+def execute_phase(action, phase, plan, folder, token):
+    if phase in ALB_STEPS:
+        verb, node = ALB_STEPS[phase]
+        alb = Path(plan['albController'])
+        checked_file(alb, plan['albSha256'])
+        for command in ['dry-' + verb, verb]:
+            subprocess.run([sys.executable, '-B', str(alb), command, node], check=True)
+        return
+    wb = Path(plan['workbench'])
+    checked_file(wb, plan['workbenchSha256'])
+    if phase in RESTORE:
+        jobs = [(node, rollback_packet(plan, node, phase)) for node in TARGETS[phase]]
+    else:
+        jobs = [(node, path.read_text()) for node, path in packets(folder, action, phase, plan)]
+    for node, body in jobs:
+        if phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
+            alb = Path(plan['albController'])
+            checked_file(alb, plan['albSha256'])
+            require_drained(alb, node)
+        # Only validated identifiers are interpolated. Credentials are resolved by Workbench.
+        script = ('set -eu\n' + f'export QF_RELEASE_COMMIT={plan["sourceCommit"]} QF_LOCK_OWNER={token} '
+                  + f'QF_RELEASE_NODE={node} QF_JAR_SHA256={plan["jarSha256"]}\n' + body)
+        cmd = [str(wb), 'exec', '-r', 'us-east-1', '-i', NODES[node], '-o', 'json',
+               '--profile', plan['profile'], '--timeout', str(plan['timeoutSeconds']), '-c', script]
+        run = subprocess.run(cmd, stdout=subprocess.PIPE, check=True, timeout=plan['timeoutSeconds'] + 120)
+        reply = json.loads(run.stdout)
+        # CLI transport success alone is insufficient. Each packet verifies its own postconditions.
+        if reply.get('exit_code') != 0:
+            raise RuntimeError(f'{node} {phase}: remote process failed')
+        receipt = json.loads(reply.get('stdout', reply.get('output', '')).strip().splitlines()[-1])
+        expected = {'node': node, 'phase': phase, 'sourceCommit': plan['sourceCommit'],
+                    'jarSha256': plan['jarSha256'], 'owner': token, 'status': 'PASS'}
+        if any(receipt.get(k) != v for k, v in expected.items()):
+            raise RuntimeError(f'{node} {phase}: missing bound receipt')
+        observations = receipt.get('observations')
+        if not isinstance(observations, dict) or not observations:
+            raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        print(json.dumps({**expected, 'observations': observations}), flush=True)
+
+def run(args):
+    pkg = args.package.resolve(strict=True)
+    commit = (pkg / 'source-commit.txt').read_text().strip()
+    if not re.fullmatch('[0-9a-f]{40}', commit):
+        raise ValueError('Invalid source commit')
+    evidence = pkg / 'release-contract.json'
+    contract = verify_contract(pkg / 'app.jar', evidence, args.contract_sha256, commit)
+    if args.action == 'inspect':
+        print(json.dumps({'sourceCommit': commit, 'jarSha256': contract['jarSha256'],
+                          'contractSha256': args.contract_sha256, 'phases': PHASES}, indent=2))
+        return
+    if args.plan is None or not args.plan_sha256 or digest(args.plan) != args.plan_sha256:
+        raise ValueError('An independently approved, digest-pinned release plan is required')
+    plan = json.loads(args.plan.read_text())
+    if (plan['sourceCommit'], plan['contractSha256'], plan['topology']) != (commit, args.contract_sha256, 'us-api-a-b-worker-b'):
+        raise ValueError('Plan target or artifact differs from approved candidate')
+    if args.action not in plan['approvedActions'] or (args.action == 'deploy' and plan['blockers']):
+        raise ValueError('Action is blocked by this release plan')
+    if plan.get('jarSha256') != contract['jarSha256']:
+        raise ValueError('Plan JAR differs from this package')
+    folder = args.plan.resolve().parent
+    if args.action in ('deploy', 'rollback'):
+        verify_rollback_proof(folder, plan)
+    # Reject missing, stale or partial packets before a lock or any production operation.
+    checked_file(Path(plan['workbench']), plan['workbenchSha256'])
+    for phase in PHASES[args.action]:
+        if phase in ALB_STEPS:
+            checked_file(Path(plan['albController']), plan['albSha256'])
+        elif phase in RESTORE:
+            for node in TARGETS[phase]:
+                rollback_packet(plan, node, phase)
+        else:
+            list(packets(folder, args.action, phase, plan))
+    repo = args.repo.resolve(strict=True)
+    if git(repo, 'rev-parse', commit + '^{commit}') != commit:
+        raise ValueError('Candidate unavailable in operator repository')
+    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py'):
+        script = Path(__file__).with_name(name)
+        expected = git(repo, 'rev-parse', commit + ':scripts/' + name)
+        if git(repo, 'hash-object', '--path=scripts/' + name, str(script)) != expected:
+            raise ValueError('Operator code differs from the candidate: ' + name)
+    if args.action == 'deploy':
+        git(repo, 'fetch', '--all')
+        if git(repo, 'rev-parse', 'refs/remotes/origin/main') != commit:
+            raise ValueError('Fetched origin/main differs from verified candidate')
+    with window(repo, commit, args.action) as token:
+        for phase in PHASES[args.action]:
+            if owner(repo) != token:
+                raise RuntimeError('Production lock lost')
+            if args.action == 'deploy' and git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split()[0] != commit:
+                raise RuntimeError('Remote main moved. Stop and verify the new candidate.')
+            if digest(args.plan) != args.plan_sha256:
+                raise RuntimeError('Release inputs changed during execution')
+            print(args.action, phase, flush=True)
+            execute_phase(args.action, phase, plan, folder, token)
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action', choices=['inspect', *PHASES])
+    p.add_argument('--package', required=True, type=Path)
+    p.add_argument('--contract-sha256', required=True)
+    p.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
+    p.add_argument('--plan', type=Path)
+    p.add_argument('--plan-sha256')
+    if len(sys.argv) > 1 and sys.argv[1] in ('lock-status', 'close-settled-window'):
+        q = argparse.ArgumentParser()
+        q.add_argument('operation')
+        q.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
+        q.add_argument('--owner')
+        lock = q.parse_args()
+        if lock.operation == 'lock-status':
+            print(owner(lock.repo) or 'FREE')
+        else:
+            release(lock.repo, lock.owner)
+    else:
+        run(p.parse_args())

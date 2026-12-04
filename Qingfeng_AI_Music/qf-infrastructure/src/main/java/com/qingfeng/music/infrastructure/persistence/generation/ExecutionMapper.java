@@ -106,6 +106,8 @@ public interface ExecutionMapper {
     int claim(@Param("id")String id,@Param("provider")String provider,@Param("phase")String phase,
               @Param("allowSubmission")boolean allowSubmission,@Param("token")String token,@Param("now")Instant now,@Param("until")Instant until);
     @Select("SELECT * FROM generation_task WHERE id=#{id}") TaskRow find(String id);
+    @Select("SELECT COUNT(*) FROM generation_attempt WHERE task_id=#{id} AND phase='SUBMIT'")
+    int submissionAttempts(String id);
     @Update("UPDATE generation_task SET lease_token=NULL,lease_until=NULL WHERE id=#{id} AND lease_token=#{token}")
     void release(@Param("id")String id,@Param("token")String token);
     @Update("UPDATE generation_task SET lease_until=#{until} WHERE id=#{id} AND lease_token=#{token} AND lease_until>#{now}")

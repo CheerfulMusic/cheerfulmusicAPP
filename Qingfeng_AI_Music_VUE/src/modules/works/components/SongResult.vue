@@ -112,7 +112,7 @@ async function saveTitle() {
       <button type="button" class="cover-change" aria-haspopup="dialog" @click="withMusicAccess(() => $emit('cover'))">{{ t('更换封面') }}</button>
     </div>
     <div class="song-result-copy">
-      <p v-if="memberMusicLocked" role="status">{{ t('自己的歌曲可免费试听。调整或下载歌曲需要有效月会员。') }} <a href="/recharge">{{ t('查看月会员') }}</a></p>
+      <p v-if="memberMusicLocked" role="status">{{ t('自己的歌曲可免费试听。调整或下载歌曲需要有效会员。') }} <a href="/recharge">{{ t('查看会员方案') }}</a></p>
       <span class="completion-label">{{ t(draft ? '待定稿 · 仅自己可见' : asset.finalizedTitle ? '已定稿' : asset.origin==='GENERATED' ? '你的专属歌曲，完成了。' : '你的音乐礼物，准备好了。') }}</span>
       <div v-if="!editingTitle" class="song-title-row">
         <h2>{{ versionTitle }}</h2>

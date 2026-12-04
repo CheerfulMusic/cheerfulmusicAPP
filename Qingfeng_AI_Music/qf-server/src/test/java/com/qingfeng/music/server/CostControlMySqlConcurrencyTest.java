@@ -15,6 +15,7 @@ import com.qingfeng.music.work.api.WorkApi;
 import com.qingfeng.music.work.api.WorkApi.Draft;
 import java.sql.Date;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -110,7 +112,7 @@ class CostControlMySqlConcurrencyTest {
 
     /** 并发地用尽每日次数配额（原子 UPDATE ... WHERE used_count&lt;?），断言不会超发。 */
     @Test
-    void dailyQuotaDoesNotOverAdmitUnderConcurrency() throws Exception {
+    void dailyQuotaDoesNotOverAdmitUnderConcurrency(@Value("${qingfeng.usage.zone}") ZoneId usageZone) throws Exception {
         String owner = identity.create().creatorId();
         String bucket = "COST_CONCURRENCY_TEST";
         int limit = 20;
@@ -121,7 +123,7 @@ class CostControlMySqlConcurrencyTest {
         assertEquals(0, dailyQuota.remaining(owner, bucket, limit), "剩余额度归零");
         int used = jdbc.queryForObject(
             "SELECT used_count FROM daily_quota WHERE creator_id=? AND bucket=? AND usage_day=?",
-            Integer.class, owner, bucket, Date.valueOf(LocalDate.now()));
+            Integer.class, owner, bucket, Date.valueOf(LocalDate.now(usageZone)));
         assertEquals(limit, used, "落库计数不超过上限");
     }
 

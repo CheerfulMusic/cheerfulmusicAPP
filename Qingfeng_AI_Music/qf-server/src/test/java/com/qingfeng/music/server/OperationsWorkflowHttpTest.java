@@ -1189,12 +1189,15 @@ class OperationsWorkflowHttpTest {
         var range = HttpRequest.newBuilder(uri("/api/public/gifts/" + token + "/audio"))
                 .header("Range", "bytes=4-15").GET().build();
         var anonymous = browser();
-        var played = anonymous.send(range, HttpResponse.BodyHandlers.ofByteArray());
-        assertEquals(206, played.statusCode());
-        assertArrayEquals(java.util.Arrays.copyOfRange(wav.array(), 4, 16), played.body());
-        assertTrue(played.headers().firstValue("location").isEmpty());
+        // This profile has guest previews disabled and serves shared OSS audio through the CDN.
+        var played = anonymous.send(range, HttpResponse.BodyHandlers.discarding());
+        assertEquals(302, played.statusCode());
+        assertTrue(location(played).startsWith("https://cdn.example.test/qingfeng/audio/" + key.substring(4) + "?auth_key="));
+        assertEquals("no-store", played.headers().firstValue("Cache-Control").orElseThrow());
         ok(send(owner, "DELETE", workApi + "/shares", null, "X-XSRF-TOKEN", csrf));
-        assertEquals(404, anonymous.send(range, HttpResponse.BodyHandlers.discarding()).statusCode());
+        var revoked = anonymous.send(range, HttpResponse.BodyHandlers.discarding());
+        assertEquals(404, revoked.statusCode());
+        assertTrue(revoked.headers().firstValue("Location").isEmpty());
     }
 
     private HttpResponse<String> uploadBanner(HttpClient client, String path, byte[] bytes, String csrf) throws Exception {
