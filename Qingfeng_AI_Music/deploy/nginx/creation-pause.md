@@ -18,3 +18,5 @@
 ```sh
 python3 scripts/tests/check_creation_pause.py --nginx /usr/sbin/nginx --scratch "$RC_SCRATCH"
 ```
+
+已取得供应商编号且自动查询用尽的音乐工单按[音乐任务人工复核](music-receipt-review.md)处理。

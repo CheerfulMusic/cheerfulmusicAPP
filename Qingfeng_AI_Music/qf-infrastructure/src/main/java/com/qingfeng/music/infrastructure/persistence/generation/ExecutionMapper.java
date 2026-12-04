@@ -108,6 +108,20 @@ public interface ExecutionMapper {
     @Select("SELECT * FROM generation_task WHERE id=#{id}") TaskRow find(String id);
     @Select("SELECT COUNT(*) FROM generation_attempt WHERE task_id=#{id} AND phase='SUBMIT'")
     int submissionAttempts(String id);
+    record QueryHistory(int queries,Instant acceptedAt) {}
+    @ConstructorArgs({@Arg(column="queries", javaType=int.class),@Arg(column="accepted_at", javaType=Instant.class)})
+    @Select("""
+        SELECT COUNT(CASE WHEN phase='QUERY' THEN 1 END) AS queries,
+          COALESCE(MIN(CASE WHEN phase='SUBMIT' AND outcome='ACCEPTED' THEN COALESCE(ended_at,started_at) END),
+                   MAX(CASE WHEN phase='SUBMIT' THEN started_at END)) AS accepted_at
+        FROM generation_attempt WHERE task_id=#{id}
+        """)
+    QueryHistory queryHistory(String id);
+    @Select("""
+        SELECT COALESCE(last_error_code,'') FROM generation_task WHERE id=#{id} AND lease_token=#{token} AND lease_until>#{now}
+          AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL AND next_attempt_at IS NOT NULL FOR UPDATE
+        """)
+    String lockQuery(@Param("id")String id,@Param("token")String token,@Param("now")Instant now);
     @Update("UPDATE generation_task SET lease_token=NULL,lease_until=NULL WHERE id=#{id} AND lease_token=#{token}")
     void release(@Param("id")String id,@Param("token")String token);
     @Update("UPDATE generation_task SET lease_until=#{until} WHERE id=#{id} AND lease_token=#{token} AND lease_until>#{now}")
@@ -131,8 +145,8 @@ public interface ExecutionMapper {
     void interrupted(@Param("id")String id,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='RUNNING',query_failures=#{failures},last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
     int running(@Param("id")String id,@Param("token")String token,@Param("failures")int failures,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
-    @Update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL")
-    int review(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
+    @Update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code=#{code},updated_at=#{now},next_attempt_at=NULL WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL")
+    int holdQuery(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='SAVING',audio_url=#{url},last_error_code=NULL,updated_at=#{now},next_attempt_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
     int saving(@Param("id")String id,@Param("token")String token,@Param("url")String url,@Param("now")Instant now);
     @Update("UPDATE generation_task SET audio_url=#{url} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")

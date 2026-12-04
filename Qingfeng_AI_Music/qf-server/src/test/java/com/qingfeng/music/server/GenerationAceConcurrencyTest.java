@@ -200,6 +200,7 @@ class GenerationAceConcurrencyTest {
     private void assertAceRecovery(GenerationWorker worker) {
         when(repository.claim(eq(ACE), anyString(), eq(NOW), eq(NOW.plus(LEASE)), eq(Phase.QUERY), anyInt()))
             .thenReturn(execution("query", GenerationStatus.RUNNING));
+        when(repository.beginQuery(any(),eq(NOW),any(),anyInt())).thenReturn(new ExecutionRepository.QueryAttempt("query",NOW.plusSeconds(1800)));
         when(aceDelegate.query("provider-query"))
             .thenReturn(new MusicProvider.Result("provider-query", GenerationStatus.RUNNING, null));
         when(repository.claim(eq(ACE), anyString(), eq(NOW), eq(NOW.plus(LEASE)), eq(Phase.ARCHIVE), anyInt()))

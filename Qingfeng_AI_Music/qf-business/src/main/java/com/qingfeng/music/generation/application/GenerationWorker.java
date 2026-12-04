@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class GenerationWorker implements AutoCloseable {
     private static final java.util.logging.Logger LOG=java.util.logging.Logger.getLogger(GenerationWorker.class.getName());
     private static final int MAX_SUBMISSION_ATTEMPTS = 3;
+    private static final int MAX_AUTOMATIC_QUERIES = 180;
     private final ExecutionRepository repository;
     private final MusicAccounts accounts;
     private final java.util.concurrent.atomic.AtomicIntegerArray cursors =
@@ -237,7 +238,11 @@ public final class GenerationWorker implements AutoCloseable {
     private void query(ExecutionRepository.Execution execution,MusicProvider bound) {
         var task=execution.task(); String token=execution.leaseToken();
         if (execution.providerTaskId()==null) { repository.unknown(task.id(),token,"MISSING_PROVIDER_TASK",now()); return; }
-        String attempt=repository.attempt(task.id(),"QUERY",now());
+        boolean manual="MANUAL_QUERY_REQUESTED".equals(task.errorCode());
+        var lookup=repository.beginQuery(execution,now(),queryReviewAfter,MAX_AUTOMATIC_QUERIES);
+        if(lookup==null)return;
+        String attempt=lookup.id();
+        Instant deadline=lookup.deadline();
         try {
             var result=bound.query(execution.providerTaskId());
             if (result==null || !execution.providerTaskId().equals(result.providerTaskId())) throw new IllegalStateException("供应商查询响应不匹配");
@@ -247,13 +252,13 @@ public final class GenerationWorker implements AutoCloseable {
                 if(edits!=null&&result.audioInfo()!=null)edits.recordAudio(task.id(),result.audioInfo());
                 if(candidates!=null&&(edits==null||edits.edit(task.id()).isEmpty()))candidates.remember(task.id(),result.candidates());
                 repository.saving(task.id(),token,result.temporaryAudioUrl(),now());
-            } else if(task.createdAt().plus(queryReviewAfter).isBefore(now()))repository.review(task.id(),token,"PROVIDER_DELAYED",now(),now().plusSeconds(300));
+            } else if(manual||!now().isBefore(deadline))repository.holdQuery(task.id(),token,"PROVIDER_DELAYED",now());
             else repository.running(task.id(),token,0,null,now(),now().plus(pollInterval));
             repository.finishAttempt(attempt,"COMPLETED",null,now());
         } catch (RuntimeException error) {
             int failures=execution.queryFailures()+1;
-            boolean review=failures>=maxQueryFailures||task.createdAt().plus(queryReviewAfter).isBefore(now());
-            if(review)repository.review(task.id(),token,"QUERY_REVIEW_REQUIRED",now(),now().plusSeconds(300));
+            boolean review=manual||failures>=maxQueryFailures||!now().isBefore(deadline);
+            if(review)repository.holdQuery(task.id(),token,"QUERY_REVIEW_REQUIRED",now());
             else repository.running(task.id(),token,failures,"QUERY_RETRY",now(),now().plusSeconds(Math.min(300,10L<<Math.min(5,failures))));
             repository.finishAttempt(attempt,"RETRY",review?"QUERY_REVIEW_REQUIRED":"QUERY_RETRY",now());
             log(task.id(),"QUERY",review?"QUERY_REVIEW_REQUIRED":"QUERY_RETRY",error);
