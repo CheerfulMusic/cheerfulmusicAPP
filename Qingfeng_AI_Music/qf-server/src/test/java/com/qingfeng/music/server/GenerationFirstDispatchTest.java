@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -51,6 +52,8 @@ class GenerationFirstDispatchTest {
         assertEquals(GenerationStatus.QUEUED,queued.status());
         verify(kie).validate(request);
         verify(ace).validate(request);
+        verify(second,never()).validate(any());
+        verify(third,never()).validate(any());
         verify(budget).reserve("owner","work",key,UsageBudget.Kind.MUSIC);
         when(tasks.findRequest("work",key)).thenReturn(Optional.of(queued));
         assertEquals(queued,service.submitArrangement("owner","work","revision",key,arrangement));
@@ -146,8 +149,11 @@ class GenerationFirstDispatchTest {
 
     private MusicProvider primary(boolean intake, Set<String> draining) {
         var wrapper = new ResilientMusicProvider(ace,CLOCK);
-        return wrapper.withAccounts(new MusicAccounts(wrapper,Map.of(kie.name(),kie,second.name(),second,third.name(),third),
-                draining).withFirstDispatch(2,1,intake));
+        var configured = new LinkedHashMap<String, MusicProvider>();
+        configured.put(second.name(),second);
+        configured.put(third.name(),third);
+        configured.put(kie.name(),kie);
+        return wrapper.withAccounts(new MusicAccounts(wrapper,configured,draining).withFirstDispatch(2,1,intake));
     }
 
     private static MusicProvider provider(String name) {
