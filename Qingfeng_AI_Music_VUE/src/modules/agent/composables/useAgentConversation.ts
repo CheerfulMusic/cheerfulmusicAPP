@@ -119,7 +119,7 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
         if (active()) observationTimer = setTimeout(() => { void fallback() }, succeeded && hasNewerMessages ? 0 : 3000)
       }
     }
-    // Healthy streams can end at the server's time limit. Allow only one retry after a quick close.
+    // Established streams can end or lose their connection. Limit retries after quick disconnects.
     let quickCloses = 0
     const open = async () => {
       if (!active()) return
@@ -132,8 +132,7 @@ export function useAgentConversation(onContinuation?: (snapshot: DeliveredTurn) 
           receive(snapshot)
         }, controller.signal)
       } catch {
-        if (active()) void fallback()
-        return
+        // Use the same recovery decision as EOF, based on whether the stream delivered state.
       }
       if (!active()) return
       quickCloses = Date.now() - started < 10_000 ? quickCloses + 1 : 0
