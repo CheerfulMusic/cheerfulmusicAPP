@@ -12,6 +12,10 @@ import uuid
 import hashlib
 import subprocess
 import tempfile
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 import datetime
 import urllib.request
 import urllib.error
@@ -123,6 +127,26 @@ def http_check(url, timeout=20):
 
 def send_mail(subject, body):
     try:
+        config_file = os.environ.get("QF_ALERT_SMTP_CONFIG")
+        if config_file:
+            with open(config_file, encoding="utf-8") as f:
+                cfg = json.load(f)
+            with open(cfg["passwordFile"], encoding="utf-8") as f:
+                password = f.read().rstrip("\r\n")
+            message = EmailMessage()
+            message["To"], message["From"] = MAIL_TO, cfg.get("sender", cfg["username"])
+            message["Subject"], message["Date"], message["Message-ID"] = subject, formatdate(localtime=True), make_msgid()
+            message.set_content(body)
+            context = ssl.create_default_context()
+            if cfg.get("starttls", False):
+                client = smtplib.SMTP(cfg["host"], cfg.get("port", 587), timeout=20)
+            else:
+                client = smtplib.SMTP_SSL(cfg["host"], cfg.get("port", 465), timeout=20, context=context)
+            with client:
+                if cfg.get("starttls", False):
+                    client.starttls(context=context)
+                client.login(cfg["username"], password)
+                return not client.send_message(message)
         p = subprocess.run(["mail", "-s", subject, MAIL_TO],
                            input=body, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True, timeout=20)
