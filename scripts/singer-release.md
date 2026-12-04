@@ -24,9 +24,9 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 1. **baseline。** 两端复核 API、B Worker 的活动 PID、打开的 JAR inode、内嵌 SHA、JAR 哈希、有效 unit 和启动守卫。核对两端 nginx 活动配置、实际网页根目录和文件哈希，核对 ESA、ALB 成员、健康、权重。用当前授权的本机 socket 只读查询 `SELECT DATABASE(), VERSION(), @@server_uuid, @@port, @@read_only, @@super_read_only`，并核对 Flyway 的版本、脚本、校验值及无失败记录。业务数据的 DBA 操作只允许在确认的唯一写主执行。
 2. **backup-and-restore-drill。** A 备份运行制品、Web 树、配置、guard、unit、Nginx、权限及数据库。同阶段在 B 备份其运行制品、静态目录和专属配置，分别核验并回传节点回执；数据库备份与隔离恢复由 A 承担。备份业务库使用与服务兼容的 mysqldump，针对 InnoDB 使用 --single-transaction --quick --hex-blob --routines --events --triggers --set-gtid-purged=OFF。冻结同库并行 DDL。在不同 UUID、回环或专用 socket 的实例上实际恢复，核对全表结构、行内容、触发器和迁移史。把备份、恢复回执、binlog/GTID 坐标与候选 SHA 签入窗口。私有备份留在获准的备份存储。
-3. **verify-writer-guards 与 migration-and-replica。** 当前验收涉及 V78→V82。两节点先备份并校验 `/etc/qf-singer-formal-app-v1/bin/jdbc` 的当前类和 `jdbc-artifacts.json`，在已批准的窗口安装经审核的过渡类及匹配清单。构建工具 `scripts/singer-writer-gate/build.py` 要求以线上原始类字节复现验证源，交付清单记录原版和新版哈希。按实际 ExecStartPre 的服务账号、环境及工作目录执行守卫，A API、B API、B Worker 都须在当前库上通过，各自回传配置、数据库身份及摘要。确认独立 V82 副本的角色预检也已通过，再由 DBA 仅在 A 用此次 JAR 的四份 Flyway 迁移执行一次。迁移中间版本 V79–V81 会阻止重启；遇错保留维护状态、互斥、binlog 和迁移现场，由 DBA 接管。B 核验复制追平、DDL、校验值及只读角色。在 V82 复测两台 API 和 Worker 的守卫，核对候选和兼容包的实际启动配置，再切换应用。线上日常实例保持关闭自动迁移。
+3. **verify-writer-guards 与 migration-and-replica。** 本次支持 V78→V84 的六个 Flyway 脚本。现场若已到 V84，核对两端从 V1 至 V84 的版本、脚本、类型、成功标记、校验和，再按各服务的实际身份运行现有写库守卫。在此路径保留已安装并通过验证的守卫和现有 schema。V82 对应 membership_recovery_intents，V83 对应 wechat_month_pass_quotes，V84 对应 annual_membership_credit_windows。遇到同号异义脚本或校验和分叉应停止。对仍处于 V78 的独立恢复库，先验证过渡守卫，再用候选制品迁移一次至 V84；拒绝中途 V79–V83 的应用启动。生产实例保持关闭自动迁移。
 4. **stage-both。** 上传已验收的 JAR、契约、站点资源及适用的后台资源至 /data/qf-release-staging/<完整 SHA>/，逐一核 SHA-256。使用独立版本目录，重用当前角色的有效配置、服务账户与所有 ExecStartPre 检查。对网站并存的 site、served 和运营素材逐文件核对，保留旧资源路径。生成并留存每台节点的回退清单。A/B 的 Nginx 配置摘要可不同。
-5. **滚动与验收。** ALB 确认两端健康，先将 A 摘至 0，B 维持 100。A 更新 API 和站点，复核进程制品、守卫、本地健康组、实际公网 Host 的首页、只读 API、静态资源哈希和 Core Web 路径。A 权重 1 灰度成功后同一操作换为 A100/B0。排空 B Worker 的在途调度，切换且单独核验，再切换 B API；验证两台和 Worker 后恢复 B100。通过域名复验中英文首页、无缓存和已有缓存资源、登录、创作恢复、作品读取、下载及告警。保留每一步的 UTC、活动哈希、权重与结果。新购开放范围由独立批准的配置控制。
+5. **滚动与验收。** ALB 确认两端健康，先将 A 摘至 0，B 维持 100。A 更新 API 和站点，复核进程制品、守卫、本地健康组、实际公网 Host 的首页、只读 API、静态资源哈希和 Core Web 路径。A 权重 1 后，协调器运行窗口目录里的 public-canary.py，并由 A 的访问日志和活动 JAR 核对该官网验收请求。登录、创作、领取任务、单次扣分、保存、播放和下载均成功后才能切至 A100/B0。排空 B Worker 的在途调度，切换且单独核验，再切换 B API；验证两台和 Worker 后恢复 B100。通过域名复验中英文首页、无缓存和已有缓存资源、登录、创作恢复、作品读取、下载及告警。保留每一步的 UTC、活动哈希、权重与结果。新购开放范围由独立批准的配置控制。
 
 在三个角色的窗口清单同时登记 `candidateJar` 和本节下方的回退项。在每台机器的 `/data/qf-release-staging/<候选 SHA>/activate/<api 或 worker>/<文件名>` 准备候选 drop-in 及适用的 Nginx 配置，文件所有者、权限和摘要须符合该角色的部署要求。API 的站点根路径应指向先期校验完成的独立目录。`switch-api-a`、`switch-worker-b`、`switch-api-b` 和三个回退切换阶段均由入口内建执行，其他节点阶段采用经过校验的窗口脚本。切换前验证摘流、原快照、候选及兼容配置和制品；切换后核对服务持有的 JAR，再由相应验收阶段复核实际路由与角色就绪状态。
 
@@ -66,7 +66,7 @@ rollback 在相同互斥下先暂停新操作，复核当前 schema、旧业务�
 
 API 和 Worker 的实际回退由随候选提交发布的 singer_rollback_node.py 执行。在 plan.json 的 rollback.A.api、rollback.B.api、rollback.B.worker 中指定 previousJar、previousJarSha256 和 files。每项含 path、candidateSha256、beforeSha256。对本轮新增的 drop-in，beforeSha256 为 null。其余旧字节在服务端 `/data/qf-release-staging/<候选 SHA>/rollback/<api 或 worker>/<文件名>`。运行时只允许恢复相应 unit 的 .conf 和 API 的指定 Nginx 配置。所有指纹先核对，已有独立改动会中止。回退后检查实际打开的旧 JAR、节点实测路由和健康，再恢复流量，逐笔确认上述业务记录和余额语义。保持迁移后的数据库与上线后的新增记录，数据库备份仅供隔离恢复及另行批准的灾难恢复。
 
-V82 需要兼容回退包时，先将该包放入独立版本目录，生成给服务账号校验的制品清单，以同版本守卫在隔离库演练。原配置及原包留存取证。为 A API、B API、B Worker 准备沿用各自有效启动参数、守卫及权限的兼容 drop-in，将回退 JAR 和校验清单路径指向这个独立目录。把文件放入上述节点快照的 `compatible/<文件名>`，在对应 files 项另外登记 `rollbackSha256`，在三个角色登记相同的兼容 JAR 哈希。协调器先核对原快照、兼容文件和当前配置，再替换本次发布管理的文件。Nginx 使用原快照。回退前预验两个包在迁移后可启动，保留有效月段的可用与消费语义。
+V84 需要兼容回退包时，先将该包放入独立版本目录，生成给服务账号校验的制品清单，以同版本守卫在隔离库演练。原配置及原包留存取证。为 A API、B API、B Worker 准备沿用各自有效启动参数、守卫及权限的兼容 drop-in，将回退 JAR 和校验清单路径指向这个独立目录。把文件放入上述节点快照的 `compatible/<文件名>`，在对应 files 项另外登记 `rollbackSha256`，在三个角色登记相同的兼容 JAR 哈希。协调器先核对原快照、兼容文件和当前配置，再替换本次发布管理的文件。Nginx 使用原快照。回退前预验两个包在迁移后可启动，保留有效月段的可用与消费语义。
 
 失败锁不会随超时释放。确认后台操作均结束、两端权重/服务状态与 DBA 状态已登记，且接手人已接管窗口后，使用控制台显示的原持有者提交关闭残留锁。并发者的锁会被拒绝。
 

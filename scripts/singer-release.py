@@ -2,8 +2,10 @@
 import argparse
 import ast
 import base64
+import datetime as dt
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,8 +20,9 @@ from entry_cache import verify as verify_entry_cache
 # window-specific, reviewed against each node's active systemd, web roots and schema.
 # Rollback selects existing application/static/worker versions against the current schema.
 PHASES = {
+    'prestage': ('baseline', 'stage-both'),
     'deploy': ('baseline', 'backup-and-restore-drill', 'verify-writer-guards', 'migration-and-replica', 'stage-both',
-               'drain-a', 'switch-api-a', 'verify-a', 'canary-a', 'drain-b', 'drain-worker',
+               'drain-a', 'switch-api-a', 'verify-a', 'canary-a', 'verify-public-a', 'drain-b', 'drain-worker',
                'switch-worker-b', 'verify-worker-b', 'switch-api-b', 'verify-b', 'restore-traffic', 'accept'),
     'pause': ('baseline', 'pause-new-requests', 'verify-callbacks-and-reads'),
     'rollback': ('baseline', 'pause-new-requests', 'verify-rollback-compatibility', 'drain-a',
@@ -40,7 +43,7 @@ NODES = {'A': 'i-0xih5o4svh2jansn78nr', 'B': 'i-0xi1umbdz9rv1wxg1wiq'}
 BOTH = ('A', 'B')
 TARGETS = {
     'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'verify-writer-guards': BOTH, 'migration-and-replica': BOTH,
-    'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'drain-worker': ('B',),
+    'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'verify-public-a': ('A',), 'drain-worker': ('B',),
     'switch-worker-b': ('B',), 'verify-worker-b': ('B',), 'switch-api-b': ('B',),
     'verify-b': ('B',), 'accept': BOTH, 'pause-new-requests': BOTH,
     'verify-callbacks-and-reads': BOTH, 'verify-rollback-compatibility': BOTH,
@@ -89,7 +92,7 @@ def role_packet(plan, node, phase):
 
 
 def verify_rollback_proof(folder, plan):
-    # A V78 application can start on V82 and still hide valid credits. Require an
+    # An older application can start on V84 and still hide valid credits. Require an
     # actual same-data comparison with a live credit window, not just an UP response.
     proof = folder / 'rollback-proof.json'
     checked_file(proof, plan['rollbackProofSha256'])
@@ -118,6 +121,33 @@ def require_drained(alb, node):
         raise RuntimeError('Target must be drained and peer healthy before service changes')
 
 
+def public_canary(folder, plan, token):
+    runner = folder / 'public-canary.py'
+    checked_file(runner, plan['publicCanarySha256'])
+    start = dt.datetime.now(dt.timezone.utc)
+    env = dict(os.environ, QF_RELEASE_COMMIT=plan['sourceCommit'], QF_JAR_SHA256=plan['jarSha256'],
+               QF_LOCK_OWNER=token, QF_RELEASE_NODE='A')
+    output = subprocess.check_output([sys.executable, '-B', str(runner)], cwd=folder, env=env,
+                                     timeout=1200, text=True)
+    receipt = json.loads(output.strip().splitlines()[-1])
+    expected = dict(sourceCommit=plan['sourceCommit'], jarSha256=plan['jarSha256'], owner=token,
+                    node='A', officialHost='cheerfulmusic.com', status='PASS')
+    if any(receipt.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('Public A canary does not identify this release and window')
+    began, ended = (dt.datetime.fromisoformat(receipt[key].replace('Z', '+00:00'))
+                    for key in ('startedAt', 'completedAt'))
+    if not start - dt.timedelta(seconds=5) <= began <= ended <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5):
+        raise RuntimeError('Public A canary receipt is outside the active window')
+    for key in ('requestId', 'creationId'):
+        if not isinstance(receipt.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', receipt[key]):
+            raise ValueError('Invalid A canary identifier: ' + key)
+    required = ('login', 'ordersClosed', 'twoUserIsolation', 'lyricsSaved', 'generation', 'refreshRecovery',
+                'playback', 'download', 'singleDebit')
+    if any(receipt.get('steps', {}).get(key, {}).get('status') != 'PASS' for key in required):
+        raise RuntimeError('Public A canary did not complete all core checks')
+    return receipt
+
+
 def execute_phase(action, phase, plan, folder, token):
     if phase in ALB_STEPS:
         verb, node = ALB_STEPS[phase]
@@ -132,12 +162,16 @@ def execute_phase(action, phase, plan, folder, token):
         jobs = [(node, role_packet(plan, node, phase)) for node in TARGETS[phase]]
     else:
         jobs = [(node, path.read_text()) for node, path in packets(folder, action, phase, plan)]
+    canary = public_canary(folder, plan, token) if phase == 'verify-public-a' else None
     for node, body in jobs:
         if phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
             alb = Path(plan['albController'])
             checked_file(alb, plan['albSha256'])
             require_drained(alb, node)
         # Only validated identifiers are interpolated. Credentials are resolved by Workbench.
+        if canary:
+            body = (f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_CREATION_ID={canary["creationId"]}\n'
+                    + body)
         script = ('set -eu\n' + f'export QF_RELEASE_COMMIT={plan["sourceCommit"]} QF_LOCK_OWNER={token} '
                   + f'QF_RELEASE_NODE={node} QF_JAR_SHA256={plan["jarSha256"]}\n' + body)
         cmd = [str(wb), 'exec', '-r', 'us-east-1', '-i', NODES[node], '-o', 'json',
@@ -155,6 +189,9 @@ def execute_phase(action, phase, plan, folder, token):
         observations = receipt.get('observations')
         if not isinstance(observations, dict) or not observations:
             raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        if canary and (observations.get('requestId') != canary['requestId']
+                       or observations.get('matchedOnCandidateA') is not True):
+            raise RuntimeError('Official request was not witnessed by the candidate on A')
         print(json.dumps({**expected, 'observations': observations}), flush=True)
 
 def run(args):
@@ -173,13 +210,14 @@ def run(args):
     plan = json.loads(args.plan.read_text())
     if (plan['sourceCommit'], plan['contractSha256'], plan['topology']) != (commit, args.contract_sha256, 'us-api-a-b-worker-b'):
         raise ValueError('Plan target or artifact differs from approved candidate')
-    if args.action not in plan['approvedActions'] or (args.action == 'deploy' and plan['blockers']):
+    if args.action not in plan['approvedActions'] or (args.action in ('deploy','prestage') and plan['blockers']):
         raise ValueError('Action is blocked by this release plan')
     if plan.get('jarSha256') != contract['jarSha256']:
         raise ValueError('Plan JAR differs from this package')
     folder = args.plan.resolve().parent
     if args.action == 'deploy':
         print(json.dumps(check_entry_cache(pkg, folder, plan)), flush=True)
+        checked_file(folder / 'public-canary.py', plan['publicCanarySha256'])
     if args.action in ('deploy', 'rollback'):
         verify_rollback_proof(folder, plan)
     # Reject missing, stale or partial packets before a lock or any production operation.
@@ -200,7 +238,7 @@ def run(args):
         expected = git(repo, 'rev-parse', commit + ':scripts/' + name)
         if git(repo, 'hash-object', '--path=scripts/' + name, str(script)) != expected:
             raise ValueError('Operator code differs from the candidate: ' + name)
-    if args.action == 'deploy':
+    if args.action in ('deploy', 'prestage'):
         git(repo, 'fetch', '--all')
         if git(repo, 'rev-parse', 'refs/remotes/origin/main') != commit:
             raise ValueError('Fetched origin/main differs from verified candidate')
@@ -208,7 +246,7 @@ def run(args):
         for phase in PHASES[args.action]:
             if owner(repo) != token:
                 raise RuntimeError('Production lock lost')
-            if args.action == 'deploy' and git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split()[0] != commit:
+            if args.action in ('deploy', 'prestage') and git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split()[0] != commit:
                 raise RuntimeError('Remote main moved. Stop and verify the new candidate.')
             if digest(args.plan) != args.plan_sha256:
                 raise RuntimeError('Release inputs changed during execution')

@@ -27,6 +27,27 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertLess(singer.PHASES['deploy'].index('verify-writer-guards'), singer.PHASES['deploy'].index('migration-and-replica'))
         self.assertFalse({'backup-and-restore-drill', 'migration-and-replica', 'stage-both'} & set(singer.PHASES['rollback']))
         self.assertEqual(set(singer.RESTORE), {'restore-api-and-web-a', 'restore-api-and-web-b', 'restore-worker-b'})
+        self.assertLess(singer.PHASES['deploy'].index('canary-a'), singer.PHASES['deploy'].index('verify-public-a'))
+        self.assertLess(singer.PHASES['deploy'].index('verify-public-a'), singer.PHASES['deploy'].index('drain-b'))
+        self.assertEqual(singer.PHASES['prestage'], ('baseline', 'stage-both'))
+
+    def test_canary_requires_all_business_results_from_this_window(self):
+        runner = self.root / 'public-canary.py'
+        runner.write_text('# pinned test runner')
+        now = singer.dt.datetime.now(singer.dt.timezone.utc).isoformat()
+        plan = {'sourceCommit': self.sha, 'jarSha256': 'c' * 64, 'publicCanarySha256': singer.digest(runner)}
+        result = dict(sourceCommit=self.sha, jarSha256=plan['jarSha256'], node='A', officialHost='cheerfulmusic.com',
+                      owner='d' * 40, startedAt=now, completedAt=now, status='PASS', requestId='test-request-123',
+                      creationId='work-22', steps={})
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(result)):
+            with self.assertRaisesRegex(RuntimeError, 'core checks'):
+                singer.public_canary(self.root, plan, result['owner'])
+        result['steps'] = {key: {'status': 'PASS'} for key in ('login','ordersClosed','twoUserIsolation','lyricsSaved',
+                           'generation','refreshRecovery','playback','download','singleDebit')}
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(result)):
+            self.assertEqual(singer.public_canary(self.root, plan, result['owner'])['requestId'], result['requestId'])
+            with self.assertRaisesRegex(RuntimeError, 'this release'):
+                singer.public_canary(self.root, plan, 'e' * 40)
 
     def test_old_jar_starts_but_loses_an_active_credit_window(self):
         digest = 'b' * 64

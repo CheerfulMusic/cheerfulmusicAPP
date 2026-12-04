@@ -127,6 +127,16 @@ def http_check(url, timeout=20):
 
 def send_mail(subject, body):
     try:
+        delivery = os.environ.get("QF_ALERT_DELIVERY_PROGRAM")
+        if delivery:
+            if not os.path.isabs(delivery):
+                return False
+            message = json.dumps({"to": MAIL_TO, "subject": subject, "body": body}, ensure_ascii=False)
+            sent = subprocess.run([delivery], input=message, text=True, capture_output=True, timeout=25)
+            if sent.returncode:
+                return False
+            receipt = json.loads(sent.stdout)
+            return bool(receipt.get("RequestId") and receipt.get("EnvId"))
         config_file = os.environ.get("QF_ALERT_SMTP_CONFIG")
         if config_file:
             with open(config_file, encoding="utf-8") as f:
@@ -233,9 +243,9 @@ def maybe_alert(subject, body, recovery=False):
         st["last_alert_ts"] = int(time.time())
         st["notified_state"] = "OK" if recovery else "FAIL"
         save_status(st)
-        log("监控邮件已交给本机邮件服务")
+        log("监控邮件已交给配置的投递服务")
     else:
-        log("（邮件发送失败，请检查本机 mail 配置；日志已记录）")
+        log("邮件投递失败，请检查投递服务回执")
 
 
 # ------------------------- 兜底状态读写 -------------------------
