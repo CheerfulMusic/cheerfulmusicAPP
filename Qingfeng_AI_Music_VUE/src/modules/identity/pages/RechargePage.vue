@@ -451,7 +451,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
       </div>
     </div>
     <section v-show="activeView === 'membership'" class="subscription-view">
-      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Monthly subscription · billed in USD' : '连续包月 · 美元结算' }}</p>
+      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Monthly subscription · USD · applicable taxes included' : '连续包月 · 美元结算 · 已含适用税费' }}</p>
       <MonthlyMembership v-if="signedIn" ref="monthlyMembership" :key="currentCreatorId() ?? undefined" :download-cost="downloadCost" @state="membershipState = $event" @paid="refreshMembershipBalance" />
       <div v-else class="membership-signin">
         <NavIcon name="music" />
@@ -537,7 +537,8 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
             <button v-if="selectedStatus === 'membership-required'" type="button" class="subscribe-from-pack" @click="activeView = 'membership'">{{ en ? 'View memberships' : '去订阅' }}</button>
           </div>
           <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
-          <div class="summary-total"><span>{{ en?'Total':'合计' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
+          <div class="summary-total"><span>{{ en?'Total due (tax included)':'实付金额（含税）' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div>
+          <p class="explain" data-testid="inclusive-price-notice">{{ en ? 'The displayed price is your total payment, including applicable taxes. We cover payment processing fees.' : '页面标价即实付总额，已含适用税费，支付渠道手续费由我们承担。' }}</p><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
           <section v-if="paymentChoice==='apple_pay'" class="apple-guidance" data-testid="apple-pay-compatibility" role="note" :aria-label="en?'Apple Pay instructions':'Apple Pay 付款说明'">
             <h3>{{ appleGuide.title }}</h3><p>{{ appleGuide.detail }}</p>
             <p v-if="appleGuide.scan" class="apple-region">{{ en?'This cross-device flow is unavailable in China mainland. Choose another available payment method there.':'中国大陆不支持此跨设备扫码流程，请选择其他已开通的支付方式。' }}</p>

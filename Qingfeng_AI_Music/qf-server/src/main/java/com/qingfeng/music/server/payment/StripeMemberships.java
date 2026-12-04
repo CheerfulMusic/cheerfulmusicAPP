@@ -183,6 +183,7 @@ final class StripeMemberships {
                 ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
         String priceId=price(plan);
         JsonNode quotation=gateway.membershipPrice(priceId);
+        MembershipPricing.requireInclusivePrice(quotation);
         check(priceId.equals(str(quotation,"id")) && quotation.path("active").asBoolean(false)
                 && quotation.path("livemode").isBoolean() && quotation.path("livemode").asBoolean()==gateway.isLive()
                 && "usd".equals(str(quotation,"currency")) && quotation.path("unit_amount").asLong(-1)==plan.priceMinor
@@ -196,6 +197,8 @@ final class StripeMemberships {
             var existing=rows("active_owner=?",owner);
             if (!existing.isEmpty()) {
                 Attempt previous=existing.get(0);
+                if (!previous.price.equals(priceId))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"价格已更新，请先取消原待付款订单 / Cancel the old unpaid checkout before using the new price");
                 if (!previous.plan.equals(code) || !previous.method.equals(method) || previous.subscription!=null || !Set.of("creating","open").contains(previous.state))
                     throw new ResponseStatusException(HttpStatus.CONFLICT,"Membership checkout already exists");
                 return previous;
@@ -370,6 +373,10 @@ final class StripeMemberships {
         String price=str(only(invoice.path("lines")).path("pricing").path("price_details"),"price");
         Plan plan=a.price.equals(price)?new Plan(a.plan,Math.toIntExact(a.amount),Math.toIntExact(a.credits))
             :upgrades().invoicedPlan(a.id,price);
+        // A tax-only Price replacement keeps the same subscription, attempt and monthly entitlement.
+        if (plan==null) plan=PLANS.stream().filter(p->price(p).equals(price)
+            || Arrays.stream(env.getProperty("qingfeng.stripe.memberships."+p.code()+"-legacy-price-ids","").split(","))
+                .map(String::trim).anyMatch(price::equals)).findFirst().orElse(null);
         check(plan!=null);
         return plan;
     }
@@ -520,6 +527,8 @@ final class StripeMemberships {
         var line=only(invoice.path("lines"));
         var item=line.path("parent").path("subscription_item_details");
         var charge=intent.path("latest_charge");
+        if (MembershipPricing.POLICY.equals(str(parent.path("metadata"),"qf_tax_policy")))
+            check(invoice.path("total").isIntegralNumber() && invoice.path("total").asLong(-1)==amount);
         long charged=billedMinor(invoice,amount);
         check(id.startsWith("in_") && subscription.equals(str(parent,"subscription")) && attemptId.equals(attempt(parent))
             && customer.equals(str(invoice,"customer")) && "paid".equals(str(invoice,"status"))
@@ -555,7 +564,14 @@ final class StripeMemberships {
         if (!invoice.has("total")) return base; // Older zero-tax responses retained by the original integration.
         var total=invoice.path("total");check(total.isIntegralNumber() && total.asLong(-1)>=base);
         long charged=total.asLong();
-        if(charged==base)return charged;
+        if(charged==base) {
+            var taxes=invoice.path("total_taxes");
+            if(taxes.isArray() && !taxes.isEmpty()
+                && "inclusive".equals(str(taxes.get(0),"tax_behavior"))) MembershipPricing.includedTax(invoice,base);
+            var automatic=invoice.path("automatic_tax");
+            check(!automatic.path("enabled").asBoolean()||"complete".equals(str(automatic,"status")));
+            return charged;
+        }
         // A higher payment is accepted only when invoice and sole line both explain it entirely as tax.
         check(invoice.path("subtotal").asLong(-1)==base && invoice.path("subtotal_excluding_tax").asLong(-1)==base
             && invoice.path("total_excluding_tax").asLong(-1)==base && invoice.path("amount_due").asLong(-1)==charged);

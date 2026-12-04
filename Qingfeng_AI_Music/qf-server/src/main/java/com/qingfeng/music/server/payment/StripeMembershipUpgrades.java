@@ -114,7 +114,7 @@ final class StripeMembershipUpgrades {
             var upgrade=existing.get(0);
             require(upgrade.to.code.equals(target) && upgrade.period.equals(expectedPeriod));
             if(quoteOnly) return Map.of("amountMinor",upgrade.amount(),"baseAmountMinor",upgrade.to.minor-upgrade.from.minor,
-                "taxMinor",upgrade.amount()-(upgrade.to.minor-upgrade.from.minor),"pending",true);
+                "taxIncluded",upgrade.amount()==upgrade.to.minor-upgrade.from.minor,"pending",true);
             if("MANUAL".equals(upgrade.state)) return Map.of("state","MANUAL");
             return reconcile(upgrade);
         }
@@ -141,6 +141,9 @@ final class StripeMembershipUpgrades {
             && item.path("quantity").asInt()==1 && item.path("current_period_start").asLong()==period.start().getEpochSecond()
             && item.path("current_period_end").asLong()==period.end().getEpochSecond());
         var price=gateway.membershipPrice(to.price);
+        MembershipPricing.requireInclusivePrice(price);
+        // Migrate the source subscription to its matching inclusive Price before offering a fixed difference.
+        MembershipPricing.requireInclusivePrice(gateway.membershipPrice(from.price));
         live(price);
         require(to.price.equals(text(price,"id")) && price.path("active").asBoolean() && "usd".equals(text(price,"currency"))
             && price.path("unit_amount").asLong(-1)==to.minor && "month".equals(text(price.path("recurring"),"interval"))
@@ -149,10 +152,12 @@ final class StripeMembershipUpgrades {
         var preview=gateway.previewMembershipUpgrade(subscription,text(item,"id"),to.price,period.start().getEpochSecond(),id);
         live(preview);
         long gross=gross(preview,to.minor-from.minor);
+        require(gross==to.minor-from.minor);
         require("usd".equals(text(preview,"currency")) && preview.path("amount_due").asLong(-1)==gross);
         verifyLines(from,to,period.start(),period.end(),preview.path("lines"));
+        long includedTax=MembershipPricing.includedTax(preview,gross);
         if(quoteOnly) return Map.of("amountMinor",gross,"baseAmountMinor",to.minor-from.minor,
-            "taxMinor",gross-(to.minor-from.minor),"pending",false);
+            "taxMinor",includedTax,"taxIncluded",true,"pending",false);
         require(approved==null ? gross==to.minor-from.minor : approved==gross);
         require(gross==to.minor-from.minor || approvedAmountsInstalled());
         tx.executeWithoutResult(transaction->{

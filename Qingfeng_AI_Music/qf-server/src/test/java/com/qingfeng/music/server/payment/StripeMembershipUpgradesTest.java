@@ -70,11 +70,14 @@ class StripeMembershipUpgradesTest {
         when(gateway.environment()).thenReturn("sandbox");
         when(gateway.subscription("sub_member")).thenAnswer(i->subscription());
         when(gateway.membershipPrice("price_standard")).thenReturn(json.readTree("""
-            {"id":"price_standard","active":true,"currency":"usd","unit_amount":2590,"livemode":false,
+            {"id":"price_standard","active":true,"currency":"usd","unit_amount":2590,"livemode":false,"tax_behavior":"inclusive","metadata":{"qf_tax_policy":"inclusive_v1"},
              "recurring":{"interval":"month","interval_count":1,"usage_type":"licensed"}}
             """));
+        when(gateway.membershipPrice("price_basic")).thenReturn(json.readTree("""
+            {"id":"price_basic","tax_behavior":"inclusive","metadata":{"qf_tax_policy":"inclusive_v1"}}
+            """));
         when(gateway.previewMembershipUpgrade(anyString(),anyString(),anyString(),anyLong(),anyString()))
-            .thenAnswer(i->invoice().put("amount_due",charged));
+            .thenAnswer(i->{var v=invoice().put("total",charged).put("amount_due",charged); if(!taxed){v.put("total_excluding_tax",charged);v.putArray("total_taxes");for(var l:v.path("lines").path("data"))((ObjectNode)l).putArray("taxes");}return v;});
         when(gateway.upgradeMembership(anyString(),anyString(),anyString(),anyLong(),anyString())).thenAnswer(i->{
             providerWrites++;submitted=true;return subscription();
         });
@@ -194,15 +197,27 @@ class StripeMembershipUpgradesTest {
         assertEquals(0,ledger.balance("owner"));
     }
 
-    @Test void taxInclusiveUpgradeRequiresExplicitConsentAndPersistsActualCharge() {
+    @Test void newUpgradeCannotAddTaxAboveThePublishedSixteenDollarDifference() {
         taxed=true;charged=1920;
-        var quote=upgrades.start("owner","standard",period.invoice(),"basic",null,true);
-        assertEquals(1920L,quote.get("amountMinor"));assertEquals(320L,quote.get("taxMinor"));assertEquals(0,providerWrites);
-        assertThrows(RuntimeException.class,()->upgrades.start("owner","standard",period.invoice(),"basic",1600L,false));
+        assertThrows(RuntimeException.class,()->upgrades.start("owner","standard",period.invoice(),"basic",null,true));
+        assertThrows(RuntimeException.class,()->upgrades.start("owner","standard",period.invoice(),"basic",1920L,false));
         assertEquals(0,providerWrites);
-        assertEquals("PAID",upgrades.start("owner","standard",period.invoice(),"basic",1920L,false).get("state"));
+        assertEquals(0,ledger.balance("owner"));
+    }
+
+    @Test void inclusiveUpgradeShowsTaxInsideTheSixteenDollarTotal() {
+        var v=invoice().put("total",1600).put("amount_due",1600).put("total_excluding_tax",1333);
+        v.putArray("total_taxes").addObject().put("tax_behavior","inclusive").put("amount",267);
+        var lines=v.path("lines").path("data");
+        ((ObjectNode)lines.get(0)).putArray("taxes").addObject().put("tax_behavior","inclusive").put("amount",-165);
+        ((ObjectNode)lines.get(1)).putArray("taxes").addObject().put("tax_behavior","inclusive").put("amount",432);
+        when(gateway.previewMembershipUpgrade(anyString(),anyString(),anyString(),anyLong(),anyString())).thenReturn(v);
+        var quote=upgrades.start("owner","standard",period.invoice(),"basic",null,true);
+        assertEquals(1600L,quote.get("amountMinor"));assertEquals(267L,quote.get("taxMinor"));
+        assertEquals(true,quote.get("taxIncluded"));assertEquals(0,providerWrites);
+        assertEquals("PAID",upgrades.start("owner","standard",period.invoice(),"basic",1600L,false).get("state"));
         assertEquals(200,ledger.balance("owner"));
-        assertEquals(1920L,db.queryForObject("SELECT total_minor FROM stripe_membership_upgrade",Long.class));
+        assertEquals(1600L,db.queryForObject("SELECT total_minor FROM stripe_membership_upgrade",Long.class));
     }
 
     @Test void cancelledRenewalCanUpgradeWithoutReenablingRenewal() {
