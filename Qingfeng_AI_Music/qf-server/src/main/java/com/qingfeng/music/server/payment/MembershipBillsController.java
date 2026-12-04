@@ -113,7 +113,7 @@ final class MembershipBillsController {
     }
     /** Old/new production tables may have different utf8mb4 collations. Normalize only this read, never stored data. */
     static String mysqlBillQuery(String sql) {
-        String column="[a-zA-Z_][a-zA-Z0-9_]*\\.(?:invoice_ref|owner_id|subscription_ref|subscription_id|order_id|period_ref|id)";
+        String column="[a-zA-Z_][a-zA-Z0-9_]*\\.(?:invoice_ref|owner_id|subscription_ref|subscription_id|order_id|period_ref|merchant|environment|id)";
         sql=sql.replaceAll("\\b("+column+")\\s*=\\s*("+column+")\\b",
                 "($1 COLLATE utf8mb4_unicode_ci)=($2 COLLATE utf8mb4_unicode_ci)");
         sql=sql.replaceAll("\\b("+column+")\\s*=\\s*(CONCAT\\([^()]+\\))",
