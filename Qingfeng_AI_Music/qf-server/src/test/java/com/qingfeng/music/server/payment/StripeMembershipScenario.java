@@ -48,7 +48,7 @@ final class StripeMembershipScenario {
         boolean first="in_first".equals(id);
         int amount=!first && upgradedCycle?2590:990;
         var data=json.createObjectNode().put("id",id).put("customer","cus_member").put("livemode",false)
-            .put("currency",currency).put("amount_paid",amount+taxMinor).put("amount_remaining","open".equals(invoiceStatus)?amount+taxMinor:0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
+            .put("currency",currency).put("created",first?start:start+86400).put("amount_paid","paid".equals(invoiceStatus)?amount+taxMinor:0).put("amount_remaining","open".equals(invoiceStatus)?amount+taxMinor:0).put("hosted_invoice_url","https://invoice.stripe.com/i/demo").put("status",invoiceStatus)
             .put("billing_reason",first?"subscription_create":"subscription_cycle").put("collection_method","charge_automatically");
         var parent=data.putObject("parent").putObject("subscription_details").put("subscription","sub_member");
         parent.putObject("metadata").put("qf_membership",reference);
@@ -115,7 +115,9 @@ final class StripeMembershipScenario {
             }
             case "/invoices": {
                 var page=json.createObjectNode().put("has_more",false);
-                var list=page.putArray("data"); if (nextPeriod) list.addObject().put("id","in_second");
+                var list=page.putArray("data");
+                if("open".equals(fields.get("status"))) {if(nextPeriod&&"open".equals(invoiceStatus))list.addObject().put("id","in_second");return page;}
+                if (nextPeriod&&"paid".equals(invoiceStatus)) list.addObject().put("id","in_second");
                 list.addObject().put("id","in_first");return page;
             }
             case "/invoices/in_first","/invoices/in_second": return invoice(path.substring("/invoices/".length()));
@@ -432,6 +434,32 @@ final class StripeMembershipScenario {
         service.reconcileDue(i->fail("The invoice is already bound"));
         assertEquals(0,ledger.balance("a"));assertTrue(ledger.membershipPeriods().active("a").isEmpty());
         assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
+    }
+
+    void pendingRenewalHistory(boolean paidAfterwards) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
+            new org.springframework.core.io.ClassPathResource("db/migration/V78__paypal_direct_memberships.sql"),
+            new org.springframework.core.io.ClassPathResource("db/migration/V80__membership_financial_reconciliation.sql")).execute(db.getDataSource());
+        var service=service();var owner=new CreatorPrincipal("a");service.create(owner,"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();assertEquals(100,ledger.balance("a"));
+        nextPeriod=true;invoiceStatus="open";subscriptionState="past_due";
+        db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP");service.reconcileDue(i->fail("Unpaid invoices must not be granted"));
+        var history=new MembershipBillsController(db);var pending=history.list(owner,0);
+        assertEquals(2,pending.items().size());assertFalse(pending.hasMore());
+        var bill=pending.items().stream().filter(b->b.id().equals(SCOPE+"in_second")).findFirst().orElseThrow();
+        assertEquals("PENDING",bill.state());assertEquals("RENEWAL",bill.kind());assertEquals(990,bill.amountMinor());assertEquals(100,bill.credits());
+        assertEquals(0,history.list(new CreatorPrincipal("b"),0).items().size());
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        if(paidAfterwards) {
+            invoiceStatus="paid";service.verifyInvoice("in_second").apply().run();
+            assertEquals(2,history.list(owner,0).items().size());assertTrue(history.list(owner,0).items().stream().allMatch(b->b.state().equals("PAID")));
+            service.verifyInvoice("in_second").apply().run();assertEquals(2,history.list(owner,0).items().size());
+        } else {
+            invoiceStatus="void";db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP");service.reconcileDue(i->fail("No new paid invoice"));
+            assertEquals("CLOSED",history.list(owner,0).items().stream().filter(b->b.id().equals(SCOPE+"in_second")).findFirst().orElseThrow().state());
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        }
     }
 
     void signedFinancialCallbacks(boolean disputeEvent, boolean expired) throws Exception {

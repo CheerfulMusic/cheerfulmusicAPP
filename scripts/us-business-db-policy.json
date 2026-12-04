@@ -183,6 +183,7 @@
     "summit_reward_code",
     "summit_reward_staff_limit",
     "text_moderation",
-    "membership_recovery_review"
+    "membership_recovery_review",
+    "stripe_membership_invoice"
   ]
 }

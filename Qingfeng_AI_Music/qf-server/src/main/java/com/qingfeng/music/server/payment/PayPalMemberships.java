@@ -29,6 +29,7 @@ final class PayPalMemberships {
     boolean installed() { return ledger instanceof JdbcFencedCreditsLedger && MembershipChannelReservations.installed(db,"paypal_membership_checkout")
         && MembershipChannelReservations.installed(db,"paypal_membership_payment"); }
     private MembershipCreditPeriods periods() { return ((JdbcFencedCreditsLedger)ledger).membershipPeriods(); }
+    private PayPalMembershipFunds funds() {return new PayPalMembershipFunds(db,tx,payments.gateway(),periods(),merchant(),environment());}
     private String merchant() { return env.getProperty("qingfeng.paypal.merchant-id",""); }
     private String environment() { return env.getProperty("qingfeng.paypal.environment","sandbox"); }
     private String scope() { return "paypal:"+merchant()+":"+environment()+":"; }
@@ -136,28 +137,31 @@ final class PayPalMemberships {
         }
         JsonNode finalSub=sub;
         var proof=latestPayment(a,sub);
-        var financial=new ArrayList<Map<String,Object>>();
-        for(var p:db.queryForList("SELECT transaction_id,invoice_ref,paid_at,unfunded FROM paypal_membership_payment WHERE merchant=? AND environment=? AND subscription_id=? AND paid_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP) ORDER BY paid_at DESC LIMIT 12",merchant(),environment(),a.subscription)) {
-            var at=((Timestamp)p.get("paid_at")).toInstant();
-            var page=gateway.membershipTransactions(a.subscription,at.minusSeconds(1),at.plusSeconds(1));
-            var evidence=transaction(page,(String)p.get("transaction_id"));
-            require(evidence!=null);
-            if(!"COMPLETED".equals(text(evidence,"status"))) financial.add(p);
-        }
         tx.executeWithoutResult(t->{
             lock(a.owner);var current=rows("id=?",a.id).get(0);require(current.revision==a.revision);
             if(proof!=null)recordPayment(a,proof);
-            for(var p:financial) {
-                db.update("UPDATE paypal_membership_payment SET unfunded=TRUE,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),p.get("transaction_id"));
-                periods().setStripePaymentUnfunded(a.owner,(String)p.get("invoice_ref"),true);
-            }
             boolean closed=Set.of("CANCELLED","EXPIRED").contains(text(finalSub,"status"));
             db.update("UPDATE paypal_membership_checkout SET state=?,active_owner=?,revision=revision+1,next_check=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP) WHERE id=? AND revision=?",
                 text(finalSub,"status"),closed?null:a.owner,a.id,a.revision);
         });
+        // A failed historical read cannot roll back a verified new receipt or cancellation.
+        var funding=funds();
+        for(var p:db.queryForList("SELECT transaction_id,invoice_ref,paid_at FROM paypal_membership_payment WHERE merchant=? AND environment=? AND subscription_id=? AND paid_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP) ORDER BY paid_at DESC LIMIT 12",merchant(),environment(),a.subscription)) {
+            try {
+                if(funding.installed())funding.reconcile((String)p.get("transaction_id"),null);
+                else {
+                    var at=((Timestamp)p.get("paid_at")).toInstant();
+                    var evidence=transaction(gateway.membershipTransactions(a.subscription,at.minusSeconds(1),at.plusSeconds(1)),(String)p.get("transaction_id"));require(evidence!=null);
+                    if(!"COMPLETED".equals(text(evidence,"status")))tx.executeWithoutResult(t->{lock(a.owner);
+                        db.update("UPDATE paypal_membership_payment SET unfunded=TRUE,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),p.get("transaction_id"));
+                        periods().setStripePaymentUnfunded(a.owner,(String)p.get("invoice_ref"),true);
+                    });
+                }
+            }catch(RuntimeException pending){org.slf4j.LoggerFactory.getLogger(getClass()).warn("PayPal membership funding check pending for {}",p.get("transaction_id"));}
+        }
         return sub;
     }
-    private record Receipt(String id,Instant paidAt,Instant start,Instant end,boolean unfunded) {}
+    private record Receipt(String id,Instant paidAt,Instant start,Instant end,String state) {boolean unfunded(){return !"COMPLETED".equals(state);}}
     private Receipt latestPayment(Attempt a,JsonNode sub) {
         var billing=sub.path("billing_info");var payment=billing.path("last_payment");
         if(payment.isMissingNode()||payment.isNull())return null;
@@ -185,7 +189,7 @@ final class PayPalMemberships {
         }
         require(found!=null&&text(found,"id").matches("[A-Za-z0-9]{1,32}"));
         require(Set.of("COMPLETED","REFUNDED","PARTIALLY_REFUNDED","REVERSED").contains(text(found,"status")));
-        return new Receipt(text(found,"id"),paid,start,end,!"COMPLETED".equals(text(found,"status")));
+        return new Receipt(text(found,"id"),paid,start,end,text(found,"status"));
     }
     private void recordPayment(Attempt a,Receipt r) {
         var saved=db.queryForList("SELECT * FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),r.id);
@@ -193,8 +197,9 @@ final class PayPalMemberships {
         if(!saved.isEmpty()) { require(a.owner.equals(saved.get(0).get("owner_id"))&&a.subscription.equals(saved.get(0).get("subscription_id")));return; }
         periods().open(a.owner,new MembershipCreditPeriods.Period(invoice,scope()+a.subscription,a.plan,r.start,r.end,a.credits,a.minor,"USD"));
         db.update("INSERT INTO paypal_membership_payment(merchant,environment,transaction_id,subscription_id,owner_id,invoice_ref,paid_at,unfunded) VALUES(?,?,?,?,?,?,?,?)",
-            merchant(),environment(),r.id,a.subscription,a.owner,invoice,Timestamp.from(r.paidAt),r.unfunded);
-        if(r.unfunded)periods().setStripePaymentUnfunded(a.owner,invoice,true);
+            merchant(),environment(),r.id,a.subscription,a.owner,invoice,Timestamp.from(r.paidAt),r.unfunded());
+        if(funds().installed())db.update("UPDATE paypal_membership_payment SET financial_evidence=? WHERE merchant=? AND environment=? AND transaction_id=?",new tools.jackson.databind.ObjectMapper().writeValueAsString(PayPalMembershipFunds.Evidence.initial(r.state)),merchant(),environment(),r.id);
+        if(r.unfunded())periods().setStripePaymentUnfunded(a.owner,invoice,true);
     }
     private void verifySubscription(Attempt a,JsonNode sub) {
         require(a.subscription.equals(text(sub,"id"))&&a.planId.equals(text(sub,"plan_id"))&&a.id.equals(text(sub,"custom_id")));
@@ -254,12 +259,9 @@ final class PayPalMemberships {
                 String sale=text(item,"seller_transaction_id");
                 var saved=db.queryForList("SELECT owner_id,invoice_ref FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),sale);
                 for(var row:saved) {
-                    linked=true;String owner=(String)row.get("owner_id");
-                    tx.executeWithoutResult(t->{
-                        lock(owner);
-                        db.update("UPDATE paypal_membership_payment SET unfunded=TRUE,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),sale);
-                        periods().setStripePaymentUnfunded(owner,(String)row.get("invoice_ref"),true);
-                    });
+                    linked=true;
+                    // A resolved case is not a refund. Reread the transaction and all known cases under a revision fence.
+                    funds().reconcile(sale,resource);
                 }
             }
             return linked;

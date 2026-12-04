@@ -28,3 +28,11 @@ it('shows history failure and can retry without changing a balance or creating a
     expect(request.mock.calls.every(c=>c.length===1)).toBe(true)
   } finally{app.unmount()}
 })
+it('shows pending renewal bills with the verified amount in both languages',async()=>{
+  request.mockResolvedValue({items:[{id:'renewal-original',kind:'RENEWAL',plan:'standard',amountMinor:3108,credits:300,currency:'USD',state:'PENDING',startsAt:'2026-12-04T00:00:00Z',endsAt:'2027-01-04T00:00:00Z',createdAt:'2026-12-04T00:00:00Z',refundMinor:0}],hasMore:false})
+  const root=document.createElement('div'),app=createApp(MembershipBills);app.mount(root)
+  try {
+    await settle();expect(root.textContent).toContain('会员续费');expect(root.textContent).toContain('待付款');expect(root.textContent).toContain('31.08')
+    setLocale('en');await settle();expect(root.textContent).toContain('Renewal');expect(root.textContent).toContain('Pending')
+  }finally{app.unmount()}
+})
