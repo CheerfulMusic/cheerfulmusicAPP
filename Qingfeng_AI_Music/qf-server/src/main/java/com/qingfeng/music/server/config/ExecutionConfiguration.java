@@ -107,7 +107,7 @@ public class ExecutionConfiguration {
             @Value("${qingfeng.generation.submit-workers:2}")int submitWorkers,
             @Value("${qingfeng.generation.query-workers:4}")int queryWorkers,
             @Value("${qingfeng.generation.archive-workers:2}")int archiveWorkers){
-        return new GenerationDispatcher(Duration.ofMillis(scanMillis),submitWorkers,queryWorkers,archiveWorkers,worker::runOnce);
+        return new GenerationDispatcher(Duration.ofMillis(scanMillis),submitWorkers,queryWorkers,archiveWorkers,worker::runOnce,true);
     }
     @Bean(destroyMethod="close")
     @ConditionalOnProperty(name={"qingfeng.generation.enabled","qingfeng.generation.vocal-adjustment-worker-enabled"},havingValue="true")
