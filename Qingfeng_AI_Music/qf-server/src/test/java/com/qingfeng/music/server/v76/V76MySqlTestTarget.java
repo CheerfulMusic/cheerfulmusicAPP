@@ -250,9 +250,11 @@ public final class V76MySqlTestTarget {
         @Override public String toString() { return "Credentials[redacted]"; }
     }
 
-    public static void verifyOptionalRuntimeTable(String schema, String roleKind) {
-        requireKnownSchema(descriptor(), schema);
-        try (Connection connection = open(schema, roleKind); var statement = connection.createStatement()) {
+    private static void verifyOptionalRuntimeTable(String schema, Credentials credentials) {
+        RunDescriptor run = descriptor();
+        requireKnownSchema(run, schema);
+        try (Connection connection = DriverManager.getConnection(jdbcUrl(run, schema), credentials.username(), credentials.password());
+             var statement = connection.createStatement()) {
             try (var rows = statement.executeQuery("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='media_asset_annotation' AND ENGINE='InnoDB'")) {
                 if (!rows.next() || rows.getLong(1) != 1) throw new IllegalStateException("Pinned optional media annotation table is absent");
             }
@@ -299,7 +301,7 @@ public final class V76MySqlTestTarget {
                     || !receipt.path("writerActivated").asBoolean(false)
                     || !createdSha.equals(text(receipt, "schemaCreatedReceiptSha256")))
                 throw new IllegalStateException("Schema activation receipt does not match the requested run and candidate");
-            verifyOptionalRuntimeTable(schema, kind);
+            verifyOptionalRuntimeTable(schema, credentials);
         } catch (IOException e) {
             throw new IllegalStateException("Unable to verify the same-run schema activation receipt", e);
         }
@@ -308,7 +310,7 @@ public final class V76MySqlTestTarget {
     private static void verifyServer(RunDescriptor run, String schema, Credentials credentials) {
         try (Connection connection = DriverManager.getConnection(jdbcUrl(run, schema), credentials.username(), credentials.password());
              var statement = connection.createStatement();
-             var rows = statement.executeQuery("SELECT @@server_uuid,@@version,@@port,@@bind_address,@@datadir,@@read_only,@@super_read_only,DATABASE()")) {
+             var rows = statement.executeQuery("SELECT @@server_uuid,@@version,@@port,@@bind_address,@@datadir,@@read_only,@@super_read_only,DATABASE(),CURRENT_USER()")) {
             if (!rows.next()
                     || !run.mysqlUuid().equals(rows.getString(1))
                     || !run.mysqlVersion().equals(rows.getString(2))
@@ -316,11 +318,18 @@ public final class V76MySqlTestTarget {
                     || !run.bindAddress().equals(rows.getString(4))
                     || !run.datadir().equals(Path.of(rows.getString(5)).toAbsolutePath().normalize())
                     || rows.getInt(6) != 0 || rows.getInt(7) != 0
-                    || !schema.equals(rows.getString(8)))
+                    || !schema.equals(rows.getString(8))
+                    || !runAsUsername(rows.getString(9), credentials.username()))
                 throw new IllegalStateException("Actual MySQL identity differs from this run descriptor");
         } catch (SQLException e) {
             throw new IllegalStateException("Unable to verify actual MySQL identity with the configured non-root role", e);
         }
+    }
+
+    private static boolean runAsUsername(String currentUser, String expectedUsername) {
+        if (currentUser == null) return false;
+        int separator = currentUser.indexOf('@');
+        return separator > 0 && expectedUsername.equals(currentUser.substring(0, separator));
     }
 
     private static void requirePinnedConnectionProperties() {

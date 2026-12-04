@@ -180,7 +180,7 @@ class V76SchemaBootstrapMySqlTest {
 
         var bootstrap = V76MySqlTestTarget.bootstrapCredentials();
         String url = V76MySqlTestTarget.jdbcUrl(schema);
-        verifyIdentity(url, schema, bootstrap);
+        V76MySqlTestTarget.verifyBootstrapServer(schema);
         try (Connection connection = DriverManager.getConnection(url, bootstrap.username(), bootstrap.password())) {
             assertEquals(0, baseTableCount(connection, schema), "SCHEMA-CREATED must still be empty before Flyway");
             assertEquals(0, viewCount(connection, schema), "fresh schema must not contain pre-existing views");
@@ -220,7 +220,7 @@ class V76SchemaBootstrapMySqlTest {
         Map<String, Long> afterCounts = tableCounts(jdbc, schema);
         assertEquals(beforeCounts, afterCounts, "activation may change state fields but must not add/remove rows");
         assertExpectedCountsAndEmptyBusinessData(afterCounts);
-        verifyIdentity(url, schema, bootstrap);
+        V76MySqlTestTarget.verifyBootstrapServer(schema);
         var optionalRuntime = installOptionalRuntimeSupport(jdbc, url, schema, bootstrap);
 
         writeActivatedReceipt(target, schema, candidateCommit, createdSha, beforeCounts, afterCounts, optionalRuntime);
@@ -319,22 +319,6 @@ class V76SchemaBootstrapMySqlTest {
         try (var query = connection.prepareStatement("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA=?")) {
             query.setString(1, schema);
             try (var rows = query.executeQuery()) { rows.next(); return rows.getLong(1); }
-        }
-    }
-
-    private static void verifyIdentity(String url, String schema, V76MySqlTestTarget.Credentials bootstrap) throws Exception {
-        var target = V76MySqlTestTarget.descriptor();
-        try (Connection connection = DriverManager.getConnection(url, bootstrap.username(), bootstrap.password());
-             var statement = connection.createStatement();
-             var rows = statement.executeQuery("SELECT @@server_uuid,@@port,@@bind_address,@@datadir,@@read_only,@@super_read_only,DATABASE()")) {
-            assertTrue(rows.next());
-            assertEquals(target.mysqlUuid(), rows.getString(1));
-            assertEquals(target.mysqlPort(), rows.getInt(2));
-            assertEquals(target.bindAddress(), rows.getString(3));
-            assertEquals(target.datadir(), Path.of(rows.getString(4)).toAbsolutePath().normalize());
-            assertEquals(0, rows.getInt(5));
-            assertEquals(0, rows.getInt(6));
-            assertEquals(schema, rows.getString(7));
         }
     }
 
