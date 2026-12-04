@@ -5,6 +5,12 @@ import com.qingfeng.music.generation.application.port.MusicProvider.*;
 import com.qingfeng.music.generation.domain.GenerationStatus;
 import com.qingfeng.music.common.exception.DomainException;
 import java.time.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -50,5 +56,88 @@ class ResilientMusicProviderTest {
         assertThrows(Rejected.class,()->guarded.submitWithReference(request,"second",clip,.30));
         assertThrows(NotSubmitted.class,()->guarded.submitWithReference(request,"second",clip,.30));
         assertEquals(2,fake.submits);
+    }
+
+    @Test void lateSuccessDoesNotReopenAnAccountThatHasBeenRateLimited() throws Exception {
+        var clock = new Time();
+        var provider = new HeldSubmission(null);
+        var guarded = new ResilientMusicProvider(provider, clock);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var earlier = executor.submit(() -> guarded.submit(request, "held"));
+            assertTrue(provider.started.await(5, TimeUnit.SECONDS));
+            provider.failure = new Rejected("PROVIDER_RATE_LIMITED");
+            assertThrows(Rejected.class, () -> guarded.submit(request, "limited"));
+            provider.release.countDown();
+            assertEquals("held-accepted", earlier.get(5, TimeUnit.SECONDS).providerTaskId());
+
+            assertThrows(DomainException.class, guarded::checkAdmission);
+            assertThrows(NotSubmitted.class, () -> guarded.submit(request, "still-blocked"));
+            assertEquals(1, provider.submits);
+            assertEquals(GenerationStatus.RUNNING, guarded.query("held-accepted").status());
+
+            clock.now = clock.now.plusSeconds(60);
+            provider.failure = null;
+            assertEquals("accepted", guarded.submit(request, "after-cooldown").providerTaskId());
+        } finally {
+            provider.release.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test void lateRateLimitDoesNotShortenAnAuthenticationCooldown() throws Exception {
+        var clock = new Time();
+        var provider = new HeldSubmission(new Rejected("PROVIDER_RATE_LIMITED"));
+        var guarded = new ResilientMusicProvider(provider, clock);
+        var reportedCooldowns = new ArrayList<Integer>();
+        guarded.onCooldown(reportedCooldowns::add);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var earlier = executor.submit(() -> guarded.submit(request, "held"));
+            assertTrue(provider.started.await(5, TimeUnit.SECONDS));
+            provider.failure = new Rejected("PROVIDER_AUTH_FAILED");
+            assertThrows(Rejected.class, () -> guarded.submit(request, "auth-failed"));
+
+            clock.now = clock.now.plusSeconds(1);
+            provider.release.countDown();
+            var rejected = assertThrows(ExecutionException.class, () -> earlier.get(5, TimeUnit.SECONDS));
+            assertEquals("PROVIDER_RATE_LIMITED", assertInstanceOf(Rejected.class, rejected.getCause()).code());
+
+            clock.now = clock.now.plusSeconds(60);
+            assertThrows(DomainException.class, guarded::checkAdmission);
+            assertEquals(List.of(600), reportedCooldowns);
+
+            clock.now = clock.now.plusSeconds(539);
+            provider.failure = null;
+            assertEquals("accepted", guarded.submit(request, "after-cooldown").providerTaskId());
+        } finally {
+            provider.release.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static class HeldSubmission extends Fake {
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final Rejected rejection;
+
+        HeldSubmission(Rejected rejection) {
+            this.rejection = rejection;
+        }
+
+        @Override public Submission submit(Request request, String key) {
+            if (!"held".equals(key)) return super.submit(request, key);
+            started.countDown();
+            try {
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+            if (rejection != null) throw rejection;
+            return new Submission("held-accepted");
+        }
     }
 }

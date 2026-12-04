@@ -7,8 +7,11 @@ import com.qingfeng.music.media.application.MediaFileStore;
 import com.qingfeng.music.media.application.MediaRepository;
 import java.io.*;
 import java.time.*;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** 持久化每一步后再调用外部服务。中断的提交转待核对，只有查询和归档可自动重试。 */
@@ -18,6 +21,7 @@ public final class GenerationWorker implements AutoCloseable {
     private final MusicAccounts accounts;
     private final java.util.concurrent.atomic.AtomicIntegerArray cursors =
         new java.util.concurrent.atomic.AtomicIntegerArray(2 * ExecutionRepository.Phase.values().length);
+    private final AtomicInteger dispatchTurns = new AtomicInteger();
     private final ScheduledThreadPoolExecutor heartbeats = new ScheduledThreadPoolExecutor(4, runnable -> {
         var thread = new Thread(runnable,"generation-lease-heartbeat");
         thread.setDaemon(true);
@@ -44,8 +48,16 @@ public final class GenerationWorker implements AutoCloseable {
     private Duration queryReviewAfter=Duration.ofMinutes(30);
     private int maxQueryFailures=6;
     private int maxInFlight=3;
+    private int aceMaxInFlight = -1;
     /** 0 仅暂停新提交，已受理任务仍可查询和归档。 */
     public GenerationWorker withConcurrencyLimit(int value){if(value<0)throw new IllegalArgumentException("音乐在途并发上限不能为负数");maxInFlight=value;return this;}
+    /** -1 uses the existing split. Zero pauses new ACE submissions. */
+    public GenerationWorker withAceConcurrencyLimit(int value) {
+        if (value < -1) throw new IllegalArgumentException("ACE 在途并发上限须为 -1 或非负整数");
+        aceMaxInFlight = value;
+        return this;
+    }
+
     public GenerationWorker withRecoveryPolicy(Duration reviewAfter,int failures){if(reviewAfter.isNegative()||reviewAfter.isZero()||failures<1)throw new IllegalArgumentException("恢复策略无效");queryReviewAfter=reviewAfter;maxQueryFailures=failures;return this;}
     public GenerationWorker withCandidates(AudioCandidates value){candidates=value;return this;}
     private com.qingfeng.music.settings.MusicSettings settings;
@@ -78,9 +90,13 @@ public final class GenerationWorker implements AutoCloseable {
             .filter(queue -> !vocal || !MusicAccounts.ACE.equals(queue))
             .filter(queue -> accounts.provider(queue).isConfigured()).toList();
         if (routes.isEmpty()) return false;
-        var cooling = phase==ExecutionRepository.Phase.SUBMIT || phase==ExecutionRepository.Phase.ANY
-            ? accounts.coolingQueues() : java.util.Set.<String>of();
+        boolean submitting = phase==ExecutionRepository.Phase.SUBMIT || phase==ExecutionRepository.Phase.ANY;
+        var cooling = submitting ? accounts.coolingQueues() : Set.<String>of();
+        var firstDispatch = accounts.firstDispatch();
+        boolean claimUnassigned = !vocal && submitting && maxInFlight > 0 && firstDispatch != null;
         int lane = phase.ordinal() + (vocal ? ExecutionRepository.Phase.values().length : 0);
+        boolean pendingFirst = claimUnassigned && (dispatchTurns.getAndIncrement() & 1) == 0;
+        if (pendingFirst && runUnassigned(cooling)) return true;
         int start = Math.floorMod(cursors.getAndIncrement(lane), routes.size());
         for (int offset=0; offset<routes.size(); offset++) {
             int index = (start + offset) % routes.size();
@@ -88,21 +104,42 @@ public final class GenerationWorker implements AutoCloseable {
             if (phase==ExecutionRepository.Phase.SUBMIT && cooling.contains(musicQueue)) continue;
             String queue = vocal ? MusicAccounts.vocalQueue(musicQueue) : musicQueue;
             int limit = maxInFlight / routes.size() + (index < maxInFlight % routes.size() ? 1 : 0);
+            if (maxInFlight > 0 && firstDispatch != null) {
+                limit = firstDispatch.limitFor(queue,limit);
+            } else if (maxInFlight > 0 && aceMaxInFlight >= 0 && MusicAccounts.ACE.equals(queue)) {
+                limit = aceMaxInFlight;
+            }
             if (cooling.contains(musicQueue)) limit=0;
-            if (runOnce(phase,queue,limit,accounts.provider(musicQueue))) return true;
+            var now = now();
+            if (runClaimed(repository.claim(queue,UUID.randomUUID().toString(),now,now.plus(lease),phase,limit),musicQueue))
+                return true;
         }
-        return false;
+        return claimUnassigned && !pendingFirst && runUnassigned(cooling);
     }
 
-    private boolean runOnce(ExecutionRepository.Phase phase,String queue,int limit,MusicProvider bound) {
-        String token=UUID.randomUUID().toString(); Instant now=now();
-        String taskId=null;ScheduledFuture<?> heartbeat=null;
+    private boolean runUnassigned(Set<String> cooling) {
+        var eligible = accounts.eligibleForFirstDispatch(cooling);
+        var now = now();
+        return runClaimed(repository.claimUnassigned(eligible,UUID.randomUUID().toString(),now,now.plus(lease)),null);
+    }
+
+    private boolean runClaimed(Optional<ExecutionRepository.Execution> found,String previousAccount) {
+        if (found.isEmpty()) return false;
+        var execution = found.get();
+        String taskId = execution.task().id();
+        String queue = execution.task().provider();
+        String token = execution.leaseToken();
+        ScheduledFuture<?> heartbeat = null;
         try {
-            var found=repository.claim(queue,token,now,now.plus(lease),phase,limit);
-            if (found.isEmpty()) return false;
-            var execution=found.get(); taskId=execution.task().id();
-            String claimedTask=taskId;
-            heartbeat=heartbeats.scheduleAtFixedRate(()->{try{repository.renew(queue,claimedTask,token,now(),now().plus(lease));}catch(RuntimeException ignored){/* 不延长失败租约，后续更新仍受令牌条件保护。 */}},20,20,TimeUnit.SECONDS);
+            var bound = accounts.provider(previousAccount == null ? queue : previousAccount);
+            heartbeat = heartbeats.scheduleAtFixedRate(() -> {
+                var now = now();
+                try {
+                    repository.renew(queue,taskId,token,now,now.plus(lease));
+                } catch (RuntimeException ignored) {
+                    // 下次状态更新仍须通过原租约令牌校验。
+                }
+            },20,20,TimeUnit.SECONDS);
             switch(execution.task().status()) {
                 case QUEUED -> submit(execution,bound);
                 case SUBMITTING -> repository.unknown(taskId,token,"WORKER_INTERRUPTED",now());
@@ -113,7 +150,7 @@ public final class GenerationWorker implements AutoCloseable {
             return true;
         } finally {
             if(heartbeat!=null)heartbeat.cancel(false);
-            if (taskId!=null) repository.release(taskId,token);
+            repository.release(taskId,token);
         }
     }
 

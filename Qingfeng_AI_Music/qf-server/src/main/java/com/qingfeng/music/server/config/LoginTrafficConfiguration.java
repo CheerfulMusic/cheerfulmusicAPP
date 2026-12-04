@@ -11,6 +11,24 @@ import org.springframework.core.env.Environment;
 @Configuration(proxyBeanMethods = false)
 @Profile({"mysql", "test"})
 public class LoginTrafficConfiguration {
+    @Bean static org.springframework.beans.factory.config.BeanFactoryPostProcessor requireTrafficDatabaseValidation(Environment env) {
+        return factory -> {
+            String required=env.getProperty("management.endpoint.health.group.traffic-required-db.include");
+            if (required!=null && (!"db".equals(required.trim()) || !env.getProperty(
+                    "management.endpoint.health.validate-group-membership",Boolean.class,true)))
+                throw new IllegalStateException("traffic-required-db must include db and require group membership validation");
+        };
+    }
+    @Bean org.springframework.beans.factory.SmartInitializingSingleton requireDatabaseInTrafficHealth(Environment env,
+            ObjectProvider<org.springframework.boot.health.actuate.endpoint.HealthEndpointGroups> groups) {
+        return () -> {
+            if (!env.containsProperty("management.endpoint.health.group.traffic-required-db.include")) return;
+            var bound=groups.getIfAvailable();
+            var traffic=bound==null ? null : bound.get("traffic");
+            if (traffic==null || !traffic.isMember("db"))
+                throw new IllegalStateException("traffic health group must contain db");
+        };
+    }
     @Bean LoginTrafficPolicy loginTrafficPolicy(Environment env) { return LoginTrafficPolicy.from(env); }
     @Bean @ConditionalOnProperty(name="qingfeng.auth.shared-state-enabled",havingValue="true")
     SharedLoginState sharedNativeLogin(Environment env,StringRedisTemplate redis) {

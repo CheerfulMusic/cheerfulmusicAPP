@@ -1,0 +1,27 @@
+# Opt-in candidate only. Not loaded automatically; review before using PRIVATE API configuration.
+# Keep the existing Cloud issuer, account mappings, login providers and all business credentials.
+# Both APIs must independently prove the same private Redis endpoint/database and state key.
+qingfeng.redis.enabled=true
+qingfeng.auth.shared-state-enabled=true
+qingfeng.auth.state-encryption-key=${SUMMIT_LOGIN_STATE_KEY:}
+# Ordinary HTTP/webhooks retain existing PER-NODE limits; login state/budgets still use Redis.
+qingfeng.redis.api-rate-limit-enabled=false
+qingfeng.agent.admission.mode=db
+# Keep aggregate health truthful. Traffic retains DB/disk/other dependencies except login Redis.
+management.health.redis.enabled=true
+management.endpoint.health.group.traffic.exclude=redis
+management.endpoint.health.group.traffic.show-details=never
+management.endpoint.health.group.traffic.show-components=never
+management.endpoint.health.group[loginState].include=redis
+management.endpoint.health.group[loginState].show-details=never
+management.endpoint.health.group[loginState].show-components=never
+# This non-public group makes missing/disabled DB health a startup error, not a healthy traffic probe.
+management.endpoint.health.group.traffic-required-db.include=db
+management.endpoint.health.group.traffic-required-db.show-details=never
+management.endpoint.health.group.traffic-required-db.show-components=never
+management.endpoint.health.validate-group-membership=true
+# Preserve bounded Redis TLS/auth/connect/command settings in the approved PRIVATE configuration.
+# The two public status-only group paths require reviewed application security and Nginx routing.
+# /__qf_region_ready must select /actuator/health/traffic, not aggregate health.
+# Poll loginState over the private loopback path and deliver an independent failure alert.
+# Neither Redis PING nor traffic UP proves Cloud login, delivery, writer fencing, RPO or failover.

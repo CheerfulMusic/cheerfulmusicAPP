@@ -32,24 +32,42 @@ public class ProviderConfiguration {
             org.springframework.beans.factory.ObjectProvider<KieMusicAccounts> configured) {
         String selected = environment.getProperty("qingfeng.generation.provider","unconfigured");
         boolean aceDefault = AceMusicProvider.NAME.equals(selected);
-        if (!aceDefault && !"kie-suno".equals(selected)) return new UnavailableMusicProvider();
+        boolean firstDispatch = environment.getProperty("qingfeng.generation.kie-first-overflow-enabled", Boolean.class, false);
+        boolean unassignedIntake = environment.getProperty("qingfeng.generation.kie-first-overflow-intake-enabled", Boolean.class, false);
+        if (unassignedIntake && (!firstDispatch
+                || environment.getProperty("qingfeng.usage.music.permits-enabled",Boolean.class,false)))
+            throw new IllegalArgumentException("公共待派发队列接单需要开启 KIE 优先派发并使用持久音乐额度锁");
+        if (!aceDefault && !"kie-suno".equals(selected)) {
+            if (firstDispatch) throw new IllegalArgumentException("KIE 优先派发需要配置音乐供应商");
+            return new UnavailableMusicProvider();
+        }
         var ace = new ResilientMusicProvider(
             new AceMusicProvider(environment.getProperty("ACE_API_KEY"), audioUrls), java.time.Clock.systemUTC());
         var registry = configured.getIfAvailable();
-        if (registry == null) return aceDefault ? ace : new UnavailableMusicProvider();
+        if (registry == null) {
+            if (firstDispatch) throw new IllegalArgumentException("KIE 优先派发需要持久账号注册表");
+            return aceDefault ? ace : new UnavailableMusicProvider();
+        }
         var accounts=registry.all();
         var suno=musicClient(accounts.get(0),environment,audioUrls).onCooldown(seconds->registry.cooldown("kie-suno",seconds));
         var primary = aceDefault ? ace : suno;
         var extra=new java.util.LinkedHashMap<String,MusicProvider>();
         var drainOnly=new java.util.HashSet<String>();
         if (aceDefault && suno.isConfigured()) extra.put(suno.name(),suno);
-        if (!aceDefault && ace.isConfigured()) extra.put(ace.name(),ace);
+        if (!aceDefault && (ace.isConfigured() || firstDispatch)) extra.put(ace.name(),ace);
         for (var account:accounts) {
             if (!account.acceptNew()) drainOnly.add(account.queue());
             if (!account.queue().equals(suno.name())) extra.put(account.queue(),musicClient(account,environment,audioUrls)
                 .onCooldown(seconds->registry.cooldown(account.queue(),seconds)));
         }
-        return primary.withAccounts(new MusicAccounts(primary,extra,drainOnly,registry::cooling));
+        var musicAccounts = new MusicAccounts(primary,extra,drainOnly,registry::cooling);
+        if (firstDispatch) {
+            musicAccounts = musicAccounts.withFirstDispatch(
+                    environment.getProperty("qingfeng.generation.kie-max-in-flight-per-account", Integer.class, 100),
+                    environment.getProperty("qingfeng.generation.ace-max-in-flight", Integer.class, -1),
+                    unassignedIntake);
+        }
+        return primary.withAccounts(musicAccounts);
     }
 
     private com.qingfeng.music.generation.application.ResilientMusicProvider musicClient(
