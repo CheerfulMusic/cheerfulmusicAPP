@@ -172,7 +172,11 @@ class PayPalMembershipsTest {
         assertThrows(RuntimeException.class,()->service.bindReviewedSubscription(reference,revision,"I-MEMBER",()->{throw new IllegalStateException("audit failed");}));
         assertNull(db.queryForObject("SELECT subscription_id FROM paypal_membership_checkout",String.class));
         service.bindReviewedSubscription(reference,revision,"I-MEMBER",()->{});
-        settle();assertEquals("CANCELLED",db.queryForObject("SELECT state FROM paypal_membership_checkout",String.class));
+        // An unapproved PayPal contract cannot be revoked by the cancel endpoint.
+        settle();assertEquals("APPROVAL_PENDING",db.queryForObject("SELECT state FROM paypal_membership_checkout",String.class));
+        assertEquals("owner",db.queryForObject("SELECT active_owner FROM paypal_membership_checkout",String.class));
+        assertEquals(0,cancels);
+        state="ACTIVE";settle();assertEquals("CANCELLED",db.queryForObject("SELECT state FROM paypal_membership_checkout",String.class));
         assertNull(db.queryForObject("SELECT active_owner FROM paypal_membership_checkout",String.class));
         assertEquals(1,cancels);assertEquals(0,creates);assertEquals(0,ledger.balance("owner"));
     }
