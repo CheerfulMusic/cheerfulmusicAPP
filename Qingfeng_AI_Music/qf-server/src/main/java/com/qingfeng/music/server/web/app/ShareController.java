@@ -83,7 +83,7 @@ public class ShareController {
      var card = share.status().card();
      if (card == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
      return videos.submit(creator.id(), work, mediaAsset,
-             new SongShareVideos.Song(card.title(), card.creator(), share.cover(), card.songId()), request.startMillis(), full);
+             new SongShareVideos.Song(card.title(), card.creator(), share.cover(), card.songId(), card.shortCode()), request.startMillis(), full);
  }
 
  @GetMapping("/{asset}/video/{video}")
