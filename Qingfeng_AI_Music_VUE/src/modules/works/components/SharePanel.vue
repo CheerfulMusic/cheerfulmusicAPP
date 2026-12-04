@@ -83,7 +83,6 @@ const insideWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = platform.kind === 'web'
   ? internationalShareClient(navigator.userAgent, navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   : platform.kind
-const webmailLinks = computed(() => webmailShareLinks(sharePayload.value, shareClient))
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
 const desktopYoutube = platform.kind === 'web' && !mobileYoutube
 const fullYoutubeVideo = computed(() => desktopYoutube && videoTarget.value === 'youtube' && !!youtubeConnection.value?.enabled)
@@ -91,6 +90,8 @@ const videoVisible = computed(() => videoMode.value || videoTarget.value === 'in
   || (videoTarget.value === 'youtube' && (mobileYoutube || (desktopYoutube && !insideWechat && !youtubeLoading.value))))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
   && /Chrome\//i.test(navigator.userAgent) && !insideWechat
+const webmailLinks = computed(() => webmailShareLinks(sharePayload.value, shareClient,
+  androidIntent || (platform.kind === 'web' && shareClient === 'ios' && !insideWechat)))
 const channelRoutes = computed(() => internationalShareChannels.map(channel => ({
   ...channel, ...internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent),
 })))
@@ -1032,8 +1033,12 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
     aria-labelledby="share-email-title" aria-modal="true" role="dialog" @cancel.prevent="closeEmailDialog()" @keydown="emailFallbackKeydown">
     <h2 id="share-email-title">{{ t('选择邮箱') }}</h2>
     <div class="share-email-providers">
-      <a v-for="mail in webmailLinks" :key="mail.label" :href="mail.href" class="international-secondary"
-        target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ mail.label }}</a>
+      <template v-for="mail in webmailLinks" :key="mail.label">
+        <a :href="mail.href" class="international-secondary" :target="mail.app ? undefined : '_blank'"
+          rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ mail.label }}</a>
+        <a v-if="mail.fallback" :href="mail.fallback" class="text-button" target="_blank"
+          rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('Gmail 网页版') }}</a>
+      </template>
     </div>
     <button class="text-button share-email-back" type="button" @click="closeEmailDialog()">{{ t('返回分享') }}</button>
   </dialog>

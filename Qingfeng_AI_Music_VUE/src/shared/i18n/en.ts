@@ -3121,6 +3121,7 @@ export const english: Record<string, string> = {
   '微信未显示保存入口时，请用系统浏览器打开后再保存视频。': 'If WeChat has no save option, open this page in your browser to save the video.',
   '应用未打开？在网页继续使用{platform}': 'App didn’t open? Continue in {platform} on the web',
   '选择邮箱': 'Choose an email service',
+  'Gmail 网页版': 'Gmail on the web',
   '返回分享': 'Back to sharing',
   '音乐创作者纪念证书': 'Music creator certificate',
   '查看并保存证书': 'View and save certificate',

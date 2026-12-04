@@ -690,10 +690,11 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
   })
 
   it.each([
-    { userAgent: 'iPhone', mobile: true },
-    { userAgent: 'Android', mobile: true },
-    { userAgent: 'X11; Linux x86_64', mobile: false },
-  ])('opens the webmail chooser and restores focus on $userAgent', async ({ userAgent, mobile }) => {
+    { userAgent: 'iPhone', client: 'ios' },
+    { userAgent: 'Android Chrome/130.0', client: 'android' },
+    { userAgent: 'iPhone MicroMessenger/8.0.60', client: 'wechat' },
+    { userAgent: 'X11; Linux x86_64', client: 'desktop' },
+  ])('opens the email chooser with a prefilled draft and restores focus on $userAgent', async ({ userAgent, client }) => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
@@ -710,12 +711,21 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(chooser.closest('.song-share-dialog')).toBeNull()
     expect(document.querySelector<HTMLDialogElement>('.song-share-dialog')?.open).toBe(true)
     const links = [...chooser.querySelectorAll<HTMLAnchorElement>('a')]
-    const expectedProviders = [
-      { label: 'Gmail', origin: 'https://mail.google.com', subject: 'su' },
-    ]
-    if (!mobile) expectedProviders.push({ label: 'Outlook', origin: 'https://outlook.live.com', subject: 'subject' })
-    expect(links.map(link => [link.textContent, link.target])).toEqual(expectedProviders.map(provider => [provider.label, '_blank']))
-    expect(links.map(link => new URL(link.href).origin)).toEqual(expectedProviders.map(provider => provider.origin))
+    const gmailWeb = { label: 'Gmail', destination: 'https://mail.google.com', subject: 'su', target: '_blank' }
+    const expectedProviders = {
+      ios: [
+        { label: 'Gmail', destination: 'googlegmail:', subject: 'subject', target: '' },
+        { ...gmailWeb, label: language === 'en' ? 'Gmail on the web' : 'Gmail 网页版' },
+      ],
+      android: [{ label: 'Gmail', destination: 'intent:', subject: 'subject', target: '' }],
+      wechat: [gmailWeb],
+      desktop: [gmailWeb, { label: 'Outlook', destination: 'https://outlook.live.com', subject: 'subject', target: '_blank' }],
+    }[client as 'ios' | 'android' | 'wechat' | 'desktop']
+    expect(links.map(link => [link.textContent, link.target])).toEqual(expectedProviders.map(provider => [provider.label, provider.target]))
+    expect(links.map(link => {
+      const url = new URL(link.href)
+      return url.origin === 'null' ? url.protocol : url.origin
+    })).toEqual(expectedProviders.map(provider => provider.destination))
     const subjects = links.map((link, index) => new URL(link.href).searchParams.get(expectedProviders[index]!.subject))
     expect(subjects).toEqual(expectedProviders.map(() => '夜 & Day 🎵 · 公开艺名'))
     expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual(Array(expectedProviders.length).fill(`${expectedMessage}\r\n\r\n${expectedUrl}`))

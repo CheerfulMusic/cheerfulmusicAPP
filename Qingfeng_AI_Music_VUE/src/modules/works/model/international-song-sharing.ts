@@ -57,9 +57,18 @@ function emailDraft({ title, text, url }: SongSharePayload) {
   return { subject: encodeShareValue(subject), body: encodeShareValue(`${description}\r\n\r\n${url}`) }
 }
 
-export function webmailShareLinks(payload: SongSharePayload, client: ShareClient) {
+export function webmailShareLinks(payload: SongSharePayload, client: ShareClient, openApp = false):
+  { label: string; href: string; app?: boolean; fallback?: string }[] {
   const { subject, body } = emailDraft(payload)
   const gmail = { label: 'Gmail', href: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}` }
+  if (openApp && client === 'ios') {
+    return [{ label: gmail.label, href: `googlegmail:///co?subject=${subject}&body=${body}`, app: true, fallback: gmail.href }]
+  }
+  if (openApp && client === 'android') {
+    const fallback = encodeShareValue(gmail.href)
+    const href = `intent:?subject=${subject}&body=${body}#Intent;scheme=mailto;action=android.intent.action.SENDTO;package=com.google.android.gm;S.browser_fallback_url=${fallback};end`
+    return [{ label: gmail.label, href, app: true }]
+  }
   if (client !== 'desktop') return [gmail]
   return [
     gmail,
