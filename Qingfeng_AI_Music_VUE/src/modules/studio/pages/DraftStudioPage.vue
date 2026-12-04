@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CreationActionBar from '../components/CreationActionBar.vue'
 import LyricLanguagePicker from '../components/LyricLanguagePicker.vue'
 import { isLyricLanguageDraft, lyricLanguageError, selectedLyricLanguage } from '../../../shared/i18n/lyric-language'
 import { lyricFailureMessage, lyricNeedsOriginalCheck, lyricNewRequestConfirmation, lyricOutcomeUnknownMessage } from '../../works/model/lyric-recovery'
@@ -694,7 +695,20 @@ onBeforeUnmount(()=>{
           <CreationMusicChoices v-if="mode==='custom'&&musicCatalog&&preferences" v-model="preferences" :catalog="musicCatalog" :disabled="composing||rewriting||resetting"><template #structure><LyricsTemplatePicker v-model="structure" :disabled="composing||rewriting||resetting||!initialized||quickLocked"/></template></CreationMusicChoices>
           <p v-if="mode==='custom'&&musicIssue" class="notice error" role="alert">{{ t(musicIssue) }}</p>
           <details v-if="draft.recipient||draft.occasion||draft.message" class="legacy-inspiration-context"><summary>{{ t('已保留的旧版作品信息') }}</summary><p v-if="draft.recipient">{{ t('收件人：') }}{{ draft.recipient }}</p><p v-if="draft.occasion">{{ draft.occasion }}</p><p v-if="draft.message" class="legacy-message">{{ draft.message }}</p></details>
-          <div class="creation-action-bar story-action-bar"><button class="button creation-primary" type="submit" :disabled="!initialized||composing||rewriting||resetting||quickLocked||!ready||conflict||referenceIssue||(mode==='quick'?!quickReady:!customLyricsReady||!musicCatalog)">{{ composing?t(mode==='quick'?'正在开始创作…':'正在编写歌词…'):t(mode==='quick'?'一键生成音乐':'生成歌词') }}<span v-if="!composing" aria-hidden="true">→</span></button><span v-if="mode==='quick'&&credits&&quickCost!==null" class="save-info">{{ t('一键创作预计消耗 {cost} 积分（歌词 {lyrics}，音乐 {music}）',{cost:quickCost,lyrics:credits.lyricsNextCost??0,music:credits.musicCost}) }}</span><CreditCostHint v-else-if="mode!=='quick'&&credits&&credits.enabled&&credits.lyricsNextCost!==null" :cost="credits.lyricsNextCost" :paid-cost="credits.lyricsCost" :balance="credits.balance" :busy="composing" :variant="credits.lyricsNextCost===0?'generate':'regenerate'"/></div>
+          <CreationActionBar class="creation-action-bar story-action-bar" :note="mode==='quick' && credits && quickCost!==null ? t('歌词 {lyrics} · 音乐 {music}', {lyrics:credits.lyricsNextCost??0,music:credits.musicCost}) : t(mode==='quick'?'AI 自动完成歌词与谱曲 生成后即可试听':'确认歌词后再生成音乐')">
+            <button class="button creation-primary" type="submit" :disabled="!initialized||composing||rewriting||resetting||quickLocked||!ready||conflict||referenceIssue||(mode==='quick'?!quickReady:!customLyricsReady||!musicCatalog)">
+              <span class="studio-desktop-label">{{ composing?t(mode==='quick'?'正在开始创作…':'正在编写歌词…'):t(mode==='quick'?'一键生成音乐':'生成歌词') }}</span>
+              <span class="studio-mobile-label">{{ composing?t(mode==='quick'?'开始创作…':'编写中…'):t(mode==='quick'?'一键生成音乐':'生成歌词') }}</span>
+              <span v-if="!composing" aria-hidden="true">→</span>
+            </button>
+            <template #cost>
+              <template v-if="mode==='quick'&&credits&&quickCost!==null">
+                <span class="save-info studio-desktop-cost">{{ t('一键创作预计消耗 {cost} 积分（歌词 {lyrics}，音乐 {music}）',{cost:quickCost,lyrics:credits.lyricsNextCost??0,music:credits.musicCost}) }}</span>
+                <span class="studio-mobile-cost">{{ t('预计消耗') }} <strong>{{ quickCost }}</strong> {{ t('积分') }}</span>
+              </template>
+              <CreditCostHint v-else-if="mode!=='quick'&&credits&&credits.enabled&&credits.lyricsNextCost!==null" :cost="credits.lyricsNextCost" :paid-cost="credits.lyricsCost" :balance="credits.balance" :busy="composing" :variant="credits.lyricsNextCost===0?'generate':'regenerate'"/>
+            </template>
+          </CreationActionBar>
           <p class="inspiration-next-note">{{ t(mode==='quick'?'AI 自动完成歌词与谱曲 生成后即可试听':'下一步可编辑歌词 确认后再生成音乐') }}</p>
           <p v-if="mode==='quick'&&!quickReady&&initialized" class="save-info">{{ t('一键创作暂不可用 可以切换自定义创作') }}</p>
           <div v-if="route.query.returnRevision" class="story-secondary-actions"><button type="button" class="text-button return-to-lyrics" @click="returnToLyrics">{{ t('返回歌词编辑') }}</button></div>

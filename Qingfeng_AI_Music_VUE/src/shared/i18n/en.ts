@@ -1,5 +1,14 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '预计消耗': 'Estimated cost',
+  '歌词 {lyrics} · 音乐 {music}': 'Lyrics {lyrics} · Music {music}',
+  '确认歌词后再生成音乐': 'Review lyrics, then create music',
+  '先核对原请求，避免重复提交': 'Check the original request first',
+  '编写中…': 'Writing…',
+  '开始创作…': 'Starting…',
+  '核对中…': 'Checking…',
+  '核对进度': 'Check progress',
+
   '登录或注册，继续听完整歌曲': 'Sign in or register to hear the full song',
   '已试听这首歌的前 30 秒，登录后即可继续播放。': 'You have heard the first 30 seconds. Sign in to keep listening.',
   '试听前 30 秒，登录听完整版': '30-second preview · Sign in for the full song',
