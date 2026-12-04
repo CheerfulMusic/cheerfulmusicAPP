@@ -37,11 +37,18 @@ final class PayPalMemberships {
     private String scope() { return "paypal:"+merchant()+":"+environment()+":"; }
     private String planId(String plan) { return env.getProperty("qingfeng.paypal.memberships."+plan+"-plan-id",""); }
     boolean available(CreatorPrincipal owner) {
+        return available(owner,false);
+    }
+    boolean available(CreatorPrincipal owner,boolean annual) {
+        var plans=StripeMemberships.plans(annual);
         return installed() && env.getProperty("qingfeng.paypal.memberships.enabled",Boolean.class,false)
             && payments.membershipPurchasingReady(owner)
-            && StripeMemberships.PLANS.stream().allMatch(p->planId(p.code()).matches("P-[A-Z0-9]{1,125}"))
-            && StripeMemberships.PLANS.stream().map(p->planId(p.code())).distinct().count()==3;
+            && (!annual || periods().annualInstalled() && funds().installed() && historyInstalled())
+            && plans.stream().allMatch(p->planId(p.code()).matches("P-[A-Z0-9]{1,125}"))
+            && plans.stream().map(p->planId(p.code())).distinct().count()==plans.size();
     }
+    private static boolean annual(String plan) { return plan!=null && plan.endsWith(MembershipCreditPeriods.Period.ANNUAL_SUFFIX); }
+    private static int cycleMonths(Attempt a) { return annual(a.plan)?12:1; }
     private String user(CreatorPrincipal principal) {
         if(principal==null||principal.id()==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         String owner=principal.id();
@@ -59,6 +66,7 @@ final class PayPalMemberships {
     Map<String,Object> status(CreatorPrincipal principal) {
         String owner=user(principal);var result=new LinkedHashMap<String,Object>();
         result.put("available",available(principal));result.put("provider","paypal");result.put("plans",StripeMemberships.PLANS);
+        result.put("annualAvailable",available(principal,true));result.put("annualPlans",StripeMemberships.plans(true));
         if(!installed())return result;
         var owned=rows("owner_id=? AND active_owner IS NOT NULL",owner);
         if(!owned.isEmpty()) {
@@ -87,10 +95,11 @@ final class PayPalMemberships {
         var pending=rows("owner_id=? AND active_owner IS NOT NULL",owner);
         Attempt a;
         if(pending.isEmpty()) {
-            if(!available(principal))throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal 月订阅尚未完成配置");
-            var plan=StripeMemberships.PLANS.stream().filter(p->p.code().equals(code)).findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST));
+            boolean annual=annual(code);
+            if(!available(principal,annual))throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal 订阅尚未完成配置");
+            var plan=StripeMemberships.plans(annual).stream().filter(p->p.code().equals(code)).findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST));
             String price=planId(plan.code());var quotation=payments.gateway().membershipPlan(price);
-            require("ACTIVE".equals(text(quotation,"status")));verifyPlan(quotation,price,plan.priceMinor());
+            require("ACTIVE".equals(text(quotation,"status")));verifyPlan(quotation,price,plan.priceMinor(),annual);
             a=tx.execute(t->{
                 lock(owner);requireNoGift(owner);MembershipChannelReservations.requireOtherChannelFree(db,owner,true);
                 require(rows("owner_id=? AND active_owner IS NOT NULL",owner).isEmpty());
@@ -159,18 +168,28 @@ final class PayPalMemberships {
         require(minor(payment.path("amount"))==a.minor);
         Instant paid=Instant.parse(text(payment,"time"));require(!paid.isAfter(Instant.now().plusSeconds(5)));
         Instant anchor=Instant.parse(text(sub,"start_time"));
+        int cycle=cycleMonths(a);
         Instant end;
         if(!text(billing,"next_billing_time").isBlank())end=Instant.parse(text(billing,"next_billing_time"));
         else {
             long months=java.time.temporal.ChronoUnit.MONTHS.between(java.time.YearMonth.from(anchor.atZone(ZoneOffset.UTC)),java.time.YearMonth.from(paid.atZone(ZoneOffset.UTC)));
             if(anchor.atZone(ZoneOffset.UTC).plusMonths(months).toInstant().isAfter(paid))months--;
-            require(months>=0);end=anchor.atZone(ZoneOffset.UTC).plusMonths(months+1).toInstant();
+            require(months>=0);months=months/cycle*cycle;
+            end=anchor.atZone(ZoneOffset.UTC).plusMonths(months+cycle).toInstant();
         }
-        Instant start=end.atZone(ZoneOffset.UTC).minusMonths(1).toInstant();if(start.isBefore(anchor))start=anchor;
+        Instant start=end.atZone(ZoneOffset.UTC).minusMonths(cycle).toInstant();if(start.isBefore(anchor))start=anchor;
         long endMonth=java.time.temporal.ChronoUnit.MONTHS.between(java.time.YearMonth.from(anchor.atZone(ZoneOffset.UTC)),java.time.YearMonth.from(end.atZone(ZoneOffset.UTC)));
-        if(endMonth>0&&anchor.atZone(ZoneOffset.UTC).plusMonths(endMonth).toInstant().equals(end))start=anchor.atZone(ZoneOffset.UTC).plusMonths(endMonth-1).toInstant();
+        if(endMonth>=cycle&&anchor.atZone(ZoneOffset.UTC).plusMonths(endMonth).toInstant().equals(end))start=anchor.atZone(ZoneOffset.UTC).plusMonths(endMonth-cycle).toInstant();
+        if(annual(a.plan)) {
+            // A provider's future next-billing date cannot extend the year funded by an old receipt.
+            long months=java.time.temporal.ChronoUnit.MONTHS.between(java.time.YearMonth.from(anchor.atZone(ZoneOffset.UTC)),java.time.YearMonth.from(paid.atZone(ZoneOffset.UTC)));
+            if(anchor.atZone(ZoneOffset.UTC).plusMonths(months).toInstant().isAfter(paid))months--;
+            require(months>=0);months=months/cycle*cycle;
+            start=anchor.atZone(ZoneOffset.UTC).plusMonths(months).toInstant();
+            if(!end.equals(anchor.atZone(ZoneOffset.UTC).plusMonths(months+cycle).toInstant()))return null;
+        }
         var previous=db.queryForObject("SELECT MAX(ends_at) FROM membership_period WHERE owner_id=? AND subscription_ref=? AND ends_at<=?",Timestamp.class,a.owner,scope()+a.subscription,Timestamp.from(paid));
-        if(previous!=null&&previous.toInstant().isAfter(start.minusSeconds(3*86400))&&previous.toInstant().isBefore(end))start=previous.toInstant();
+        if(!annual(a.plan)&&previous!=null&&previous.toInstant().isAfter(start.minusSeconds(3*86400))&&previous.toInstant().isBefore(end))start=previous.toInstant();
         // An old payment must never fund a new period after a failed renewal.
         if(paid.isBefore(start)||!paid.isBefore(end))return null;
         var outstanding=billing.path("outstanding_balance");
@@ -196,7 +215,8 @@ final class PayPalMemberships {
         long months=java.time.temporal.ChronoUnit.MONTHS.between(java.time.YearMonth.from(base),java.time.YearMonth.from(at));
         if(base.plusMonths(months).toInstant().isAfter(paid))months--;
         require(months>=0);
-        return receipt(item,base.plusMonths(months).toInstant(),base.plusMonths(months+1).toInstant());
+        int cycle=cycleMonths(a);months=months/cycle*cycle;
+        return receipt(item,base.plusMonths(months).toInstant(),base.plusMonths(months+cycle).toInstant());
     }
     private void book(Attempt a,Receipt r) {
         var existing=db.queryForList("SELECT owner_id,subscription_id,paid_at FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),r.id);
@@ -223,13 +243,16 @@ final class PayPalMemberships {
     private void verifySubscription(Attempt a,JsonNode sub) {
         verifySubscriptionIdentity(a,sub);
         var plan=sub.path("plan");if(plan.isMissingNode())plan=payments.gateway().membershipPlan(a.planId);
-        verifyPlan(plan,plan.has("id")?a.planId:null,a.minor);
+        verifyPlan(plan,plan.has("id")?a.planId:null,a.minor,annual(a.plan));
     }
     static void verifyPlan(JsonNode plan,String expected,int amount) {
+        verifyPlan(plan,expected,amount,false);
+    }
+    static void verifyPlan(JsonNode plan,String expected,int amount,boolean annual) {
         if(expected!=null)require(expected.equals(text(plan,"id"))&&Set.of("ACTIVE","INACTIVE").contains(text(plan,"status")));
         var cycles=plan.path("billing_cycles");require(cycles.isArray()&&cycles.size()==1);
         var cycle=cycles.get(0);var frequency=cycle.path("frequency");
-        require("REGULAR".equals(text(cycle,"tenure_type"))&&"MONTH".equals(text(frequency,"interval_unit"))
+        require("REGULAR".equals(text(cycle,"tenure_type"))&&(annual?"YEAR":"MONTH").equals(text(frequency,"interval_unit"))
             &&frequency.path("interval_count").asInt()==1&&cycle.path("total_cycles").asInt(-1)==0
             &&minor(cycle.path("pricing_scheme").path("fixed_price"))==amount);
         var fee=plan.path("payment_preferences").path("setup_fee");require(fee.isMissingNode()||minor(fee)==0);
@@ -255,7 +278,8 @@ final class PayPalMemberships {
     }
     private void backfill(Attempt a,JsonNode sub) {
         Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),anchor=Instant.parse(text(sub,"start_time"));
-        Instant cutoff=now.minusSeconds(180*86400L);if(anchor.isAfter(cutoff))cutoff=anchor;
+        // A yearly payment can remain active after the monthly channel's 180-day lookback.
+        Instant cutoff=now.minusSeconds((annual(a.plan)?550:180)*86400L);if(anchor.isAfter(cutoff))cutoff=anchor;
         Timestamp cursor=db.queryForObject("SELECT history_through FROM paypal_membership_checkout WHERE id=?",Timestamp.class,a.id);
         Instant from=cursor==null?cutoff:cursor.toInstant().minusSeconds(1);
         if(cursor!=null&&from.isAfter(now.minusSeconds(30*86400L)))from=now.minusSeconds(30*86400L);
@@ -313,7 +337,7 @@ final class PayPalMemberships {
     }
     void reconcileDue() {
         if(!installed()||!payments.membershipSettlementReady())return;
-        String closed=historyInstalled()?" OR closed_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)":"";
+        String closed=historyInstalled()?" OR closed_at>TIMESTAMPADD(DAY,CASE WHEN plan_code LIKE '%-annual' THEN -550 ELSE -180 END,CURRENT_TIMESTAMP)":"";
         for(var a:rows("next_check<=CURRENT_TIMESTAMP AND (active_owner IS NOT NULL OR created_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)"+closed+") ORDER BY next_check LIMIT 10"))try {reconcile(a);}
         catch(RuntimeException failed) {db.update("UPDATE paypal_membership_checkout SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=?",a.id,a.revision);}
         reconcileFunding();

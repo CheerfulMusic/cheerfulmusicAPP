@@ -1,4 +1,4 @@
-"""Prepare three monthly PayPal plans; no network or merchant writes without explicit --apply."""
+"""Prepare monthly or annual PayPal plans; no network or merchant writes without explicit --apply."""
 import argparse
 import atexit
 import base64
@@ -12,16 +12,24 @@ import urllib.request
 import uuid
 
 TIERS = [('basic', 'Basic', '9.90'), ('standard', 'Standard', '25.90'), ('premium', 'Premium', '49.90')]
+ANNUAL_TIERS = [(code + '-annual', label, format(Decimal(amount) * 12 * Decimal('0.8'), '.2f'))
+                for code, label, amount in TIERS]
 
 
-def plan_body(product, label, amount):
-    return dict(product_id=product, name=f'Cheerful Music {label} Monthly', status='ACTIVE',
-                billing_cycles=[dict(frequency=dict(interval_unit='MONTH', interval_count=1),
+def plan_body(product, label, amount, annual=False):
+    interval = 'YEAR' if annual else 'MONTH'
+    label_interval = 'Annual' if annual else 'Monthly'
+    body = dict(product_id=product, name=f'Cheerful Music {label} {label_interval}', status='ACTIVE',
+                billing_cycles=[dict(frequency=dict(interval_unit=interval, interval_count=1),
                                      tenure_type='REGULAR', sequence=1, total_cycles=0,
                                      pricing_scheme=dict(fixed_price=dict(currency_code='USD', value=amount)))],
                 payment_preferences=dict(auto_bill_outstanding=False, payment_failure_threshold=1,
                                          setup_fee=dict(currency_code='USD', value='0.00'), setup_fee_failure_action='CANCEL'),
                 quantity_supported=False)
+    if annual:
+        # The displayed annual total is final; never add exclusive tax at checkout.
+        body['taxes'] = dict(percentage='0', inclusive=True)
+    return body
 
 
 def main():
@@ -30,10 +38,13 @@ def main():
     parser.add_argument('--props', type=Path)
     parser.add_argument('--state-dir', type=Path)
     parser.add_argument('--environment', choices=('live', 'sandbox'))
+    parser.add_argument('--interval', choices=('month', 'year'), default='month')
     args = parser.parse_args()
+    annual = args.interval == 'year'
+    tiers = ANNUAL_TIERS if annual else TIERS
     if not args.apply:
         print(json.dumps(dict(mode='PREVIEW', product=dict(name='Cheerful Music Membership', type='SERVICE'),
-                              plans=[plan_body('PRODUCT_ID_AFTER_CREATION', label, amount) for _, label, amount in TIERS]), indent=2))
+                              plans=[plan_body('PRODUCT_ID_AFTER_CREATION', label, amount, annual) for _, label, amount in tiers]), indent=2))
         return
     if not args.props or not args.state_dir or not args.environment:
         parser.error('--apply requires --props, --state-dir and --environment')
@@ -123,21 +134,22 @@ def main():
     # Reusing this state directory resumes exact idempotent requests.
     product = create('product', '/v1/catalogs/products', dict(name='Cheerful Music Membership', type='SERVICE'))
     config = []
-    for code, label, amount in TIERS:
-        ident = create(code, '/v1/billing/plans', plan_body(product, label, amount))
+    for code, label, amount in tiers:
+        ident = create(code, '/v1/billing/plans', plan_body(product, label, amount, annual))
         verified = request('GET', '/v1/billing/plans/' + ident, headers)
-        expected = plan_body(product, label, amount)
+        expected = plan_body(product, label, amount, annual)
         if verified.get('status') != 'ACTIVE' or verified.get('product_id') != product or verified.get('billing_cycles') is None:
             raise RuntimeError('Created plan did not verify')
         cycles = verified['billing_cycles']
         if len(cycles) != 1 or cycles[0]['frequency'] != expected['billing_cycles'][0]['frequency'] or cycles[0]['total_cycles'] != 0:
-            raise RuntimeError('Created plan price or monthly interval did not verify')
+            raise RuntimeError('Created plan price or billing interval did not verify')
         price = cycles[0]['pricing_scheme']['fixed_price']
         if price.get('currency_code') != 'USD' or Decimal(price.get('value', '-1')) != Decimal(amount):
             raise RuntimeError('Created plan price did not verify')
         config.append(f'qingfeng.paypal.memberships.{code}-plan-id={ident}')
-    (directory / 'paypal-membership-plans.properties').write_text('\n'.join(config) + '\n', encoding='utf-8')
-    print('Three active monthly plans verified. Private plan configuration saved; subscriptions and customer payments were not created.')
+    filename = 'paypal-annual-membership-plans.properties' if annual else 'paypal-membership-plans.properties'
+    (directory / filename).write_text('\n'.join(config) + '\n', encoding='utf-8')
+    print(f'Three active {"annual" if annual else "monthly"} plans verified. Private plan configuration saved; subscriptions and customer payments were not created.')
 
 
 if __name__ == '__main__':
