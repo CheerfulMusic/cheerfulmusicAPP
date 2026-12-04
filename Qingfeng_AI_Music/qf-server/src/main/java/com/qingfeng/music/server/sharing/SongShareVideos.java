@@ -5,6 +5,7 @@ import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.media.api.MediaApi;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,11 +25,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 public final class SongShareVideos {
-    public record Song(String title, String artist, String cover, String publicId) {}
+    public record Song(String title, String artist, String cover, String publicId, String shortCode) {}
     public record Status(String id, String state) {}
     private static final Duration RETAIN_JOB = Duration.ofMinutes(5);
     private static final int RECENT_JOBS_LIMIT = 96;
-    private static final String TEMPLATE = "sound-cover-v1";
+    private static final String TEMPLATE = "sound-cover-v2";
     private enum State { PENDING, READY, FAILED, MISSING }
 
     private static final class Job {
@@ -41,6 +42,7 @@ public final class SongShareVideos {
     private final MediaApi media;
     private final SharedCoverAccess covers;
     private final PublicSongRenderMedia publicMedia;
+    private final URI publicOrigin;
     private final Map<String, Job> jobs = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(4), task -> {
@@ -50,12 +52,13 @@ public final class SongShareVideos {
             });
 
     public SongShareVideos(SongShareVideoStore store, MediaApi media, SharedCoverAccess covers,
-                           String ffmpeg, PublicSongRenderMedia publicMedia) {
+                           String ffmpeg, PublicSongRenderMedia publicMedia, String publicOrigin) {
         this.store = store;
         this.renderer = new SongShareVideoRenderer(ffmpeg);
         this.media = media;
         this.covers = covers;
         this.publicMedia = publicMedia;
+        this.publicOrigin = URI.create(publicOrigin);
     }
 
     public Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis) {
@@ -65,8 +68,9 @@ public final class SongShareVideos {
     public synchronized Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis, boolean full) {
         var title = display(song.title(), 100, "Cheerful Music");
         var artist = display(song.artist(), 100, "Cheerful Music");
-        var id = hash(full ? "youtube-full-v1" : TEMPLATE, asset.sha256(), title, artist, song.cover(),
-                Integer.toString(full ? 0 : startMillis));
+        String shareUrl = full ? null : listeningUrl(song);
+        var id = full ? hash("youtube-full-v1", asset.sha256(), title, artist, song.cover(), "0")
+                : hash(TEMPLATE, asset.sha256(), title, artist, song.cover(), Integer.toString(startMillis), shareUrl);
         var key = key(owner, work, asset.id(), id);
 
         var cutoff = Instant.now().minus(RETAIN_JOB);
@@ -78,12 +82,19 @@ public final class SongShareVideos {
         var job = new Job();
         jobs.put(key, job);
         try {
-            executor.execute(() -> render(job, key, owner, work, asset.id(), song, title, artist, startMillis, full));
+            executor.execute(() -> render(job, key, owner, work, asset.id(), song, title, artist, shareUrl, startMillis, full));
         } catch (RejectedExecutionException queueFull) {
             jobs.remove(key, job);
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Share video queue is full");
         }
         return new Status(id, job.state.name());
+    }
+
+    private String listeningUrl(Song song) {
+        String code = song.shortCode();
+        String path = code != null && code.matches("[A-Za-z0-9_-]{22}") && song.publicId().startsWith(code)
+                ? "/s/" + code : "/song/" + song.publicId();
+        return publicOrigin.resolve(path).toASCIIString();
     }
 
     public Status status(String owner, String work, String asset, String id) {
@@ -98,7 +109,7 @@ public final class SongShareVideos {
     }
 
     private void render(Job job, String key, String owner, String work, String asset, Song song,
-                        String title, String artist, int startMillis, boolean full) {
+                        String title, String artist, String shareUrl, int startMillis, boolean full) {
         Path directory = null;
         try {
             if (!store.ready(key)) {
@@ -106,7 +117,7 @@ public final class SongShareVideos {
                 // The local main-database profile does not mount the live media volume.
                 var audio = publicMedia == null ? media.open(owner, work, asset) : publicMedia.audio(song.publicId(), directory);
                 var artwork = artwork(work, song, directory);
-                renderer.render(directory, audio, artwork, title, artist, startMillis, full);
+                renderer.render(directory, audio, artwork, title, artist, shareUrl, startMillis, full);
                 store.save(key, directory.resolve("video.mp4"), directory.resolve("audio.m4a"));
             }
             job.state = State.READY;

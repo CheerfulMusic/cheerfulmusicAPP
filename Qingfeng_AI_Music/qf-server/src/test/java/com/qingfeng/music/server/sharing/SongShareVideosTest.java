@@ -1,5 +1,11 @@
 package com.qingfeng.music.server.sharing;
 
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
+import javax.imageio.ImageIO;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
@@ -41,9 +47,11 @@ class SongShareVideosTest {
             when(publicMedia.cover(eq(publicId), any(Path.class))).thenThrow(new IOException("Cover not available"));
         } else when(media.open("alice", "work", "asset")).thenReturn(audio);
         var asset = new MediaApi.Asset("asset", "work", "IMPORTED", "audio/wav", source.length, "sha", Instant.now());
-        var song = new SongShareVideos.Song("一首歌 A Song", "原创艺人", loopback ? "cover" : null, publicId);
+        var shortCode = loopback ? publicId.substring(0, 22) : null;
+        var song = new SongShareVideos.Song("一首歌 A Song", "原创艺人", loopback ? "cover" : null, publicId, shortCode);
+        var origin = "https://cheerfulmusic.com";
         var store = new SongShareVideoStore(cache, null, "", "");
-        var videos = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg, publicMedia);
+        var videos = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg, publicMedia, origin);
         try {
             var job = videos.submit("alice", "work", asset, song, 3_000);
             assertEquals(job.id(), videos.submit("alice", "work", asset, song, 3_000).id());
@@ -67,7 +75,23 @@ class SongShareVideosTest {
             assertTrue(streams.contains("Audio: aac"), streams);
             assertTrue(streams.contains("A Song"), streams);
 
-            var restarted = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg, publicMedia);
+            Path frame = cache.resolve("sample-frame.png");
+            var extract = new ProcessBuilder(ffmpeg, "-v", "error", "-i", exported.toString(), "-frames:v", "1", frame.toString())
+                    .redirectErrorStream(true).start();
+            assertTrue(extract.waitFor(20, TimeUnit.SECONDS));
+            assertEquals(0, extract.exitValue(), new String(extract.getInputStream().readAllBytes()));
+            var image = ImageIO.read(frame.toFile());
+            var qr = image.getSubimage(770, 1512, 204, 204);
+            var pixels = qr.getRGB(0, 0, qr.getWidth(), qr.getHeight(), null, 0, qr.getWidth());
+            var qrImage = new RGBLuminanceSource(qr.getWidth(), qr.getHeight(), pixels);
+            var decoded = new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(qrImage)));
+            assertEquals(origin + (shortCode == null ? "/song/" + publicId : "/s/" + shortCode), decoded.getText());
+            var logo = image.getSubimage(98, 236, 82, 82);
+            long logoRed = java.util.Arrays.stream(logo.getRGB(0, 0, 82, 82, null, 0, 82))
+                    .filter(rgb -> (rgb >>> 16 & 255) > 204 && (rgb >>> 8 & 255) < 100 && (rgb & 255) < 105).count();
+            assertTrue(logoRed > 1000, "Expected the red company symbol in the exported video");
+
+            var restarted = new SongShareVideos(store, media, mock(SharedCoverAccess.class), ffmpeg, publicMedia, origin);
             try {
                 assertEquals("READY", restarted.status("alice", "work", "asset", job.id()).state());
                 assertEquals(job.id(), restarted.submit("alice", "work", asset, song, 3_000).id());
@@ -92,7 +116,7 @@ class SongShareVideosTest {
         byte[] source = testAudio();
         var audio = new MediaApi.Content(source.length, "audio/wav", "song.wav", () -> new ByteArrayInputStream(source));
         var renderer = new SongShareVideoRenderer(ffmpeg);
-        renderer.render(cache, audio, null, "完整歌曲", "Artist", 3_000, true);
+        renderer.render(cache, audio, null, "完整歌曲", "Artist", null, 3_000, true);
         var info = new ProcessBuilder(ffmpeg, "-hide_banner", "-i", cache.resolve("video.mp4").toString(),
                 "-t", "0.01", "-f", "null", "-").redirectErrorStream(true).start();
         assertTrue(info.waitFor(20, TimeUnit.SECONDS));
