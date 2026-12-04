@@ -63,7 +63,6 @@ const sharePayload = computed(() => ({
   text: invitation.value,
   url: shareLink.value,
 }))
-const webmailLinks = computed(() => webmailShareLinks(sharePayload.value))
 const stateLabel = { PRIVATE: '未启用歌曲分享页', SHAREABLE: '公开试听已开启', REVOKED: '已撤销公开试听', EXPIRED: '分享链接已过期' }
 const busy = ref(false), error = ref(''), notice = ref(''), sharing = ref(false)
 const posterOpen = ref(false), posterBusy = ref(false), posterUrl = ref(''), posterBlob = ref<Blob>(), posterError = ref('')
@@ -84,6 +83,7 @@ const insideWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = platform.kind === 'web'
   ? internationalShareClient(navigator.userAgent, navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   : platform.kind
+const webmailLinks = computed(() => webmailShareLinks(sharePayload.value, shareClient))
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
 const desktopYoutube = platform.kind === 'web' && !mobileYoutube
 const fullYoutubeVideo = computed(() => desktopYoutube && videoTarget.value === 'youtube' && !!youtubeConnection.value?.enabled)

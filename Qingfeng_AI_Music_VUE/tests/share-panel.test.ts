@@ -689,7 +689,12 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(player.toggle).toHaveBeenCalledTimes(2)
   })
 
-  it('opens a webmail chooser with two compose links and returns focus on close', async () => {
+  it.each([
+    { userAgent: 'iPhone', mobile: true },
+    { userAgent: 'Android', mobile: true },
+    { userAgent: 'X11; Linux x86_64', mobile: false },
+  ])('opens the webmail chooser and restores focus on $userAgent', async ({ userAgent, mobile }) => {
+    vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
     const emailButton = button(language === 'en' ? 'Email' : '邮件')
@@ -705,11 +710,15 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(chooser.closest('.song-share-dialog')).toBeNull()
     expect(document.querySelector<HTMLDialogElement>('.song-share-dialog')?.open).toBe(true)
     const links = [...chooser.querySelectorAll<HTMLAnchorElement>('a')]
-    expect(links.map(link => [link.textContent, link.target])).toEqual([['Gmail', '_blank'], ['Outlook', '_blank']])
-    expect(links.map(link => new URL(link.href).origin)).toEqual(['https://mail.google.com', 'https://outlook.live.com'])
-    const subjects = links.map((link, index) => new URL(link.href).searchParams.get(index === 0 ? 'su' : 'subject'))
-    expect(subjects).toEqual(['夜 & Day 🎵 · 公开艺名', '夜 & Day 🎵 · 公开艺名'])
-    expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual(Array(2).fill(`${expectedMessage}\r\n\r\n${expectedUrl}`))
+    const expectedProviders = [
+      { label: 'Gmail', origin: 'https://mail.google.com', subject: 'su' },
+    ]
+    if (!mobile) expectedProviders.push({ label: 'Outlook', origin: 'https://outlook.live.com', subject: 'subject' })
+    expect(links.map(link => [link.textContent, link.target])).toEqual(expectedProviders.map(provider => [provider.label, '_blank']))
+    expect(links.map(link => new URL(link.href).origin)).toEqual(expectedProviders.map(provider => provider.origin))
+    const subjects = links.map((link, index) => new URL(link.href).searchParams.get(expectedProviders[index]!.subject))
+    expect(subjects).toEqual(expectedProviders.map(() => '夜 & Day 🎵 · 公开艺名'))
+    expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual(Array(expectedProviders.length).fill(`${expectedMessage}\r\n\r\n${expectedUrl}`))
     expect(document.activeElement).toBe(links[0])
     chooser.dispatchEvent(new Event('cancel', { cancelable: true }))
     await flush()
