@@ -49,3 +49,5 @@
 ## 本地构建目录
 
 本地构建使用 D 盘工作目录，前端 dist、Maven target、构建缓存、临时文件和验证日志均写入 D 盘。检查盘符映射的实际路径，避免通过目录联接或虚拟盘将构建产物写回 C 盘。
+
+macOS 环境使用用户指定的 `/Users/itit/Documents/CodexBuilds/CheerfulMusic` 作为 D 盘的替代目录；构建工作树、dist、target、缓存、临时文件、验证日志和截图均放在此目录内，不写回源码工作区。

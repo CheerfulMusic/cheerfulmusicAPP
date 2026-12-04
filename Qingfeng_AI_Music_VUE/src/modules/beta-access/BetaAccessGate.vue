@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import FilingLink from "../../shared/ui/FilingLink.vue"
+import PrivacySettingsLink from '../../shared/analytics/PrivacySettingsLink.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, readonly, ref, watch } from 'vue'
 import { locale, t } from '../../shared/i18n'
 import { homeSeo, siteName } from '../../shared/i18n/home-seo'
@@ -144,7 +145,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(expiryTimer); window.remov
           <a v-for="link in entryLinks" :key="link.href" :href="link.href">{{ link.text }}</a>
         </nav>
         <button v-if="publicPreview" type="button" class="button secondary" @click="cancelInvite">{{ t('关闭') }}</button>
-        <footer class="beta-access-filing"><FilingLink /></footer>
+        <footer class="beta-access-filing"><FilingLink /> · <PrivacySettingsLink /></footer>
       </div>
     </section>
   </dialog>

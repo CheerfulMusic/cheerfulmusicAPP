@@ -1,21 +1,16 @@
 import { computed, ref } from 'vue'
-import { setAnalyticsEnabled } from './track'
+import { analyticsDecision, setAnalyticsEnabled } from './track'
 
 export type ConsentState = 'undecided' | 'accepted' | 'rejected'
 
-const STORAGE_KEY = 'qf.analytics.optout'
-
 function readState(): ConsentState {
-  try {
-    const v = localStorage.getItem(STORAGE_KEY)
-    if (v === '0') return 'accepted'
-    if (v === '1') return 'rejected'
-  } catch { /* 无存储环境按未决定处理。 */ }
-  return 'undecided'
+  const decision = analyticsDecision()
+  return decision === true ? 'accepted' : decision === false ? 'rejected' : 'undecided'
 }
 
 // 单例响应式状态：全站共享同一份同意决定。
 const state = ref<ConsentState>(readState())
+const settingsOpen = ref(false)
 
 /**
  * 分析数据采集同意的轻量状态管理。
@@ -27,13 +22,15 @@ export function useAnalyticsConsent() {
   function accept() { setAnalyticsEnabled(true); sync() }
   function reject() { setAnalyticsEnabled(false); sync() }
   function withdraw() { setAnalyticsEnabled(false); sync() }   // 已接受 → 撤回
-  function manage() { state.value = 'undecided' }              // 重新弹出选择，不改动已持久化决定
+  function manage() { sync(); settingsOpen.value = true }     // 打开设置不改变现有授权。
+  function closeSettings() { settingsOpen.value = false }
 
   return {
     state,
+    settingsOpen,
     isUndecided: computed(() => state.value === 'undecided'),
     isAccepted: computed(() => state.value === 'accepted'),
     isRejected: computed(() => state.value === 'rejected'),
-    accept, reject, withdraw, manage, sync,
+    accept, reject, withdraw, manage, closeSettings, sync,
   }
 }

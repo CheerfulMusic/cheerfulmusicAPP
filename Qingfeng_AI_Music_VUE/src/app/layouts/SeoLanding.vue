@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import FilingLink from "../../shared/ui/FilingLink.vue"
+import PrivacySettingsLink from '../../shared/analytics/PrivacySettingsLink.vue'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { locale } from '../../shared/i18n'
@@ -29,6 +30,6 @@ const page = computed(() => sitePage(props.path, locale.value))
       </template>
     </nav>
     <slot />
-    <footer><FilingLink /></footer>
+    <footer><FilingLink /> · <PrivacySettingsLink /></footer>
   </main>
 </template>
