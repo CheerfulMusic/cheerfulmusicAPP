@@ -23,6 +23,8 @@ class ReleaseStepsTest(unittest.TestCase):
         used = set().union(*singer.PHASES.values())
         self.assertEqual(used, set(singer.TARGETS) | set(singer.ALB_STEPS))
         self.assertEqual(singer.TARGETS['backup-and-restore-drill'], ('A', 'B'))
+        self.assertEqual(singer.TARGETS['verify-writer-guards'], ('A', 'B'))
+        self.assertLess(singer.PHASES['deploy'].index('verify-writer-guards'), singer.PHASES['deploy'].index('migration-and-replica'))
         self.assertFalse({'backup-and-restore-drill', 'migration-and-replica', 'stage-both'} & set(singer.PHASES['rollback']))
         self.assertEqual(set(singer.RESTORE), {'restore-api-and-web-a', 'restore-api-and-web-b', 'restore-worker-b'})
 
