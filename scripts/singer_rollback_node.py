@@ -50,14 +50,23 @@ def restore(plan, node, role, commit, run=subprocess.run):
         before = item['beforeSha256']  # null means the candidate introduced a new drop-in
         if not re.fullmatch('[0-9a-f]{64}', item['candidateSha256']) or (before is None and path == WEB):
             raise ValueError('Invalid rollback fingerprint')
-        old = STAGING / commit / 'rollback' / role / path.name
+        snapshot = STAGING / commit / 'rollback' / role
+        old = snapshot / path.name
         if before is not None and (old.resolve() != old or sha(old) != before):
             raise ValueError('Rollback snapshot digest changed')
+        target_sha = before
+        source = old if before else None
+        if 'rollbackSha256' in item:
+            target_sha = item['rollbackSha256']
+            source = snapshot / 'compatible' / path.name
+            if (path == WEB or not isinstance(target_sha, str) or not re.fullmatch('[0-9a-f]{64}', target_sha)
+                    or source.resolve() != source or sha(source) != target_sha):
+                raise ValueError('Unverified rollback configuration for the compatible application')
         current = sha(path) if path.exists() else None
-        if current not in (before, item['candidateSha256']):
+        if current not in (before, item['candidateSha256'], target_sha):
             raise ValueError('A release-owned file changed independently: ' + path.name)
-        if current != before:
-            prepared.append((path, old if before else None))
+        if current != target_sha:
+            prepared.append((path, source))
     # All files are validated before the first replacement, including on retry.
     for path, old in prepared:
         if old is None:
