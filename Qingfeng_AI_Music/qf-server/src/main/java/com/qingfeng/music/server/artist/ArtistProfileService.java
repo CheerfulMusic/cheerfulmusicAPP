@@ -776,6 +776,11 @@ public class ArtistProfileService {
         return songAudio(release.workId(), release.assetId());
     }
 
+    public MediaApi.MediaRef legacyPublicAudioRef(String artist, String song, long version) {
+        var release = legacyRelease(artist, song, version);
+        return audio.ref(release.workId(), release.assetId());
+    }
+
     private Release legacyRelease(String artist, String song, long version) {
         var release = publicRelease(artist, song, version);
         if (!release.onDiscover()) throw missing();
@@ -795,6 +800,11 @@ public class ArtistProfileService {
     public MediaApi.Content discoverAudio(String song, long version) {
         var selection = discoverMedia(song, version);
         return songAudio(selection.work(), selection.asset());
+    }
+
+    public MediaApi.MediaRef discoverAudioRef(String song, long version) {
+        var selection = discoverMedia(song, version);
+        return audio.ref(selection.work(), selection.asset());
     }
 
     public MediaApi.Content discoverCover(String song, long version) {

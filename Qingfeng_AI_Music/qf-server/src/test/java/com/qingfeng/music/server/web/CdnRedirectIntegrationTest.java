@@ -17,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 /**
@@ -24,6 +25,28 @@ import static org.mockito.Mockito.*;
  * 仅对领域接口打桩。不启动 Spring、不连数据库、不访问生产资源。
  */
 class CdnRedirectIntegrationTest {
+    @Test void publicRecordingsSignOnlyValidatedStorageReferencesWithoutOpeningTheOriginal() {
+        var profiles=mock(ArtistProfileService.class);
+        var artist=new ArtistPageApiController(profiles);
+        var discover=new com.qingfeng.music.server.web.publicapi.DiscoverController(profiles);
+        var signer=signer(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(artist,"cdn",signer);
+        org.springframework.test.util.ReflectionTestUtils.setField(discover,"cdn",signer);
+        var ref=audioRef("oss:"+ID+".mp3");
+        when(profiles.publicAudioRef("artist","song",1)).thenReturn(ref);
+        when(profiles.legacyPublicAudioRef("artist","song",1)).thenReturn(ref);
+        when(profiles.discoverAudioRef(ID,1)).thenReturn(ref);
+        for(var response:java.util.List.of(artist.audio("artist","song",1,null),artist.legacyAudio("artist","song",1,null),discover.audio(java.util.UUID.fromString(ID),1,null))){
+            assertEquals(HttpStatus.FOUND,response.getStatusCode());
+            assertTrue(response.getHeaders().getLocation().getPath().endsWith(ID+".mp3"));
+            assertEquals("no-store",response.getHeaders().getCacheControl());
+        }
+        verify(profiles,never()).publicAudio(anyString(),anyString(),anyLong());
+        verify(profiles,never()).legacyPublicAudio(anyString(),anyString(),anyLong());
+        verify(profiles,never()).discoverAudio(anyString(),anyLong());
+        when(profiles.publicAudioRef("artist","revoked",1)).thenThrow(new DomainException("NOT_FOUND","不可访问"));
+        assertThrows(DomainException.class,()->artist.audio("artist","revoked",1,null));
+    }
     @Test void coverResponsesAcceptTheStoredCoverLimitAndRejectLargerObjectsBeforeOpeningThem() {
         int limit = 5 * 1024 * 1024;
         var valid = new MediaApi.Content(limit, "image/jpeg", "cover.jpg",

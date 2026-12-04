@@ -64,16 +64,16 @@ class SummitInviteGateIntegrationTest {
         assertFalse(initial.path("admitted").asBoolean());
         String csrf = ok(get(client, base, "/api/public/csrf")).path("token").asText();
         assertFalse(csrf.isBlank());
-        logoutPreparationKeepsLoginGated(client, base);
+        publicLoginKeepsCreationGated(client, base);
         assertEquals(403, post(client, base, SCAN, Map.of("key", QR_KEY), null).statusCode());
         var rejected = post(client, base, SCAN, Map.of("key", "wrong"), csrf);
         assertEquals("SUMMIT_INVALID_QR", JSON.readTree(rejected.body()).path("code").asText());
-        logoutPreparationKeepsLoginGated(client, base);
+        publicLoginKeepsCreationGated(client, base);
 
         var fakeTicket = new HttpCookie("QF_SUMMIT_SCAN", "a".repeat(43));
         fakeTicket.setPath("/api");
         jar.getCookieStore().add(base, fakeTicket);
-        logoutPreparationKeepsLoginGated(client, base);
+        publicLoginKeepsCreationGated(client, base);
         jar.getCookieStore().remove(base, fakeTicket);
 
         assertTrue(ok(post(client, base, SCAN, Map.of("key", QR_KEY), csrf)).path("accepted").asBoolean());
@@ -105,11 +105,11 @@ class SummitInviteGateIntegrationTest {
         requiresInvite(get(client, base, "/api/app/works/" + work));
     }
 
-    private void logoutPreparationKeepsLoginGated(HttpClient client, URI base) throws Exception {
+    private void publicLoginKeepsCreationGated(HttpClient client, URI base) throws Exception {
         String token = ok(get(client, base, "/api/public/csrf")).path("token").asText();
         assertFalse(token.isBlank());
-        requiresInvite(get(client, base, NATIVE_AUTH + "/status"));
-        requiresInvite(post(client, base, "/api/public/session", Map.of(), token));
+        assertFalse(ok(get(client, base, NATIVE_AUTH + "/status")).path("authenticated").asBoolean());
+        ok(post(client, base, "/api/public/session", Map.of(), token));
         requiresInvite(get(client, base, "/api/app/works"));
     }
 

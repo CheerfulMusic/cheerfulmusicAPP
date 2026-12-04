@@ -14,17 +14,16 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 /** Runs after authorization, before any public sample CDN redirect. A guest creator cookie is not a login. */
 public final class GuestListeningFilter extends OncePerRequestFilter {
     private static final String ATTRIBUTE = GuestListeningFilter.class.getName();
-    private final IdentityApi identity;
-    private final JdbcTemplate db;
+    private final ListeningIdentity identity;
     private final GuestAudioPreviews previews;
     public record Preview(GuestAudioPreviews service, String key) {}
     public GuestListeningFilter(IdentityApi identity, JdbcTemplate db, GuestAudioPreviews previews) {
-        this.identity = identity; this.db = db; this.previews = previews;
+        this.identity = new ListeningIdentity(identity, db); this.previews = previews;
     }
     public static boolean publicAudio(String path) {
         return path.matches("/api/public/(?:artists/[^/]+/songs/[^/]+/[0-9]+/(?:audio|profile-audio)|discover/songs/[^/]+/[0-9]+/audio|editorial/uploads/[0-9a-fA-F-]{36}/audio|gifts/[A-Za-z0-9_-]{43}/audio)")
                 || path.matches("/api/songs/[A-Za-z0-9_-]{43}/audio")
-                || path.startsWith("/media/") && path.endsWith(".mp3");
+                || path.startsWith("/api/public/listening/samples/") && path.endsWith(".mp3");
     }
     public static Preview current() {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes)
@@ -37,13 +36,9 @@ public final class GuestListeningFilter extends OncePerRequestFilter {
         String path = request.getServletPath();
         if (("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod())) && publicAudio(path)
                 && !CreatorSessionFilter.isGiftDownload(request)) {
-            String owner = identity.resolve(CreatorSessionFilter.token(request)).orElse(null);
-            boolean signedIn = owner != null && Boolean.TRUE.equals(db.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM creator_google_identity WHERE creator_id=?)
-                    OR EXISTS(SELECT 1 FROM creator_oidc_identity WHERE creator_id=?)
-                    OR EXISTS(SELECT 1 FROM creator_authing_identity WHERE creator_id=?)
-                """, Boolean.class, owner, owner, owner));
-            if (!signedIn) request.setAttribute(ATTRIBUTE, new Preview(previews, path));
+            boolean signedIn = identity.signedIn(request);
+            if (!signedIn) request.setAttribute(ATTRIBUTE, new Preview(previews,
+                com.qingfeng.music.server.web.publicapi.ListeningController.samplePath(path)));
             response.setHeader("Cache-Control", "private, no-store");
             response.addHeader("Vary", "Cookie");
         }

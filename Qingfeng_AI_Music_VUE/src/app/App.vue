@@ -2,7 +2,8 @@
 import BrowserDownloadHelp from '../shared/BrowserDownloadHelp.vue'
 import MusicMembershipDialog from '../shared/identity/MusicMembershipDialog.vue'
 import { musicAccessNotice } from '../shared/identity/music-membership'
-import { computed } from 'vue'
+import { computed, onMounted, onBeforeUnmount } from 'vue'
+import { installListeningSession } from '../shared/player/listening-session'
 import { useRoute } from 'vue-router'
 import { platform } from '../platform'
 import WebLayout from './layouts/PremiumWebLayout.vue'
@@ -17,6 +18,9 @@ import SeoLanding from './layouts/SeoLanding.vue'
 import { t } from '../shared/i18n'
 import { homeBrand } from '../shared/i18n/home-seo'
 const route = useRoute()
+let stopListeningSession: (() => void) | undefined
+onMounted(() => { stopListeningSession = installListeningSession() })
+onBeforeUnmount(() => stopListeningSession?.())
 const discoverSong = computed(() => route.name === 'discover-song')
 const musicEvent = computed(() => route.name === 'music-event')
 const community = computed(() => route.name === 'artist-home' || route.name === 'discover' || discoverSong.value || musicEvent.value)

@@ -29,6 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/public/discover")
 public class DiscoverController {
     private final ArtistProfileService profiles;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.qingfeng.music.server.web.MediaCdnSigner cdn;
 
     public DiscoverController(ArtistProfileService profiles) {
         this.profiles = profiles;
@@ -52,7 +54,8 @@ public class DiscoverController {
     @GetMapping("/songs/{song}/{version}/audio")
     public ResponseEntity<Resource> audio(@PathVariable UUID song, @PathVariable @Positive long version,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
-        return AudioResponse.from(profiles.discoverAudio(song.toString(), version), false, range);
+        return AudioResponse.publicAudio(cdn, () -> profiles.discoverAudioRef(song.toString(), version),
+            () -> profiles.discoverAudio(song.toString(), version), range);
     }
 
     @GetMapping("/songs/{song}/{version}/cover")
