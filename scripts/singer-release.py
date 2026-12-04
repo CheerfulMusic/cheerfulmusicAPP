@@ -21,7 +21,7 @@ from entry_cache import verify as verify_entry_cache
 # Rollback selects existing application/static/worker versions against the current schema.
 PHASES = {
     'prestage': ('baseline', 'stage-both'),
-    'deploy': ('baseline', 'backup-and-restore-drill', 'stage-both', 'verify-writer-guards', 'quiesce-writers',
+    'deploy': ('baseline', 'backup-and-restore-drill', 'stage-both', 'hold-new-requests', 'verify-writer-guards', 'quiesce-writers',
                'migration-and-replica', 'verify-post-migration-guards',
                'drain-a', 'switch-api-a', 'verify-a', 'canary-a', 'verify-public-a', 'drain-b', 'drain-worker',
                'switch-worker-b', 'verify-worker-b', 'switch-api-b', 'verify-b', 'restore-traffic', 'accept'),
@@ -43,7 +43,7 @@ ALB_STEPS = {'drain-a': ('drain', 'A'), 'canary-a': ('warm', 'A'),
 NODES = {'A': 'i-0xih5o4svh2jansn78nr', 'B': 'i-0xi1umbdz9rv1wxg1wiq'}
 BOTH = ('A', 'B')
 TARGETS = {
-    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'verify-writer-guards': BOTH, 'quiesce-writers': BOTH,
+    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'hold-new-requests': BOTH, 'verify-writer-guards': BOTH, 'quiesce-writers': BOTH,
     'migration-and-replica': BOTH, 'verify-post-migration-guards': BOTH,
     'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'verify-public-a': ('A',), 'drain-worker': ('B',),
     'switch-worker-b': ('B',), 'verify-worker-b': ('B',), 'switch-api-b': ('B',),
@@ -58,6 +58,16 @@ TARGETS = {
 def checked_file(path, expected):
     if not re.fullmatch('[0-9a-f]{64}', expected) or digest(path) != expected:
         raise ValueError('Release input digest mismatch: ' + path.name)
+
+
+def window_phases(action, plan):
+    phases = PHASES[action]
+    if action == 'deploy' and plan.get('workerBeforePublicA') is True:
+        worker = ('drain-worker', 'switch-worker-b', 'verify-worker-b')
+        remaining = tuple(phase for phase in phases if phase not in worker)
+        ix = remaining.index('verify-public-a')
+        return remaining[:ix] + worker + remaining[ix:]
+    return phases
 
 
 def check_entry_cache(pkg, folder, plan):
@@ -111,7 +121,7 @@ def verify_writer_transition(folder, plan, contract, jar):
     start = plan.get('observedSchemaVersion')
     if start not in (guard['baselineVersion'], guard['targetVersion']):
         raise ValueError('Window must pin an observed canonical V78 or V84 baseline')
-    return {**guard, 'windowStartVersion': start}
+    return {**guard, 'windowStartVersion': start, 'installedV84': registered}
 
 
 def verify_rollback_proof(folder, plan, guard):
@@ -143,11 +153,15 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid):
     if phase == 'baseline':
         if obs.get('history') != initial_history:
             raise RuntimeError(f'{node}: actual database baseline differs from the approved window')
-    elif phase == 'quiesce-writers':
+    elif phase == 'quiesce-writers' and not guard.get('installedV84'):
         if (obs.get('writesPaused') is not True or obs.get('newWorkIntakePaused') is not True
                 or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0
                 or obs.get('paymentPaused') is not True):
             raise RuntimeError(f'{node}: writes have not quiesced')
+    elif phase == 'quiesce-writers':
+        if (obs.get('newWorkIntakePaused') is not True or obs.get('paymentPaused') is not True
+                or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0):
+            raise RuntimeError(f'{node}: new paid intake or pending dispatch is active')
     elif phase in ('verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
         before = phase == 'verify-writer-guards'
         roles = ['api'] if node == 'A' else ['api', 'worker']
@@ -215,7 +229,7 @@ def public_canary(folder, plan, token):
     return receipt
 
 
-def execute_phase(action, phase, plan, folder, token, guard=None):
+def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only=False):
     hooks = {'stage-both': ('stage-upload.py', 'stageUploadSha256'),
              'drain-a': ('seed-affinity.py', 'seedAffinitySha256')} if action in ('prestage', 'deploy') else {}
     if phase in hooks:
@@ -241,7 +255,18 @@ def execute_phase(action, phase, plan, folder, token, guard=None):
     watermark = None
     primary_gtid = None
     for node, body in jobs:
-        if phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
+        isolated_worker = (plan.get('workerBeforePublicA') is True and
+                           ((action == 'deploy' and phase in ('drain-worker', 'switch-worker-b'))
+                            or (worker_only and phase in ('drain-worker', 'restore-worker-b'))))
+        if isolated_worker:
+            alb = Path(plan['albController'])
+            checked_file(alb, plan['albSha256'])
+            live = subprocess.check_output([sys.executable, '-B', str(alb), 'status'], text=True)
+            match = re.search(r'^members (.+?) unhealthy (.+?) unused-at-zero ', live, re.MULTILINE)
+            if (not match or ast.literal_eval(match[1]) != {'A': (1, 'Available'), 'B': (100, 'Available')}
+                    or ast.literal_eval(match[2])):
+                raise RuntimeError('Worker-only canary requires two healthy unchanged API weights')
+        elif phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
             alb = Path(plan['albController'])
             checked_file(alb, plan['albSha256'])
             require_drained(alb, node)
@@ -268,6 +293,9 @@ def execute_phase(action, phase, plan, folder, token, guard=None):
         observations = receipt.get('observations')
         if not isinstance(observations, dict) or not observations:
             raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        if isolated_worker and phase == 'drain-worker' and (
+                observations.get('newWorkIntakePaused') is not True or observations.get('drained') is not True):
+            raise RuntimeError('B worker is still accepting or owns unfinished work')
         if phase in ('verify-writer-guards', 'migration-and-replica') and node == 'A':
             watermark = observations.get('aGtidWatermark', '')
             if not re.fullmatch(r'[0-9a-fA-F:,-]{36,16000}', watermark):
@@ -279,12 +307,15 @@ def execute_phase(action, phase, plan, folder, token, guard=None):
             primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid)
         print(json.dumps({**expected, 'observations': observations}), flush=True)
 
-def revert_failed_a(plan, folder, repo, token, guard):
-    steps = ('pause-new-requests', 'drain-a', 'restore-api-and-web-a', 'verify-old-a')
+def revert_failed_a(plan, folder, repo, token, guard, worker_was_switched):
+    steps = ('pause-new-requests',)
+    if worker_was_switched:
+        steps += ('drain-worker', 'restore-worker-b', 'verify-old-worker-b')
+    steps += ('drain-a', 'restore-api-and-web-a', 'verify-old-a')
     for phase in steps:
         if owner(repo) != token:
             raise RuntimeError('Lost release lock before A rollback')
-        execute_phase('rollback', phase, plan, folder, token, guard)
+        execute_phase('rollback', phase, plan, folder, token, guard, worker_only=worker_was_switched)
     alb = Path(plan['albController'])
     checked_file(alb, plan['albSha256'])
     require_drained(alb, 'A')
@@ -331,7 +362,7 @@ def run(args):
             raise ValueError('This rollback must preserve canonical V84 and its records')
     # Reject missing, stale or partial packets before a lock or any production operation.
     checked_file(Path(plan['workbench']), plan['workbenchSha256'])
-    for phase in PHASES[args.action]:
+    for phase in window_phases(args.action, plan):
         if phase in ALB_STEPS:
             checked_file(Path(plan['albController']), plan['albSha256'])
         elif phase in RESTORE or phase in SWITCH:
@@ -352,7 +383,7 @@ def run(args):
         if git(repo, 'rev-parse', 'refs/remotes/origin/main') != commit:
             raise ValueError('Fetched origin/main differs from verified candidate')
     with window(repo, commit, args.action) as token:
-        for phase in PHASES[args.action]:
+        for phase in window_phases(args.action, plan):
             if owner(repo) != token:
                 raise RuntimeError('Production lock lost')
             if args.action in ('deploy', 'prestage') and git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split()[0] != commit:
@@ -364,7 +395,8 @@ def run(args):
                 execute_phase(args.action, phase, plan, folder, token, guard)
             except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
-                    revert_failed_a(plan, folder, repo, token, guard)
+                    revert_failed_a(plan, folder, repo, token, guard,
+                                    phase == 'verify-public-a' and plan.get('workerBeforePublicA') is True)
                     raise RuntimeError('A acceptance stopped. Compatible A restored, new requests remain paused.') from error
                 raise
 

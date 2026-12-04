@@ -33,6 +33,11 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertLess(singer.PHASES['deploy'].index('canary-a'), singer.PHASES['deploy'].index('verify-public-a'))
         self.assertLess(singer.PHASES['deploy'].index('verify-public-a'), singer.PHASES['deploy'].index('drain-b'))
         self.assertEqual(singer.PHASES['prestage'], ('baseline', 'stage-both'))
+        early_worker = singer.window_phases('deploy', {'workerBeforePublicA': True})
+        self.assertLess(early_worker.index('verify-a'), early_worker.index('switch-worker-b'))
+        self.assertLess(early_worker.index('verify-worker-b'), early_worker.index('verify-public-a'))
+        self.assertLess(early_worker.index('verify-public-a'), early_worker.index('switch-api-b'))
+        self.assertEqual(set(early_worker), set(order))
 
     def test_canary_requires_all_business_results_from_this_window(self):
         runner = self.root / 'public-canary.py'
