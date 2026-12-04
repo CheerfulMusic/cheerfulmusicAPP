@@ -20,10 +20,16 @@ public final class AceMusicProvider implements MusicProvider {
     private static final URI TASKS = URI.create("https://api.acemusic.ai/v1/tasks");
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final URI tasks;
     private final String key;
     private final ProviderAudioUrls urls;
 
     public AceMusicProvider(String key, ProviderAudioUrls urls) {
+        this(key,urls,TASKS);
+    }
+
+    AceMusicProvider(String key, ProviderAudioUrls urls, URI tasks) {
+        this.tasks=tasks;
         this.key = key == null ? "" : key.trim();
         this.urls = urls;
     }
@@ -50,13 +56,13 @@ public final class AceMusicProvider implements MusicProvider {
         var params = Map.of("model", "acemusic1.0", "caption", caption(request),
             "lyrics", request.confirmedLyrics() == null ? "" : request.confirmedLyrics(), "formats", List.of("mp3"));
         var body = json.writeValueAsString(Map.of("capability", "song_generate", "params", params));
-        var response = send(request(TASKS).header("Content-Type", "application/json")
+        var response = send(request(tasks).header("Content-Type", "application/json")
             .header("Idempotency-Key", idempotencyKey).POST(HttpRequest.BodyPublishers.ofString(body)).build());
         switch (response.statusCode()) {
             case 400, 413, 422 -> throw new Rejected("PROVIDER_INPUT_REJECTED");
             case 401, 403 -> throw new Rejected("PROVIDER_AUTH_FAILED");
             case 402 -> throw new Rejected("PROVIDER_BALANCE_LOW");
-            case 429 -> throw new Rejected("PROVIDER_RATE_LIMITED");
+            case 429 -> throw new Rejected("PROVIDER_RATE_LIMITED",retryAfter(response));
             case 202 -> { }
             default -> throw new IllegalStateException("ACE submission unconfirmed, HTTP " + response.statusCode());
         }
@@ -69,7 +75,8 @@ public final class AceMusicProvider implements MusicProvider {
 
     public Result query(String id) {
         if (!validId(id)) throw new IllegalArgumentException("Invalid ACE task ID");
-        var response = send(request(URI.create(TASKS + "/" + id)).GET().build());
+        var response = send(request(URI.create(tasks + "/" + id)).GET().build());
+        if(response.statusCode()==429)throw new QueryRateLimited(retryAfter(response));
         if (response.statusCode() != 200) throw new IllegalStateException("ACE query HTTP " + response.statusCode());
         JsonNode task = json.readTree(response.body());
         if (!id.equals(task.path("task_id").asString(""))) throw new IllegalStateException("ACE task mismatch");
@@ -86,6 +93,18 @@ public final class AceMusicProvider implements MusicProvider {
             }
             default -> throw new IllegalStateException("Unknown ACE task status");
         };
+    }
+
+    private Duration retryAfter(HttpResponse<String> response) {
+        Duration header=RetryAfter.parse(response.headers().firstValue("Retry-After").orElse(null),java.time.Instant.now());
+        try {
+            var value=json.readTree(response.body()).path("error").path("retry_after_sec");
+            if(!value.isNumber()||value.decimalValue().signum()<0)return header;
+            // Above the automatic window the account requires manual review.
+            var seconds=value.decimalValue().min(java.math.BigDecimal.valueOf(Duration.ofDays(31).toSeconds()));
+            Duration body=Duration.ofSeconds(seconds.setScale(0,java.math.RoundingMode.CEILING).longValueExact());
+            return header!=null&&header.compareTo(body)>0?header:body;
+        } catch(RuntimeException invalidBody) {return header;}
     }
 
     private HttpRequest.Builder request(URI uri) {

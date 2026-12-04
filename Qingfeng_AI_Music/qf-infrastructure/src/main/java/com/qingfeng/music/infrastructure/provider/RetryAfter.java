@@ -12,10 +12,13 @@ public final class RetryAfter {
         if (value == null || value.isBlank()) return null;
         try {
             String trimmed = value.trim();
-            if (trimmed.matches("[0-9]{1,18}")) return Duration.ofSeconds(Long.parseLong(trimmed));
+            if (trimmed.matches("[0-9]+")) {
+                try {return Duration.ofSeconds(Long.parseLong(trimmed));}
+                catch (NumberFormatException overflow) {return Duration.ofSeconds(Long.MAX_VALUE);}
+            }
             Instant date = ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
             return date.isAfter(now) ? Duration.between(now, date) : Duration.ZERO;
-        } catch (java.time.DateTimeException | NumberFormatException invalid) {
+        } catch (java.time.DateTimeException invalid) {
             return null;
         }
     }
