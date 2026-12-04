@@ -1,7 +1,7 @@
 package com.qingfeng.music.server.moderation;
 
 public interface ImageModerationGateway {
-    enum Status { APPROVED, PENDING, REJECTED, SUPERSEDED }
+    enum Status { APPROVED, PENDING, REJECTED, SUPERSEDED, PROCESSING }
 
     enum Kind { PROFILE_AVATAR, PROFILE_COVER, SONG_COVER, DISTRIBUTION_COVER }
 

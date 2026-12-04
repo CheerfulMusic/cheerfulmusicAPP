@@ -206,7 +206,7 @@ class PaymentInboxRecoveryTest {
             String event=uniqueId("WH-");var receipt=paid(f.order,f.remote,f.capture);when(f.gateway.retrieve(f.remote)).thenThrow(failure).thenReturn(receipt);
             byte[] callback=body(event,"PAYMENT.CAPTURE.COMPLETED",f.capture,f.remote);f.service.webhook(headers(),callback);
             assertTrue(f.service.processNextEvent());assertEquals("PENDING",f.state(event),"A transient error for a confirmed new order must remain automatically retryable");
-            assertEquals("PROCESSING_FAILED",f.db.queryForObject("SELECT last_error FROM payment_webhook_inbox WHERE event_id=?",String.class,event));
+            assertEquals("PROVIDER_UNAVAILABLE",f.db.queryForObject("SELECT last_error FROM payment_webhook_inbox WHERE event_id=?",String.class,event));
             assertEquals(1,f.count("SELECT COUNT(*) FROM payment_inbox_attempt WHERE event_id=? AND result='FAILED'",event));
             assertEquals(0,f.ledger.balance(f.owner));assertEquals(0,f.count("SELECT COUNT(*) FROM credit_ledger WHERE reference_id=?","payment:"+f.order));
             f.db.update("UPDATE payment_webhook_inbox SET next_attempt_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE event_id=?",event);
@@ -219,7 +219,7 @@ class PaymentInboxRecoveryTest {
         }
     }
     @Test void legacyCompatibilityKeepsANewOrderProvider503PendingAndEventuallyCreditsOnlyOnce(){transientNewOrderRecovery(new PayPalCheckoutGateway.ProviderHttpException(503));}
-    @Test void legacyCompatibilityKeepsANewOrderNetworkFailurePendingAndEventuallyCreditsOnlyOnce(){transientNewOrderRecovery(new IllegalStateException("synthetic transport interruption"));}
+    @Test void legacyCompatibilityKeepsANewOrderNetworkFailurePendingAndEventuallyCreditsOnlyOnce(){transientNewOrderRecovery(new IllegalStateException("synthetic transport interruption",new java.io.IOException("offline transport fixture")));}
     @Test void actualHistoricalOrderStillQuarantinesWithoutProviderReadsOrJournalMutation(){
         try(var f=new ScopedRecoveryFixture(true)){
             String event=uniqueId("WH-");var before=f.db.queryForMap("SELECT * FROM payment_order WHERE id=?",f.order);

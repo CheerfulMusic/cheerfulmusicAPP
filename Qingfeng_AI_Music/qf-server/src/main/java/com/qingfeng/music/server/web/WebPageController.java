@@ -36,7 +36,7 @@ public class WebPageController {
         return catalogLanding("home.html", true, true);
     }
 
-    @GetMapping({"/artist/{id}","/artist/{id}/albums/{album}","/newyork"})
+    @GetMapping({"/artist/{id}","/artist/{id}/albums/{album}","/newyork","/newyork/artists"})
     public String publicAppPage() {
         return "forward:/index.html";
     }

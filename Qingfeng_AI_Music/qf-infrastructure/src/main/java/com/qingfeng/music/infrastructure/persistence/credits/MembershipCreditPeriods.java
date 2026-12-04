@@ -179,8 +179,14 @@ public final class MembershipCreditPeriods {
             long base = amount;
             if (custom.isPresent()) {
                 var p = custom.get();
-                if (p.quotedCredits() != amount || !"USD".equals(snapshot.get("currency"))
-                        || p.amount().compareTo((java.math.BigDecimal)snapshot.get("amount")) != 0)
+                boolean usd="USD".equals(snapshot.get("currency")) && p.amount().compareTo((java.math.BigDecimal)snapshot.get("amount"))==0;
+                boolean converted=false;
+                if("CNY".equals(snapshot.get("currency"))) {
+                    var quotes=db.queryForList("SELECT usd_minor,cny_minor FROM wechat_payment_quote WHERE order_id=? AND owner_id=? AND kind='TOPUP' AND period_ref=?",order,owner,invoice);
+                    converted=quotes.size()==1 && ((Number)quotes.get(0).get("usd_minor")).longValue()==p.cents()
+                        && ((Number)quotes.get(0).get("cny_minor")).longValue()==((java.math.BigDecimal)snapshot.get("amount")).movePointRight(2).longValueExact();
+                }
+                if (p.quotedCredits() != amount || !(usd||converted))
                     throw new IllegalStateException("Custom member pack price mismatch");
                 base = p.cents() / com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT;
             }

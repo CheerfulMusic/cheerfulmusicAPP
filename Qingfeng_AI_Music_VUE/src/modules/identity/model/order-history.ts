@@ -1,7 +1,7 @@
 export type Provider = 'airwallex' | 'paypal' | 'stripe'
 export type OrderStatus = 'CREATING' | 'CREATION_UNKNOWN' | 'PENDING' | 'PAID' | 'CANCELLED' | 'FAILED' | 'UNKNOWN'
 export const isPendingOrder = (status: OrderStatus) => status === 'CREATING' || status === 'CREATION_UNKNOWN' || status === 'PENDING' || status === 'UNKNOWN'
-export type Order = { orderId: string; status: OrderStatus; credits?: number; creditsExact?: string; amountExact?: string; createdAt?: string; provider: Provider; amount?: number; currency?: string; packageId?: string; paymentMethod?: 'card' | 'apple_pay' | 'wechat_pay'; paymentReviewRequired?: boolean; cancellationRequested?: boolean; legacyReadOnly?: boolean; topupEndsAt?: string; lateTopupReceipt?: boolean; topupRefundStatus?: 'REVIEW' | 'PARTIAL' | 'REFUNDED' }
+export type Order = { originalUsdMinor?: number; purchaseKind?: 'MONTH' | 'TOPUP' | 'UPGRADE'; orderId: string; status: OrderStatus; credits?: number; creditsExact?: string; amountExact?: string; createdAt?: string; provider: Provider; amount?: number; currency?: string; packageId?: string; paymentMethod?: 'card' | 'apple_pay' | 'wechat_pay'; paymentReviewRequired?: boolean; cancellationRequested?: boolean; legacyReadOnly?: boolean; topupEndsAt?: string; lateTopupReceipt?: boolean; topupRefundStatus?: 'REVIEW' | 'PARTIAL' | 'REFUNDED' }
 
 export function trustedCheckoutUrl(value: string, provider: Provider): string {
   const url = new URL(value)
@@ -28,7 +28,7 @@ export function mergeOrderHistory(orders: Order[], updates: Order[]): Order[] {
 export function orderAmount(order: Order): string {
   if (order.currency === 'USD' && order.amountExact && /^\d{1,16}\.\d\d$/.test(order.amountExact)) return `USD $${order.amountExact}`
   if (typeof order.amount !== 'number' || !Number.isFinite(order.amount) || order.amount <= 0 || !order.currency) return ''
-  if (order.currency === 'CNY') return `CNY ¥${order.amount.toFixed(2)}`
+  if (order.currency === 'CNY') return `CNY ¥${order.amount.toFixed(2)}` + (Number.isSafeInteger(order.originalUsdMinor) && order.originalUsdMinor! > 0 ? ` (US$${(order.originalUsdMinor! / 100).toFixed(2)})` : '')
   if (order.currency === 'USD') return `USD $${order.amount.toFixed(2)}`
   return `${order.currency} ${order.amount.toFixed(2)}`
 }

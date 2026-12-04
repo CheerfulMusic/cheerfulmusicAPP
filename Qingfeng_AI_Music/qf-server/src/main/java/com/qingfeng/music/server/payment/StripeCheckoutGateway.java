@@ -463,9 +463,14 @@ public final class StripeCheckoutGateway {
             return json.readTree(response.body());
         } catch (StripeRemoteException e) {
             throw e;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new StripeRemoteException(0);
+        } catch (java.io.IOException offline) {
+            throw new StripeRemoteException(0);
         } catch (Exception e) {
             // Do not log headers, request body, provider response or exception message (may contain user data).
-            throw new StripeRemoteException(0);
+            throw new StripeRemoteException(-1);
         }
     }
 

@@ -32,6 +32,10 @@
 
 ## 配置
 
+`qingfeng.listening.cdn-prewarm.enabled`：默认开启。只在音频归档后的后台片段准备成功时读取签名 CDN 片段响应体；单独 HEAD 或仅上传 OSS 不等于边缘缓存已就绪。1 个后台线程、16 个等待任务，最多读取 1 MiB，不跟随重定向，不转发登录 Cookie；失败退避一分钟，同片段成功后最多每小时再尝试一次。关闭此项不影响试听权限或保存成功。
+
+试听片段按不可变对象写入 `Cache-Control: public, max-age=31536000, immutable`，仍保持私有 OSS ACL 与 CDN 鉴权。没有改写旧对象元数据。单区域后台预热不能保证全球所有边缘节点命中；部署前的公开歌曲预热仍需使用下面的显式工具。
+
 `qingfeng.listening.guest-preview.enabled`：默认开启，`test` profile 默认关闭以保留历史夹具测试；新专项测试显式验证启用路径。
 
 `qingfeng.listening.prewarm.enabled`：默认开启；仅在试听功能开启时提交新音频后台任务。日常本机若不允许后台生成，设置为 `false`。

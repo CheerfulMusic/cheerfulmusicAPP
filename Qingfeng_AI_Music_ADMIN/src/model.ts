@@ -191,6 +191,7 @@ export type PendingTextReview = {
 }
 export type PendingImageReview = {
   id: string; owner: string; target: string; createdAt: string; labels?: string
+  status?: 'PENDING' | 'PROCESSING'
   kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
 }
 export interface OperationsClient {

@@ -172,6 +172,7 @@
     "shared_download_entitlement",
     "site_event",
     "stripe_membership_checkout",
+    "wechat_payment_quote",
     "stripe_checkout_request",
     "stripe_membership_payment",
     "stripe_membership_payment_review",

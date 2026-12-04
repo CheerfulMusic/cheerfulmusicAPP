@@ -7,6 +7,21 @@ import com.aliyun.green20220302.models.ImageModerationResponseBody.ImageModerati
 import com.aliyun.green20220302.models.ImageModerationResponseBody.ImageModerationResponseBodyDataExtTextInImage;
 import com.aliyun.green20220302.models.ImageModerationResponseBody.ImageModerationResponseBodyDataExtTextInImageOcrResult;
 import com.aliyun.green20220302.models.ImageModerationResponseBody.ImageModerationResponseBodyDataResult;
+import com.aliyun.green20220302.Client;
+import com.aliyun.green20220302.models.DescribeUploadTokenResponse;
+import com.aliyun.green20220302.models.DescribeUploadTokenResponseBody;
+import com.aliyun.green20220302.models.DescribeUploadTokenResponseBody.DescribeUploadTokenResponseBodyData;
+import com.aliyun.oss.OSS;
+import com.aliyun.oss.OSSException;
+import com.aliyun.oss.ClientBuilderConfiguration;
+import com.aliyun.oss.model.ObjectMetadata;
+import com.aliyun.teautil.models.RuntimeOptions;
+import java.io.InputStream;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicReference;
+import org.mockito.ArgumentCaptor;
+import org.springframework.mock.env.MockEnvironment;
+import tools.jackson.databind.ObjectMapper;
 import com.qingfeng.music.common.exception.DomainException;
 import java.util.Arrays;
 import java.util.List;
@@ -15,9 +30,71 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 import static com.qingfeng.music.server.moderation.ImageModerationGateway.Status.*;
 
 class AliyunImageModerationTest {
+    @Test void tokenUploadAndModerationHaveExplicitTimeoutsWithoutSdkRetries() throws Exception {
+        var client = mock(Client.class);
+        var oss = mock(OSS.class);
+        var config = new AtomicReference<ClientBuilderConfiguration>();
+        when(client.describeUploadTokenWithOptions(any())).thenReturn(token());
+        when(client.imageModerationWithOptions(any(), any())).thenReturn(response(200, 200, "none"));
+        var gateway = new AliyunImageModeration(new MockEnvironment(), new ObjectMapper(), client, (token, options) -> {
+            config.set(options);
+            return oss;
+        });
+        assertEquals(APPROVED, gateway.check(ImageModerationGateway.Kind.DISTRIBUTION_COVER, new byte[]{1}, "image/jpeg").status());
+        assertEquals(APPROVED, gateway.check(ImageModerationGateway.Kind.DISTRIBUTION_COVER, new byte[]{1}, "image/jpeg").status());
+        var tokenOptions = ArgumentCaptor.forClass(RuntimeOptions.class);
+        verify(client).describeUploadTokenWithOptions(tokenOptions.capture());
+        assertOptions(tokenOptions.getValue());
+        var scanOptions = ArgumentCaptor.forClass(RuntimeOptions.class);
+        verify(client, times(2)).imageModerationWithOptions(any(), scanOptions.capture());
+        scanOptions.getAllValues().forEach(AliyunImageModerationTest::assertOptions);
+        assertEquals(2500, config.get().getConnectionRequestTimeout());
+        assertTrue(config.get().isRequestTimeoutEnabled());
+        assertEquals(10000, config.get().getRequestTimeout());
+        assertEquals(0, config.get().getMaxErrorRetry());
+        verify(oss, times(2)).shutdown();
+    }
+
+    @Test void failedStagingUploadRefreshesTemporaryCredentialsBeforeTheNextAttempt() throws Exception {
+        var client = mock(Client.class);
+        var oss = mock(OSS.class);
+        when(client.describeUploadTokenWithOptions(any())).thenReturn(token());
+        when(client.imageModerationWithOptions(any(), any())).thenReturn(response(200, 200, "none"));
+        var expired = mock(OSSException.class);
+        when(expired.getErrorCode()).thenReturn("SecurityTokenExpired");
+        when(expired.getMessage()).thenReturn("sensitive signed URL must not reach callers");
+        when(oss.putObject(anyString(), anyString(), any(InputStream.class), any(ObjectMetadata.class)))
+                .thenThrow(expired).thenReturn(null);
+        var gateway = new AliyunImageModeration(new MockEnvironment(), new ObjectMapper(), client, (token, options) -> oss);
+        var error = assertThrows(DomainException.class,
+                () -> gateway.check(ImageModerationGateway.Kind.DISTRIBUTION_COVER, new byte[]{1}, "image/jpeg"));
+        assertEquals("IMAGE_REVIEW_UNAVAILABLE", error.code());
+        assertFalse(error.getMessage().contains("signed URL"));
+        assertEquals(APPROVED, gateway.check(ImageModerationGateway.Kind.DISTRIBUTION_COVER, new byte[]{1}, "image/jpeg").status());
+        verify(client, times(2)).describeUploadTokenWithOptions(any());
+        verify(oss, times(2)).shutdown();
+    }
+
+    private static void assertOptions(RuntimeOptions options) {
+        assertEquals(2500, options.getConnectTimeout());
+        assertEquals(5500, options.getReadTimeout());
+        assertFalse(options.getAutoretry());
+        assertEquals(1, options.getMaxAttempts());
+    }
+
+    private static DescribeUploadTokenResponse token() {
+        var token = new DescribeUploadTokenResponseBodyData().setExpiration(Math.toIntExact(Instant.now().getEpochSecond() + 3600))
+                .setBucketName("review-fixture").setFileNamePrefix("fixture/").setOssInternetEndPoint("https://fixture.invalid")
+                .setAccessKeyId("fixture").setAccessKeySecret("fixture").setSecurityToken("fixture");
+        return new DescribeUploadTokenResponse().setStatusCode(200)
+                .setBody(new DescribeUploadTokenResponseBody().setCode(200).setData(token));
+    }
+
     @Test void mapsAlibabaRiskLevelsAndDoesNotAllowUnknownOrFailedResponses() {
         assertEquals(APPROVED, AliyunImageModeration.result(response(200, 200, "none"), true).status());
         assertEquals(PENDING, AliyunImageModeration.result(response(200, 200, "low"), true).status());

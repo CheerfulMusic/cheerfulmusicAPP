@@ -41,7 +41,7 @@ qingfeng.stripe.memberships.enabled=false
 qingfeng.stripe.memberships.basic-price-id=
 qingfeng.stripe.memberships.standard-price-id=
 qingfeng.stripe.memberships.premium-price-id=
-# Configure all three after V82 is installed. Use inclusive_v1 tax-inclusive USD prices with one-year renewal.
+# Configure all three after V84 is installed. Use inclusive_v1 tax-inclusive USD prices with one-year renewal.
 # Annual totals are 95.04, 248.64 and 479.04 USD, with the same monthly credit allowances.
 qingfeng.stripe.memberships.basic-annual-price-id=
 qingfeng.stripe.memberships.standard-annual-price-id=

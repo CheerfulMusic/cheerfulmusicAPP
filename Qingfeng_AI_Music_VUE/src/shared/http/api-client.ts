@@ -2,6 +2,7 @@ import { clearDiagnosticCleanup, clearDiagnosticToken, diagnosticToken } from '.
 import { migrateRecoveryOwner } from '../drafts/recovery'
 import { platform } from '../../platform'
 import {emptyResponseAllowed,validResponse} from './response-contracts'
+import { uploadRequest } from './upload-request'
 export class ApiError extends Error { constructor(message: string, public status: number, public code?: string, public retryAfter?: number) { super(message) } }
 let csrf = '', sessionPromise: Promise<void> | undefined
 let creatorId = '', associatedGuest = ''
@@ -106,15 +107,19 @@ async function decodeResponse<T>(response:Response,path:string,method:string):Pr
   return data as T
 }
 function invalidResponse(){return new ApiError('服务响应不完整，操作结果尚未确认，请先刷新核对，不要重复提交。',0,'INVALID_RESPONSE')}
-export async function uploadForm<T>(path: string, body: FormData, options?: RequestScope | boolean): Promise<T> {
+export async function uploadForm<T>(path: string, body: FormData, options?: RequestScope | boolean,
+    progress?: (percent: number | undefined) => void): Promise<T> {
   const scope = typeof options === 'object' ? options : undefined
   if (!scope) await ensureCreator()
   try{
-    return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => fetch(endpoint(scope ? path : submissionPath(path,'POST'), scope?.apiBase), {
-      method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body,
-      headers: { 'X-XSRF-TOKEN': scope ? scope.csrf ?? '' : csrf, ...(!scope && diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(options === true ? { Prefer: 'respond-async' } : {}),
-        ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, signal,
-    }),!scope)
+    return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => {
+      const url = endpoint(scope ? path : submissionPath(path,'POST'), scope?.apiBase)
+      const headers = { 'X-XSRF-TOKEN': scope ? scope.csrf ?? '' : csrf,
+        ...(!scope && diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}),
+        ...(options === true ? { Prefer: 'respond-async' } : {}), ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }
+      return progress ? uploadRequest(url, body, headers, signal, platform.kind !== 'web', progress)
+        : fetch(url, { method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body, headers, signal })
+    },!scope)
   }catch(error){
     if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))throw new ApiError('请求超时，请检查网络后重试；不要连续重复提交。',408)
     if(error instanceof TypeError)throw new ApiError('无法连接服务，请检查本地服务和网络连接。',0)

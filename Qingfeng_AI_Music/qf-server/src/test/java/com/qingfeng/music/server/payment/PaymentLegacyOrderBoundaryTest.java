@@ -116,7 +116,7 @@ class PaymentLegacyOrderBoundaryTest {
         when(paypalGateway.retrieveCapture("CAPTURE123")).thenReturn(json.valueToTree(Map.of("id","CAPTURE123","supplementary_data",Map.of("related_ids",Map.of("order_id",remote)))));
         when(paypalGateway.retrieve(remote)).thenThrow(new PayPalCheckoutGateway.ProviderHttpException(503))
             .thenReturn(new PayPalCheckoutGateway.Snapshot(remote,id,"COMPLETED",MERCHANT,"CAPTURE123","COMPLETED",new BigDecimal("9.90"),"USD"));
-        assertTrue(paypal.processNextEvent());assertEquals("PENDING",state(event));assertEquals("PROCESSING_FAILED",db.queryForObject("SELECT last_error FROM payment_webhook_inbox WHERE event_id=?",String.class,event));
+        assertTrue(paypal.processNextEvent());assertEquals("PENDING",state(event));assertEquals("PROVIDER_UNAVAILABLE",db.queryForObject("SELECT last_error FROM payment_webhook_inbox WHERE event_id=?",String.class,event));
         assertEquals("PENDING",row(id).get("status"));verifyNoInteractions(ledger);
         db.update("UPDATE payment_webhook_inbox SET next_attempt_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE event_id=?",event);
         assertTrue(paypal.processNextEvent());assertEquals("DONE",state(event));assertEquals("PAID",row(id).get("status"));
