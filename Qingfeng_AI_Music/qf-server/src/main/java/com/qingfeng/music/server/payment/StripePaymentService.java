@@ -468,7 +468,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             if(result==null||!result.verified()||result.evidenceId()==null||result.evidenceId().isBlank()||result.apply()==null||result.ownerId()==null||result.ownerId().isBlank())throw new IllegalStateException("AUTHORITATIVE_STATE_UNKNOWN");
             if(result.pending())inbox.waitForProvider(delivery,result.ownerId(),result.apply(),result.evidenceId());
             else inbox.completeOwned(delivery,result.ownerId(),result.apply(),result.evidenceId());
-        }catch(RuntimeException failed){inbox.retry(delivery);}
+        }catch(RuntimeException failed){inbox.retry(delivery,failed);}
         return true;
     }
 

@@ -353,7 +353,7 @@ final class StripeMembershipScenario {
         var full = service.verifyFinancial("refund.updated",finalPart,"pi_in_first");
         full.apply().run();
         assertThrows(IllegalStateException.class, stale.apply()::run);
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a")); // Add-on receipt survives; spendability follows base funding.
         assertNull(packs.quote("a",java.time.Duration.ZERO));
         assertNull(access.paidUntil("a"));
         subscriptionState="canceled";
@@ -368,19 +368,19 @@ final class StripeMembershipScenario {
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
         service.verifyFinancial("refund.updated",partial,"pi_in_first").apply().run();
         service.verifyInvoice("in_first").apply().run();
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a"));
         assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment", Long.class));
 
         finalPart.put("status","failed");
         var incomplete = service.verifyFinancial("refund.failed",finalPart,"pi_in_first");
         assertTrue(incomplete.pending());
         incomplete.apply().run();
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a"));
         finalPart.put("balance_transaction","txn_refund_debit").put("failure_balance_transaction","txn_refund_return");
         var returned = service.verifyFinancial("refund.failed",finalPart,"pi_in_first");
         assertFalse(returned.pending());
         returned.apply().run();
-        assertEquals(25,ledger.balance("a"));
+        assertEquals(0,ledger.balance("a"));
         assertEquals(200,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment", Long.class));
         assertTrue(db.queryForObject("SELECT review_required FROM stripe_membership_payment",Boolean.class));
         partial.put("status","failed").put("balance_transaction","txn_partial_debit").put("failure_balance_transaction","txn_partial_return");
@@ -670,7 +670,7 @@ final class StripeMembershipScenario {
             var movements = dispute.putArray("balance_transactions");
             movements.add(movement("txn_withdrawal", "du_membership", "adjustment", -990, "available"));
             signed(http, payments, "evt_verifiedloss", "charge.dispute.closed", dispute);
-            assertEquals(5L, ledger.balance("a"));
+            assertEquals(0L, ledger.balance("a")); // Retained add-on is frozen with its base period.
             assertTrue(ledger.membershipPeriods().active("a").isEmpty());
             if (expired) renewBeforeFundsReturn(http,payments);
             dispute.put("status", "won");

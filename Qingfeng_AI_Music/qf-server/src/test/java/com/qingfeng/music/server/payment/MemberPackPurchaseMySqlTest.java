@@ -145,6 +145,28 @@ class MemberPackPurchaseMySqlTest {
         return paypal;
     }
 
+    @Test void debitUsesCurrentBaseFundingEvenAfterAnOlderRepeatableReadSnapshot() throws Exception {
+        initialize("70");open("current",clock.get()-10,firstEnd);
+        var periods=ledger.membershipPeriods();
+        periods.supplement(buyer.id(),"current",com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement.TOPUP,"pack",50);
+        periods.supplement(buyer.id(),"current",com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement.UPGRADE,"upgrade",25);
+        var worker=Executors.newSingleThreadExecutor();
+        try {
+            tx.executeWithoutResult(status->{
+                assertEquals(175,ledger.balance(buyer.id())); // Establish an earlier consistent-read snapshot.
+                try {worker.submit(()->periods.setStripePaymentUnfunded(buyer.id(),"current",true)).get(5,TimeUnit.SECONDS);}
+                catch(Exception failed){throw new AssertionError(failed);}
+                assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+                    ()->ledger.debit(buyer.id(),1,"blocked-after-refund"));
+                status.setRollbackOnly();
+            });
+            assertEquals(0,ledger.balance(buyer.id()));
+            periods.setStripePaymentUnfunded(buyer.id(),"current",false);
+            assertEquals(175,ledger.balance(buyer.id()));
+            ledger.debit(buyer.id(),175,"restored");assertEquals(0,ledger.balance(buyer.id()));
+        }finally{worker.shutdownNow();}
+    }
+
     @Test void songDebitOnlyNeedsReadAccessToMembershipDates() throws SQLException {
         initialize("70");
         open("current", clock.get() - 10, firstEnd);

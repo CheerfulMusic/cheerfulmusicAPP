@@ -243,6 +243,10 @@ final class StripeMemberships {
     }
 
     Map<String,String> create(CreatorPrincipal principal,String code,String suppliedMethod) {
+        return create(principal,code,suppliedMethod,true);
+    }
+
+    Map<String,String> create(CreatorPrincipal principal,String code,String suppliedMethod,boolean allowNewPurchase) {
         String owner=user(principal);
         requireNoGift(owner);
         boolean annual = code != null && code.endsWith(Period.ANNUAL_SUFFIX);
@@ -252,6 +256,7 @@ final class StripeMemberships {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"不支持的订阅付款方式");
         var saved=rows("active_owner=?",owner);
         if(!saved.isEmpty())return resumeCheckout(resumableCheckout(saved.get(0),code,method));
+        if (!allowNewPurchase) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!available(annual)) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         // A paused wallet gate blocks new purchases, while an already saved session can still be resumed.
         if (rows("active_owner=?",owner).isEmpty()) {
@@ -276,6 +281,7 @@ final class StripeMemberships {
             if (!existing.isEmpty()) {
                 return resumableCheckout(existing.get(0),code,method);
             }
+            if (!allowNewPurchase) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
             var calendarEnd = ((JdbcFencedCreditsLedger)ledger).membershipPeriods().nextNonOverlappingStart(owner);
             if (calendarEnd.isPresent())
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"A new membership period can start after " + calendarEnd.get());

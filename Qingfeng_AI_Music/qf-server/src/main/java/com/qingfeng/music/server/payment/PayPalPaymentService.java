@@ -718,7 +718,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             // money: preserve it for manual review, never assert DONE or unpaid.
             // Activation/DB failures before that check are not historical evidence.
             if(completionCorrelationChecked&&!correlatedNewOrder)inbox.markManual(event,"LEGACY_CHANNEL_UNRESOLVED");
-            else inbox.retry(event);
+            else inbox.retry(event,failed);
         }
         return true;
     }

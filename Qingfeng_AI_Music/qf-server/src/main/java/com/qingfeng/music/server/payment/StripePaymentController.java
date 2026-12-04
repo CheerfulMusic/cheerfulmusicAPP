@@ -88,9 +88,7 @@ public class StripePaymentController {
 
     @PostMapping("/api/app/stripe/membership/checkout")
     public Map<String,String> subscribe(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody SubscriptionRequest request) {
-        if (!payments.membershipSalesAllowed(creator))
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
-        return memberships.create(creator,request.plan(),request.paymentMethod());
+        return memberships.create(creator,request.plan(),request.paymentMethod(),payments.membershipSalesAllowed(creator));
     }
 
     @PostMapping("/api/app/stripe/membership/stop-renewal")

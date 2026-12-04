@@ -167,7 +167,7 @@ class PayPalSubscriptionSafetyTest {
         var event=new PaymentInbox.Delivery("PAYPAL_SANDBOX","WH-REFUND-AUDIT","PAYMENT.SALE.REFUNDED",p.pointer.get(),"audit-token",1,"merchant","sandbox");
         when(p.inbox.claim("PAYPAL_SANDBOX","merchant","sandbox")).thenReturn(Optional.of(event));
         doThrow(new IllegalStateException("native refund offline")).when(f.gateway).membershipRefund("REFUND1");
-        assertTrue(p.service.processNextEvent());verify(p.inbox).retry(event);verify(p.inbox,never()).complete(any(),any());
+        assertTrue(p.service.processNextEvent());verify(p.inbox).retry(eq(event),any(RuntimeException.class));verify(p.inbox,never()).complete(any(),any());
         assertEquals(100,f.ledger.balance("owner"));
         clearInvocations(p.inbox);nativeRefund(f,"95.04");p.service.processNextEvent();verify(p.inbox).complete(eq(event),any());
         assertEquals(0,f.ledger.balance("owner"));
@@ -184,6 +184,6 @@ class PayPalSubscriptionSafetyTest {
         doAnswer(i->f.json.createObjectNode().put("id","I-UNKNOWN").put("custom_id","unknown")).when(f.gateway).membership("I-UNKNOWN");
         var event=new PaymentInbox.Delivery("PAYPAL_SANDBOX","WH-UNKNOWN","PAYMENT.SALE.REFUNDED","{\"resourceId\":\"REFUND1\",\"saleId\":\"SALE1\"}","audit-token",1,"merchant","sandbox");
         when(p.inbox.claim("PAYPAL_SANDBOX","merchant","sandbox")).thenReturn(Optional.of(event));
-        p.service.processNextEvent();verify(p.inbox).retry(event);verify(p.inbox,never()).complete(any(),any());assertEquals(100,f.ledger.balance("owner"));
+        p.service.processNextEvent();verify(p.inbox).retry(eq(event),any(RuntimeException.class));verify(p.inbox,never()).complete(any(),any());assertEquals(100,f.ledger.balance("owner"));
     }
 }
