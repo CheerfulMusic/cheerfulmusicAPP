@@ -22,6 +22,24 @@
 
 表中三个目标版本对本次通告的 OSV 复查均为零。升级后须对新 JAR 重新识别构件并复扫，同时运行上述集成测试和后端全量验证。[基础设施依赖](../../Qingfeng_AI_Music/qf-infrastructure/pom.xml) · [服务端依赖](../../Qingfeng_AI_Music/qf-server/pom.xml) · [RabbitMQ 上游通告](https://github.com/advisories/GHSA-68mj-5wr7-6fgg) · [OpenTelemetry 1.67.0](https://github.com/open-telemetry/opentelemetry-java/releases/tag/v1.67.0)
 
+### 修复结果（2026-12-04）
+
+**版本落点。** `bcprov-jdk18on 1.85.2`、`amqp-client 5.37.1`、`opentelemetry-api/context/common 1.67.0`，运行代理同步到 `2.33.1`（该版本内置 SDK 1.67.0）。原建议的 `5.36.1` 在 Maven Central 不存在；`5.36.0` 仍命中 JSON-RPC 解析 DoS（GHSA-cqgh-8p3p-mx4m），因此取 `5.37.1`。
+
+**实现。** 根 POM 固定 `bouncycastle.version`、覆盖 `rabbit-amqp-client.version` 并导入 OTel BOM；服务端移除硬编码的 1.57.0；诊断扩展改用 `ExplicitBucketHistogramOptions`（`recordMinMax=false`，与旧行为一致）；代理下载脚本、隔离启动脚本、`agent.properties` 与可观测文档同步到 2.33.1 及新 SHA-256。
+
+**可达性核对。** JAR 只含 `bcprov-jdk18on`，不含 `bcpkix`/`bcutil`；项目代码无 BC 引用，实际调用点仅为阿里云 `HmacSM3Signer`（`HMac`+`SM3Digest`+`KeyParameter`）和 `openapiutil.Client`（`BouncyCastleProvider`+SM3）。证书名称约束通告走 PKIX 路径，本站未使用，判定不可达。
+
+**验证。**
+
+- 全量 `mvn clean verify`：2706 项通过、119 项按环境跳过、0 失败。排除 11 个 `*MySql*`（本机无专用 MySQL 8 实例）和 3 个已在基线提交复现同样失败的环境用例（`OperationsWorkflowHttpTest`、`RabbitRoleIntegrationTest`、`RabbitApiRoleIntegrationTest`）。
+- 新增 `BouncyCastleSm3Test`：SM3 标准向量与阿里云 HMAC-SM3 签名 2/2 通过；`StorageBoundaryTest` 的 OSS 签名与 Range 请求随全量通过。
+- 真实 RabbitMQ 4.4.1（本机 15673）：`RabbitTaskIntegrationTest` 2/2；新增 `RabbitDeadLetterIntegrationTest` 1/1，验证 nack 后进入死信队列、正文与路由键保留。
+- 代理 2.33.1 通过 `-javaagent` 加载诊断扩展成功（debug 日志确认 extension jar 已加载），探针 span 正常生成。
+- 新 JAR 复扫：167 个构件、0 条通告（升级前 3 个库共 17 条）。扫描脚本为 `scripts/scan-jar-dependencies.py`。
+
+**未执行。** OTel 隔离链路（Collector / Data Prepper / OpenSearch）未运行，本机无 Docker；11 个 MySQL 专项用例未运行；未部署、未修改线上配置。另需注意：SDK 1.67 起未注册 SpanProcessor 时 Tracer 退化为 no-op，生产代理始终带 processor，但若显式设置 `otel.traces.exporter=none`，诊断将不再记录。
+
 ## 日常发布候选可能带入未推送的提交
 
 **影响。** 发布器合并本地和远端 `main` 来计算候选，正式模式在验证后还会推送主分支。本次只读计算返回 `e8a780770`，项目约定应选中此次拉取的 `692eaaedd`。另一个来源差异在于服务端发布脚本取自运行器工作树，与候选代码可能不同。[项目上线约定](../../AGENTS.md) · [发布候选与打包流程](../../scripts/daily-release.py)
