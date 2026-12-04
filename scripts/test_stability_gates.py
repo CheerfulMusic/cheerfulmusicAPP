@@ -505,6 +505,23 @@ class GateTests(unittest.TestCase):
         with self.assertRaisesRegex(gate.GateError,"Unsafe"):gate.checked_zip(raw.getvalue())
 
 class MediaTests(unittest.TestCase):
+    def test_qq_alarm_recovery_is_retried_and_deduplicated_across_probes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(media, 'STATUS', str(Path(directory) / 'status.json')), \
+             patch.object(media, 'log'), patch.object(media, 'send_mail', side_effect=[True, False, True, True]) as deliver:
+            media.write_status('OK', 'before incident')
+            media.maybe_alert('initial OK', '', recovery=True)
+            media.write_status('FAIL', 'first incident')
+            media.maybe_alert('failure', '')
+            media.maybe_alert('duplicate', '')
+            media.write_status('OK', 'recovered')
+            media.maybe_alert('recovery', '', recovery=True)
+            self.assertEqual(media.read_status()['notified_state'], 'FAIL')
+            media.maybe_alert('recovery retry', '', recovery=True)
+            media.maybe_alert('duplicate recovery', '', recovery=True)
+            media.write_status('FAIL', 'second incident')
+            media.maybe_alert('new incident', '')
+            self.assertEqual([call.args[0] for call in deliver.call_args_list], ['failure', 'recovery', 'recovery retry', 'new incident'])
+
     def props(self):
         return {"qingfeng.cdn.domain":"https://media.fixture.invalid","qingfeng.cdn.key-primary":"synthetic-key",
                 "qingfeng.oss.endpoint":"https://oss.fixture.invalid","qingfeng.oss.bucket":"test-fixture",

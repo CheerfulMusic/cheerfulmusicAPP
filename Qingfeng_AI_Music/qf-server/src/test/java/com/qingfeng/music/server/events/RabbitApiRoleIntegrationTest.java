@@ -13,7 +13,7 @@ import com.qingfeng.music.server.payment.PaymentInboxRunner;
 import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="QF_TEST_RABBIT_PORT",matches="15673")
-@SpringBootTest(properties={"spring.datasource.url=jdbc:h2:mem:rabbit_api_role;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","spring.rabbitmq.host=127.0.0.1","spring.rabbitmq.port=15673","spring.rabbitmq.username=guest","spring.rabbitmq.password=guest","spring.rabbitmq.virtual-host=/","qingfeng.events.dispatcher-enabled=false"})
+@SpringBootTest(properties={"qingfeng.ai.capacity.enabled=false","spring.datasource.url=jdbc:h2:mem:rabbit_api_role;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","spring.rabbitmq.host=127.0.0.1","spring.rabbitmq.port=15673","spring.rabbitmq.username=guest","spring.rabbitmq.password=guest","spring.rabbitmq.virtual-host=/","qingfeng.events.dispatcher-enabled=false"})
 @ActiveProfiles({"test","api"})
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 class RabbitApiRoleIntegrationTest {
