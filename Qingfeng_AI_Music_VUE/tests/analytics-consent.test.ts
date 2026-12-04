@@ -73,4 +73,12 @@ describe('分析数据同意前置（默认不采集）', () => {
     setAnalyticsEnabled(false)
     expect(analyticsEnabled()).toBe(false)
   })
+
+  it('写入失败时旧的同意记录不能覆盖本页的明确拒绝', () => {
+    vi.stubGlobal('localStorage', { getItem: () => '0', setItem: () => { throw new Error('quota exceeded') } })
+    setAnalyticsEnabled(false)
+    expect(analyticsEnabled()).toBe(false)
+    track('pageview')
+    expect(beacon).not.toHaveBeenCalled()
+  })
 })
