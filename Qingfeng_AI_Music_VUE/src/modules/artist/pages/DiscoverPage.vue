@@ -337,10 +337,12 @@ const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? ([
   return slot.enabled && slot.tracks.length
     ? [{ ...playlist, tracks: slot.tracks.map(track => editorialPreviewTrack(track, playlist.tracks)) }] : []
 }) : [])
+const playlistOrder = ['global-pop', 'hip-hop-rnb', 'christmas', 'mandopop', 'electronic']
 const visiblePlaylists = computed(() => {
   const keyword = query.value.toLocaleLowerCase()
   return playlists.value.filter(playlist => [playlist.title, playlist.subtitle]
     .some(label => label.toLocaleLowerCase().includes(keyword)))
+    .sort((a, b) => playlistOrder.indexOf(a.id) - playlistOrder.indexOf(b.id))
 })
 const showSummitPlaylist = computed(() => showSummit.value && [newYorkSummit.playlistTitle, newYorkSummit.copy[locale.value].name]
   .some(label => label.toLocaleLowerCase().includes(query.value.toLocaleLowerCase())))
