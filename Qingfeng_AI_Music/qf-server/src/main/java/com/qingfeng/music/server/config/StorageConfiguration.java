@@ -60,6 +60,13 @@ public class StorageConfiguration {
         return new com.qingfeng.music.server.web.RecommendationOssRedirect(client,setting(env,"qingfeng.oss.bucket"),env.getProperty("qingfeng.recommendation-oss.enabled",Boolean.class,false),java.time.Clock.systemUTC(),cdn);
     }
     @Bean @DependsOn("mediaFileStore")
+    com.qingfeng.music.server.web.GuestAudioPreviews guestAudioPreviews(Environment env, com.qingfeng.music.server.web.MediaCdnSigner cdn) {
+        Path data = Path.of(env.getProperty("qingfeng.media.directory", "./data/audio"));
+        return new com.qingfeng.music.server.web.GuestAudioPreviews(
+            Path.of(env.getProperty("qingfeng.listening.preview-directory", data.resolveSibling("listening-previews").toString())),
+            env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"), client, setting(env,"qingfeng.oss.bucket"), cdn);
+    }
+    @Bean @DependsOn("mediaFileStore")
     com.qingfeng.music.generation.application.AudioReferenceClips audioReferenceClips(Environment env, org.springframework.jdbc.core.JdbcTemplate db,
             com.qingfeng.music.server.hotsong.HotSongReferenceAccess references){
         var approved=new java.util.LinkedHashMap<String,com.qingfeng.music.generation.application.AudioReferenceClips.Clip>();

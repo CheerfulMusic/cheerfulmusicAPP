@@ -33,6 +33,11 @@ public class GiftConfiguration {
   return service;
  }
  @Bean LyricsApi lyricsApi(WorkApi works,LyricsMapper mapper,com.qingfeng.music.agent.retrieval.SemanticIndexQueue index){return new LyricsService(works,new MyBatisLyricsRepository(mapper),index);}
- @Bean MediaService mediaApi(WorkApi works,MediaMapper mapper,com.qingfeng.music.media.application.MediaFileStore files,org.springframework.transaction.PlatformTransactionManager manager,@Value("${qingfeng.media.creator-capacity-bytes:1073741824}")long capacity){return new MediaService(works,new MyBatisMediaRepository(mapper,manager),files,capacity);}
+ @Bean MediaService mediaApi(WorkApi works,MediaMapper mapper,com.qingfeng.music.media.application.MediaFileStore files,org.springframework.transaction.PlatformTransactionManager manager,@Value("${qingfeng.media.creator-capacity-bytes:1073741824}")long capacity,com.qingfeng.music.server.web.GuestAudioPreviews previews,org.springframework.core.env.Environment env){
+  var service=new MediaService(works,new MyBatisMediaRepository(mapper,manager),files,capacity);
+  if(env.getProperty("qingfeng.listening.guest-preview.enabled",Boolean.class,!env.matchesProfiles("test"))
+      &&env.getProperty("qingfeng.listening.prewarm.enabled",Boolean.class,true))service.onArchived(previews::warm);
+  return service;
+ }
  @Bean SharingApi sharingApi(WorkApi works,LyricsApi lyrics,MediaService media,ShareMapper mapper,com.qingfeng.music.cover.api.SharedCoverAccess covers){return new SharingService(works,lyrics,media,new MyBatisShareRepository(mapper),media,covers);}
 }

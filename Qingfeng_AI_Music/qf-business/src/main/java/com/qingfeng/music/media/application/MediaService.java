@@ -9,6 +9,8 @@ import java.time.Instant;
 import java.util.*;
 
 public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudioArchive {
+    private java.util.function.Consumer<Content> archiveObserver = ignored -> {};
+    public void onArchived(java.util.function.Consumer<Content> observer) { archiveObserver = Objects.requireNonNull(observer); }
     private static final java.util.logging.Logger LOG=java.util.logging.Logger.getLogger(MediaService.class.getName());
     private static final long MAX_AUDIO=20L*1024*1024;
     private final WorkApi works;
@@ -102,6 +104,14 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
             if (task != null && !verifiedArchive(task, candidate, effective, saved)) {
                 if (effective.storageKey().equals(saved.key())) throw new IOException("新归档未通过完整性核验");
                 restore(effective, saved);
+            }
+            var registered = effective;
+            try {
+                var recording = registered.asset();
+                archiveObserver.accept(new Content(recording.byteSize(), recording.contentType(),
+                    recording.id() + ("audio/wav".equals(recording.contentType()) ? ".wav" : ".mp3"), () -> files.open(registered.storageKey())));
+            } catch (RuntimeException previewFailure) {
+                System.getLogger(MediaService.class.getName()).log(System.Logger.Level.WARNING, "audio_preview_enqueue_failed");
             }
             return effective.asset();
         }catch(IOException e){

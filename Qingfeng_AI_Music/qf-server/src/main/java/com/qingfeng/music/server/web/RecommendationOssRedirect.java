@@ -102,4 +102,23 @@ public final class RecommendationOssRedirect {
             return Optional.empty();
         }
     }
+
+    public com.qingfeng.music.media.api.MediaApi.Content source(String path) throws java.io.IOException {
+        String key = objectKey(path.substring("/media/".length())).orElseThrow(() -> new java.io.IOException("Unknown sample"));
+        if (client != null && bucket != null && !bucket.isBlank()) {
+            try {
+                long size = client.getObjectMetadata(bucket, key).getContentLength();
+                return new com.qingfeng.music.media.api.MediaApi.Content(size, "audio/mpeg", "sample.mp3", () -> {
+                    var object = client.getObject(bucket, key);
+                    return new java.io.FilterInputStream(object.getObjectContent()) {
+                        @Override public void close() throws java.io.IOException { object.close(); }
+                    };
+                });
+            } catch (com.aliyun.oss.OSSException missing) {
+                if (!"NoSuchKey".equals(missing.getErrorCode())) throw missing;
+            }
+        }
+        var resource = new org.springframework.core.io.ClassPathResource("static" + path);
+        return new com.qingfeng.music.media.api.MediaApi.Content(resource.contentLength(), "audio/mpeg", "sample.mp3", resource::getInputStream);
+    }
 }

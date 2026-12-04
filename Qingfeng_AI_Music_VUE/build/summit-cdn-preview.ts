@@ -7,13 +7,14 @@ const cdnOrigin = 'https://media.cheerfulmusic.com'
 const mediaRoute = /^\/media\/recommendations\/(nyc-summit-[a-z0-9-]+-[a-f0-9]{12}-(?:original\.mp3|cover\.jpg))$/
 const registeredMedia = /^[ \t]*Map\.entry\("recommendations\/(nyc-summit-[a-z0-9-]+-([a-f0-9]{12})-(original|cover)\.(?:mp3|jpg))", "(qingfeng\/recommendation-samples\/\d{8}\/\3\/\2\/\1)"\),?[ \t]*$/gm
 
-export function summitCdnPreview(registryPath: string, propertiesPath: string): Plugin {
+export function summitCdnPreview(registryPath: string, propertiesPath: string, audioViaBackend = false): Plugin {
   return {
     name: 'summit-cdn-preview',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const match = mediaRoute.exec(req.url?.split('?', 1)[0] ?? '')
+        if (audioViaBackend && match?.[1]?.endsWith('.mp3')) return next()
         if (!match || (req.method !== 'GET' && req.method !== 'HEAD') || !loopback.has(req.socket.remoteAddress ?? '')) {
           return next()
         }
