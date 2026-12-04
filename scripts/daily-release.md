@@ -1,5 +1,7 @@
 # 人人是歌手每日正式发布
 
+美东双 API 与独立 Worker 使用[美东发布与回退入口](singer-release.md)。深圳任务与美东入口共用远端发布锁。
+
 Windows 任务 QingfengMusic-DailyRelease 在北京时间每天 19:00 运行，使用 yth 登录会话。这台电脑需要开机、联网并保持登录。错过时段不补发。任务的下一次运行时间和状态可用 Get-ScheduledTaskInfo QingfengMusic-DailyRelease 查看。
 
 入口 daily-release.py 从 SourceMain 指定的开发 main 工作树执行 git fetch --all，拉取后立即把 origin/main 的提交固定为唯一候选，不合并本地提交，也不修改或推送开发分支。源码和服务端发布脚本都取自该候选提交。通过本机已配置的阿里云 Workbench 和 ECS 执行助手访问深圳生产实例。当前版本相同就退出。候选必须包含线上提交。数据库迁移变化转专项发布。

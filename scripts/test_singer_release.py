@@ -1,0 +1,79 @@
+import importlib.util
+from pathlib import Path
+import subprocess
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+import singer_rollback_node as rollback
+
+spec = importlib.util.spec_from_file_location('singer', Path(__file__).with_name('singer-release.py'))
+singer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(singer)
+
+
+class ReleaseStepsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sha = 'a' * 40
+
+    def test_all_phases_have_destinations_and_rollback_skips_db_stages(self):
+        used = set().union(*singer.PHASES.values())
+        self.assertEqual(used, set(singer.TARGETS) | set(singer.ALB_STEPS))
+        self.assertFalse({'backup-and-restore-drill', 'migration-and-replica', 'stage-both'} & set(singer.PHASES['rollback']))
+        self.assertEqual(set(singer.RESTORE), {'restore-api-and-web-a', 'restore-api-and-web-b', 'restore-worker-b'})
+
+    def test_wrong_packet_and_unhealthy_peer_stop(self):
+        packet = self.root / 'pause' / 'baseline-A.sh'
+        packet.parent.mkdir()
+        packet.write_text('read-only')
+        with self.assertRaises(ValueError):
+            list(singer.packets(self.root, 'pause', 'baseline', {'packets': {'pause/baseline-A.sh': '0' * 64}}))
+        with patch.object(subprocess, 'check_output', return_value="members {'A': (0, 'Available'), 'B': (100, 'Available')} unhealthy ['B'] unused-at-zero []"):
+            with self.assertRaises(RuntimeError):
+                singer.require_drained(Path('unused'), 'A')
+
+    def test_rollback_restores_owned_configuration_and_keeps_other_files(self):
+        app = self.root / 'apps'
+        jar = app / 'old' / 'app.jar'
+        jar.parent.mkdir(parents=True)
+        jar.write_bytes(b'previous verified application')
+        units = self.root / 'systemd'
+        drop = units / 'qf-singer-api-prod.service.d'
+        drop.mkdir(parents=True)
+        config = drop / 'release.conf'
+        config.write_bytes(b'candidate')
+        unrelated = drop / 'monitoring.conf'
+        unrelated.write_bytes(b'keep')
+        marker = self.root / 'post-release-records'
+        marker.write_bytes(b'order/ledger/work')
+        staging = self.root / 'stage'
+        previous = staging / self.sha / 'rollback' / 'api' / config.name
+        previous.parent.mkdir(parents=True)
+        previous.write_bytes(b'previous')
+        proc = self.root / 'proc'
+        fds = proc / '13' / 'fd'
+        fds.mkdir(parents=True)
+        (fds / '8').symlink_to(jar)
+        plan = {'previousJar': str(jar), 'previousJarSha256': rollback.sha(jar),
+                'files': [{'path': str(config), 'candidateSha256': rollback.sha(config), 'beforeSha256': rollback.sha(previous)}]}
+        commands = []
+        def run(cmd, **kwargs):
+            commands.append(cmd)
+            return types.SimpleNamespace(stdout=b'13\n')
+        with patch.multiple(rollback, APP_ROOT=app, UNITS=units, PROC=proc, STAGING=staging):
+            rollback.restore(plan, 'A', 'api', self.sha, run)
+            rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(config.read_bytes(), b'previous')
+            self.assertTrue(all(c[0] == 'systemctl' for c in commands))
+            self.assertEqual(unrelated.read_bytes(), b'keep')
+            self.assertEqual(marker.read_bytes(), b'order/ledger/work')
+            config.write_bytes(b'changed by someone else')
+            with self.assertRaises(ValueError):
+                rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(config.read_bytes(), b'changed by someone else')
+            plan['files'][0]['path'] = str(marker)
+            with self.assertRaises(ValueError):
+                rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(marker.read_bytes(), b'order/ledger/work')
