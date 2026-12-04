@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { apiUrl, ApiError } from '../../shared/http/api-client'
-import { getImageReviews, imageReviewStatus, imageReviewMessage, type ImageReviewStatus } from '../../shared/http/image-reviews'
+import { getImageReviews, imageReviewStatus, type ImageReviewStatus } from '../../shared/http/image-reviews'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { formatDate, t } from '../../shared/i18n'
 import DistributionDraft from './DistributionDraft.vue'
@@ -44,9 +44,18 @@ const catalog = ref<Catalog>()
 const order = ref<Order>()
 const coverReview = ref<ImageReviewStatus>()
 let coverReviewRequest = 0
-const coverReviewMessage = computed(() => coverReview.value === 'PENDING'
-  ? c('发行封面正在审核，审核通过后可提交发行。', 'Release artwork is under review. Submit once it is approved.')
-  : c(imageReviewMessage(coverReview.value), coverReview.value === 'REJECTED' ? 'The image did not pass review. Please choose another image.' : ''))
+let coverReviewTimer: number | undefined
+const uploadingCover = ref(false)
+const uploadProgress = ref<number>()
+const coverUploadMessage = computed(() => !uploadingCover.value ? '' : uploadProgress.value === 100
+  ? c('图片已传输，正在保存封面…', 'Image transferred. Saving artwork…')
+  : c('正在上传封面', 'Uploading artwork') + (uploadProgress.value == null ? '…' : ` ${uploadProgress.value}%`))
+const coverReviewMessage = computed(() => {
+  if (coverReview.value === 'PROCESSING') return c('封面已保存，正在后台审核。你可以继续填写并提交资料。', 'Artwork saved and being checked. You can continue and submit your application.')
+  if (coverReview.value === 'PENDING') return c('封面已保存，将由工作人员复核。你可以继续填写并提交资料。', 'Artwork saved for our team to review. You can continue and submit your application.')
+  if (coverReview.value === 'REJECTED') return c('封面未通过审核，请更换图片或选择由运营准备封面。', 'Artwork did not pass review. Replace it or let our team prepare artwork.')
+  return ''
+})
 const usesEmbeddedAgreement = computed(() => embedsServiceAgreement(
   order.value ? order.value.paymentTermsVersion : catalog.value?.paymentTermsVersion,
 ))
@@ -212,6 +221,7 @@ onMounted(() => window.addEventListener('qingfeng:identity-changed', reloadDistr
 onBeforeUnmount(() => {
   window.removeEventListener('qingfeng:identity-changed', reloadDistributionIdentity)
   clearPaymentTimer()
+  clearCoverReviewTimer()
   ++loadSequence
   previewAudio.value?.pause()
 })
@@ -235,6 +245,8 @@ async function preview(song: Recording) {
 async function load() {
   wechatQr.value = undefined
   clearPaymentTimer()
+  clearCoverReviewTimer()
+  uploadingCover.value = false
   const turn = ++loadSequence
   const mode = screen.value
   const id = routeValue(route.params.id)
@@ -355,17 +367,25 @@ async function load() {
 
 watch(() => [route.name, route.params.id, route.query.work, route.query.asset, route.query.source], () => { void load() }, { immediate: true })
 watch(() => order.value?.id, id => {
+  clearCoverReviewTimer()
   coverReview.value = undefined
   if (id) void refreshCoverReview(id)
 })
 
-async function refreshCoverReview(id: string) {
+function clearCoverReviewTimer() {
+  if (coverReviewTimer != null) window.clearTimeout(coverReviewTimer)
+  coverReviewTimer = undefined
+  ++coverReviewRequest
+}
+async function refreshCoverReview(id: string, remaining = 60) {
   if (distributionLocalAcceptance.value || distributionBrowserPreview.value) return
+  clearCoverReviewTimer()
   const request = ++coverReviewRequest
   const reviews = await getImageReviews(id)
-  if (reviews && request === coverReviewRequest && order.value?.id === id) {
-    coverReview.value = reviews.find(item => item.kind === 'DISTRIBUTION_COVER')?.status
-  }
+  if (request !== coverReviewRequest || order.value?.id !== id) return
+  if (reviews) coverReview.value = reviews.find(item => item.kind === 'DISTRIBUTION_COVER')?.status
+  if (remaining > 0 && coverReview.value === 'PROCESSING')
+    coverReviewTimer = window.setTimeout(() => { void refreshCoverReview(id, remaining - 1) }, 2500)
 }
 
 async function run(action: (current: () => boolean) => Promise<void>) {
@@ -593,17 +613,30 @@ function save(next: boolean) {
 function upload(kind: 'COVER' | 'EVIDENCE', file: File, crop?: import('./cover-crop').CoverCrop) {
   return run(async current => {
     if (!order.value) return
-    if (kind === 'COVER') coverReviewRequest++
+    if (kind === 'COVER') { clearCoverReviewTimer(); uploadingCover.value = true; uploadProgress.value = 0 }
     try {
-      const updated = await distributionPageApi.value.upload(order.value.id, order.value.revision, kind, file, crop)
+      const updated = await distributionPageApi.value.upload(order.value.id, order.value.revision, kind, file, crop,
+        kind === 'COVER' ? percent => { if (current()) uploadProgress.value = percent } : undefined)
       if (!current()) return
       order.value = updated
-      if (kind === 'COVER') coverReview.value = 'APPROVED'
+      if (kind === 'COVER') {
+        coverReview.value = distributionLocalAcceptance.value || distributionBrowserPreview.value ? undefined : 'PROCESSING'
+        void refreshCoverReview(updated.id)
+      }
       feedback.value = c('文件已上传。', 'File uploaded.')
     } catch (cause) {
+      if (kind === 'COVER' && current() && cause instanceof ApiError
+          && ([0, 408].includes(cause.status) || cause.code === 'DISTRIBUTION_CONFLICT')) {
+        // The upload may have committed even when its response was lost. Keep unsaved form fields while refreshing the revision.
+        const id = order.value.id
+        const reconciled = await distributionPageApi.value.get(id).catch(() => undefined)
+        if (current() && reconciled) { order.value = reconciled; void refreshCoverReview(id) }
+      }
       const status = kind === 'COVER' ? imageReviewStatus(cause) : undefined
       if (!status) throw cause
       if (current()) coverReview.value = status
+    } finally {
+      if (current()) uploadingCover.value = false
     }
   })
 }
@@ -623,8 +656,9 @@ function submit() {
       const result = await distributionPageApi.value.submit(order.value.id, order.value.revision)
       if (current()) await router.replace(detailRoute(result.id))
     } catch (cause) {
-      if (imageReviewStatus(cause) !== 'PENDING') throw cause
-      if (current()) coverReview.value = 'PENDING'
+      const status = imageReviewStatus(cause)
+      if (!status) throw cause
+      if (current()) { coverReview.value = status; error.value = message(cause) }
     }
   })
 }
@@ -786,8 +820,8 @@ function eventName(type: string) {
           </ul>
         </section>
         <DistributionDraft v-else-if="step === 3 && order && draft && catalog" v-model="draft" :order="order" :authorization-version="catalog.authorizationVersion"
-          :authorization-url="catalog.authorizationUrl" :busy="busy" :cover-review-message="coverReviewMessage"
-          :cover-pending="coverReview === 'PENDING'" @refresh-cover="refreshArtwork" @save="save(false)" @review="save(true)" @upload="upload"/>
+          :authorization-url="catalog.authorizationUrl" :busy="busy" :cover-review-message="coverReviewMessage" :cover-upload-message="coverUploadMessage" :upload-progress="uploadProgress"
+          :cover-pending="coverReview === 'PENDING' || coverReview === 'PROCESSING'" @refresh-cover="refreshArtwork" @save="save(false)" @review="save(true)" @upload="upload"/>
         <section v-else-if="step === 4 && order" class="distribution-panel">
           <h2>{{ c('提交前核对', 'Check before submitting') }}</h2>
           <dl class="distribution-review">
@@ -802,8 +836,8 @@ function eventName(type: string) {
           <p v-if="coverReviewMessage && order.draft.coverRights !== 'operator'" class="distribution-subtitle" role="status">{{ coverReviewMessage }}</p>
           <div class="distribution-actions">
             <button type="button" class="distribution-button" :disabled="busy" @click="advance(3)">{{ c('返回修改', 'Edit details') }}</button>
-            <button v-if="coverReview === 'PENDING' && order.draft.coverRights !== 'operator'" type="button" class="distribution-button" :disabled="busy" @click="refreshArtwork">{{ c('刷新审核状态', 'Refresh review status') }}</button>
-            <button type="button" class="distribution-button primary" :disabled="busy || (coverReview === 'PENDING' && order.draft.coverRights !== 'operator')" @click="submit">{{ c('提交人工审核', 'Submit for review') }}</button>
+            <button v-if="(coverReview === 'PENDING' || coverReview === 'PROCESSING') && order.draft.coverRights !== 'operator'" type="button" class="distribution-button" :disabled="busy" @click="refreshArtwork">{{ c('刷新审核状态', 'Refresh review status') }}</button>
+            <button type="button" class="distribution-button primary" :disabled="busy || (coverReview === 'REJECTED' && order.draft.coverRights !== 'operator')" @click="submit">{{ c('提交人工审核', 'Submit for review') }}</button>
           </div>
         </section>
 

@@ -31,7 +31,6 @@ const unavailable = ref(false)
 const expanded = ref(false)
 const expandGuests = ref(false)
 const preview = import.meta.env.DEV && import.meta.env.VITE_NEW_YORK_PREVIEW === 'true'
-const showSampleArtists = preview && !props.event.artists.length
 const showSamples = preview &&
   !props.event.recordings.length
 const playlistPreviewSize = 5
@@ -168,7 +167,6 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
         </li>
       </ul>
       <p v-if="showSamples" class="event-notice">{{ t('本地预览包含试听曲目与音乐人示例。') }}</p>
-      <p v-else-if="showSampleArtists" class="event-notice">{{ t('音乐人资料为本地预览示例。') }}</p>
       <div v-if="unavailable" class="event-notice" role="status">
         {{ t('部分峰会歌曲暂时无法加载。') }}
         <button type="button" class="event-retry" :disabled="loading" @click="loadCollections">{{ t('重试') }}</button>
@@ -240,7 +238,7 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
           <button v-if="guestsUnavailable && !loading" type="button" class="event-retry" @click="loadCollections">{{ t('重试') }}</button>
         </p>
       </section>
-      <EventArtists :artists="event.artists" :preview="showSampleArtists" />
+      <EventArtists />
     </div>
     <dialog ref="shareDialog" class="event-share" aria-labelledby="event-share-title">
       <header><h2 id="event-share-title">{{ t('分享峰会页面') }}</h2><button type="button" :aria-label="t('关闭')" @click="shareDialog?.close()"><NavIcon name="close" /></button></header>

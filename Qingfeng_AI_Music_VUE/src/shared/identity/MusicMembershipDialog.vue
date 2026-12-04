@@ -9,8 +9,8 @@ onMounted(() => dialog.value?.showModal())
 
 <template>
   <dialog ref="dialog" class="music-membership-dialog" aria-labelledby="music-access-heading" @close="musicAccessNotice = null">
-    <h2 id="music-access-heading">{{ t(musicAccessNotice === 'subscription' ? '需要订阅月会员' : '暂时无法核对会员状态') }}</h2>
-    <p v-if="musicAccessNotice === 'subscription'">{{ t('开通月会员后，即可下载歌曲、调整音乐和修改歌词。') }}</p>
+    <h2 id="music-access-heading">{{ t(musicAccessNotice === 'subscription' ? '需要订阅会员' : '暂时无法核对会员状态') }}</h2>
+    <p v-if="musicAccessNotice === 'subscription'">{{ t('开通会员后，即可下载歌曲、调整音乐和修改歌词。') }}</p>
     <p v-else>{{ t('请稍后再试。') }}</p>
     <div class="actions">
       <button class="button secondary" type="button" autofocus @click="dialog?.close()">{{ t(musicAccessNotice === 'subscription' ? '稍后再说' : '关闭') }}</button>

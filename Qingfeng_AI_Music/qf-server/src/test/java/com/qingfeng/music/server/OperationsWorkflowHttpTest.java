@@ -66,6 +66,10 @@ import static org.mockito.Mockito.*;
 @Sql(scripts = {"classpath:db/migration/V54__song_share_statistics.sql", "classpath:db/optional/public_song_listening.sql"},
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class OperationsWorkflowHttpTest {
+    private static final java.util.Map<String, byte[]> CDN_OBJECTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final com.qingfeng.music.server.web.SignedAudioCdnFixture CDN =
+        new com.qingfeng.music.server.web.SignedAudioCdnFixture("editorial-test-key", CDN_OBJECTS::get);
+    @org.junit.jupiter.api.AfterAll static void stopCdn() { CDN.close(); }
     private static final String PUBLIC = "/api/public/editorial?surface=discover";
     private static final String FEATURED = "/api/admin/placements/discover.featured";
     private static final String DISTRIBUTION = "/api/app/distribution/orders";
@@ -84,6 +88,7 @@ class OperationsWorkflowHttpTest {
 
     @DynamicPropertySource
     static void localAccount(DynamicPropertyRegistry registry) {
+        registry.add("qingfeng.cdn.domain", CDN::origin);
         String hash = new BCryptPasswordEncoder().encode("operations-http-test-only");
         registry.add("qingfeng.operations.local-admin.password-hash", () -> hash);
         registry.add("qingfeng.video.ffmpeg", () -> System.getenv().getOrDefault("QF_EDITORIAL_TEST_FFMPEG", "ffmpeg"));
@@ -102,7 +107,7 @@ class OperationsWorkflowHttpTest {
             assertEquals(path, search.get(0).path("audio").asText());
             var response = get(staff, path);
             assertEquals(302, response.statusCode(), response.body());
-            assertTrue(location(response).startsWith("https://cdn.example.test/qingfeng/recommendation-samples/"));
+            assertTrue(location(response).startsWith(CDN.origin()+"/qingfeng/recommendation-samples/"));
             assertTrue(location(response).contains("?auth_key="));
             assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
             assertEquals(401, get(browser(), path).statusCode());
@@ -285,7 +290,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(uploadId.toString(), catalog.get(0).path("ref").path("id").asText());
         var preview = get(employee, track.path("audio").asText());
         assertEquals(302, preview.statusCode());
-        assertTrue(location(preview).startsWith("https://cdn.example.test/qingfeng/audio/imports/v1/"));
+        assertTrue(location(preview).startsWith(CDN.origin()+"/qingfeng/audio/imports/v1/"));
         assertTrue(location(preview).contains(".wav?auth_key="));
         assertEquals("no-store", preview.headers().firstValue("Cache-Control").orElseThrow());
 
@@ -330,7 +335,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(1, actualCovers.size());
         var adminCover = get(employee, edited.path("track").path("cover").asText());
         assertEquals(302, adminCover.statusCode());
-        assertTrue(location(adminCover).startsWith("https://cdn.example.test/qingfeng/covers/"));
+        assertTrue(location(adminCover).startsWith(CDN.origin()+"/qingfeng/covers/"));
         assertEquals(401, get(visitor, edited.path("track").path("cover").asText()).statusCode());
         assertEquals(409, editTrack(employee, detail, 0, "stale write", png.toByteArray(), csrf).statusCode());
         assertEquals(1, actualCovers.size());
@@ -449,7 +454,7 @@ class OperationsWorkflowHttpTest {
         assertTrue(editorial.uploadedTrackVisible(uploadId, true));
         var audio = get(visitor, published.get(1).path("audio").asText());
         assertEquals(302, audio.statusCode());
-        assertTrue(location(audio).startsWith("https://cdn.example.test/"));
+        assertTrue(location(audio).startsWith(CDN.origin()+"/"));
         assertFalse(ok(get(visitor, PUBLIC)).has("summit.new-york"));
         ok(send(staff, "PUT", slot + "/draft", Map.of("expectedDraftRevision", 3,
                 "expectedPublishedVersion", 1, "layout", baseline), "X-CSRF-TOKEN", csrf));
@@ -1169,6 +1174,7 @@ class OperationsWorkflowHttpTest {
         String key = jdbc.queryForObject("SELECT storage_key FROM media_asset WHERE id=?", String.class, assetId);
         assertTrue(key.startsWith("oss:") && ImportedAudioKey.matches(key.substring(4)));
         assertArrayEquals(wav.array(), objects.get("qingfeng/audio/" + key.substring(4)));
+        CDN_OBJECTS.put("/qingfeng/audio/"+key.substring(4), wav.array());
         var preview = get(owner, path + "/" + assetId);
         assertEquals(302, preview.statusCode());
         assertEquals("/qingfeng/audio/" + key.substring(4), URI.create(location(preview)).getPath());
@@ -1190,9 +1196,21 @@ class OperationsWorkflowHttpTest {
                 .header("Range", "bytes=4-15").GET().build();
         var anonymous = browser();
         var played = anonymous.send(range, HttpResponse.BodyHandlers.ofByteArray());
-        assertEquals(206, played.statusCode());
-        assertArrayEquals(java.util.Arrays.copyOfRange(wav.array(), 4, 16), played.body());
-        assertTrue(played.headers().firstValue("location").isEmpty());
+        assertEquals(302, played.statusCode());
+        URI sharedAudio=URI.create(played.headers().firstValue("location").orElseThrow());
+        assertEquals(CDN.origin(),sharedAudio.getScheme()+"://"+sharedAudio.getAuthority());
+        assertEquals("/qingfeng/audio/"+key.substring(4),sharedAudio.getPath());
+        assertTrue(sharedAudio.getRawQuery().startsWith("auth_key="));
+        assertEquals("no-store",played.headers().firstValue("cache-control").orElseThrow());
+        // The application authorizes and redirects; the CDN must serve the requested bytes.
+        var delivered = CDN.client().send(range, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(302, delivered.previousResponse().orElseThrow().statusCode());
+        assertEquals(206, delivered.statusCode());
+        assertEquals("audio/wav", delivered.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("bytes 4-15/48", delivered.headers().firstValue("Content-Range").orElseThrow());
+        assertArrayEquals(java.util.Arrays.copyOfRange(wav.array(),4,16), delivered.body());
+        var unsigned = HttpRequest.newBuilder(URI.create(CDN.origin()+sharedAudio.getPath())).GET().build();
+        assertEquals(403,CDN.client().send(unsigned,HttpResponse.BodyHandlers.discarding()).statusCode());
         ok(send(owner, "DELETE", workApi + "/shares", null, "X-XSRF-TOKEN", csrf));
         assertEquals(404, anonymous.send(range, HttpResponse.BodyHandlers.discarding()).statusCode());
     }

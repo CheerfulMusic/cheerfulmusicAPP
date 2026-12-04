@@ -15,6 +15,17 @@
       ]
     },
     {
+      "controller": "SummitArtistsController",
+      "source": "com/qingfeng/music/server/summit/SummitArtistsController.java",
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/public/summit/artists\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "Public summit creator directory: eight-person preview, 24-person pages, account deduplication and current publication visibility"
+      ]
+    },
+    {
       "controller": "SummitCertificatePublicController",
       "source": "com/qingfeng/music/server/summit/SummitCertificatePublicController.java",
       "mappingDeclarations": [
@@ -396,6 +407,8 @@
         "@PostMapping(\"/api/app/stripe/membership/checkout/{id}/cancel\")",
         "@PostMapping(\"/api/app/stripe/membership/payment-page\")",
         "@GetMapping(\"/api/app/stripe/catalog\")",
+        "@PostMapping(\"/api/app/wechat/quote\")",
+        "@PostMapping(\"/api/app/wechat/checkout\")",
         "@PostMapping(\"/api/app/stripe/orders\")",
         "@GetMapping(\"/api/app/stripe/orders\")",
         "@GetMapping(\"/api/app/stripe/orders/{id}\")",
@@ -412,7 +425,8 @@
         "verified provider callback",
         "native: authenticated, cached price readiness check; no provider writes and no effect on paid rights",
         "native: owner-scoped cancellation of unpaid upgrade; verified provider void or payment-won race; StripeMembershipUpgradesTest",
-        "tax-inclusive upgrade quote with fixed website total; real HTTP response validation in membership-pricing-contract.test.ts"
+        "tax-inclusive upgrade quote with fixed website total; real HTTP response validation in membership-pricing-contract.test.ts",
+        "native: USD catalog / fixed CNY WeChat quote and one-off month, topup and upgrade checkout; authenticated confirmation; WeChatPurchasesTest and wechat-month-pass.test.ts"
       ]
     },
     {
@@ -1145,7 +1159,7 @@
       "source": "com/qingfeng/music/server/web/WebPageController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/\")",
-        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\"})",
+        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\",\"/newyork/artists\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
         "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/account/orders\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",

@@ -24,6 +24,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -153,37 +155,175 @@ class ImageModerationIntegrationTest {
         assertEquals(2, selection.assets().size());
     }
 
-    @Test void distributionSubmissionWaitsForTheExactUploadedCoverAndRetainsThePriorFile() throws Exception {
+    @Test void distributionCoverIsDurableAndDoesNotWaitForCloudReviewOrBlockSubmission() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            finished.countDown();
+            return result(Status.APPROVED);
+        });
         var track = track();
+        var paid = paid(track);
+        try {
+            var uploaded = images.uploadDistributionCover(distribution, track.owner(), paid.id(), paid.revision(), picture(Color.BLUE));
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertEquals(Status.PROCESSING, status(track.owner(), paid.id(), Kind.DISTRIBUTION_COVER));
+            byte[] stored = distribution.file(track.owner(), paid.id(), FileKind.COVER).bytes();
+            assertEquals(3000, ImageIO.read(new ByteArrayInputStream(stored)).getWidth());
+            assertArrayEquals(stored, images.preview(pending(track.owner(), Kind.DISTRIBUTION_COVER).id()).bytes());
+            var saved = distribution.save(track.owner(), paid.id(), uploaded.revision(), application("owned"));
+            var submitted = images.submitDistribution(distribution, track.owner(), paid.id(), saved.revision());
+            assertEquals(DistributionOrder.Review.SUBMITTED, submitted.review());
+            assertTrue(submitted.events().stream().anyMatch(event -> event.type().equals("COVER_REVIEW_REQUIRED")));
+            release.countDown();
+            awaitStatus(track.owner(), paid.id(), Status.APPROVED);
+            assertEquals(submitted.revision(), distribution.get(track.owner(), paid.id()).revision());
+            assertArrayEquals(stored, distribution.file(track.owner(), paid.id(), FileKind.COVER).bytes());
+        } finally { release.countDown(); finished.await(3, TimeUnit.SECONDS); }
+    }
+
+    @Test void unavailableCloudRetriesOnceAndPreservesTheCoverForManualReviewAfterSubmission() throws Exception {
+        when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenThrow(
+                new DomainException("IMAGE_REVIEW_UNAVAILABLE", "provider unavailable"));
+        var track = track();
+        var paid = paid(track);
+        var uploaded = images.uploadDistributionCover(distribution, track.owner(), paid.id(), paid.revision(), picture(Color.RED));
+        awaitStatus(track.owner(), paid.id(), Status.PENDING);
+        verify(gateway, times(2)).check(eq(Kind.DISTRIBUTION_COVER), any(), anyString());
+        var pending = pending(track.owner(), Kind.DISTRIBUTION_COVER);
+        assertTrue(pending.labels().contains("已转人工复核"));
+        byte[] candidate = images.preview(pending.id()).bytes();
+        assertArrayEquals(candidate, distribution.file(track.owner(), paid.id(), FileKind.COVER).bytes());
+        var saved = distribution.save(track.owner(), paid.id(), uploaded.revision(), application("owned"));
+        var submitted = images.submitDistribution(distribution, track.owner(), paid.id(), saved.revision());
+        images.decide(pending.id(), true, "operator", "");
+        assertEquals(Status.APPROVED, status(track.owner(), paid.id(), Kind.DISTRIBUTION_COVER));
+        assertEquals(submitted.revision(), distribution.get(track.owner(), paid.id()).revision());
+    }
+
+    @Test void aTransientCloudFailureRecoversWithoutAskingTheUserToUploadAgain() throws Exception {
+        when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString()))
+                .thenThrow(new DomainException("IMAGE_REVIEW_UNAVAILABLE", "temporary outage"))
+                .thenReturn(result(Status.APPROVED));
+        var track = track();
+        var paid = paid(track);
+        images.uploadDistributionCover(distribution, track.owner(), paid.id(), paid.revision(), picture(Color.BLUE));
+        awaitStatus(track.owner(), paid.id(), Status.APPROVED);
+        verify(gateway, times(2)).check(eq(Kind.DISTRIBUTION_COVER), any(), anyString());
+    }
+
+    @Test void aLateCloudResultCannotOverrideANewerUploadOrAManualDecision() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            finished.countDown();
+            return result(Status.APPROVED);
+        });
+        var track = track();
+        var paid = paid(track);
+        try {
+            var first = images.uploadDistributionCover(distribution, track.owner(), paid.id(), paid.revision(), picture(Color.RED));
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            var superseded = pending(track.owner(), Kind.DISTRIBUTION_COVER).id();
+            when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenReturn(result(Status.PENDING));
+            var second = images.uploadDistributionCover(distribution, track.owner(), paid.id(), first.revision(), picture(Color.BLUE));
+            awaitStatus(track.owner(), paid.id(), Status.PENDING);
+            assertCode("IMAGE_REVIEW_NOT_FOUND", () -> images.preview(superseded));
+            byte[] newer = distribution.file(track.owner(), paid.id(), FileKind.COVER).bytes();
+            var candidate = pending(track.owner(), Kind.DISTRIBUTION_COVER);
+            images.decide(candidate.id(), false, "operator", "reviewed");
+            release.countDown();
+            assertTrue(finished.await(3, TimeUnit.SECONDS));
+            awaitCoverChecks();
+            assertEquals("SUPERSEDED", jdbc.queryForObject("SELECT status FROM image_moderation WHERE id=?", String.class, superseded));
+            assertEquals(Status.REJECTED, status(track.owner(), paid.id(), Kind.DISTRIBUTION_COVER));
+            assertArrayEquals(newer, distribution.file(track.owner(), paid.id(), FileKind.COVER).bytes());
+            var saved = distribution.save(track.owner(), paid.id(), second.revision(), application("owned"));
+            assertCode("IMAGE_REVIEW_REJECTED", () -> images.submitDistribution(distribution, track.owner(), paid.id(), saved.revision()));
+            var skip = distribution.save(track.owner(), paid.id(), saved.revision(), application("operator"));
+            assertEquals(DistributionOrder.Review.SUBMITTED,
+                    images.submitDistribution(distribution, track.owner(), paid.id(), skip.revision()).review());
+        } finally { release.countDown(); finished.await(3, TimeUnit.SECONDS); }
+    }
+
+    @Test void interruptedReviewRemainsAvailableToStaffAndRecoversToManualOnTheNextVisit() throws Exception {
+        var track = track();
+        var paid = paid(track);
+        var id = UUID.randomUUID().toString();
+        var bytes = picture(Color.RED).getBytes();
+        jdbc.update("""
+                INSERT INTO image_moderation(id,creator_id,target_id,kind,status,target_version,media_type,image_bytes,created_at)
+                VALUES (?,?,?,'DISTRIBUTION_COVER','PROCESSING',1,'image/png',?,?)
+                """, id, track.owner(), paid.id(), bytes, java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(180)));
+        assertArrayEquals(bytes, images.preview(id).bytes());
+        assertTrue(images.pending(100).stream().anyMatch(review -> review.id().equals(id)));
+        assertEquals(Status.PENDING, status(track.owner(), paid.id(), Kind.DISTRIBUTION_COVER));
+        assertArrayEquals(bytes, images.preview(id).bytes());
+        images.decide(id, true, "operator", "restart recovery");
+        assertEquals(Status.APPROVED, status(track.owner(), paid.id(), Kind.DISTRIBUTION_COVER));
+        verifyNoInteractions(gateway);
+    }
+
+    @Test void manualDecisionWinsWhileAutomaticReviewIsStillRunning() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            finished.countDown();
+            return result(Status.APPROVED);
+        });
+        var track = track();
+        var paid = paid(track);
+        try {
+            images.uploadDistributionCover(distribution, track.owner(), paid.id(), paid.revision(), picture(Color.RED));
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            var candidate = pending(track.owner(), Kind.DISTRIBUTION_COVER);
+            images.decide(candidate.id(), false, "operator", "human decision");
+            release.countDown();
+            assertTrue(finished.await(3, TimeUnit.SECONDS));
+            awaitCoverChecks();
+            assertEquals(Status.REJECTED, status(track.owner(), paid.id(), Kind.DISTRIBUTION_COVER));
+            assertEquals("operator", jdbc.queryForObject("SELECT reviewed_by FROM image_moderation WHERE id=?", String.class, candidate.id()));
+        } finally { release.countDown(); finished.await(3, TimeUnit.SECONDS); }
+    }
+
+    private DistributionOrder paid(Track track) {
         jdbc.update("UPDATE media_asset SET origin='GENERATED' WHERE id=?", track.audio());
         var order = distribution.create(track.owner(), UUID.randomUUID().toString(), track.work(), track.audio(),
                 List.of("spotify"), DistributionService.TERMS, null);
-        var paid = distribution.simulatePayment(track.owner(), order.id());
-        var old = images.uploadDistributionCover(distribution, track.owner(), order.id(), paid.revision(), releasePicture(Color.BLUE));
-        byte[] oldCover = distribution.file(track.owner(), order.id(), FileKind.COVER).bytes();
-        var draft = new DistributionOrder.Draft("歌曲", "艺人", "zh", "pop", "作词", "作曲", false,
-                "", "填写人", "artist@example.com", "CN", "owned", "owned", "权利人", "权利人",
-                List.of("production"), DistributionService.AUTHORIZATION, "female", false, Map.of());
-        var saved = distribution.save(track.owner(), order.id(), old.revision(), draft);
-        when(gateway.check(eq(Kind.DISTRIBUTION_COVER), any(), anyString())).thenReturn(result(Status.PENDING));
-        var replacement = releasePicture(Color.RED);
-        assertCode("IMAGE_REVIEW_PENDING", () -> images.uploadDistributionCover(
-                distribution, track.owner(), order.id(), saved.revision(), replacement));
-        assertArrayEquals(oldCover, distribution.file(track.owner(), order.id(), FileKind.COVER).bytes());
-        assertCode("IMAGE_REVIEW_PENDING", () -> images.submitDistribution(distribution, track.owner(), order.id(), saved.revision()));
-        var pending = pending(track.owner(), Kind.DISTRIBUTION_COVER);
-        images.decide(pending.id(), false, "operator", "reject");
-        assertArrayEquals(oldCover, distribution.file(track.owner(), order.id(), FileKind.COVER).bytes());
+        return distribution.simulatePayment(track.owner(), order.id());
+    }
 
-        assertCode("IMAGE_REVIEW_PENDING", () -> images.uploadDistributionCover(
-                distribution, track.owner(), order.id(), saved.revision(), replacement));
-        pending = pending(track.owner(), Kind.DISTRIBUTION_COVER);
-        byte[] approved = images.preview(pending.id()).bytes();
-        images.decide(pending.id(), true, "operator", "");
-        var ready = distribution.get(track.owner(), order.id());
-        assertArrayEquals(approved, distribution.file(track.owner(), order.id(), FileKind.COVER).bytes());
-        assertEquals(DistributionOrder.Review.SUBMITTED,
-                images.submitDistribution(distribution, track.owner(), order.id(), ready.revision()).review());
+    private static DistributionOrder.Draft application(String coverRights) {
+        return new DistributionOrder.Draft("歌曲", "艺人", "zh", "pop", "作词", "作曲", false,
+                "", "填写人", "artist@example.com", "CN", "owned", coverRights, "权利人", "权利人",
+                List.of("production"), DistributionService.AUTHORIZATION, "female", false, Map.of());
+    }
+
+    private void awaitStatus(String owner, String order, Status expected) throws InterruptedException {
+        for (int tries = 0; tries < 100; tries++) {
+            if (status(owner, order, Kind.DISTRIBUTION_COVER) == expected) return;
+            Thread.sleep(25);
+        }
+        assertEquals(expected, status(owner, order, Kind.DISTRIBUTION_COVER));
+    }
+
+    private void awaitCoverChecks() throws InterruptedException {
+        var executor = (java.util.concurrent.ThreadPoolExecutor)
+                org.springframework.test.util.ReflectionTestUtils.getField(images, "coverChecks");
+        for (int tries = 0; tries < 120; tries++) {
+            if (executor.getActiveCount() == 0 && executor.getQueue().isEmpty()) return;
+            Thread.sleep(25);
+        }
+        fail("Background review did not finish");
     }
 
     private record Track(String owner, String work, String audio, String lyrics) {}
@@ -216,13 +356,6 @@ class ImageModerationIntegrationTest {
         var bytes = new ByteArrayOutputStream();
         ImageIO.write(image, "png", bytes);
         return new MockMultipartFile("file", "image.png", "image/png", bytes.toByteArray());
-    }
-
-    private static MockMultipartFile releasePicture(Color color) throws IOException {
-        var image = new BufferedImage(3000, 3000, BufferedImage.TYPE_INT_RGB);
-        var graphics = image.createGraphics(); graphics.setColor(color); graphics.fillRect(0, 0, 3000, 3000); graphics.dispose();
-        var bytes = new ByteArrayOutputStream(); ImageIO.write(image, "png", bytes); image.flush();
-        return new MockMultipartFile("file", "cover.png", "image/png", bytes.toByteArray());
     }
 
     private static void assertCode(String code, org.junit.jupiter.api.function.Executable action) {

@@ -28,16 +28,22 @@ final class MembershipBillsController {
         if(!installed("membership_period"))return new Page(List.of(),false);
         var queries=new ArrayList<String>();var args=new ArrayList<Object>();
         boolean stripe=installed("stripe_membership_payment"),paypal=installed("paypal_membership_payment");
+        boolean wechat=installed("wechat_payment_quote");
+        String paidRefund=stripe?(wechat?"COALESCE(f.refund_minor,w.refund_minor,0)":"COALESCE(f.refund_minor,0)"):(wechat?"COALESCE(w.refund_minor,0)":"0");
         queries.add("""
             SELECT p.invoice_ref id,CASE WHEN EXISTS(SELECT 1 FROM membership_period prior
               WHERE prior.owner_id=p.owner_id AND prior.subscription_ref=p.subscription_ref AND prior.starts_at<p.starts_at)
               THEN 'RENEWAL' ELSE 'SUBSCRIPTION' END kind,p.plan_code plan,p.price_minor amount,p.monthly_credits credits,
               p.currency,p.starts_at,p.ends_at,p.starts_at created_at,
             """+(stripe?"CASE WHEN f.review_required=TRUE THEN 'REVIEW' WHEN f.unfunded=TRUE THEN 'REFUNDED' WHEN f.refund_minor>0 THEN 'PARTIAL_REFUND' ":"CASE ")+
-            (paypal?"WHEN pp.unfunded=TRUE THEN 'REFUNDED' ":"")+(!stripe&&!paypal?"WHEN 1=0 THEN 'REVIEW' ":"")+"ELSE 'PAID' END state,"+(stripe?"COALESCE(f.refund_minor,0)":"0")+" refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag "+
+            (paypal?"WHEN pp.unfunded=TRUE THEN 'REFUNDED' ":"")+(wechat?"WHEN w.unfunded=TRUE THEN 'REFUNDED' WHEN w.review_required=TRUE THEN 'REVIEW' WHEN w.refund_minor>0 THEN 'PARTIAL_REFUND' ":"")+(!stripe&&!paypal?"WHEN 1=0 THEN 'REVIEW' ":"")+"ELSE 'PAID' END state,"+paidRefund+" refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag "+
             "FROM membership_period p "+(stripe?"LEFT JOIN stripe_membership_payment f ON f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id ":"")+
-            (paypal?"LEFT JOIN paypal_membership_payment pp ON pp.invoice_ref=p.invoice_ref AND pp.owner_id=p.owner_id ":"")+"WHERE p.owner_id=?");
+            (paypal?"LEFT JOIN paypal_membership_payment pp ON pp.invoice_ref=p.invoice_ref AND pp.owner_id=p.owner_id ":"")+
+            (wechat?"LEFT JOIN wechat_payment_quote w ON w.period_ref=p.invoice_ref AND w.owner_id=p.owner_id AND w.kind='MONTH' ":"")+"WHERE p.owner_id=?");
         args.add(owner);
+        if(wechat) {
+            queries.add("SELECT q.id,'UPGRADE' kind,q.plan_code plan,q.cny_minor amount,q.credits,'CNY' currency,q.starts_at,q.ends_at,q.created_at,CASE WHEN q.unfunded=TRUE THEN 'REFUNDED' WHEN q.review_required=TRUE THEN 'REVIEW' ELSE o.status END state,q.refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag FROM wechat_payment_quote q JOIN payment_order o ON o.id=q.order_id WHERE q.owner_id=? AND q.kind='UPGRADE'");args.add(owner);
+        }
         if(installed("stripe_membership_upgrade")) {
             boolean gross=Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->{try(var r=c.getMetaData().getColumns(c.getCatalog(),null,"stripe_membership_upgrade","total_minor")){return r.next();}}));
             boolean summary=column("stripe_membership_upgrade","review_required");

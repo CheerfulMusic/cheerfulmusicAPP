@@ -11,6 +11,7 @@ import BrandLogo from '../../shared/ui/BrandLogo.vue'
 import SiteFooter from './SiteFooter.vue'
 import NavIcon from '../../shared/ui/NavIcon.vue'
 import LanguageSwitcher from '../../shared/i18n/LanguageSwitcher.vue'
+import MobileCreditEntry from '../../shared/ui/MobileCreditEntry.vue'
 import RewardsMenu from '../../shared/ui/RewardsMenu.vue'
 import UserAccountMenu from '../../shared/ui/UserAccountMenu.vue'
 import { accountState, ensureAccountState, refreshAccountState } from '../../shared/identity/account-state'
@@ -22,11 +23,13 @@ import { distributionPublicEntry } from '../../modules/distribution/api'
 const route = useRoute(), player = usePlayer()
 const screen = window.matchMedia('(max-width: 1200px)')
 const mobile = ref(screen.matches), menuOpen = ref(false)
+const compactScreen = window.matchMedia('(max-width:760px)')
+const compactHeader = ref(compactScreen.matches)
 const menuButton = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
 const desktopNavigation = ref<HTMLElement>(), moreButton = ref<HTMLButtonElement>()
 const visibleNavigationCount = ref(Infinity), moreOpen = ref(false)
 const isDiscoverSong = computed(() => route.name === 'discover-song')
-const isMusicEvent = computed(() => route.name === 'music-event')
+const isMusicEvent = computed(() => route.name === 'music-event' || route.name === 'summit-artists')
 const publicListening = computed(() => route.name === 'gift' || route.name === 'artist-home' || route.name === 'discover' || isDiscoverSong.value || isMusicEvent.value)
 const isHome = computed(() => route.name === 'home')
 const homePath = computed(() => homePaths[locale.value])
@@ -97,6 +100,7 @@ const navigationTarget = (to: string) =>
   to === '/' || to.startsWith('/#') ? homePath.value + to.slice(1) : to
 function resize() {
   mobile.value = screen.matches
+  compactHeader.value = compactScreen.matches
   if (mobile.value) moreOpen.value = false
   else menuOpen.value = false
 }
@@ -147,6 +151,7 @@ function refreshAccount() {
 }
 function visibleAccount() { if (document.visibilityState === 'visible') refreshAccount() }
 onMounted(() => {
+  compactScreen.addEventListener('change', resize)
   screen.addEventListener('change', resize); document.addEventListener('keydown', onKey)
   document.addEventListener('pointerdown', dismissMore)
   // The account page owns its initial read after ensuring the creator session.
@@ -155,6 +160,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', visibleAccount)
 })
 onBeforeUnmount(() => {
+  compactScreen.removeEventListener('change', resize)
   screen.removeEventListener('change', resize); document.removeEventListener('keydown', onKey)
   document.removeEventListener('pointerdown', dismissMore)
   window.removeEventListener('qingfeng:identity-changed', refreshAccount)
@@ -180,17 +186,13 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </nav>
-        <nav v-if="route.name === 'discover'" class="discover-mobile-navigation" :aria-label="t('音乐广场')">
-          <RouterLink :to="{ path: discoverHref, hash: '#main-content' }" aria-current="page">{{ t('广场') }}</RouterLink>
-          <a href="#discover-artists">{{ t('歌手') }}</a>
-          <a class="discover-mobile-playlists" href="#discover-playlists">{{ t('歌单') }}</a>
-        </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
-          <LanguageSwitcher/>
+          <LanguageSwitcher v-if="!hasFullNavigation || !compactHeader"/>
           <RouterLink v-if="hasFullNavigation" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/><span class="navigation-label" data-zh="我的音乐" :data-en="english['我的音乐']"><span>{{ t('我的音乐') }}</span></span></RouterLink>
           <RouterLink v-if="hasFullNavigation" class="consumer-recharge" :class="{'is-active':isActive('/recharge')}" :aria-current="isActive('/recharge') ? 'page' : undefined" to="/recharge"><span class="navigation-label" data-zh="充值" data-en="Credits"><span>{{ locale === 'en' ? 'Credits' : '充值' }}</span></span></RouterLink>
-          <RewardsMenu v-if="hasFullNavigation"/>
+          <RewardsMenu v-if="hasFullNavigation && !compactHeader"/>
+          <MobileCreditEntry v-if="hasFullNavigation && compactHeader" :authenticated="authenticated" :balance="creditBalance"/>
           <UserAccountMenu v-if="hasFullNavigation" :navigation-open="menuOpen" @opened="menuOpen=false" />
           <RouterLink v-if="hasFullNavigation && authenticated && creditBalance !== null" class="consumer-credits" to="/recharge" :aria-label="`${t('可用积分')} ${creditBalance}`">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 14.2 8.8 20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3Z"/></svg>
@@ -199,11 +201,20 @@ onBeforeUnmount(() => {
           <button v-if="hasFullNavigation" ref="menuButton" class="mobile-menu-toggle" :aria-expanded="menuOpen" aria-controls="consumer-navigation" :aria-label="menuOpen?t('关闭导航'):t('更多')" @click="menuOpen=!menuOpen"><NavIcon name="menu"/><span class="navigation-label" data-zh="更多" data-en="More"><span>{{ t('更多') }}</span></span></button>
         </div>
       </div>
+      <nav v-if="route.name === 'discover'" class="discover-mobile-navigation" :aria-label="t('音乐广场')">
+        <RouterLink :to="{ path: discoverHref, hash: '#main-content' }" aria-current="page">{{ t('广场') }}</RouterLink>
+        <a href="#discover-artists">{{ t('歌手') }}</a>
+        <a class="discover-mobile-playlists" href="#discover-playlists">{{ t('歌单') }}</a>
+      </nav>
     </header>
     <template v-if="menuOpen && hasFullNavigation">
       <button class="navigation-backdrop" :aria-label="t('关闭导航')" @click="closeMenu"></button>
       <section id="consumer-navigation" ref="menu" class="consumer-mobile-menu" role="dialog" :aria-label="t('音乐网站导航')" aria-modal="true">
         <div class="consumer-menu-heading"><strong>{{ t('想从哪里开始？') }}</strong><button class="consumer-menu-close" :aria-label="t('关闭导航')" @click="closeMenu"><NavIcon name="close"/></button></div>
+        <RouterLink class="consumer-menu-wallet" to="/recharge" :aria-current="isActive('/recharge') ? 'page' : undefined">
+          <span><strong>{{ t('我的积分') }}</strong><small v-if="authenticated && creditBalance !== null">{{ t('可用积分') }} {{ creditBalance }}</small></span>
+          <span>{{ t('充值积分') }} →</span>
+        </RouterLink>
         <nav :aria-label="t('手机导航')">
           <RouterLink v-for="item in navigation" :key="item.to" :to="navigationTarget(item.to)" :class="{'is-active':isActive(item.to)}" :aria-current="isActive(item.to)?'page':undefined"><NavIcon :name="item.icon"/>{{ t(item.label) }}</RouterLink>
           <RouterLink to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/>{{ t('我的音乐') }}</RouterLink>
@@ -213,10 +224,11 @@ onBeforeUnmount(() => {
           </template>
           <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
         </nav>
-        <div v-if="route.name === 'discover'" class="discover-mobile-menu-actions"><LanguageSwitcher/><RewardsMenu/></div>
+        <div v-if="compactHeader" class="consumer-mobile-menu-actions">
+          <div class="consumer-menu-language"><span>{{ t('界面语言') }}</span><LanguageSwitcher/></div>
+          <RewardsMenu inline/>
+        </div>
         <RouterLink class="consumer-menu-create" to="/create">{{ t('去制作一首歌') }} <NavIcon name="arrow"/></RouterLink>
-        <p v-if="creditBalance !== null" class="consumer-menu-credits">{{ t('可用积分') }}：{{ creditBalance }}</p>
-        <RouterLink class="consumer-recovery-link" to="/recharge" :aria-current="isActive('/recharge') ? 'page' : undefined">{{ locale === 'en' ? 'Recharge credits' : '充值创作积分' }}</RouterLink>
       </section>
     </template>
     <div class="music-shell-body">
@@ -372,7 +384,7 @@ onBeforeUnmount(() => {
   .discover-mobile-navigation a { height: 59px; display: flex; align-items: center; white-space: nowrap; font-size: 14px; }
   .discover-mobile-navigation a[aria-current='page'] { color: #c63b2a; border-bottom: 2px solid #c63b2a; font-weight: 700; }
   .discover-shell:not(:has(#discover-playlists)) .discover-mobile-playlists { display: none; }
-  .discover-mobile-header .consumer-header-actions > :not(.mobile-menu-toggle) { display: none; }
+  .discover-mobile-header .consumer-header-actions > :not(.mobile-menu-toggle):not(.mobile-credit-entry):not(.user-account) { display: none; }
   .discover-mobile-header .consumer-header-actions .mobile-menu-toggle {
     width: 34px;
     min-height: 42px;
@@ -389,6 +401,36 @@ onBeforeUnmount(() => {
   .discover-song-shell :deep(.q-player) { min-height:0; gap:5px 10px; padding:8px 16px; }
   .discover-song-shell :deep(.q-player .q-player-volume) { display:none; }
   .discover-song-shell :deep(.q-player-navigation) { order:2; }
+}
+</style>
+
+<style scoped>
+.consumer-menu-wallet { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px; margin-bottom:12px; border:1px solid #f1c6b8; border-radius:14px; background:#fff3ec; color:#c53d26; }
+.consumer-menu-wallet > span:first-child { display:grid; gap:4px; min-width:0; }
+.consumer-menu-wallet strong { color:#382c30; font-size:15px; }
+.consumer-menu-wallet small { color:#7d6669; font-size:12px; overflow-wrap:anywhere; }
+.consumer-menu-wallet > span:last-child { flex:none; font-size:14px; font-weight:700; }
+.consumer-mobile-menu-actions { display:grid; gap:12px; margin:16px 0; padding:14px; border-block:1px solid var(--line); }
+.consumer-menu-language { display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--ink); font-size:14px; }
+@media(max-width:760px) {
+  .site-navigation-header { --site-header-height:64px; }
+  .site-navigation-header .consumer-header-inner { width:calc(100% - 32px); gap:4px; }
+  .site-navigation-header .consumer-brand :deep(.brand-logo) { --brand-lockup-width:min(31vw,132px); --brand-visible-width:var(--brand-lockup-width); }
+  .site-navigation-header .consumer-header-actions { gap:4px; margin-inline-start:auto; }
+  .site-navigation-header .consumer-my-music,.site-navigation-header .consumer-recharge,.site-navigation-header .consumer-credits { display:none; }
+  .site-navigation-header .mobile-menu-toggle { box-sizing:border-box; width:44px; height:44px; min-height:44px; padding:0; justify-content:center; border:1px solid var(--line); border-radius:50%; }
+  .site-navigation-header .mobile-menu-toggle .navigation-label { display:none; }
+  .site-navigation-header .consumer-header-actions :deep(.account-trigger),.site-navigation-header .consumer-header-actions :deep(.account-login) { box-sizing:border-box; width:44px; min-width:44px; min-height:44px; height:44px; padding:0; border:0; background:transparent; justify-content:center; }
+  .site-navigation-header .consumer-header-actions :deep(.account-trigger-name),.site-navigation-header .consumer-header-actions :deep(.account-chevron),.site-navigation-header .consumer-header-actions :deep(.account-login-label) { display:none; }
+  .site-navigation-header .consumer-header-actions :deep(.account-trigger-avatar) { width:32px; height:32px; }
+  .site-navigation-header .consumer-header-actions :deep(.account-login-icon) { display:block; width:22px; height:22px; color:var(--accent-text); }
+  .discover-mobile-header .discover-mobile-navigation { width:calc(100% - 32px); height:40px; margin:0 auto; gap:24px; justify-content:flex-start; }
+  .discover-mobile-header .discover-mobile-navigation a { height:39px; }
+  .discover-mobile-header + .navigation-backdrop + .consumer-mobile-menu { top:112px; }
+}
+@media(max-width:360px) {
+  .site-navigation-header .consumer-header-inner { width:calc(100% - 24px); }
+  .site-navigation-header .consumer-brand :deep(.brand-logo) { --brand-lockup-width:84px; --brand-visible-width:var(--brand-lockup-width); }
 }
 </style>
 

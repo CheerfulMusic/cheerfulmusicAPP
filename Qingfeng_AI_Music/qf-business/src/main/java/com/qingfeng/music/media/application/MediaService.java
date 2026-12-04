@@ -165,8 +165,11 @@ public class MediaService implements MediaApi, SharedMediaAccess, GeneratedAudio
     }
     public Selection selection(String owner,String work){works.get(owner,work);var value=repository.selection(work);return new Selection(value.assetId(),value.version(),value.assetId()==null?null:find(work,value.assetId()).asset());}
     public Selection select(String owner,String work,String asset,long version){
-        works.requireAdjustmentAccess(owner,work);
-        works.get(owner,work);find(work,asset);if(!repository.select(work,asset,version))throw new DomainException("AUDIO_SELECTION_CONFLICT","当前歌曲版本已改变，请刷新后再选择。");return selection(owner,work);}
+        var target=get(owner,work,asset);
+        if (!"GENERATED".equals(target.origin()) || target.sectionEdit()) works.requireAdjustmentAccess(owner,work);
+        if (!repository.select(work,asset,version)) throw new DomainException("AUDIO_SELECTION_CONFLICT","当前歌曲版本已改变，请刷新后再选择。");
+        return selection(owner,work);
+    }
     public void keepOriginal(String owner,String work,String asset){works.get(owner,work);find(work,asset);repository.keepOriginal(work,asset);}
     public Content open(String owner,String work,String id){works.get(owner,work);return content(work,id);}
     @Override public Content openForSnapshot(String owner, String work, String id) {

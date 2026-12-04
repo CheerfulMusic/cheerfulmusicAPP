@@ -197,7 +197,7 @@ class StripeWalletPaymentServiceTest {
         var duplicate=due(order,"checkout.session.async_payment_succeeded");assertTrue(service.processNextEvent());
         assertEquals("PAID",stored(order).get("status"));verify(ledger,times(1)).credit(owner.id(),35L,"payment:"+order);
         verify(ledger,times(2)).bindPayment("STRIPE",MERCHANT,"sandbox",owner.id(),order,sessions.get(sessionId(order)).path("payment_intent").asString(),"CNY");
-        verify(inbox).completeOwned(eq(one),eq(owner.id()),any(),anyString());verify(inbox).completeOwned(eq(duplicate),eq(owner.id()),any(),anyString());verify(inbox,never()).retry(any());
+        verify(inbox).completeOwned(eq(one),eq(owner.id()),any(),anyString());verify(inbox).completeOwned(eq(duplicate),eq(owner.id()),any(),anyString());verify(inbox,never()).retry(any(),any(RuntimeException.class));
         var view=service.order(owner,order);assertEquals("CNY",view.get("currency"));assertEquals(new BigDecimal("29.90"),view.get("amount"));assertEquals("wechat_pay",view.get("paymentMethod"));
     }
 
@@ -220,7 +220,7 @@ class StripeWalletPaymentServiceTest {
             var owner=owner();String order=order(service.create(owner,"starter-CNY-wechat_pay","wechat_pay"));String id=sessionId(order);
             String currency=mismatch.equals("currency")?"USD":"CNY",remoteOrder=mismatch.equals("order")?UUID.randomUUID().toString():order;BigDecimal amount=mismatch.equals("amount")?new BigDecimal("0.01"):new BigDecimal("68.80");
             sessions.put(id,session(id,remoteOrder,amount,currency,"wechat_pay","complete","paid"));
-            var delivery=due(order,"checkout.session.async_payment_succeeded");assertTrue(service.processNextEvent());verify(inbox).retry(delivery);assertEquals("PENDING",stored(order).get("status"));
+            var delivery=due(order,"checkout.session.async_payment_succeeded");assertTrue(service.processNextEvent());verify(inbox).retry(eq(delivery),any(RuntimeException.class));assertEquals("PENDING",stored(order).get("status"));
         }
         verifyNoInteractions(ledger);
     }

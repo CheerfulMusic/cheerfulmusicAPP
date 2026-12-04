@@ -29,6 +29,7 @@ const ALLOWED = new Set<string>(ANALYTICS_EVENTS)
 // 浏览器禁用存储时的进程内兜底，避免每次调用都生成新访客、也保证开关仍然生效。
 let memoryVid = '', memorySid = ''
 let memoryDecision: boolean | null = null
+let memoryOnlyDecision = false
 // 当前页面的路径在进入时就固定下来：离开事件必须算在「离开的那一页」上，
 // 不能等到路由切换后再从 location 取，那时已经是新页面的地址了。
 let pageEnteredAt = 0, pageVisibleMs = 0, currentRoute = '', currentPath = '', leaveReported = true
@@ -96,6 +97,19 @@ export function sanitizeReferrer(referrer: string): string {
 //   '0' 已同意 → 允许采集
 //   '1' 已拒绝 → 不采集
 // memoryDecision 仅在存储不可用时作为内存兜底，初始为 null（即未决定 = 不采集）。
+export function analyticsDecision(): boolean | null {
+  if (memoryOnlyDecision) return memoryDecision
+  try {
+    const value = localStorage.getItem(OPT_OUT_KEY)
+    return value === '0' ? true : value === '1' ? false : null
+  } catch { return memoryDecision }
+}
+
+export function syncAnalyticsStorage(): void {
+  memoryOnlyDecision = false
+  memoryDecision = null
+}
+
 export function analyticsEnabled(): boolean {
   // 浏览器级 DNT 永远最高优先级：用户已全局拒绝跟踪，任何业务同意都不覆盖。
   try {
@@ -103,11 +117,7 @@ export function analyticsEnabled(): boolean {
     if (nav.doNotTrack === '1') return false
     if ((globalThis as unknown as { doNotTrack?: string }).doNotTrack === '1') return false
   } catch { return false }
-  const stored = local(OPT_OUT_KEY)
-  if (stored === '1') return false
-  if (stored === '0') return true
-  if (memoryDecision !== null) return memoryDecision
-  return false
+  return analyticsDecision() === true
 }
 
 /**
@@ -117,7 +127,7 @@ export function analyticsEnabled(): boolean {
 export function setAnalyticsEnabled(value: boolean): void {
   const wasEnabled = analyticsEnabled()
   memoryDecision = value
-  setLocal(OPT_OUT_KEY, value ? '0' : '1')
+  memoryOnlyDecision = !setLocal(OPT_OUT_KEY, value ? '0' : '1')
   if (!value) {
     leaveReported = true
     pageEnteredAt = pageVisibleMs = 0

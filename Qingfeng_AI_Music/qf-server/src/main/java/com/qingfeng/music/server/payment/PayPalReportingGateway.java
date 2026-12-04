@@ -18,6 +18,7 @@ final class PayPalReportingGateway {
     static final class Unavailable extends RuntimeException {
         private final String code;
         Unavailable(String code) { super(code); this.code=code; }
+        Unavailable(String code,Throwable cause) { super(code,cause); this.code=code; }
         String code() { return code; }
     }
     private final String merchant;
@@ -87,7 +88,7 @@ final class PayPalReportingGateway {
     private JsonNode read(String path) {
         try{return get.apply(path);}
         catch(PayPalCheckoutGateway.ProviderHttpException failed) {
-            throw new Unavailable(failed.status==401||failed.status==403?"REPORTING_PERMISSION_REQUIRED":"REPORTING_PROVIDER_UNAVAILABLE");
+            throw new Unavailable(failed.status==401||failed.status==403?"REPORTING_PERMISSION_REQUIRED":"REPORTING_PROVIDER_UNAVAILABLE",failed);
         }
     }
     private static String encode(String value){return URLEncoder.encode(value,StandardCharsets.UTF_8);}

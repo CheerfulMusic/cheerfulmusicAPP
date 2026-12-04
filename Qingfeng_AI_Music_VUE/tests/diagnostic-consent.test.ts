@@ -1,10 +1,39 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearDiagnosticToken, diagnosticToken, setDiagnosticToken } from '../src/shared/analytics/diagnostic-consent'
+import { acceptDiagnostics, diagnosticAccepted, clearDiagnosticToken, diagnosticToken, setDiagnosticToken } from '../src/shared/analytics/diagnostic-consent'
 import { setAnalyticsEnabled } from '../src/shared/analytics/track'
-import { requestJson, uploadForm } from '../src/shared/http/api-client'
+import { requestJson, resetCreatorSession, uploadForm } from '../src/shared/http/api-client'
 
-afterEach(() => { clearDiagnosticToken(); vi.unstubAllGlobals() })
+afterEach(() => { clearDiagnosticToken(); vi.unstubAllGlobals(); vi.useRealTimers() })
 describe('separate diagnostic consent', () => {
+  it('remembers a page-only choice independently of service availability, without authorizing requests', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('localStorage', { getItem: () => '0' })
+    vi.stubGlobal('navigator', { doNotTrack: '0' })
+    acceptDiagnostics()
+    expect(diagnosticAccepted()).toBe(true)
+    expect(diagnosticToken()).toBe('')
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000)
+    expect(diagnosticAccepted()).toBe(false)
+    expect(diagnosticToken()).toBe('')
+  })
+  it('expires a page grant after 24 hours without silently renewing it', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('localStorage', { getItem: () => '0' })
+    vi.stubGlobal('navigator', { doNotTrack: '0' })
+    setDiagnosticToken('temporary-grant')
+    expect(diagnosticToken()).toBe('temporary-grant')
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 1)
+    expect(diagnosticToken()).toBe('temporary-grant')
+    vi.advanceTimersByTime(1)
+    expect(diagnosticToken()).toBe('')
+  })
+  it('never carries a diagnostic grant to another account session', () => {
+    vi.stubGlobal('localStorage', { getItem: () => '0' })
+    vi.stubGlobal('navigator', { doNotTrack: '0' })
+    setDiagnosticToken('old-account-grant')
+    resetCreatorSession()
+    expect(diagnosticToken()).toBe('')
+  })
   it('keeps creator grants and creation confirmation out of scoped administrator requests', async () => {
     const data = new Map<string, string>()
     vi.stubGlobal('localStorage', { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value) })

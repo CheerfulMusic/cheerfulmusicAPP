@@ -13,7 +13,7 @@ it('patched formatter dependencies preserve glob input and EditorConfig matching
   writeFileSync(join(dir,'sample.html'),'<div><div>text</div></div>')
   const cli=fileURLToPath(new URL('../node_modules/js-beautify/js/bin/html-beautify.js',import.meta.url))
   const output=execFileSync(process.execPath,[cli,'--file',join(dir,'*.html').replace(/\\/g,'/'),'--editorconfig'],{cwd:dir,encoding:'utf8',timeout:10000})
-  expect(output).toContain('beautified sample.html')
+  expect(output).toMatch(/beautified (?:.*[/\\])?sample\.html(?:\r?\n|$)/)
   expect(readFileSync(join(dir,'sample.html'),'utf8').replace(/\r\n/g,'\n')).toContain('\n   <div>text</div>')
  }finally{rmSync(dir,{recursive:true,force:true})}
 },15000) // The child process itself has a 10s deadline; allow setup and cleanup around it.

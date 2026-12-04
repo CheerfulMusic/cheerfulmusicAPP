@@ -40,7 +40,7 @@ def validate(policy):
     assert len(protected) == len(policy['protected_tables'])
     for name in ordinary | protected | {policy['role']}:
         assert re.fullmatch(r'[a-z][a-z0-9_]+', name)
-    sensitive = ('credit_', 'p0_', 'payment_', 'membership_', 'stripe_membership_', 'stripe_checkout_', 'paypal_membership_',
+    sensitive = ('credit_', 'p0_', 'payment_', 'membership_', 'stripe_membership_', 'stripe_checkout_', 'paypal_membership_', 'wechat_payment_',
                  'ops_access_', 'ops_staff', 'ops_user_entitlement_', 'summit_reward',
                  'distribution_payment', 'distribution_refund', 'distribution_channel_refund',
                  'distribution_review_audit')

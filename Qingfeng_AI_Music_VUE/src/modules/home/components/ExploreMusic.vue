@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,ref,nextTick,onMounted,watch} from 'vue'
+import {computed,inject,ref,nextTick,onMounted,watch} from 'vue'
 import {t,locale,discoverHref} from '../../../shared/i18n'
 import {previewFilters} from '../model/tracks'
 import {usePreviewPlaylists,filterPlaylists} from '../model/playlists'
@@ -9,6 +9,7 @@ import { editorialPreviewTrack } from '../model/editorial-tracks'
 import { loadHouseRecommendations } from '../model/published-recommendations'
 import { discoverInspirationPlaylists, inspirationGenres } from '../model/inspiration-genres'
 import { getDiscoverShelves, type DiscoverShelves } from '../../artist/api/artist'
+import { inviteAdmissionKey } from '../../beta-access/admission'
 import { readInviteStatus } from '../../beta-access/api'
 import { captureRef, editorialCapture, editorialPublicationReporter } from '../../../shared/http/editorial-capture'
 import PlaylistCard from './PlaylistCard.vue'
@@ -25,7 +26,9 @@ const playlistsExpanded = ref(false)
 const placements=ref<EditorialPage>({})
 const discoverPlacements=ref<EditorialPage>({})
 const discoverShelves=ref<DiscoverShelves>()
-const discoverAdmitted=ref(false)
+const gateAdmission = inject(inviteAdmissionKey, null)
+const standaloneAdmission = ref(false)
+const discoverAdmitted = gateAdmission ?? standaloneAdmission
 const playlists=computed(() => originalPlaylists.value.flatMap(playlist => {
   const slot = placements.value['home.trending.' + playlist.id]
   if (!slot) return [playlist]
@@ -70,7 +73,7 @@ onMounted(async()=>{
   if(report){await report();return}
   void loadEditorialPage('discover').then(value=>{discoverPlacements.value=value})
   void getDiscoverShelves().then(value=>{discoverShelves.value=value}).catch(()=>{})
-  void readInviteStatus().then(value=>{discoverAdmitted.value=value.admitted}).catch(()=>{})
+  if (!gateAdmission) void readInviteStatus().then(value=>{standaloneAdmission.value=value.admitted}).catch(()=>{})
   const capture = editorialCapture('home')
   const [available, , houseReady] = await Promise.all([loadEditorialPage('home'), loadHotSongs(),
     capture?.key === 'home.trending.electronic' ? loadHouseRecommendations() : Promise.resolve(true)])
