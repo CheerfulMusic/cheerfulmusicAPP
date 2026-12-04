@@ -387,6 +387,47 @@ class BoundedCreationAdmissionTest {
         transactions.executeWithoutResult(tx->legacy.reserve(owner,work,"legacy",Kind.MUSIC));
         assertEquals(95,ledger.balance(owner));assertEquals(1,debits());
     }
+    @Test void strictAllowanceShowsTheHeldSlotAcrossTheExactQuickToMusicHandoff() {
+        String owner=owner();var flow=candidate(owner,work(owner));var budget=budget(1,2);
+        seedQuick(flow,"SUBMITTING_MUSIC",null,null);
+        assertEquals(1,budget.allowance(owner,Kind.MUSIC).active());
+        String task=submit(budget,owner,flow.workId(),flow.musicKey());
+        assertNull(quick.find(flow.workId(),flow.id()).orElseThrow().taskId());
+        assertEquals(1,budget.allowance(owner,Kind.MUSIC).active(),"the same flow must not occupy both stages");
+        db.update("UPDATE generation_task SET status='SUCCEEDED' WHERE id=?",task);
+        assertEquals(0,budget.allowance(owner,Kind.MUSIC).active());
+        assertEquals(95,ledger.balance(owner));assertEquals(1,debits());assertEquals(1,reservations());
+    }
+    @ParameterizedTest @ValueSource(strings={"quick-unknown","quick-lyrics-unknown","music-unknown","music-checking-closed"})
+    void strictAllowanceKeepsUnknownSlotsEvenWhenTheirWorkIsDeleted(String state) {
+        String owner=owner(),work=work(owner);
+        switch(state) {
+            case "quick-unknown" -> seedQuick(candidate(owner,work),"SUBMISSION_UNKNOWN",null,null);
+            case "quick-lyrics-unknown" -> seedQuick(candidate(owner,work),"FAILED","LYRICS_SUBMISSION_UNKNOWN",null);
+            case "music-unknown" -> seedTask(work,UUID.randomUUID().toString(),"SUBMISSION_UNKNOWN",null,null);
+            case "music-checking-closed" -> seedTask(work,UUID.randomUUID().toString(),"FAILED",null,"CHECKING_CLOSED");
+            default -> throw new AssertionError(state);
+        }
+        db.update("UPDATE music_work SET deleted_at=CURRENT_TIMESTAMP WHERE id=?",work);
+        assertEquals(1,budget(1,2).allowance(owner,Kind.MUSIC).active());
+        assertEquals(100,ledger.balance(owner));assertEquals(0,debits());
+    }
+    @Test void legacyAllowanceStillCountsOnlyItsOriginalGenerationStates() {
+        String owner=owner(),work=work(owner);seedQuick(candidate(owner,work),"WRITING",null,null);
+        var legacy=new JdbcUsageBudget(db,transactions,Map.of(Kind.MUSIC,new JdbcUsageBudget.Limits(-1,-1,1,2)),Clock.systemUTC(),ZoneOffset.UTC);
+        assertEquals(0,legacy.allowance(owner,Kind.MUSIC).active());
+        seedTask(work,UUID.randomUUID().toString(),"RUNNING","supplier",null);
+        assertEquals(1,legacy.allowance(owner,Kind.MUSIC).active());
+    }
+    @Test void anotherUsageKindDoesNotAcquireQuicksMusicSlotInItsAllowance() {
+        String owner=owner(),work=work(owner);seedQuick(candidate(owner,work),"WRITING",null,null);
+        db.execute("CREATE TABLE cover_edit_task(work_id VARCHAR(64),status VARCHAR(32))");
+        var limits=new JdbcUsageBudget.Limits(-1,-1,1,2);
+        var budget=new JdbcUsageBudget(db,transactions,Map.of(Kind.MUSIC,limits,Kind.COVER,limits),Clock.systemUTC(),ZoneOffset.UTC).withStrictMusicAdmission(true);
+        assertEquals(0,budget.allowance(owner,Kind.COVER).active());
+        db.update("INSERT INTO cover_edit_task VALUES(?,'RUNNING')",work);
+        assertEquals(1,budget.allowance(owner,Kind.COVER).active());assertEquals(1,budget.allowance(owner,Kind.MUSIC).active());
+    }
     @Test void productionQuoteAndQuickServicePathUsesBoundedTransactionsAndReturnsTheOriginalFlow() {
         var quotes=new CreationQuotes(db,manager,works,ledger,pricing,mock(LyricFreeAllowance.class),mock(DailyQuota.class),new ObjectMapper());
         var generation=mock(GenerationApi.class);

@@ -195,7 +195,8 @@ public final class JdbcUsageBudget implements UsageBudget {
     public Allowance allowance(String owner, Kind kind) {
         var day=LocalDate.now(clock.withZone(zone));var cap=limits.get(kind);
         int used=count("SELECT COUNT(*) FROM model_usage_reservation WHERE kind=? AND usage_day=? AND owner_id=?",kind.name(),java.sql.Date.valueOf(day),owner);
-        return new Allowance(cap.dailyPerCreator(),cap.dailyPerCreator()<0?-1:Math.max(0,cap.dailyPerCreator()-used),cap.concurrentPerCreator(),active(kind,owner),day.plusDays(1).atStartOfDay(zone).toInstant(),cap.dailyPerCreator()<0,cap.concurrentPerCreator()<0);
+        int ownerActive=active(kind,owner)+(strictMusicAdmission && kind==Kind.MUSIC?quickPending(owner,null,null):0);
+        return new Allowance(cap.dailyPerCreator(),cap.dailyPerCreator()<0?-1:Math.max(0,cap.dailyPerCreator()-used),cap.concurrentPerCreator(),ownerActive,day.plusDays(1).atStartOfDay(zone).toInstant(),cap.dailyPerCreator()<0,cap.concurrentPerCreator()<0);
     }
     public boolean cancelMusic(String work,String key,java.util.function.BooleanSupplier cancel){
         return Boolean.TRUE.equals(transactions.execute(tx->{
