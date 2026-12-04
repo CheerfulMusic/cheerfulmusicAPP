@@ -5,6 +5,7 @@ import { orderLink, paymentIssueLabels, paymentMethodName } from './model'
 import type { DistributionFinance, OperationsClient, Payment, PaymentIssue } from './model'
 import DistributionFinancePanel from './DistributionFinancePanel.vue'
 import MembershipFinancePanel from './MembershipFinancePanel.vue'
+import MembershipRecoveryPanel from './MembershipRecoveryPanel.vue'
 
 const props = defineProps<{
   client: OperationsClient; orderId?: string; initialIssue?: PaymentIssue | ''; canReview: boolean; distributionAcceptance?: boolean
@@ -103,6 +104,8 @@ onMounted(() => void load(0, props.orderId))
     </template>
   </section>
   <MembershipFinancePanel v-if="purpose === 'membership' && client.membershipFinance"
+    :client="client.membershipFinance" @expired="emit('expired')" />
+  <MembershipRecoveryPanel v-if="purpose === 'membership' && canReview && client.membershipFinance?.recovery && client.membershipFinance?.recover"
     :client="client.membershipFinance" @expired="emit('expired')" />
   <section v-if="detail && purpose !== 'membership'" class="panel summary">
     <div class="panel-head"><h2>支付详情</h2><button class="plain" @click="detail = undefined">关闭</button></div>

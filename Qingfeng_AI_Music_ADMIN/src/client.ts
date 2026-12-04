@@ -2,7 +2,7 @@ import { publicSongMediaUrl } from './model'
 import { sessionExpiredEvent } from './session-activity'
 import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
 import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
-import type { MembershipFinancePage, MembershipFinanceReview } from './model'
+import type { MembershipFinancePage, MembershipFinanceReview, MembershipRecoveryCase } from './model'
 import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, PendingTextReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, SongUploadProgress, Track, Version } from './model'
 
 export class RequestError extends Error {
@@ -231,6 +231,8 @@ export function serverClient(): OperationsClient {
       confirm: (id, refundId, receiptId, simulate) => call<DistributionFinance>(refundRequest(id, refundId) + '/receipt', 'PUT', { receiptId, simulate }),
     },
     membershipFinance: {
+      recovery: (kind, page) => call<{items: MembershipRecoveryCase[]; hasMore: boolean}>(membershipReviews + '/recovery?' + new URLSearchParams({kind,page:String(page)})),
+      recover: body => call<void>(membershipReviews + '/recovery', 'PUT', body),
       list: (page, reviewed) => call<MembershipFinancePage>(membershipReviews + '?' + new URLSearchParams({
         page: String(page), reviewed: String(reviewed),
       })),

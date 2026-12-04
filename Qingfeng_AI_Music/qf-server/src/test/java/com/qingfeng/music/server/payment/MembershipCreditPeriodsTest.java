@@ -28,6 +28,25 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MembershipCreditPeriodsTest {
+    @Test void financialSweepFindsAMissedRefundEvenAfterTheSubscriptionIsClosed() {
+        new StripeMembershipScenario(db,ledger).missedRefundIsFoundBySweep();
+    }
+    @Test void membershipBillsAreOwnerScopedAndIncludeVerifiedPeriodsAndUpgradeAmounts() {
+        periods.open("a",period);
+        var other=new Period("other-invoice","other-subscription","premium",period.start(),period.end(),700,4990,"USD");
+        periods.open("b",other);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),new ClassPathResource("db/migration/V79__membership_recovery.sql")).execute(db.getDataSource());
+        db.update("INSERT INTO stripe_membership_upgrade(id,owner_id,merchant,environment,attempt_id,subscription_id,customer_id,item_id,period_ref,starts_at,ends_at,from_plan,from_price,from_minor,from_credits,to_plan,to_price,to_minor,to_credits,state,total_minor) VALUES('upgrade','a','acct','sandbox','attempt','sub','cus','si',?,?,?,?,?,?,?,?,?,?,?,'PAID',1920)",
+            period.invoice(),Timestamp.from(period.start()),Timestamp.from(period.end()),"basic","price_basic",990,100,"standard","price_standard",2590,300);
+        var controller=new MembershipBillsController(db);
+        assertEquals(401,assertThrows(ResponseStatusException.class,()->controller.list(null,0)).getStatusCode().value());
+        var own=controller.list(new CreatorPrincipal("a"),0);
+        assertEquals(2,own.items().size());
+        assertTrue(own.items().stream().noneMatch(b->b.id().equals("other-invoice")));
+        var upgrade=own.items().stream().filter(b->b.kind().equals("UPGRADE")).findFirst().orElseThrow();
+        assertEquals(1920,upgrade.amountMinor());assertEquals(200,upgrade.credits());assertEquals(period.end(),upgrade.endsAt());
+        assertEquals(1,controller.list(new CreatorPrincipal("b"),0).items().size());
+    }
     @Test void taxedMembershipKeepsItsPaidPeriodAfterCancellationAndRefundsTheActualCharge() {
         new StripeMembershipScenario(db,ledger).taxedPaymentRetainsPaidBenefitsAfterStoppingRenewalAndRefundsUseTheGrossAmount();
     }

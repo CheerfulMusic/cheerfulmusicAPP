@@ -182,6 +182,7 @@
     "summit_reward_campaign",
     "summit_reward_code",
     "summit_reward_staff_limit",
-    "text_moderation"
+    "text_moderation",
+    "membership_recovery_review"
   ]
 }

@@ -48,6 +48,7 @@ beforeEach(() => {
     }
     if (path === 'app/stripe/catalog') return reply({ enabled: true, packages: [pack] })
     if (path === 'app/stripe/membership') return reply({ available: false, plans: [] })
+    if (path.startsWith('app/membership/bills?')) return reply({items:[],hasMore:false})
     if (path === 'app/paypal/catalog') return reply({ enabled: paypalEnabled, packages: paypalEnabled ? [pack] : [] })
     if (path === 'app/payments/catalog') return reply({ enabled: false, packages: [] })
     if (path === 'app/paypal/sdk-config') return reply({ enabled: false, clientId: '', environment: 'production' })

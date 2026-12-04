@@ -424,6 +424,16 @@ final class StripeMembershipScenario {
         assertEquals(100,ledger.balance("a"));
     }
 
+    void missedRefundIsFoundBySweep() {
+        var service=service();service.create(new CreatorPrincipal("a"),"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();assertEquals(100,ledger.balance("a"));
+        db.update("UPDATE stripe_membership_checkout SET active_owner=NULL,status='canceled',cancel_at_end=TRUE");
+        refunds.add(refund("re_missed",990));
+        service.reconcileDue(i->fail("The invoice is already bound"));
+        assertEquals(0,ledger.balance("a"));assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+        assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
+    }
+
     void signedFinancialCallbacks(boolean disputeEvent, boolean expired) throws Exception {
         db.execute("CREATE TABLE payment_webhook_inbox(provider VARCHAR(24),merchant_scope VARCHAR(128) DEFAULT 'LEGACY_UNKNOWN',env_scope VARCHAR(16) DEFAULT 'LEGACY_UNKNOWN',event_id VARCHAR(128),event_type VARCHAR(96),payload VARCHAR(30000),payload_hash VARCHAR(64),status VARCHAR(24),attempts INT,next_attempt_at TIMESTAMP,created_at TIMESTAMP,updated_at TIMESTAMP,lease_token VARCHAR(36),lease_until TIMESTAMP,last_error VARCHAR(128),PRIMARY KEY(provider,merchant_scope,env_scope,event_id))");
         db.execute("CREATE TABLE payment_inbox_attempt(id VARCHAR(36) PRIMARY KEY,provider VARCHAR(24),merchant_scope VARCHAR(128),env_scope VARCHAR(16),event_id VARCHAR(128),attempt INT,result VARCHAR(24),evidence_id VARCHAR(512),created_at TIMESTAMP)");
