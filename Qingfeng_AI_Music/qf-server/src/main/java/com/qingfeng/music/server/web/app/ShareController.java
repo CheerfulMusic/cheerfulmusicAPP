@@ -24,6 +24,7 @@ import jakarta.validation.constraints.Size;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController @Profile({"mysql","test"})
 @RequestMapping("/api/app/works/{work}/shares")
@@ -73,6 +74,19 @@ public class ShareController {
  @PostMapping("/{asset}/video")
  public SongShareVideos.Status createVideo(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
          @PathVariable String asset, @Valid @RequestBody VideoRequest request) {
+     return submitVideo(creator, work, asset, request, null);
+ }
+
+ @PostMapping("/{asset}/video/card")
+ public SongShareVideos.Status createCardVideo(@AuthenticationPrincipal CreatorPrincipal creator,
+         @PathVariable String work, @PathVariable String asset, @RequestParam int startMillis,
+         @RequestPart("card") MultipartFile card) {
+     if (startMillis < 0 || startMillis > 3_600_000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+     return submitVideo(creator, work, asset, new VideoRequest(startMillis, false), card);
+ }
+
+ private SongShareVideos.Status submitVideo(CreatorPrincipal creator, String work, String asset,
+         VideoRequest request, MultipartFile image) {
      boolean full = Boolean.TRUE.equals(request.full());
      if (full) {
          youtubePublisher();
@@ -82,8 +96,16 @@ public class ShareController {
      var share = latestShare(creator.id(), work, asset);
      var card = share.status().card();
      if (card == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-     return videos.submit(creator.id(), work, mediaAsset,
-             new SongShareVideos.Song(card.title(), card.creator(), share.cover(), card.songId(), card.shortCode()), request.startMillis(), full);
+     var song = new SongShareVideos.Song(card.title(), card.creator(), share.cover(), card.songId(), card.shortCode());
+     if (image == null) return videos.submit(creator.id(), work, mediaAsset, song, request.startMillis(), full);
+     if (!"image/png".equals(image.getContentType()) || image.isEmpty() || image.getSize() > 9 * 1024 * 1024) {
+         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a PNG share card");
+     }
+     try {
+         return videos.submitCard(creator.id(), work, mediaAsset, song, request.startMillis(), image.getBytes());
+     } catch (IOException invalidImage) {
+         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid PNG share card");
+     }
  }
 
  @GetMapping("/{asset}/video/{video}")

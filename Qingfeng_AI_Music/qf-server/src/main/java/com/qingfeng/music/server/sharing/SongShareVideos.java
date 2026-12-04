@@ -65,12 +65,21 @@ public final class SongShareVideos {
         return submit(owner, work, asset, song, startMillis, false);
     }
 
-    public synchronized Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis, boolean full) {
+    public Status submit(String owner, String work, MediaApi.Asset asset, Song song, int startMillis, boolean full) {
+        return submit(owner, work, asset, song, startMillis, full, null);
+    }
+
+    public Status submitCard(String owner, String work, MediaApi.Asset asset, Song song, int startMillis, byte[] png) throws IOException {
+        SongShareVideoRenderer.checkCard(png);
+        return submit(owner, work, asset, song, startMillis, false, png);
+    }
+
+    private synchronized Status submit(String owner, String work, MediaApi.Asset asset, Song song,
+                                       int startMillis, boolean full, byte[] png) {
         var title = display(song.title(), 100, "Cheerful Music");
         var artist = display(song.artist(), 100, "Cheerful Music");
-        String shareUrl = full ? null : listeningUrl(song);
-        var id = full ? hash("youtube-full-v1", asset.sha256(), title, artist, song.cover(), "0")
-                : hash(TEMPLATE, asset.sha256(), title, artist, song.cover(), Integer.toString(startMillis), shareUrl);
+        String shareUrl = full || png != null ? null : listeningUrl(song);
+        var id = videoId(asset, song, title, artist, startMillis, full, png, shareUrl);
         var key = key(owner, work, asset.id(), id);
 
         var cutoff = Instant.now().minus(RETAIN_JOB);
@@ -82,12 +91,21 @@ public final class SongShareVideos {
         var job = new Job();
         jobs.put(key, job);
         try {
-            executor.execute(() -> render(job, key, owner, work, asset.id(), song, title, artist, shareUrl, startMillis, full));
+            executor.execute(() -> render(job, key, owner, work, asset.id(), song, title, artist, shareUrl, startMillis, full, png));
         } catch (RejectedExecutionException queueFull) {
             jobs.remove(key, job);
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Share video queue is full");
         }
         return new Status(id, job.state.name());
+    }
+
+    private static String videoId(MediaApi.Asset asset, Song song, String title, String artist, int startMillis,
+                                  boolean full, byte[] png, String shareUrl) {
+        if (full) return hash("youtube-full-v1", asset.sha256(), title, artist, song.cover(), "0");
+        String start = Integer.toString(startMillis);
+        if (png != null) return hash("share-card-video-v1", asset.sha256(), title, artist, start,
+                HexFormat.of().formatHex(sha256().digest(png)));
+        return hash(TEMPLATE, asset.sha256(), title, artist, song.cover(), start, shareUrl);
     }
 
     private String listeningUrl(Song song) {
@@ -109,15 +127,18 @@ public final class SongShareVideos {
     }
 
     private void render(Job job, String key, String owner, String work, String asset, Song song,
-                        String title, String artist, String shareUrl, int startMillis, boolean full) {
+                        String title, String artist, String shareUrl, int startMillis, boolean full, byte[] png) {
         Path directory = null;
         try {
             if (!store.ready(key)) {
                 directory = store.temporary();
                 // The local main-database profile does not mount the live media volume.
                 var audio = publicMedia == null ? media.open(owner, work, asset) : publicMedia.audio(song.publicId(), directory);
-                var artwork = artwork(work, song, directory);
-                renderer.render(directory, audio, artwork, title, artist, shareUrl, startMillis, full);
+                if (png == null) {
+                    renderer.render(directory, audio, artwork(work, song, directory), title, artist, shareUrl, startMillis, full);
+                } else {
+                    renderer.renderCard(directory, audio, png, title, artist, startMillis);
+                }
                 store.save(key, directory.resolve("video.mp4"), directory.resolve("audio.m4a"));
             }
             job.state = State.READY;
@@ -169,13 +190,17 @@ public final class SongShareVideos {
     }
 
     private static String hash(String... fields) {
+        var digest = sha256();
+        for (String field : fields) {
+            if (field != null) digest.update(field.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static MessageDigest sha256() {
         try {
-            var digest = MessageDigest.getInstance("SHA-256");
-            for (String field : fields) {
-                if (field != null) digest.update(field.getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) 0);
-            }
-            return HexFormat.of().formatHex(digest.digest());
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException unavailable) {
             throw new IllegalStateException(unavailable);
         }

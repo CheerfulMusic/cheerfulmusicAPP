@@ -16,6 +16,7 @@ import java.awt.font.LineBreakMeasurer;
 import java.awt.font.TextAttribute;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 
 final class SongShareVideoRenderer {
     static final int SECONDS = 15;
@@ -39,6 +41,48 @@ final class SongShareVideoRenderer {
 
     void render(Path directory, Content audio, Content cover, String title, String artist, String shareUrl, int startMillis, boolean full)
             throws IOException, InterruptedException {
+        copyAudio(directory, audio);
+        BufferedImage artwork = null;
+        if (cover != null) {
+            try (var content = cover.source().open()) {
+                artwork = ImageIO.read(content);
+            }
+        }
+        if (full) {
+            horizontalFrame(directory.resolve("cover.png"), artwork, title, artist);
+            renderFull(directory);
+            return;
+        }
+        frame(directory.resolve("cover.png"), artwork, title, artist, shareUrl);
+        renderExcerpt(directory, title, artist, startMillis);
+    }
+
+    void renderCard(Path directory, Content audio, byte[] png, String title, String artist, int startMillis)
+            throws IOException, InterruptedException {
+        var card = readCard(png, true);
+        ImageIO.write(card, "png", directory.resolve("cover.png").toFile());
+        copyAudio(directory, audio);
+        renderExcerpt(directory, title, artist, startMillis);
+    }
+
+    static void checkCard(byte[] png) throws IOException {
+        readCard(png, false);
+    }
+
+    private static BufferedImage readCard(byte[] png, boolean decode) throws IOException {
+        var reader = ImageIO.getImageReadersByFormatName("png").next();
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(png))) {
+            reader.setInput(input, true, true);
+            if (reader.getWidth(0) != WIDTH || reader.getHeight(0) != HEIGHT) {
+                throw new IOException("Invalid share card dimensions");
+            }
+            return decode ? reader.read(0) : null;
+        } finally {
+            reader.dispose();
+        }
+    }
+
+    private static void copyAudio(Path directory, Content audio) throws IOException {
         if (audio.size() <= 0 || audio.size() > MAX_AUDIO_BYTES) throw new IOException("Audio exceeds share rendering limits");
         Path source = directory.resolve("source-audio");
         try (var input = audio.source().open(); var output = Files.newOutputStream(source)) {
@@ -52,23 +96,19 @@ final class SongShareVideoRenderer {
             }
             if (input.read() != -1) throw new IOException("Audio changed during rendering");
         }
-        BufferedImage artwork = null;
-        if (cover != null) {
-            try (var content = cover.source().open()) {
-                artwork = ImageIO.read(content);
-            }
-        }
-        if (full) {
-            horizontalFrame(directory.resolve("cover.png"), artwork, title, artist);
-            run(directory, 90, "-loop", "1", "-framerate", "2", "-protocol_whitelist", "file", "-i", "cover.png",
+    }
+
+    private void renderFull(Path directory) throws IOException, InterruptedException {
+        run(directory, 90, "-loop", "1", "-framerate", "2", "-protocol_whitelist", "file", "-i", "cover.png",
                     "-protocol_whitelist", "file", "-i", "source-audio", "-map", "0:v:0", "-map", "1:a:0",
                     "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage,zerolatency",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
                     "-shortest", "-movflags", "+faststart", "video.mp4");
-            exportAudio(directory);
-            return;
-        }
-        frame(directory.resolve("cover.png"), artwork, title, artist, shareUrl);
+        exportAudio(directory);
+    }
+
+    private void renderExcerpt(Path directory, String title, String artist, int startMillis)
+            throws IOException, InterruptedException {
         String start = java.math.BigDecimal.valueOf(startMillis, 3).toPlainString();
         run(directory, "-ss", start, "-protocol_whitelist", "file", "-i", "source-audio", "-map", "0:a:0", "-t", Integer.toString(SECONDS),
                 "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "excerpt.wav");

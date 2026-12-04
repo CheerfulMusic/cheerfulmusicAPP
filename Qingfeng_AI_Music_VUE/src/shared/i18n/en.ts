@@ -3078,6 +3078,7 @@ export const english: Record<string, string> = {
   "请用手机系统浏览器打开此页面，再分享到 YouTube。": "Open this page in your phone’s browser to share to YouTube.",
   "在系统分享菜单中选择 YouTube。": "Choose YouTube from the share menu.",
   "也可以保存视频，再打开 YouTube 选择该视频上传。": "You can also save the video, then select it for upload in YouTube.",
+  "暂时无法生成分享图卡，请重试。": "Could not create the share card. Please try again.",
   "正在准备分享用的视频文件…": "Preparing the video file for sharing…",
   "正在检查 YouTube 频道…": "Checking your YouTube channel…",
   "暂时无法读取 YouTube 频道，请重试。": "Could not load your YouTube channel. Please try again.",

@@ -86,6 +86,7 @@ const shareClient = platform.kind === 'web'
   : platform.kind
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
 const desktopYoutube = platform.kind === 'web' && !mobileYoutube
+const fullYoutubeVideo = computed(() => desktopYoutube && videoTarget.value === 'youtube' && !!youtubeConnection.value?.enabled)
 const videoVisible = computed(() => videoMode.value || videoTarget.value === 'instagram'
   || (videoTarget.value === 'youtube' && (mobileYoutube || (desktopYoutube && !insideWechat && !youtubeLoading.value))))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
@@ -107,7 +108,7 @@ function channelHref(channel: (typeof channelRoutes.value)[number]) {
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
 const prepareMobileVideo = mobileYoutube && hasSystemShare && typeof navigator.canShare === 'function'
-const mobileShareVideoPreparing = computed(() => prepareMobileVideo && (videoComposer.value?.preparingShare ?? true))
+const mobileShareVideoPreparing = computed(() => prepareMobileVideo && !cardFailed.value && (videoComposer.value?.preparingShare ?? true))
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
@@ -867,12 +868,19 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
           </a>
         </p>
-        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track" id="share-video-composer"
-          :hidden="!videoVisible" :mobile-youtube="mobileYoutube"
-          :key="song.songId + (videoTarget === 'youtube' && youtubeConnection?.enabled ? ':youtube' : '')" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
+        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track && (shareCard || fullYoutubeVideo)" id="share-video-composer"
+          :hidden="!videoVisible" :mobile-youtube="mobileYoutube" :card="shareCard?.image"
+          :key="JSON.stringify([workId, asset.id, shareLink, fullYoutubeVideo])" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
           :youtube-account="youtubeConnection" :youtube-resume="youtubeResume"
           :instagram-href="instagramHref" @youtube-disconnected="clearYoutubeConnection" />
+        <div v-else-if="videoVisible" class="destination-guide" role="status">
+          <template v-if="cardFailed">
+            <p>{{ t('暂时无法生成分享图卡，请重试。') }}</p>
+            <button type="button" class="international-secondary" @click="makeShareCard">{{ t('重试') }}</button>
+          </template>
+          <p v-else>{{ t('正在准备分享用的视频文件…') }}</p>
+        </div>
         <div v-if="videoVisible && videoTarget === 'instagram'" class="destination-guide">
           <button type="button" class="international-secondary" @click="openInstagramStoryImage">
             {{ t('分享快拍图片') }}
