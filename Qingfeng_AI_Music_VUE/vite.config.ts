@@ -49,6 +49,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     base: '/',
     resolve: { alias: { '/brand/song-poster.js': posterModule, '/brand/wechat-self-card.js': wechatCardModule } },
     build: {
+      manifest: true,
       rolldownOptions: {
         input: { index: fileURLToPath(new URL('./index.html', import.meta.url)), 'song-poster': posterModule, 'wechat-self-card': wechatCardModule },
         preserveEntrySignatures: 'exports-only',

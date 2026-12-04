@@ -211,7 +211,7 @@ onBeforeUnmount(() => {
             <RouterLink to="/account" :class="{'is-active':route.name==='identity'}"><NavIcon name="account-settings"/>{{ t('账号管理') }}</RouterLink>
             <RouterLink to="/account/orders" :class="{'is-active':route.name==='account-orders'}"><NavIcon name="orders"/>{{ t('我的订单') }}</RouterLink>
           </template>
-          <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
+          <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; menuButton?.focus(); showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
         </nav>
         <div v-if="route.name === 'discover'" class="discover-mobile-menu-actions"><LanguageSwitcher/><RewardsMenu/></div>
         <RouterLink class="consumer-menu-create" to="/create">{{ t('去制作一首歌') }} <NavIcon name="arrow"/></RouterLink>

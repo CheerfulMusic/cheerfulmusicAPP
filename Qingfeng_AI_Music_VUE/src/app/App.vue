@@ -9,7 +9,7 @@ import { platform } from '../platform'
 import WebLayout from './layouts/PremiumWebLayout.vue'
 import AppLayout from './layouts/AppLayout.vue'
 import WelcomeModal from '../modules/identity/components/WelcomeModal.vue'
-import LoginModal from '../modules/identity/components/LoginModal.vue'
+import LazyLoginModal from '../modules/identity/components/LazyLoginModal.vue'
 import GuestListeningDialog from '../shared/player/GuestListeningDialog.vue'
 import BetaAccessGate from '../modules/beta-access/BetaAccessGate.vue'
 import QuickCompletionNotice from '../modules/studio/components/QuickCompletionNotice.vue'
@@ -44,7 +44,7 @@ const publicPreview = computed(() => platform.kind === 'web' && route.name === '
         <KeepAlive :include="route.name === 'discover' || discoverSong ? 'DiscoverPage' : []"><component :is="Component" /></KeepAlive>
       </RouterView>
     </component>
-    <LoginModal />
+    <LazyLoginModal />
     <GuestListeningDialog />
     <template v-if="!community"><WelcomeModal /><QuickCompletionNotice /></template>
   </BetaAccessGate>

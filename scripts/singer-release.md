@@ -30,6 +30,18 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 在三个角色的窗口清单同时登记 `candidateJar` 和本节下方的回退项。在每台机器的 `/data/qf-release-staging/<候选 SHA>/activate/<api 或 worker>/<文件名>` 准备候选 drop-in 及适用的 Nginx 配置，文件所有者、权限和摘要须符合该角色的部署要求。API 的站点根路径应指向先期校验完成的独立目录。`switch-api-a`、`switch-worker-b`、`switch-api-b` 和三个回退切换阶段均由入口内建执行，其他节点阶段采用经过校验的窗口脚本。切换前验证摘流、原快照、候选及兼容配置和制品；切换后核对服务持有的 JAR，再由相应验收阶段复核实际路由与角色就绪状态。
 
+## 首访与登录资源缓存检查
+
+前端构建自动生成 `.vite/manifest.json`，随站点进入 JAR。发布入口在取得生产锁和执行任何节点操作前，遍历现代浏览器入口、中英文首页共用页面、发现页及按需登录组件的静态 JS/CSS 依赖，检查文件确实存在，并与 ESA 的精确缓存名单和成功响应头名单同时比较。其他按需路由及 legacy 资源不在本项新增检查范围。
+
+窗口目录必须提供 `esa-cache-snapshot.json`，在独立评审的 `plan.json` 中登记 `esaCacheSnapshotSha256`。快照结构为 `{"siteId":192562614474880,"observedAt":"<UTC ISO 时间>","listSiteFunctions":<ListSiteFunctions 完整响应>}`；必须完整取得单页配置、距检查时间不超过 30 分钟。由现有受控云凭据入口实时导出，禁止手填通过材料。可提前独立检查：
+
+```sh
+python3 scripts/entry_cache.py --jar "$PKG/app.jar" --esa-snapshot "$WINDOW/esa-cache-snapshot.json"
+```
+
+检查只读，不自动修改云配置；缺文件、缺名单、规则被禁用或放宽、状态码缓存或优先级改变都会阻止部署并列出原因。新增文件须先在两台源站暂存并核对实际字节，再按既有精确名单流程更新缓存规则、重新导出并评审快照。检查配置快照不能代替发布后的公网文件哈希、响应头、命中与错误状态码验收。旧资源及可回退名单继续保留。
+
 ## 暂停与停止条件
 
 ```sh

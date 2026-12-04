@@ -11,6 +11,7 @@ import sys
 
 from release_gate import verify_contract
 from release_mutex import git, owner, release, window
+from entry_cache import verify as verify_entry_cache
 
 
 # A/B route changes use the existing guarded US ALB controller. Node packets are
@@ -52,6 +53,12 @@ TARGETS = {
 def checked_file(path, expected):
     if not re.fullmatch('[0-9a-f]{64}', expected) or digest(path) != expected:
         raise ValueError('Release input digest mismatch: ' + path.name)
+
+
+def check_entry_cache(pkg, folder, plan):
+    snapshot = folder / 'esa-cache-snapshot.json'
+    checked_file(snapshot, plan['esaCacheSnapshotSha256'])
+    return verify_entry_cache(pkg / 'app.jar', json.loads(snapshot.read_text()))
 
 
 def packets(folder, action, phase, plan):
@@ -171,6 +178,8 @@ def run(args):
     if plan.get('jarSha256') != contract['jarSha256']:
         raise ValueError('Plan JAR differs from this package')
     folder = args.plan.resolve().parent
+    if args.action == 'deploy':
+        print(json.dumps(check_entry_cache(pkg, folder, plan)), flush=True)
     if args.action in ('deploy', 'rollback'):
         verify_rollback_proof(folder, plan)
     # Reject missing, stale or partial packets before a lock or any production operation.
@@ -186,7 +195,7 @@ def run(args):
     repo = args.repo.resolve(strict=True)
     if git(repo, 'rev-parse', commit + '^{commit}') != commit:
         raise ValueError('Candidate unavailable in operator repository')
-    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py'):
+    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py', 'entry_cache.py'):
         script = Path(__file__).with_name(name)
         expected = git(repo, 'rev-parse', commit + ':scripts/' + name)
         if git(repo, 'hash-object', '--path=scripts/' + name, str(script)) != expected:
