@@ -62,6 +62,9 @@ final class MembershipBillsController {
                 (pp?"c.state":"c.status")+" state,0 refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag FROM "+table+" c WHERE c.owner_id=? AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=c.owner_id AND p.subscription_ref=CONCAT("+(pp?"'paypal:',":"")+"c.merchant,':',c.environment,':',c.subscription_id))"+
                 (!pp&&installed("stripe_membership_invoice")?" AND NOT EXISTS(SELECT 1 FROM stripe_membership_invoice f WHERE f.owner_id=c.owner_id AND f.subscription_id=c.subscription_id AND f.merchant=c.merchant AND f.environment=c.environment)":""));args.add(owner);
         }
+        if(Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->
+                Set.of("MySQL","MariaDB").contains(c.getMetaData().getDatabaseProductName()))))
+            queries.replaceAll(MembershipBillsController::mysqlBillQuery);
         String sql="SELECT * FROM ("+String.join(" UNION ALL ",queries)+") bills ORDER BY created_at DESC,id LIMIT ? OFFSET ?";
         org.springframework.jdbc.core.RowMapper<Bill> mapper=(r,n)->{
             String state=r.getString("state");if("VOID".equals(state))state="CLOSED";
@@ -107,6 +110,23 @@ final class MembershipBillsController {
             case "pending" -> !refund&&!closed&&!"PAID".equals(state);
             default -> true;
         };
+    }
+    /** Old/new production tables may have different utf8mb4 collations. Normalize only this read, never stored data. */
+    static String mysqlBillQuery(String sql) {
+        String column="[a-zA-Z_][a-zA-Z0-9_]*\\.(?:invoice_ref|owner_id|subscription_ref|subscription_id|order_id|period_ref|id)";
+        sql=sql.replaceAll("\\b("+column+")\\s*=\\s*("+column+")\\b",
+                "($1 COLLATE utf8mb4_unicode_ci)=($2 COLLATE utf8mb4_unicode_ci)");
+        sql=sql.replaceAll("\\b("+column+")\\s*=\\s*(CONCAT\\([^()]+\\))",
+                "($1 COLLATE utf8mb4_unicode_ci)=($2 COLLATE utf8mb4_unicode_ci)");
+        // Explicit aliases preserve the mapper contract; owner_id=? predicates retain their native indexed comparison.
+        return "SELECT CONVERT(normalized.id USING utf8mb4) COLLATE utf8mb4_unicode_ci id,"
+                +"CONVERT(normalized.kind USING utf8mb4) COLLATE utf8mb4_unicode_ci kind,"
+                +"CONVERT(normalized.plan USING utf8mb4) COLLATE utf8mb4_unicode_ci plan,normalized.amount,normalized.credits,"
+                +"CONVERT(normalized.currency USING utf8mb4) COLLATE utf8mb4_unicode_ci currency,"
+                +"normalized.starts_at,normalized.ends_at,normalized.created_at,"
+                +"CONVERT(normalized.state USING utf8mb4) COLLATE utf8mb4_unicode_ci state,normalized.refund_minor,"
+                +"CONVERT(normalized.financial_evidence USING utf8mb4) COLLATE utf8mb4_unicode_ci financial_evidence,"
+                +"normalized.review_flag,normalized.unfunded_flag FROM ("+sql+") normalized";
     }
     private boolean installed(String table){return MembershipChannelReservations.installed(db,table);}
     private boolean column(String table,String name){return Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->{try(var r=c.getMetaData().getColumns(c.getCatalog(),null,table,name)){return r.next();}}));}
