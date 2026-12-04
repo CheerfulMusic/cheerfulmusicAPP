@@ -14,11 +14,10 @@ import { internationalShareChannels, internationalAppShareRoute, internationalSh
 import { usePlayer } from '../../../shared/player/store'
 import PublicSongStory from './PublicSongStory.vue'
 import ShareVideoComposer from './ShareVideoComposer.vue'
-import { youtubeAccount, type YoutubeAccount } from '../api/youtube'
 import WechatSelfCard from './WechatSelfCard.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 
-const props = defineProps<{ open: boolean; workId: string; revision: Revision | null; asset: AudioAsset | null; coverId?: string | null; workTitle?: string; loadError?: string; youtubeResume?: string }>()
+const props = defineProps<{ open: boolean; workId: string; revision: Revision | null; asset: AudioAsset | null; coverId?: string | null; workTitle?: string; loadError?: string }>()
 const emit = defineEmits<{ created: []; revoked: []; close: []; retry: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const fallbackOpen = ref(false)
@@ -48,10 +47,6 @@ const xPlayerLink = computed(() => {
 function localizedSongLink(address: string) {
   return english.value && address ? address + '?lang=en' : address
 }
-const youtubeConnection = ref<YoutubeAccount>()
-const youtubeLoading = ref(false), youtubeError = ref(false)
-const youtubeDirectUpload = ref(false)
-let youtubeRequest = 0
 const youtubeOpen = ref(false), youtubeInput = ref<HTMLInputElement>()
 const youtubeCopyStatus = ref<'copied' | 'manual'>()
 const brandLogo = '/brand/logo-symbol.svg'
@@ -81,8 +76,6 @@ const shareClient = platform.kind === 'web'
   : platform.kind
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
 const desktopWeb = platform.kind === 'web' && !mobileYoutube
-const fullYoutubeVideo = computed(() => desktopWeb && videoTarget.value === 'youtube'
-  && youtubeDirectUpload.value && !!youtubeConnection.value?.enabled)
 const videoVisible = computed(() => videoMode.value || videoTarget.value === 'instagram'
   || (videoTarget.value === 'youtube' && (mobileYoutube || desktopWeb)))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
@@ -95,7 +88,7 @@ const webFallback = computed(() => channelRoutes.value.find(channel => channel.i
 const instagramHref = computed(() => channelRoutes.value.find(channel => channel.id === 'instagram')?.href)
 const desktopUploadHref = computed(() => {
   if (!desktopWeb) return
-  if (videoTarget.value === 'youtube' && !fullYoutubeVideo.value) return youtubeUploadUrl
+  if (videoTarget.value === 'youtube') return youtubeUploadUrl
   if (videoTarget.value === 'instagram') return instagramHref.value
 })
 const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') === 'client'
@@ -198,7 +191,6 @@ function clearDestination() {
   handoffMessage.value = ''
   manualAddressVisible.value = false
   youtubeOpen.value = false
-  youtubeDirectUpload.value = false
   youtubeCopyStatus.value = undefined
   fallbackChannel.value = undefined
 }
@@ -300,40 +292,6 @@ watch([() => props.open, context], async ([open]) => {
   }
   await prepareOpenedShare()
 }, { immediate: true, flush: 'sync' })
-async function loadYoutubeAccount() {
-  if (!props.open || !desktopWeb || insideWechat || youtubeLoading.value) return
-  const request = ++youtubeRequest
-  youtubeLoading.value = true
-  youtubeError.value = false
-  try {
-    const account = await youtubeAccount()
-    if (request === youtubeRequest && props.open) youtubeConnection.value = account
-  } catch (error) {
-    if (request !== youtubeRequest) return
-    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 404)
-      youtubeConnection.value = { enabled: false, channelId: null, channelTitle: null }
-    else youtubeError.value = true
-  } finally {
-    if (request === youtubeRequest) youtubeLoading.value = false
-  }
-}
-watch(() => props.open, (open, _, onCleanup) => {
-  ++youtubeRequest
-  youtubeConnection.value = undefined
-  youtubeLoading.value = false
-  youtubeError.value = false
-  onCleanup(() => { ++youtubeRequest })
-  if (open) void loadYoutubeAccount()
-}, { immediate: true })
-watch([() => props.open, () => props.youtubeResume, youtubeConnection, song], ([open, resume, account, card]) => {
-  if (!open || !resume || !account?.enabled || !card || videoMode.value) return
-  openVideoMode()
-  videoTarget.value = 'youtube'
-  youtubeDirectUpload.value = true
-})
-function clearYoutubeConnection() {
-  youtubeConnection.value = { enabled: true, channelId: null, channelTitle: null }
-}
 function closeDialog() {
   const element = dialog.value
   if (!element?.hasAttribute('open')) return
@@ -481,7 +439,6 @@ function toggleVideoMode() {
   if (videoVisible.value) {
     videoMode.value = false
     videoTarget.value = undefined
-    youtubeDirectUpload.value = false
   } else openVideoMode()
 }
 function openInstagramStoryImage() {
@@ -515,14 +472,6 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
     videoTarget.value = channel.id
     // Use the original tap when the preloaded file is ready.
     if (!videoComposer.value?.send(channel.id)) void nextTick(() => videoComposer.value?.focusControls())
-    return
-  }
-  if (channel.id === 'youtube' && youtubeConnection.value?.enabled) {
-    event.preventDefault()
-    if (!videoMode.value) openVideoMode()
-    else clearDestination()
-    videoTarget.value = 'youtube'
-    void nextTick(() => videoComposer.value?.focusControls())
     return
   }
   clearDestination()
@@ -690,7 +639,7 @@ function revoke(all: boolean) {
     },
   })
 }
-onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clearPoster(); clearShareCard(); closeDialog() })
+onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearShareCard(); closeDialog() })
 </script>
 
 <template>
@@ -833,14 +782,13 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
           </a>
         </p>
-        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track && (shareCard || fullYoutubeVideo)" id="share-video-composer"
+        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track && shareCard" id="share-video-composer"
           :hidden="!videoVisible" :mobile-youtube="mobileYoutube" :card="shareCard?.image"
-          :key="JSON.stringify([workId, asset.id, shareLink, fullYoutubeVideo, !!desktopUploadHref])"
+          :key="JSON.stringify([workId, asset.id, shareLink, !!desktopUploadHref])"
           ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
-          :youtube-account="fullYoutubeVideo ? youtubeConnection : undefined" :youtube-resume="youtubeResume"
           :desktop-upload-href="desktopUploadHref"
-          :instagram-href="instagramHref" @youtube-disconnected="clearYoutubeConnection" />
+          :instagram-href="instagramHref" />
         <div v-else-if="videoVisible" class="destination-guide" role="status">
           <template v-if="cardFailed">
             <p>{{ t('暂时无法生成分享图卡，请重试。') }}</p>
@@ -855,15 +803,6 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
         </div>
         <button v-if="canUseMobileShareSheet && !wechatGuideOpen" class="wechat-qr-entry"
           type="button" :disabled="sharing" @click="showWechatGuide(true)">{{ t('微信扫码发送歌曲卡片') }}</button>
-        <div v-if="desktopWeb && videoTarget === 'youtube' && !fullYoutubeVideo && (youtubeConnection?.enabled || youtubeError)"
-          class="destination-guide youtube-share-guide" aria-live="polite">
-          <button v-if="youtubeConnection?.enabled" type="button" class="international-secondary"
-            @click="youtubeDirectUpload = true">{{ t('站内上传完整歌曲视频') }}</button>
-          <template v-else-if="youtubeError">
-            <p role="status">{{ t('暂时无法读取 YouTube 频道，请重试。') }}</p>
-            <button type="button" class="international-secondary" @click="loadYoutubeAccount">{{ t('重试') }}</button>
-          </template>
-        </div>
         <div v-if="youtubeOpen && !desktopWeb"
           class="destination-guide youtube-upload-fallback">
           <div>
@@ -1008,7 +947,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
 .wechat-qr-details summary { min-height: 44px; padding-block: 10px; box-sizing: border-box; cursor: pointer; }
 .wechat-qr-details img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; }
 .youtube-share-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
-.youtube-share-guide input, .poster-customization input, .poster-customization select {
+.poster-customization input, .poster-customization select {
   box-sizing: border-box;
   display: block;
   width: 100%;
@@ -1024,7 +963,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
 .poster-customization { margin-bottom: .75rem; }
 @media (max-width: 560px) {
   .song-share-dialog, .song-share-dialog.dialog-fallback[open] { top: auto; right: 0; bottom: 0; left: 0; margin: 0 auto; }
-  .youtube-share-guide input, .poster-customization input, .poster-customization select { font-size: 16px; }
+  .poster-customization input, .poster-customization select { font-size: 16px; }
 }
 </style>
 

@@ -365,10 +365,9 @@ describe('share panel state and poster lifecycle', () => {
     expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
   })
-  it.each(['zh-CN', 'en'] as const)('prepares desktop Shorts before resolving optional direct upload in %s', async language => {
+  it.each(['zh-CN', 'en'] as const)('prepares desktop Shorts without checking or exposing direct upload in %s', async language => {
     setLocale(language)
-    let resolve!: (account: { enabled: boolean; channelId: null; channelTitle: null }) => void
-    mocks.youtubeAccount.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    mocks.youtubeAccount.mockResolvedValue({ enabled: true, channelId: 'channel', channelTitle: 'Channel' })
     mocks.get.mockResolvedValue(active())
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     mount(); await flush()
@@ -378,15 +377,9 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
     expect(document.querySelector('#share-video-composer')?.textContent).toContain('9:16')
     expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).not.toBeNull()
-    resolve({ enabled: true, channelId: null, channelTitle: null })
-    await flush()
-    expect(mocks.createVideo).toHaveBeenCalledTimes(1)
-    button(language === 'en' ? 'Upload the full song to YouTube' : '站内上传完整歌曲视频').click()
-    await flush()
-    expect(button(language === 'en' ? 'Connect YouTube channel' : '连接 YouTube 频道')).toBeDefined()
-    expect(mocks.createVideo).toHaveBeenLastCalledWith('work-a', 'audio-a', 0, true)
-    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).toBeNull()
-    expect(document.querySelector('input[type="file"]')).toBeNull()
+    expect(mocks.youtubeAccount).not.toHaveBeenCalled()
+    expect(button(language === 'en' ? 'Upload the full song to YouTube' : '站内上传完整歌曲视频')).toBeUndefined()
+    expect(document.querySelector('.youtube-upload-controls')).toBeNull()
   })
   it.each([
     { destination: 'youtube', label: '下载 Shorts 视频', uploader: 'https://www.youtube.com/upload' },
@@ -397,7 +390,6 @@ describe('share panel state and poster lifecycle', () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { userAgent: 'X11; Linux x86_64', share, canShare: () => true, clipboard: { writeText } })
     vi.stubGlobal('fetch', fetch)
-    mocks.youtubeAccount.mockRejectedValueOnce({ status: 404 })
     mocks.get.mockResolvedValue(active())
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     mount(); await flush()
@@ -417,33 +409,6 @@ describe('share panel state and poster lifecycle', () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith(shareLink()?.value)
     expect(share).not.toHaveBeenCalled()
     expect(fetch).not.toHaveBeenCalled()
-  })
-  it('retries a failed channel check in the selected YouTube workflow', async () => {
-    mocks.youtubeAccount.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ enabled: true, channelId: null, channelTitle: null })
-    mocks.get.mockResolvedValue(active())
-    mount(); await flush()
-    clickChannel('youtube'); await flush()
-    const guide = document.querySelector('.youtube-share-guide')!
-    expect(guide.textContent).toContain('暂时无法读取 YouTube 频道')
-    guide.querySelector('button')!.click()
-    await flush()
-    expect(button('站内上传完整歌曲视频')).toBeDefined()
-    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
-  })
-  it('ignores a previous channel response after close and reopen', async () => {
-    let resolve!: (account: { enabled: boolean; channelId: null; channelTitle: null }) => void
-    mocks.youtubeAccount.mockImplementationOnce(() => new Promise(done => { resolve = done }))
-      .mockResolvedValueOnce({ enabled: false })
-    mocks.get.mockResolvedValue(active())
-    mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
-    const props = mount(); await flush()
-    props.open = false; await flush()
-    props.open = true; await flush()
-    clickChannel('youtube'); await flush()
-    resolve({ enabled: true, channelId: null, channelTitle: null }); await flush()
-    expect(document.querySelector('.youtube-share-guide')).toBeNull()
-    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
-    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).not.toBeNull()
   })
   it.each(['iPhone', 'Android'])('hands the prepared MP4 to the system picker on the original %s tap and allows retry after cancellation', async userAgent => {
     const share = vi.fn().mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError')).mockResolvedValue(undefined)
@@ -502,21 +467,6 @@ describe('share panel state and poster lifecycle', () => {
     expect(document.querySelector('#share-video-composer')?.textContent).toContain('请用手机系统浏览器打开此页面')
     expect(share).not.toHaveBeenCalled()
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
-  })
-
-  it('replaces the short clip composer with full-song rendering for desktop YouTube', async () => {
-    mocks.get.mockResolvedValue(active())
-    mocks.youtubeAccount.mockResolvedValue({ enabled: true, channelId: null, channelTitle: null })
-    mount(); await flush()
-    button('有声封面').click()
-    await flush()
-    expect(clickChannel('youtube')).toBe(false)
-    await flush()
-    button('站内上传完整歌曲视频').click()
-    await flush()
-    expect(document.querySelector('#share-video-composer')).not.toBeNull()
-    expect(mocks.createVideo).toHaveBeenLastCalledWith('work-a', 'audio-a', 0, true)
-    expect(document.querySelector<HTMLAnchorElement>('.youtube-share-guide a')).toBeNull()
   })
 
   it('shares the real image and full short link when More Options is used', async () => {

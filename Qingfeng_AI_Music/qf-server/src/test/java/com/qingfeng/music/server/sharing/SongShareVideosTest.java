@@ -18,6 +18,7 @@ import com.qingfeng.music.media.api.MediaApi;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -34,6 +35,22 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class SongShareVideosTest {
     @TempDir Path cache;
+
+    @Test
+    void acceptsOnlyTheFirstPartyHttpsMediaRedirect() throws Exception {
+        String signedUrl = "https://media.cheerfulmusic.com/qingfeng/preview.mp3?auth_key=test";
+        assertEquals(URI.create(signedUrl), PublicSongRenderMedia.mediaRedirect(signedUrl));
+        for (String rejected : new String[] {
+                "http://media.cheerfulmusic.com/preview.mp3",
+                "https://media.cheerfulmusic.com.example/preview.mp3",
+                "https://media.cheerfulmusic.com:8443/preview.mp3",
+                "https://user@media.cheerfulmusic.com/preview.mp3",
+                "//media.cheerfulmusic.com/preview.mp3",
+                "https://media.cheerfulmusic.com/preview.mp3#fragment"
+        }) {
+            assertThrows(IOException.class, () -> PublicSongRenderMedia.mediaRedirect(rejected));
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

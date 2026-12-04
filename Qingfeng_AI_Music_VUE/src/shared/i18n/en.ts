@@ -3124,7 +3124,6 @@ export const english: Record<string, string> = {
   'Gmail 网页版': 'Gmail on the web',
   '下载 Shorts 视频': 'Download Shorts video',
   '下载 Instagram 视频': 'Download Instagram video',
-  '站内上传完整歌曲视频': 'Upload the full song to YouTube',
   '返回分享': 'Back to sharing',
   '音乐创作者纪念证书': 'Music creator certificate',
   '查看并保存证书': 'View and save certificate',
