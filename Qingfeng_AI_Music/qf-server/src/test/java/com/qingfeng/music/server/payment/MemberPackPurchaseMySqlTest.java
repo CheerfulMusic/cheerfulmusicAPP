@@ -32,6 +32,34 @@ import static org.mockito.Mockito.*;
 @EnabledIfEnvironmentVariable(named="QF_QUICK_MYSQL_TEST_PORT", matches="57346")
 class MemberPackPurchaseMySqlTest {
     @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void cancelledPaypalPurchasesAndRefundRecoverySurviveMySqlMigrationAndMixedLegacyCollations(boolean mixedCollations) {
+        initialize("85");
+        if(mixedCollations)db.execute("ALTER TABLE paypal_membership_checkout MODIFY id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL");
+        org.flywaydb.core.Flyway.configure().dataSource(db.getDataSource()).locations("classpath:db/migration").target("86").load().migrate();
+        String id=UUID.randomUUID().toString();var gateway=mock(PayPalCheckoutGateway.class);
+        var lifecycle=new PayPalCheckoutLifecycle(db,tx,gateway,"merchant","sandbox");
+        tx.executeWithoutResult(t->{
+            db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",buyer.id());
+            db.update("INSERT INTO paypal_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,plan_id,price_minor,monthly_credits,subscription_id,state) VALUES(?,?,?,'merchant','sandbox','basic','P-BASIC',990,100,'I-MEMBER','APPROVAL_PENDING')",id,buyer.id(),buyer.id());
+            lifecycle.newPurchase(id,buyer.id());assertTrue(lifecycle.cancelPurchase(id,buyer.id(),false));
+        });
+        assertNull(db.queryForObject("SELECT active_owner FROM paypal_membership_checkout WHERE id=?",String.class,id));
+        assertDoesNotThrow(()->MembershipChannelReservations.requireOtherChannelFree(db,buyer.id(),false));
+        Instant paid=Instant.ofEpochSecond(clock.get());
+        tx.executeWithoutResult(t->{db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",buyer.id());lifecycle.queueRefund(id,buyer.id(),"I-MEMBER","SALE1",990,paid);});
+        var original=json.createObjectNode().put("id","SALE1").put("billing_agreement_id","I-MEMBER").put("state","completed").put("create_time",paid.toString());
+        original.putObject("amount").put("currency","USD").put("total","9.90");
+        when(gateway.membershipSale("SALE1")).thenReturn(original);var disputes=json.createObjectNode();disputes.putArray("items");when(gateway.disputesForCapture("SALE1")).thenReturn(disputes);
+        var refund=json.createObjectNode().put("id","REFUND1").put("sale_id","SALE1").put("state","completed");refund.putObject("amount").put("currency","USD").put("total","9.90");
+        when(gateway.refundMembershipSale(org.mockito.ArgumentMatchers.eq("SALE1"),org.mockito.ArgumentMatchers.anyString())).thenReturn(refund);
+        lifecycle.reconcileRefunds();new PayPalCheckoutLifecycle(db,tx,gateway,"merchant","sandbox").reconcileRefunds();
+        assertEquals("REFUNDED",db.queryForObject("SELECT state FROM paypal_checkout_refund WHERE transaction_id='SALE1'",String.class));
+        verify(gateway,times(1)).refundMembershipSale(org.mockito.ArgumentMatchers.eq("SALE1"),org.mockito.ArgumentMatchers.anyString());
+        assertEquals(0,ledger.balance(buyer.id()));assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE owner_id=?",Integer.class,buyer.id()));
+        assertEquals(990,new MembershipBillsController(db).list(buyer,0,false,"refund").items().get(0).refundMinor());
+        assertEquals("CANCELLED",new MembershipBillsController(db).list(buyer,0,false,"closed").items().get(0).state());
+    }
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
     void receiptChecksSurviveRealMySqlMigrationRestartAndEarlierPageBooking(boolean mixedCollations) {
         initialize("85");
         if(mixedCollations)db.execute("ALTER TABLE stripe_membership_receipt_check MODIFY merchant VARCHAR(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL, MODIFY environment VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL, MODIFY invoice_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL");

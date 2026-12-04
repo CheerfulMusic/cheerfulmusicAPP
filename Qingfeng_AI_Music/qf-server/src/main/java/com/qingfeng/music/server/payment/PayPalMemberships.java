@@ -32,6 +32,7 @@ final class PayPalMemberships {
         && MembershipChannelReservations.installed(db,"paypal_membership_payment"); }
     private MembershipCreditPeriods periods() { return ((JdbcFencedCreditsLedger)ledger).membershipPeriods(); }
     private PayPalMembershipFunds funds() {return new PayPalMembershipFunds(db,tx,payments.gateway(),periods(),merchant(),environment());}
+    private PayPalCheckoutLifecycle lifecycle() {return new PayPalCheckoutLifecycle(db,tx,payments.gateway(),merchant(),environment());}
     private String merchant() { return env.getProperty("qingfeng.paypal.merchant-id",""); }
     private String environment() { return env.getProperty("qingfeng.paypal.environment","sandbox"); }
     private String scope() { return "paypal:"+merchant()+":"+environment()+":"; }
@@ -68,19 +69,26 @@ final class PayPalMemberships {
         result.put("available",available(principal));result.put("provider","paypal");result.put("plans",StripeMemberships.PLANS);
         result.put("annualAvailable",available(principal,true));result.put("annualPlans",StripeMemberships.plans(true));
         if(!installed())return result;
+        lifecycle().enrichStatus(owner,result);
         var owned=rows("owner_id=? AND active_owner IS NOT NULL",owner);
         if(!owned.isEmpty()) {
             Attempt a=owned.get(0);
+            var control=lifecycle().control(a.id,owner);
+            boolean unpaidControlled=control.merchant()&&!control.activating()&&Set.of("CREATING","MANUAL","APPROVAL_PENDING","APPROVED").contains(a.state);
             result.put("plan",a.plan);result.put("paymentMethod","paypal");
-            result.put("status",a.cancelling?"cancel_requested":switch(a.state){
+            boolean activating=control.activating()&&Set.of("CREATING","MANUAL","APPROVAL_PENDING","APPROVED").contains(a.state);
+            result.put("status",a.cancelling?"cancel_requested":activating?"processing":switch(a.state){
                 case "CREATING"->"creating";case "MANUAL"->"review_required";case "APPROVAL_PENDING"->"open";case "APPROVED"->"processing";
                 case "ACTIVE"->"active";case "SUSPENDED"->"past_due";default->"processing";});
-            result.put("canStop",!a.cancelling && Set.of("ACTIVE","SUSPENDED","APPROVED").contains(a.state));
-            if(Set.of("CREATING","APPROVAL_PENDING").contains(a.state)||a.cancelling)result.put("pendingCheckoutId",a.id);
+            result.put("canStop",!unpaidControlled&&!a.cancelling && Set.of("ACTIVE","SUSPENDED","APPROVED").contains(a.state));
+            if(unpaidControlled||activating||Set.of("CREATING","APPROVAL_PENDING").contains(a.state)||a.cancelling)result.put("pendingCheckoutId",a.id);
             result.put("needsReview","MANUAL".equals(a.state));
-            if(a.cancelling && "APPROVAL_PENDING".equals(a.state))
+            if(a.cancelling && !activating && "APPROVAL_PENDING".equals(a.state))
                 result.put("cancellationReason","PAYPAL_APPROVAL_PENDING");
-            result.put("canResumeCheckout","APPROVAL_PENDING".equals(a.state));
+            result.put("canResumeCheckout",!activating&&"APPROVAL_PENDING".equals(a.state));
+            result.put("canCancelPurchase",unpaidControlled||lifecycle().installed() && !control.activating()&&Set.of("CREATING","APPROVAL_PENDING","APPROVED").contains(a.state));
+            result.put("merchantActivation",control.merchant());
+            result.put("canConfirmPurchase",unpaidControlled&&!a.cancelling&&"APPROVED".equals(a.state));
         }
         periods().active(owner).filter(p->p.subscription().startsWith(scope())).ifPresent(p->{
             result.put("paidUntil",p.end().toString());result.put("plan",p.plan());result.put("paymentMethod","paypal");
@@ -110,6 +118,7 @@ final class PayPalMemberships {
                 String id=UUID.randomUUID().toString();
                 db.update("INSERT INTO paypal_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,plan_id,price_minor,monthly_credits) VALUES(?,?,?,?,?,?,?,?,?)",
                     id,owner,owner,merchant(),environment(),code,price,plan.priceMinor(),plan.credits());
+                lifecycle().newPurchase(id,owner);
                 return rows("id=?",id).get(0);
             });
         } else { a=pending.get(0);require(a.plan.equals(code)&&!a.cancelling&&Set.of("CREATING","APPROVAL_PENDING").contains(a.state)); }
@@ -118,7 +127,7 @@ final class PayPalMemberships {
         var current=rows("id=?",a.id).get(0);require(!current.cancelling);
         verifySubscription(current,remote);
         require("APPROVAL_PENDING".equals(text(remote,"status")));
-        return Map.of("checkoutUrl",payments.gateway().membershipApproval(remote));
+        return Map.of("checkoutUrl",payments.gateway().membershipApproval(remote),"checkoutId",a.id);
     }
     void refresh(CreatorPrincipal principal) {
         // A membership GET never creates contracts or depends on provider availability.
@@ -130,10 +139,21 @@ final class PayPalMemberships {
         // Explicit refresh checks the existing contract; it never creates a replacement contract.
         if(a.subscription!=null)reconcile(a);
     }
+    void completeCheckout(CreatorPrincipal principal,String id) {
+        String owner=user(principal);require(installed());
+        var a=rows("id=? AND owner_id=?",id,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var control=lifecycle().control(id,owner);
+        if(control.cancelled())return;
+        require(a.subscription!=null);
+        var remote=payments.gateway().membership(a.subscription);verifySubscription(a,remote);
+        if(control.merchant()&&Set.of("APPROVAL_PENDING","APPROVED").contains(text(remote,"status"))&&!lifecycle().requestCompletion(id,owner))return;
+        reconcile(rows("id=?",id).get(0));
+    }
     Map<String,String> resumeCheckout(CreatorPrincipal principal,String id) {
         String owner=user(principal);require(installed());
         var a=rows("id=? AND owner_id=? AND active_owner=?",id,owner,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         require(a.subscription!=null && "APPROVAL_PENDING".equals(a.state));
+        require(!lifecycle().control(id,owner).cancelled());
         var remote=payments.gateway().membership(a.subscription);verifySubscription(a,remote);
         require("APPROVAL_PENDING".equals(text(remote,"status")));
         var last=remote.path("billing_info").path("last_payment");require(last.isMissingNode()||last.isNull());
@@ -144,8 +164,22 @@ final class PayPalMemberships {
     boolean cancel(CreatorPrincipal principal,String id) {
         String owner=user(principal);require(installed());
         var a=rows("id=? AND owner_id=?",id,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var control=lifecycle().control(id,owner);
+        if(control.cancelled())return true;
+        if(control.merchant()&&!control.activating()) {
+            boolean closed=Boolean.TRUE.equals(tx.execute(t->{lock(owner);return lifecycle().cancelPurchase(id,owner,false);}));
+            if(closed)return true;
+        }
         tx.executeWithoutResult(t->{lock(owner);db.update("UPDATE paypal_membership_checkout SET cancel_requested=TRUE,revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?",a.id,owner);});
         var updated=rows("id=?",a.id).get(0);
+        if(lifecycle().installed()&&!control.merchant()&&updated.subscription!=null)try {
+            var remote=payments.gateway().membership(updated.subscription);verifySubscription(updated,remote);
+            var last=remote.path("billing_info").path("last_payment");
+            if(Set.of("APPROVAL_PENDING","APPROVED").contains(text(remote,"status"))&&(last.isMissingNode()||last.isNull())) {
+                boolean closed=Boolean.TRUE.equals(tx.execute(t->{lock(owner);return lifecycle().cancelPurchase(id,owner,true);}));
+                if(closed)return true;
+            }
+        }catch(RuntimeException pending) { /* Never release an automatic contract without the provider proof. */ }
         if(updated.subscription==null && !updated.created.plusSeconds(172800).isAfter(Instant.now())) markManual(updated);
         else try { reconcile(updated); } catch(RuntimeException pending) { /* durable cancellation is retried by the worker */ }
         return rows("id=?",a.id).stream().allMatch(r->Set.of("CANCELLED","EXPIRED").contains(r.state));
@@ -159,16 +193,30 @@ final class PayPalMemberships {
     private JsonNode reconcile(Attempt a) {
         var gateway=payments.gateway();
         if(a.subscription==null) {
+            if(lifecycle().control(a.id,a.owner).cancelled())return new tools.jackson.databind.ObjectMapper().createObjectNode().put("status","CANCELLED");
             if(!a.created.plusSeconds(172800).isAfter(Instant.now())) {markManual(a);return new tools.jackson.databind.ObjectMapper().createObjectNode().put("status","MANUAL");}
-            JsonNode created=gateway.createMembership(a.id,a.planId,env.getProperty("qingfeng.paypal.memberships.return-url","https://cheerfulmusic.com/recharge"));
+            boolean controlled=lifecycle().control(a.id,a.owner).merchant();
+            String returnPage=env.getProperty("qingfeng.paypal.memberships.return-url","https://cheerfulmusic.com/recharge");
+            JsonNode created=controlled?gateway.createMembership(a.id,a.planId,returnPage,true):gateway.createMembership(a.id,a.planId,returnPage);
             require(text(created,"id").matches("I-[A-Z0-9]{1,125}")&&a.id.equals(text(created,"custom_id"))&&a.planId.equals(text(created,"plan_id")));
-            tx.executeWithoutResult(t->{lock(a.owner);require(db.update("UPDATE paypal_membership_checkout SET subscription_id=?,revision=revision+1 WHERE id=? AND revision=? AND subscription_id IS NULL",text(created,"id"),a.id,a.revision)==1);});
+            tx.executeWithoutResult(t->{lock(a.owner);
+                var current=rows("id=?",a.id).get(0);
+                if(current.subscription==null)require(db.update("UPDATE paypal_membership_checkout SET subscription_id=?,revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND subscription_id IS NULL",text(created,"id"),a.id,current.revision)==1);
+                else require(current.subscription.equals(text(created,"id")));
+            });
             return reconcile(rows("id=?",a.id).get(0));
         }
         JsonNode sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
+        var control=lifecycle().control(a.id,a.owner);
+        if(control.merchant()&&control.completionRequested()&&!control.cancelled()&&!a.cancelling&&"APPROVED".equals(text(sub,"status"))) {
+            verifySubscription(a,sub);
+            if(!lifecycle().claimActivation(a.id,a.owner))return sub;
+            gateway.activateMembership(a.subscription);sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
+        }
         // PayPal only permits cancel on ACTIVE/SUSPENDED. Never claim that an unapproved link is revoked.
-        if(a.cancelling&&Set.of("ACTIVE","SUSPENDED").contains(text(sub,"status"))) {
-            gateway.cancelMembership(a.subscription);sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
+        if((a.cancelling||control.cancelled())&&Set.of("ACTIVE","SUSPENDED").contains(text(sub,"status"))) {
+            try {gateway.cancelMembership(a.subscription);var observed=gateway.membership(a.subscription);verifySubscriptionIdentity(a,observed);sub=observed;}
+            catch(RuntimeException pending) {log.warn("PayPal contract cancellation pending for {}",a.id);}
         }
         JsonNode finalSub=sub;
         Instant observedAt=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
@@ -187,7 +235,7 @@ final class PayPalMemberships {
         catch(RuntimeException pending){log.warn("PayPal membership latest receipt pending for {}",a.id);}
         try {if(historyInstalled()&&!Set.of("APPROVAL_PENDING","APPROVED").contains(text(sub,"status"))){verifySubscription(a,sub);historyComplete=!backfill(a,sub).isBefore(observedAt);}}
         catch(RuntimeException pending){log.warn("PayPal membership history pending for {}",a.id);}
-        if(Set.of("CANCELLED","EXPIRED").contains(text(sub,"status"))&&contractChecked)
+        if(Set.of("CANCELLED","EXPIRED").contains(text(sub,"status"))&&contractChecked&&!control.cancelled())
             releaseClosedReservation(a,sub,historyComplete);
         return sub;
     }
@@ -268,8 +316,15 @@ final class PayPalMemberships {
         var existing=db.queryForList("SELECT owner_id,subscription_id,paid_at FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),r.id);
         if(!existing.isEmpty()){require(a.owner.equals(existing.get(0).get("owner_id"))&&a.subscription.equals(existing.get(0).get("subscription_id"))&&r.paidAt.equals(((Timestamp)existing.get(0).get("paid_at")).toInstant()));return;}
         // All provider reads precede the owner lock; known disputes cannot race an initial spendable grant.
-        var funding=funds();var observation=funding.installed()?funding.initial(r.id,r.state):new PayPalMembershipFunds.Observation(PayPalMembershipFunds.Evidence.initial(r.state),r.unfunded());
-        tx.executeWithoutResult(t->{lock(a.owner);recordPayment(a,r,observation);});
+        var funding=funds();var observation=!lifecycle().control(a.id,a.owner).cancelled()&&funding.installed()?funding.initial(r.id,r.state):new PayPalMembershipFunds.Observation(PayPalMembershipFunds.Evidence.initial(r.state),r.unfunded());
+        boolean refund=Boolean.TRUE.equals(tx.execute(t->{
+            lock(a.owner);
+            if(lifecycle().control(a.id,a.owner).cancelled()) {
+                lifecycle().queueRefund(a.id,a.owner,a.subscription,r.id,a.minor,r.paidAt);return true;
+            }
+            recordPayment(a,r,observation);return false;
+        }));
+        if(refund)try {lifecycle().reconcileRefund(r.id);}catch(RuntimeException retry) {log.warn("PayPal cancelled purchase refund pending for {}",a.id);}
     }
     private void recordPayment(Attempt a,Receipt r,PayPalMembershipFunds.Observation observation) {
         var saved=db.queryForList("SELECT * FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),r.id);
@@ -325,7 +380,7 @@ final class PayPalMemberships {
     private Instant backfill(Attempt a,JsonNode sub) {
         Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),anchor=Instant.parse(text(sub,"start_time"));
         // A yearly payment can remain active after the monthly channel's 180-day lookback.
-        Instant cutoff=now.minusSeconds((annual(a.plan)?550:180)*86400L);if(anchor.isAfter(cutoff))cutoff=anchor;
+        Instant cutoff=lifecycle().control(a.id,a.owner).cancelled()?anchor:now.minusSeconds((annual(a.plan)?550:180)*86400L);if(anchor.isAfter(cutoff))cutoff=anchor;
         Timestamp cursor=db.queryForObject("SELECT history_through FROM paypal_membership_checkout WHERE id=?",Timestamp.class,a.id);
         Instant from=cursor==null?cutoff:cursor.toInstant().minusSeconds(1);
         if(cursor!=null&&from.isAfter(now.minusSeconds(30*86400L)))from=now.minusSeconds(30*86400L);
@@ -385,9 +440,11 @@ final class PayPalMemberships {
     void reconcileDue() {
         if(!installed()||!payments.membershipSettlementReady())return;
         String closed=historyInstalled()?" OR closed_at>TIMESTAMPADD(DAY,CASE WHEN plan_code LIKE '%-annual' THEN -550 ELSE -180 END,CURRENT_TIMESTAMP)":"";
+        if(lifecycle().installed())closed+=" OR "+lifecycle().cancelledAttemptCondition();
         for(var a:rows("next_check<=CURRENT_TIMESTAMP AND (active_owner IS NOT NULL OR created_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)"+closed+") ORDER BY next_check LIMIT 10"))try {reconcile(a);}
         catch(RuntimeException failed) {db.update("UPDATE paypal_membership_checkout SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=?",a.id,a.revision);}
         reconcileFunding();
+        lifecycle().reconcileRefunds();
     }
     private void reconcileFunding() {
         var found=db.queryForList("SELECT f.transaction_id,f.owner_id,f.invoice_ref,f.subscription_id,f.paid_at FROM paypal_membership_payment f JOIN membership_period p ON p.invoice_ref=f.invoice_ref AND p.owner_id=f.owner_id WHERE f.merchant=? AND f.environment=? AND f.transaction_id>? AND p.ends_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP) ORDER BY f.transaction_id LIMIT 10",merchant(),environment(),lastFundingTransaction);
@@ -450,6 +507,7 @@ final class PayPalMemberships {
         return false;
     }
     private boolean verifiedRefund(String resource,String subscription,String saleHint) {
+        if((saleHint==null||saleHint.isBlank())&&lifecycle().observeLegacyRefundEvent(resource,subscription))return true;
         // Compatibility for already queued events whose resource was the original sale.
         var legacy=db.queryForList("SELECT subscription_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),resource);
         if((saleHint==null||saleHint.isBlank())&&!legacy.isEmpty()) {
@@ -475,6 +533,7 @@ final class PayPalMemberships {
         require(found.size()==1);var a=found.get(0);
         require("USD".equals(text(original.path("amount"),"currency"))&&new BigDecimal(text(original.path("amount"),"total")).movePointRight(2).intValueExact()==a.minor);
         long refundMinor=nativeRefundMinor(refund);require(refundMinor>0&&refundMinor<=a.minor);
+        if(lifecycle().observeRefundEvent(sale,refund,original))return true;
         if(db.queryForList("SELECT transaction_id FROM paypal_membership_payment WHERE merchant=? AND environment=? AND transaction_id=?",merchant(),environment(),sale).isEmpty()) {
             // A refund may arrive before the completed-sale webhook. Never create spendable credits first.
             Instant at=Instant.parse(text(original,"create_time"));
@@ -482,6 +541,7 @@ final class PayPalMemberships {
             var remote=gateway.membership(ref);verifySubscription(a,remote);var receipt=historicalReceipt(a,remote,item);
             require(at.equals(receipt.paidAt));book(a,new Receipt(receipt.id,receipt.paidAt,receipt.start,receipt.end,"REFUNDED"));
         }
+        if(lifecycle().observeRefundEvent(sale,refund,original))return true;
         funds().confirmRefund(sale,refund,original);
         return true;
     }

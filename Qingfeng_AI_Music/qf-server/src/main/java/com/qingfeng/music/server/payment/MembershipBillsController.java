@@ -59,8 +59,11 @@ final class MembershipBillsController {
         for(String table:List.of("stripe_membership_checkout","paypal_membership_checkout")) if(installed(table)) {
             boolean pp=table.startsWith("paypal");
             queries.add("SELECT c.id,'SUBSCRIPTION' kind,c.plan_code plan,c.price_minor amount,c.monthly_credits credits,'USD' currency,NULL starts_at,NULL ends_at,c.created_at,"+
-                (pp?"c.state":"c.status")+" state,0 refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag FROM "+table+" c WHERE c.owner_id=? AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=c.owner_id AND p.subscription_ref=CONCAT("+(pp?"'paypal:',":"")+"c.merchant,':',c.environment,':',c.subscription_id))"+
+                (pp?(installed("paypal_checkout_lifecycle")?"CASE WHEN EXISTS(SELECT 1 FROM paypal_checkout_lifecycle l WHERE l.attempt_id=c.id AND l.owner_id=c.owner_id AND l.phase='CANCELLED') THEN 'CANCELLED' ELSE c.state END":"c.state"):"c.status")+" state,0 refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag FROM "+table+" c WHERE c.owner_id=? AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=c.owner_id AND p.subscription_ref=CONCAT("+(pp?"'paypal:',":"")+"c.merchant,':',c.environment,':',c.subscription_id))"+
                 (!pp&&installed("stripe_membership_invoice")?" AND NOT EXISTS(SELECT 1 FROM stripe_membership_invoice f WHERE f.owner_id=c.owner_id AND f.subscription_id=c.subscription_id AND f.merchant=c.merchant AND f.environment=c.environment)":""));args.add(owner);
+        }
+        if(installed("paypal_checkout_refund")) {
+            queries.add("SELECT CONCAT('paypal-cancel:',r.merchant,':',r.environment,':',r.transaction_id) id,'REFUND' kind,c.plan_code plan,r.amount_minor amount,0 credits,'USD' currency,NULL starts_at,NULL ends_at,r.created_at,CASE WHEN r.state='REFUNDED' THEN 'REFUNDED' WHEN r.state='REVIEW' THEN 'REVIEW' ELSE 'REFUND_PENDING' END state,CASE WHEN r.state='REFUNDED' THEN r.amount_minor ELSE 0 END refund_minor,NULL financial_evidence,NULL review_flag,NULL unfunded_flag FROM paypal_checkout_refund r JOIN paypal_membership_checkout c ON c.id=r.attempt_id AND c.owner_id=r.owner_id AND c.merchant=r.merchant AND c.environment=r.environment WHERE r.owner_id=?");args.add(owner);
         }
         if(Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->
                 Set.of("MySQL","MariaDB").contains(c.getMetaData().getDatabaseProductName()))))
@@ -101,7 +104,7 @@ final class MembershipBillsController {
         return new Page(rows.stream().limit(20).toList(),rows.size()>20);
     }
     private static boolean matches(String state,String filter) {
-        boolean refund=Set.of("REFUNDED","PARTIAL_REFUND").contains(state);
+        boolean refund=Set.of("REFUNDED","PARTIAL_REFUND","REFUND_PENDING").contains(state);
         boolean closed=Set.of("CLOSED","CANCELLED","EXPIRED","canceled","expired","FAILED").contains(state);
         return switch(filter) {
             case "paid" -> "PAID".equals(state);
@@ -113,7 +116,7 @@ final class MembershipBillsController {
     }
     /** Old/new production tables may have different utf8mb4 collations. Normalize only this read, never stored data. */
     static String mysqlBillQuery(String sql) {
-        String column="[a-zA-Z_][a-zA-Z0-9_]*\\.(?:invoice_ref|owner_id|subscription_ref|subscription_id|order_id|period_ref|merchant|environment|id)";
+        String column="[a-zA-Z_][a-zA-Z0-9_]*\\.(?:invoice_ref|owner_id|subscription_ref|subscription_id|order_id|period_ref|merchant|environment|attempt_id|id)";
         sql=sql.replaceAll("\\b("+column+")\\s*=\\s*("+column+")\\b",
                 "($1 COLLATE utf8mb4_unicode_ci)=($2 COLLATE utf8mb4_unicode_ci)");
         sql=sql.replaceAll("\\b("+column+")\\s*=\\s*(CONCAT\\([^()]+\\))",

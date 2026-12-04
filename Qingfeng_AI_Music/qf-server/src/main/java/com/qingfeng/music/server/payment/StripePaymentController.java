@@ -26,6 +26,8 @@ public class StripePaymentController {
         for(String key:java.util.List.of("pricing","annualPricing"))
             if(stripe.containsKey(key))result.put(key,stripe.get(key));
         result.put("provider",selected?"paypal":"stripe");
+        for(String key:java.util.List.of("cancelledPayPalCheckoutId","paypalRefundPending","paypalRefundReview"))
+            if(paypal.containsKey(key))result.put(key,paypal.get(key));
         result.put("available",Boolean.TRUE.equals(stripe.get("available"))||Boolean.TRUE.equals(paypal.get("available")));
         var options=new java.util.ArrayList<Map<String,Object>>();
         Object raw=stripe.get("paymentMethods");

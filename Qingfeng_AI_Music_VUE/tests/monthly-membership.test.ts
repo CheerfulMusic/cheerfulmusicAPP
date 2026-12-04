@@ -11,6 +11,7 @@ const settle = async () => { await Promise.resolve(); await nextTick() }
 const originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
 beforeEach(() => {
+  sessionStorage.clear()
   setLocale('zh-CN')
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {configurable: true, value() { this.open = true }})
   Object.defineProperty(HTMLDialogElement.prototype, 'close', {configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) }})
@@ -52,11 +53,134 @@ it.each(['CLOSED','CANCEL_REQUESTED','PAID'] as const)('cancels a saved legacy u
   app.unmount()
 })
 afterEach(() => {
+  sessionStorage.clear()
   request.mockReset(); history.replaceState({}, '', '/')
   if (originalShowModal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShowModal)
   else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal
   if (originalClose) Object.defineProperty(HTMLDialogElement.prototype, 'close', originalClose)
   else delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close
+})
+
+const cancelledPayPalId='12345678-1234-4234-8234-123456789abc'
+const reopenedCatalog={available:true,plans:[{code:'basic',priceMinor:990,credits:100},{code:'standard',priceMinor:2590,credits:300},{code:'premium',priceMinor:4990,credits:700}],
+  paymentMethods:[{id:'paypal',enabled:true},{id:'card',enabled:true}],cancelledPayPalCheckoutId:cancelledPayPalId}
+const cancellablePayPal={...reopenedCatalog,provider:'paypal',status:'cancel_requested',plan:'standard',pendingCheckoutId:cancelledPayPalId,
+  canResumeCheckout:true,canCancelPurchase:true,merchantActivation:true,paymentMethod:'paypal',cancellationReason:'PAYPAL_APPROVAL_PENDING'}
+async function settleReturn() {for(let i=0;i<7;i++)await settle()}
+
+it.each(['zh-CN','en'] as const)('cancels a stuck PayPal purchase and restores all tiers and payment choices (%s)',async lang=>{
+  setLocale(lang)
+  request.mockResolvedValueOnce(cancellablePayPal).mockResolvedValueOnce({cancelled:true,membership:reopenedCatalog})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn()
+  const cancel=root.querySelector<HTMLButtonElement>('[data-testid="cancel-membership-purchase"]')!
+  expect(cancel).not.toBeNull();cancel.click();cancel.click();await settleReturn()
+  expect(request.mock.calls.filter(c=>String(c[0]).endsWith('/cancel'))).toEqual([[`app/paypal/membership/checkout/${cancelledPayPalId}/cancel`,'POST',undefined,30000]])
+  expect(root.querySelectorAll('.membership-plan')).toHaveLength(3)
+  expect(root.querySelector('[data-testid="purchase-cancelled"]')).not.toBeNull()
+  expect(root.querySelector('[data-testid="cancel-membership-purchase"]')).toBeNull()
+  root.querySelector<HTMLButtonElement>('.subscribe-button')!.click();await settleReturn()
+  expect(root.querySelector<HTMLFieldSetElement>('.subscription-methods')!.disabled).toBe(false)
+  app.unmount()
+})
+
+it.each(['cancel-return','browser-back'] as const)('ends an unfinished PayPal purchase after %s without asking for payment approval',async source=>{
+  if(source==='cancel-return')history.replaceState({},'',`/recharge?membership=cancel&membership_checkout=${cancelledPayPalId}`)
+  sessionStorage.setItem('qf.paypal.membership.checkout',cancelledPayPalId)
+  request.mockResolvedValueOnce(cancellablePayPal).mockResolvedValueOnce({cancelled:true,membership:reopenedCatalog})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn()
+  expect(request.mock.calls[1]).toEqual([`app/paypal/membership/checkout/${cancelledPayPalId}/cancel`,'POST',undefined,30000])
+  expect(request.mock.calls.some(c=>String(c[0]).endsWith('/complete'))).toBe(false)
+  expect(sessionStorage.getItem('qf.paypal.membership.checkout')).toBeNull()
+  expect(root.querySelectorAll('.membership-plan')).toHaveLength(3)
+  expect(window.location.search).toBe('')
+  app.unmount()
+})
+
+it('completes the returned original subscription instead of creating a replacement contract',async()=>{
+  history.replaceState({},'',`/recharge?membership=return&membership_checkout=${cancelledPayPalId}&subscription_id=I-UNTRUSTED&keep=yes#plans`)
+  request.mockResolvedValueOnce(cancellablePayPal).mockResolvedValueOnce({...reopenedCatalog,provider:'paypal',plan:'standard',status:'active',paidUntil:'2027-01-05T00:00:00Z'})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn()
+  expect(request.mock.calls[1]).toEqual([`app/paypal/membership/checkout/${cancelledPayPalId}/complete`,'POST',undefined,30000])
+  expect(request.mock.calls.some(c=>c[0]==='app/paypal/membership/checkout')).toBe(false)
+  expect(window.location.search).toBe('?keep=yes');expect(window.location.hash).toBe('#plans')
+  app.unmount()
+})
+
+it('a late cancellation return for an old PayPal order never cancels a newer Stripe order',async()=>{
+  history.replaceState({},'',`/recharge?membership=cancel&membership_checkout=${cancelledPayPalId}`)
+  const newer={...reopenedCatalog,provider:'stripe',status:'open',plan:'basic',paymentMethod:'card',pendingCheckoutId:'newer-stripe'}
+  request.mockResolvedValueOnce(newer).mockResolvedValueOnce({cancelled:true,membership:newer})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn()
+  expect(request.mock.calls[1]).toEqual([`app/paypal/membership/checkout/${cancelledPayPalId}/cancel`,'POST',undefined,30000])
+  expect(request.mock.calls.some(c=>String(c[0]).includes('/newer-stripe/cancel'))).toBe(false)
+  expect(root.querySelectorAll('.membership-plan')).toHaveLength(1)
+  app.unmount()
+})
+
+it('a browser marker belonging to another purchase never cancels the current order',async()=>{
+  sessionStorage.setItem('qf.paypal.membership.checkout','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+  request.mockResolvedValueOnce(cancellablePayPal)
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn()
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  expect(sessionStorage.getItem('qf.paypal.membership.checkout')).toBeNull()
+  app.unmount()
+})
+
+it('preserves already-paid membership when payment wins a cancellation race',async()=>{
+  request.mockResolvedValueOnce(cancellablePayPal).mockResolvedValueOnce({cancelled:false,membership:{...reopenedCatalog,provider:'paypal',status:'active',plan:'standard',paidUntil:'2027-01-05T00:00:00Z'}})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn();root.querySelector<HTMLButtonElement>('[data-testid="cancel-membership-purchase"]')!.click();await settleReturn()
+  expect(root.textContent).toContain('已保留原有权益')
+  expect(root.querySelector('[data-testid="purchase-cancelled"]')).toBeNull()
+  app.unmount()
+})
+
+it('keeps cancelled purchases out of pending state across reload while showing a late refund',async()=>{
+  request.mockResolvedValueOnce({...reopenedCatalog,paypalRefundPending:true})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn()
+  expect(root.querySelector('[data-testid="paypal-refund-pending"]')?.textContent).toContain('原路退款')
+  expect(root.querySelectorAll('.membership-plan')).toHaveLength(3)
+  expect(root.querySelector('[data-testid="cancel-membership-purchase"]')).toBeNull()
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  app.unmount()
+})
+
+it('keeps cancellation available for an unconfirmed controlled creation without offering a new payment',async()=>{
+  request.mockResolvedValueOnce({...cancellablePayPal,status:'review_required',needsReview:true,canResumeCheckout:false})
+    .mockResolvedValueOnce({cancelled:true,membership:reopenedCatalog})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn()
+  expect(root.querySelector('.subscribe-button')).toBeNull()
+  root.querySelector<HTMLButtonElement>('[data-testid="cancel-membership-purchase"]')!.click();await settleReturn()
+  expect(root.querySelectorAll('.membership-plan')).toHaveLength(3)
+  app.unmount()
+})
+
+it('retries an unfinished contract creation through its original create operation instead of an invalid resume',async()=>{
+  request.mockResolvedValueOnce({...cancellablePayPal,status:'creating',canResumeCheckout:false})
+    .mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn();root.querySelector<HTMLButtonElement>('.subscribe-button')!.click();await settleReturn()
+  root.querySelector<HTMLButtonElement>('.payment-confirm')!.click();await settleReturn()
+  expect(request.mock.calls[1]).toEqual(['app/paypal/membership/checkout','POST',{plan:'standard'},30000])
+  app.unmount()
+})
+
+it('lets an approved legacy purchase be cancelled without offering another approval or activation',async()=>{
+  request.mockResolvedValueOnce({...cancellablePayPal,status:'processing',canResumeCheckout:false,merchantActivation:false,canConfirmPurchase:false})
+    .mockResolvedValueOnce({cancelled:true,membership:reopenedCatalog})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settleReturn();expect(root.querySelector('.subscribe-button')).toBeNull()
+  root.querySelector<HTMLButtonElement>('[data-testid="cancel-membership-purchase"]')!.click();await settleReturn()
+  expect(root.querySelectorAll('.membership-plan')).toHaveLength(3)
+  expect(request.mock.calls[1]?.[0]).toBe(`app/paypal/membership/checkout/${cancelledPayPalId}/cancel`)
+  app.unmount()
 })
 
 it.each(['zh-CN','en'] as const)('resumes a saved checkout while new catalog purchases are unavailable (%s)',async lang=>{
