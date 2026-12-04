@@ -45,7 +45,7 @@ public class WebSecurityConfiguration {
             "/", "/index.html", "/create", "/create/photo", "/works", "/works/*",
             "/account", "/account/orders", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/**", "/en/discover/songs/**",
             "/recharge", "/analytics", "/agent", "/distribution", "/distribution/mine",
-            "/distribution/orders/*", "/distribution/orders/*/apply", "/newyork"
+            "/distribution/orders/*", "/distribution/orders/*/apply", "/newyork", "/newyork/artists"
     };
 
     @Bean UserDetailsService unavailableIdentity() {
@@ -92,7 +92,8 @@ public class WebSecurityConfiguration {
                 .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/public/listening/status", "/api/public/listening/samples/**").permitAll()
                 .requestMatchers(HttpMethod.HEAD, "/api/public/listening/samples/**").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status", "/api/public/summit/status").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status", "/api/public/summit/status", "/api/public/summit/artists").permitAll()
+                .requestMatchers(HttpMethod.HEAD, "/api/public/summit/artists").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/invite/enter", "/api/public/summit/scan").permitAll()
                 .requestMatchers(HttpMethod.GET, SPA_PAGES).permitAll()
                 .requestMatchers(HttpMethod.HEAD, SPA_PAGES).permitAll()

@@ -109,6 +109,11 @@ const quickCreation=(v:unknown)=>obj(v)&&text(v.id)&&text(v.workId)&&['QUEUED','
 export const emptyResponseAllowed=(path:string,method:string)=>method==='DELETE'&&/^app\/artist-albums\/[\w-]+(?:\?version=\d+)?$/.test(path)||method==='DELETE'&&/^app\/works\/[^/]+\/shares(?:\/[^/]+)?$/.test(path)||method==='POST'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/retry-archive$/.test(path)||/^public\/discover\/songs\/[^/]+\/\d+\/play$/.test(path))||method==='GET'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/music-settings$/.test(path)||/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path))
 /** 校验应用实际依赖的字段。HTTP 200只代表传输成功，不代表业务结果完整。 */
 export function validResponse(path:string,method:string,value:unknown,httpStatus?:number):boolean{
+ if(path.split('?')[0]==='public/summit/artists')return method==='GET'&&obj(value)
+   &&Number.isSafeInteger(value.total)&&Number(value.total)>=0&&Number.isSafeInteger(value.page)&&Number(value.page)>=1
+   &&[8,24].includes(Number(value.pageSize))&&list(value.artists,row=>obj(row)&&text(row.artistId)&&text(row.stageName)
+   &&(row.avatarKey===null||text(row.avatarKey))&&Number.isSafeInteger(row.songs)&&Number(row.songs)>0)
+   &&(value.artists as unknown[]).length<=Number(value.pageSize)
  if(path==='public/listening/status')return obj(value)&&typeof value.authenticated==='boolean'&&value.previewSeconds===30&&str(value.cdnOrigin)
  if(path==='public/summit/status'||path==='app/summit/check-in')
   return obj(value)&&typeof value.open==='boolean'&&typeof value.qualified==='boolean'

@@ -62,6 +62,12 @@ class SummitInviteGateIntegrationTest {
         var initial = ok(get(client, base, INVITE_STATUS));
         assertTrue(initial.path("enabled").asBoolean());
         assertFalse(initial.path("admitted").asBoolean());
+        var directory = get(client, base, "/api/public/summit/artists?preview=true");
+        assertEquals(200, directory.statusCode(), directory.body());
+        assertEquals("no-store", directory.headers().firstValue("Cache-Control").orElseThrow());
+        assertEquals(8, JSON.readTree(directory.body()).path("pageSize").asInt());
+        assertEquals(400, get(client, base, "/api/public/summit/artists?page=0").statusCode());
+        assertEquals(400, get(client, base, "/api/public/summit/artists?page=100001").statusCode());
         String csrf = ok(get(client, base, "/api/public/csrf")).path("token").asText();
         assertFalse(csrf.isBlank());
         publicLoginKeepsCreationGated(client, base);

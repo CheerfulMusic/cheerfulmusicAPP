@@ -15,6 +15,17 @@
       ]
     },
     {
+      "controller": "SummitArtistsController",
+      "source": "com/qingfeng/music/server/summit/SummitArtistsController.java",
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/public/summit/artists\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "Public summit creator directory: eight-person preview, 24-person pages, account deduplication and current publication visibility"
+      ]
+    },
+    {
       "controller": "SummitCertificatePublicController",
       "source": "com/qingfeng/music/server/summit/SummitCertificatePublicController.java",
       "mappingDeclarations": [
@@ -1148,7 +1159,7 @@
       "source": "com/qingfeng/music/server/web/WebPageController.java",
       "mappingDeclarations": [
         "@GetMapping(\"/\")",
-        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\"})",
+        "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\",\"/newyork/artists\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
         "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/account/orders\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
