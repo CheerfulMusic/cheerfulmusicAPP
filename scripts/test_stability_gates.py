@@ -503,6 +503,22 @@ class GateTests(unittest.TestCase):
         with self.assertRaisesRegex(gate.GateError,"Unsafe"):gate.checked_zip(raw.getvalue())
 
 class MediaTests(unittest.TestCase):
+    def test_configured_smtp_uses_tls_and_the_existing_recipient(self):
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / 'credential'
+            secret.write_text('isolated-fixture')
+            config = Path(directory) / 'mail.json'
+            config.write_text(json.dumps({'host':'smtp.fixture.invalid','username':'oncall@fixture.invalid','passwordFile':str(secret)}))
+            with patch.dict(os.environ, QF_ALERT_SMTP_CONFIG=str(config)), patch.object(media.smtplib,'SMTP_SSL') as tls:
+                client = tls.return_value
+                client.send_message.return_value = {}
+                self.assertTrue(media.send_mail('演练', '恢复'))
+                self.assertEqual(tls.call_args.args, ('smtp.fixture.invalid',465))
+                client.login.assert_called_once_with('oncall@fixture.invalid','isolated-fixture')
+                self.assertEqual(str(client.send_message.call_args.args[0]['To']), media.MAIL_TO)
+                client.send_message.return_value = {media.MAIL_TO:(550,b'refused')}
+                self.assertFalse(media.send_mail('演练', '拒收'))
+
     def test_qq_alarm_recovery_is_retried_and_deduplicated_across_probes(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(media, 'STATUS', str(Path(directory) / 'status.json')), \
              patch.object(media, 'log'), patch.object(media, 'send_mail', side_effect=[True, False, True, True]) as deliver:
