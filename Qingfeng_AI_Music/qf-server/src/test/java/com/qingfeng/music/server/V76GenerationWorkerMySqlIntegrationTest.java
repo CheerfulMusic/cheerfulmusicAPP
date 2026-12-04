@@ -1,5 +1,7 @@
 package com.qingfeng.music.server;
 
+import com.qingfeng.music.credits.CreditsLedger;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger;
 import com.qingfeng.music.server.v76.V76MySqlTestTarget;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -13,6 +15,11 @@ class V76GenerationWorkerMySqlIntegrationTest extends GenerationWorkerMySqlInteg
         Provider provider = new Provider();
         provider.name = "kie-suno:v76-" + java.util.UUID.randomUUID();
         return fixture(provider, new Time());
+    }
+
+    @Override
+    CreditsLedger reviewFixtureLedger() {
+        return new JdbcFencedCreditsLedger(super.reviewFixtureLedger(),jdbc,transactions);
     }
 
     @DynamicPropertySource

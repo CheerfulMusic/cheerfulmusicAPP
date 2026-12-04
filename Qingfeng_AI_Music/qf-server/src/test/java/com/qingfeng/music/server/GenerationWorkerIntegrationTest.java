@@ -7,6 +7,8 @@ import com.qingfeng.music.generation.api.GenerationApi;
 import com.qingfeng.music.generation.application.*;
 import com.qingfeng.music.generation.application.port.*;
 import com.qingfeng.music.generation.domain.GenerationStatus;
+import com.qingfeng.music.credits.CreditsLedger;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcCreditsLedger;
 import com.qingfeng.music.media.application.MediaService;
 import com.qingfeng.music.infrastructure.persistence.generation.*;
 import java.io.*;
@@ -75,7 +77,7 @@ class GenerationWorkerIntegrationTest {
     }
     @Test void repeatedQueryFailureParksTheReceiptAndAOneShotReviewRecoversItAfterRestarts() throws Exception {
         var f=fixture();
-        var ledger=new com.qingfeng.music.infrastructure.persistence.credits.JdbcCreditsLedger(jdbc,transactions);
+        var ledger=reviewFixtureLedger();
         var submitted=f.api().list(f.owner(),f.work()).get(0);
         String debit="music:"+f.work()+":"+submitted.requestKey();
         ledger.credit(f.owner(),100,"review-fixture:"+f.id()); ledger.debit(f.owner(),30,debit);
@@ -109,6 +111,10 @@ class GenerationWorkerIntegrationTest {
         assertEquals(List.of("DEBIT"),jdbc.queryForList("SELECT entry_type FROM credit_ledger WHERE owner_id=? AND reference_id=?",String.class,f.owner(),debit));
         var asset=media.list(f.owner(),f.work()).get(0);
         try(var audio=media.open(f.owner(),f.work(),asset.id()).source().open()){assertArrayEquals(wav(),audio.readAllBytes());}
+    }
+
+    CreditsLedger reviewFixtureLedger() {
+        return new JdbcCreditsLedger(jdbc,transactions);
     }
     @Test void legacyReviewsAndInterruptedLookupsRespectPersistentTimeAndAttemptBudgets() {
         var f=fixture(); var phase=ExecutionRepository.Phase.QUERY;
