@@ -40,10 +40,22 @@ public final class LocalQuickCreation {
 
     public LocalQuickCreation(QuickCreationService service, QuickCreationRepository repository,
                               PlatformTransactionManager manager) {
+        this(service,repository,manager,false);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public LocalQuickCreation(QuickCreationService service, QuickCreationRepository repository,
+                              PlatformTransactionManager manager,org.springframework.core.env.Environment environment) {
+        this(service,repository,manager,environment.getProperty("qingfeng.generation.kie-first-overflow-enabled",Boolean.class,false));
+    }
+
+    private LocalQuickCreation(QuickCreationService service, QuickCreationRepository repository,
+                              PlatformTransactionManager manager,boolean bounded) {
         this.service = service;
         this.repository = repository;
         this.transactions = new TransactionTemplate(manager);
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        if (bounded) this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     public QuickCreationService.View start(String owner, String work, long version, String key, String language) {
