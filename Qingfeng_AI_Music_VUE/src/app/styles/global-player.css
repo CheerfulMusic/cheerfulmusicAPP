@@ -20,19 +20,5 @@
 .q-player .q-player-volume input { display:block; order:0; flex:0 0 72px; width:72px; min-width:0; }
 .q-player button:focus-visible,.q-player input:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 @media(max-width:700px) {
-  .q-player { left:50%; width:calc(100% - 24px); flex-wrap:wrap; gap:8px; padding:12px; }
-  .q-player > img { order:0; }
-  .q-player .q-player-info { order:1; flex:1 1 110px; min-width:0; max-width:none; }
-  .q-player .q-player-info > strong { font-size:12px; }
-  .q-player > .q-player-lyric { order:4; flex:0 0 100%; font-size:13px; padding-block:2px; }
-  .q-player-lyric-summary > button { min-height:44px; }
-  .q-player-lyrics-sheet { width:min(calc(100% - 24px), 440px); }
-  .q-player-toggle { order:2; }
-  .q-player-close { order:3; }
-  .q-player .q-player-volume { order:5; flex:1 1 108px; }
-  .q-player-navigation { order:6; }
-  .q-player-retry { order:7; }
-  .q-player > span { display:block; order:8; }
-  .q-player .q-player-progress { display:block; order:9; flex:1 1 calc(100% - 100px); }
-  .q-player > span:last-of-type { order:10; }
+  .has-preview .music-shell-body { padding-bottom: var(--player-clearance, 56px); }
 }
