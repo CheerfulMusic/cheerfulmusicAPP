@@ -1,15 +1,20 @@
 package com.qingfeng.music.server;
 
 import com.qingfeng.music.generation.api.GenerationApi;
+import com.qingfeng.music.generation.application.AudioReferenceClips;
 import com.qingfeng.music.generation.application.ExecutionRepository;
 import com.qingfeng.music.generation.application.ExecutionRepository.Phase;
 import com.qingfeng.music.generation.application.GenerationWorker;
 import com.qingfeng.music.generation.application.MusicAccounts;
 import com.qingfeng.music.generation.application.ResilientMusicProvider;
+import com.qingfeng.music.generation.application.SectionEditRepository;
 import com.qingfeng.music.generation.application.port.AudioDownloader;
 import com.qingfeng.music.generation.application.port.GeneratedAudioArchive;
 import com.qingfeng.music.generation.application.port.MusicProvider;
 import com.qingfeng.music.generation.domain.GenerationStatus;
+import com.qingfeng.music.infrastructure.persistence.generation.JdbcAudioCandidates;
+import com.qingfeng.music.server.config.ExecutionConfiguration;
+import com.qingfeng.music.settings.MusicSettings;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,6 +23,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.support.AbstractBeanDefinition;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.beans.factory.support.RootBeanDefinition;
+import org.springframework.context.annotation.ContextAnnotationAutowireCandidateResolver;
+import org.springframework.mock.env.MockEnvironment;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -99,6 +110,37 @@ class GenerationAceConcurrencyTest {
         verify(aceDelegate, times(1)).submit(any(), anyString());
     }
 
+    @Test void pooledAceCooldownWinsOverTheOverrideForSubmitAndAny() {
+        try (var worker = new GenerationWorker(repository, accounts(Set.of(ACE)), mock(AudioDownloader.class),
+            archive, CLOCK, LEASE, 2).withConcurrencyLimit(100).withAceConcurrencyLimit(140)) {
+            assertFalse(worker.runOnce(Phase.SUBMIT));
+            assertFalse(worker.runOnce());
+            assertAceRecovery(worker);
+        }
+        verify(repository, never()).claim(eq(ACE), anyString(), any(), any(), eq(Phase.SUBMIT), anyInt());
+        claimed(ACE, Phase.ANY, 0);
+        claimed(KIE, Phase.SUBMIT, 50);
+        claimed(KIE, Phase.ANY, 50);
+    }
+
+    @Test void productionFactoryBindsTheDefaultAndPositiveOverride() {
+        try (var defaultWorker = workerFromProductionFactory(new MockEnvironment());
+             var configuredWorker = workerFromProductionFactory(new MockEnvironment()
+                 .withProperty("qingfeng.generation.ace-max-in-flight", "140"))) {
+            assertFalse(defaultWorker.runOnce(Phase.SUBMIT));
+            assertFalse(configuredWorker.runOnce(Phase.SUBMIT));
+        }
+        verify(repository).claim(eq(ACE), anyString(), any(), any(), eq(Phase.SUBMIT), eq(50));
+        verify(repository).claim(eq(ACE), anyString(), any(), any(), eq(Phase.SUBMIT), eq(140));
+        verify(repository, times(2)).claim(eq(KIE), anyString(), any(), any(), eq(Phase.SUBMIT), eq(50));
+    }
+
+    @Test void productionFactoryRejectsAnInvalidNegativeOverride() {
+        var invalid = new MockEnvironment().withProperty("qingfeng.generation.ace-max-in-flight", "-2");
+        var failure = assertThrows(BeanCreationException.class, () -> workerFromProductionFactory(invalid));
+        assertInstanceOf(IllegalArgumentException.class, failure.getMostSpecificCause());
+    }
+
     @Test void aValueBelowTheFallbackSentinelIsRejected() {
         try (var worker = worker(100)) {
             assertThrows(IllegalArgumentException.class, () -> worker.withAceConcurrencyLimit(-2));
@@ -106,9 +148,35 @@ class GenerationAceConcurrencyTest {
     }
 
     private GenerationWorker worker(int globalLimit) {
-        ace.withAccounts(new MusicAccounts(ace, Map.of(KIE, provider(KIE)), Set.of()));
-        return new GenerationWorker(repository, ace, mock(AudioDownloader.class), archive, CLOCK, LEASE, 2)
+        return new GenerationWorker(repository, accounts(Set.of()), mock(AudioDownloader.class), archive, CLOCK, LEASE, 2)
             .withConcurrencyLimit(globalLimit);
+    }
+
+    private MusicProvider accounts(Set<String> cooling) {
+        return ace.withAccounts(new MusicAccounts(ace, Map.of(KIE, provider(KIE)), Set.of(), () -> cooling));
+    }
+
+    private GenerationWorker workerFromProductionFactory(MockEnvironment environment) {
+        environment.setProperty("qingfeng.generation.archive-prefetch-workers", "0");
+        var factory = new DefaultListableBeanFactory();
+        factory.setAutowireCandidateResolver(new ContextAnnotationAutowireCandidateResolver());
+        factory.addEmbeddedValueResolver(environment::resolveRequiredPlaceholders);
+        factory.registerSingleton("executionConfiguration", new ExecutionConfiguration());
+        factory.registerSingleton("repository", repository);
+        factory.registerSingleton("provider", accounts(Set.of()));
+        factory.registerSingleton("downloader", mock(AudioDownloader.class));
+        factory.registerSingleton("archive", archive);
+        factory.registerSingleton("edits", mock(SectionEditRepository.class));
+        factory.registerSingleton("settings", mock(MusicSettings.class));
+        factory.registerSingleton("candidates", mock(JdbcAudioCandidates.class));
+        factory.registerSingleton("references", AudioReferenceClips.NONE);
+
+        var worker = new RootBeanDefinition(GenerationWorker.class);
+        worker.setFactoryBeanName("executionConfiguration");
+        worker.setFactoryMethodName("generationWorker");
+        worker.setAutowireMode(AbstractBeanDefinition.AUTOWIRE_CONSTRUCTOR);
+        factory.registerBeanDefinition("generationWorker", worker);
+        return factory.getBean("generationWorker", GenerationWorker.class);
     }
 
     private static MusicProvider provider(String name) {
