@@ -96,7 +96,7 @@ public final class MusicAccounts {
     public MusicProvider unassignedValidator() {
         if (!unassignedIntake || eligibleForFirstDispatch(coolingQueues()).stream().noneMatch(MusicAccounts::isSuno))
             throw new DomainException("MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE","音乐生成暂缓接单，请稍后重试。");
-        return provider(firstDispatch.kieQueues().get(0));
+        return provider(SUNO);
     }
 
     public void validateOverflow(MusicProvider.Request request) {
