@@ -14,6 +14,7 @@ import subprocess
 import sys
 import uuid
 import zipfile
+import zlib
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -496,6 +497,33 @@ def verify_contract(jar, contract_path, trusted_sha, expected_source):
     if not HEX40.fullmatch(contract.get("frontendSourceTree", "")):
         raise GateError("Frontend source provenance missing")
     return contract
+
+
+def us_v84_history(jar, artifact):
+    """Return the exact Flyway rows pinned to the verified US release artifact."""
+    if artifact['migrationContract'].get('annualMembershipCreditVersion') != '84':
+        raise GateError('This US release path requires the canonical V84 package')
+    with zipfile.ZipFile(jar) as outer:
+        libraries = [name for name in outer.namelist() if name.startswith('BOOT-INF/lib/qf-infrastructure-') and name.endswith('.jar')]
+        if len(libraries) != 1:
+            raise GateError('Expected one packaged infrastructure module')
+        with zipfile.ZipFile(io.BytesIO(outer.read(libraries[0]))) as library:
+            result = []
+            for version in range(78, 85):
+                matches = [name for name in artifact['migrations'] if name.startswith(f'V{version}__')]
+                if len(matches) != 1:
+                    raise GateError(f'Expected one packaged V{version} migration')
+                name = matches[0]
+                data = library.read('db/migration/' + name)
+                if sha(data) != artifact['migrations'][name]:
+                    raise GateError(f'Packaged V{version} migration differs from the verified artifact')
+                # Flyway 12.4.0 hashes UTF-8 lines without line terminators or the initial BOM.
+                text = data.decode('utf-8-sig').replace('\r', '').replace('\n', '')
+                crc = zlib.crc32(text.encode('utf-8'))
+                checksum = crc if crc < 2**31 else crc - 2**32
+                result.append({'version': str(version), 'script': name, 'checksum': checksum, 'type': 'SQL', 'success': True})
+    return result
+
 
 def check_startup(workspace, manifest_path, jar):
     """Local files only. This does NOT grant permission to connect to production."""
