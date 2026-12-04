@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MembershipBillsCollationMySqlTest {
     @Test void mixedOldAndNewCollationsPreserveOwnersFiltersAndFinancialStates() throws Exception {
         String url=System.getenv("QF_BILLS_COLLATION_MYSQL_URL");
-        assertEquals("jdbc:mysql://127.0.0.1:23316/qf_bills_collation_test?allowPublicKeyRetrieval=true&useSSL=false",url);
+        assertEquals("jdbc:mysql://127.0.0.1:23616/qf_bills_collation_test?allowPublicKeyRetrieval=true&useSSL=false",url);
         var db=new JdbcTemplate(new DriverManagerDataSource(url,"root",""));
         assertEquals(System.getenv("QF_BILLS_COLLATION_MYSQL_UUID"),db.queryForObject("SELECT @@server_uuid",String.class));
         assertEquals(Path.of(System.getenv("QF_BILLS_COLLATION_MYSQL_DATADIR")).toRealPath(),Path.of(db.queryForObject("SELECT @@datadir",String.class)).toRealPath());
