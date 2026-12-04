@@ -419,6 +419,73 @@ class BoundedCreationAdmissionTest {
         seedTask(work,UUID.randomUUID().toString(),"RUNNING","supplier",null);
         assertEquals(1,legacy.allowance(owner,Kind.MUSIC).active());
     }
+    record StaleQuickCheckpoint(Entry flow,String task) {}
+    StaleQuickCheckpoint staleCheckpoint(String owner,String state) {
+        var flow=candidate(owner,work(owner));seedQuick(flow,"SUBMITTING_MUSIC",null,null);
+        String task=submit(budget(1,100),owner,flow.workId(),flow.musicKey());
+        db.update("UPDATE generation_task SET status=?,provider_task_id=?,last_error_code=? WHERE id=?",
+                state.equals("CHECKING_CLOSED")?"FAILED":state,state.equals("CHECKING_CLOSED")?null:"synthetic-provider-id",
+                state.equals("CHECKING_CLOSED")?state:null,task);
+        return new StaleQuickCheckpoint(quick.find(flow.workId(),flow.id()).orElseThrow(),task);
+    }
+    @Test void completedExactGenerationReleasesCrossWorkQuickCreateDespiteAnOldCheckpoint() {
+        String owner=owner();var previous=staleCheckpoint(owner,"SUCCEEDED");
+        var originalTask=db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task());
+        assertEquals(0,budget(1,100).allowance(owner,Kind.MUSIC).active());
+        var created=quick.create(candidate(owner,work(owner)));
+        assertEquals("QUEUED",created.status());
+        assertEquals(previous.flow(),quick.find(previous.flow().workId(),previous.flow().id()).orElseThrow());
+        assertEquals(originalTask,db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task()));
+        assertEquals(95,ledger.balance(owner));assertEquals(1,debits());assertEquals(1,reservations());
+    }
+    @ParameterizedTest @ValueSource(strings={"RUNNING","SUBMISSION_UNKNOWN","CHECKING_CLOSED"})
+    void anOldQuickCheckpointDoesNotReleaseActiveOrUnresolvedMusicForNewWork(String state) {
+        String owner=owner();var previous=staleCheckpoint(owner,state);
+        var originalTask=db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task());
+        rejects("PERSONAL_GENERATION_BUSY",()->quick.create(candidate(owner,work(owner))));
+        assertEquals(1,budget(1,100).allowance(owner,Kind.MUSIC).active());
+        assertEquals(previous.flow(),quick.find(previous.flow().workId(),previous.flow().id()).orElseThrow());
+        assertEquals(originalTask,db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task()));
+        assertEquals(95,ledger.balance(owner));assertEquals(1,debits());assertEquals(1,reservations());
+    }
+    @Test void completedExactGenerationReleasesRetryOnAnotherWorkDespiteAnOldCheckpoint() {
+        String owner=owner();var previous=staleCheckpoint(owner,"SUCCEEDED");
+        var originalTask=db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task());
+        var failed=candidate(owner,work(owner));seedQuick(failed,"FAILED","KNOWN_LYRICS_FAILURE",null);
+        assertTrue(quick.retry(failed.workId(),failed.id(),UUID.randomUUID().toString()));
+        assertEquals("QUEUED",quick.find(failed.workId(),failed.id()).orElseThrow().status());
+        assertEquals(previous.flow(),quick.find(previous.flow().workId(),previous.flow().id()).orElseThrow());
+        assertEquals(originalTask,db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task()));
+        assertEquals(95,ledger.balance(owner));assertEquals(1,debits());assertEquals(1,reservations());
+    }
+    @ParameterizedTest @ValueSource(strings={"RUNNING","SUBMISSION_UNKNOWN","CHECKING_CLOSED"})
+    void retryOnAnotherWorkStillRejectsActiveOrUnresolvedMusic(String state) {
+        String owner=owner();var previous=staleCheckpoint(owner,state);
+        var originalTask=db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task());
+        var failed=candidate(owner,work(owner));seedQuick(failed,"FAILED","KNOWN_LYRICS_FAILURE",null);
+        rejects("PERSONAL_GENERATION_BUSY",()->quick.retry(failed.workId(),failed.id(),UUID.randomUUID().toString()));
+        assertEquals("FAILED",quick.find(failed.workId(),failed.id()).orElseThrow().status());
+        assertEquals(previous.flow(),quick.find(previous.flow().workId(),previous.flow().id()).orElseThrow());
+        assertEquals(originalTask,db.queryForMap("SELECT * FROM generation_task WHERE id=?",previous.task()));
+        assertEquals(95,ledger.balance(owner));assertEquals(1,debits());assertEquals(1,reservations());
+    }
+    @Test void legacyCrossWorkGuardsRemainUnchangedForAnOldQuickCheckpoint() {
+        String owner=owner();var previous=staleCheckpoint(owner,"SUCCEEDED");
+        var legacy=new JdbcQuickCreationRepository(db,transactions);
+        var failed=candidate(owner,work(owner));seedQuick(failed,"FAILED","KNOWN_LYRICS_FAILURE",null);
+        rejects("PERSONAL_GENERATION_BUSY",()->legacy.create(candidate(owner,failed.workId())));
+        assertFalse(legacy.retry(failed.workId(),failed.id(),UUID.randomUUID().toString()));
+        assertEquals(previous.flow(),quick.find(previous.flow().workId(),previous.flow().id()).orElseThrow());
+        assertEquals(95,ledger.balance(owner));assertEquals(1,debits());
+    }
+    @Test void strictSameWorkFlowFenceRemainsWhileCrossWorkAdmissionUsesTheNewPredicates() {
+        String owner=owner();var previous=staleCheckpoint(owner,"SUCCEEDED");
+        rejects("QUICK_CREATION_PENDING",()->quick.create(candidate(owner,previous.flow().workId())));
+        var failed=candidate(owner,previous.flow().workId());seedQuick(failed,"FAILED","KNOWN_LYRICS_FAILURE",null);
+        assertFalse(quick.retry(failed.workId(),failed.id(),UUID.randomUUID().toString()));
+        assertEquals(previous.flow(),quick.find(previous.flow().workId(),previous.flow().id()).orElseThrow());
+        assertEquals(95,ledger.balance(owner));assertEquals(1,debits());
+    }
     @Test void anotherUsageKindDoesNotAcquireQuicksMusicSlotInItsAllowance() {
         String owner=owner(),work=work(owner);seedQuick(candidate(owner,work),"WRITING",null,null);
         db.execute("CREATE TABLE cover_edit_task(work_id VARCHAR(64),status VARCHAR(32))");

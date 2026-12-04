@@ -93,7 +93,7 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
                 bindQuote(saved.id());
             return saved;
         }
-        if(!query("WHERE w.owner_id=? AND q.work_id<>? AND q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') LIMIT 1",entry.owner(),entry.workId()).isEmpty())
+        if(maxPending<1 && !query("WHERE w.owner_id=? AND q.work_id<>? AND q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') LIMIT 1",entry.owner(),entry.workId()).isEmpty())
             throw new DomainException("PERSONAL_GENERATION_BUSY","你已有一键创作正在处理，请先查看原作品。");
         if(versions.get(0)!=entry.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请载入当前内容后继续。");
         if(jdbc.queryForObject("""
@@ -189,13 +189,20 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
                 """,Long.class,id,approval.quoteId())!=1)
                 throw new DomainException("CREATION_QUOTE_STALE","原一键创作已更新，请重新核对费用。");
         }
-        if (!query("""
+        if (maxPending<1 && !query("""
             WHERE w.owner_id=? AND q.id<>?
               AND (q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
                    OR (w.id=? AND q.status='SUBMISSION_UNKNOWN' AND COALESCE(q.error_code,'')<>'LYRICS_SUBMISSION_UNKNOWN'))
             LIMIT 1 FOR UPDATE
             """,owner,id,work).isEmpty()) return false;
         if (maxPending>0) {
+            // Keep the existing same-work flow fence; cross-work admission uses the shared stage predicates.
+            if (!query("""
+                WHERE w.owner_id=? AND q.id<>? AND q.work_id=?
+                  AND (q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
+                    OR (q.status='SUBMISSION_UNKNOWN' AND COALESCE(q.error_code,'')<>'LYRICS_SUBMISSION_UNKNOWN'))
+                LIMIT 1 FOR UPDATE
+                """,owner,id,work).isEmpty()) return false;
             if (jdbc.queryForObject("SELECT COUNT(*) FROM quick_creation WHERE "+RETRY_ELIGIBLE,Integer.class,work,id)==0) return false;
             if (pending("AND w.owner_id=? AND q.id<>?",owner,id)>0 || musicActive(owner)>0)
                 throw new DomainException("PERSONAL_GENERATION_BUSY","你已有创作正在处理，请先查看原作品。");
