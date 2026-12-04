@@ -219,7 +219,15 @@ class FinalizedSongPublicationIntegrationTest {
         publications.finalizePrivately(song.owner(), work, asset.id(), asset.versionNumber(), song.work().version(), "Test title");
         assertNotNull(shares.create(owner, work, new ShareController.Request(song.revision(), asset.id(), null, true)).songId());
 
-        var video = shares.createVideo(owner, work, asset.id(), new ShareController.VideoRequest(0, null));
+        var cardImage = new BufferedImage(1080, 1920, BufferedImage.TYPE_INT_RGB);
+        var png = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(cardImage, "png", png));
+        var badCard = new MockMultipartFile("card", "card.png", "image/png", new byte[]{1, 2, 3});
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> shares.createCardVideo(owner, work, asset.id(), 0, badCard)).getStatusCode());
+        var card = new MockMultipartFile("card", "card.png", "image/png", png.toByteArray());
+        var video = shares.createCardVideo(owner, work, asset.id(), 0, card);
+        assertEquals(video.id(), shares.createCardVideo(owner, work, asset.id(), 0, card).id());
         assertTimeoutPreemptively(Duration.ofSeconds(25), () -> {
             while (true) {
                 var status = shares.videoStatus(owner, work, asset.id(), video.id()).getBody();
