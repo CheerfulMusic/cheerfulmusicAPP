@@ -194,11 +194,11 @@ public final class GenerationWorker implements AutoCloseable {
             repository.accepted(task.id(),accepted.providerTaskId(),now(),now().plus(pollInterval));
             repository.finishAttempt(attempt,"ACCEPTED",null,now());
         } catch (MusicProvider.Rejected rejected) {
-            finishUnaccepted(task.id(),token,rejected.code());
+            finishUnaccepted(task.id(),token,rejected.code(),rejected.retryAfter());
             repository.finishAttempt(attempt,"REJECTED",rejected.code(),now());
             log(task.id(),"SUBMIT",rejected.code(),rejected);
         } catch (MusicProvider.NotSubmitted notSent) {
-            finishUnaccepted(task.id(),token,notSent.code());
+            finishUnaccepted(task.id(),token,notSent.code(),null);
             repository.finishAttempt(attempt,"NOT_SENT",notSent.code(),now());
             log(task.id(),"SUBMIT",notSent.code(),notSent);
         } catch (RuntimeException unknown) {
@@ -219,15 +219,16 @@ public final class GenerationWorker implements AutoCloseable {
         }
     }
 
-    private void finishUnaccepted(String task,String token,String code) {
+    private void finishUnaccepted(String task,String token,String code,Duration advertised) {
         int delay=switch(code) {
             case "PROVIDER_AUTH_FAILED","PROVIDER_BALANCE_LOW","PROVIDER_ENDPOINT_UNAVAILABLE" -> 600;
-            case "PROVIDER_RATE_LIMITED","PROVIDER_COOLDOWN" -> 60;
+            case "PROVIDER_RATE_LIMITED" -> ResilientMusicProvider.rateLimitSeconds(advertised);
+            case "PROVIDER_COOLDOWN" -> 60;
             case "PROVIDER_DISPATCH_UNAVAILABLE","PROVIDER_CONNECT_FAILED" -> 15;
             default -> 0;
         };
         Instant now=now();
-        if (accounts.pooled() && delay>0) {
+        if (accounts.pooled() && delay>0 && delay!=ResilientMusicProvider.MANUAL_COOLDOWN) {
             // A lost lease may already have moved the operation to UNKNOWN. Leave its settlement to the owner.
             repository.deferUnaccepted(task,token,code,now,now.plusSeconds(delay));
             return;
@@ -257,9 +258,11 @@ public final class GenerationWorker implements AutoCloseable {
             repository.finishAttempt(attempt,"COMPLETED",null,now());
         } catch (RuntimeException error) {
             int failures=execution.queryFailures()+1;
-            boolean review=manual||failures>=maxQueryFailures||!now().isBefore(deadline);
+            long delay=Math.min(300,10L<<Math.min(5,failures));
+            if(error instanceof MusicProvider.QueryRateLimited limited)delay=Math.max(delay,ResilientMusicProvider.rateLimitSeconds(limited.retryAfter()));
+            boolean review=manual||failures>=maxQueryFailures||!now().plusSeconds(delay).isBefore(deadline);
             if(review)repository.holdQuery(task.id(),token,"QUERY_REVIEW_REQUIRED",now());
-            else repository.running(task.id(),token,failures,"QUERY_RETRY",now(),now().plusSeconds(Math.min(300,10L<<Math.min(5,failures))));
+            else repository.running(task.id(),token,failures,"QUERY_RETRY",now(),now().plusSeconds(delay));
             repository.finishAttempt(attempt,"RETRY",review?"QUERY_REVIEW_REQUIRED":"QUERY_RETRY",now());
             log(task.id(),"QUERY",review?"QUERY_REVIEW_REQUIRED":"QUERY_RETRY",error);
         }

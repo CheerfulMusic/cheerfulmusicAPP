@@ -54,15 +54,44 @@ final class KieMusicAccounts {
     List<Account> all() { return accounts; }
 
     java.util.Set<String> cooling() {
-        if (accounts.size()<2) return java.util.Set.of();
         return new java.util.HashSet<>(database.query("""
             SELECT provider FROM generation_worker_lock WHERE provider LIKE 'kie-health:%'
-                AND lease_until>CURRENT_TIMESTAMP(6)
-            """,(rs,n)->rs.getString(1).substring("kie-health:".length())));
+                AND (lease_until>CURRENT_TIMESTAMP(6) OR lease_token='rate-limit-manual')
+            """,(rs,n)->rs.getString(1).substring("kie-health:".length()).replaceFirst("^reads:","")));
+    }
+
+    // Another worker can receive a 429 while this caller is waiting for its local rate slot.
+    void beforeCreate(Account account) {
+        account.limiter().beforeCreate();
+        if (isCooling(account.queue()))
+            throw new com.qingfeng.music.generation.application.port.MusicProvider.NotSubmitted("PROVIDER_COOLDOWN");
+    }
+
+    void beforeRead(Account account) {
+        account.limiter().beforeRead();
+        Duration remaining=remainingReadCooldown(account.queue());
+        if (!remaining.isZero())
+            throw new com.qingfeng.music.generation.application.port.MusicProvider.QueryRateLimited(remaining);
+    }
+
+    boolean isCooling(String queue) {
+        return Boolean.TRUE.equals(database.queryForObject("SELECT COUNT(*)>0 FROM generation_worker_lock WHERE provider IN (?,?) "
+                +"AND (lease_until>CURRENT_TIMESTAMP(6) OR lease_token='rate-limit-manual')",Boolean.class,"kie-health:"+queue,"kie-health:reads:"+queue));
+    }
+
+    java.time.Duration remainingReadCooldown(String queue) {
+        var rows=database.query("SELECT CASE WHEN lease_token='rate-limit-manual' THEN -1 ELSE GREATEST(0,TIMESTAMPDIFF(MICROSECOND,CURRENT_TIMESTAMP(6),lease_until)) END "
+                +"FROM generation_worker_lock WHERE provider=?",(r,n)->r.getLong(1),"kie-health:reads:"+queue);
+        if(rows.isEmpty())return Duration.ZERO;
+        return rows.get(0)<0?Duration.ofDays(31):Duration.ofNanos(rows.get(0)*1000);
     }
 
     void cooldown(String queue,int seconds) {
-        if (accounts.size()<2) return;
+        if(seconds==com.qingfeng.music.generation.application.ResilientMusicProvider.MANUAL_COOLDOWN) {
+            database.update("INSERT INTO generation_worker_lock(provider,lease_token) VALUES(?,'rate-limit-manual') "
+                    +"ON DUPLICATE KEY UPDATE lease_token='rate-limit-manual',lease_until=NULL","kie-health:"+queue);
+            return;
+        }
         database.update("""
             INSERT INTO generation_worker_lock(provider,lease_until)
             VALUES(?,TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP(6)))

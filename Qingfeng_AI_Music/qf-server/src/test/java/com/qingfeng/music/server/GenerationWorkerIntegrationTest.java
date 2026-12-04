@@ -429,6 +429,30 @@ class GenerationWorkerIntegrationTest {
         var f=fixture();f.provider().entered=new CountDownLatch(1);f.provider().release=new CountDownLatch(1);var executor=Executors.newSingleThreadExecutor();
         try{var running=executor.submit(()->worker(f,url->new ByteArrayInputStream(wav())).runOnce());assertTrue(f.provider().entered.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS));assertFalse(worker(f,url->new ByteArrayInputStream(wav())).runOnce());f.provider().release.countDown();assertTrue(running.get(TEST_WAIT_SECONDS,TimeUnit.SECONDS));assertEquals(1,f.provider().submissions.get());}finally{f.provider().release.countDown();executor.shutdownNow();}
     }
+    @Test void advertisedCreateAndReadWindowsSurviveWorkerReplacementWithoutMovingTheReceipt() {
+        var upstream=new Provider(){
+            public Submission submit(Request input,String key){if(submissions.incrementAndGet()==1)throw new Rejected("PROVIDER_RATE_LIMITED",Duration.ofSeconds(181));return new Submission("external-"+key);}
+            public Result query(String id){if(queries.incrementAndGet()==1)throw new QueryRateLimited(Duration.ofSeconds(241));return new Result(id,GenerationStatus.SAVING,audioUrl);}
+        };
+        var f=fixture(upstream,new Time()); var spare=new Provider();
+        java.util.function.Supplier<GenerationWorker> replace=()->{
+            var route=new ResilientMusicProvider(upstream,f.time()); route.withAccounts(new MusicAccounts(route,java.util.Map.of(spare.name(),spare),java.util.Set.of()));
+            return new GenerationWorker(repository,route,url->new ByteArrayInputStream(wav()),media,f.time(),Duration.ofMinutes(2),2);
+        };
+        try(var first=replace.get()){assertTrue(first.runOnce(ExecutionRepository.Phase.SUBMIT));}
+        f.time().advance(180);
+        try(var next=replace.get()) {
+            assertFalse(next.runOnce(ExecutionRepository.Phase.SUBMIT)); f.time().advance(1); assertTrue(next.runOnce(ExecutionRepository.Phase.SUBMIT));
+            f.time().advance(11); assertTrue(next.runOnce(ExecutionRepository.Phase.QUERY));
+        }
+        f.time().advance(240);
+        try(var finalWorker=replace.get()) {
+            assertFalse(finalWorker.runOnce(ExecutionRepository.Phase.QUERY)); f.time().advance(1);assertTrue(finalWorker.runOnce(ExecutionRepository.Phase.QUERY));
+            assertTrue(finalWorker.runOnce(ExecutionRepository.Phase.ARCHIVE));
+        }
+        assertEquals(2,upstream.submissions.get());assertEquals(2,upstream.queries.get());assertEquals(0,spare.submissions.get());
+        assertEquals(GenerationStatus.SUCCEEDED,status(f));
+    }
     @Test void pooledRejectionsStopAfterThreeAttemptsAcrossWorkerRestarts() {
         var f = fixture();
         f.provider().rejectionCode = "PROVIDER_RATE_LIMITED";

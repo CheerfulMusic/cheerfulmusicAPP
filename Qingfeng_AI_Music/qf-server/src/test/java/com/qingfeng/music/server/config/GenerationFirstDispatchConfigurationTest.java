@@ -34,6 +34,16 @@ class GenerationFirstDispatchConfigurationTest {
         assertEquals(Set.of("kie-suno","kie-suno:b",MusicAccounts.ACE),accounts.eligibleForFirstDispatch(Set.of()));
     }
 
+    @Test void configuredWorkersHonorTheExtraAccountAliasIndependentlyOfPrimary() {
+        var registry = registry(true);
+        when(registry.isCooling("kie-suno:b")).thenReturn(true);
+        var configured = accounts(environment(),registry);
+        assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+                () -> configured.provider("kie-suno:b").checkAdmission());
+        assertDoesNotThrow(() -> configured.provider("kie-suno").checkAdmission());
+        assertDoesNotThrow(() -> configured.provider("kie-suno:c").checkAdmission());
+    }
+
     @Test void insufficientAccountsOrOutOfContractOverridesFailStartup() {
         var env = environment().withProperty("qingfeng.generation.kie-first-overflow-enabled","true");
         var incomplete = registry(true);
