@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import MonthlyMembership from './MonthlyMembership.vue'
+import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { locale } from '../../../shared/i18n'
 import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
@@ -19,10 +20,11 @@ const emit = defineEmits<{ login: []; orders: [] }>()
 const en = computed(() => locale.value === 'en')
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const returnParams = new URLSearchParams(window.location.search)
-const creditPaymentReturn = ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
+const creditPaymentReturn = !returnParams.has('membership') && ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
 const activeView = ref<'membership' | 'credits'>(creditPaymentReturn ? 'credits' : 'membership')
 const membershipState = ref<{ planLabel: string; paidUntil?: string; status?: string; canUpgrade?: boolean }>()
 const monthlyMembership = ref<InstanceType<typeof MonthlyMembership>>()
+const wechatDialog = ref<InstanceType<typeof WeChatQuoteDialog>>()
 const displayName = computed(() => logtoState.value.name || accountState.value.name || (en.value ? 'Music creator' : '音乐创作者'))
 const avatarInitial = computed(() => [...displayName.value.trim()].slice(0, 2).join(''))
 const membershipLabel = computed(() => !membershipState.value ? (en.value ? 'Membership status unconfirmed' : '会员状态待确认')
@@ -142,7 +144,7 @@ function methodName(id: PaymentChoice) {
 function methodDescription(id: PaymentChoice) {
   if (id === 'paypal') return en.value ? 'Pay securely with your PayPal account' : '使用 PayPal 账户安全支付'
   if (id === 'apple_pay') return appleGuide.value.title
-  if (id === 'wechat_pay') return en.value ? 'Scan or authorize in WeChat. The displayed currency is the order currency.' : '在微信扫码或授权付款，以下价格为实际订单币种报价。'
+  if (id === 'wechat_pay') return memberPackMode.value ? (en.value ? 'Priced in USD. Confirm your CNY total before paying in WeChat.' : '美元统一定价，付款前确认人民币金额，再使用微信支付。') : (en.value ? 'Scan or authorize in WeChat. The displayed currency is the order currency.' : '在微信扫码或授权付款，以下价格为实际订单币种报价。')
   return en.value ? 'Pay with a credit or debit card' : '使用信用卡或借记卡付款'
 }
 function methodStatus(id: PaymentChoice) {
@@ -373,6 +375,10 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
 }
 async function checkout() {
   if(loading.value || busy.value || (provider.value==='paypal' && paypalPreparing.value) || !available.value || !purchase.value || blocked.value || !signedIn.value) return
+  if(paymentChoice.value==='wechat_pay' && memberPackMode.value) {
+    await wechatDialog.value?.open({kind:'TOPUP',packageId:purchase.value.id,periodRef:topupPeriod.value?.reference})
+    return
+  }
   busy.value=true; error.value=''; recoveryMessage.value=''
   try {
     const owner=currentCreatorId(), pack=purchase.value
@@ -428,6 +434,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 </script>
 <template>
   <div class="recharge">
+    <WeChatQuoteDialog ref="wechatDialog" @refresh="refresh" />
     <div class="recharge-account">
       <div class="creator-identity">
         <span class="creator-avatar" aria-hidden="true">{{ signedIn ? avatarInitial : '♪' }}</span>

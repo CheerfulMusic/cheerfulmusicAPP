@@ -396,6 +396,8 @@
         "@PostMapping(\"/api/app/stripe/membership/checkout/{id}/cancel\")",
         "@PostMapping(\"/api/app/stripe/membership/payment-page\")",
         "@GetMapping(\"/api/app/stripe/catalog\")",
+        "@PostMapping(\"/api/app/wechat/quote\")",
+        "@PostMapping(\"/api/app/wechat/checkout\")",
         "@PostMapping(\"/api/app/stripe/orders\")",
         "@GetMapping(\"/api/app/stripe/orders\")",
         "@GetMapping(\"/api/app/stripe/orders/{id}\")",
@@ -412,7 +414,8 @@
         "verified provider callback",
         "native: authenticated, cached price readiness check; no provider writes and no effect on paid rights",
         "native: owner-scoped cancellation of unpaid upgrade; verified provider void or payment-won race; StripeMembershipUpgradesTest",
-        "tax-inclusive upgrade quote with fixed website total; real HTTP response validation in membership-pricing-contract.test.ts"
+        "tax-inclusive upgrade quote with fixed website total; real HTTP response validation in membership-pricing-contract.test.ts",
+        "native: USD catalog / fixed CNY WeChat quote and one-off month, topup and upgrade checkout; authenticated confirmation; WeChatPurchasesTest and wechat-month-pass.test.ts"
       ]
     },
     {

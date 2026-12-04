@@ -13,13 +13,13 @@ public class StripePaymentController {
     public StripePaymentController(StripePaymentService payments) { this.payments=payments; }
     @org.springframework.beans.factory.annotation.Autowired private StripeMemberships memberships;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private PayPalMemberships paypalMemberships;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private WeChatPurchases wechat;
 
     @GetMapping("/api/app/stripe/membership")
     public Map<String,Object> membership(@AuthenticationPrincipal CreatorPrincipal creator) {
         var stripe=memberships.status(creator,payments.membershipSalesAllowed(creator));
-        if(paypalMemberships==null)return stripe;
-        paypalMemberships.refresh(creator);
-        var paypal=paypalMemberships.status(creator);
+        if(paypalMemberships!=null)paypalMemberships.refresh(creator);
+        var paypal=paypalMemberships==null?Map.<String,Object>of():paypalMemberships.status(creator);
         boolean selected=paypal.containsKey("status")||paypal.containsKey("paidUntil");
         var result=new java.util.LinkedHashMap<String,Object>(selected?paypal:stripe);
         result.put("provider",selected?"paypal":"stripe");
@@ -31,7 +31,11 @@ public class StripePaymentController {
             options.add(Map.of("id",method,"enabled",enabled));
         }
         options.add(Map.of("id","paypal","enabled",Boolean.TRUE.equals(paypal.get("available"))));
+        boolean wechatReady=wechat!=null&&wechat.available()&&payments.membershipSalesAllowed(creator);
+        options.add(Map.of("id","wechat_pay","enabled",wechatReady,"recurring",false,"chargeCurrency","CNY"));
+        if(wechatReady)result.put("available",true);
         result.put("paymentMethods",options);
+        if(wechat!=null)wechat.enrich(creator.id(),result,payments.membershipSalesAllowed(creator));
         return result;
     }
 
@@ -101,6 +105,21 @@ public class StripePaymentController {
 
     @GetMapping("/api/app/stripe/catalog")
     public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.catalog(creator); }
+
+    public record WeChatQuoteRequest(String kind,String plan,String packageId,String periodRef) {}
+    public record WeChatCheckoutRequest(String quoteId) {}
+
+    @PostMapping("/api/app/wechat/quote")
+    public Map<String,Object> wechatQuote(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody WeChatQuoteRequest request) {
+        if(wechat==null || !payments.membershipSalesAllowed(creator))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+        return wechat.quote(creator,request.kind(),request.plan(),request.packageId(),request.periodRef());
+    }
+
+    @PostMapping("/api/app/wechat/checkout")
+    public Map<String,Object> wechatCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody WeChatCheckoutRequest request) {
+        return payments.createWeChat(creator,request.quoteId());
+    }
 
     public Map<String,Object> catalog() { return payments.catalog(); }
 

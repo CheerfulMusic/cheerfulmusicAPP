@@ -4,15 +4,17 @@ import { locale } from '../../../shared/i18n'
 import { requestJson } from '../../../shared/http/api-client'
 import { trustedCheckoutUrl } from '../model/order-history'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
+import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
 
 interface Plan { code: string; priceMinor: number; credits: number }
-type PaymentMethod = 'card' | 'apple_pay' | 'paypal'
+type PaymentMethod = 'card' | 'apple_pay' | 'paypal' | 'wechat_pay'
 interface MethodOption { id: PaymentMethod; enabled: boolean; reason?: string }
 interface UpgradeOffer { plan: string; amountMinor: number; credits: number; monthlyMinor: number; monthlyCredits: number; periodRef: string; fromPlan: string; endsAt: string }
 interface Membership {
   available: boolean; plans?: Plan[]; plan?: string; status?: string
   paymentMethods?: MethodOption[]; paymentMethod?: PaymentMethod
-  provider?: 'stripe' | 'paypal'
+  provider?: 'stripe' | 'paypal' | 'wechat'
+  wechatCanRenew?: boolean; wechatNextPeriod?: string; wechatPendingOrderId?: string
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   needsReview?: boolean
   pricing?: {ready: boolean; needsCheck: boolean; reason: string}
@@ -29,11 +31,14 @@ const cancelled = ref(false)
 const loading = ref(true)
 const statusConfirmed = ref(false)
 const paymentMethod = ref<PaymentMethod>('card')
+const wechatDialog = ref<InstanceType<typeof WeChatQuoteDialog>>()
 const methodLabels: Record<PaymentMethod, [string,string]> = {
   card:['银行卡','Credit / debit card'],apple_pay:['Apple Pay','Apple Pay'],paypal:['PayPal','PayPal'],
+  wechat_pay:['微信支付','WeChat Pay'],
 }
-const methodOptions = computed(() => (['card','apple_pay','paypal'] as const).map(id =>
-  info.value?.paymentMethods?.find(method => method.id === id) ?? {id,enabled:id === 'card'}))
+const methodOptions = computed(() => (['card','apple_pay','paypal','wechat_pay'] as const)
+  .filter(id=>id!=='wechat_pay' || info.value?.paymentMethods?.some(method=>method.id===id))
+  .map(id => info.value?.paymentMethods?.find(method => method.id === id) ?? {id,enabled:id === 'card'}))
 const methodLocked = computed(() => !!info.value?.pendingCheckoutId)
 const methodReady = computed(() => methodLocked.value || methodOptions.value.some(method=>method.id===paymentMethod.value && method.enabled))
 watch(info, value => {
@@ -63,7 +68,7 @@ const planDescriptions: Record<string, [string, string]> = {
   standard: ['给持续创作的你', 'Keep your ideas flowing'],
   premium: ['为更多音乐灵感而来', 'More room to create'],
 }
-const canSubscribe = computed(() => info.value?.available && !info.value.gift
+const canSubscribe = computed(() => info.value?.available && !info.value.gift && !info.value.wechatPendingOrderId
   && (!info.value.status || ['open', 'creating'].includes(info.value.status)) && !info.value.paidUntil && !info.value.nextPurchaseAt)
 const visiblePlans = computed(() => (info.value?.plans ?? []).filter(plan => !info.value?.plan || plan.code === info.value.plan))
 watch([info, en, statusConfirmed], ([value, , confirmed]) => {
@@ -82,6 +87,10 @@ function updateMembership(updated: Membership) {
 }
 async function openUpgrade(offer: UpgradeOffer) {
   if (busy.value) return
+  if (info.value?.provider === 'wechat') {
+    await wechatDialog.value?.open({kind:'UPGRADE',plan:offer.plan,periodRef:offer.periodRef})
+    return
+  }
   if (info.value?.upgrade?.legacyPending || info.value?.upgrade?.cancelling) return
   upgradeOffer.value = offer
   upgradeMessage.value = ''
@@ -146,6 +155,10 @@ async function refresh() {
 async function subscribe(plan: string) {
   if (busy.value || info.value?.nextPurchaseAt || !methodReady.value) return
   const selectedMethod=paymentMethod.value
+  if (selectedMethod==='wechat_pay') {
+    await wechatDialog.value?.open({kind:'MONTH',plan})
+    return
+  }
   cancelled.value = false
   busy.value = true
   try {
@@ -205,11 +218,22 @@ async function stopRenewal() {
   catch { error.value = true }
   finally { busy.value = false }
 }
+async function wechatOrder(action: 'resume' | 'cancel') {
+  if(busy.value || !info.value?.wechatPendingOrderId) return
+  busy.value=true
+  try {
+    const result=await requestJson<{checkoutUrl?:string}>(`app/stripe/orders/${encodeURIComponent(info.value.wechatPendingOrderId)}/${action}`,'POST',undefined,30000)
+    if(action==='resume' && result.checkoutUrl) window.location.assign(trustedCheckoutUrl(result.checkoutUrl,'stripe'))
+    else await refresh()
+  } catch { await refresh(); error.value=true }
+  finally { busy.value=false }
+}
 onMounted(refresh)
 </script>
 
 <template>
   <section class="membership" :aria-label="en ? 'Monthly membership' : '月度会员'" :aria-busy="loading">
+    <WeChatQuoteDialog ref="wechatDialog" @refresh="refresh" />
     <p v-if="loading" class="membership-loading" role="status">{{ en ? 'Loading membership plans…' : '正在读取会员方案…' }}</p>
     <div v-if="info?.plan || info?.paidUntil" class="membership-current">
       <div>
@@ -227,7 +251,11 @@ onMounted(refresh)
       <p>{{ info.gift.active ? (en ? 'Active' : '已生效') : (en ? 'Scheduled' : '待生效') }}：{{ new Date(info.gift.startsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }} — {{ new Date(info.gift.endsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
       <p>{{ en ? 'This gift includes membership time only, without credits or automatic renewal.' : '本次仅赠送会员时长，不含积分，不自动续费。' }}</p>
     </div>
-    <p v-if="info?.cancelAtEnd">{{ en ? 'Automatic renewal is off.' : '已关闭自动续费。' }}</p>
+    <p v-if="info?.provider==='wechat'">{{ en ? 'WeChat monthly pass · No automatic renewal.' : '微信月卡 · 不自动续费。' }}</p>
+    <p v-else-if="info?.cancelAtEnd">{{ en ? 'Automatic renewal is off.' : '已关闭自动续费。' }}</p>
+    <div v-if="info?.wechatCanRenew" class="membership-actions"><button type="button" :disabled="busy" @click="wechatDialog?.open({kind:'MONTH',plan:info?.plan})">{{ en ? 'Buy the next month with WeChat' : '微信续购一个月' }}</button></div>
+    <p v-if="info?.wechatNextPeriod">{{ en ? 'The next month is paid and will start when the current period ends. Paid through ' : '下期月卡已付款，将于当前周期结束后生效。已购有效期至 ' }}{{ new Date(info.wechatNextPeriod).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+    <div v-if="info?.wechatPendingOrderId" class="membership-actions"><button type="button" :disabled="busy" @click="wechatOrder('resume')">{{ en ? 'Continue WeChat payment' : '继续微信付款' }}</button><button type="button" :disabled="busy" @click="wechatOrder('cancel')">{{ en ? 'Cancel unpaid order' : '取消微信待付订单' }}</button></div>
     <p v-if="info?.needsReview || info?.upgrade?.needsReview" role="status">{{ en ? 'This payment needs a manual check. Existing paid benefits remain available. Please contact support; do not pay again.' : '该笔付款需要人工核对，已验款的当期权益仍可使用。请联系客服核对，请勿重复付款。' }}</p>
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking your payment.' : '正在核对付款结果。' }}</p>
     <p v-if="cancelled" role="status">{{ en ? 'This unpaid order has been cancelled.' : '该笔待付款订单已取消。' }}</p>
@@ -238,7 +266,7 @@ onMounted(refresh)
           <label v-for="method in methodOptions" :key="method.id" :class="{ selected: paymentMethod === method.id, unavailable: !method.enabled }">
             <input v-model="paymentMethod" type="radio" name="subscription-payment-method" :value="method.id" :disabled="!method.enabled" />
             <strong>{{ methodLabels[method.id][en ? 1 : 0] }}</strong>
-            <span>{{ method.enabled ? (en ? 'Monthly renewal' : '支持按月续费') : (en ? 'Not available yet' : '暂未开通') }}</span>
+            <span>{{ method.enabled ? method.id==='wechat_pay' ? (en ? 'One month · No auto-renewal' : '单月购买 · 不自动续费') : (en ? 'Monthly renewal' : '支持按月续费') : (en ? 'Not available yet' : '暂未开通') }}</span>
           </label>
         </div>
       </fieldset>
@@ -254,7 +282,7 @@ onMounted(refresh)
           <p class="plan-description">{{ label(plan.code, planDescriptions) }}</p>
           <p class="membership-price"><span class="price-currency">$</span><strong>{{ (plan.priceMinor / 100).toFixed(2) }}</strong><span class="price-period">{{ en ? '/ month' : '/ 月' }}</span></p>
           <button class="subscribe-button" type="button" :disabled="busy || !methodReady" @click="subscribe(plan.code)">
-            {{ info?.pendingCheckoutId
+            {{ paymentMethod==='wechat_pay' ? (en ? 'Buy 1 month with WeChat' : '微信购买一个月') : info?.pendingCheckoutId
               ? (en ? 'Continue payment' : '继续付款')
               : (en ? 'Subscribe to ' + label(plan.code, labels) : '订阅' + label(plan.code, labels) + '会员') }}
           </button>
@@ -270,7 +298,7 @@ onMounted(refresh)
           <p class="plan-validity">{{ en ? 'Issued monthly. Valid for the paid period.' : '按月发放 · 当期有效' }}</p>
         </article>
       </div>
-      <p class="renewal-note"><NavIcon name="clock" /><span>{{ en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。' }}</span></p>
+      <p class="renewal-note"><NavIcon name="clock" /><span>{{ paymentMethod==='wechat_pay' ? (en ? 'Priced in USD and paid in CNY at the confirmed quote. One month per purchase, no automatic renewal. Unused credits expire with the paid period.' : '美元统一定价，按确认报价以人民币付款。每次购买一个月，不自动续费；当期未使用积分到期清零。') : (en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。') }}</span></p>
     </template>
     <div v-if="!loading && !canSubscribe && (info?.paidUntil || info?.gift)" class="member-benefits">
       <h2>{{ en ? 'Member benefits' : '会员权益' }}</h2>
@@ -327,7 +355,7 @@ onMounted(refresh)
 <style scoped>
 .subscription-methods { border:0; padding:0; margin:0 0 24px; min-width:0; }
 .subscription-methods legend { font-size:15px; font-weight:700; margin-bottom:12px; }
-.subscription-method-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.subscription-method-list { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
 .subscription-method-list label { position:relative; display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center; padding:16px; border:1px solid #e6dfde; border-radius:12px; cursor:pointer; }
 .subscription-method-list label.selected { border-color:#eb7769; background:#fff6f3; }
 .subscription-method-list label.unavailable { color:#8b8380; cursor:default; }

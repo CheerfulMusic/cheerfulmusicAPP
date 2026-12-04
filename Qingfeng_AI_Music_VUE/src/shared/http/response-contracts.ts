@@ -204,6 +204,10 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/hot-songs/reactions')return method==='GET'&&obj(value)&&list(value.liked,text)&&list(value.favorited,text)
  if(/^app\/hot-songs\/[^/]+\/(?:like|favorite)$/.test(path))return ['POST','DELETE'].includes(method)&&obj(value)&&hotStat(value.stat)&&typeof value.liked==='boolean'&&typeof value.favorited==='boolean'
  if(path==='app/membership/bills')return method==='GET'&&obj(value)&&typeof value.hasMore==='boolean'&&list(value.items,b=>obj(b)&&text(b.id)&&text(b.kind)&&text(b.plan)&&num(b.amountMinor)&&num(b.credits)&&text(b.currency)&&text(b.state)&&num(b.refundMinor)&&text(b.createdAt)&&(b.startsAt===null||text(b.startsAt))&&(b.endsAt===null||text(b.endsAt)))
+ if(path==='app/wechat/quote')return method==='POST'&&obj(value)&&text(value.quoteId)&&['MONTH','TOPUP','UPGRADE'].includes(String(value.kind))
+  &&['usdMinor','cnyMinor','credits'].every(k=>Number.isSafeInteger(value[k])&&Number(value[k])>0)
+  &&num(value.exchangeRate)&&Number(value.exchangeRate)>0&&text(value.rateAt)&&text(value.expiresAt)&&value.rateSource==='https://www.exchangerate-api.com'
+ if(path==='app/wechat/checkout')return method==='POST'&&obj(value)&&text(value.orderId)&&(text(value.checkoutUrl)||value.status==='PAID')
  if(path==='app/stripe/membership/upgrade/quote') {
   if(method!=='POST'||!obj(value)||!Number.isSafeInteger(value.amountMinor)||!Number.isSafeInteger(value.baseAmountMinor)||Number(value.amountMinor)<=0||Number(value.baseAmountMinor)<=0)return false
   if(value.taxIncluded===true)return value.amountMinor===value.baseAmountMinor

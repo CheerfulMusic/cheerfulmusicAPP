@@ -281,12 +281,16 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         String id = (String)order.get("id");
         long paid = minor(order.get("amount"));
         long newTarget;
-        if (com.qingfeng.music.credits.CustomMemberPack.fromSku((String)order.get("package_id")).isPresent()) {
+        var customPack=com.qingfeng.music.credits.CustomMemberPack.fromSku((String)order.get("package_id"));
+        if (customPack.isPresent()) {
             // This batch covers whole credits from this order alone. The period owns the combined residual cents.
             long net = Math.subtractExact(paid,lost);
+            long original=customPack.get().cents();
+            if("CNY".equals(order.get("currency")))
+                net=BigInteger.valueOf(original).multiply(BigInteger.valueOf(net)).divide(BigInteger.valueOf(paid)).longValueExact();
             packCarry.updateNet(id,net,verifiedReturn);
             int rate = com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT;
-            newTarget = paid / rate - net / rate;
+            newTarget = original / rate - net / rate;
         } else {
             long credits = ((Number)order.get("credits")).longValue();
             newTarget = BigInteger.valueOf(credits).multiply(BigInteger.valueOf(lost)).add(BigInteger.valueOf(paid-1))
