@@ -130,6 +130,25 @@ it('does not label an unconfirmed membership lookup as a free account', async ()
   expect(submitted).toEqual([])
 })
 
+it.each(['processing', 'incomplete'])('labels %s payments as being verified rather than free accounts', async status => {
+  overrideRead('app/stripe/membership', { available: true, plan: 'basic', status, cancelAtEnd: true })
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('付款核对中')
+  expect(root.querySelector('.membership-badge')?.textContent).not.toContain('普通用户')
+  setLocale('en'); await nextTick()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('Verifying payment')
+  expect(submitted).toEqual([])
+})
+
+it('retains the membership badge and paid end date after automatic renewal is stopped', async () => {
+  overrideRead('app/stripe/membership', { available: true, plan: 'basic', status: 'active', cancelAtEnd: true, paidUntil: '2099-04-10T10:00:00Z' })
+  const root = await mount()
+  expect(root.querySelector('.membership-badge')?.textContent).toContain('基础会员')
+  expect(root.querySelector('.membership-current')?.textContent).toContain('2099')
+  expect(root.querySelector('.membership')?.textContent).toContain('已关闭自动续费')
+  expect(root.querySelector('.membership-badge')?.textContent).not.toContain('普通用户')
+})
+
 it('continues to distinguish confirmed free and active memberships', async () => {
   const root = await mount()
   expect(root.querySelector('.membership-badge')?.textContent).toContain('普通用户')
