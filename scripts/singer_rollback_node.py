@@ -60,11 +60,17 @@ def apply_version(plan, node, role, commit, *, forward, run=subprocess.run):
         if 'rollbackSha256' in item:
             target_sha = item['rollbackSha256']
             source = snapshot / 'compatible' / path.name
-            if (path == WEB or not isinstance(target_sha, str) or not re.fullmatch('[0-9a-f]{64}', target_sha)
+            if (not isinstance(target_sha, str) or not re.fullmatch('[0-9a-f]{64}', target_sha)
                     or source.resolve() != source or sha(source) != target_sha):
                 raise ValueError('Unverified rollback configuration for the compatible application')
         current = sha(path) if path.exists() else None
-        if current not in (before, item['candidateSha256'], target_sha):
+        allowed = {before, item['candidateSha256'], target_sha}
+        if path == WEB:
+            for paused in item.get('pausedSha256', []):
+                if not re.fullmatch('[0-9a-f]{64}', paused):
+                    raise ValueError('Invalid paused origin configuration fingerprint')
+                allowed.add(paused)
+        if current not in allowed:
             raise ValueError('A release-owned file changed independently: ' + path.name)
         if forward:
             source = STAGING / commit / 'activate' / role / path.name
@@ -73,6 +79,14 @@ def apply_version(plan, node, role, commit, *, forward, run=subprocess.run):
                 raise ValueError('Staged candidate configuration differs from its approved digest')
         if current != target_sha:
             prepared.append((path, source))
+    if WEB in seen:
+        pid = run(['systemctl', 'show', 'qf-singer-us-origin', '-p', 'MainPID', '--value'],
+                  check=True, stdout=subprocess.PIPE).stdout.decode().strip()
+        if not pid.isdigit() or int(pid) < 1:
+            raise ValueError('No active nginx process')
+        nginx = os.readlink(PROC / pid / 'exe')
+        staged_web = next((source for path, source in prepared if path == WEB), WEB)
+        run([nginx, '-t', '-c', str(staged_web)], check=True)
     # All files are validated before the first replacement, including on retry.
     for path, old in prepared:
         if old is None:
@@ -92,11 +106,6 @@ def apply_version(plan, node, role, commit, *, forward, run=subprocess.run):
                 if os.path.exists(temporary):
                     os.unlink(temporary)
     if WEB in seen:
-        pid = run(['systemctl', 'show', 'qf-singer-us-origin', '-p', 'MainPID', '--value'],
-                  check=True, stdout=subprocess.PIPE).stdout.decode().strip()
-        if not pid.isdigit() or int(pid) < 1:
-            raise ValueError('No active nginx process')
-        nginx = os.readlink(PROC / pid / 'exe')
         run([nginx, '-t', '-c', str(WEB)], check=True)
     run(['systemctl', 'daemon-reload'], check=True)
     run(['systemctl', 'restart', unit], check=True, timeout=180)
