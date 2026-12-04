@@ -116,6 +116,27 @@ public final class PayPalCheckoutGateway {
         return approval;
     }
     public Snapshot retrieve(String orderId) { requireOrderId(orderId); return snapshot(transport.send("GET","/v2/checkout/orders/"+orderId,Map.of(),null),orderId); }
+
+    JsonNode membershipPlan(String id) { requireMembershipId(id,"P-"); return transport.send("GET","/v1/billing/plans/"+id,Map.of(),null); }
+    JsonNode createMembership(String reference,String plan,String returnPage) {
+        requireReference(reference);requireMembershipId(plan,"P-");requireReturnUrl(returnPage);
+        var body=Map.of("plan_id",plan,"custom_id",reference,"application_context",Map.of(
+            "shipping_preference","NO_SHIPPING","user_action","SUBSCRIBE_NOW",
+            "return_url",returnPage+"?membership=return","cancel_url",returnPage+"?membership=cancel"));
+        return transport.send("POST","/v1/billing/subscriptions",Map.of("PayPal-Request-Id","member-"+reference,"Prefer","return=representation"),JSON.writeValueAsString(body));
+    }
+    JsonNode membership(String id) { requireMembershipId(id,"I-");return transport.send("GET","/v1/billing/subscriptions/"+id+"?fields=plan",Map.of(),null); }
+    void cancelMembership(String id) { requireMembershipId(id,"I-");transport.send("POST","/v1/billing/subscriptions/"+id+"/cancel",Map.of(),"{\"reason\":\"Customer requested cancellation\"}"); }
+    JsonNode membershipTransactions(String id,java.time.Instant start,java.time.Instant end) {
+        requireMembershipId(id,"I-");
+        return transport.send("GET","/v1/billing/subscriptions/"+id+"/transactions?start_time="+java.net.URLEncoder.encode(start.toString(),StandardCharsets.UTF_8)
+            +"&end_time="+java.net.URLEncoder.encode(end.toString(),StandardCharsets.UTF_8),Map.of(),null);
+    }
+    JsonNode membershipSale(String id) { requireOrderId(id);return transport.send("GET","/v1/payments/sale/"+id,Map.of(),null); }
+    String membershipApproval(JsonNode subscription) { return approvalUrl(subscription); }
+    private static void requireMembershipId(String id,String prefix) {
+        if(id==null || !id.matches(java.util.regex.Pattern.quote(prefix)+"[A-Z0-9]{1,125}"))throw new IllegalArgumentException("Invalid PayPal membership identifier");
+    }
     /** Read-only authoritative resources for risk correlation; never follows a URL from an event. */
     public JsonNode retrieveCapture(String captureId){requireOrderId(captureId);return transport.send("GET","/v2/payments/captures/"+captureId,Map.of(),null);}
     public JsonNode retrieveRefund(String refundId){requireOrderId(refundId);return transport.send("GET","/v2/payments/refunds/"+refundId,Map.of(),null);}
@@ -237,7 +258,7 @@ public final class PayPalCheckoutGateway {
                             amountLimit(response.body())) throw new AmountLimit();
                     throw ProviderHttpException.fromResponse(method,path,response.statusCode(),response.body());
                 }
-                return JSON.readTree(response.body());
+                return response.body().isBlank()?JSON.createObjectNode():JSON.readTree(response.body());
             } catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException("PayPal request interrupted",e);}catch(IOException e){throw new IllegalStateException("PayPal request failed",e);}
         }
     }

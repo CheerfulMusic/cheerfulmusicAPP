@@ -175,6 +175,8 @@
     "stripe_membership_payment",
     "stripe_membership_payment_review",
     "stripe_membership_upgrade",
+    "paypal_membership_checkout",
+    "paypal_membership_payment",
     "summit_creator_certificate",
     "summit_reward",
     "summit_reward_campaign",

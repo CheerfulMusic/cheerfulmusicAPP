@@ -12,6 +12,7 @@ interface UpgradeOffer { plan: string; amountMinor: number; credits: number; mon
 interface Membership {
   available: boolean; plans?: Plan[]; plan?: string; status?: string
   paymentMethods?: MethodOption[]; paymentMethod?: PaymentMethod
+  provider?: 'stripe' | 'paypal'
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   gift?: { plan: string; startsAt: string; endsAt: string; active: boolean }
   upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; pendingOffer?: UpgradeOffer}
@@ -125,9 +126,10 @@ async function subscribe(plan: string) {
   cancelled.value = false
   busy.value = true
   try {
-    const result = await requestJson<{checkoutUrl: string}>('app/stripe/membership/checkout', 'POST',
-      { plan, paymentMethod: paymentMethod.value }, 30000)
-    window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe'))
+    const paypal=paymentMethod.value==='paypal'
+    const result = await requestJson<{checkoutUrl: string}>(paypal?'app/paypal/membership/checkout':'app/stripe/membership/checkout', 'POST',
+      paypal?{plan}:{ plan, paymentMethod: paymentMethod.value }, 30000)
+    window.location.assign(trustedCheckoutUrl(result.checkoutUrl, paypal?'paypal':'stripe'))
   } catch { await refresh(); error.value = !info.value?.nextPurchaseAt }
   finally { busy.value = false }
 }
@@ -139,7 +141,7 @@ async function cancelCheckout() {
   error.value = false
   try {
     const result = await requestJson<{cancelled: boolean; membership: Membership}>(
-      `app/stripe/membership/checkout/${encodeURIComponent(id)}/cancel`, 'POST', undefined, 30000)
+      `app/${info.value?.provider==='paypal'?'paypal':'stripe'}/membership/checkout/${encodeURIComponent(id)}/cancel`, 'POST', undefined, 30000)
     updateMembership(result.membership)
     cancelled.value = result.cancelled
   } catch { await refresh(); error.value = true }
@@ -157,7 +159,7 @@ async function completePayment() {
 }
 async function stopRenewal() {
   busy.value = true
-  try { updateMembership(await requestJson<Membership>('app/stripe/membership/stop-renewal', 'POST', undefined, 30000)); error.value = false }
+  try { updateMembership(await requestJson<Membership>(`app/${info.value?.provider==='paypal'?'paypal':'stripe'}/membership/stop-renewal`, 'POST', undefined, 30000)); error.value = false }
   catch { error.value = true }
   finally { busy.value = false }
 }
@@ -264,7 +266,8 @@ onMounted(refresh)
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
     <div v-if="returning || info?.status || info?.gift || error" class="membership-actions">
       <button v-if="info?.pendingCheckoutId" type="button" :disabled="busy" @click="cancelCheckout">{{ info.status === 'cancel_requested' ? (en ? 'Check cancellation' : '核对取消结果') : (en ? 'Cancel order' : '取消订单') }}</button>
-      <button v-if="['past_due','unpaid','incomplete'].includes(info?.status ?? '')" :disabled="busy" @click="completePayment">{{ en ? 'Review unpaid invoice' : '查看待付账单' }}</button>
+      <button v-if="info?.provider !== 'paypal' && ['past_due','unpaid','incomplete'].includes(info?.status ?? '')" :disabled="busy" @click="completePayment">{{ en ? 'Review unpaid invoice' : '查看待付账单' }}</button>
+      <p v-if="info?.provider === 'paypal' && info?.status === 'past_due'">{{ en ? 'Check the subscription and payment method in your PayPal account, then refresh here.' : '请在 PayPal 账号中核对订阅及付款方式，然后刷新本站状态。' }}</p>
       <button v-if="info?.canStop" :disabled="busy" @click="stopRenewal">{{ en ? 'Turn off automatic renewal' : '关闭自动续费' }}</button>
       <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button>
     </div>

@@ -183,8 +183,9 @@ final class StripeMembershipScenario {
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
             new org.springframework.core.io.ClassPathResource("db/migration/V77__membership_checkout_payment_method.sql")).execute(db.getDataSource());
         checkoutMethod="paypal";
-        exercise();
-        assertEquals("paypal",db.queryForObject("SELECT payment_method FROM stripe_membership_checkout WHERE owner_id='a'",String.class));
+        var service=service();
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->service.create(new CreatorPrincipal("a"),"basic","paypal")).getStatusCode().value());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
     }
 
     void exercise() {

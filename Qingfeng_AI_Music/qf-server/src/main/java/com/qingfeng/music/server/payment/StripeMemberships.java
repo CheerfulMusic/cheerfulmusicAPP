@@ -171,7 +171,10 @@ final class StripeMemberships {
         if (!List.of("card","apple_pay","paypal").contains(method))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"不支持的订阅付款方式");
         // A paused wallet gate blocks new purchases, while an already saved session can still be resumed.
-        if (rows("active_owner=?",owner).isEmpty()) methods().require(method);
+        if (rows("active_owner=?",owner).isEmpty()) {
+            if("paypal".equals(method))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"PayPal 月订阅请使用 PayPal 直连付款入口");
+            methods().require(method);
+        }
         Plan plan=PLANS.stream().filter(p->p.code.equals(code)).findFirst().orElseThrow(
                 ()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
         String priceId=price(plan);
@@ -184,6 +187,7 @@ final class StripeMemberships {
                 && quotation.path("recurring").path("interval_count").asInt(0)==1);
         Attempt a=tx.execute(t->{
             db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner);
+            MembershipChannelReservations.requireOtherChannelFree(db,owner,false);
             requireNoGift(owner);
             var existing=rows("active_owner=?",owner);
             if (!existing.isEmpty()) {

@@ -12,10 +12,27 @@ public class StripePaymentController {
     private final StripePaymentService payments;
     public StripePaymentController(StripePaymentService payments) { this.payments=payments; }
     @org.springframework.beans.factory.annotation.Autowired private StripeMemberships memberships;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private PayPalMemberships paypalMemberships;
 
     @GetMapping("/api/app/stripe/membership")
     public Map<String,Object> membership(@AuthenticationPrincipal CreatorPrincipal creator) {
-        return memberships.status(creator,payments.membershipSalesAllowed(creator));
+        var stripe=memberships.status(creator,payments.membershipSalesAllowed(creator));
+        if(paypalMemberships==null)return stripe;
+        paypalMemberships.refresh(creator);
+        var paypal=paypalMemberships.status(creator);
+        boolean selected=paypal.containsKey("status")||paypal.containsKey("paidUntil");
+        var result=new java.util.LinkedHashMap<String,Object>(selected?paypal:stripe);
+        result.put("provider",selected?"paypal":"stripe");
+        result.put("available",Boolean.TRUE.equals(stripe.get("available"))||Boolean.TRUE.equals(paypal.get("available")));
+        var options=new java.util.ArrayList<Map<String,Object>>();
+        Object raw=stripe.get("paymentMethods");
+        for(String method:java.util.List.of("card","apple_pay")) {
+            boolean enabled=Boolean.TRUE.equals(stripe.get("available"))&&raw instanceof java.util.List<?> list&&list.stream().anyMatch(m->m instanceof Map<?,?> item&&method.equals(item.get("id"))&&Boolean.TRUE.equals(item.get("enabled")));
+            options.add(Map.of("id",method,"enabled",enabled));
+        }
+        options.add(Map.of("id","paypal","enabled",Boolean.TRUE.equals(paypal.get("available"))));
+        result.put("paymentMethods",options);
+        return result;
     }
 
     public record SubscriptionRequest(String plan,String paymentMethod) {
