@@ -74,7 +74,7 @@ function harmonyMobileAgent(device: 'Phone' | 'Tablet') {
 }
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
-const shareActions = () => document.querySelector('.international-share-actions')!
+const channelGrid = () => document.querySelector('.international-share-channels')!
 const copyLinkButton = () => document.querySelector<HTMLButtonElement>('.international-share-link button')!
 const richCard = () => document.querySelector('.international-rich-share')!
 const cardImage = new Blob(['share card image'], { type: 'image/png' })
@@ -525,7 +525,7 @@ describe('share panel state and poster lifecycle', () => {
     vi.stubGlobal('navigator', { share, canShare })
     mocks.get.mockResolvedValue(active(token, '米仓山', shortCode))
     mount(); await flush()
-    button('更多选项', shareActions()).click()
+    button('更多选项', channelGrid()).click()
     const expected = {
       title: '米仓山 · 公开艺名',
       text: '来听听我创作的歌曲',
@@ -593,12 +593,12 @@ describe('share panel state and poster lifecycle', () => {
     vi.stubGlobal('navigator', { share, canShare: () => true })
     mocks.get.mockResolvedValueOnce(active()).mockResolvedValueOnce(active('B'.repeat(43)))
     mount(); await flush()
-    button('更多选项', shareActions()).click(); await nextTick()
-    expect(button('更多选项', shareActions()).disabled).toBe(true)
+    button('更多选项', channelGrid()).click(); await nextTick()
+    expect(button('更多选项', channelGrid()).disabled).toBe(true)
 
     button('更新分享卡片').click(); await flush()
     expect(shareLink()?.value).toContain('/song/' + 'B'.repeat(43))
-    expect(button('更多选项', shareActions()).disabled).toBe(false)
+    expect(button('更多选项', channelGrid()).disabled).toBe(false)
     finish(); await flush()
   })
 
@@ -669,8 +669,8 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     const entries = [...panel.querySelectorAll<HTMLElement>('.international-share-channels > *')]
     const channels = [...panel.querySelectorAll<HTMLAnchorElement>('.international-share-channels > a')]
     expect(entries.map(item => item.textContent?.trim())).toEqual(english
-      ? ['WeChat', 'YouTube', 'WhatsApp', 'Instagram', 'Facebook', 'Telegram', 'X', 'Email']
-      : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '邮件'])
+      ? ['WeChat', 'YouTube', 'WhatsApp', 'Instagram', 'Facebook', 'Telegram', 'X', 'More Options']
+      : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '更多选项'])
     const baseUrl = new URL('/s/' + shortCode, location.origin).href
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
     expect(channels).toHaveLength(5)
@@ -687,7 +687,7 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(new URL(channels[3]!.href).searchParams.get('url')).toBe(expectedUrl)
     expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
     expect(entries.at(-1)?.tagName).toBe('BUTTON')
-    expect(entries.at(-1)?.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(entries.at(-1)?.querySelector('.international-more-icon')).not.toBeNull()
     const xPreview = panel.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!
     expect(xPreview.textContent?.trim()).toBe(english ? 'Preview X player' : '预览 X 播放器')
     expect(xPreview.href).toBe(new URL('/song/' + token + '/x-player' + (english ? '?lang=en' : ''), location.origin).href)
@@ -695,8 +695,8 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     const copyLabel = english ? 'Copy Link' : '复制本曲链接'
     expect(copyLinkButton().getAttribute('aria-label')).toBe(copyLabel)
     expect(panel.querySelectorAll(`button[aria-label="${copyLabel}"]`)).toHaveLength(1)
-    expect(button(copyLabel, shareActions())).toBeUndefined()
-    expect(button(english ? 'More Options' : '更多选项', shareActions())).toBeDefined()
+    expect(panel.querySelector('.international-share-actions')).toBeNull()
+    expect(panel.querySelector('.share-email-dialog')).toBeNull()
 
     const preview = panel.querySelector<HTMLButtonElement>('.international-preview')!
     expect(preview.textContent).toContain(english ? 'Preview song' : '播放试听')
@@ -716,55 +716,24 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(player.toggle).toHaveBeenCalledTimes(2)
   })
 
-  it.each([
-    { userAgent: 'iPhone', client: 'ios' },
-    { userAgent: 'Android Chrome/130.0', client: 'android' },
-    { userAgent: 'iPhone MicroMessenger/8.0.60', client: 'wechat' },
-    { userAgent: 'X11; Linux x86_64', client: 'desktop' },
-  ])('opens the email chooser with a prefilled draft and restores focus on $userAgent', async ({ userAgent, client }) => {
+  it.each(['iPhone', 'Android Chrome/130.0', 'iPhone MicroMessenger/8.0.60', 'X11; Linux x86_64'])(
+    'puts More Options in slot eight and keeps one poster download on %s', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
-    const emailButton = button(language === 'en' ? 'Email' : '邮件')
-    const chooser = document.querySelector<HTMLDialogElement>('.share-email-dialog')!
-    const expectedUrl = new URL('/s/' + shortCode + (language === 'en' ? '?lang=en' : ''), location.origin).href
-    const expectedMessage = language === 'en' ? 'Come listen to my song' : '来听听我创作的歌曲'
-    expect(chooser.open).toBe(false)
-    expect(document.querySelector('a[href^="mailto:"]')).toBeNull()
-    emailButton.click()
-    await flush()
-    expect(chooser.open).toBe(true)
-    expect(chooser.querySelector('h2')?.textContent).toBe(language === 'en' ? 'Choose an email service' : '选择邮箱')
-    expect(chooser.closest('.song-share-dialog')).toBeNull()
-    expect(document.querySelector<HTMLDialogElement>('.song-share-dialog')?.open).toBe(true)
-    const links = [...chooser.querySelectorAll<HTMLAnchorElement>('a')]
-    const gmailWeb = { label: 'Gmail', destination: 'https://mail.google.com', subject: 'su', target: '_blank' }
-    const expectedProviders = {
-      ios: [
-        { label: 'Gmail', destination: 'googlegmail:', subject: 'subject', target: '' },
-        { ...gmailWeb, label: language === 'en' ? 'Gmail on the web' : 'Gmail 网页版' },
-      ],
-      android: [{ label: 'Gmail', destination: 'intent:', subject: 'subject', target: '' }],
-      wechat: [gmailWeb],
-      desktop: [gmailWeb, { label: 'Outlook', destination: 'https://outlook.live.com', subject: 'subject', target: '_blank' }],
-    }[client as 'ios' | 'android' | 'wechat' | 'desktop']
-    expect(links.map(link => [link.textContent, link.target])).toEqual(expectedProviders.map(provider => [provider.label, provider.target]))
-    expect(links.map(link => {
-      const url = new URL(link.href)
-      return url.origin === 'null' ? url.protocol : url.origin
-    })).toEqual(expectedProviders.map(provider => provider.destination))
-    const subjects = links.map((link, index) => new URL(link.href).searchParams.get(expectedProviders[index]!.subject))
-    expect(subjects).toEqual(expectedProviders.map(() => '夜 & Day 🎵 · 公开艺名'))
-    expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual(Array(expectedProviders.length).fill(`${expectedMessage}\r\n\r\n${expectedUrl}`))
-    expect(document.activeElement).toBe(links[0])
-    chooser.dispatchEvent(new Event('cancel', { cancelable: true }))
-    await flush()
-    expect(chooser.open).toBe(false)
-    expect(document.activeElement).toBe(emailButton)
-    emailButton.click(); await flush()
-    button(language === 'en' ? 'Back to sharing' : '返回分享', chooser).click(); await flush()
-    expect(chooser.open).toBe(false)
-    expect(document.activeElement).toBe(emailButton)
+    const entries = channelGrid().querySelectorAll(':scope > :is(a, button)')
+    expect(entries).toHaveLength(8)
+    const more = button(language === 'en' ? 'More Options' : '更多选项', channelGrid())
+    expect(entries[7]).toBe(more)
+    expect(channelGrid().querySelector('img[src$="/email.svg"]')).toBeNull()
+    const downloads = document.querySelectorAll('a[download]')
+    expect(downloads).toHaveLength(1)
+    const download = downloads[0]!
+    expect(richCard().contains(download)).toBe(true)
+    expect(download.textContent?.trim()).toBe(language === 'en' ? 'Download Poster' : '下载海报')
+    expect(download.getAttribute('href')).toBe('blob:share-card')
+    more.click(); await flush()
+    expect(document.activeElement).toBe(richCard().querySelector('#rich-share-heading'))
   })
 
   it.each(['REVOKED', 'EXPIRED'])('hides preview and sharing controls for %s status', async status => {
@@ -863,7 +832,7 @@ describe('share panel system actions', () => {
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
 
-    button('More Options', shareActions()).click(); await flush()
+    button('More Options', channelGrid()).click(); await flush()
     expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
     const image = richCard().querySelector<HTMLImageElement>('.international-share-card-image')!
@@ -1089,24 +1058,4 @@ describe('share panel system actions', () => {
     expect(document.activeElement).toBe(opener)
   })
 
-  it('returns from the email chooser to the active share dialog in legacy browsers', async () => {
-    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: undefined })
-    Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: undefined })
-    mocks.get.mockResolvedValue(active())
-    mount(); await flush()
-    const shareDialog = document.querySelector<HTMLDialogElement>('.international-share-dialog')!
-    const emailDialog = document.querySelector<HTMLDialogElement>('.share-email-dialog')!
-    const emailButton = button('Email')
-    emailButton.click(); await flush()
-    expect(emailDialog.open).toBe(true)
-    expect(shareDialog.getAttribute('aria-hidden')).toBe('true')
-    expect(document.activeElement).toBe(emailDialog.querySelector('a'))
-    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    document.activeElement!.dispatchEvent(escape); await flush()
-    expect(escape.defaultPrevented).toBe(true)
-    expect(emailDialog.open).toBe(false)
-    expect(shareDialog.open).toBe(true)
-    expect(shareDialog.hasAttribute('aria-hidden')).toBe(false)
-    expect(document.activeElement).toBe(emailButton)
-  })
 })

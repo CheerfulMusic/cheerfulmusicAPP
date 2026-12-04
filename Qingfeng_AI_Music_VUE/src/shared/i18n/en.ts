@@ -2541,7 +2541,7 @@ export const english: Record<string, string> = {
   '分享图卡': 'Share card',
   '正在准备分享图卡…': 'Preparing your share card…',
   '分享图卡生成失败。': 'Could not create the share card.',
-  '系统分享未能接收图片。请下载图片并复制链接。': 'The share sheet could not accept the image. Download it and copy the link.',
+  '系统分享未能接收图片。请下载海报并复制链接。': 'The share sheet could not accept the image. Download the poster and copy the link.',
   '下载图片': 'Download image',
   'Instagram 快拍': 'Instagram Story',
   '返回分享图卡': 'Back to card sharing',
