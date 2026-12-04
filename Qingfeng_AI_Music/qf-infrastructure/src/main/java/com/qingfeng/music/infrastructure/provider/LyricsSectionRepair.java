@@ -41,7 +41,7 @@ final class LyricsSectionRepair {
 
     static Map<Integer, String> post(HttpClient client, URI endpoint, String key, String body, SectionRepair request,
                                      Function<String, String> outputText, boolean reportCapacityForFallback) {
-        return repair(request, (deadline, timeout) -> {
+        return repair(request, reportCapacityForFallback, (deadline, timeout) -> {
             var response = LyricsHttpTransport.post(client,endpoint,key,body,timeout,null,reportCapacityForFallback);
             int status = response.statusCode();
             if (status == 408 || status == 504) throw timedOut();
@@ -58,11 +58,16 @@ final class LyricsSectionRepair {
     }
 
     static Map<Integer, String> repair(SectionRepair request, Completion completion) {
+        return repair(request, false, completion);
+    }
+
+    private static Map<Integer, String> repair(SectionRepair request, boolean reportCapacityForFallback, Completion completion) {
         long deadline = LyricsQualityReview.deadline();
         Duration timeout;
         try {
             timeout = LyricsQualityReview.remaining(deadline, WINDOW);
         } catch (HttpTimeoutException exhausted) {
+            if (reportCapacityForFallback) throw timedOut();
             throw LyricsStructure.mismatch();
         }
         try {

@@ -7,6 +7,7 @@ import com.qingfeng.music.infrastructure.provider.BytePlusLyricsWriter;
 import com.qingfeng.music.infrastructure.provider.LyricsWireJournal;
 import com.qingfeng.music.infrastructure.provider.OpenAiLyricsWriter;
 import com.qingfeng.music.lyrics.application.FallbackLyricsWriter;
+import com.qingfeng.music.lyrics.application.LyricsWriter;
 import com.qingfeng.music.work.api.WorkApi;
 import java.io.IOException;
 import java.net.URI;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongConsumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -106,6 +108,42 @@ class SeedLyricsFallbackTransportTest {
         }
     }
 
+    @Test void exhaustedPrimaryBudgetBeforeSectionRepairTransfersTheWholeDraftToSeed() throws Exception {
+        try(var server=new ModelFallbackTestServer()) {
+            server.reply(GPT,200,gpt(SONG));
+            server.reply(GPT,200,gpt(LYRICS));
+            seedSuccess(server);
+            server.reply(SEED,200,chatReply(JSON.writeValueAsString(Map.of("1","从同一张桌边出发"))));
+
+            var result=writer(server,Duration.ofSeconds(3)).writeValidated(WORK,"zh-CN","","",
+                new LyricsWriter.Direction("民谣","","AUTO"),(provider,draft)->{
+                    if ("OPENAI".equals(provider.source())) awaitProviderDeadline();
+                    return repairBridge(provider,draft);
+                });
+
+            assertEquals("BYTEPLUS",result.source());
+            assertTrue(result.lyrics().endsWith("[Bridge]\n从同一张桌边出发"));
+            assertEquals(2,server.calls(GPT).size(),"Generation and review finish before any GPT repair transmission");
+            assertEquals(3,server.calls(SEED).size());
+        }
+    }
+
+    @Test void completedRepairWithTheWrongSectionKeyRemainsAStructureMismatch() throws Exception {
+        try(var server=new ModelFallbackTestServer()) {
+            server.reply(GPT,200,gpt(SONG));
+            server.reply(GPT,200,gpt(LYRICS));
+            server.reply(GPT,200,gpt(Map.of("9","不是请求的段落")));
+
+            var failure=assertThrows(DomainException.class,()->writer(server,Duration.ofSeconds(15))
+                .writeValidated(WORK,"zh-CN","","",new LyricsWriter.Direction("民谣","","AUTO"),
+                    SeedLyricsFallbackTransportTest::repairBridge));
+
+            assertEquals("LYRICS_STRUCTURE_MISMATCH",failure.code());
+            assertEquals(3,server.calls(GPT).size());
+            assertTrue(server.calls(SEED).isEmpty());
+        }
+    }
+
     @Test void journalCanShortenTheTransportCallbackWithoutRenewingItsBudget() throws Exception {
         try(var server=new ModelFallbackTestServer();
             var late=server.stall(GPT,200,gpt(SONG));
@@ -131,6 +169,16 @@ class SeedLyricsFallbackTransportTest {
     private static OpenAiLyricsWriter primary(ModelFallbackTestServer server) {
         return new OpenAiLyricsWriter("offline-openai",OpenAiLyricsWriter.DEFAULT_MODEL,server.uri(GPT),
             HttpClient.newHttpClient(),true);
+    }
+    private static LyricsWriter.Draft repairBridge(LyricsWriter provider,LyricsWriter.Draft draft) {
+        var repaired=provider.repairSections(
+            new LyricsWriter.SectionRepair(WORK,"zh-CN","","",draft,Map.of(1,"Bridge")));
+        return new LyricsWriter.Draft(draft.title(),draft.lyrics()+"\n[Bridge]\n"+repaired.get(1),draft.plan(),draft.source());
+    }
+    private static void awaitProviderDeadline() {
+        long deadline=LyricsRequestBudget.deadline(Duration.ofMinutes(1));
+        long remaining;
+        while ((remaining=deadline-System.nanoTime())>0) LockSupport.parkNanos(remaining);
     }
     private static FallbackLyricsWriter writer(ModelFallbackTestServer server,Duration timeout) {
         var seed=new BytePlusLyricsWriter("offline-byteplus",BytePlusLyricsWriter.DEFAULT_MODEL,server.uri(SEED),
