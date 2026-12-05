@@ -112,7 +112,12 @@ def receipt(binding, request_id=None):
     return {**binding, 'schema': SCHEME, 'mode': 'live', 'officialHost': HOST, 'node': 'A',
             'requestId': request_id or str(uuid.uuid5(uuid.NAMESPACE_URL, ORIGIN + '/' + binding['owner'])),
             'startedAt': utc(), 'completedAt': None, 'status': 'RUNNING',
-            'steps': {name: {'status': 'UNVERIFIED'} for name in STEPS}}
+            'steps': {name: {'status': 'UNVERIFIED'} for name in acceptance_steps(binding)}}
+
+
+def acceptance_steps(binding):
+    return tuple('ordersOpen' if name == 'ordersClosed' and binding.get('paymentNewOrders') is True else name
+                 for name in STEPS)
 
 
 def local_isolation(path, binding):
@@ -137,7 +142,18 @@ def route_matches(path, record):
         route.get('phase') == 'begin' and route.get('status') == 'PASS')
 
 
-def purchase_controls(fetch):
+def purchase_controls(fetch, new_orders=False):
+    if new_orders:
+        membership = fetch('/api/app/stripe/membership')
+        need(membership.get('available') is True and membership.get('annualAvailable') is True,
+             'membership_sales_closed_or_unknown')
+        for key, required in (('paymentMethods', {'card', 'apple_pay', 'paypal', 'wechat_pay'}),
+                              ('annualPaymentMethods', {'card', 'apple_pay', 'paypal'})):
+            methods = membership.get(key)
+            need(isinstance(methods, list) and required <= {m.get('id') for m in methods if m.get('enabled') is True},
+                 'membership_channel_closed_or_unknown')
+        # Top-ups depend on this user's paid period; membership availability describes the sales channels.
+        return {'monthly': True, 'annual': True, 'orderWrites': 0}
     flags = {}
     for provider in ('payments', 'stripe', 'paypal'):
         catalog = fetch('/api/app/' + provider + '/catalog')
@@ -370,7 +386,8 @@ class Journey:
         self.step('twoUserIsolation', **local_isolation(isolation, self.r))
         self.authenticate()
         self.authorize_route()
-        self.step('ordersClosed', **purchase_controls(self.api))
+        opened = self.r.get('paymentNewOrders') is True
+        self.step('ordersOpen' if opened else 'ordersClosed', **purchase_controls(self.api, opened))
         path, rid = self.prepare()
         aid, size = self.generate(path, rid)
         self.media(path, rid, aid, size)
@@ -399,7 +416,8 @@ def execute(args):
     with zipfile.ZipFile(jar) as archive:
         need(archive.read('BOOT-INF/classes/release-commit.txt').decode().strip() == commit,
              'jar_embedded_commit_mismatch')
-    binding = {'sourceCommit': commit, 'jarSha256': sha(jar), 'owner': args.owner}
+    binding = {'sourceCommit': commit, 'jarSha256': sha(jar), 'owner': args.owner,
+               'paymentNewOrders': getattr(args, 'payment_new_orders', False)}
     with locked(out.with_suffix(out.suffix + '.lock')):
         requested = str(args.request_id) if args.request_id else None
         record = read(out) if out.exists() else receipt(binding, requested)
@@ -448,7 +466,7 @@ def execute(args):
                     if token:
                         scoped_header(context, page, token)
                     Journey(page, record, save, args.route_receipt, args.max_credits, deadline).run(args.isolation_evidence)
-                    need(all(record['steps'][k]['status'] == 'PASS' for k in STEPS), 'incomplete_acceptance')
+                    need(all(record['steps'][k]['status'] == 'PASS' for k in acceptance_steps(binding)), 'incomplete_acceptance')
                     record['status'] = 'PASS'
                 finally:
                     context.close()
@@ -473,6 +491,7 @@ def main():
     route.add_argument('--a-affinity-file', type=Path, help='0600 file containing only an anonymously issued SERVERID=value')
     route.add_argument('--a-tunnel-port', type=int, help='Verified loopback tunnel to A:443 with publicly trusted origin TLS')
     parser.add_argument('--max-credits', type=int, required=True, help='Approved combined music and download credits')
+    parser.add_argument('--payment-new-orders', action='store_true', help='Verify approved membership sales are open without placing payment orders')
     parser.add_argument('--timeout-seconds', type=int, default=600)
     parser.add_argument('--chromium-executable', help='Optional installed Chromium/Chrome executable path')
     args = parser.parse_args()

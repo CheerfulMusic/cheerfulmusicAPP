@@ -411,7 +411,10 @@ def public_canary(folder, plan, token):
     for key in ('requestId', 'creationId'):
         if not isinstance(receipt.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', receipt[key]):
             raise ValueError('Invalid A canary identifier: ' + key)
-    required = ('login', 'ordersClosed', 'twoUserIsolation', 'lyricsSaved', 'generation', 'refreshRecovery',
+    payment_step = 'ordersOpen' if plan.get('paymentNewOrders') is True else 'ordersClosed'
+    if receipt.get('paymentNewOrders', False) is not plan.get('paymentNewOrders', False):
+        raise RuntimeError('Public A canary purchase policy differs from the release plan')
+    required = ('login', payment_step, 'twoUserIsolation', 'lyricsSaved', 'generation', 'refreshRecovery',
                 'playback', 'download', 'singleDebit')
     if any(receipt.get('steps', {}).get(key, {}).get('status') != 'PASS' for key in required):
         raise RuntimeError('Public A canary did not complete all core checks')

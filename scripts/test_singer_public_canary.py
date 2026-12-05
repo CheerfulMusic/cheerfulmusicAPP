@@ -51,6 +51,24 @@ class CanaryTests(unittest.TestCase):
             with self.assertRaises(probe.Stop):
                 probe.purchase_controls(lambda path: bad if path.endswith('/stripe/catalog') else catalog(path))
 
+    def test_open_sales_checks_each_membership_channel_without_creating_an_order(self):
+        opened = {'available': True, 'annualAvailable': True,
+                  'paymentMethods': [dict(m, enabled=True) for m in METHODS],
+                  'annualPaymentMethods': [dict(m, enabled=True) for m in METHODS[:3]]}
+        seen = []
+        def fetch(path):
+            seen.append(path)
+            return opened
+        self.assertEqual(probe.purchase_controls(fetch, True), {'monthly': True, 'annual': True, 'orderWrites': 0})
+        self.assertEqual(seen, ['/api/app/stripe/membership'])
+        for bad in ({**opened, 'available': False}, {**opened, 'annualAvailable': False},
+                    {**opened, 'paymentMethods': METHODS}, {**opened, 'annualPaymentMethods': []}):
+            with self.assertRaises(probe.Stop):
+                probe.purchase_controls(lambda _: bad, True)
+        record = probe.receipt(dict(BINDING, paymentNewOrders=True))
+        self.assertIn('ordersOpen', record['steps'])
+        self.assertNotIn('ordersClosed', record['steps'])
+
     def test_confirmation_cannot_change_amount_or_add_actions(self):
         ident=str(uuid.uuid4())
         def quote(items, total):

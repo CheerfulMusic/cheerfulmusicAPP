@@ -227,6 +227,14 @@ class ReleaseStepsTest(unittest.TestCase):
             self.assertEqual(singer.public_canary(self.root, plan, result['owner'])['requestId'], result['requestId'])
             with self.assertRaisesRegex(RuntimeError, 'this release'):
                 singer.public_canary(self.root, plan, 'e' * 40)
+            with self.assertRaisesRegex(RuntimeError, 'purchase policy'):
+                singer.public_canary(self.root, {**plan, 'paymentNewOrders': True}, result['owner'])
+        result['paymentNewOrders'] = True
+        result['steps']['ordersOpen'] = result['steps'].pop('ordersClosed')
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(result)):
+            singer.public_canary(self.root, {**plan, 'paymentNewOrders': True}, result['owner'])
+            with self.assertRaisesRegex(RuntimeError, 'purchase policy'):
+                singer.public_canary(self.root, plan, result['owner'])
 
     def test_old_jar_starts_but_loses_an_active_credit_window(self):
         digest = 'b' * 64
