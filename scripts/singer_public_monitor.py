@@ -17,8 +17,12 @@ def probe(url):
             if response.geturl() != url or response.status != 200:
                 return False, 'unexpected response'
             status = json.loads(response.read(8192))
-            if status.get('enabled') is True and status.get('admitted') is False:
-                return True, 'invite gate active'
+            if isinstance(status, dict):
+                enabled, admitted = status.get('enabled'), status.get('admitted')
+                if enabled is True and admitted is False:
+                    return True, 'invite gate active'
+                if enabled is False and admitted is True:
+                    return True, 'public entry open'
             return False, 'unexpected invitation policy'
     except HTTPError as error:
         return False, 'HTTP ' + str(error.code)
