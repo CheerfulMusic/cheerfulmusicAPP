@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { isWechatBrowser, wechatShareEntry, type WechatCardState, type WechatDestination } from '../../works/model/song-sharing'
@@ -9,12 +9,15 @@ const props = defineProps<{ url: string; name: string; artist: string; descripti
 const dialog = ref<HTMLDialogElement>()
 const trigger = ref<HTMLButtonElement>(), linkInput = ref<HTMLInputElement>()
 const open = ref(false)
+const menuGuide = ref(false), closeMenu = ref<HTMLButtonElement>()
 const destination = ref<WechatDestination | 'menu'>()
 const qr = ref(''), qrError = ref(false)
 const sdkState = ref<WechatCardState>('loading')
 const inWechat = isWechatBrowser(navigator.userAgent)
-const desktopQr = !inWechat && internationalShareClient(navigator.userAgent,
-  navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) === 'desktop'
+const shareClient = internationalShareClient(navigator.userAgent,
+  navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+const desktopQr = !inWechat && shareClient === 'desktop'
+const mobileWechat = inWechat && shareClient !== 'desktop'
 const hasSystemShare = !inWechat && typeof navigator.share === 'function'
 const status = ref(''), sharing = ref(false)
 let qrRequest = 0, shareRequest = 0
@@ -72,6 +75,7 @@ function reset(restoreFocus = true) {
   ++qrRequest
   ++shareRequest
   open.value = false
+  menuGuide.value = false
   destination.value = undefined
   qr.value = ''
   qrError.value = false
@@ -118,6 +122,12 @@ async function choose(target?: WechatDestination) {
         history.replaceState(history.state, '', entry.href)
         location.reload()
       } else location.assign(entry.href)
+      return
+    }
+    if (mobileWechat && target) {
+      menuGuide.value = true
+      await nextTick()
+      if (open.value && menuGuide.value) closeMenu.value?.focus({ preventScroll: true })
     }
     return
   }
@@ -151,8 +161,25 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
     <NavIcon name="share" />{{ t('分享') }}
   </button>
   <Teleport to="body">
-    <dialog ref="dialog" class="discover-share-dialog" aria-labelledby="discover-share-title" @close="reset()" @cancel.prevent="close"
-      @keydown.esc="!dialog?.showModal && close()">
+    <dialog ref="dialog" class="discover-share-dialog" :class="{ 'wechat-menu-guiding': menuGuide }"
+      :aria-labelledby="menuGuide ? 'discover-wechat-menu-title' : 'discover-share-title'"
+      @close="reset()" @cancel.prevent="close" @click.self="menuGuide && close()"
+      @keydown.esc="!dialog?.showModal && close()" @keydown.tab="menuGuide && $event.preventDefault()">
+      <section v-if="menuGuide" class="wechat-menu-guide" @click.self="close">
+        <svg class="wechat-menu-arrow" viewBox="0 0 170 150" fill="none" aria-hidden="true" focusable="false">
+          <path d="M18 132C18 72 110 106 147 13" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+          <path d="M115 24L147 13L154 47" stroke="#ff8976" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <h2 id="discover-wechat-menu-title">{{ t('① 点微信右上角 ···') }}</h2>
+        <p class="wechat-menu-step">{{ t(destination === 'friend' ? '② 选择「发送给朋友」' : '② 选择「分享到朋友圈」') }}</p>
+        <p class="wechat-menu-hint">{{ t('无需关闭提示，直接点右上角菜单。') }}</p>
+        <p class="wechat-menu-feedback" role="status" aria-live="polite">
+          <template v-if="sdkState === 'loading'">{{ t('正在准备歌曲卡片…') }}</template>
+          <template v-else-if="sdkState === 'failed'">{{ t('歌曲卡片暂时无法准备，请稍后重试。') }}</template>
+        </p>
+        <button ref="closeMenu" class="wechat-menu-close" type="button" @click="close">{{ t('返回歌曲') }}</button>
+      </section>
+      <template v-else>
       <header>
         <h2 id="discover-share-title" tabindex="-1">{{ t('分享歌曲卡片') }}</h2>
         <button class="discover-share-close" type="button" :aria-label="t('关闭')" @click="close">×</button>
@@ -194,6 +221,7 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
         </div>
         <p v-if="status" role="status">{{ t(status) }}</p>
       </div>
+      </template>
     </dialog>
   </Teleport>
 </template>

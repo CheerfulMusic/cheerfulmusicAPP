@@ -109,7 +109,7 @@ describe('Discover song detail', () => {
   })
 
   it('prepares the public card and opens the chosen guide when reached from a WeChat QR code', async () => {
-    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('MicroMessenger')
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Mobile MicroMessenger')
     const releasedSong = { ...song, id: '00000000-0000-4000-8000-000000000001', hasCover: true, coverVersion: 'stamp' }
     const resolvedUrl = url.replace(song.id, releasedSong.id)
     const entryUrl = resolvedUrl + '?from=timeline'
@@ -132,11 +132,59 @@ describe('Discover song detail', () => {
     })
     const panel = document.querySelector<HTMLDialogElement>('.discover-share-dialog')!
     expect(panel.open).toBe(true)
-    expect(panel.querySelector('[role="status"]')?.textContent).toContain('点微信右上角「…」，选择「分享到朋友圈」。')
+    expect(panel.classList.contains('wechat-menu-guiding')).toBe(true)
+    expect(panel.querySelector('.wechat-menu-step')?.textContent).toBe('② 选择「分享到朋友圈」')
+    expect(panel.querySelector('.share-destinations')).toBeNull()
     expect(mocks.qr).not.toHaveBeenCalled()
     view.unmount()
     wrapper = undefined
     expect(cleanup).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['iPhone Mobile MicroMessenger', 'friend', 'zh-CN', '发送给朋友'],
+    ['Android Mobile MicroMessenger', 'timeline', 'zh-CN', '分享到朋友圈'],
+    ['iPhone Mobile MicroMessenger', 'timeline', 'en', 'Share to Moments'],
+  ] as const)('guides %s sharing to %s and restores the song on dismiss', async (agent, target, language, menuItem) => {
+    setLocale(language)
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+    const entryUrl = language === 'en' ? url.replace('/discover/', '/en/discover/') : url
+    window.history.replaceState({}, '', entryUrl)
+    let update!: (state: 'loading' | 'ready' | 'failed') => void
+    window.cheerfulWechatCard = { entryUrl, prepare: (_card, feedback) => { update = feedback; return vi.fn() } }
+    const view = await open()
+    const trigger = view.get('[aria-haspopup="dialog"]')
+    await trigger.trigger('click')
+    const panel = document.querySelector<HTMLDialogElement>('.discover-share-dialog')!
+    const choose = () => panel.querySelectorAll<HTMLButtonElement>('.share-destinations button')[target === 'friend' ? 0 : 1].click()
+    choose()
+    await flushPromises()
+    expect(panel.classList.contains('wechat-menu-guiding')).toBe(true)
+    expect(panel.getAttribute('aria-labelledby')).toBe('discover-wechat-menu-title')
+    expect(panel.querySelector('.wechat-menu-step')?.textContent).toContain(menuItem)
+    expect(panel.querySelector('.share-destinations')).toBeNull()
+    expect(document.activeElement).toBe(panel.querySelector('.wechat-menu-close'))
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain(language === 'en' ? 'Preparing' : '正在准备')
+    update('ready')
+    await flushPromises()
+    expect(panel.querySelector('[role="status"]')?.textContent?.trim()).toBe('')
+    update('failed')
+    await flushPromises()
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain(language === 'en' ? 'could not be prepared' : '暂时无法准备')
+    expect(mocks.qr).not.toHaveBeenCalled()
+    panel.querySelector<HTMLButtonElement>('.wechat-menu-close')!.click()
+    await flushPromises()
+    expect(panel.open).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    await trigger.trigger('click')
+    expect(panel.classList.contains('wechat-menu-guiding')).toBe(false)
+    expect(panel.querySelector('.share-destinations')).not.toBeNull()
+    choose()
+    await flushPromises()
+    panel.querySelector<HTMLElement>('.wechat-menu-guide')!.click()
+    await flushPromises()
+    expect(panel.open).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
   })
 
   it('copies the canonical song version when device sharing is unavailable', async () => {
@@ -167,6 +215,33 @@ describe('Discover song detail', () => {
     panel.dispatchEvent(new Event('cancel', { cancelable: true }))
     expect(panel.open).toBe(false)
     expect(document.activeElement).toBe(trigger.element)
+  })
+
+  it('loads the canonical song entry before showing a mobile WeChat menu guide', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Mobile MicroMessenger')
+    window.history.replaceState({}, '', '/discover')
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+    const view = await open()
+    await view.get('[aria-haspopup="dialog"]').trigger('click')
+    const panel = document.querySelector<HTMLDialogElement>('.discover-share-dialog')!
+    panel.querySelector<HTMLButtonElement>('.share-destinations button')!.click()
+    await flushPromises()
+    expect(assign).toHaveBeenCalledExactlyOnceWith(url + '#share-friend')
+    expect(panel.classList.contains('wechat-menu-guiding')).toBe(false)
+  })
+
+  it.each(['Windows NT 10.0 WindowsWechat', 'Macintosh MacWechat'])('keeps desktop WeChat guidance in the share dialog on %s', async agent => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+    window.history.replaceState({}, '', url)
+    const view = await open()
+    await view.get('[aria-haspopup="dialog"]').trigger('click')
+    const panel = document.querySelector<HTMLDialogElement>('.discover-share-dialog')!
+    panel.querySelector<HTMLButtonElement>('.share-destinations button')!.click()
+    await flushPromises()
+    expect(panel.classList.contains('wechat-menu-guiding')).toBe(false)
+    expect(panel.querySelector('.share-destinations')).not.toBeNull()
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain('发送给朋友')
+    expect(mocks.qr).not.toHaveBeenCalled()
   })
 
   it('shows the song and playback while community storage is unavailable', async () => {
