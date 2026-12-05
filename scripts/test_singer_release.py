@@ -66,8 +66,8 @@ class ReleaseStepsTest(unittest.TestCase):
         jar, artifact = self.packaged_migrations(87)
         extended = release_gate.us_release_history(jar, artifact, first_version=1)
         self.assertEqual(extended[:-1], all_rows)
-        self.assertEqual((extended[-1]['version'], extended[-1]['checksum']), ('87', -519952818))
-        self.assertEqual(release_gate.us_history_digest(extended), '863c18f092c4ee7f7166b231fd351c4d6cfdd94ac5126b60c616bba491ccaf18')
+        self.assertEqual((extended[-1]['version'], extended[-1]['checksum']), ('87', -214470926))
+        self.assertEqual(release_gate.us_history_digest(extended), '20a368d98874e3d6a0f798c1522fe49acfce914cf349cf98bd48563818533738')
 
     def test_v87_transition_separates_old_baseline_tested_guard_migration_and_rollback(self):
         old_hash, new_hash = '8'*64, '7'*64
@@ -104,6 +104,49 @@ class ReleaseStepsTest(unittest.TestCase):
                 verify(phase,bad)
         with self.assertRaises(ValueError):
             verify('baseline',old,rollback_window)
+
+        phase='verify-rollback-compatibility'
+        old_executed = {**dual, **old, 'guardSha256':old['writerClassSha256'],
+                        'guardManifestSha256':old['writerManifestSha256'],'executedGuardSha256':old['writerClassSha256']}
+        for version,mode,obs in ((86,'baseline',old_executed),(86,'transition',dual),(87,'transition',applied)):
+            window={**guard,'recoveryDatabase':{'version':version,'guardMode':mode}}
+            singer.check_transition_observations(phase,'A',obs,window,None,action='rollback')
+            with self.assertRaises((ValueError,RuntimeError)):
+                singer.check_transition_observations(phase,'A',{**obs,'executedGuardSha256':'0'*64},window,None,action='rollback')
+        wrong_pair={**guard,'recoveryDatabase':{'version':86,'guardMode':'baseline'}}
+        for observation in (dual,applied,{**old_executed,'history':guard['history']}):
+            with self.assertRaises((ValueError,RuntimeError)):
+                singer.check_transition_observations(phase,'A',observation,wrong_pair,None,action='rollback')
+
+    def test_only_recovery_verification_exports_the_observed_approved_pair(self):
+        phase='verify-rollback-compatibility'
+        guard={'targetVersion':'87','installedBaseline':singer.V86_REGISTERED,
+               'recoveryDatabase':{'version':86,'guardMode':'transition'}}
+        plan={'workbench':'/fake-workbench','workbenchSha256':'1'*64,'profile':'test',
+              'timeoutSeconds':15,'sourceCommit':self.sha,'jarSha256':'2'*64}
+        packet=self.root/'verify.sh';packet.write_text('true')
+        token='3'*40
+        def read(node):
+            receipt=dict(node=node,phase=phase,sourceCommit=self.sha,jarSha256=plan['jarSha256'],
+                         owner=token,status='PASS',observations={'fake':True})
+            return types.SimpleNamespace(stdout=json.dumps({'exit_code':0,'stdout':json.dumps(receipt)}))
+        with (patch.object(singer,'checked_file'),patch.object(singer,'packets',return_value=[('A',packet),('B',packet)]),
+              patch.object(singer,'check_transition_observations'),patch.object(subprocess,'run',side_effect=[read('A'),read('B')]) as remote,
+              patch('builtins.print')):
+            singer.execute_phase('rollback',phase,plan,self.root,token,guard)
+            for call in remote.call_args_list:
+                self.assertIn('export QF_DB_EXPECT_VERSION=86 QF_DB_GUARD_MODE=transition\n',call.args[0][-1])
+        for invalid in ({'version':87,'guardMode':'baseline'},{'version':'86','guardMode':'baseline'},
+                        {'version':86,'guardMode':'transition\nother'},{'version':86},None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError), patch.object(subprocess,'run') as remote:
+                singer.execute_phase('rollback',phase,plan,self.root,token,{**guard,'recoveryDatabase':invalid})
+            remote.assert_not_called()
+        for action,step in (('deploy',phase),('rollback','migration-and-replica'),('prestage','baseline')):
+            self.assertIsNone(singer.recovery_database(action,step,guard))
+        registered={**guard,'installedBaseline':None}
+        with self.assertRaises(ValueError):
+            singer.recovery_database('rollback',phase,registered)
+        self.assertEqual(singer.recovery_database('rollback',phase,{**registered,'recoveryDatabase':{'version':87,'guardMode':'transition'}}),(87,'transition'))
 
     def test_v86_requires_actual_guard_complete_flyway_and_business_receipts(self):
         guard = {**singer.V86_REGISTERED, 'targetVersion':'86', 'windowStartVersion':'86',

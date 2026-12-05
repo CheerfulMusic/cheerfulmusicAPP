@@ -68,8 +68,8 @@ V86_REGISTERED = {
 }
 # Reproduced using the registered V86 source and the canonical V86/V87 checks in the builder.
 V87_GUARD = {
-    'newGuardSha256': '9da31208dd3900a1419aaf04e660cc312f6a85f0aed1b9c296888f08e4f32d10',
-    'manifestSha256': '1bc717e9c2a9e7bb094ec9e8e542d62550ae07fdcc79dea8b4c27699107b0e94',
+    'newGuardSha256': '6b32ded88195798c9eb68bc6fbefd907af90e7a1892852fc53f663abe5c156f8',
+    'manifestSha256': '94a173eec2aea5f0b5a88703adcab49e577f274e4f79ab4217ce3ed544429e5c',
     'wrapperSha256': V86_REGISTERED['wrapperSha256'],
 }
 US_DATABASES = {'A': '32d266cb-ee34-11f1-8307-00163e0e799a', 'B': '32c86a76-ee34-11f1-8f76-00163e0e732b'}
@@ -283,21 +283,43 @@ def verify_rollback_proof(folder, plan, guard):
                 raise ValueError('V87 rollback lacks retained payment, receipt or refund records')
 
 
-def check_transition_observations(phase, node, obs, guard, primary_gtid):
+def recovery_database(action, phase, guard):
+    if action != 'rollback' or phase != 'verify-rollback-compatibility' or not guard or 'recoveryDatabase' not in guard:
+        return None
+    state = guard['recoveryDatabase']
+    if not isinstance(state, dict) or set(state) != {'version','guardMode'} or guard.get('targetVersion') != '87':
+        raise ValueError('Invalid recovery database binding')
+    pair = (state['version'],state['guardMode'])
+    allowed = ((86,'baseline'),(86,'transition'),(87,'transition')) if guard.get('installedBaseline') else ((87,'transition'),)
+    if type(pair[0]) is not int or pair not in allowed:
+        raise ValueError('Unapproved recovery schema and writer guard pair')
+    return pair
+
+
+def check_transition_observations(phase, node, obs, guard, primary_gtid, *, action=None):
     start = int(guard['windowStartVersion'])
     initial_history = [row for row in guard['history'] if int(row['version']) <= start]
     future_history = guard['history'][len(initial_history):]
     target = guard.get('targetVersion')
+    role_guard = guard
+    role_history = initial_history if phase == 'verify-writer-guards' else guard['history']
     if target in ('86','87'):
         if phase in ('baseline', 'migration-and-replica', 'verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
             before = bool(future_history) and phase in ('baseline','verify-writer-guards')
             expected = guard['installedBaseline'] if before and phase == 'baseline' else guard
-            if before:
+            version = start if before else int(target)
+            recovered = recovery_database(action, phase, guard)
+            if recovered:
+                version, mode = recovered
+                role_guard = guard['installedBaseline'] if mode == 'baseline' else guard
+                expected = role_guard
+                role_history = [row for row in guard['history'] if int(row['version']) <= version]
+            if before or (recovered and version == 86):
                 expected = {**expected, 'liveFlywaySha256': guard['baselineHistorySha256']}
-            check_database_observation(node, obs, expected, start if before else int(target))
-            if guard.get('installedBaseline') and phase in ('verify-writer-guards','verify-post-migration-guards','verify-rollback-compatibility'):
-                if obs.get('executedGuardRoles') != (['api'] if node == 'A' else ['api','worker']) or obs.get('executedGuardSha256') != guard['newGuardSha256']:
-                    raise RuntimeError(f'{node}: transition guard was not executed with each role')
+            check_database_observation(node, obs, expected, version)
+            if (guard.get('installedBaseline') or recovered) and phase in ('verify-writer-guards','verify-post-migration-guards','verify-rollback-compatibility'):
+                if obs.get('executedGuardRoles') != (['api'] if node == 'A' else ['api','worker']) or obs.get('executedGuardSha256') != role_guard['newGuardSha256']:
+                    raise RuntimeError(f'{node}: expected writer guard was not executed with each role')
         if phase == 'verify-post-release-records':
             before, after = obs.get('countsBefore', {}), obs.get('countsAfter', {})
             if (obs.get('preserved') is not True or obs.get('schemaUnchanged') is not True or obs.get('observedNode') != node
@@ -324,11 +346,10 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid):
                 or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0):
             raise RuntimeError(f'{node}: new paid intake or pending dispatch is active')
     elif phase in ('verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
-        before = phase == 'verify-writer-guards'
         roles = ['api'] if node == 'A' else ['api', 'worker']
-        if (obs.get('history') != (initial_history if before else guard['history'])
-                or obs.get('guardSha256') != guard['newGuardSha256']
-                or obs.get('guardManifestSha256') != guard['manifestSha256']
+        if (obs.get('history') != role_history
+                or obs.get('guardSha256') != role_guard['newGuardSha256']
+                or obs.get('guardManifestSha256') != role_guard['manifestSha256']
                 or obs.get('verifiedRoles') != roles or obs.get('paymentPaused') is not True
                 or obs.get('lyricsModel') != 'gpt-6.1-sol'):
             raise RuntimeError(f'{node} {phase}: role guard, schema or operating mode does not match')
@@ -395,6 +416,7 @@ def public_canary(folder, plan, token):
 
 
 def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only=False):
+    recovered = recovery_database(action, phase, guard)
     hooks = {'stage-both': ('stage-upload.py', 'stageUploadSha256'),
              'drain-a': ('seed-affinity.py', 'seedAffinitySha256')} if action in ('prestage', 'deploy') else {}
     if phase in hooks:
@@ -441,6 +463,9 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
                     + body)
         if watermark:
             body = 'export A_GTID_WATERMARK=' + watermark + '\n' + body
+        if recovered:
+            version, mode = recovered
+            body = f'export QF_DB_EXPECT_VERSION={version} QF_DB_GUARD_MODE={mode}\n' + body
         script = ('set -eu\n' + f'export QF_RELEASE_COMMIT={plan["sourceCommit"]} QF_LOCK_OWNER={token} '
                   + f'QF_RELEASE_NODE={node} QF_JAR_SHA256={plan["jarSha256"]}\n' + body)
         cmd = [str(wb), 'exec', '-r', 'us-east-1', '-i', NODES[node], '-o', 'json',
@@ -469,7 +494,7 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
         if guard is not None:
-            primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid)
+            primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid, action=action)
         print(json.dumps({**expected, 'observations': observations}), flush=True)
 
 def revert_failed_a(plan, folder, repo, token, guard, worker_was_switched):
