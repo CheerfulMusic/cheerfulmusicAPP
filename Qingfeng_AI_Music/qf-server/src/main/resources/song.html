@@ -105,6 +105,17 @@
     <div class="feedback"><p id="audio-status" class="notice" role="status"></p><p id="community-notice" class="notice" role="status"></p><a id="account-link" href="/account" target="_blank" rel="noopener" hidden>登录音乐账号 ↗</a></div>
   </main>
   <dialog id="share-sheet" aria-labelledby="share-heading">
+    <section id="wechat-menu-guide" class="wechat-menu-guide" hidden>
+      <svg class="wechat-menu-arrow" viewBox="0 0 170 150" fill="none" aria-hidden="true" focusable="false">
+        <path d="M18 132C18 72 110 106 147 13" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+        <path d="M115 24L147 13L154 47" stroke="#ff8976" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h2 id="wechat-menu-heading">① 点微信右上角 ···</h2>
+      <p id="wechat-menu-destination" class="wechat-menu-step"></p>
+      <p id="wechat-menu-hint" class="wechat-menu-hint">无需关闭提示，直接点右上角菜单。</p>
+      <p id="wechat-menu-feedback" class="wechat-menu-feedback" role="status" aria-live="polite"></p>
+      <button id="close-wechat-menu" class="wechat-menu-close" type="button">返回歌曲</button>
+    </section>
     <div class="sheet-body">
       <div class="sheet-heading"><h2 id="share-heading">分享到</h2><button id="close-share" class="close" type="button" aria-label="关闭分享">×</button></div>
       <article class="song-card-preview" aria-label="歌曲分享卡片">

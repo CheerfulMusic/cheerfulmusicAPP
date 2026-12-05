@@ -12,7 +12,7 @@ const template = readFileSync('../Qingfeng_AI_Music/qf-server/src/main/resources
 const description = '我在 Cheerful Music 创作了一首歌曲，邀请你来听听'
 
 function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = true, englishShare = false,
-  { shortCode, xCard = false }: { shortCode?: string; xCard?: boolean } = {}) {
+  { shortCode, xCard = false, ipadDesktop = false }: { shortCode?: string; xCard?: boolean; ipadDesktop?: boolean } = {}) {
   const site = 'https://cheerfulmusic.com'
   const url = site + (shortCode ? '/s/' + shortCode : '/song/' + id)
   const api = site + '/api/songs/' + id
@@ -50,6 +50,7 @@ function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = tr
   const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => config })
   const navigator = {
     userAgent: inWechat && agent === 'WebTest' ? 'MicroMessenger/test' : agent,
+    platform: ipadDesktop ? 'MacIntel' : '', maxTouchPoints: ipadDesktop ? 5 : 0,
     clipboard: { writeText: vi.fn().mockResolvedValue(undefined) }, share: vi.fn().mockResolvedValue(undefined),
     canShare: vi.fn().mockReturnValue(canShare),
   }
@@ -150,6 +151,58 @@ describe('public song listener page', () => {
     expect(document.getElementById('wechat-feedback')?.textContent).toBe('')
     expect(inside.assign).not.toHaveBeenCalled()
     expect(inside.navigator.share).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['friend', '发送给朋友', 'iPhone Mobile MicroMessenger/test', false, false],
+    ['timeline', '分享到朋友圈', 'Android Mobile MicroMessenger/test', false, false],
+    ['friend', '发送给朋友', 'Macintosh MicroMessenger/test', true, false],
+    ['timeline', 'Share to Moments', 'iPhone Mobile MicroMessenger/test', false, true],
+  ] as const)('guides %s from a mobile WeChat handoff on %s', (target, menuItem, agent, ipadDesktop, english) => {
+    const inside = openSong('mobile-guide', true, agent, true, english, { ipadDesktop })
+    inside.location.hash = '#share-' + target
+    Object.defineProperty(document.getElementById('artist-audio'), 'pause', { value: vi.fn() })
+    const history = { state: null, replaceState: vi.fn() }
+    runInNewContext(player, { ...inside.globals, history, CustomEvent })
+    const sheet = document.getElementById('share-sheet')!
+    const menu = document.getElementById('wechat-menu-guide')!
+    const body = document.querySelector<HTMLElement>('.sheet-body')!
+    expect(sheet.classList.contains('wechat-menu-guiding')).toBe(true)
+    expect(sheet.getAttribute('aria-labelledby')).toBe('wechat-menu-heading')
+    expect(body.hidden).toBe(true)
+    expect(menu.hidden).toBe(false)
+    expect(document.getElementById('wechat-menu-destination')?.textContent).toContain(menuItem)
+    expect(document.activeElement).toBe(button('close-wechat-menu'))
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    sheet.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(button('close-wechat-menu'))
+    expect(document.getElementById('wechat-menu-feedback')?.textContent).toContain(english ? 'Preparing' : '正在准备')
+
+    const sdk = document.querySelector<HTMLScriptElement>('script[src*="jweixin"]')!
+    sdk.onerror?.call(sdk, new Event('error'))
+    expect(document.getElementById('wechat-menu-feedback')?.textContent).toContain(english ? 'could not be prepared' : '暂时无法准备')
+    expect(inside.assign).not.toHaveBeenCalled()
+    expect(inside.navigator.share).not.toHaveBeenCalled()
+
+    button('close-wechat-menu').click()
+    expect(sheet.hasAttribute('open')).toBe(false)
+    expect(sheet.classList.contains('wechat-menu-guiding')).toBe(false)
+    expect(menu.hidden).toBe(true)
+    expect(body.hidden).toBe(false)
+    expect(document.activeElement).toBe(button('open-share'))
+    button('open-share').click()
+    expect(menu.hidden).toBe(true)
+    expect(button(target).getAttribute('aria-pressed')).toBe('false')
+    button(target).click()
+    menu.click()
+    expect(sheet.hasAttribute('open')).toBe(false)
+    expect(document.activeElement).toBe(button('open-share'))
+    button('open-share').click()
+    button(target).click()
+    sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(sheet.hasAttribute('open')).toBe(false)
+    expect(sheet.classList.contains('wechat-menu-guiding')).toBe(false)
   })
 
   it('records a started listen once across preloading, seeking and resuming, then counts a replay after the end', () => {

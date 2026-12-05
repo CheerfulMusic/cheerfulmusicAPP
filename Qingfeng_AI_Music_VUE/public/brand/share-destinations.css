@@ -142,3 +142,70 @@
 .wechat-self-guide input { display: block; margin-top: .35rem; max-width: 100%; padding: .25rem .4rem; font: inherit; }
 .more-share { margin-top: 1rem; border-top: 1px solid var(--channel-line,#e8dcd5); }
 .more-share > summary { width: fit-content; padding: .8rem .15rem; font-size: .85rem; cursor: pointer; }
+
+/* Keep the native WeChat menu above the web viewport available while guiding. */
+#share-sheet.wechat-menu-guiding,
+dialog[open].wechat-menu-guiding {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: rgba(8, 10, 26, .88);
+  color: #fff;
+}
+#share-sheet.wechat-menu-guiding::backdrop,
+dialog[open].wechat-menu-guiding::backdrop { background: transparent; }
+.wechat-menu-guide {
+  box-sizing: border-box;
+  position: relative;
+  min-height: 100%;
+  padding: 154px max(26px, env(safe-area-inset-right)) max(26px, env(safe-area-inset-bottom)) max(26px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+}
+.wechat-menu-guide[hidden] { display: none; }
+.wechat-menu-arrow {
+  position: absolute;
+  top: 8px;
+  right: max(12px, env(safe-area-inset-right));
+  width: min(170px, 44vw);
+  height: 140px;
+  pointer-events: none;
+  animation: wechat-menu-nudge .85s ease-in-out 2;
+}
+dialog.wechat-menu-guiding .wechat-menu-guide h2 { margin: 0; color: #fff; font-size: 1.4rem; line-height: 1.5; }
+dialog.wechat-menu-guiding .wechat-menu-step { margin: 14px 0 0; color: #fff; font-size: 1.15rem; line-height: 1.6; }
+dialog.wechat-menu-guiding .wechat-menu-hint,
+dialog.wechat-menu-guiding .wechat-menu-feedback { margin: 14px 0 0; max-width: 30em; color: #dddde6; font-size: .9rem; line-height: 1.6; }
+.wechat-menu-feedback:empty { display: none; }
+dialog.wechat-menu-guiding .wechat-menu-close {
+  min-height: 44px;
+  margin-top: 28px;
+  padding: 8px 22px;
+  border: 1px solid #ff8976;
+  border-radius: 24px;
+  background: transparent;
+  color: #ffad9e;
+  font: inherit;
+  cursor: pointer;
+}
+.wechat-menu-close:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+@keyframes wechat-menu-nudge {
+  50% { transform: translate(3px, -6px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wechat-menu-arrow { animation: none; }
+}
