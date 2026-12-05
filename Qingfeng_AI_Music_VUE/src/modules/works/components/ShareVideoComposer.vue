@@ -195,6 +195,7 @@ function shareData(target: Channel | undefined) {
 }
 const canSend = computed(() => !props.desktopUploadHref && !!shareData(props.target))
 const iosPhotoSave = computed(() => props.mobileVideoShare && props.ios && !props.insideWechat)
+const quarkAudioDownload = computed(() => props.mobileVideoShare && !props.insideWechat && /\bQuark\b/i.test(navigator.userAgent))
 function send(target = props.target, unavailableMessage = target === 'wechat'
   ? '保存视频后，在微信聊天中发送，好友可直接播放。'
   : '请保存视频后在目标应用上传。') {
@@ -296,7 +297,8 @@ onBeforeUnmount(() => {
         :href="instagramHref" target="_blank" rel="noopener noreferrer">{{ t('打开 Instagram') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
       <div v-if="audioDownload && !desktopUploadHref" class="share-video-audio">
-        <WechatMediaDownload v-if="insideWechat || (mobileVideoShare && ios)" :url="audioDownload" :inside-wechat="insideWechat"
+        <WechatMediaDownload v-if="insideWechat || (mobileVideoShare && ios) || quarkAudioDownload"
+          :url="audioDownload" :inside-wechat="insideWechat" :use-attachment="quarkAudioDownload"
           :filename="filename.replace(/-music-video\.mp4$/, '-preview.m4a')" type="audio/mp4" label="保存试听音频" />
         <a v-else :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       </div>

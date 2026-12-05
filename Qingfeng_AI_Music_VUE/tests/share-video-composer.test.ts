@@ -108,14 +108,14 @@ it('renders the full song from its start for YouTube without changing the short-
 const mediaHeader = Uint8Array.of(0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 1)
 
 it.each([
-  { type: 'video/mp4', label: '保存视频', filename: 'Song-music-video.mp4', url: '/clip/file?download=true', insideWechat: true },
-  { type: 'audio/mp4', label: '保存试听音频', filename: 'Song-preview.m4a', url: '/clip/file?audio=true&download=true', insideWechat: true },
+  { type: 'video/mp4', label: '保存视频', filename: 'Song-music-video.mp4', url: '/clip/file?download=true', insideWechat: true, userAgent: 'Android MicroMessenger' },
+  { type: 'audio/mp4', label: '保存试听音频', filename: 'Song-preview.m4a', url: '/clip/file?audio=true&download=true', insideWechat: true, userAgent: 'iPhone Quark/7.0 MicroMessenger' },
   { type: 'audio/mp4', label: '保存试听音频', filename: 'Song-preview.m4a', url: '/clip/file?audio=true&download=true', insideWechat: false },
-])('validates $type before download with insideWechat=$insideWechat', async ({ type, label, filename, url, insideWechat }) => {
+])('validates $type before download with insideWechat=$insideWechat', async ({ type, label, filename, url, insideWechat, userAgent }) => {
   const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, {
     headers: { 'content-type': type, 'content-length': String(mediaHeader.byteLength) },
   }))
-  vi.stubGlobal('navigator', {})
+  vi.stubGlobal('navigator', { userAgent: userAgent || 'iPhone Safari/604.1' })
   vi.stubGlobal('fetch', fetch)
   const createUrl = vi.spyOn(URL, 'createObjectURL')
   const revokeUrl = vi.spyOn(URL, 'revokeObjectURL')
@@ -133,6 +133,45 @@ it.each([
   wrapper.unmount()
   wrapper = undefined
   expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:local-video')
+})
+
+it.each([
+  { userAgent: 'iPhone Quark/7.0', ios: true, status: 200 },
+  { userAgent: 'Android Quark/7.0', ios: false, status: 200 },
+  { userAgent: 'iPhone Quark/7.0', ios: true, status: 401 },
+])('only offers the HTTPS attachment after validation in $userAgent (HTTP $status)', async ({ userAgent, ios, status }) => {
+  const url = '/clip/file?audio=true&download=true'
+  const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, {
+    status, headers: { 'content-type': 'audio/mp4', 'content-length': String(mediaHeader.byteLength) },
+  }))
+  vi.stubGlobal('navigator', { userAgent })
+  vi.stubGlobal('fetch', fetch)
+  const createUrl = vi.spyOn(URL, 'createObjectURL')
+  const revokeUrl = vi.spyOn(URL, 'revokeObjectURL')
+  api.create.mockResolvedValue({ id: 'job', state: 'READY' })
+  wrapper = mount(ShareVideoComposer, { props: { ...props, mobileVideoShare: true, ios } })
+  await settle()
+
+  const audio = wrapper.get('.share-video-audio')
+  expect(audio.find('a').exists()).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  await audio.get('button').trigger('click')
+  await settle()
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: 'same-origin', redirect: 'error' }))
+  expect(createUrl).not.toHaveBeenCalled()
+  if (status === 200) {
+    const save = audio.get('a')
+    expect(save.attributes('href')).toBe(url)
+    expect(save.attributes('download')).toBeUndefined()
+    expect(save.text()).toContain('文件已就绪')
+  } else {
+    expect(audio.find('a').exists()).toBe(false)
+    expect(audio.text()).toContain('文件下载失败')
+  }
+
+  wrapper.unmount()
+  wrapper = undefined
+  expect(revokeUrl).not.toHaveBeenCalled()
 })
 
 it.each(['empty', 'html', 'truncated', 'partial', 'expired'])('keeps a %s WeChat response off the save path', async failure => {

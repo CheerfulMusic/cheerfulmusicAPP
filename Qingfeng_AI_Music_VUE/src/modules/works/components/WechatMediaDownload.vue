@@ -4,8 +4,9 @@ import { t } from '../../../shared/i18n/index'
 import { shareInternationalCard } from '../model/international-song-sharing'
 import { videoShareData } from '../model/song-share-video'
 
-const props = defineProps<{ url: string; filename: string; type: 'video/mp4' | 'audio/mp4'; label: string; insideWechat: boolean }>()
-const objectUrl = ref('')
+const props = defineProps<{ url: string; filename: string; type: 'video/mp4' | 'audio/mp4'; label: string;
+  insideWechat: boolean; useAttachment?: boolean }>()
+const downloadHref = ref('')
 const preparing = ref(false)
 const failed = ref(false)
 const photoMode = props.type === 'video/mp4' && /iPhone/i.test(navigator.userAgent)
@@ -20,8 +21,8 @@ let transfer: AbortController | undefined
 function reset() {
   transfer?.abort()
   transfer = undefined
-  if (objectUrl.value) URL.revokeObjectURL(objectUrl.value)
-  objectUrl.value = ''
+  if (downloadHref.value.startsWith('blob:')) URL.revokeObjectURL(downloadHref.value)
+  downloadHref.value = ''
   preparing.value = false
   failed.value = false
   photoFile.value = undefined
@@ -50,7 +51,7 @@ async function prepare() {
     if (controller.signal.aborted) throw new Error('Media transfer aborted')
     if (transfer !== controller) return
     if (photoMode) photoFile.value = new File([bytes], props.filename, { type: props.type })
-    else objectUrl.value = URL.createObjectURL(new Blob([bytes], { type: props.type }))
+    else downloadHref.value = props.useAttachment ? props.url : URL.createObjectURL(new Blob([bytes], { type: props.type }))
   } catch {
     if (transfer === controller) failed.value = true
   } finally {
@@ -81,7 +82,7 @@ onBeforeUnmount(reset)
   <div class="wechat-media-download">
     <button v-if="photoMode" type="button" :disabled="preparing || sharing || photosUnavailable"
       @click="photoShareData ? saveToPhotos() : prepare()">{{ t(label) }}</button>
-    <a v-else-if="objectUrl" :href="objectUrl" :download="filename">
+    <a v-else-if="downloadHref" :href="downloadHref" :download="useAttachment ? undefined : filename">
       {{ t('{action}（文件已就绪）', { action: t(label) }) }}
     </a>
     <button v-else type="button" :disabled="preparing" @click="prepare">{{ t(label) }}</button>
@@ -93,7 +94,7 @@ onBeforeUnmount(reset)
       {{ t('微信无法打开相册保存菜单。请从微信右上角菜单在 Safari 打开此页。') }}
     </p>
     <p v-else-if="photoShareData">{{ t('在系统分享菜单里选择「保存视频」，即可存到相册。') }}</p>
-    <p v-else-if="objectUrl" role="status">{{ t(insideWechat
+    <p v-else-if="downloadHref" role="status">{{ t(insideWechat
       ? '文件已准备好。如果微信无法保存，请从右上角菜单在 Safari 打开此页。'
       : '文件已准备好。点击上方按钮保存到「文件」。') }}</p>
   </div>
