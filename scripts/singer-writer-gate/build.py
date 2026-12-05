@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the artifact-pinned V78/V84 transition against the reproduced US guard."""
+"""Build the historical V78/V84 transition. V86 windows use the observed, registered V86 guard."""
 import argparse
 import difflib
 import hashlib
@@ -26,6 +26,8 @@ BEFORE_78 = '            if ("78".equals(r.getString(1))) {'
 
 
 def transition_check(history):
+    if [row['version'] for row in history] != [str(n) for n in range(78, 85)]:
+        raise ValueError('Only the canonical V78 to V84 history can be used for this historical transition')
     checks = ['            if ("84".equals(r.getString(1))) {']
     for index, row in enumerate(reversed(history[1:])):
         advance = 'r.next() && ' if index else ''

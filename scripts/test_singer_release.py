@@ -1,13 +1,17 @@
 import importlib.util
+import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import types
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import singer_rollback_node as rollback
+import release_gate
 
 spec = importlib.util.spec_from_file_location('singer', Path(__file__).with_name('singer-release.py'))
 singer = importlib.util.module_from_spec(spec)
@@ -18,6 +22,87 @@ class ReleaseStepsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.sha = 'a' * 40
+
+    def packaged_migrations(self, last):
+        source = Path(__file__).resolve().parents[1] / 'Qingfeng_AI_Music/qf-infrastructure/src/main/resources/db/migration'
+        migrations = {}
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, 'w') as nested:
+            for path in source.glob('V*__*.sql'):
+                if int(path.name.split('__')[0][1:]) <= last:
+                    data = path.read_bytes()
+                    migrations[path.name] = hashlib.sha256(data).hexdigest()
+                    nested.writestr('db/migration/' + path.name, data)
+        jar = self.root / 'candidate.jar'
+        with zipfile.ZipFile(jar, 'w') as outer:
+            outer.writestr('BOOT-INF/lib/qf-infrastructure-test.jar', inner.getvalue())
+        versions = {'annualMembershipCreditVersion': '84'}
+        if last >= 85:
+            versions['stripeMembershipReceiptCheckVersion'] = '85'
+        if last >= 86:
+            versions['paypalCheckoutCancellationVersion'] = '86'
+        return jar, {'migrationContract': versions, 'migrations': migrations}
+
+    def test_packaged_history_never_truncates_v86_to_the_historical_v84_tail(self):
+        jar, artifact = self.packaged_migrations(84)
+        self.assertEqual([r['version'] for r in release_gate.us_v84_history(jar, artifact)], list(map(str, range(78,85))))
+        jar, artifact = self.packaged_migrations(86)
+        all_rows = release_gate.us_release_history(jar, artifact, first_version=1)
+        self.assertEqual(len(all_rows), 86)
+        self.assertEqual(release_gate.us_history_digest(all_rows), '275567f27673981a86fed5cc5d891d3894371c22ed101a4370ff0fdada39f736')
+        self.assertEqual(release_gate.us_release_history(jar, artifact), all_rows[77:])
+        with self.assertRaisesRegex(ValueError, 'historical guard'):
+            release_gate.us_v84_history(jar, artifact)
+        for version in (85, 86):
+            name = all_rows[version-1]['script']
+            missing = dict(artifact['migrations']); del missing[name]
+            with self.assertRaises(ValueError):
+                release_gate.us_release_history(jar, {**artifact, 'migrations': missing})
+            damaged = {**artifact['migrations'], name: '0' * 64}
+            with self.assertRaises(ValueError):
+                release_gate.us_release_history(jar, {**artifact, 'migrations': damaged})
+
+    def test_v86_requires_actual_guard_complete_flyway_and_business_receipts(self):
+        guard = {**singer.V86_REGISTERED, 'targetVersion':'86', 'windowStartVersion':'86',
+                 'history':[{'version':str(i)} for i in range(78,87)], 'liveFlywaySha256':'c'*64,
+                 'observedWithReleaseCommit':'d'*40, 'observedWithJarSha256':'e'*64}
+        roles = {'api': {'lastExecStartPreExit':[0,0],'runningPid':7}, 'worker':{'lastExecStartPreExit':[0,0],'runningPid':8}}
+        obs = dict(database='qingfeng_music', node='B', serverUuid=singer.US_DATABASES['B'], readOnly=True, superReadOnly=True,
+                   matchedFlywayRows=86, flywayVersion=86, flywaySha256=guard['liveFlywaySha256'], failedMigrations=0,
+                   bContainsAWatermark=True, registeredFilesVerified=6, roles=roles, history=guard['history'],
+                   writerClassSha256=guard['newGuardSha256'], writerManifestSha256=guard['manifestSha256'], writerWrapperSha256=guard['wrapperSha256'])
+        singer.check_transition_observations('baseline','B',obs,guard,None)
+        for change in ({'history':guard['history'][:-2]}, {'matchedFlywayRows':84}, {'flywaySha256':'0'*64},
+                       {'writerClassSha256':'0'*64}, {'roles':{'api':roles['api']}}, {'bContainsAWatermark':False}):
+            with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
+                singer.check_transition_observations('baseline','B',{**obs,**change},guard,None)
+        counts = {k:3 for k in ('payment_order','credit_ledger','music_work')}
+        live = dict(preserved=True,schemaUnchanged=True,observedNode='B',stableFieldsSha256='a'*64,countsBefore=counts,countsAfter=counts)
+        singer.check_transition_observations('verify-post-release-records','B',live,guard,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('verify-post-release-records','B',{**live,'countsAfter':{**counts,'music_work':2}},guard,None)
+        role={'previousJarSha256':guard['observedWithJarSha256']}
+        plan=dict(sourceCommit=self.sha,jarSha256='f'*64,contractSha256='a'*64,rollback={'A':{'api':role},'B':{'api':role,'worker':role}})
+        rows={k:{'rows':1,'sha256':'1'*64} for k in ('orders','credit_ledger','works','accounts','batches','periods','media_assets','media_selections')}
+        rows['history']={'rows':86,'sha256':'2'*64}
+        signed=hashlib.sha256(release_gate.json_bytes(rows)).hexdigest()
+        proof=dict(candidateJarSha256=plan['jarSha256'],candidateCommit=self.sha,contractSha256=plan['contractSha256'],
+                   rollbackJarSha256=role['previousJarSha256'],rollbackCommit=guard['observedWithReleaseCommit'],
+                   schemaVersion='86',guardSha256=guard['newGuardSha256'],liveWriterClassSha256=guard['newGuardSha256'],
+                   paymentPaused=True,beforeRecordsSha256=signed,afterRecordsSha256=signed,activeWindowCredits=100,
+                   candidateBalance=116,rollbackBalance=116,futureAndExpiredExcluded=True,fullyMatchedLiveFlywayRows=86,
+                   activeGuardCreditChecksPassed=31,retainedRows=rows,
+                   completedOrderCreditLink=dict(status='PAID',batchState='ACTIVE',orderCredits='5',ledgerCredit='5',grantedBatch='5'),
+                   savedAudio=dict(listStatus=200,selectionStatus=200,streamStatus=200,bytes=1644,sha256='8'*64))
+        path=self.root/'rollback-proof.json'
+        def check(**changes):
+            path.write_text(json.dumps({**proof,**changes}))
+            singer.verify_rollback_proof(self.root,{**plan,'rollbackProofSha256':singer.digest(path)},guard)
+        check()
+        for change in ({'rollbackCommit':'0'*40}, {'schemaVersion':'84'}, {'retainedRows':{**rows,'orders':{'rows':0}}},
+                       {'rollbackBalance':16}, {'completedOrderCreditLink':{}}, {'savedAudio':{}}, {'contractSha256':'9'*64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
 
     def test_all_phases_have_destinations_and_rollback_skips_db_stages(self):
         used = set().union(*singer.PHASES.values())

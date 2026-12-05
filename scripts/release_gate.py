@@ -503,17 +503,26 @@ def verify_contract(jar, contract_path, trusted_sha, expected_source):
     return contract
 
 
-def us_v84_history(jar, artifact):
-    """Return the exact Flyway rows pinned to the verified US release artifact."""
-    if artifact['migrationContract'].get('annualMembershipCreditVersion') != '84':
-        raise GateError('This US release path requires the canonical V84 package')
+def us_release_history(jar, artifact, *, first_version=78):
+    """Return the US Flyway rows from the verified package, up to its actual last migration."""
+    versions = artifact['migrationContract']
+    if versions.get('paypalCheckoutCancellationVersion') == '86' and versions.get('stripeMembershipReceiptCheckVersion') == '85':
+        last = 86
+    elif 'stripeMembershipReceiptCheckVersion' not in versions and 'paypalCheckoutCancellationVersion' not in versions:
+        last = 84
+    else:
+        raise GateError('Unsupported US migration target')
+    numbers = sorted(int(name.split('__')[0][1:]) for name in artifact['migrations'])
+    if (versions.get('annualMembershipCreditVersion') != '84' or numbers != list(range(1, last + 1))
+            or first_version not in (1, 78)):
+        raise GateError('Expected the complete canonical US migration chain')
     with zipfile.ZipFile(jar) as outer:
         libraries = [name for name in outer.namelist() if name.startswith('BOOT-INF/lib/qf-infrastructure-') and name.endswith('.jar')]
         if len(libraries) != 1:
             raise GateError('Expected one packaged infrastructure module')
         with zipfile.ZipFile(io.BytesIO(outer.read(libraries[0]))) as library:
             result = []
-            for version in range(78, 85):
+            for version in range(first_version, last + 1):
                 matches = [name for name in artifact['migrations'] if name.startswith(f'V{version}__')]
                 if len(matches) != 1:
                     raise GateError(f'Expected one packaged V{version} migration')
@@ -527,6 +536,19 @@ def us_v84_history(jar, artifact):
                 checksum = crc if crc < 2**31 else crc - 2**32
                 result.append({'version': str(version), 'script': name, 'checksum': checksum, 'type': 'SQL', 'success': True})
     return result
+
+
+def us_v84_history(jar, artifact):
+    """The historical transition builder must never produce a V84 guard for a later package."""
+    rows = us_release_history(jar, artifact)
+    if rows[-1]['version'] != '84':
+        raise GateError('The historical guard builder requires a V84 package')
+    return rows
+
+
+def us_history_digest(rows):
+    lines = (f"{r['version']}\t{r['script']}\t{r['checksum']}\t{r['type']}\t{int(r['success'])}\n" for r in rows)
+    return sha(''.join(lines).encode('utf-8'))
 
 
 def check_startup(workspace, manifest_path, jar):
