@@ -46,6 +46,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private StripeMemberships memberships;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WeChatPurchases wechat;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private WeChatH5Payments wechatH5;
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -209,11 +211,35 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         return create(creator,packageId,null);
     }
 
+    String wechatH5Origin() { return wechatH5 == null ? null : wechatH5.availableOrigin(); }
+
     Map<String,Object> createWeChat(CreatorPrincipal creator,String quoteId) {
+        return createWeChat(creator,quoteId,false);
+    }
+
+    Map<String,Object> createWeChat(CreatorPrincipal creator,String quoteId,boolean mobileH5) {
         if(!membershipSalesAllowed(creator)||wechat==null)
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"微信付款暂未开放");
-        String id=wechat.reserveQr(creator,quoteId,row->enqueueOrderReconciliation(row,true));
-        return createOrResume(creator.id(),id);
+        if (ownsWechatH5(creator, quoteId)) return viewWechatH5(creator.id(), quoteId, true, false);
+        if (mobileH5 && wechatH5 == null)
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"手机微信支付暂不可用");
+        String id = mobileH5 ? wechatH5.reserve(creator, quoteId)
+                : wechat.reserveQr(creator, quoteId, row -> enqueueOrderReconciliation(row, true));
+        return resume(creator,id);
+    }
+
+    private boolean ownsWechatH5(CreatorPrincipal creator, String id) {
+        return creator != null && wechatH5 != null && wechatH5.owns(creator.id(), id);
+    }
+
+    private Map<String,Object> viewWechatH5(String owner, String id, boolean resume, boolean cancel) {
+        var result = wechatH5.order(owner, id, resume, cancel);
+        var view = orderView(id, result.order());
+        if (result.redirect() != null && result.mobileOrigin() != null) {
+            view.put("wechatH5Url", result.redirect());
+            view.put("mobileH5Origin", result.mobileOrigin());
+        }
+        return view;
     }
 
     public Map<String,Object> create(CreatorPrincipal creator, String packageId,String paymentMethod) {
@@ -336,6 +362,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> order(CreatorPrincipal creator,String id) {
+        if (ownsWechatH5(creator, id)) return viewWechatH5(creator.id(), id, false, false);
         var row=checkExpiredUnlinkedPack(ownedOrder(creator.id(),id));
         if(nativeQrSnapshot(row)!=null) {
             if(row.get("provider_link_id")!=null && Set.of("CREATING","CREATION_UNKNOWN","PENDING").contains(row.get("status"))) {
@@ -354,12 +381,14 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> resume(CreatorPrincipal creator,String id) {
+        if (ownsWechatH5(creator, id)) return viewWechatH5(creator.id(), id, true, false);
         if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"订单核对暂不可用");
         return createOrResume(creator.id(),id);
     }
 
     /** Cancellation closes Checkout, never refunds money or deletes financial history. */
     public Map<String,Object> cancel(CreatorPrincipal creator,String id) {
+        if (ownsWechatH5(creator, id)) return viewWechatH5(creator.id(), id, false, true);
         String owner=creator.id();
         var row=checkExpiredUnlinkedPack(ownedOrder(owner,id));
         if(nativeQrSnapshot(row)!=null)return nativeQrView(row,true);
@@ -409,13 +438,24 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
     public Map<String,Object> orders(CreatorPrincipal creator,int page) {
         int offset=PaymentOrderPages.offset(page);
-        var rows=db.queryForList("SELECT * FROM payment_order WHERE creator_id=? AND provider=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",creator.id(),gateway.provider(),PaymentOrderPages.SIZE+1,offset)
-            .stream().map(row -> {
+        var rows = wechatH5 == null || !wechatH5.configured()
+                ? db.queryForList("""
+                    SELECT * FROM payment_order WHERE creator_id=? AND provider=?
+                    ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?
+                    """, creator.id(), gateway.provider(), PaymentOrderPages.SIZE+1, offset)
+                : db.queryForList("""
+                    SELECT o.* FROM payment_order o LEFT JOIN wechat_h5_payment h ON h.order_id=o.id
+                    WHERE o.creator_id=? AND (o.provider=? OR
+                        (o.provider=? AND h.merchant=? AND h.environment=?))
+                    ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?
+                    """, creator.id(), gateway.provider(), wechatH5.provider(), wechatH5.merchant(),
+                        wechatH5.environment(), PaymentOrderPages.SIZE+1, offset);
+        var views = rows.stream().map(row -> {
                 var view=orderView((String)row.get("id"),row);
                 view.put("createdAt",((java.sql.Timestamp)row.get("created_at")).toInstant().toString());
                 return view;
             }).toList();
-        return PaymentOrderPages.view(rows);
+        return PaymentOrderPages.view(views);
     }
 
     public Map<String,Object> webhook(String signature,byte[] rawBody) {
