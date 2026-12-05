@@ -94,6 +94,51 @@ class ReleaseStepsTest(unittest.TestCase):
             with self.subTest(plan=arguments[0], previous=arguments[1], history=arguments[3][-1]), self.assertRaises(ValueError):
                 verify(*arguments)
 
+    def test_registered_legacy_rollback_requires_h5_and_matching_replica_watermark(self):
+        jar, artifact = self.packaged_migrations(87)
+        full = release_gate.us_release_history(jar, artifact, first_version=1)
+        old_commit, old_jar = singer.US_V86_ROLLBACK
+        previous = {'sourceCommit':old_commit, 'jarSha256':old_jar}
+        role = {'activeCommit':old_commit, 'activeJarSha256':old_jar, 'openJar':True,
+                'runningPid':1, 'lastExecStartPreExit':[0,0]}
+        prev = {'previousJarSha256':old_jar}
+        plan = dict(sourceCommit=self.sha, jarSha256='c'*64, observedSchemaVersion='87', writerGuardMode='registered-v87',
+                    rollback={'A':{'api':prev}, 'B':{'api':prev, 'worker':prev}})
+        registry = {str(i):'e'*64 for i in range(6)}
+        self.root.joinpath('jdbc-artifacts.json').write_text(json.dumps(registry))
+        guard = dict(**singer.V87_GUARD, baselineVersion='87', targetVersion='87', sourceCommit=self.sha,
+                     candidateJarSha256=plan['jarSha256'], history=full[77:], registeredFiles=registry,
+                     installRequired=False, liveFlywayVersion='87', liveFlywayRows=87, liveFlywaySha256=singer.US_V87_HISTORY_SHA256,
+                     creditChecksPassed=31, observedWithReleaseCommit=old_commit, observedWithJarSha256=old_jar, roleReceipts={},
+                     isolatedGuardReceiptSha256='d'*64)
+        self.root.joinpath('registered-guard-restore.json').write_text(json.dumps(dict(
+            activeGuardClass=guard['newGuardSha256'], registeredManifest=guard['manifestSha256'], registeredFilesVerified=6,
+            driverVerified=True, roleSchemaVerified=['shared','api','worker'], creditChecks=31, creditChecksPassed=31, creditReadiness='PASS')))
+        receipts = {}
+        for node in singer.BOTH:
+            ro = node=='B'
+            roles = {'api':role, 'worker':role} if ro else {'api':role}
+            guard['roleReceipts'][node] = dict(receiptSha256='f'*64, utc='test', verifiedRoles=sorted(roles))
+            receipts[node] = dict(node=node, database='qingfeng_music', serverUuid=singer.US_DATABASES[node], readOnly=ro, superReadOnly=ro,
+                                  history=guard['history'], flywayVersion=87, matchedFlywayRows=87, flywaySha256=guard['liveFlywaySha256'],
+                                  failedMigrations=0, registeredFilesVerified=6, writerWrapperSha256=guard['wrapperSha256'],
+                                  writerClassSha256=guard['newGuardSha256'], writerManifestSha256=guard['manifestSha256'], roles=roles,
+                                  status='PASS', observedUtc='test', sourceCommit=old_commit, activeCommit=old_commit, activeJarSha256=old_jar,
+                                  bContainsAWatermark=ro, h5Present=True, h5ForeignKeyVerified=True, aGtidWatermark=singer.US_DATABASES['A']+':1-50')
+        def verify(changed_node=None, **changes):
+            for node, receipt in receipts.items():
+                observed = {**receipt, **changes} if node==changed_node else receipt
+                self.root.joinpath(f'window-db-{node}.json').write_text(json.dumps(observed))
+            with (patch.object(singer, 'checked_file'), patch.object(singer, 'inspect_artifact', return_value=previous),
+                  patch.object(singer, 'us_release_history', return_value=full[:-1])):
+                singer.verify_registered_guard(self.root, plan, guard, full, jar)
+        verify()
+        for node, change in (('A',{'h5Present':False}), ('B',{'h5ForeignKeyVerified':False}), ('A',{'aGtidWatermark':None}),
+                             ('B',{'aGtidWatermark':singer.US_DATABASES['A']+':1-49'}), ('B',{'bContainsAWatermark':False}),
+                             ('B',{'roles':{'api':role}}), ('B',{'activeJarSha256':'0'*64})):
+            with self.subTest(node=node,change=change), self.assertRaises(ValueError):
+                verify(node, **change)
+
     def test_v87_transition_separates_old_baseline_tested_guard_migration_and_rollback(self):
         old_hash, new_hash = '8'*64, '7'*64
         guard = {**singer.V87_GUARD, 'targetVersion':'87','windowStartVersion':'86',

@@ -128,14 +128,23 @@ def verify_registered_guard(directory, plan, guard, history, previous_jar):
         raise ValueError('Previous application differs from the observed release')
     previous_history = us_release_history(previous_jar, old, first_version=1)
     requires_h5 = registered_rollback_requires_h5_proof(plan, old, previous_history, history)
+    primary_watermark = None
     for node in BOTH:
         path = directory / f'window-db-{node}.json'
         receipt = guard['roleReceipts'][node]
         checked_file(path, receipt['receiptSha256'])
         obs = json.loads(path.read_text())
         roles = check_database_observation(node, obs, guard, int(version))
-        if requires_h5 and (obs.get('h5Present') is not True or obs.get('h5ForeignKeyVerified') is not True):
-            raise ValueError(f'{node}: registered H5 table or foreign key missing')
+        if requires_h5:
+            if obs.get('h5Present') is not True or obs.get('h5ForeignKeyVerified') is not True:
+                raise ValueError(f'{node}: registered H5 table or foreign key missing')
+            watermark = obs.get('aGtidWatermark')
+            if not isinstance(watermark, str) or not re.fullmatch(r'[0-9a-fA-F:,-]{36,16000}', watermark):
+                raise ValueError(f'{node}: registered V87 primary watermark missing')
+            if node == 'A':
+                primary_watermark = watermark
+            elif watermark != primary_watermark:
+                raise ValueError('Registered V87 replica receipt references another primary watermark')
         if (obs.get('status') != 'PASS' or receipt.get('verifiedRoles') != sorted(roles)
                 or not obs.get('observedUtc') or obs['observedUtc'] != receipt.get('utc')
                 or obs.get('sourceCommit') != old['sourceCommit'] or obs.get('activeCommit') != old['sourceCommit']
