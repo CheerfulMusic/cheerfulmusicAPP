@@ -2615,6 +2615,8 @@ export const english: Record<string, string> = {
   '在系统分享菜单中选择 Instagram，或保存海报后上传。': 'Choose Instagram in your device’s share menu, or save the poster and add it in Instagram.',
   '保存海报后，在 Instagram 中添加。': 'Save the poster, then add it in Instagram.',
   '也可以长按图片保存。': 'You can also touch and hold the image to save it.',
+  '在系统分享菜单中选择保存图片，即可存到相册。': 'Choose Save Image in the system share menu to save it to Photos.',
+  '请长按海报并选择「保存图片」。': 'Touch and hold the poster and choose Save Image.',
   '请长按海报并选择「保存图片」。如果微信没有保存入口，请用 Safari 打开此页。': 'Touch and hold the poster and choose Save Image. If WeChat offers no save option, open this page in Safari.',
   '自定义海报': 'Customize poster',
   '带试听二维码的歌曲海报': 'Song poster with a QR code to the listening page',
