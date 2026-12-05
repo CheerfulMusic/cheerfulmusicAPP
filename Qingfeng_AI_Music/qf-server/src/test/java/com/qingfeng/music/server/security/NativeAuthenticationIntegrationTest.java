@@ -101,6 +101,14 @@ class NativeAuthenticationIntegrationTest {
             registry.add("qingfeng.auth.sms-bridge.ip-hourly-limit",()->"3000");
             registry.add("qingfeng.auth.sms-bridge.international.allowed-regions",()->"GB,US");
             registry.add("qingfeng.auth.sms-bridge.international.sender-id-us",()->"12025550199");
+            if(Boolean.getBoolean("qf.auth.venue.cn-gb")){
+                registry.add("qingfeng.auth.logto.routing.enabled",()->"true");
+                registry.add("qingfeng.auth.sms-bridge.cn.enabled",()->"true");
+                registry.add("qingfeng.auth.sms-bridge.cn.access-key-id",()->"fixture-cn-id");
+                registry.add("qingfeng.auth.sms-bridge.cn.access-key-secret",()->"fixture-cn-secret");
+                registry.add("qingfeng.auth.sms-bridge.cn.sign-name",()->"Fixture");
+                registry.add("qingfeng.auth.sms-bridge.cn.template-code",()->"fixture-template");
+            }
         }
     }
     private static Properties venueSettings() {
@@ -162,17 +170,28 @@ class NativeAuthenticationIntegrationTest {
             String local=issuerAt(VENUE_LOCAL.getAddress().getPort());
             new ResourceDatabasePopulator(new FileSystemResource(Path.of("../deploy/logto/login-routing-schema.mysql.sql")))
                 .execute(Objects.requireNonNull(db.getDataSource()));
-            return new LogtoAccountRouter(issuer(),local,contact->{
-                trackVenueRequest(VENUE_CLOUD_LOOKUPS);
-                return directoryLookup(contact,USERS);
-            },contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
+            var cloud=new LogtoAccountRouter.Directory(){
+                public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator contact){
+                    trackVenueRequest(VENUE_CLOUD_LOOKUPS);
+                    return directoryLookup(contact,USERS);
+                }
+                public LogtoAccountRouter.Lookup google(String subject){
+                    return switch(subject){
+                        case "cloud-google" -> LogtoAccountRouter.Lookup.complete(Set.of("old-cloud-id"));
+                        case "unknown-google" -> LogtoAccountRouter.Lookup.unknown();
+                        default -> LogtoAccountRouter.Lookup.complete(Set.of());
+                    };
+                }
+            };
+            return new LogtoAccountRouter(issuer(),local,cloud,contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
                 Base64.getEncoder().encodeToString(new byte[32]),true,true);
         }
         private static LogtoAccountRouter.Lookup directoryLookup(LogtoAccountRouter.Locator contact,Set<String> users){
             try{Thread.sleep(50);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return LogtoAccountRouter.Lookup.unknown();}
             if(users==USERS && (contact.value().startsWith("unknown-venue-") || unavailableVenueContact.equals(contact.value())))
                 return LogtoAccountRouter.Lookup.unknown();
-            return LogtoAccountRouter.Lookup.complete(users.contains(contact.value())?Set.of(subject(contact.value())):Set.of());
+            String value="phone".equals(contact.channel())?contact.value().substring(1):contact.value();
+            return LogtoAccountRouter.Lookup.complete(users.contains(value)?Set.of(subject(value)):Set.of());
         }
         private LogtoNativeClient clientFor(String issuer){
             var registration=ClientRegistration.withRegistrationId("logto").clientId("native-client").clientSecret("fixture-secret")
@@ -185,6 +204,7 @@ class NativeAuthenticationIntegrationTest {
     }
     @Value("${local.server.port}") int port;
     @Autowired IdentityApi identity;
+    @Autowired org.springframework.beans.factory.ObjectProvider<LogtoAccountRouter> routers;
     @Autowired CreditsLedger credits;
     @Autowired com.qingfeng.music.work.api.WorkApi works;
     private record Browser(HttpClient client,CookieManager cookies,String csrf,String creator){}
@@ -431,6 +451,53 @@ class NativeAuthenticationIntegrationTest {
     private static final class VenueArrival {
         long scheduled,started=-1,sent=-1,signed=-1,checked=-1;
         String error="";
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    void googleRegistrationUsesLocalOidcAndPreservesTheSameOwnerOnReturn(){
+        var router=routers.getObject();
+        var guest=identity.create();
+        String address="new-google@gmail.com";
+        assertEquals("LOGIN_ACCOUNT_REVIEW",assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"cloud-google",address,address,"fixture-google")).code());
+        assertEquals("LOGIN_UNAVAILABLE",assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"unknown-google",address,address,"fixture-google")).code());
+        assertFalse(VENUE_LOCAL_USERS.contains(address));
+        var signed=router.signInWithGoogle(guest.token(),guest.creatorId(),"new-google",address,address,"fixture-google");
+        assertEquals(guest.creatorId(),signed.creatorId());
+        assertTrue(VENUE_LOCAL_USERS.contains(address));
+        assertFalse(USERS.contains(address));
+        var returning=identity.create();
+        assertEquals(signed.creatorId(),router.signInWithGoogle(returning.token(),returning.creatorId(),
+            "new-google",address,address,"fixture-google").creatorId());
+        assertEquals(19,credits.balance(signed.creatorId()));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.cn-gb",matches="true")
+    void chinaAndGreatBritainCanRegisterOnLocalWhileUsIsRejectedBeforeSending()throws Exception{
+        BRIDGE_PORT=port;
+        try{
+            var client=HttpClient.newHttpClient();
+            for(String number:List.of("+8613800138000","+447400123456")){
+                var browser=venueBrowser(client,number);
+                venueHttp("send regional SMS",capacitySend(client,browser,"POST","/api/public/auth/native/code",
+                    Map.of("channel","phone","identifier",number,"purpose","sign-in"),null),200);
+                venueHttp("verify regional SMS",capacitySend(client,browser,"POST","/api/public/auth/native/phone/sign-in",
+                    Map.of("phone",number,"code","123456"),null),200);
+                assertTrue(VENUE_LOCAL_USERS.contains(number.substring(1)));
+                assertFalse(USERS.contains(number.substring(1)));
+                assertEquals(19,credits.balance(browser.creator));
+            }
+            var visitor=venueBrowser(client,"+12025550123");
+            int sent=SENT.get();
+            var blocked=capacitySend(client,visitor,"POST","/api/public/auth/native/code",
+                Map.of("channel","phone","identifier","+12025550123","purpose","sign-in"),null);
+            venueHttp("unsupported region",blocked,400);
+            assertEquals("LOGIN_REGION_UNAVAILABLE",JSON.readTree(blocked.body()).path("code").asText());
+            assertEquals(sent,SENT.get());
+        }finally{BRIDGE_PORT=0;}
     }
 
     @Test
@@ -729,6 +796,14 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/oidc/resume")) {redirect(x,REDIRECT+"?state="+(f.value.startsWith("state-")?"wrong":f.state)+"&code="+f.id);return;}
         JsonNode body=x.getRequestMethod().equals("GET")?JSON.createObjectNode():JSON.readTree(x.getRequestBody().readAllBytes());
         if(path.equals("/api/experience")){f.event=body.path("interactionEvent").asText();reply(x,204,null);return;}
+        if(path.equals("/api/experience/verification/social/fixture-google/verify")){
+            f.channel="email";
+            f.value=body.path("connectorData").path("credential").asText();
+            if(!"new-google@gmail.com".equals(f.value)){reply(x,400,Map.of("code","fixture.invalid_credential"));return;}
+            f.verified=true;
+            f.verification="v-"+f.id;
+            reply(x,200,Map.of("verificationId",f.verification));return;
+        }
         if(path.equals("/api/experience/verification/password")){
             f.channel="email";f.value=body.path("identifier").path("value").asText();
             if(!users.contains(f.value)||!body.path("password").asText().equals("correct-password")){reply(x,422,Map.of("code","session.invalid_credentials"));return;}

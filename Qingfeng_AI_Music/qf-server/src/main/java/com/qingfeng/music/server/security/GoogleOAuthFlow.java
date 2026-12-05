@@ -32,6 +32,8 @@ public final class GoogleOAuthFlow {
     private static final String CREATOR="qingfeng_creator",TOKEN="qingfeng_token_hash",CREATED="qingfeng_started";
     private final IdentityApi identity;
     private final boolean existingAccountsOnly;
+    private final String localConnectorId;
+    private final java.util.function.Supplier<LogtoAccountRouter> logtoRouting;
     private final ClientRegistrationRepository clients;
     private AuthorizationRequestRepository<OAuth2AuthorizationRequest> delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
     private SharedLoginState shared;
@@ -50,6 +52,10 @@ public final class GoogleOAuthFlow {
     public GoogleOAuthFlow(IdentityApi identity,String clientId,String clientSecret,String redirectUri,boolean existingAccountsOnly){
         this(identity,registration(clientId,clientSecret,redirectUri),existingAccountsOnly);
     }
+    public GoogleOAuthFlow(IdentityApi identity,String clientId,String clientSecret,String redirectUri,
+                           boolean existingAccountsOnly,String localConnectorId,java.util.function.Supplier<LogtoAccountRouter> logtoRouting){
+        this(identity,registration(clientId,clientSecret,redirectUri),existingAccountsOnly,localConnectorId,logtoRouting);
+    }
     private static ClientRegistration registration(String clientId,String clientSecret,String redirectUri){
         if(clientId.isBlank()||clientSecret.isBlank())throw new IllegalStateException("Google login requires private server credentials");
         URI redirect=URI.create(redirectUri);
@@ -63,8 +69,16 @@ public final class GoogleOAuthFlow {
         this(identity,client,false);
     }
     GoogleOAuthFlow(IdentityApi identity,ClientRegistration client,boolean existingAccountsOnly){
+        this(identity,client,existingAccountsOnly,"",()->null);
+    }
+    GoogleOAuthFlow(IdentityApi identity,ClientRegistration client,boolean existingAccountsOnly,
+                            String localConnectorId,java.util.function.Supplier<LogtoAccountRouter> logtoRouting){
         this.identity=identity;clients=new InMemoryClientRegistrationRepository(client);
         this.existingAccountsOnly=existingAccountsOnly;
+        if(!localConnectorId.isEmpty()&&!localConnectorId.matches("[A-Za-z0-9_-]{1,128}"))
+            throw new IllegalStateException("Invalid self-hosted Google connector ID");
+        this.localConnectorId=localConnectorId;
+        this.logtoRouting=logtoRouting;
         resolver=new DefaultOAuth2AuthorizationRequestResolver(clients,"/unused-google-get-entry");
         resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce().andThen(builder->builder.additionalParameters(parameters->parameters.put("prompt","select_account"))));
         requests=new BoundRequests();
@@ -103,18 +117,40 @@ public final class GoogleOAuthFlow {
             if(saved==null||!(authentication.getPrincipal() instanceof OidcUser user))throw new IllegalStateException("Missing Google login context");
             String token=CreatorSessionFilter.token(request);
             if(!Objects.equals(saved.getAttribute(TOKEN),fingerprint(token)))throw new IllegalStateException("Creator session changed");
-            var session=existingAccountsOnly
-                ?identity.signInWithExistingGoogle(token,saved.getAttribute(CREATOR),user.getSubject(),user.getEmail(),user.getFullName())
-                :identity.signInWithGoogle(token,saved.getAttribute(CREATOR),user.getSubject(),user.getEmail(),user.getFullName());
+            var signed=signIn(token,saved.getAttribute(CREATOR),user);
+            var session=signed.session();
             GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);
             var cookie=ResponseCookie.from("QF_SESSION",session.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build();
-            response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome="success";
+            response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome=signed.selfHosted()?"local_success":"success";
         }catch(DomainException error){
             if("GOOGLE_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";
-            if("GOOGLE_VERIFICATION_REQUIRED".equals(error.code()))outcome="verification_required";
+            if(Set.of("GOOGLE_VERIFICATION_REQUIRED","LOGIN_ACCOUNT_REVIEW").contains(error.code()))outcome="verification_required";
         }
         catch(RuntimeException error){/* Never expose provider tokens, credentials or database errors. */}
         finish(request,response,outcome);
+    }
+
+    private record GoogleSignIn(IdentityApi.Session session,boolean selfHosted){}
+
+    private GoogleSignIn signIn(String token,String browser,OidcUser user){
+        if(!existingAccountsOnly)
+            return new GoogleSignIn(identity.signInWithGoogle(token,browser,user.getSubject(),user.getEmail(),user.getFullName()),false);
+        try{
+            return new GoogleSignIn(identity.signInWithExistingGoogle(token,browser,user.getSubject(),user.getEmail(),user.getFullName()),false);
+        }catch(DomainException error){
+            if(!"GOOGLE_VERIFICATION_REQUIRED".equals(error.code())||localConnectorId.isEmpty())throw error;
+            var proof=user.getIdToken();
+            String email=proof.getEmail();
+            if(!googleControlsEmail(email,proof.getEmailVerified(),proof.getClaimAsString("hd")))throw error;
+            var routing=logtoRouting.get();
+            if(routing==null)throw error;
+            return new GoogleSignIn(routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId),true);
+        }
+    }
+
+    static boolean googleControlsEmail(String email,Boolean verified,String hostedDomain){
+        return email!=null&&email.indexOf('@')>0&&Boolean.TRUE.equals(verified)
+            &&(email.toLowerCase(java.util.Locale.ROOT).endsWith("@gmail.com")||hostedDomain!=null&&!hostedDomain.isBlank());
     }
 
     private void finish(HttpServletRequest request,HttpServletResponse response,String outcome)throws IOException{
@@ -122,8 +158,8 @@ public final class GoogleOAuthFlow {
         GuestDraftAssociation.rotate(request);
         response.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");response.setHeader("Referrer-Policy","no-referrer");
         response.setStatus(HttpServletResponse.SC_FOUND);response.setHeader(HttpHeaders.LOCATION,
-            "success".equals(outcome) && com.qingfeng.music.server.summit.SummitController.hasPendingScan(request)
-                ? "/newyork" : "/account?google="+outcome);
+            ("success".equals(outcome)||"local_success".equals(outcome)) && com.qingfeng.music.server.summit.SummitController.hasPendingScan(request)
+                ? "/newyork" : "local_success".equals(outcome)?"/account?logto=success":"/account?google="+outcome);
     }
 
     private static String fingerprint(String value){

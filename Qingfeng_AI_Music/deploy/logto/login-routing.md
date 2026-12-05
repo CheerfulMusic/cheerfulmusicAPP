@@ -1,6 +1,6 @@
 # 自建 Logto 登录分流
 
-站内邮箱验证码入口先识别账号归属，再发码并绑定本次验证的身份源。未迁移的 Cloud 账号保留 Cloud 登录。自建端已有可信映射的账号继续在自建端登录。只有两端查询完整、查无存量且业务库查无历史关联，才在自建端创建新账号。查询失败暂缓验证，身份冲突交由核验。绑定以 issuer/sub 为准，归属持久化到原业务用户。Google 登录继续接受已有的可信绑定，首次遇到的 Google 身份引导回站内验证码核验。
+站内验证码入口先识别账号归属，再发码并绑定本次验证的身份源。未迁移的 Cloud 账号保留 Cloud 登录。自建端已有可信映射的账号继续在自建端登录。只有两端查询完整、查无存量且业务库查无历史关联，才在自建端创建新账号。查询失败时暂缓新注册，身份冲突交由核验。绑定以 issuer/sub 为准，归属持久化到原业务用户。已有可信绑定的 Google 账号继续登录。符合注册条件的 Google 用户经自建 Logto 创建账号，其他邮箱归属场景引导到站内验证码。
 
 ## 接入预发
 
@@ -9,6 +9,8 @@
 3. 自建 Logto 开启邮箱验证码登录与注册。峰会注册选择邮箱验证流程，密码设为可选项。配置隔离的邮件接收端。核对两端 Traditional Web App 的回调地址与业务入口一致，分别为两端配置 Management API 应用。生产 Cloud 自定义域 `auth.cheerfulmusic.com` 对应管理租户 `hslzwz.logto.app`，预发 Cloud 使用自己的 `<tenant>.logto.app` issuer。服务端只用管理凭据换取访问令牌并执行精确目录读取。 [Logto 注册配置](https://docs.logto.io/end-user-flows/sign-up-and-sign-in/sign-up) · [Logto Management API](https://docs.logto.io/integrate-logto/interact-with-management-api)
 4. 两台 API 使用相同的 [分流配置](login-routing.properties.example) 与 [共享登录配置](../summit-login-ha.properties.example)。分别生成 32 字节随机值作为 Base64 格式的联系标识 HMAC 密钥和 Redis 登录状态密钥，经私有配置注入。需要现场预算时加载 [峰会预算](../summit-login.properties.example)。两节点的应用版本、Redis、签名密钥和限流配置一致后，再切流。
 5. 先启用分流并保持 `LOGTO_ROUTING_REGISTRATION_ENABLED=false`。使用授权样本核对 Cloud 老用户的邮箱、手机号和社交绑定覆盖范围，确认只存在 Cloud 的账号被识别。完成目录覆盖和自建邮件验证后，才启用首次注册。已导入的账号需要经过已核验的 subject bridge 和原业务账号下的迁移验证，才切到自建。
+6. 短信范围为中国大陆和英国。启用站内短信桥接，分别配置大陆和英国送达通道，国际允许列表设为 `GB`。两地都启用时选择桥接模式并将 `qingfeng.auth.logto.phone-mainland-mas-enabled` 设为 `false`，实测各地受控号码的收件。 [Logto 短信连接器](https://docs.logto.io/connectors/sms-connectors)
+7. 在自建端配置官方 Google 连接器，OAuth Client ID 与网站 Google 入口一致。将连接器实例 ID 写入两节点的 `LOGTO_ROUTING_LOCAL_GOOGLE_CONNECTOR_ID`。预发确认 Cloud 管理接口可按 `google` 和 Google subject 精确查询，覆盖旧租户的社交身份。验收已绑定账号、全新 Google 账号、查不到归属及重复回调。第三方邮箱缺少 Google 权威证明时引导站内邮箱验证码。 [Google 连接器](https://docs.logto.io/integrations/google) · [Google 身份凭证校验](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 
 ## 验收和回滚
 

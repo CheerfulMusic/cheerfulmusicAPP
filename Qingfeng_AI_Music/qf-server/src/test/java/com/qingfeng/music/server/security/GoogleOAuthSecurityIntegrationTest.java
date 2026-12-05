@@ -39,6 +39,7 @@ class GoogleOAuthSecurityIntegrationTest {
     private static final HttpServer PROVIDER;
     private static final Map<String,Grant> GRANTS=new ConcurrentHashMap<>();
     private static final String REDIRECT="http://127.0.0.1:8081/api/public/auth/google/callback";
+    private static final LogtoAccountRouter LOCAL_ROUTER=org.mockito.Mockito.mock(LogtoAccountRouter.class);
     private record Grant(String subject,String nonce,String challenge,String invalidClaim){}
     static{
         try{
@@ -50,10 +51,12 @@ class GoogleOAuthSecurityIntegrationTest {
                 try{
                     var form=query(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));String code=form.get("code");Grant grant=GRANTS.get(code);
                     if(grant==null||!Objects.equals(grant.challenge(),challenge(form.get("code_verifier")))||!REDIRECT.equals(form.get("redirect_uri")))throw new IllegalArgumentException("invalid grant");
-                    var claims=new JWTClaimsSet.Builder().issuer("issuer".equals(grant.invalidClaim())?"https://invalid.example":"https://accounts.google.com")
+                    var builder=new JWTClaimsSet.Builder().issuer("issuer".equals(grant.invalidClaim())?"https://invalid.example":"https://accounts.google.com")
                         .audience("audience".equals(grant.invalidClaim())?"another-client":"google-test-client").subject(grant.subject())
                         .issueTime(new Date()).expirationTime(Date.from(Instant.now().plusSeconds("expiry".equals(grant.invalidClaim())?-600:300)))
-                        .claim("nonce","nonce".equals(grant.invalidClaim())?"incorrect-nonce":grant.nonce()).claim("email","user@example.test").claim("email_verified",true).claim("name","Google测试用户").build();
+                        .claim("nonce","nonce".equals(grant.invalidClaim())?"incorrect-nonce":grant.nonce()).claim("email","user@example.test").claim("email_verified",true).claim("name","Google测试用户");
+                    if("workspace".equals(grant.invalidClaim()))builder.claim("hd","example.test");
+                    var claims=builder.build();
                     var jwt=new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(KEY.getKeyID()).build(),claims);jwt.sign(new RSASSASigner("signature".equals(grant.invalidClaim())?OTHER_KEY:KEY));
                     String body="{\"access_token\":\""+code+"\",\"token_type\":\"Bearer\",\"expires_in\":300,\"scope\":\"openid email profile\",\"id_token\":\""+jwt.serialize()+"\"}";
                     byte[] bytes=body.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);
@@ -74,7 +77,9 @@ class GoogleOAuthSecurityIntegrationTest {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC).authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .redirectUri(REDIRECT).scope("openid","email","profile").authorizationUri(base+"/authorize").tokenUri(base+"/token")
                 .jwkSetUri(base+"/jwks").issuerUri("https://accounts.google.com").userInfoUri(base+"/userinfo").userNameAttributeName("sub").clientName("Google").build();
-            return new GoogleOAuthFlow(identity,client);
+            return Boolean.getBoolean("qf.google.fixture.routed")
+                ?new GoogleOAuthFlow(identity,client,true,"fixture-google",()->LOCAL_ROUTER)
+                :new GoogleOAuthFlow(identity,client);
         }
     }
     @Value("${local.server.port}")int port;
@@ -118,6 +123,26 @@ class GoogleOAuthSecurityIntegrationTest {
         var stolenSessionOnly=HttpClient.newBuilder().build();String jsession=browser.cookies().getCookieStore().getCookies().stream().filter(c->c.getName().equals("JSESSIONID")).map(HttpCookie::getValue).findFirst().orElse("");
         var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/app/works")).header("Cookie","JSESSIONID="+jsession).build();assertEquals(401,stolenSessionOnly.send(request,HttpResponse.BodyHandlers.ofString()).statusCode());
         String current=cookie(browser);assertEquals("/account?google=failed",callback(browser,authorization.get("state"),code).headers().firstValue("location").orElseThrow());assertEquals(current,cookie(browser));
+    }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.routed",matches="true")
+    void routedCallbackUsesLocalLoginAfterGoogleVerifiesAnAuthoritativeIdentity()throws Exception{
+        var browser=browser();
+        var unverified=start(browser);
+        var response=callback(browser,unverified.get("state"),code(unverified,""));
+        assertEquals("/account?google=verification_required",response.headers().firstValue("location").orElseThrow());
+        org.mockito.Mockito.verifyNoInteractions(LOCAL_ROUTER);
+        browser=browser();
+        var localSession=identity.create();
+        org.mockito.Mockito.when(LOCAL_ROUTER.signInWithGoogle(org.mockito.ArgumentMatchers.eq(cookie(browser)),
+            org.mockito.ArgumentMatchers.eq(browser.creator()),org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq("user@example.test"),org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq("fixture-google"))).thenReturn(localSession);
+        var auth=start(browser);
+        String issued=code(auth,"workspace");
+        var ok=callback(browser,auth.get("state"),issued);
+        assertEquals("/account?logto=success",ok.headers().firstValue("location").orElseThrow());
+        assertEquals(localSession.creatorId(),identity.resolve(cookie(browser)).orElseThrow());
+        assertTrue(identity.googleIdentity(localSession.creatorId()).isEmpty());
     }
     @Test void wrongStateAndChangedSessionDoNotBindOrOverwriteCurrentIdentity()throws Exception{
         var browser=browser();String old=cookie(browser);var authorization=start(browser);String code=code(authorization,"");

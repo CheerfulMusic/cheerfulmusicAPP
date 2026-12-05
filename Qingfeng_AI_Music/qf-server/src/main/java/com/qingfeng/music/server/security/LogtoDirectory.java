@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Predicate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -55,11 +56,25 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
 
     @Override
     public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator key) {
+        String field = key.channel().equals("phone") ? "primaryPhone" : "primaryEmail";
+        String value = key.channel().equals("phone") ? key.value().substring(1) : key.value();
+        return users("search."+field+"="+encode(value)+"&mode."+field+"=exact&isCaseSensitive=false",row->{
+            var contact=row.path(field);
+            return contact.isString()&&LogtoAccountRouter.Locator.of(key.channel(),contact.asText()).equals(key);
+        });
+    }
+
+    @Override public LogtoAccountRouter.Lookup google(String subject) {
+        return users("identityType=social&identityProvider=google&identityId="+encode(subject),
+            row->{
+                var id=row.path("identities").path("google").path("userId");
+                return id.isString()&&subject.equals(id.asText());
+            });
+    }
+
+    private LogtoAccountRouter.Lookup users(String filter,Predicate<JsonNode> matchesIdentity) {
         try {
-            String field = key.channel().equals("phone") ? "primaryPhone" : "primaryEmail";
-            String value = key.channel().equals("phone") ? key.value().substring(1) : key.value();
-            URI uri = endpoint.resolve("/api/users?page=1&page_size="+PAGE_SIZE+"&search."+field+"="+encode(value)
-                +"&mode."+field+"=exact&isCaseSensitive=false");
+            URI uri = endpoint.resolve("/api/users?page=1&page_size="+PAGE_SIZE+"&"+filter);
             var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(3))
                 .header("Authorization","Bearer "+accessToken()).header("Accept","application/json").GET().build();
             var response = HTTP.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -76,9 +91,8 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
             var matches = new HashSet<String>();
             for (var row : rows) {
                 String id = row.path("id").asText("");
-                var contact = row.path(field);
                 if (!row.isObject() || !row.path("id").isString() || id.isBlank() || id.length() > 128
-                    || !contact.isString() || !LogtoAccountRouter.Locator.of(key.channel(),contact.asText("")).equals(key)
+                    || !matchesIdentity.test(row)
                     || !matches.add(id)) return LogtoAccountRouter.Lookup.unknown();
             }
             return LogtoAccountRouter.Lookup.complete(matches);
