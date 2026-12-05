@@ -399,6 +399,14 @@ class ReleaseStepsTest(unittest.TestCase):
             self.assertEqual(applied['openJarSha256'], rollback.sha(candidate_jar))
             self.assertEqual(config.read_bytes(), staged.read_bytes())
             self.assertEqual(unrelated.read_bytes(), b'keep')
+            (fds / '8').unlink()
+            with patch.object(rollback.time, 'sleep', side_effect=lambda _: (fds / '8').symlink_to(candidate_jar)) as sleep:
+                rollback.apply_version(plan, 'A', 'api', self.sha, forward=True, run=run)
+                sleep.assert_called_once_with(1)
+            (fds / '8').unlink()
+            (fds / '8').symlink_to(jar)
+            with patch.object(rollback.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'approved JAR'):
+                rollback.apply_version(plan, 'A', 'api', self.sha, forward=True, run=run)
             config.write_bytes(b'changed by someone else')
             with self.assertRaises(ValueError):
                 rollback.restore(plan, 'A', 'api', self.sha, run)

@@ -92,11 +92,11 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         boolean open=ready()&&purchaseAllowed(principal==null?null:principal.id());
         var packages=new ArrayList<Map<String,Object>>(ready()?catalog.packages().stream().map(PaymentCatalog.Package::asMap).toList():List.of());
         boolean privateAcceptance=principal!=null&&acceptanceOffers.exclusiveFor(principal.id(),acceptingNewOrders);
-        if (catalog.memberPacksEnabled()) {
+        if (catalog.memberPacksEnabled() && !privateAcceptance) {
             boolean schemaReady = packs.schemaReady();
             var quote = schemaReady ? packs.quote(principal == null ? null : principal.id(),java.time.Duration.ZERO) : null;
             var result = new LinkedHashMap<String,Object>();
-            result.put("enabled",open && !privateAcceptance && quote != null && quote.canBuy() && memberPackWriterReady());
+            result.put("enabled",open && quote != null && quote.canBuy() && memberPackWriterReady());
             result.put("settlementEnabled",ready());
             result.put("environment",environment.equals("live")?"live":"sandbox");
             result.put("popupOnly",localLive());
@@ -141,11 +141,11 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     public Map<String,Object> create(String owner,String packageId,String periodRef){
         if(!ready()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal 尚未开放");
         if(!purchaseAllowed(owner)) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"新购买暂时暂停，已有订单仍可核对");
-        if (catalog.memberPacksEnabled() && !PaymentCatalog.isMemberPack(packageId))
+        if (catalog.memberPacksEnabled() && !PaymentAcceptanceOffers.isAcceptance(packageId) && !PaymentCatalog.isMemberPack(packageId))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择会员增量包");
         if(acceptanceOffers.exclusiveFor(owner,acceptingNewOrders)&&!PaymentAcceptanceOffers.isAcceptance(packageId))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"PAYMENT_ACCEPTANCE_PRIVATE_SKU_REQUIRED");
-        if (catalog.memberPacksEnabled()) {
+        if (catalog.memberPacksEnabled() && !PaymentAcceptanceOffers.isAcceptance(packageId)) {
             packs.requireSchema();
             packs.requireCurrentOffer(packageId);
             if (!memberPackWriterReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"增量包账本暂未就绪");
