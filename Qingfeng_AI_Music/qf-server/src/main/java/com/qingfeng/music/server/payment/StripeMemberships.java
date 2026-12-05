@@ -32,6 +32,10 @@ final class StripeMemberships {
     private final StripeCheckoutGateway gateway;
     private final CreditsLedger ledger;
     private final Environment env;
+    private void requireCheckoutOpen() {
+        if(env.getProperty("qingfeng.singer.limited", Boolean.class, false))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "会员付款暂未开放");
+    }
     private final com.qingfeng.music.infrastructure.persistence.credits.JdbcMembershipGifts gifts;
     @Value("${qingfeng.stripe.memberships.enabled:false}") private boolean selling;
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeMemberships.class);
@@ -249,6 +253,7 @@ final class StripeMemberships {
     }
 
     Map<String,String> create(CreatorPrincipal principal,String code,String suppliedMethod,boolean allowNewPurchase) {
+        requireCheckoutOpen();
         String owner=user(principal);
         requireNoGift(owner);
         boolean annual = code != null && code.endsWith(Period.ANNUAL_SUFFIX);
@@ -439,6 +444,7 @@ final class StripeMemberships {
     }
 
     Map<String,String> paymentPage(CreatorPrincipal principal) {
+        requireCheckoutOpen();
         var a=rows("active_owner=?",user(principal)).stream().findFirst().orElseThrow(
                 ()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         if (a.subscription==null) throw new ResponseStatusException(HttpStatus.CONFLICT);

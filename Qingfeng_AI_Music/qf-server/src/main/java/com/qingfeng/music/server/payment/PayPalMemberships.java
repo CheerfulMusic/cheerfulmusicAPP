@@ -48,6 +48,10 @@ final class PayPalMemberships {
             && plans.stream().allMatch(p->planId(p.code()).matches("P-[A-Z0-9]{1,125}"))
             && plans.stream().map(p->planId(p.code())).distinct().count()==plans.size();
     }
+    private boolean checkoutPaused() { return env.getProperty("qingfeng.singer.limited", Boolean.class, false); }
+    private void requireCheckoutOpen() {
+        if (checkoutPaused()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "会员付款暂未开放");
+    }
     private static boolean annual(String plan) { return plan!=null && plan.endsWith(MembershipCreditPeriods.Period.ANNUAL_SUFFIX); }
     private static int cycleMonths(Attempt a) { return annual(a.plan)?12:1; }
     private String user(CreatorPrincipal principal) {
@@ -85,10 +89,10 @@ final class PayPalMemberships {
             result.put("needsReview","MANUAL".equals(a.state));
             if(a.cancelling && !activating && "APPROVAL_PENDING".equals(a.state))
                 result.put("cancellationReason","PAYPAL_APPROVAL_PENDING");
-            result.put("canResumeCheckout",!activating&&"APPROVAL_PENDING".equals(a.state));
+            result.put("canResumeCheckout",!checkoutPaused()&&!activating&&"APPROVAL_PENDING".equals(a.state));
             result.put("canCancelPurchase",unpaidControlled||lifecycle().installed() && !control.activating()&&Set.of("CREATING","APPROVAL_PENDING","APPROVED").contains(a.state));
             result.put("merchantActivation",control.merchant());
-            result.put("canConfirmPurchase",unpaidControlled&&!a.cancelling&&"APPROVED".equals(a.state));
+            result.put("canConfirmPurchase",!checkoutPaused()&&unpaidControlled&&!a.cancelling&&"APPROVED".equals(a.state));
         }
         periods().active(owner).filter(p->p.subscription().startsWith(scope())).ifPresent(p->{
             result.put("paidUntil",p.end().toString());result.put("plan",p.plan());result.put("paymentMethod","paypal");
@@ -101,6 +105,7 @@ final class PayPalMemberships {
         return result;
     }
     Map<String,String> create(CreatorPrincipal principal,String code) {
+        requireCheckoutOpen();
         String owner=user(principal);
         if(!installed()||!payments.membershipSettlementReady())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         var pending=rows("owner_id=? AND active_owner IS NOT NULL",owner);
@@ -140,6 +145,7 @@ final class PayPalMemberships {
         if(a.subscription!=null)reconcile(a);
     }
     void completeCheckout(CreatorPrincipal principal,String id) {
+        if(checkoutPaused()) { checkCheckout(principal,id); return; }
         String owner=user(principal);require(installed());
         var a=rows("id=? AND owner_id=?",id,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         var control=lifecycle().control(id,owner);
@@ -150,6 +156,7 @@ final class PayPalMemberships {
         reconcile(rows("id=?",id).get(0));
     }
     Map<String,String> resumeCheckout(CreatorPrincipal principal,String id) {
+        requireCheckoutOpen();
         String owner=user(principal);require(installed());
         var a=rows("id=? AND owner_id=? AND active_owner=?",id,owner,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         require(a.subscription!=null && "APPROVAL_PENDING".equals(a.state));
@@ -195,6 +202,7 @@ final class PayPalMemberships {
         if(a.subscription==null) {
             if(lifecycle().control(a.id,a.owner).cancelled())return new tools.jackson.databind.ObjectMapper().createObjectNode().put("status","CANCELLED");
             if(!a.created.plusSeconds(172800).isAfter(Instant.now())) {markManual(a);return new tools.jackson.databind.ObjectMapper().createObjectNode().put("status","MANUAL");}
+            requireCheckoutOpen();
             boolean controlled=lifecycle().control(a.id,a.owner).merchant();
             String returnPage=env.getProperty("qingfeng.paypal.memberships.return-url","https://cheerfulmusic.com/recharge");
             JsonNode created=controlled?gateway.createMembership(a.id,a.planId,returnPage,true):gateway.createMembership(a.id,a.planId,returnPage);
@@ -208,7 +216,7 @@ final class PayPalMemberships {
         }
         JsonNode sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
         var control=lifecycle().control(a.id,a.owner);
-        if(control.merchant()&&control.completionRequested()&&!control.cancelled()&&!a.cancelling&&"APPROVED".equals(text(sub,"status"))) {
+        if(!checkoutPaused()&&control.merchant()&&control.completionRequested()&&!control.cancelled()&&!a.cancelling&&"APPROVED".equals(text(sub,"status"))) {
             verifySubscription(a,sub);
             if(!lifecycle().claimActivation(a.id,a.owner))return sub;
             gateway.activateMembership(a.subscription);sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
@@ -508,7 +516,8 @@ final class PayPalMemberships {
         if(!installed()||!payments.membershipSettlementReady())return;
         String closed=historyInstalled()?" OR closed_at>TIMESTAMPADD(DAY,CASE WHEN plan_code LIKE '%-annual' THEN -550 ELSE -180 END,CURRENT_TIMESTAMP)":"";
         if(lifecycle().installed())closed+=" OR "+lifecycle().cancelledAttemptCondition();
-        for(var a:rows("next_check<=CURRENT_TIMESTAMP AND (active_owner IS NOT NULL OR created_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)"+closed+") ORDER BY next_check LIMIT 10"))try {reconcile(a);}
+        String linked=checkoutPaused()?"subscription_id IS NOT NULL AND ":"";
+        for(var a:rows(linked+"next_check<=CURRENT_TIMESTAMP AND (active_owner IS NOT NULL OR created_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)"+closed+") ORDER BY next_check LIMIT 10"))try {reconcile(a);}
         catch(RuntimeException failed) {db.update("UPDATE paypal_membership_checkout SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=?",a.id,a.revision);}
         reconcileFunding();
         lifecycle().reconcileRefunds();

@@ -41,6 +41,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private org.springframework.beans.factory.ObjectProvider<PayPalMemberships> memberships;
     @org.springframework.beans.factory.annotation.Autowired
     void memberships(org.springframework.beans.factory.ObjectProvider<PayPalMemberships> memberships) { this.memberships=memberships; }
+    boolean checkoutPaused() { return configuration.getProperty("qingfeng.singer.limited", Boolean.class, false); }
     boolean membershipSettlementReady() { return ready()&&!localLive()&&inboxEnabled&&inbox!=null; }
     boolean membershipPurchasingReady(com.qingfeng.music.server.security.CreatorPrincipal principal) {
         return principal!=null&&membershipSettlementReady()&&purchaseAllowed(principal.id())
@@ -382,6 +383,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         return orderView(id, row(owner, id));
     }
     public Map<String,Object> resume(String owner,String id){
+        if(checkoutPaused()) return order(owner,id);
         if(!ready()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal 尚未开放");
         var r=row(owner,id);
         legacyBoundary().requireMutable(r);
@@ -418,6 +420,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         if(!Objects.equals(row.get("provider_link_id"),s.orderId()) || !Objects.equals(row.get("id"),s.reference()) || !Objects.equals(row.get("currency"),s.currency()) || s.amount()==null || ((BigDecimal)row.get("amount")).compareTo(s.amount())!=0 || !merchantId.equals(s.payeeId())) throw new ResponseStatusException(HttpStatus.CONFLICT,"PayPal 订单不匹配");
     }
     public Map<String,Object> capture(String owner,String id){
+        if(checkoutPaused()) return order(owner,id);
         if(!ready()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         var r=row(owner,id);legacyBoundary().requireMutable(r); if("PAID".equals(r.get("status"))) return order(owner,id);
         if(cancellationRequested(r)) return order(owner,id);

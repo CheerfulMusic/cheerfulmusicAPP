@@ -58,6 +58,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private org.springframework.beans.factory.ObjectProvider<DistributionFinancialEvents> releaseFunds;
     private java.time.Clock reconciliationClock=java.time.Clock.systemUTC();
     private StripeCheckoutRequests requests() { return new StripeCheckoutRequests(db,gateway); }
+    @Value("${qingfeng.singer.limited:false}") private boolean checkoutPaused;
     @Value("${qingfeng.stripe.initial-reconcile-delay-seconds:0}") private int initialReconcileDelaySeconds;
     @Value("${qingfeng.stripe.enabled:false}") private boolean enabled;
     @Value("${qingfeng.stripe.accepting-new-orders:false}") private boolean acceptingNewOrders;
@@ -218,7 +219,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     Map<String,Object> createWeChat(CreatorPrincipal creator,String quoteId,boolean mobileH5) {
-        if(!membershipSalesAllowed(creator)||wechat==null)
+        if(checkoutPaused || !membershipSalesAllowed(creator)||wechat==null)
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"微信付款暂未开放");
         if (ownsWechatH5(creator, quoteId)) return viewWechatH5(creator.id(), quoteId, true, false);
         if (mobileH5 && wechatH5 == null)
@@ -381,6 +382,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> resume(CreatorPrincipal creator,String id) {
+        if(checkoutPaused) return order(creator,id);
         if (ownsWechatH5(creator, id)) return viewWechatH5(creator.id(), id, true, false);
         if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"订单核对暂不可用");
         return createOrResume(creator.id(),id);
@@ -1155,6 +1157,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     private Resolution nativeQrResolution(Map<String,Object> row,boolean cancel) {
+        if(checkoutPaused && row.get("provider_link_id")==null)
+            return Resolution.pending("stripe-original-wechat-intent-unconfirmed:"+row.get("id"),()->{},(String)row.get("creator_id"));
         var intent=nativeQrIntent(row);var fact=verifyNativeQr(row,intent);
         long deadline=Long.parseLong(nativeQrSnapshot(row).get("qr_deadline"));
         if(fact.state()==WeChatQrPayment.State.OPEN && (cancel || Instant.now().getEpochSecond()>=deadline)) {

@@ -41,6 +41,8 @@ public final class DistributionPayments {
     private final DistributionPaymentFinance finance;
 
     @Value("${qingfeng.distribution.accepting-new-payments:false}") private boolean accepting;
+    @Value("${qingfeng.singer.limited:false}") private boolean checkoutPaused;
+    boolean checkoutPaused() { return checkoutPaused; }
     @Value("${qingfeng.stripe.enabled:false}") private boolean stripeEnabled;
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> attempts;
     private Pilot pilot;
@@ -169,6 +171,7 @@ public final class DistributionPayments {
     public Checkout checkout(String owner, String id) { return checkout(owner, id, false); }
 
     public Checkout checkout(String owner, String id, boolean wechatQr) {
+        if(checkoutPaused) return new Checkout(refresh(owner,id), null);
         var row = owned(owner, id);
         if (CHECKOUT_TERMINAL.contains(row.status())) return new Checkout(distribution.get(owner, id), null);
         if (hasMultichannelAttempt(id))

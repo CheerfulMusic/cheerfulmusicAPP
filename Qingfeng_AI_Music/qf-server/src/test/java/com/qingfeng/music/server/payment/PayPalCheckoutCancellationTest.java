@@ -41,6 +41,29 @@ class PayPalCheckoutCancellationTest {
     void latePayment() {f.state="ACTIVE";f.paid=true;settle();}
     void assertNoBenefits() {assertEquals(0,f.ledger.balance("owner"));assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));}
 
+    @Test void limitedReleaseCannotResumeACancellationOrExposeItsApprovalLink() {
+        f.service.create(f.owner,"basic");
+        assertFalse(f.service.cancel(f.owner,f.reference));
+        enable();
+        f.env.setProperty("qingfeng.singer.limited","true");
+        var before=f.db.queryForMap("SELECT * FROM paypal_membership_checkout WHERE id=?",f.reference);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->f.service.resumeCheckout(f.owner,f.reference));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->f.service.create(f.owner,"basic"));
+        assertEquals(before,f.db.queryForMap("SELECT * FROM paypal_membership_checkout WHERE id=?",f.reference));
+        assertEquals(false,f.service.status(f.owner).get("canResumeCheckout"));
+        assertEquals(0,activations);assertNoBenefits();
+    }
+
+    @Test void limitedReleaseOnlyObservesAnApprovedOrderAndStillPostsItsProvenPaymentOnce() {
+        enable();f.service.create(f.owner,"basic");f.service.completeCheckout(f.owner,f.reference);
+        f.env.setProperty("qingfeng.singer.limited","true");f.state="APPROVED";
+        f.service.completeCheckout(f.owner,f.reference);f.service.checkCheckout(f.owner,f.reference);settle();
+        assertEquals(0,activations);assertNoBenefits();
+        f.state="ACTIVE";f.paid=true;f.service.completeCheckout(f.owner,f.reference);settle();
+        assertEquals(0,activations);assertEquals(100,f.ledger.balance("owner"));
+        assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment",Integer.class));
+    }
+
     @Test void aNewUnpaidPurchaseCancelsImmediatelyAndStaysCancelledAcrossRefreshAndRestart() {
         enable();var created=f.service.create(f.owner,"basic");assertEquals(f.reference,created.get("checkoutId"));
         assertTrue(lifecycle().control(f.reference,"owner").merchant());assertTrue(f.service.cancel(f.owner,f.reference));
