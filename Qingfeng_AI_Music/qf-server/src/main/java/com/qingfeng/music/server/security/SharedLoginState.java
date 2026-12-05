@@ -38,10 +38,6 @@ public final class SharedLoginState {
         if ARGV[2]=='1' then redis.call('DEL',KEYS[1]) end
         return string.sub(value,66)
         """,String.class);
-    private static final DefaultRedisScript<Long> CANARY_OPEN=new DefaultRedisScript<>("""
-        if redis.call('GET',KEYS[1]) == 'open' and redis.call('PTTL',KEYS[1]) > 0 then return 1 end
-        return 0
-        """,Long.class);
     private final StringRedisTemplate redis;
     private final SecretKeySpec key;
     private final SecureRandom random=new SecureRandom();
@@ -54,14 +50,6 @@ public final class SharedLoginState {
         Arrays.fill(bytes,(byte)0);
     }
     public static final class Busy extends RuntimeException {}
-
-    boolean canaryLeaseActive(String leaseId) {
-        try {
-            return Long.valueOf(1).equals(redis.execute(CANARY_OPEN,List.of("qingfeng:login:canary:lease:"+leaseId)));
-        } catch(DataAccessException unavailable) {
-            return false;
-        }
-    }
 
     @org.springframework.web.bind.annotation.ResponseStatus(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
     public static final class Unavailable extends RuntimeException {

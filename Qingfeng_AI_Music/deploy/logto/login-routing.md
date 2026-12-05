@@ -18,7 +18,7 @@
 - 激活前确认增量数据库表、两端目录权限、真实发码连接器和自建 OIDC 应用。验证公开自建入口无法绕过站内白名单建立身份。只有站内后端能够使用自建注册流程的情况下才开放单邮箱注册。激活的 `CANARY_ACTIVE` 和注册开关须在两节点一致后再请测试人操作。
 - 灰度启用 Cloud Management 共享预算。A/B 使用同一个 Redis、相同预算，以及单独的 `LOGTO_ROUTING_CLOUD_MANAGEMENT_STATE_KEY`，其值为 32 随机字节的 Base64。旧全量方案可显式启用 `LOGTO_ROUTING_CLOUD_MANAGEMENT_SHARED`。Redis 不可用、配额用尽或上游响应异常时，目录返回 UNKNOWN，建号继续阻止。短期访问令牌加密后跨节点复用，429 暂停整套租户的新查询。访问令牌刷新和目录读取都计入预算，已获登录凭据的普通 Cloud/Apple 路径继续沿用原实现。
 - 使用站内账户页的邮箱验证码入口，分别记录已授权的 Cloud 老账号和两端查无记录的新账号。Google 使用单独获准的 Gmail 或 Workspace 账号。验码与 Google 同意由测试人操作，跨节点登录用已审批的低流量定向步骤验证。
-- 每次发布生成新的 32 位小写十六进制 `LOGTO_ROUTING_CANARY_LEASE_ID`，两节点一致。即使配置了 `CANARY_ACTIVE=true`，灰度仍保持暂停，直到持锁人在私有 Redis 以 `SET qingfeng:login:canary:lease:<id> open NX EX <窗口剩余秒数>` 放行。应用角色只需读取激活标记，写入和删除由操作角色完成。
+- 每次发布生成新的 32 位小写十六进制 `LOGTO_ROUTING_CANARY_LEASE_ID`，两节点一致。两台 API 分别使用私有配置中的 `LOGTO_ROUTING_CANARY_LEASE_REDIS_USERNAME` 和 `LOGTO_ROUTING_CANARY_LEASE_REDIS_PASSWORD`，以独立的只读身份检查标记，沿用灰度 Redis 的端点和 TLS。即使配置了 `CANARY_ACTIVE=true`，也要由持锁人在私有 Redis 以 `SET qingfeng:login:canary:lease:<id> open NX EX <窗口剩余秒数>` 放行。状态和目录预算身份均不能访问租约，只有操作身份可以写入和删除。
 - 需要急停时，从私有 Redis 删除该次激活标记，两台节点在后续请求上立即暂停灰度。激活标记过期、没有设置有效期或 Redis 不可用也暂停。停止新增测试，核对在途登录，随后在 A/B 设 `LOGTO_ROUTING_CANARY_ACTIVE=false` 并关闭新增注册，保留模式和名单。上线及回退只用具备名单保护的构建，保留已验证的映射。如果在 Redis 故障转移期间无法确认删除已同步，维持灰度入口关闭直到核实两端。
 
 ## 单节点白名单试验

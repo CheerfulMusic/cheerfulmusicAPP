@@ -47,12 +47,19 @@ public class LogtoConfiguration {
     LogtoCanary logtoCanary(Environment env,ObjectProvider<StringRedisTemplate> redis) {
         if (env.getProperty(ROUTING+"enabled",Boolean.class,false))
             throw new IllegalStateException("Logto canary and full routing are mutually exclusive");
-        SharedLoginState state = null;
-        if (env.getProperty(ROUTING+"canary-active",Boolean.class,false)) {
-            state = new SharedLoginState(redis.getObject(),env.getRequiredProperty(ROUTING+"canary-state-key"));
+        String emails = env.getRequiredProperty(ROUTING+"canary-emails");
+        if (!env.getProperty(ROUTING+"canary-active",Boolean.class,false)) return new LogtoCanary(emails,null,null);
+        var backend = redis.getObject();
+        var state = new SharedLoginState(backend,env.getRequiredProperty(ROUTING+"canary-state-key"));
+        var lease = LogtoCanaryLease.connect(backend,env.getRequiredProperty(ROUTING+"canary-lease-id"),
+            env.getRequiredProperty(ROUTING+"canary-lease-redis-username"),
+            env.getRequiredProperty(ROUTING+"canary-lease-redis-password"));
+        try {
+            return new LogtoCanary(emails,state,lease);
+        } catch (RuntimeException failure) {
+            lease.close();
+            throw failure;
         }
-        return new LogtoCanary(env.getRequiredProperty(ROUTING+"canary-emails"),state,
-            env.getProperty(ROUTING+"canary-lease-id"));
     }
 
     @Bean @Lazy
