@@ -188,9 +188,10 @@
   byId('friend').onclick = event => choose('friend', event.isTrusted)
   byId('timeline').onclick = event => choose('timeline', event.isTrusted)
   if (desktopButton && desktopBrowser) desktopButton.onclick = event => choose('wechat', event.isTrusted)
-  byId('open-share').addEventListener('click', () => {
-    resetDestination()
+  shareSheet.addEventListener('song-share-open', () => {
     byId('more-share').open = false
+    if (mobileWechat) void choose('timeline', false)
+    else resetDestination()
   })
   const cardHost = byId('wechat-self-card')
   if (!wechat && cardHost) byId('open-share').addEventListener('click', async () => {

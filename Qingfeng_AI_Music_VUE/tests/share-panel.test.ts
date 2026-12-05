@@ -74,7 +74,7 @@ function harmonyMobileAgent(device: 'Phone' | 'Tablet') {
 }
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
-const shareActions = () => document.querySelector('.international-share-actions')!
+const channelGrid = () => document.querySelector('.international-share-channels')!
 const copyLinkButton = () => document.querySelector<HTMLButtonElement>('.international-share-link button')!
 const richCard = () => document.querySelector('.international-rich-share')!
 const cardImage = new Blob(['share card image'], { type: 'image/png' })
@@ -143,10 +143,10 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.create).not.toHaveBeenCalled()
     expect(shareLink()).toBeNull()
   })
-  it('prepares the chorus on the sound-cover action and shares the video with the full song link', async () => {
+  it('prepares the chorus on the desktop sound-cover action and shares the video with the full song link', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     const canShare = vi.fn(() => true)
-    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare })
+    vi.stubGlobal('navigator', { userAgent: 'Macintosh', share, canShare })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true, headers: new Headers({ 'content-type': 'video/mp4' }),
       blob: async () => new Blob(['video data'], { type: 'video/mp4' }),
@@ -229,7 +229,7 @@ describe('share panel state and poster lifecycle', () => {
     expect(clickChannel('youtube')).toBe(false)
     await flush()
     expect(mocks.qr).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('.youtube-share-guide')).not.toBeNull()
+    expect(document.querySelector('#share-video-composer')).not.toBeNull()
     finish('data:image/png;base64,stale'); await flush()
     expect(document.querySelector('#wechat-friend-guide img')).toBeNull()
     expect(writeText).not.toHaveBeenCalled()
@@ -329,7 +329,7 @@ describe('share panel state and poster lifecycle', () => {
     qrDetails.querySelector('summary')!.click()
     expect(qrDetails.open).toBe(true)
     expect(qrDetails.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,fixture')
-    expect(mocks.createVideo).not.toHaveBeenCalled()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
   })
 
   it('shows the song QR on a HarmonyOS tablet when Web Share is unavailable', async () => {
@@ -353,6 +353,7 @@ describe('share panel state and poster lifecycle', () => {
     loadWechatClient()
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
+    const videoJobs = mocks.createVideo.mock.calls.length
     const anchor = channel('wechat')
     expect(anchor.pathname).toBe('/s/' + shortCode)
     expect(anchor.hash).toBe('#share-friend')
@@ -361,64 +362,54 @@ describe('share panel state and poster lifecycle', () => {
     anchor.click(); await flush()
     expect(navigates).toBe(true)
     expect(mocks.qr).not.toHaveBeenCalled()
-    expect(mocks.createVideo).not.toHaveBeenCalled()
+    expect(mocks.createVideo).toHaveBeenCalledTimes(videoJobs)
     expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
   })
-  it.each(['zh-CN', 'en'] as const)('keeps desktop YouTube inside the site until the channel is ready in %s', async language => {
+  it.each(['zh-CN', 'en'] as const)('prepares desktop Shorts without checking or exposing direct upload in %s', async language => {
     setLocale(language)
-    let resolve!: (account: { enabled: boolean; channelId: null; channelTitle: null }) => void
-    mocks.youtubeAccount.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    mocks.youtubeAccount.mockResolvedValue({ enabled: true, channelId: 'channel', channelTitle: 'Channel' })
     mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     mount(); await flush()
     expect(channel('youtube').tagName).toBe('BUTTON')
     expect(clickChannel('youtube')).toBe(false)
     await flush()
-    expect(document.querySelector('.youtube-share-guide')?.textContent).toContain(language === 'en' ? 'Checking your YouTube channel' : '正在检查 YouTube 频道')
-    expect(mocks.createVideo).not.toHaveBeenCalled()
-    resolve({ enabled: true, channelId: null, channelTitle: null })
-    await flush()
-    expect(button(language === 'en' ? 'Connect YouTube channel' : '连接 YouTube 频道')).toBeDefined()
-    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, true)
-    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).toBeNull()
-    expect(document.querySelector('input[type="file"]')).toBeNull()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
+    expect(document.querySelector('#share-video-composer')?.textContent).toContain('9:16')
+    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).not.toBeNull()
+    expect(mocks.youtubeAccount).not.toHaveBeenCalled()
+    expect(button(language === 'en' ? 'Upload the full song to YouTube' : '站内上传完整歌曲视频')).toBeUndefined()
+    expect(document.querySelector('.youtube-upload-controls')).toBeNull()
   })
-  it('prepares a downloadable video on the first desktop YouTube tap when direct upload is unavailable', async () => {
-    mocks.youtubeAccount.mockRejectedValueOnce({ status: 404 })
+  it.each([
+    { destination: 'youtube', label: '下载 Shorts 视频', uploader: 'https://www.youtube.com/upload' },
+    { destination: 'instagram', label: '下载 Instagram 视频', uploader: 'https://www.instagram.com/' },
+  ])('offers desktop $destination download, platform and link without a share picker', async ({ destination, label, uploader }) => {
+    const share = vi.fn()
+    const fetch = vi.fn()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent: 'X11; Linux x86_64', share, canShare: () => true, clipboard: { writeText } })
+    vi.stubGlobal('fetch', fetch)
     mocks.get.mockResolvedValue(active())
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     mount(); await flush()
-    clickChannel('youtube'); await flush()
-    expect(document.querySelector('.youtube-share-guide')?.textContent).toContain('YouTube 直接上传暂未启用')
+    expect(mocks.createVideo).not.toHaveBeenCalled()
+    clickChannel(destination); await flush()
+    expect(document.querySelector('.youtube-share-guide')).toBeNull()
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
-    expect(document.querySelector('#share-video-composer a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
-    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).not.toBeNull()
-  })
-  it('retries a failed channel check in the selected YouTube workflow', async () => {
-    mocks.youtubeAccount.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ enabled: true, channelId: null, channelTitle: null })
-    mocks.get.mockResolvedValue(active())
-    mount(); await flush()
-    clickChannel('youtube'); await flush()
-    const guide = document.querySelector('.youtube-share-guide')!
-    expect(guide.textContent).toContain('暂时无法读取 YouTube 频道')
-    guide.querySelector('button')!.click()
-    await flush()
-    expect(button('连接 YouTube 频道')).toBeDefined()
-    expect(mocks.createVideo).toHaveBeenLastCalledWith('work-a', 'audio-a', 0, true)
-  })
-  it('ignores a previous channel response after close and reopen', async () => {
-    let resolve!: (account: { enabled: boolean; channelId: null; channelTitle: null }) => void
-    mocks.youtubeAccount.mockImplementationOnce(() => new Promise(done => { resolve = done }))
-      .mockResolvedValueOnce({ enabled: false })
-    mocks.get.mockResolvedValue(active())
-    const props = mount(); await flush()
-    props.open = false; await flush()
-    props.open = true; await flush()
-    clickChannel('youtube'); await flush()
-    resolve({ enabled: true, channelId: null, channelTitle: null }); await flush()
-    expect(document.querySelector('.youtube-share-guide')?.textContent).toContain('YouTube 直接上传暂未启用')
-    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
-    expect(document.querySelector('a[href="https://www.youtube.com/upload"]')).not.toBeNull()
+    const composer = document.querySelector('#share-video-composer')!
+    expect(composer.textContent).toContain('9:16')
+    const download = composer.querySelector('a[download]')!
+    expect(download.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    expect(download.textContent?.trim()).toBe(label)
+    expect(composer.querySelector(`a[href="${uploader}"]`)).not.toBeNull()
+    expect(button('重试', composer)).toBeUndefined()
+    expect(button('分享视频', composer)).toBeUndefined()
+    button('复制歌曲链接', composer).click(); await flush()
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(shareLink()?.value)
+    expect(share).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
   })
   it.each(['iPhone', 'Android'])('hands the prepared MP4 to the system picker on the original %s tap and allows retry after cancellation', async userAgent => {
     const share = vi.fn().mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError')).mockResolvedValue(undefined)
@@ -428,21 +419,21 @@ describe('share panel state and poster lifecycle', () => {
     mocks.get.mockResolvedValue(active())
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     mount(); await flush()
-    expect(document.querySelector('#share-video-composer')).toBeNull()
+    expect(document.querySelector('#share-video-composer.share-video-compact')).not.toBeNull()
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
-    expect(clickChannel('youtube')).toBe(false)
+    button('分享有声封面').click()
     expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.any(File)] })
     const file = share.mock.calls[0]![0].files[0]
     expect(file.name).toMatch(/\.mp4$/)
     expect(file.type).toBe('video/mp4')
     expect(file.size).toBe(blob.size)
     await flush()
-    button('继续分享到 YouTube').click()
+    button('分享有声封面').click()
     expect(share.mock.lastCall![0].files[0]).toBe(file)
     expect(mocks.createVideo).toHaveBeenCalledTimes(1)
   })
-  it('keeps YouTube disabled and discards the previous song’s late download', async () => {
+  it('keeps video sharing disabled and discards the previous song’s late download', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
     const transfers: { finish: (response: Response) => void; signal: AbortSignal }[] = []
@@ -450,46 +441,34 @@ describe('share panel state and poster lifecycle', () => {
     mocks.get.mockResolvedValueOnce(active()).mockResolvedValueOnce(active('B'.repeat(43), '第二首'))
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     const props = mount(); await flush()
-    expect(button('油管').disabled).toBe(true)
-    expect(document.querySelector('#share-video-composer')).toBeNull()
+    expect(button('分享有声封面').disabled).toBe(true)
     props.asset = { ...props.asset, id: 'audio-b' }
     await flush()
     expect(transfers[0]!.signal.aborted).toBe(true)
     expect(mocks.createVideo).toHaveBeenLastCalledWith('work-a', 'audio-b', 0, false, cardImage)
-    expect(button('油管').disabled).toBe(true)
+    expect(button('分享有声封面').disabled).toBe(true)
     for (const item of [...transfers].reverse()) {
       item.finish(new Response('mp4', { headers: { 'content-type': 'video/mp4' } }))
     }
     await flush()
     expect(share).not.toHaveBeenCalled()
-    expect(button('油管').disabled).toBe(false)
-    clickChannel('youtube')
+    expect(button('分享有声封面').disabled).toBe(false)
+    button('分享有声封面').click()
     expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.objectContaining({ name: '第二首-music-video.mp4' })] })
   })
-  it('gives an embedded WeChat user browser instructions without opening either uploader', async () => {
-    const share = vi.fn()
-    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', share, canShare: () => true })
+  it('prepares video in WeChat without the system share API and offers a download', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger' })
     mocks.get.mockResolvedValue(active())
-    mount(); await flush()
-    expect(mocks.createVideo).not.toHaveBeenCalled()
-    expect(clickChannel('youtube')).toBe(false)
-    await flush()
-    expect(document.querySelector('#share-video-composer')?.textContent).toContain('请用手机系统浏览器打开此页面')
-    expect(share).not.toHaveBeenCalled()
-    expect(mocks.youtubeAccount).not.toHaveBeenCalled()
-  })
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
 
-  it('replaces the short clip composer with full-song rendering for desktop YouTube', async () => {
-    mocks.get.mockResolvedValue(active())
-    mocks.youtubeAccount.mockResolvedValue({ enabled: true, channelId: null, channelTitle: null })
     mount(); await flush()
-    button('有声封面').click()
-    await flush()
-    expect(clickChannel('youtube')).toBe(false)
-    await flush()
-    expect(document.querySelector('#share-video-composer')).not.toBeNull()
-    expect(mocks.createVideo).toHaveBeenLastCalledWith('work-a', 'audio-a', 0, true)
-    expect(document.querySelector<HTMLAnchorElement>('.youtube-share-guide a')).toBeNull()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
+    const composer = document.querySelector('#share-video-composer')!
+    expect(composer.textContent).toContain('此浏览器无法分享视频。')
+    expect(composer.textContent).toContain('在 Safari 打开此页')
+    expect(button('分享有声封面', composer).disabled).toBe(true)
+    expect(button('保存视频', composer).disabled).toBe(true)
+    expect(mocks.youtubeAccount).not.toHaveBeenCalled()
   })
 
   it('shares the real image and full short link when More Options is used', async () => {
@@ -498,7 +477,7 @@ describe('share panel state and poster lifecycle', () => {
     vi.stubGlobal('navigator', { share, canShare })
     mocks.get.mockResolvedValue(active(token, '米仓山', shortCode))
     mount(); await flush()
-    button('更多选项', shareActions()).click()
+    button('更多选项', channelGrid()).click()
     const expected = {
       title: '米仓山 · 公开艺名',
       text: '来听听我创作的歌曲',
@@ -566,12 +545,12 @@ describe('share panel state and poster lifecycle', () => {
     vi.stubGlobal('navigator', { share, canShare: () => true })
     mocks.get.mockResolvedValueOnce(active()).mockResolvedValueOnce(active('B'.repeat(43)))
     mount(); await flush()
-    button('更多选项', shareActions()).click(); await nextTick()
-    expect(button('更多选项', shareActions()).disabled).toBe(true)
+    button('更多选项', channelGrid()).click(); await nextTick()
+    expect(button('更多选项', channelGrid()).disabled).toBe(true)
 
     button('更新分享卡片').click(); await flush()
     expect(shareLink()?.value).toContain('/song/' + 'B'.repeat(43))
-    expect(button('更多选项', shareActions()).disabled).toBe(false)
+    expect(button('更多选项', channelGrid()).disabled).toBe(false)
     finish(); await flush()
   })
 
@@ -596,6 +575,39 @@ describe('share panel state and poster lifecycle', () => {
     expect(section.querySelector('img')).not.toBeNull()
     app?.unmount(); app = undefined; expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:poster')
   })
+  it.each(['iPhone MicroMessenger', 'iPhone Version/18.7 Safari/604.1'])('shares the poster PNG on the original tap in %s', async userAgent => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent, share, canShare: () => true })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+
+    button('下载海报', richCard()).click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({
+      files: [expect.objectContaining({ type: 'image/png', size: cardImage.size, name: expect.stringMatching(/\.png$/) })],
+    })
+    expect(richCard().querySelector('a[download]')).toBeNull()
+  })
+
+  it.each(['iPhone MicroMessenger', 'iPhone Version/18.7 Safari/604.1'])('supports saving a custom poster and keeps the preview if sharing fails in %s', async userAgent => {
+    const share = vi.fn().mockRejectedValue(new DOMException('Blocked by browser', 'NotAllowedError'))
+    vi.stubGlobal('navigator', { userAgent, share, canShare: () => true })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    openPosterCustomization(); await flush()
+
+    const poster = document.querySelector('.international-poster-workspace')!
+    const insideWechat = userAgent.includes('MicroMessenger')
+    expect(poster.querySelector('img')?.getAttribute('src')).toMatch(insideWechat ? /^data:image\/png;base64,.+/ : /^blob:/)
+    expect(poster.querySelector('a[download]')).toBeNull()
+    expect(button('分享海报图片', poster)).toBeUndefined()
+    button('保存海报', poster).click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.objectContaining({ type: 'image/png', size: 5 })] })
+    await flush()
+    const notice = document.querySelector('.notice[role="status"]')?.textContent
+    expect(notice).toContain('请长按海报')
+    expect(notice?.includes('Safari')).toBe(insideWechat)
+  })
+
   it('revocation clears the card, link and generated poster', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true); mocks.revoke.mockResolvedValue(undefined)
     mocks.get.mockResolvedValue(active())
@@ -642,8 +654,8 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     const entries = [...panel.querySelectorAll<HTMLElement>('.international-share-channels > *')]
     const channels = [...panel.querySelectorAll<HTMLAnchorElement>('.international-share-channels > a')]
     expect(entries.map(item => item.textContent?.trim())).toEqual(english
-      ? ['WeChat', 'YouTube', 'WhatsApp', 'Instagram', 'Facebook', 'Telegram', 'X', 'Email']
-      : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '邮件'])
+      ? ['WeChat', 'YouTube', 'WhatsApp', 'Instagram', 'Facebook', 'Telegram', 'X', 'More Options']
+      : ['微信', '油管', 'WhatsApp', '照片墙', '脸书', '电报', 'X', '更多选项'])
     const baseUrl = new URL('/s/' + shortCode, location.origin).href
     const expectedUrl = english ? baseUrl + '?lang=en' : baseUrl
     expect(channels).toHaveLength(5)
@@ -660,7 +672,7 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(new URL(channels[3]!.href).searchParams.get('url')).toBe(expectedUrl)
     expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
     expect(entries.at(-1)?.tagName).toBe('BUTTON')
-    expect(entries.at(-1)?.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(entries.at(-1)?.querySelector('.international-more-icon')).not.toBeNull()
     const xPreview = panel.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!
     expect(xPreview.textContent?.trim()).toBe(english ? 'Preview X player' : '预览 X 播放器')
     expect(xPreview.href).toBe(new URL('/song/' + token + '/x-player' + (english ? '?lang=en' : ''), location.origin).href)
@@ -668,8 +680,8 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     const copyLabel = english ? 'Copy Link' : '复制本曲链接'
     expect(copyLinkButton().getAttribute('aria-label')).toBe(copyLabel)
     expect(panel.querySelectorAll(`button[aria-label="${copyLabel}"]`)).toHaveLength(1)
-    expect(button(copyLabel, shareActions())).toBeUndefined()
-    expect(button(english ? 'More Options' : '更多选项', shareActions())).toBeDefined()
+    expect(panel.querySelector('.international-share-actions')).toBeNull()
+    expect(panel.querySelector('.share-email-dialog')).toBeNull()
 
     const preview = panel.querySelector<HTMLButtonElement>('.international-preview')!
     expect(preview.textContent).toContain(english ? 'Preview song' : '播放试听')
@@ -689,45 +701,36 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(player.toggle).toHaveBeenCalledTimes(2)
   })
 
-  it.each([
-    { userAgent: 'iPhone', mobile: true },
-    { userAgent: 'Android', mobile: true },
-    { userAgent: 'X11; Linux x86_64', mobile: false },
-  ])('opens the webmail chooser and restores focus on $userAgent', async ({ userAgent, mobile }) => {
+  it.each(['iPhone', 'Android Chrome/130.0', 'iPhone MicroMessenger/8.0.60', 'X11; Linux x86_64'])(
+    'keeps the poster on %s and offers More Options in the desktop grid', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
-    const emailButton = button(language === 'en' ? 'Email' : '邮件')
-    const chooser = document.querySelector<HTMLDialogElement>('.share-email-dialog')!
-    const expectedUrl = new URL('/s/' + shortCode + (language === 'en' ? '?lang=en' : ''), location.origin).href
-    const expectedMessage = language === 'en' ? 'Come listen to my song' : '来听听我创作的歌曲'
-    expect(chooser.open).toBe(false)
-    expect(document.querySelector('a[href^="mailto:"]')).toBeNull()
-    emailButton.click()
-    await flush()
-    expect(chooser.open).toBe(true)
-    expect(chooser.querySelector('h2')?.textContent).toBe(language === 'en' ? 'Choose an email service' : '选择邮箱')
-    expect(chooser.closest('.song-share-dialog')).toBeNull()
-    expect(document.querySelector<HTMLDialogElement>('.song-share-dialog')?.open).toBe(true)
-    const links = [...chooser.querySelectorAll<HTMLAnchorElement>('a')]
-    const expectedProviders = [
-      { label: 'Gmail', origin: 'https://mail.google.com', subject: 'su' },
-    ]
-    if (!mobile) expectedProviders.push({ label: 'Outlook', origin: 'https://outlook.live.com', subject: 'subject' })
-    expect(links.map(link => [link.textContent, link.target])).toEqual(expectedProviders.map(provider => [provider.label, '_blank']))
-    expect(links.map(link => new URL(link.href).origin)).toEqual(expectedProviders.map(provider => provider.origin))
-    const subjects = links.map((link, index) => new URL(link.href).searchParams.get(expectedProviders[index]!.subject))
-    expect(subjects).toEqual(expectedProviders.map(() => '夜 & Day 🎵 · 公开艺名'))
-    expect(links.map(link => new URL(link.href).searchParams.get('body'))).toEqual(Array(expectedProviders.length).fill(`${expectedMessage}\r\n\r\n${expectedUrl}`))
-    expect(document.activeElement).toBe(links[0])
-    chooser.dispatchEvent(new Event('cancel', { cancelable: true }))
-    await flush()
-    expect(chooser.open).toBe(false)
-    expect(document.activeElement).toBe(emailButton)
-    emailButton.click(); await flush()
-    button(language === 'en' ? 'Back to sharing' : '返回分享', chooser).click(); await flush()
-    expect(chooser.open).toBe(false)
-    expect(document.activeElement).toBe(emailButton)
+    const entries = channelGrid().querySelectorAll(':scope > :is(a, button)')
+    const desktop = userAgent.startsWith('X11')
+    expect(entries).toHaveLength(desktop ? 8 : 5)
+    const more = button(language === 'en' ? 'More Options' : '更多选项', channelGrid())
+    if (desktop) expect(entries[entries.length - 1]).toBe(more)
+    else expect(more).toBeUndefined()
+    expect(channelGrid().querySelector('img[src$="/email.svg"]')).toBeNull()
+    const downloads = document.querySelectorAll('a[download]')
+    const posterLabel = language === 'en' ? 'Download Poster' : '下载海报'
+    if (userAgent.includes('iPhone')) {
+      expect(downloads).toHaveLength(0)
+      expect(button(posterLabel, richCard())).toBeDefined()
+      expect(richCard().querySelector('img.international-share-card-image')?.getAttribute('src'))
+        .toMatch(userAgent.includes('MicroMessenger') ? /^data:image\/png;base64,.+/ : /^blob:/)
+    } else {
+      expect(downloads).toHaveLength(1)
+      const download = downloads[0]!
+      expect(richCard().contains(download)).toBe(true)
+      expect(download.textContent?.trim()).toBe(posterLabel)
+      expect(download.getAttribute('href')).toBe('blob:share-card')
+    }
+    if (desktop) {
+      more.click(); await flush()
+      expect(document.activeElement).toBe(richCard().querySelector('#rich-share-heading'))
+    }
   })
 
   it.each(['REVOKED', 'EXPIRED'])('hides preview and sharing controls for %s status', async status => {
@@ -826,7 +829,7 @@ describe('share panel system actions', () => {
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
 
-    button('More Options', shareActions()).click(); await flush()
+    button('More Options', channelGrid()).click(); await flush()
     expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
     const image = richCard().querySelector<HTMLImageElement>('.international-share-card-image')!
@@ -916,50 +919,40 @@ describe('share panel system actions', () => {
   })
 
   it.each([
-    ['Mozilla/5.0 (iPhone) Safari/604.1', 'https://www.instagram.com/'],
-    ['Mozilla/5.0 (Linux; Android 15) Chrome/130.0', 'intent://www.instagram.com/#Intent;'],
-  ])('offers a manual Instagram upload on %s without file sharing', async (userAgent, instagram) => {
+    'Mozilla/5.0 (iPhone) Safari/604.1',
+    'Mozilla/5.0 (Linux; Android 15) Chrome/130.0',
+  ])('shows the available video save action on %s without file sharing', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
-    mount(); await flush()
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
-    expect(clickChannel('youtube')).toBe(false)
-    await flush()
-    expect(document.querySelector('#share-video-composer a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
-    expect(button('Continue sharing to YouTube')).toBeUndefined()
-    button('Instagram').click()
-    await flush()
+    mount(); await flush()
     const composer = document.querySelector('#share-video-composer')!
-    expect(composer.textContent).toContain('link sticker')
-    expect(composer.querySelector('a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
-    expect([...composer.querySelectorAll('a')].find(link => link.textContent === 'Open Instagram')
-      ?.getAttribute('href')).toContain(instagram)
+    expect(button('Share music video', composer).disabled).toBe(true)
+    if (userAgent.includes('iPhone')) {
+      expect(button('Save video', composer).disabled).toBe(true)
+      expect(composer.textContent).toContain('This browser can’t open the menu for saving to Photos.')
+      expect(composer.querySelector('a.mobile-video-save')).toBeNull()
+    } else {
+      expect(composer.textContent).toContain('Save it and upload it in YouTube or Instagram.')
+      expect(composer.querySelector('a.mobile-video-save')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    }
   })
 
-  it('waits for a fresh click if the Story image is still rendering', async () => {
+  it('waits for the prepared card before rendering the mobile video', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     let finish!: (blob: Blob) => void
     vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
     mocks.shareCard.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    expect(button('Instagram').disabled).toBe(true)
+    expect(button('Share music video')).toBeUndefined()
     expect(mocks.createVideo).not.toHaveBeenCalled()
     finish(cardImage); await flush()
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
     expect(share).not.toHaveBeenCalled()
-    button('Instagram').click(); await flush()
-    button('Share Story image', document.querySelector('#share-video-composer')!.parentElement!).click()
-    await flush()
-    expect(share).toHaveBeenCalledOnce()
   })
 
-  it.each([
-    ['Instagram', 'iPhone'],
-    ['Instagram', 'Android'],
-    ['YouTube', 'iPhone'],
-    ['YouTube', 'Android'],
-  ])('enables %s after preloading and shares the MP4 on one tap on %s', async (destination, userAgent) => {
+  it.each(['Mozilla/5.0 (iPhone) Version/18.7 Mobile Safari/604.1', 'Android', 'iPhone MicroMessenger'])('shows a single video action and shares the MP4 on one tap on %s', async userAgent => {
     const share = vi.fn().mockResolvedValue(undefined)
     let finishRender!: (value: { id: string; state: 'READY' }) => void
     let finishDownload!: (value: Blob) => void
@@ -972,15 +965,30 @@ describe('share panel system actions', () => {
     mocks.createVideo.mockImplementation(() => new Promise(resolve => { finishRender = resolve }))
 
     mount(); await flush()
-    const shareButton = button(destination)
+    const composer = document.querySelector('#share-video-composer')!
+    const shareButton = button('Share music video', composer)
+    expect([...channelGrid().children].map(entry => entry.textContent?.trim())).toEqual([
+      'WeChat', 'WhatsApp', 'Facebook', 'Telegram', 'X',
+    ])
+    expect(button('Music video')).toBeUndefined()
+    expect(button('Share card', richCard())).toBeUndefined()
+    expect(richCard().querySelector('.international-card-primary')?.textContent).toBe('Download Poster')
+    expect(shareButton.nextElementSibling?.textContent).toBe('Save video')
+    expect(composer.querySelector('#mobile-video-guide')?.textContent).toContain('Choose YouTube or Instagram in your phone’s share menu.')
+    expect(composer.textContent?.includes('Swipe across the apps and tap More.')).toBe(userAgent.includes('iPhone'))
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
     expect(shareButton.disabled).toBe(true)
-    expect(document.querySelector('.international-share-dialog')?.textContent).toContain('Preparing the video file for sharing')
+    expect(composer.textContent).toContain('Creating the music video')
     shareButton.click()
     expect(share).not.toHaveBeenCalled()
-    expect(document.querySelector('#share-video-composer')).toBeNull()
 
     finishRender({ id: 'rendered-clip', state: 'READY' }); await flush()
+    if (userAgent.includes('Safari')) {
+      expect(button('Save video', composer).disabled).toBe(true)
+      const audio = composer.querySelector('.share-video-audio')!
+      expect(button('Save preview audio', audio)).toBeDefined()
+      expect(audio.querySelector('a[download]')).toBeNull()
+    }
     expect(shareButton.disabled).toBe(true)
     shareButton.click()
     expect(share).not.toHaveBeenCalled()
@@ -991,18 +999,50 @@ describe('share panel system actions', () => {
     expect(share).toHaveBeenCalledExactlyOnceWith({
       files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })],
     })
+    if (userAgent.includes('Safari')) {
+      await flush()
+      const save = button('Save video', composer)
+      expect(save.disabled).toBe(false)
+      const note = composer.querySelector('#' + save.getAttribute('aria-describedby'))
+      expect(note?.textContent).toContain('Choose Save Video in the system share menu to save to Photos.')
+      expect(composer.querySelector('a.mobile-video-save')).toBeNull()
+      share.mockRejectedValueOnce(new DOMException('Blocked by browser', 'NotAllowedError'))
+      save.click()
+      expect(share).toHaveBeenLastCalledWith({ files: [share.mock.calls[0]![0].files[0]] })
+      await flush()
+      expect(composer.textContent).toContain('Could not open the menu for saving to Photos. Try again.')
+      expect(save.disabled).toBe(false)
+    }
   })
 
-  it.each(['Instagram', 'YouTube'])('enables manual %s sharing when preparing the share file fails', async destination => {
+  it('offers a video download when WeChat rejects the share', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('Blocked by browser', 'NotAllowedError'))
+    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', share, canShare: () => true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('video data', {
+      headers: { 'content-type': 'video/mp4' },
+    })))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
+
+    mount(); await flush()
+    button('Share music video').click()
+    expect(share).toHaveBeenCalledOnce()
+    await flush()
+    const composer = document.querySelector('#share-video-composer')!
+    expect(button('Save video', composer)).toBeDefined()
+    expect(composer.querySelector(':scope > [role="status"]')?.textContent).toBe('Save the video and upload it in the destination app.')
+  })
+
+  it('keeps saving available when preparing the share file fails', async () => {
     const share = vi.fn()
-    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
+    vi.stubGlobal('navigator', { userAgent: 'Android', share, canShare: () => true })
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Video download failed')))
     mocks.get.mockResolvedValue(active())
     mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
 
     mount(); await flush()
-    const shareButton = button(destination)
-    expect(shareButton.disabled).toBe(false)
+    const shareButton = button('Share music video')
+    expect(shareButton.disabled).toBe(true)
     shareButton.click(); await flush()
     expect(document.querySelector('#share-video-composer a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
     expect(share).not.toHaveBeenCalled()
@@ -1052,24 +1092,4 @@ describe('share panel system actions', () => {
     expect(document.activeElement).toBe(opener)
   })
 
-  it('returns from the email chooser to the active share dialog in legacy browsers', async () => {
-    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: undefined })
-    Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: undefined })
-    mocks.get.mockResolvedValue(active())
-    mount(); await flush()
-    const shareDialog = document.querySelector<HTMLDialogElement>('.international-share-dialog')!
-    const emailDialog = document.querySelector<HTMLDialogElement>('.share-email-dialog')!
-    const emailButton = button('Email')
-    emailButton.click(); await flush()
-    expect(emailDialog.open).toBe(true)
-    expect(shareDialog.getAttribute('aria-hidden')).toBe('true')
-    expect(document.activeElement).toBe(emailDialog.querySelector('a'))
-    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    document.activeElement!.dispatchEvent(escape); await flush()
-    expect(escape.defaultPrevented).toBe(true)
-    expect(emailDialog.open).toBe(false)
-    expect(shareDialog.open).toBe(true)
-    expect(shareDialog.hasAttribute('aria-hidden')).toBe(false)
-    expect(document.activeElement).toBe(emailButton)
-  })
 })

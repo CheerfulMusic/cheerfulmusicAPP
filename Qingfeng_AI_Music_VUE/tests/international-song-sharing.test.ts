@@ -122,6 +122,21 @@ describe('international share destinations', () => {
     expect([...outlook!.searchParams]).toEqual([['subject', subject], ['body', body]])
     expect(subject).toBe(`${payload.title}  Bcc:test`)
     expect(body).toBe(`First line\r\nSecond & third\r\n\r\n${payload.url}`)
+
+    const [ios] = webmailShareLinks(draft, 'ios', true)
+    expect(ios).toMatchObject({ label: 'Gmail', app: true, fallback: gmail!.href })
+    const iosDraft = new URL(ios!.href)
+    expect(iosDraft.protocol).toBe('googlegmail:')
+    expect(iosDraft.pathname).toBe('/co')
+    expect([...iosDraft.searchParams]).toEqual([['subject', subject], ['body', body]])
+
+    const [android] = webmailShareLinks(draft, 'android', true)
+    expect(android).toMatchObject({ label: 'Gmail', app: true })
+    const androidDraft = new URL(android!.href)
+    expect(androidDraft.protocol).toBe('intent:')
+    expect([...androidDraft.searchParams]).toEqual([['subject', subject], ['body', body]])
+    expect(androidDraft.hash).toBe('#Intent;scheme=mailto;action=android.intent.action.SENDTO;package=com.google.android.gm;'
+      + 'S.browser_fallback_url=' + encodeURIComponent(gmail!.href) + ';end')
   })
 
   it('preserves other X URL parameters, overwrites the single card selector and strips fragments', () => {

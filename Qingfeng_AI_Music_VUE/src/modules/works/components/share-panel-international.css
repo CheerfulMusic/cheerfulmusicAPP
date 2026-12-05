@@ -403,51 +403,13 @@
 .international-channel-icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .international-share-channels > [aria-current="true"] .international-channel-icon { outline: 2px solid var(--share-accent); outline-offset: 2px; }
 
-.international-share-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: stretch;
-  margin-top: 14px;
-  margin-top: clamp(14px, 3.5vw, 23px);
-  padding: 7px 0;
-  padding: clamp(7px, 1.7vw, 12px) 0;
-  border-top: 1px solid #e9dfd5;
+.international-more-icon {
+  background: #def0dd;
+  color: #12523c;
 }
 
-.international-share-actions button {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  gap: clamp(2px, 1.3vw, 10px);
-  min-width: 0;
-  min-height: 44px;
-  padding: 4px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--share-ink);
-  font: inherit;
-  font-size: 11px;
-  font-size: clamp(11px, 2.35vw, 16px);
-  font-weight: 625;
-  line-height: 1.2;
-  text-align: center;
-  cursor: pointer;
-}
+.international-more-icon svg { width: 48%; height: 48%; }
 
-.international-share-actions button + button::before {
-  position: absolute;
-  left: 0;
-  top: 15%;
-  width: 1px;
-  height: 70%;
-  background: #ebe3d9;
-  content: "";
-}
-
-.international-share-actions svg,
 .international-share-link svg { flex: none; width: 18px; height: 18px; width: clamp(15px, 4vw, 23px); height: clamp(15px, 4vw, 23px); }
 
 .international-share-link {
@@ -455,6 +417,7 @@
   grid-template-columns: auto minmax(0, 1fr) 44px;
   align-items: center;
   gap: clamp(6px, 1.6vw, 13px);
+  margin-top: clamp(12px, 3vw, 22px);
   min-height: 50px;
   padding-left: 10px;
   padding-left: clamp(10px, 2.2vw, 17px);
@@ -548,12 +511,12 @@
   .international-share-dialog .international-round-control:hover,
   .international-brand-menu-items > :is(a, button):hover,
   .international-share-channels > :is(a, button):hover,
-  .international-share-actions button:hover, .international-share-link button:hover { background-color: #f1e7de; }
+  .international-share-link button:hover { background-color: #f1e7de; }
   .international-preview:hover { background: #d6ebda; }
 }
 .international-share-channels > :is(a, button):active .international-channel-icon { transform: scale(.94); }
 .international-share-dialog :is(.international-round-control, .international-preview):active,
-.international-share-actions button:active, .international-share-link button:active { opacity: .76; }
+.international-share-link button:active { opacity: .76; }
 
 @media (min-width: 561px) {
   .international-share-header { min-height: 60px; }
@@ -564,7 +527,6 @@
   .international-channel-heading { margin-top: 21px; }
   .international-share-channels { row-gap: 8px; }
   .international-share-channels > a, .international-share-channels > button { padding-block: 4px; }
-  .international-share-actions { margin-top: 17px; padding-block: 8px; }
   .international-share-dialog .international-public-note { margin-top: 16px; }
 }
 
@@ -589,7 +551,5 @@
 
 @media (max-width: 360px) {
   .international-share-dialog .song-share-content { padding-inline: 13px; }
-  .international-share-actions button { gap: 2px; }
-  .international-share-actions svg { width: 14px; height: 14px; }
   .international-poster-workspace { grid-template-columns: 1fr; }
 }

@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 /** Reads media from the canonical public song grant for the loopback renderer. */
 public final class PublicSongRenderMedia {
     private static final String BASE = "https://cheerfulmusic.com/api/songs/";
+    private static final String MEDIA_HOST = "media.cheerfulmusic.com";
     private static final Pattern SONG_ID = Pattern.compile("[A-Za-z0-9_-]{43}");
     private static final Duration DEADLINE = Duration.ofSeconds(30);
     private static final long MAX_AUDIO_BYTES = 128L * 1024 * 1024;
@@ -42,8 +43,41 @@ public final class PublicSongRenderMedia {
     private Content read(String id, String route, Path destination, Set<String> allowedTypes, long maxBytes)
             throws IOException {
         if (id == null || !SONG_ID.matcher(id).matches()) throw new IOException("Invalid public song grant ID");
-        var request = HttpRequest.newBuilder(URI.create(BASE + id + "/" + route)).timeout(DEADLINE).GET().build();
+        URI source = URI.create(BASE + id + "/" + route);
+        long deadline = System.nanoTime() + DEADLINE.toNanos();
+        var response = download(source, destination, allowedTypes, maxBytes, deadline, true);
+        if (response.statusCode() == 302) {
+            URI target = mediaRedirect(response.headers().firstValue("Location").orElse(""));
+            response = download(target, destination, allowedTypes, maxBytes, deadline, false);
+        }
+        long size = Files.size(destination);
+        if (size != length(response.headers())) throw new IOException("Public song media size changed");
+        return new Content(size, type(response.headers()), destination.getFileName().toString(),
+                () -> Files.newInputStream(destination));
+    }
+
+    static URI mediaRedirect(String location) throws IOException {
+        URI target;
+        try {
+            target = URI.create(location);
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("Invalid public song media redirect", invalid);
+        }
+        if (!"https".equalsIgnoreCase(target.getScheme()) || !MEDIA_HOST.equalsIgnoreCase(target.getHost())
+                || target.getUserInfo() != null || target.getFragment() != null
+                || (target.getPort() != -1 && target.getPort() != 443)) {
+            throw new IOException("Public song media redirect was rejected");
+        }
+        return target;
+    }
+
+    private HttpResponse<Path> download(URI source, Path destination, Set<String> allowedTypes, long maxBytes,
+                                        long deadline, boolean allowRedirect) throws IOException {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) throw new IOException("Public song media download timed out");
+        var request = HttpRequest.newBuilder(source).timeout(Duration.ofNanos(remaining)).GET().build();
         var pending = client.sendAsync(request, info -> {
+            if (allowRedirect && info.statusCode() == 302) return HttpResponse.BodySubscribers.replacing(null);
             // A fixed-length HTTP/1.1 body keeps the file subscriber bounded even as the response streams.
             long length = length(info.headers());
             if (info.statusCode() != 200 || length <= 0 || length > maxBytes
@@ -54,9 +88,8 @@ public final class PublicSongRenderMedia {
             }
             return HttpResponse.BodySubscribers.ofFile(destination, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         });
-        HttpResponse<Path> response;
         try {
-            response = pending.get(DEADLINE.toMillis(), TimeUnit.MILLISECONDS);
+            return pending.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException interrupted) {
             pending.cancel(true);
             Thread.currentThread().interrupt();
@@ -67,10 +100,6 @@ public final class PublicSongRenderMedia {
         } catch (ExecutionException failure) {
             throw new IOException("Public song media download failed", failure.getCause());
         }
-        long size = Files.size(destination);
-        if (size != length(response.headers())) throw new IOException("Public song media size changed");
-        return new Content(size, type(response.headers()), destination.getFileName().toString(),
-                () -> Files.newInputStream(destination));
     }
 
     private static long length(java.net.http.HttpHeaders headers) {
