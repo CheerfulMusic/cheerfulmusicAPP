@@ -139,11 +139,10 @@ it.each([
   { userAgent: 'iPhone Quark/7.0', ios: true, status: 200 },
   { userAgent: 'Android Quark/7.0', ios: false, status: 200 },
   { userAgent: 'iPhone Quark/7.0', ios: true, status: 401 },
-])('only offers the HTTPS attachment after validation in $userAgent (HTTP $status)', async ({ userAgent, ios, status }) => {
+])('prepares a one-click HTTPS attachment in $userAgent (HTTP $status)', async ({ userAgent, ios, status }) => {
   const url = '/clip/file?audio=true&download=true'
-  const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, {
-    status, headers: { 'content-type': 'audio/mp4', 'content-length': String(mediaHeader.byteLength) },
-  }))
+  let finish!: (response: Response) => void
+  const fetch = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
   vi.stubGlobal('navigator', { userAgent })
   vi.stubGlobal('fetch', fetch)
   const createUrl = vi.spyOn(URL, 'createObjectURL')
@@ -154,19 +153,26 @@ it.each([
 
   const audio = wrapper.get('.share-video-audio')
   expect(audio.find('a').exists()).toBe(false)
-  expect(fetch).not.toHaveBeenCalled()
-  await audio.get('button').trigger('click')
-  await settle()
+  expect(audio.get('button').attributes('disabled')).toBeDefined()
   expect(fetch).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: 'same-origin', redirect: 'error' }))
+  await audio.get('button').trigger('click')
+  expect(fetch).toHaveBeenCalledOnce()
+  finish(new Response(mediaHeader, {
+    status, headers: { 'content-type': 'audio/mp4', 'content-length': String(mediaHeader.byteLength) },
+  }))
+  await settle()
   expect(createUrl).not.toHaveBeenCalled()
   if (status === 200) {
     const save = audio.get('a')
     expect(save.attributes('href')).toBe(url)
     expect(save.attributes('download')).toBeUndefined()
-    expect(save.text()).toContain('文件已就绪')
+    expect(save.text()).toBe('保存试听音频')
+    expect(audio.find('button').exists()).toBe(false)
   } else {
     expect(audio.find('a').exists()).toBe(false)
     expect(audio.text()).toContain('文件下载失败')
+    expect(audio.get('button').text()).toBe('重试')
+    expect(audio.get('button').attributes('disabled')).toBeUndefined()
   }
 
   wrapper.unmount()

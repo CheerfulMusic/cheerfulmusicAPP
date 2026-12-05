@@ -73,7 +73,7 @@ async function saveToPhotos() {
 
 watch(() => props.url, () => {
   reset()
-  if (prepareForPhotos) void prepare()
+  if (prepareForPhotos || props.useAttachment) void prepare()
 }, { immediate: true, flush: 'sync' })
 onBeforeUnmount(reset)
 </script>
@@ -83,9 +83,9 @@ onBeforeUnmount(reset)
     <button v-if="photoMode" type="button" :disabled="preparing || sharing || photosUnavailable"
       @click="photoShareData ? saveToPhotos() : prepare()">{{ t(label) }}</button>
     <a v-else-if="downloadHref" :href="downloadHref" :download="useAttachment ? undefined : filename">
-      {{ t('{action}（文件已就绪）', { action: t(label) }) }}
+      {{ useAttachment ? t(label) : t('{action}（文件已就绪）', { action: t(label) }) }}
     </a>
-    <button v-else type="button" :disabled="preparing" @click="prepare">{{ t(label) }}</button>
+    <button v-else type="button" :disabled="preparing" @click="prepare">{{ t(useAttachment && failed ? '重试' : label) }}</button>
     <p v-if="preparing" role="status">{{ t('正在准备下载文件…') }}</p>
     <p v-else-if="failed" role="status">{{ t(insideWechat
       ? '文件下载失败。请从微信右上角菜单在 Safari 打开此页后重试。'
