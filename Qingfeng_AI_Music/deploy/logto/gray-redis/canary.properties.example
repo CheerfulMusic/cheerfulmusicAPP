@@ -20,3 +20,9 @@ spring.data.redis.ssl.bundle=qf-gray-redis
 spring.ssl.bundle.pem.qf-gray-redis.truststore.certificate=file:/etc/qf-singer-login-gray-redis-client/ca.crt
 spring.ssl.bundle.pem.qf-gray-redis.keystore.certificate=file:/etc/qf-singer-login-gray-redis-client/api.crt
 spring.ssl.bundle.pem.qf-gray-redis.keystore.private-key=file:/etc/qf-singer-login-gray-redis-client/api.key
+# Keep separate named state and lease identities. The app must support an independent lease connection.
+qingfeng.auth.logto.routing.canary-lease-id=${LOGTO_ROUTING_CANARY_LEASE_ID}
+qingfeng.auth.logto.routing.canary-lease-redis-username=${LOGTO_ROUTING_CANARY_LEASE_REDIS_USERNAME}
+qingfeng.auth.logto.routing.canary-lease-redis-password=${LOGTO_ROUTING_CANARY_LEASE_REDIS_PASSWORD}
+qingfeng.auth.logto.routing.cloud-management-shared=true
+qingfeng.auth.logto.routing.cloud-management-state-key=${LOGTO_ROUTING_CLOUD_MANAGEMENT_STATE_KEY}

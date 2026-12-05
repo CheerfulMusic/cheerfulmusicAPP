@@ -4,17 +4,17 @@
 
 ## 已核实与授权边界
 
-Workbench 只读检查确认 A 可通过私网连接 B 的 PostgreSQL 25432，B 可通过私网连接 A 的 HTTPS 443。A 的 16379 当前空闲，既有 6379 仅绑定回环且需要认证。A 装有 TLS 链接的 Redis 6.2.24 和 systemd 239。上述结果不证明新端口已获准通过安全组。计划地址是 A 的 172.30.192.184:16379，B 的唯一允许入站来源是 172.23.40.163/32。启动前由发布员核对两地址仍属于指定节点，核对现有前置 ACL 和 A 的安全组。新增监听、ACL 和防火墙条目须包含在窗口批准的范围内。任何网络权限扩大前暂停，确认批准。本包未执行生产写入、安装或新端口探测。
+Workbench 只读检查确认 A 可通过私网连接 B 的 PostgreSQL 25432，B 可通过私网连接 A 的 HTTPS 443。A 的 16379 当前空闲，既有 6379 仅绑定回环且需要认证。A 装有 TLS 链接的 Redis 6.2.24 和 systemd 239。发布 Agent 核对 A/B 位于同一安全组且组内互通策略为 Accept，16379 仍需在受控窗口实测。计划地址是 A 的 172.30.192.184:16379，离机的唯一允许来源是 B 的 172.23.40.163/32。优先保留原安全组，由专用主机 nft 规则和 mTLS 限制来源。仅在实测证明必要且获得批准时，才增加 B 的单地址、单端口临时入站权限。本包未执行生产写入、安装或新端口探测。
 
 ## 安装顺序
 
 1. 在 A 检查服务名、系统账户 qf-login-redis、专用配置和状态目录均未占用，16379 没有监听，防火墙的同名表不存在。记录现有 6379 的监听和 Redis 服务状态。核对 /usr/bin/redis-server、/usr/sbin/nft 与现有发行版包。发布员使用独立无登录的系统账户 qf-login-redis。配置目录 /etc/qf-singer-login-gray-redis 建为 root:qf-login-redis 0750，配置、ACL 和密钥文件装为 root:qf-login-redis 0640。systemd 用 StateDirectory 维护独立的 0700 状态目录。已有 Redis 服务、数据目录和 Unix 用户保持原样。
-2. 由现有获批签发流程创建短期专用 CA、包含选定私网 IP SAN 且用途为 serverAuth 的服务端证书、分别用于 A/B 且用途为 clientAuth 的两个客户端证书。CA 私钥留在获批安全存储。服务端只取得 server.crt、server.key、ca.crt，两台 API 只取得各自的 api.crt、api.key 和 ca.crt。经安全通道给两台 API 注入不同的随机 Redis 密码。渲染 users.acl.template 时，用对应密码原始字节的 64 位小写 SHA-256 十六进制值替换 A_SHA256/B_SHA256，保留 ACL 的 # 前缀。渲染后核对无占位符、两个密码摘要不同、默认用户关闭。私钥、原密码、状态加密密钥和渲染后的 ACL 保留在私有位置。
-3. 审核 guard.nft 并保存现有规则证据后，先运行 nft -c -f guard.nft 校验语法。确认安全组及 ACL 只允许 B /32 访问 A 的独立端口。批准后加载本包专用防火墙表，核对两条规则与地址端口。将 unit 安装到 /etc/systemd/system，执行 systemd-analyze verify 校验。启动前再次确认防火墙表的完整内容。重新加载 systemd，然后仅 start 本包的新 unit。单次灰度窗口不做开机启用。Redis 只监听指定私网 IP 和 TLS 端口，明文端口禁用，无故障自动重启。原实例核查必须仍通过。
-4. 在 A/B 两个候选 API 部署私有 overlay。用户名分别为 login-gray-a 和 login-gray-b；使用相同的独立 32 字节状态加密密钥、名单与身份目录配置。清除候选上会覆盖独立配置的 spring.data.redis.url。候选在白名单暂停模式启动。白名单 Redis 只保存登录流程，普通用户登录、普通限流、Worker 和原 ALB 健康检查沿用正式路径。
-5. 从 A/B 分别核对私网 SSL 的服务端身份和证书信任、客户端证书、独立 ACL 身份、成功 PING。对允许的命名空间执行随机测试键写读删除，验证另一身份能读取同一键，越界写入和管理命令均返回 NOPERM。验证无客户端证书无法连入，无账号认证不能 PING。检查任何越界接口或正式业务路径都没有使用此 Redis。只有两侧通过后才批准启动受控名单的实际登录，并测发码和验码分落在 A/B。独立采集 Redis 探针和 API 指标，保持生产外部访问不变。
+2. 由已有获批签发流程创建短期专用 CA、带选定私网 IP SAN 的 serverAuth 服务端证书，以及分别用于 A、B 和持锁发布员的 clientAuth 证书。CA 私钥留在获批安全存储。服务端只取得 server.crt、server.key、ca.crt。两 API 只取得各自的 api.crt、api.key、ca.crt。为状态 A/B、租约读取 A/B 和租约操作员各生成不同的 32 字节随机十六进制密码。使用 `render-acl.py <管理端租户主机名> <本窗口租约ID> <私有目录> <新ACL文件>`。私有目录含 a.password、b.password、lease-a.password、lease-b.password、lease-operator.password、cloud-client-id、cloud-client-secret。渲染器以 0600 独占创建文件，密码、摘要、密钥及渲染结果留在私有位置。
+3. 审核 guard.nft 并保存现有规则证据后，先运行 nft -c -f guard.nft 校验语法。确认仅专用 nft 表允许 A/B 访问独立端口。批准后加载该表，核对两条规则与地址端口。将 unit 安装到 /etc/systemd/system，执行 systemd-analyze verify 校验。启动前再次核对防火墙表，重新加载 systemd，然后仅 start 本包的新 unit。单次灰度窗口保持开机禁用。Redis 只监听指定私网 IP 和 TLS 端口，明文端口关闭，故障后保持停机待查。原实例核查必须仍通过。
+4. 在 A/B 两个候选 API 部署私有 overlay。状态用户名为 login-gray-a 和 login-gray-b，只访问 native lock/pending 和固定租户、固定 Management API 凭据派生的四个 Cloud budget/cache 键。独立租约用户名为 login-gray-lease-a/b，只读取同一准确租约键，禁止写入。两节点使用相同且彼此独立的登录状态密钥和 Cloud 缓存加密密钥，以及相同的名单、租约 ID 和目录配置。清除会覆盖候选独立配置的 spring.data.redis.url，候选以白名单暂停模式启动。普通用户登录、普通限流、Worker 和原 ALB 健康检查沿用正式路径。Management API 主机或凭据变更时先暂停，重新生成 ACL。租约 ID 也每窗口重新生成。
+5. 从 A/B 核对私网 TLS 服务端身份、客户端证书和各自 ACL。验证另一状态身份能续接同一测试流程。普通状态身份读写租约均应返回 NOPERM。租约身份无法直接或借 Lua 写入。默认账号、其他租约键、其他预算租户、其他凭据缓存以及管理命令都应被拒绝。持锁发布员使用 login-gray-lease-operator 和独立客户端证书，开放时仅执行 `SET <该窗口租约键> open NX EX <获批秒数>`，撤销时执行 `DEL <该窗口租约键>`。Redis 6.2 ACL 能把操作员限制在指定键和 SET/DEL 命令，具体 SET 参数仍由发布程序和操作流程保证。无正 TTL 的标记不会打开应用灰度。仅在两侧均验证通过后才批准真实白名单登录，实测发码与验码分落 A/B。独立采集 Redis 探针和 API 指标，保持普通生产访问不变。
 
-通过本地夹具可启动相同版本的 Redis，使用回环 57xxx 端口替换绑定和目录。smoke.py 接收夹具目录及端口。目录内包含 ca.crt、a/b 的证书、私钥和密码文件。Java 集成测试 GrayRedisTlsIntegrationTest 使用同一夹具执行两个 Spring Boot/Lettuce 客户端与实际登录状态脚本，传入 qf.redis.gray.tls-port 和 qf.redis.gray.tls-fixture 两个系统属性。Redis 层故障恢复、私网生产 ACL 验收、真实收件和身份流程各需要单独实测。
+通过本地夹具可启动相同版本的 Redis，使用回环 57xxx 端口替换绑定和目录。`smoke.py <夹具目录> <端口> --lease-source <租约Java源码> --cloud-source <Cloud预算Java源码>` 执行 Redis 6.2 ACL、真实 Lua 和双方 mTLS 测试。目录包含 ca.crt、a/b/operator 的证书私钥、五个密码文件和仅测试用的 lease.id、tenant.hash、credential.hash。Java 集成测试 GrayRedisTlsIntegrationTest 使用同一夹具执行两个 Spring Boot/Lettuce 状态连接，传入 qf.redis.gray.tls-port 和 qf.redis.gray.tls-fixture 两个系统属性。Redis 故障恢复、私网生产 ACL、真实收件和身份流程各需要单独实测。
 
 ## 停止和回退
 
