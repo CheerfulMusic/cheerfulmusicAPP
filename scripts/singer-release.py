@@ -14,6 +14,7 @@ import sys
 from release_gate import HEX64, inspect_artifact, json_bytes, us_history_digest, us_release_history, verify_contract
 from release_mutex import git, owner, release, window
 from entry_cache import verify as verify_entry_cache
+import singer_readonly_canary as readonly_canary
 
 
 # A/B route changes use the existing guarded US ALB controller. Node packets are
@@ -72,6 +73,9 @@ V87_GUARD = {
     'manifestSha256': '94a173eec2aea5f0b5a88703adcab49e577f274e4f79ab4217ce3ed544429e5c',
     'wrapperSha256': V86_REGISTERED['wrapperSha256'],
 }
+US_V86_ROLLBACK = ('b460c724905692f5ff113ca8d220764d4d2ae50e',
+                   'b5175fbcea0ebf6eb8240ed4cd4e24a1284e64a43eb9e70c8a0f5380e3793500')
+US_V87_HISTORY_SHA256 = '20a368d98874e3d6a0f798c1522fe49acfce914cf349cf98bd48563818533738'
 US_DATABASES = {'A': '32d266cb-ee34-11f1-8307-00163e0e799a', 'B': '32c86a76-ee34-11f1-8f76-00163e0e732b'}
 
 
@@ -91,6 +95,18 @@ def check_database_observation(node, obs, guard, version):
     return roles
 
 
+def registered_rollback_requires_h5_proof(plan, previous, previous_history, history):
+    """Recognize the live V86 application on the already-applied V87 H5 schema."""
+    if previous_history == history:
+        return False
+    if (plan.get('writerGuardMode') == 'registered-v87' and plan.get('observedSchemaVersion') == '87'
+            and (previous['sourceCommit'], previous['jarSha256']) == US_V86_ROLLBACK
+            and len(history) == 87 and previous_history == history[:-1]
+            and us_history_digest(history) == US_V87_HISTORY_SHA256):
+        return True
+    raise ValueError('Previous application migration history differs from the observed release')
+
+
 def verify_registered_guard(directory, plan, guard, history, previous_jar):
     version = history[-1]['version']
     trusted = V86_REGISTERED if version == '86' else V87_GUARD
@@ -108,15 +124,27 @@ def verify_registered_guard(directory, plan, guard, history, previous_jar):
     for name, value in registry.items():
         checked_file(directory / name, value)
     old = inspect_artifact(previous_jar)
-    if (old['sourceCommit'] != guard.get('observedWithReleaseCommit') or old['jarSha256'] != guard.get('observedWithJarSha256')
-            or us_release_history(previous_jar, old, first_version=1) != history):
+    if old['sourceCommit'] != guard.get('observedWithReleaseCommit') or old['jarSha256'] != guard.get('observedWithJarSha256'):
         raise ValueError('Previous application differs from the observed release')
+    previous_history = us_release_history(previous_jar, old, first_version=1)
+    requires_h5 = registered_rollback_requires_h5_proof(plan, old, previous_history, history)
+    primary_watermark = None
     for node in BOTH:
         path = directory / f'window-db-{node}.json'
         receipt = guard['roleReceipts'][node]
         checked_file(path, receipt['receiptSha256'])
         obs = json.loads(path.read_text())
         roles = check_database_observation(node, obs, guard, int(version))
+        if requires_h5:
+            if obs.get('h5Present') is not True or obs.get('h5ForeignKeyVerified') is not True:
+                raise ValueError(f'{node}: registered H5 table or foreign key missing')
+            watermark = obs.get('aGtidWatermark')
+            if not isinstance(watermark, str) or not re.fullmatch(r'[0-9a-fA-F:,-]{36,16000}', watermark):
+                raise ValueError(f'{node}: registered V87 primary watermark missing')
+            if node == 'A':
+                primary_watermark = watermark
+            elif watermark != primary_watermark:
+                raise ValueError('Registered V87 replica receipt references another primary watermark')
         if (obs.get('status') != 'PASS' or receipt.get('verifiedRoles') != sorted(roles)
                 or not obs.get('observedUtc') or obs['observedUtc'] != receipt.get('utc')
                 or obs.get('sourceCommit') != old['sourceCommit'] or obs.get('activeCommit') != old['sourceCommit']
@@ -281,6 +309,16 @@ def verify_rollback_proof(folder, plan, guard):
             if any(type(rows.get(k,{}).get('rows')) is not int or rows[k]['rows'] < 1 or not HEX64.fullmatch(rows[k].get('sha256',''))
                    for k in financial):
                 raise ValueError('V87 rollback lacks retained payment, receipt or refund records')
+            if (plan.get('writerGuardMode') == 'registered-v87'
+                    and (record['rollbackCommit'], record['rollbackJarSha256']) == US_V86_ROLLBACK):
+                fields = record.get('protectedH5FieldSha256', {})
+                expected = {'order_id', 'merchant', 'environment', 'return_url', 'confirmation_at',
+                            'checkout_url', 'cancel_requested', 'next_check'}
+                if (not isinstance(fields, dict) or set(fields) != expected
+                        or any(not isinstance(v, str) or not HEX64.fullmatch(v) for v in fields.values())
+                        or record.get('h5OrderApiByStage') != {'candidate-v87':200, 'rollback-v87':404, 'resumed-v87':200}
+                        or record.get('resumedBalance') != record['candidateBalance']):
+                    raise ValueError('Registered V87 rollback lacks three-stage H5 and balance evidence')
 
 
 def recovery_database(action, phase, guard):
@@ -392,6 +430,7 @@ def require_drained(alb, node):
 
 
 def public_canary(folder, plan, token):
+    readonly_canary.verify_plan(folder, plan)
     runner = folder / 'public-canary.py'
     checked_file(runner, plan['publicCanarySha256'])
     start = dt.datetime.now(dt.timezone.utc)
@@ -408,12 +447,18 @@ def public_canary(folder, plan, token):
                     for key in ('startedAt', 'completedAt'))
     if not start - dt.timedelta(seconds=5) <= began <= ended <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5):
         raise RuntimeError('Public A canary receipt is outside the active window')
-    for key in ('requestId', 'creationId'):
+    readonly = readonly_canary.mode(plan) == readonly_canary.MODE
+    for key in (('requestId',) if readonly else ('requestId', 'creationId')):
         if not isinstance(receipt.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', receipt[key]):
             raise ValueError('Invalid A canary identifier: ' + key)
     payment_step = 'ordersOpen' if plan.get('paymentNewOrders') is True else 'ordersClosed'
     if receipt.get('paymentNewOrders', False) is not plan.get('paymentNewOrders', False):
         raise RuntimeError('Public A canary purchase policy differs from the release plan')
+    if readonly:
+        readonly_canary.verify_receipt(plan, receipt, ended)
+        return receipt
+    if receipt.get('mode', 'live') != 'live':
+        raise RuntimeError('Expected a full live A canary')
     required = ('login', payment_step, 'twoUserIsolation', 'lyricsSaved', 'generation', 'refreshRecovery',
                 'playback', 'download', 'singleDebit')
     if any(receipt.get('steps', {}).get(key, {}).get('status') != 'PASS' for key in required):
@@ -465,8 +510,9 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
             require_drained(alb, node)
         # Only validated identifiers are interpolated. Credentials are resolved by Workbench.
         if canary:
-            body = (f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_CREATION_ID={canary["creationId"]}\n'
-                    + body)
+            mode = readonly_canary.mode(plan)
+            create = '' if mode == readonly_canary.MODE else ' QF_CANARY_CREATION_ID=' + canary['creationId']
+            body = f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_MODE={mode}{create}\n' + body
         if watermark:
             body = 'export A_GTID_WATERMARK=' + watermark + '\n' + body
         if recovered:
@@ -499,6 +545,8 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         if canary and (observations.get('requestId') != canary['requestId']
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
+        if canary and readonly_canary.mode(plan) == readonly_canary.MODE:
+            readonly_canary.verify_node(observations, canary)
         if guard is not None:
             primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid,
                                                         action=action, payment_new_orders=plan.get('paymentNewOrders', False))
@@ -544,6 +592,8 @@ def run(args):
         raise ValueError('paymentNewOrders must be a boolean')
     folder = args.plan.resolve().parent
     guard = None
+    if args.action in ('deploy', 'prestage'):
+        readonly_canary.verify_plan(folder, plan)
     if args.action == 'deploy':
         print(json.dumps(check_entry_cache(pkg, folder, plan)), flush=True)
         checked_file(folder / 'public-canary.py', plan['publicCanarySha256'])
@@ -575,7 +625,8 @@ def run(args):
     repo = args.repo.resolve(strict=True)
     if git(repo, 'rev-parse', commit + '^{commit}') != commit:
         raise ValueError('Candidate unavailable in operator repository')
-    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py', 'entry_cache.py'):
+    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py', 'entry_cache.py',
+                 'singer_readonly_canary.py'):
         script = Path(__file__).with_name(name)
         expected = git(repo, 'rev-parse', commit + ':scripts/' + name)
         if git(repo, 'hash-object', '--path=scripts/' + name, str(script)) != expected:
@@ -595,7 +646,7 @@ def run(args):
             print(args.action, phase, flush=True)
             try:
                 execute_phase(args.action, phase, plan, folder, token, guard)
-            except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+            except (RuntimeError, ValueError, LookupError, TypeError, OSError, subprocess.SubprocessError) as error:
                 if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
                     revert_failed_a(plan, folder, repo, token, guard,
                                     phase == 'verify-public-a' and plan.get('workerBeforePublicA') is True)
