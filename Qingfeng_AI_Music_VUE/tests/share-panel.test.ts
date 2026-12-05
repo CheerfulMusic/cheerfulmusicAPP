@@ -422,14 +422,14 @@ describe('share panel state and poster lifecycle', () => {
     expect(document.querySelector('#share-video-composer.share-video-compact')).not.toBeNull()
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
-    button('分享视频').click()
+    button('分享有声封面').click()
     expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.any(File)] })
     const file = share.mock.calls[0]![0].files[0]
     expect(file.name).toMatch(/\.mp4$/)
     expect(file.type).toBe('video/mp4')
     expect(file.size).toBe(blob.size)
     await flush()
-    button('分享视频').click()
+    button('分享有声封面').click()
     expect(share.mock.lastCall![0].files[0]).toBe(file)
     expect(mocks.createVideo).toHaveBeenCalledTimes(1)
   })
@@ -441,19 +441,19 @@ describe('share panel state and poster lifecycle', () => {
     mocks.get.mockResolvedValueOnce(active()).mockResolvedValueOnce(active('B'.repeat(43), '第二首'))
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     const props = mount(); await flush()
-    expect(button('分享视频').disabled).toBe(true)
+    expect(button('分享有声封面').disabled).toBe(true)
     props.asset = { ...props.asset, id: 'audio-b' }
     await flush()
     expect(transfers[0]!.signal.aborted).toBe(true)
     expect(mocks.createVideo).toHaveBeenLastCalledWith('work-a', 'audio-b', 0, false, cardImage)
-    expect(button('分享视频').disabled).toBe(true)
+    expect(button('分享有声封面').disabled).toBe(true)
     for (const item of [...transfers].reverse()) {
       item.finish(new Response('mp4', { headers: { 'content-type': 'video/mp4' } }))
     }
     await flush()
     expect(share).not.toHaveBeenCalled()
-    expect(button('分享视频').disabled).toBe(false)
-    button('分享视频').click()
+    expect(button('分享有声封面').disabled).toBe(false)
+    button('分享有声封面').click()
     expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.objectContaining({ name: '第二首-music-video.mp4' })] })
   })
   it('prepares video in WeChat without the system share API and offers a download', async () => {
@@ -464,9 +464,10 @@ describe('share panel state and poster lifecycle', () => {
     mount(); await flush()
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
     const composer = document.querySelector('#share-video-composer')!
-    expect(composer.textContent).toContain('此浏览器无法分享视频，请保存后到 YouTube 或 Instagram 上传。')
-    expect(button('分享视频', composer).disabled).toBe(true)
-    expect(button('保存视频', composer)).toBeDefined()
+    expect(composer.textContent).toContain('此浏览器无法分享视频。')
+    expect(composer.textContent).toContain('在 Safari 打开此页')
+    expect(button('分享有声封面', composer).disabled).toBe(true)
+    expect(button('保存视频', composer).disabled).toBe(true)
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
   })
 
@@ -698,14 +699,16 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
   })
 
   it.each(['iPhone', 'Android Chrome/130.0', 'iPhone MicroMessenger/8.0.60', 'X11; Linux x86_64'])(
-    'puts More Options last and keeps the poster action on %s', async userAgent => {
+    'keeps the poster on %s and offers More Options in the desktop grid', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
     const entries = channelGrid().querySelectorAll(':scope > :is(a, button)')
-    expect(entries).toHaveLength(userAgent.startsWith('X11') ? 8 : 6)
+    const desktop = userAgent.startsWith('X11')
+    expect(entries).toHaveLength(desktop ? 8 : 5)
     const more = button(language === 'en' ? 'More Options' : '更多选项', channelGrid())
-    expect(entries[entries.length - 1]).toBe(more)
+    if (desktop) expect(entries[entries.length - 1]).toBe(more)
+    else expect(more).toBeUndefined()
     expect(channelGrid().querySelector('img[src$="/email.svg"]')).toBeNull()
     const downloads = document.querySelectorAll('a[download]')
     const posterLabel = language === 'en' ? 'Download Poster' : '下载海报'
@@ -720,8 +723,10 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
       expect(download.textContent?.trim()).toBe(posterLabel)
       expect(download.getAttribute('href')).toBe('blob:share-card')
     }
-    more.click(); await flush()
-    expect(document.activeElement).toBe(richCard().querySelector('#rich-share-heading'))
+    if (desktop) {
+      more.click(); await flush()
+      expect(document.activeElement).toBe(richCard().querySelector('#rich-share-heading'))
+    }
   })
 
   it.each(['REVOKED', 'EXPIRED'])('hides preview and sharing controls for %s status', async status => {
@@ -918,7 +923,7 @@ describe('share panel system actions', () => {
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     mount(); await flush()
     const composer = document.querySelector('#share-video-composer')!
-    expect(button('Share video', composer).disabled).toBe(true)
+    expect(button('Share music video', composer).disabled).toBe(true)
     expect(composer.textContent).toContain('Save it and upload it in YouTube or Instagram.')
     expect(composer.querySelector('a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
   })
@@ -930,7 +935,7 @@ describe('share panel system actions', () => {
     mocks.shareCard.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    expect(button('Share video')).toBeUndefined()
+    expect(button('Share music video')).toBeUndefined()
     expect(mocks.createVideo).not.toHaveBeenCalled()
     finish(cardImage); await flush()
     expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
@@ -951,9 +956,9 @@ describe('share panel system actions', () => {
 
     mount(); await flush()
     const composer = document.querySelector('#share-video-composer')!
-    const shareButton = button('Share video', composer)
+    const shareButton = button('Share music video', composer)
     expect([...channelGrid().children].map(entry => entry.textContent?.trim())).toEqual([
-      'WeChat', 'WhatsApp', 'Facebook', 'Telegram', 'X', 'More Options',
+      'WeChat', 'WhatsApp', 'Facebook', 'Telegram', 'X',
     ])
     expect(button('Music video')).toBeUndefined()
     expect(shareButton.nextElementSibling?.textContent).toBe('Save video')
@@ -988,7 +993,7 @@ describe('share panel system actions', () => {
     mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
 
     mount(); await flush()
-    button('Share video').click()
+    button('Share music video').click()
     expect(share).toHaveBeenCalledOnce()
     await flush()
     const composer = document.querySelector('#share-video-composer')!
@@ -1004,7 +1009,7 @@ describe('share panel system actions', () => {
     mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
 
     mount(); await flush()
-    const shareButton = button('Share video')
+    const shareButton = button('Share music video')
     expect(shareButton.disabled).toBe(true)
     shareButton.click(); await flush()
     expect(document.querySelector('#share-video-composer a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')

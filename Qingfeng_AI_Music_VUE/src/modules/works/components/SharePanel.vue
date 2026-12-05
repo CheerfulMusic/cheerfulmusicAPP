@@ -780,7 +780,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             {{ t('有声封面') }}
           </button>
         </div>
-        <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
+        <div class="international-share-channels" :class="{ 'mobile-share-channels': mobileVideoShare }"
+          role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
             <button v-if="channel.id === 'instagram' || (channel.id === 'youtube' && platform.kind === 'web')" type="button"
               :class="{ 'share-channel-selected': videoVisible && videoTarget === channel.id }"
@@ -797,7 +798,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
               {{ english ? channel.label : channel.chineseLabel }}
             </a>
           </template>
-          <button type="button" :disabled="sharing" @click="openCardOptions">
+          <button v-if="!mobileVideoShare" type="button" :disabled="sharing" @click="openCardOptions">
             <span class="international-channel-icon international-more-icon">
               <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/></svg>
             </span>
@@ -1001,6 +1002,9 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 .share-video-mode { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .share-video-mode button { border: 1px solid #cbd9ca; border-radius: 999px; padding: 6px 12px; background: #e8f1e5; color: #164b33; font: inherit; font-weight: 650; }
 .share-video-mode button[aria-pressed="true"] { border-color: #117342; background: #117342; color: white; }
+.international-share-channels.mobile-share-channels { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+.mobile-share-channels > a { font-size: clamp(10px, 2.8vw, 13px); overflow-wrap: anywhere; }
+.mobile-share-channels .international-channel-icon { width: clamp(32px, 10vw, 46px); height: auto; aspect-ratio: 1; }
 .international-share-channels .share-channel-selected .international-channel-icon { outline: 2px solid #117342; outline-offset: 3px; }
 .international-share-channels > button:disabled { opacity: .55; cursor: wait; }
 </style>

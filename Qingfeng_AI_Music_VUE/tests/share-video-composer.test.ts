@@ -157,7 +157,7 @@ it.each(['empty', 'html', 'truncated', 'partial', 'expired'])('keeps a %s WeChat
   expect(wrapper.text()).toContain('Safari')
 })
 
-it.each(['shared', 'denied', 'unsupported'])('offers iPhone Photos saving with a Files fallback when sharing is %s', async result => {
+it.each(['shared', 'denied', 'unsupported'])('offers only iPhone Photos saving when sharing is %s', async result => {
   const share = result === 'denied'
     ? vi.fn().mockRejectedValue(new DOMException('Permission denied', 'NotAllowedError'))
     : vi.fn().mockResolvedValue(undefined)
@@ -179,14 +179,16 @@ it.each(['shared', 'denied', 'unsupported'])('offers iPhone Photos saving with a
       files: [expect.objectContaining({ name: 'Song-music-video.mp4', type: 'video/mp4', size: mediaHeader.byteLength })],
     })
     await settle()
-  } else {
-    expect(wrapper.find('button').exists()).toBe(false)
   }
-
-  expect(wrapper.get('a[download]').text()).toBe('下载视频到文件')
-  expect(wrapper.get('a[download]').attributes('href')).toBe('blob:local-video')
-  if (result === 'shared') expect(wrapper.text()).toContain('在系统分享菜单里选择「存储视频」')
-  else expect(wrapper.text()).toContain('在 Safari 打开')
+  expect(wrapper.find('a[download]').exists()).toBe(false)
+  expect(wrapper.text()).not.toContain('下载视频到文件')
+  if (result === 'shared') {
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain('在系统分享菜单里选择「保存视频」')
+  } else {
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('在 Safari 打开')
+  }
 })
 
 it('keeps iPhone WeChat preview audio on the Files flow', async () => {

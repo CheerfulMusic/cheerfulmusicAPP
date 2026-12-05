@@ -13,6 +13,7 @@ const prepareForPhotos = photoMode && typeof navigator.share === 'function' && t
 const photoFile = shallowRef<File>()
 const photoShareData = computed(() => videoShareData(photoFile.value, '', '', true))
 const photoMenuUnavailable = ref(false)
+const photosUnavailable = computed(() => !prepareForPhotos || photoMenuUnavailable.value || (!!photoFile.value && !photoShareData.value))
 const sharing = ref(false)
 let transfer: AbortController | undefined
 
@@ -48,11 +49,8 @@ async function prepare() {
     }
     if (controller.signal.aborted) throw new Error('Media transfer aborted')
     if (transfer !== controller) return
-    const media = prepareForPhotos
-      ? new File([bytes], props.filename, { type: props.type })
-      : new Blob([bytes], { type: props.type })
-    objectUrl.value = URL.createObjectURL(media)
-    if (media instanceof File) photoFile.value = media
+    if (photoMode) photoFile.value = new File([bytes], props.filename, { type: props.type })
+    else objectUrl.value = URL.createObjectURL(new Blob([bytes], { type: props.type }))
   } catch {
     if (transfer === controller) failed.value = true
   } finally {
@@ -81,19 +79,18 @@ onBeforeUnmount(reset)
 
 <template>
   <div class="wechat-media-download">
-    <button v-if="photoShareData && !photoMenuUnavailable" type="button" class="primary" :disabled="sharing" @click="saveToPhotos">
-      {{ t(label) }}
-    </button>
-    <a v-if="objectUrl" :href="objectUrl" :download="filename">
-      {{ photoMode ? t('下载视频到文件') : t('{action}（文件已就绪）', { action: t(label) }) }}
+    <button v-if="photoMode" type="button" :disabled="preparing || sharing || photosUnavailable"
+      @click="photoShareData ? saveToPhotos() : prepare()">{{ t(label) }}</button>
+    <a v-else-if="objectUrl" :href="objectUrl" :download="filename">
+      {{ t('{action}（文件已就绪）', { action: t(label) }) }}
     </a>
     <button v-else type="button" :disabled="preparing" @click="prepare">{{ t(label) }}</button>
     <p v-if="preparing" role="status">{{ t('正在准备下载文件…') }}</p>
     <p v-else-if="failed" role="status">{{ t('文件下载失败。请从微信右上角菜单在 Safari 打开此页后重试。') }}</p>
-    <p v-else-if="photoShareData && !photoMenuUnavailable">{{ t('在系统分享菜单里选择「存储视频」，即可存到相册。') }}</p>
-    <p v-else-if="objectUrl && photoMode" role="status">
-      {{ t('微信无法打开相册保存菜单。可以下载到「文件」，或从微信右上角菜单在 Safari 打开。') }}
+    <p v-else-if="photoMode && photosUnavailable" role="status">
+      {{ t('微信无法打开相册保存菜单。请从微信右上角菜单在 Safari 打开此页。') }}
     </p>
+    <p v-else-if="photoShareData">{{ t('在系统分享菜单里选择「保存视频」，即可存到相册。') }}</p>
     <p v-else-if="objectUrl" role="status">{{ t('文件已准备好。如果微信无法保存，请从右上角菜单在 Safari 打开此页。') }}</p>
   </div>
 </template>

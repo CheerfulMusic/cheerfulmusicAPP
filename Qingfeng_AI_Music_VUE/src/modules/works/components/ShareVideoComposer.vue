@@ -261,7 +261,7 @@ onBeforeUnmount(() => {
       <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>
       <button v-if="generationFailed" type="button" @click="generate">{{ t(pendingJob ? '查看进度' : '重试') }}</button>
       <button v-if="mobileVideoShare" type="button" class="primary mobile-video-share" :disabled="preparingShare || !canSend || sending"
-        aria-describedby="mobile-video-guide" @click="send()">{{ t('分享视频') }}</button>
+        aria-describedby="mobile-video-guide" @click="send()">{{ t('分享有声封面') }}</button>
       <button v-else-if="canSend && !youtubeIntegrated && !insideWechat" type="button" class="primary" :disabled="sending" @click="send()">
         {{ t(target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
@@ -273,7 +273,8 @@ onBeforeUnmount(() => {
       </a>
       <button v-else-if="mobileVideoShare" type="button" class="mobile-video-save" disabled>{{ t('保存视频') }}</button>
       <div v-if="mobileVideoShare" id="mobile-video-guide" class="mobile-video-guide">
-        <p v-if="!preparingShare && videoDownload && !canSend">{{ t('此浏览器无法分享视频，请保存后到 YouTube 或 Instagram 上传。') }}</p>
+        <p v-if="!preparingShare && videoDownload && !canSend">{{ t(insideWechat && ios
+          ? '此浏览器无法分享视频。' : '此浏览器无法分享视频，请保存后到 YouTube 或 Instagram 上传。') }}</p>
         <template v-else>
           <p>{{ t('在手机分享菜单中选择 YouTube 或 Instagram。') }}</p>
           <p v-if="ios">{{ t('找不到应用？横滑应用一栏，点「更多」。') }}</p>
@@ -286,8 +287,10 @@ onBeforeUnmount(() => {
         :href="instagramHref" target="_blank" rel="noopener noreferrer">{{ t('打开 Instagram') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
       <WechatMediaDownload v-if="audioDownload && !desktopUploadHref && insideWechat" :url="audioDownload"
+        :class="{ 'mobile-video-audio': mobileVideoShare }"
         :filename="filename.replace(/-music-video\.mp4$/, '-preview.m4a')" type="audio/mp4" label="保存试听音频" />
-      <a v-else-if="audioDownload && !desktopUploadHref" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
+      <a v-else-if="audioDownload && !desktopUploadHref" :class="{ 'mobile-video-audio': mobileVideoShare }"
+        :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       <button v-if="preview && !mobileVideoShare" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
@@ -314,15 +317,22 @@ onBeforeUnmount(() => {
 .share-video-actions .primary { border-color: #117342; background: #117342; color: white; }
 .share-video-actions button:disabled, .share-video-actions :deep(.wechat-media-download button:disabled) { opacity: .54; cursor: default; }
 .share-video-compact { background: #edf5ec; border-color: #cfdfcf; }
-.share-video-compact .share-video-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px; margin: 0; }
+.share-video-compact .share-video-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .share-video-compact > p[role="status"] { margin: 0 0 8px; }
-.share-video-compact .share-video-actions > :not(.mobile-video-share, .mobile-video-save) { grid-column: 1 / -1; }
-.share-video-compact .mobile-video-share, .share-video-compact .mobile-video-save:is(a, button),
-.share-video-compact .mobile-video-save :deep(:is(button, a):first-child) {
-  display: block; width: 100%; box-sizing: border-box; min-height: 44px; text-align: center; align-content: center;
+.share-video-compact .share-video-actions > :not(.mobile-video-share, .mobile-video-save),
+.mobile-video-save :deep(> p) { grid-column: 1 / -1; }
+.mobile-video-save.wechat-media-download { display: contents; }
+.share-video-compact :is(.mobile-video-share, .mobile-video-save:is(a, button)),
+.share-video-compact .mobile-video-save :deep(> :is(button, a)) {
+  display: grid; place-content: center; min-height: 44px; text-align: center; font-size: .94rem;
 }
-.share-video-compact .mobile-video-save :deep(.primary) { border-color: #cdd8ca; background: white; color: #184b35; }
-.share-video-compact .mobile-video-save :deep(a + p), .mobile-video-guide p { font-size: .85rem; }
-.mobile-video-guide p { margin: 0; }
+.mobile-video-save :deep(> p), .mobile-video-audio :deep(> p), .mobile-video-guide p {
+  margin: 0; color: #535a52; font-size: .85rem; line-height: 1.45;
+}
 .mobile-video-guide p + p { margin-top: 4px; }
+.mobile-video-audio.wechat-media-download { border-top: 1px solid #cfdfcf; padding-top: 8px; }
+.mobile-video-audio :deep(> p) { margin-top: 6px; }
+.mobile-video-audio :deep(> :is(button, a)), .share-video-actions > a.mobile-video-audio {
+  font-size: .88rem;
+}
 </style>
