@@ -103,7 +103,7 @@ function channelHref(channel: (typeof channelRoutes.value)[number]) {
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
 const cardShareData = computed(() => {
-  if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
+  if (mobileVideoShare || !hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
   return availableSongCardShare(shareCard.value.image, song.value.title, payload)
 })

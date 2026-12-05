@@ -270,7 +270,7 @@ onBeforeUnmount(() => {
         {{ t(target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
       <WechatMediaDownload v-if="videoDownload && insideWechat" :class="{ 'mobile-video-save': mobileVideoShare }" :url="videoDownload" :filename="filename"
-        type="video/mp4" label="保存视频" />
+        type="video/mp4" label="保存视频" inside-wechat />
       <button v-else-if="iosPhotoSave" type="button" class="mobile-video-save" :disabled="preparingShare || !canSend || sending"
         :aria-describedby="videoDownload && !preparingShare ? 'mobile-video-photos-note' : undefined" @click="saveToPhotos">{{ t('保存视频') }}</button>
       <a v-else-if="videoDownload" :class="{ primary: !canSend && !mobileVideoShare, 'mobile-video-save': mobileVideoShare }"
@@ -296,7 +296,7 @@ onBeforeUnmount(() => {
         :href="instagramHref" target="_blank" rel="noopener noreferrer">{{ t('打开 Instagram') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
       <div v-if="audioDownload && !desktopUploadHref" class="share-video-audio">
-        <WechatMediaDownload v-if="insideWechat" :url="audioDownload"
+        <WechatMediaDownload v-if="insideWechat || (mobileVideoShare && ios)" :url="audioDownload" :inside-wechat="insideWechat"
           :filename="filename.replace(/-music-video\.mp4$/, '-preview.m4a')" type="audio/mp4" label="保存试听音频" />
         <a v-else :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       </div>

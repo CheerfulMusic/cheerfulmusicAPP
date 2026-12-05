@@ -4,7 +4,7 @@ import { t } from '../../../shared/i18n/index'
 import { shareInternationalCard } from '../model/international-song-sharing'
 import { videoShareData } from '../model/song-share-video'
 
-const props = defineProps<{ url: string; filename: string; type: 'video/mp4' | 'audio/mp4'; label: string }>()
+const props = defineProps<{ url: string; filename: string; type: 'video/mp4' | 'audio/mp4'; label: string; insideWechat: boolean }>()
 const objectUrl = ref('')
 const preparing = ref(false)
 const failed = ref(false)
@@ -86,12 +86,16 @@ onBeforeUnmount(reset)
     </a>
     <button v-else type="button" :disabled="preparing" @click="prepare">{{ t(label) }}</button>
     <p v-if="preparing" role="status">{{ t('正在准备下载文件…') }}</p>
-    <p v-else-if="failed" role="status">{{ t('文件下载失败。请从微信右上角菜单在 Safari 打开此页后重试。') }}</p>
+    <p v-else-if="failed" role="status">{{ t(insideWechat
+      ? '文件下载失败。请从微信右上角菜单在 Safari 打开此页后重试。'
+      : '文件下载失败，请重试。') }}</p>
     <p v-else-if="photoMode && photosUnavailable" role="status">
       {{ t('微信无法打开相册保存菜单。请从微信右上角菜单在 Safari 打开此页。') }}
     </p>
     <p v-else-if="photoShareData">{{ t('在系统分享菜单里选择「保存视频」，即可存到相册。') }}</p>
-    <p v-else-if="objectUrl" role="status">{{ t('文件已准备好。如果微信无法保存，请从右上角菜单在 Safari 打开此页。') }}</p>
+    <p v-else-if="objectUrl" role="status">{{ t(insideWechat
+      ? '文件已准备好。如果微信无法保存，请从右上角菜单在 Safari 打开此页。'
+      : '文件已准备好。点击上方按钮保存到「文件」。') }}</p>
   </div>
 </template>
 

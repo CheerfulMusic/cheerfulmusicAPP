@@ -108,9 +108,10 @@ it('renders the full song from its start for YouTube without changing the short-
 const mediaHeader = Uint8Array.of(0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 1)
 
 it.each([
-  ['video/mp4', '保存视频', 'Song-music-video.mp4', '/clip/file?download=true'],
-  ['audio/mp4', '保存试听音频', 'Song-preview.m4a', '/clip/file?audio=true&download=true'],
-])('validates an authenticated %s response before offering a WeChat download', async (type, label, filename, url) => {
+  { type: 'video/mp4', label: '保存视频', filename: 'Song-music-video.mp4', url: '/clip/file?download=true', insideWechat: true },
+  { type: 'audio/mp4', label: '保存试听音频', filename: 'Song-preview.m4a', url: '/clip/file?audio=true&download=true', insideWechat: true },
+  { type: 'audio/mp4', label: '保存试听音频', filename: 'Song-preview.m4a', url: '/clip/file?audio=true&download=true', insideWechat: false },
+])('validates $type before download with insideWechat=$insideWechat', async ({ type, label, filename, url, insideWechat }) => {
   const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, {
     headers: { 'content-type': type, 'content-length': String(mediaHeader.byteLength) },
   }))
@@ -119,7 +120,7 @@ it.each([
   const createUrl = vi.spyOn(URL, 'createObjectURL')
   const revokeUrl = vi.spyOn(URL, 'revokeObjectURL')
   api.create.mockResolvedValue({ id: 'job', state: 'READY' })
-  wrapper = mount(ShareVideoComposer, { props: { ...props, insideWechat: true, mobileVideoShare: true } })
+  wrapper = mount(ShareVideoComposer, { props: { ...props, insideWechat, mobileVideoShare: true, ios: true } })
   await settle()
 
   expect(wrapper.find('a[download]').exists()).toBe(false)
@@ -128,7 +129,7 @@ it.each([
   expect(fetch).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: 'same-origin', redirect: 'error' }))
   expect(createUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ size: mediaHeader.byteLength, type }))
   expect(wrapper.get('a[download="' + filename + '"]').attributes('href')).toBe('blob:local-video')
-  expect(wrapper.text()).toContain('如果微信无法保存')
+  expect(wrapper.text()).toContain(insideWechat ? '如果微信无法保存' : '点击上方按钮保存到「文件」')
   wrapper.unmount()
   wrapper = undefined
   expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:local-video')
@@ -165,7 +166,7 @@ it.each(['shared', 'denied', 'unsupported'])('offers only iPhone Photos saving w
   const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, { headers: { 'content-type': 'video/mp4' } }))
   vi.stubGlobal('fetch', fetch)
   wrapper = mount(WechatMediaDownload, {
-    props: { type: 'video/mp4', url: '/clip/file?download=true', filename: 'Song-music-video.mp4', label: '保存视频' },
+    props: { type: 'video/mp4', url: '/clip/file?download=true', filename: 'Song-music-video.mp4', label: '保存视频', insideWechat: true },
   })
 
   expect(wrapper.get('button').attributes('disabled')).toBeDefined()
@@ -197,7 +198,7 @@ it('keeps iPhone WeChat preview audio on the Files flow', async () => {
   const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, { headers: { 'content-type': 'audio/mp4' } }))
   vi.stubGlobal('fetch', fetch)
   wrapper = mount(WechatMediaDownload, {
-    props: { type: 'audio/mp4', url: '/clip/file?audio=true&download=true', filename: 'Song-preview.m4a', label: '保存试听音频' },
+    props: { type: 'audio/mp4', url: '/clip/file?audio=true&download=true', filename: 'Song-preview.m4a', label: '保存试听音频', insideWechat: true },
   })
   await settle()
   expect(fetch).not.toHaveBeenCalled()

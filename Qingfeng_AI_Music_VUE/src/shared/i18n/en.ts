@@ -1814,6 +1814,8 @@ export const english: Record<string, string> = {
   '在系统分享菜单里选择「保存视频」，即可存到相册。': 'Choose Save Video in the system share menu to save to Photos.',
   '微信无法打开相册保存菜单。请从微信右上角菜单在 Safari 打开此页。': 'WeChat cannot open the Photos save menu. Open this page in Safari from the WeChat menu.',
   '文件下载失败。请从微信右上角菜单在 Safari 打开此页后重试。': 'Could not download the file. Open this page in Safari from the WeChat menu and try again.',
+  '文件下载失败，请重试。': 'Could not download the file. Try again.',
+  '文件已准备好。点击上方按钮保存到「文件」。': 'The file is ready. Tap the button above to save it to Files.',
   '文件已准备好。如果微信无法保存，请从右上角菜单在 Safari 打开此页。': 'File ready. If WeChat cannot save it, open this page in Safari from the WeChat menu.',
   '把想说的话，写进歌里。': 'Put your heart into words.',
   '手动歌词': 'Your own lyrics',

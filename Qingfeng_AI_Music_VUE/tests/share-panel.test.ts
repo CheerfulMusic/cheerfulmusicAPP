@@ -967,6 +967,8 @@ describe('share panel system actions', () => {
       'WeChat', 'WhatsApp', 'Facebook', 'Telegram', 'X',
     ])
     expect(button('Music video')).toBeUndefined()
+    expect(button('Share card', richCard())).toBeUndefined()
+    expect(richCard().querySelector('.international-card-primary')?.textContent).toBe('Download Poster')
     expect(shareButton.nextElementSibling?.textContent).toBe('Save video')
     expect(composer.querySelector('#mobile-video-guide')?.textContent).toContain('Choose YouTube or Instagram in your phone’s share menu.')
     expect(composer.textContent?.includes('Swipe across the apps and tap More.')).toBe(userAgent.includes('iPhone'))
@@ -979,9 +981,9 @@ describe('share panel system actions', () => {
     finishRender({ id: 'rendered-clip', state: 'READY' }); await flush()
     if (userAgent.includes('Safari')) {
       expect(button('Save video', composer).disabled).toBe(true)
-      const audio = composer.querySelector('.share-video-audio a[download]')
-      expect(audio?.getAttribute('href')).toBe('/fake-video.mp4?audio=true&download=true')
-      expect(audio?.textContent).toBe('Save preview audio')
+      const audio = composer.querySelector('.share-video-audio')!
+      expect(button('Save preview audio', audio)).toBeDefined()
+      expect(audio.querySelector('a[download]')).toBeNull()
     }
     expect(shareButton.disabled).toBe(true)
     shareButton.click()
