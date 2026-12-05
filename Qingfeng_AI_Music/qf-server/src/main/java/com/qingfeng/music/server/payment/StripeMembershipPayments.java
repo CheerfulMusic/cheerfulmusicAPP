@@ -74,6 +74,7 @@ final class StripeMembershipPayments {
                     initial.refundMinor(), initial.refundReviewMinor(), initial.disputeStatus(), initial.unfunded(), initial.reviewRequired(),
                     json.writeValueAsString(initial.evidence()));
             if (initial.unfunded()) periods.setStripePaymentUnfunded(payment.owner(), payment.invoice(), true);
+            scheduleRefundedCancellation(payment,initial);
         });
     }
 
@@ -83,6 +84,7 @@ final class StripeMembershipPayments {
             lockOwner(p);
             var current = find(p.intent());
             check(current != null && current.payment().equals(p));
+            scheduleRefundedCancellation(p,snapshot);
             if (current.matches(snapshot)) return;
             // If another reader committed a different observation while the provider GETs ran, reread the provider.
             if (current.revision() != expected.revision()) throw new IllegalStateException("Membership financial state changed during provider read");
@@ -95,6 +97,15 @@ final class StripeMembershipPayments {
             if (current.unfunded() != snapshot.unfunded())
                 periods.setStripePaymentUnfunded(p.owner(), p.invoice(), snapshot.unfunded());
         });
+    }
+
+    private void scheduleRefundedCancellation(Payment payment,Snapshot snapshot) {
+        if(snapshot.unfunded() && !snapshot.reviewRequired() && snapshot.refundReviewMinor()==0
+            && snapshot.refundMinor()==payment.amount() && "none".equals(snapshot.disputeStatus()))
+            db.update("""
+                UPDATE stripe_membership_checkout SET next_check=LEAST(next_check,TIMESTAMPADD(MINUTE,1,CURRENT_TIMESTAMP))
+                WHERE owner_id=? AND active_owner=? AND cancel_at_end=TRUE
+                """,payment.owner(),payment.owner());
     }
 
     private void lockOwner(Payment payment) {

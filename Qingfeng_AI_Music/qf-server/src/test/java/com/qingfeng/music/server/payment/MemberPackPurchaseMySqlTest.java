@@ -32,6 +32,41 @@ import static org.mockito.Mockito.*;
 @EnabledIfEnvironmentVariable(named="QF_QUICK_MYSQL_TEST_PORT", matches="57346")
 class MemberPackPurchaseMySqlTest {
     @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void refundReturnAndReplacementUseCurrentReadsDespiteAnEarlierSnapshot(boolean fundsReturnFirst) {
+        initialize("86");
+        var periods=ledger.membershipPeriods();
+        var start=Instant.ofEpochSecond(clock.get()).minusSeconds(60);
+        var period=new Period("refund-original","stripe-original","basic",start,start.plusSeconds(86400),100,990,"USD");
+        var payment=new StripeMembershipFunds.Payment(period.invoice(),buyer.id(),"cus_original","pi_original","ch_original",990);
+        var store=new StripeMembershipPayments(db,tx,periods,account,"sandbox");
+        var funded=StripeMembershipFunds.Snapshot.funded();
+        store.recordInvoice(period,payment,funded,false);
+        var evidence=new StripeMembershipFunds.Evidence(Map.of("re_original",990L),Map.of(),Set.of("re_original"),Map.of(),"",null,Map.of(),Map.of());
+        store.recordFinancial(store.find(payment.intent()),new StripeMembershipFunds.Snapshot(990,0,"none",true,false,false,evidence));
+        var replacement=new Period("replacement","stripe-new","basic",start.plusSeconds(30),period.end().plusSeconds(30),100,990,"USD");
+        var worker=Executors.newSingleThreadExecutor();
+        try {
+            tx.executeWithoutResult(status->{
+                assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment WHERE invoice_ref=?",Long.class,period.invoice()));
+                try {
+                    worker.submit(()->{
+                        if(fundsReturnFirst)store.recordFinancial(store.find(payment.intent()),funded);
+                        else periods.open(buyer.id(),replacement);
+                    }).get(10,TimeUnit.SECONDS);
+                } catch(Exception failure) {throw new RuntimeException(failure);}
+                if(fundsReturnFirst) {
+                    assertTrue(periods.nextNonOverlappingStart(buyer.id()).isPresent());
+                    assertThrows(IllegalStateException.class,()->periods.open(buyer.id(),replacement));
+                } else assertThrows(IllegalStateException.class,()->store.recordFinancial(store.find(payment.intent()),funded));
+                status.setRollbackOnly();
+            });
+        } finally {worker.shutdownNow();}
+        assertEquals(100,ledger.balance(buyer.id()));
+        assertEquals(!fundsReturnFirst,db.queryForObject("SELECT unfunded FROM stripe_membership_payment WHERE invoice_ref=?",Boolean.class,period.invoice()));
+        assertEquals(fundsReturnFirst?period.invoice():replacement.invoice(),periods.active(buyer.id()).orElseThrow().invoice());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
     void cancelledPaypalPurchasesAndRefundRecoverySurviveMySqlMigrationAndMixedLegacyCollations(boolean mixedCollations) {
         initialize("85");
         if(mixedCollations)db.execute("ALTER TABLE paypal_membership_checkout MODIFY id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL");
