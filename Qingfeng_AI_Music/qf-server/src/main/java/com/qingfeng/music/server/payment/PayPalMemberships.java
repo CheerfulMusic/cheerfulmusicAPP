@@ -32,7 +32,7 @@ final class PayPalMemberships {
         && MembershipChannelReservations.installed(db,"paypal_membership_payment"); }
     private MembershipCreditPeriods periods() { return ((JdbcFencedCreditsLedger)ledger).membershipPeriods(); }
     private PayPalMembershipFunds funds() {return new PayPalMembershipFunds(db,tx,payments.gateway(),periods(),merchant(),environment());}
-    private PayPalCheckoutLifecycle lifecycle() {return new PayPalCheckoutLifecycle(db,tx,payments.gateway(),merchant(),environment());}
+    private PayPalCheckoutLifecycle lifecycle() {return new PayPalCheckoutLifecycle(db,tx,payments::gateway,merchant(),environment());}
     private String merchant() { return env.getProperty("qingfeng.paypal.merchant-id",""); }
     private String environment() { return env.getProperty("qingfeng.paypal.environment","sandbox"); }
     private String scope() { return "paypal:"+merchant()+":"+environment()+":"; }

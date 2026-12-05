@@ -5,6 +5,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -16,10 +17,10 @@ final class PayPalCheckoutLifecycle {
         boolean cancelled() {return "CANCELLED".equals(phase);}
         boolean activating() {return "ACTIVATING".equals(phase);}
     }
-    private final JdbcTemplate db; private final TransactionTemplate tx; private final PayPalCheckoutGateway gateway;
+    private final JdbcTemplate db; private final TransactionTemplate tx; private final Supplier<PayPalCheckoutGateway> gatewaySupplier;
     private final String merchant,environment;
-    PayPalCheckoutLifecycle(JdbcTemplate db,TransactionTemplate tx,PayPalCheckoutGateway gateway,String merchant,String environment) {
-        this.db=db;this.tx=tx;this.gateway=gateway;this.merchant=merchant;this.environment=environment;
+    PayPalCheckoutLifecycle(JdbcTemplate db,TransactionTemplate tx,Supplier<PayPalCheckoutGateway> gatewaySupplier,String merchant,String environment) {
+        this.db=db;this.tx=tx;this.gatewaySupplier=gatewaySupplier;this.merchant=merchant;this.environment=environment;
     }
     boolean installed() {return MembershipChannelReservations.installed(db,"paypal_checkout_lifecycle")
         && MembershipChannelReservations.installed(db,"paypal_checkout_refund");}
@@ -106,6 +107,7 @@ final class PayPalCheckoutLifecycle {
         if(Set.of("REFUNDED","REVIEW").contains(state)||((Timestamp)row.get("next_check")).toInstant().isAfter(Instant.now()))return;
         require(control((String)row.get("attempt_id"),owner).cancelled());
         // A native v1 sale is not a v2 capture. Never send its ID to the v2 refund API.
+        var gateway=gatewaySupplier.get();
         var original=gateway.membershipSale(sale);verifySale(row,original);
         if("refunded".equals(text(original,"state"))) {finish(row,"REFUNDED",null);return;}
         if(row.get("refund_id")!=null) {observeRefund(row,gateway.membershipRefund((String)row.get("refund_id")));return;}
@@ -132,7 +134,7 @@ final class PayPalCheckoutLifecycle {
         if(!installed())return false;
         var found=refund(sale);if(found.isEmpty())return false;
         var row=found.get(0);require(subscription==null||subscription.isBlank()||subscription.equals(row.get("subscription_id")));
-        var original=gateway.membershipSale(sale);verifySale(row,original);
+        var original=gatewaySupplier.get().membershipSale(sale);verifySale(row,original);
         require("refunded".equals(text(original,"state")));
         finish(row,"REFUNDED",null);return true;
     }
