@@ -7,11 +7,14 @@
       "mappingDeclarations": [
         "@PostMapping(\"/api/app/paypal/membership/checkout\")",
         "@PostMapping(\"/api/app/paypal/membership/checkout/{id}/cancel\")",
+        "@PostMapping(\"/api/app/paypal/membership/checkout/{id}/refresh\")",
+        "@PostMapping(\"/api/app/paypal/membership/checkout/{id}/resume\")",
+        "@PostMapping(\"/api/app/paypal/membership/checkout/{id}/complete\")",
         "@PostMapping(\"/api/app/paypal/membership/stop-renewal\")"
       ],
       "mode": "native+protocol",
       "flows": [
-        "authenticated direct PayPal subscription approval, verified cancellation and stopping future billing"
+        "authenticated direct PayPal subscription approval and server-controlled completion; owner-scoped cancellation of unfinished purchases, durable native refund recovery for late payments, read-only refresh and stopping future billing while retaining paid benefits"
       ]
     },
     {

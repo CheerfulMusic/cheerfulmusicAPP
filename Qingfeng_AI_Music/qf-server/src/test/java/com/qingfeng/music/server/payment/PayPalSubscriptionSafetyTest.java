@@ -74,6 +74,8 @@ class PayPalSubscriptionSafetyTest {
     }
     @Test void confirmedUnpaidCancellationEventuallyReleasesReservationAndNeverCreatesBenefits() {
         var f=fixture(true);f.service.create(f.owner,"basic-annual");
+        // Provider-confirmed closure, not an impossible cancellation of APPROVAL_PENDING.
+        f.state="CANCELLED";
         doThrow(new IllegalStateException("financial reads offline")).when(f.gateway).membershipTransactions(anyString(),any(),any());
         f.service.stop(f.owner);assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM paypal_membership_checkout WHERE active_owner IS NOT NULL",Integer.class));
         doAnswer(i->f.transactions(i.getArgument(1),i.getArgument(2))).when(f.gateway).membershipTransactions(anyString(),any(),any());
@@ -98,6 +100,7 @@ class PayPalSubscriptionSafetyTest {
     @Test void incompleteClosedHistoryKeepsReservationUntilAllWindowsAreChecked() {
         var f=fixture(true);f.anchor=Instant.now().minus(100,ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         f.next=f.anchor.atZone(java.time.ZoneOffset.UTC).plusYears(1).toInstant();f.service.create(f.owner,"basic-annual");
+        f.state="CANCELLED";
         f.service.stop(f.owner);
         assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM paypal_membership_checkout WHERE active_owner IS NOT NULL",Integer.class));
         for(int i=0;i<4;i++)settle(f);

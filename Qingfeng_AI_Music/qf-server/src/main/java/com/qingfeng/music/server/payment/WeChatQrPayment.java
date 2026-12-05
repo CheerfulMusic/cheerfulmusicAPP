@@ -7,11 +7,15 @@ record WeChatQrPayment(String id, State state, String qrData) {
     enum State { OPEN, PROCESSING, PAID, CLOSED, FAILED }
 
     static WeChatQrPayment verify(JsonNode intent, String boundId, String reference, long minor, String currency, boolean live) {
+        return verify(intent,boundId,reference,minor,currency,live,"distribution_wechat_qr");
+    }
+
+    static WeChatQrPayment verify(JsonNode intent, String boundId, String reference, long minor, String currency, boolean live,String metadataKey) {
         String id = intent.path("id").asString("");
         var methods = intent.path("payment_method_types");
         if (!"payment_intent".equals(intent.path("object").asString("")) || !id.matches("pi_[a-zA-Z0-9_]{1,124}")
                 || boundId != null && !boundId.equals(id)
-                || !reference.equals(intent.path("metadata").path("distribution_wechat_qr").asString(""))
+                || !reference.equals(intent.path("metadata").path(metadataKey).asString(""))
                 || !intent.path("livemode").isBoolean() || live != intent.path("livemode").asBoolean()
                 || !intent.path("amount").isIntegralNumber() || minor != intent.path("amount").asLong()
                 || !currency.equalsIgnoreCase(intent.path("currency").asString(""))

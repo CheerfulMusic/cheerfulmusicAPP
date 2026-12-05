@@ -1,33 +1,41 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { requestJson } from '../../../shared/http/api-client'
 interface Bill { id: string; kind: string; plan: string; amountMinor: number; credits: number; currency: string; state: string; startsAt: string | null; endsAt: string | null; createdAt: string; refundMinor: number }
+const props = defineProps<{ excludeWeChat?: boolean; filter?: string; refreshToken?: number }>()
 const en = computed(() => locale.value === 'en')
 const items = ref<Bill[]>([]), page = ref(0), more = ref(false), busy = ref(false), error = ref(false)
 const names: Record<string, [string,string]> = {
-  SUBSCRIPTION:['会员订阅','Subscription'], RENEWAL:['会员续费','Renewal'], UPGRADE:['会员升级','Upgrade'],
+  SUBSCRIPTION:['会员订阅','Subscription'], RENEWAL:['会员续费','Renewal'], UPGRADE:['会员升级','Upgrade'], REFUND:['取消购买退款','Cancelled purchase refund'],
   basic:['基础','Basic'], standard:['创作','Standard'], premium:['进阶','Premium'],
   'basic-annual':['基础年付','Basic Annual'], 'standard-annual':['创作年付','Standard Annual'], 'premium-annual':['进阶年付','Premium Annual'],
   PAID:['已付款','Paid'], PENDING:['待付款','Pending'], CREATING:['结果待确认','Checking'], MANUAL:['待人工核对','Under review'],
   PROCESSING:['付款核对中','Verifying payment'], past_due:['续费待付款','Renewal payment due'], unpaid:['续费未付','Renewal unpaid'],
   CLOSED:['已关闭','Closed'], REFUNDED:['资金已撤回','Payment withdrawn'], PARTIAL_REFUND:['部分退款','Partially refunded'], REVIEW:['资金待核对','Payment under review'],
+  REFUND_PENDING:['原路退款处理中','Refund in progress'],
   active:['付款核对中','Checking payment'], open:['待付款','Pending'], creating:['结果待确认','Checking'], canceled:['已取消','Cancelled'], expired:['已过期','Expired'],
   CANCELLED:['已取消','Cancelled'], EXPIRED:['已过期','Expired'], APPROVAL_PENDING:['待授权','Awaiting approval'], APPROVED:['正在核对付款','Checking payment'],
 }
 const label = (key: string) => names[key]?.[en.value ? 1 : 0] ?? (en.value ? 'Checking' : '核对中')
 const time = (value: string | null) => value ? new Date(value).toLocaleString(en.value ? 'en-US' : 'zh-CN') : '—'
 const money = (b: Bill, amount = b.amountMinor) => new Intl.NumberFormat(en.value ? 'en-US' : 'zh-CN', {style:'currency',currency:b.currency}).format(amount / 100)
+let epoch = 0
 async function load(next = page.value) {
-  if (busy.value) return
+  const run = ++epoch
   busy.value = true; error.value = false
   try {
-    const result = await requestJson<{items: Bill[]; hasMore: boolean}>(`app/membership/bills?page=${next}`)
+    const suffix = props.excludeWeChat ? `&excludeWeChat=true&filter=${encodeURIComponent(props.filter ?? 'all')}` : ''
+    const result = await requestJson<{items: Bill[]; hasMore: boolean}>(`app/membership/bills?page=${next}${suffix}`)
+    if(run !== epoch) return
     items.value = result.items; more.value = result.hasMore; page.value = next
-  } catch { error.value = true }
-  finally { busy.value = false }
+  } catch { if(run === epoch) error.value = true }
+  finally { if(run === epoch) busy.value = false }
 }
 onMounted(() => load(0))
+watch(() => [props.filter, props.excludeWeChat], () => { void load(0) })
+watch(() => props.refreshToken, () => { void load(page.value) })
+onUnmounted(() => { ++epoch })
 </script>
 <template>
   <section class="membership-bills" :aria-label="en ? 'Membership bills' : '会员账单'">

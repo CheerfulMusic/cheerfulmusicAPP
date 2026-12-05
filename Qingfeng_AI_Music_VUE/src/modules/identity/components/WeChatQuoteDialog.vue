@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch, onUnmounted } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { currentCreatorId, requestJson } from '../../../shared/http/api-client'
 import { trustedCheckoutUrl } from '../model/order-history'
 
 export interface WeChatSelection { kind: 'MONTH' | 'UPGRADE' | 'TOPUP'; plan?: string; packageId?: string; periodRef?: string }
 interface Quote { quoteId: string; kind: string; usdMinor: number; cnyMinor: number; credits: number; exchangeRate: number; rateAt: string; expiresAt: string; startsAt?: string; endsAt?: string }
+export interface WeChatPayment { orderId: string; status?: import('../model/order-history').OrderStatus; checkoutUrl?: string; wechatQrData?: string; qrExpiresAt?: string; amount?: number }
 const emit = defineEmits<{ refresh: [] }>()
 const en = computed(() => locale.value === 'en')
 const dialog = ref<HTMLDialogElement>()
@@ -13,6 +14,9 @@ const opened = ref(false)
 const quote = ref<Quote>()
 const busy = ref(false)
 const error = ref('')
+const payment = ref<WeChatPayment>()
+const qrImage = ref('')
+const message = ref('')
 let quoteOwner = ''
 let run = 0
 async function open(selection: WeChatSelection) {
@@ -20,7 +24,7 @@ async function open(selection: WeChatSelection) {
   const attempt = ++run
   quoteOwner = currentCreatorId()
   if (!quoteOwner) return
-  quote.value = undefined; error.value = ''; busy.value = true; opened.value = true
+  quote.value = undefined; payment.value = undefined; qrImage.value = ''; message.value = ''; error.value = ''; busy.value = true; opened.value = true
   await nextTick(); dialog.value?.showModal()
   try {
     const response = await requestJson<Quote>('app/wechat/quote', 'POST', selection, 30000)
@@ -37,9 +41,10 @@ async function pay() {
   if (quoteOwner !== currentCreatorId()) { quote.value = undefined; error.value = en.value ? 'Account changed. Reopen the quote.' : '账号已变更，请重新打开报价。'; return }
   busy.value = true
   try {
-    const result = await requestJson<{checkoutUrl?: string; status?: string}>('app/wechat/checkout', 'POST', {quoteId: quote.value.quoteId}, 30000)
+    const result = await requestJson<WeChatPayment>('app/wechat/checkout', 'POST', {quoteId: quote.value.quoteId}, 30000)
     if (quoteOwner !== currentCreatorId()) throw new Error('Account changed')
     if(result.status==='PAID') { dialog.value?.close();emit('refresh');return }
+    if(result.orderId && !result.checkoutUrl) { await showPayment(result); return }
     if(!result.checkoutUrl)throw new Error('Checkout not ready')
     window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe'))
   } catch {
@@ -48,11 +53,54 @@ async function pay() {
     emit('refresh')
   } finally { busy.value = false }
 }
-defineExpose({ open })
+async function showPayment(result: WeChatPayment) {
+  if (!currentCreatorId()) return
+  const owner = currentCreatorId(), attempt = ++run
+  if (!opened.value) {
+    quote.value = undefined; quoteOwner = owner; opened.value = true
+    await nextTick(); dialog.value?.showModal()
+  }
+  if (quoteOwner !== owner) throw new Error('Account changed')
+  payment.value = result; qrImage.value = ''; error.value = ''; message.value = ''
+  if (result.wechatQrData) {
+    if (result.status !== 'PENDING' || result.wechatQrData.length > 2048 || !result.qrExpiresAt || Date.parse(result.qrExpiresAt) <= Date.now())
+      throw new Error('Invalid or expired payment code')
+    const { default: QRCode } = await import('qrcode')
+    const image = await QRCode.toDataURL(result.wechatQrData, { width: 288, margin: 4, errorCorrectionLevel: 'M' })
+    if (attempt !== run || owner !== currentCreatorId() || !opened.value) return
+    qrImage.value = image
+  } else message.value = en.value ? 'Payment is being checked. Do not pay again.' : '付款正在核对，请勿重复付款。'
+}
+async function checkPayment() {
+  if (!payment.value || busy.value) return
+  if (quoteOwner !== currentCreatorId()) { qrImage.value = ''; error.value = en.value ? 'Account changed. Reopen this order.' : '账号已变更，请重新打开订单。'; return }
+  busy.value = true; error.value = ''
+  try {
+    const result = await requestJson<WeChatPayment>(`app/stripe/orders/${encodeURIComponent(payment.value.orderId)}`)
+    if (quoteOwner !== currentCreatorId() || result.orderId !== payment.value.orderId) throw new Error('Order changed')
+    if (['PAID','CANCELLED','FAILED'].includes(result.status ?? '')) {
+      qrImage.value = ''; payment.value = result; emit('refresh')
+      message.value = result.status === 'PAID' ? (en.value ? 'Payment confirmed.' : '付款已确认。')
+        : (en.value ? 'This payment is closed. Refresh before placing a new order.' : '该支付已关闭，请刷新状态后再下单。')
+    } else if (payment.value.qrExpiresAt && Date.parse(payment.value.qrExpiresAt) <= Date.now()) {
+      qrImage.value = ''; message.value = en.value ? 'The code expired. Check the original order before paying again.' : '二维码已过期，请先核对原订单，勿重复付款。'
+    } else message.value = en.value ? 'Payment has not been confirmed yet. Do not pay again.' : '暂未确认付款，请勿重复付款。'
+  } catch { error.value = en.value ? 'Unable to check payment. Retry on this order.' : '暂时无法核对，请在原订单重试。' }
+  finally { busy.value = false }
+}
+function closed() { opened.value=false; qrImage.value=''; payment.value=undefined; ++run }
+watch(() => opened.value ? currentCreatorId() : '', owner => { if (opened.value && owner !== quoteOwner) { dialog.value?.close(); closed() } })
+const expiryTimer = window.setInterval(() => {
+  if (qrImage.value && payment.value?.qrExpiresAt && Date.parse(payment.value.qrExpiresAt) <= Date.now()) {
+    qrImage.value = ''; message.value = en.value ? 'The code expired. Check the original order before paying again.' : '二维码已过期，请先核对原订单，勿重复付款。'
+  }
+}, 5000)
+onUnmounted(() => { window.clearInterval(expiryTimer); ++run })
+defineExpose({ open, showPayment })
 </script>
 
 <template>
-  <dialog v-if="opened" ref="dialog" class="wechat-quote" :aria-label="en ? 'Confirm WeChat payment' : '确认微信付款'" @cancel.prevent="!busy && dialog?.close()" @close="opened=false">
+  <dialog v-if="opened" ref="dialog" class="wechat-quote" :aria-label="en ? 'Confirm WeChat payment' : '确认微信付款'" @cancel.prevent="!busy && dialog?.close()" @close="closed">
     <h2>{{ en ? 'Pay with WeChat' : '微信支付' }}</h2>
     <p v-if="busy && !quote" role="status">{{ en ? 'Preparing your CNY quote…' : '正在获取人民币报价…' }}</p>
     <template v-if="quote">
@@ -67,10 +115,17 @@ defineExpose({ open })
       <p>{{ en ? 'Unused credits expire with their paid membership period and do not roll over. The CNY payment amount is fixed for this order.' : '积分仅限所属付费周期内使用，到期清零，不结转。本订单人民币付款金额固定。' }}</p>
       <small>{{ en ? 'Pay by ' : '订单付款截止：' }}{{ new Date(quote.expiresAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}</small>
     </template>
+    <figure v-if="qrImage" class="recharge-wechat-qr">
+      <img :src="qrImage" width="288" height="288" :alt="en ? 'WeChat Pay QR code for this order' : '本订单的微信支付二维码'">
+      <figcaption>{{ en ? 'Scan with WeChat to pay. No billing form is required. On the same phone, open this order on another screen and scan it.' : '请用微信扫一扫付款，无需填写银行卡或账单信息。同一手机操作时，可在另一块屏幕打开此订单后扫码。' }}</figcaption>
+    </figure>
+    <p v-if="payment" class="quote-order-id">{{ en ? 'Order' : '订单号' }}：{{ payment.orderId }}<span v-if="!quote && payment.amount"> · ¥{{ payment.amount.toFixed(2) }}</span></p>
+    <p v-if="message" role="status">{{ message }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="quote-actions">
       <button type="button" :disabled="busy" @click="dialog?.close()">{{ en ? 'Close' : '关闭' }}</button>
-      <button v-if="quote" type="button" class="quote-pay" :disabled="busy" @click="pay">{{ en ? 'Pay ' : '微信支付 ' }}¥{{ (quote.cnyMinor / 100).toFixed(2) }}</button>
+      <button v-if="payment" type="button" class="quote-pay" :disabled="busy" @click="checkPayment">{{ en ? 'Check payment' : '我已付款，核对结果' }}</button>
+      <button v-else-if="quote" type="button" class="quote-pay" :disabled="busy" @click="pay">{{ en ? 'Pay ' : '微信支付 ' }}¥{{ (quote.cnyMinor / 100).toFixed(2) }}</button>
     </div>
   </dialog>
 </template>
@@ -78,4 +133,5 @@ defineExpose({ open })
 <style scoped>
 .wechat-quote{width:min(520px,calc(100vw - 36px));border:1px solid #eadfdb;border-radius:22px;padding:28px;color:#2c2522;max-height:85vh;overflow:auto;box-sizing:border-box}
 .wechat-quote::backdrop{background:#251d1866}.wechat-quote h2{margin-top:0}.wechat-quote p{line-height:1.65}.quote-usd,.quote-cny{display:flex;justify-content:space-between;align-items:center;gap:12px}.quote-cny strong{font-size:30px;color:#23894b}.wechat-quote a{color:#71625b}.wechat-quote small{color:#776b65}.quote-actions{display:flex;justify-content:flex-end;gap:12px;margin-top:24px}.quote-actions button{padding:11px 18px;border:1px solid #d9cdc6;border-radius:12px;background:white;cursor:pointer}.quote-actions .quote-pay{background:#23894b;border-color:#23894b;color:white}.quote-actions button:disabled{opacity:.55;cursor:wait}
+.recharge-wechat-qr{margin:20px 0;text-align:center}.recharge-wechat-qr img{max-width:100%;height:auto}.recharge-wechat-qr figcaption{font-size:13px;line-height:1.7;color:#71625b}.quote-order-id{overflow-wrap:anywhere;font-size:12px}
 </style>

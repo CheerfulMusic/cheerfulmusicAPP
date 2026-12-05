@@ -35,11 +35,13 @@ it('retains recharge without leaking an old balance after sign-out or a failed r
   } finally {page.unmount()}
 })
 
-it('keeps the full balance accessible even when a narrow screen truncates the number',async()=>{
+it('shows the complete English balance with a separate unit and recharge action',async()=>{
   setLocale('en')
   const {page}=await setup(true,123456789)
   try {
     expect(page.text()).toContain('Top up'); expect(page.text()).toContain('credits')
+    expect(page.get('.mobile-credit-balance strong').text()).toBe('123456789')
+    expect(page.get('.mobile-credit-balance > span').text()).toBe('credits')
     expect(page.attributes('aria-label')).toContain('123456789')
     expect(page.attributes('title')).toContain('123456789')
   } finally {page.unmount()}

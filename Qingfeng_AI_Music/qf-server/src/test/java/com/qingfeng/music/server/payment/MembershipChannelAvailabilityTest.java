@@ -48,4 +48,12 @@ class MembershipChannelAvailabilityTest {
         assertEquals(true,result.get("available"));assertEquals(true,result.get("annualAvailable"));
         assertEquals(List.of(Map.of("id","card","enabled",true),Map.of("id","apple_pay","enabled",true),Map.of("id","paypal","enabled",false)),result.get("annualPaymentMethods"));
     }
+    @Test void aPendingPaypalOrderDoesNotHideStripePricingChecks() {
+        var readiness=Map.of("ready",false,"needsCheck",true,"reason","PRICING_UNCONFIRMED");
+        when(stripe.status(owner,true)).thenReturn(Map.of("available",false,"annualAvailable",false,"pricing",readiness,"annualPricing",readiness));
+        when(paypal.status(owner)).thenReturn(Map.of("available",true,"status","cancel_requested","pendingCheckoutId","old"));
+        var result=controller.membership(owner);
+        assertEquals("paypal",result.get("provider"));assertEquals("old",result.get("pendingCheckoutId"));
+        assertEquals(readiness,result.get("pricing"));assertEquals(readiness,result.get("annualPricing"));
+    }
 }

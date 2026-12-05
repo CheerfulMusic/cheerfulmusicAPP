@@ -10,6 +10,7 @@ import { orderAmount } from '../src/modules/identity/model/order-history'
 
 vi.mock('../src/shared/http/api-client',()=>({requestJson:vi.fn(),currentCreatorId:vi.fn(()=> 'a')}))
 const request=vi.mocked(requestJson)
+vi.mock('qrcode',()=>({default:{toDataURL:vi.fn(async()=> 'data:image/png;base64,cXJjb2Rl')}}))
 const flush=async()=>{for(let i=0;i<5;i++){await Promise.resolve();await nextTick()}}
 const quote={quoteId:'quote-a',kind:'MONTH',usdMinor:990,cnyMinor:7128,credits:100,exchangeRate:7.2,
   rateSource:'https://www.exchangerate-api.com',rateAt:'2026-12-04T00:00:00Z',expiresAt:'2099-01-01T00:00:00Z'}
@@ -68,4 +69,27 @@ it('validates the real HTTP quote contract and keeps both order currencies',()=>
   expect(validResponse('app/wechat/quote','POST',{...quote,cnyMinor:-1},200)).toBe(false)
   expect(validResponse('app/wechat/quote','POST',{...quote,exchangeRate:'7.2'},200)).toBe(false)
   expect(orderAmount({orderId:'a',provider:'stripe',status:'PAID',amount:71.28,currency:'CNY',originalUsdMinor:990})).toBe('CNY ¥71.28 (US$9.90)')
+})
+
+it('displays the original order QR code without a hosted billing form and checks real payment status',async()=>{
+  request.mockResolvedValueOnce(quote).mockResolvedValueOnce({orderId:'order-a',status:'PENDING',credits:100,
+    wechatQrData:'weixin://fixture/order-a',qrExpiresAt:'2099-01-01T00:00:00Z'})
+    .mockResolvedValueOnce({orderId:'order-a',status:'PAID',credits:100})
+  const refreshed=vi.fn(),root=document.createElement('div'),app=createApp(WeChatQuoteDialog,{onRefresh:refreshed})
+  const vm=app.mount(root) as unknown as {open:(s:unknown)=>Promise<void>}
+  await vm.open({kind:'MONTH',plan:'basic'});await flush()
+  root.querySelector<HTMLButtonElement>('.quote-pay')!.click();await flush();await flush()
+  expect(root.querySelector('.recharge-wechat-qr img')?.getAttribute('src')).toContain('data:image/png')
+  expect(root.textContent).toContain('order-a');expect(root.querySelector('input')).toBeNull()
+  root.querySelector<HTMLButtonElement>('.quote-pay')!.click();await flush()
+  expect(request).toHaveBeenLastCalledWith('app/stripe/orders/order-a')
+  expect(root.querySelector('.recharge-wechat-qr')).toBeNull();expect(root.textContent).toContain('付款已确认')
+  expect(refreshed).toHaveBeenCalledOnce();app.unmount()
+})
+
+it('accepts only bounded native QR responses in the checkout HTTP contract',()=>{
+  const order={orderId:'a',status:'PENDING',credits:100,wechatQrData:'weixin://fixture',qrExpiresAt:'2099-01-01T00:00:00Z'}
+  expect(validResponse('app/wechat/checkout','POST',order,200)).toBe(true)
+  expect(validResponse('app/wechat/checkout','POST',{...order,wechatQrData:'a'.repeat(2049)},200)).toBe(false)
+  expect(validResponse('app/wechat/checkout','POST',{...order,status:'CANCELLED'},200)).toBe(false)
 })
