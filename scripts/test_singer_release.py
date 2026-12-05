@@ -69,6 +69,31 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertEqual((extended[-1]['version'], extended[-1]['checksum']), ('87', -214470926))
         self.assertEqual(release_gate.us_history_digest(extended), '20a368d98874e3d6a0f798c1522fe49acfce914cf349cf98bd48563818533738')
 
+    def test_registered_v87_accepts_only_the_known_application_and_exact_v86_prefix(self):
+        jar, artifact = self.packaged_migrations(87)
+        full = release_gate.us_release_history(jar, artifact, first_version=1)
+        prefix = full[:-1]
+        plan = {'writerGuardMode': 'registered-v87', 'observedSchemaVersion': '87'}
+        old = dict(zip(('sourceCommit', 'jarSha256'), singer.US_V86_ROLLBACK))
+        verify = singer.registered_rollback_requires_h5_proof
+        self.assertFalse(verify(plan, old, full, full))
+        self.assertTrue(verify(plan, old, prefix, full))
+        altered_prefix = [dict(prefix[0], checksum=1), *prefix[1:]]
+        for arguments in (
+            ({**plan, 'writerGuardMode':'transition'}, old, prefix, full),
+            ({**plan, 'observedSchemaVersion':'86'}, old, prefix, full),
+            (plan, {**old, 'sourceCommit':self.sha}, prefix, full),
+            (plan, {**old, 'jarSha256':'a'*64}, prefix, full),
+            (plan, old, prefix[:-1], full),
+            (plan, old, altered_prefix, full),
+            (plan, old, altered_prefix, [*altered_prefix, full[-1]]),
+            (plan, old, prefix, [*prefix, dict(full[-1], checksum=1)]),
+            (plan, old, prefix, [*prefix, dict(full[-1], script='V87__unknown.sql')]),
+            (plan, old, prefix, [*full, dict(full[-1], version='88')]),
+        ):
+            with self.subTest(plan=arguments[0], previous=arguments[1], history=arguments[3][-1]), self.assertRaises(ValueError):
+                verify(*arguments)
+
     def test_v87_transition_separates_old_baseline_tested_guard_migration_and_rollback(self):
         old_hash, new_hash = '8'*64, '7'*64
         guard = {**singer.V87_GUARD, 'targetVersion':'87','windowStartVersion':'86',
@@ -187,6 +212,31 @@ class ReleaseStepsTest(unittest.TestCase):
         check()
         for change in ({'rollbackCommit':'0'*40}, {'schemaVersion':'84'}, {'retainedRows':{**rows,'orders':{'rows':0}}},
                        {'rollbackBalance':16}, {'completedOrderCreditLink':{}}, {'savedAudio':{}}, {'contractSha256':'9'*64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
+
+        # Repeat on the registered V87 schema with the known V86 rollback application.
+        old_commit, old_jar = singer.US_V86_ROLLBACK
+        guard.update(**singer.V87_GUARD, targetVersion='87', observedWithReleaseCommit=old_commit,
+                     observedWithJarSha256=old_jar)
+        plan.update(writerGuardMode='registered-v87', observedSchemaVersion='87')
+        role['previousJarSha256'] = old_jar
+        rows['history']['rows'] = 87
+        for table in ('stripe_membership_checkout', 'stripe_membership_receipt_check', 'paypal_membership_checkout',
+                      'paypal_checkout_lifecycle', 'paypal_checkout_refund', 'wechat_h5_payment'):
+            rows[table] = {'rows':1, 'sha256':'2'*64}
+        signed = hashlib.sha256(release_gate.json_bytes(rows)).hexdigest()
+        fields = dict.fromkeys(('order_id', 'merchant', 'environment', 'return_url', 'confirmation_at',
+                                'checkout_url', 'cancel_requested', 'next_check'), '8'*64)
+        stages = {'candidate-v87':200, 'rollback-v87':404, 'resumed-v87':200}
+        proof.update(schemaVersion='87', guardSha256=guard['newGuardSha256'], liveWriterClassSha256=guard['newGuardSha256'],
+                     rollbackCommit=old_commit, rollbackJarSha256=old_jar, beforeRecordsSha256=signed, afterRecordsSha256=signed,
+                     fullyMatchedLiveFlywayRows=87, protectedH5FieldSha256=fields, h5OrderApiByStage=stages, resumedBalance=116)
+        check()
+        for change in ({'protectedH5FieldSha256':None}, {'protectedH5FieldSha256':{}},
+                       {'protectedH5FieldSha256':{**fields, 'merchant':1}}, {'protectedH5FieldSha256':{**fields, 'order_id':'x'}},
+                       {'h5OrderApiByStage':{**stages, 'rollback-v87':200}}, {'resumedBalance':16},
+                       {'fullyMatchedLiveFlywayRows':86}, {'rollbackJarSha256':'b'*64}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check(**change)
 
