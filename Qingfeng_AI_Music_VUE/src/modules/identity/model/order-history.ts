@@ -2,6 +2,18 @@ export type Provider = 'airwallex' | 'paypal' | 'stripe'
 export type OrderStatus = 'CREATING' | 'CREATION_UNKNOWN' | 'PENDING' | 'PAID' | 'CANCELLED' | 'FAILED' | 'UNKNOWN'
 export const isPendingOrder = (status: OrderStatus) => status === 'CREATING' || status === 'CREATION_UNKNOWN' || status === 'PENDING' || status === 'UNKNOWN'
 export type Order = { originalUsdMinor?: number; purchaseKind?: 'MONTH' | 'TOPUP' | 'UPGRADE'; orderId: string; status: OrderStatus; credits?: number; creditsExact?: string; amountExact?: string; createdAt?: string; provider: Provider; amount?: number; currency?: string; packageId?: string; paymentMethod?: 'card' | 'apple_pay' | 'wechat_pay'; paymentReviewRequired?: boolean; cancellationRequested?: boolean; legacyReadOnly?: boolean; topupEndsAt?: string; lateTopupReceipt?: boolean; topupRefundStatus?: 'REVIEW' | 'PARTIAL' | 'REFUNDED' }
+  & { financialState?: 'PAID' | 'REVIEW' | 'REFUNDED' | 'PARTIAL_REFUND'; refundMinor?: number }
+
+export type OrderFilter = 'all' | 'pending' | 'paid' | 'closed' | 'refund'
+export function orderMatchesFilter(order: Order, filter: OrderFilter) {
+  if (filter === 'all') return true
+  const refunded = order.financialState === 'REFUNDED' || order.financialState === 'PARTIAL_REFUND'
+  const review = order.financialState === 'REVIEW' || order.paymentReviewRequired === true
+  if (filter === 'refund') return refunded
+  if (filter === 'pending') return !refunded && (isPendingOrder(order.status) || review)
+  if (filter === 'paid') return order.status === 'PAID' && !refunded && !review
+  return order.status === 'CANCELLED' || order.status === 'FAILED'
+}
 
 export function trustedCheckoutUrl(value: string, provider: Provider): string {
   const url = new URL(value)

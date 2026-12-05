@@ -27,7 +27,8 @@ public class PaymentController {
     @GetMapping("/api/app/payments/orders/{id}")
     public Map<String,Object> order(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String id) { return payments.order(creator, id); }
     @GetMapping("/api/app/payments/orders")
-    public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.orders(creator); }
+    public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal creator,@RequestParam(defaultValue="0") int page) { return payments.orders(creator,page); }
+    public Map<String,Object> orders(CreatorPrincipal creator) { return payments.orders(creator); }
     @PostMapping("/api/public/payments/airwallex/webhook")
     public void webhook(@RequestHeader(value="x-timestamp",required=false) String timestamp,
                         @RequestHeader(value="x-signature",required=false) String signature, @RequestBody byte[] body) {

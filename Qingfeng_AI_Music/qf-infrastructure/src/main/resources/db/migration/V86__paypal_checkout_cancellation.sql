@@ -1,0 +1,40 @@
+CREATE TABLE paypal_checkout_lifecycle (
+  attempt_id VARCHAR(36) PRIMARY KEY,
+  owner_id VARCHAR(36) NOT NULL,
+  merchant VARCHAR(80) NOT NULL,
+  environment VARCHAR(16) NOT NULL,
+  activation_mode VARCHAR(16) NOT NULL,
+  phase VARCHAR(16) NOT NULL DEFAULT 'OPEN',
+  cancelled_at TIMESTAMP(6) NULL,
+  completion_requested BOOLEAN NOT NULL DEFAULT FALSE,
+  activation_started_at TIMESTAMP(6) NULL,
+  revision BIGINT NOT NULL DEFAULT 0,
+  INDEX idx_paypal_checkout_cancel_owner (owner_id,cancelled_at),
+  CHECK (activation_mode IN ('MERCHANT','AUTOMATIC')),
+  CHECK (phase IN ('OPEN','ACTIVATING','CANCELLED'))
+) ENGINE=InnoDB;
+
+CREATE TABLE paypal_checkout_refund (
+  merchant VARCHAR(80) NOT NULL,
+  environment VARCHAR(16) NOT NULL,
+  transaction_id VARCHAR(32) NOT NULL,
+  attempt_id VARCHAR(36) NOT NULL,
+  owner_id VARCHAR(36) NOT NULL,
+  subscription_id VARCHAR(128) NOT NULL,
+  amount_minor INT NOT NULL,
+  paid_at TIMESTAMP(6) NOT NULL,
+  request_id VARCHAR(36) NOT NULL,
+  state VARCHAR(16) NOT NULL DEFAULT 'NEW',
+  refund_id VARCHAR(32) NULL,
+  first_sent_at TIMESTAMP(6) NULL,
+  next_check TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  revision BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (merchant,environment,transaction_id),
+  UNIQUE KEY uq_paypal_checkout_refund_request (request_id),
+  FOREIGN KEY (attempt_id) REFERENCES paypal_checkout_lifecycle(attempt_id),
+  INDEX idx_paypal_checkout_refund_due (state,next_check),
+  INDEX idx_paypal_checkout_refund_owner (owner_id,created_at),
+  CHECK (amount_minor>0),
+  CHECK (state IN ('NEW','SENDING','PENDING','REFUNDED','REVIEW'))
+) ENGINE=InnoDB;

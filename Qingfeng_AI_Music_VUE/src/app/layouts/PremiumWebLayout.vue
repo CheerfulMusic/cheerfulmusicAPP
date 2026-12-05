@@ -415,7 +415,9 @@ onBeforeUnmount(() => {
 @media(max-width:760px) {
   .site-navigation-header { --site-header-height:64px; }
   .site-navigation-header .consumer-header-inner { width:calc(100% - 32px); gap:4px; }
-  .site-navigation-header .consumer-brand :deep(.brand-logo) { --brand-lockup-width:min(31vw,132px); --brand-visible-width:var(--brand-lockup-width); }
+  .site-navigation-header .consumer-brand { flex:0 1 132px; min-width:0; }
+  .site-navigation-header .consumer-brand :deep(.brand-logo) { width:100%; max-width:min(31vw,132px); }
+  .site-navigation-header .consumer-brand :deep(.brand-logo > img) { width:100%; }
   .site-navigation-header .consumer-header-actions { gap:4px; margin-inline-start:auto; }
   .site-navigation-header .consumer-my-music,.site-navigation-header .consumer-recharge,.site-navigation-header .consumer-credits { display:none; }
   .site-navigation-header .mobile-menu-toggle { box-sizing:border-box; width:44px; height:44px; min-height:44px; padding:0; justify-content:center; border:1px solid var(--line); border-radius:50%; }
@@ -430,7 +432,7 @@ onBeforeUnmount(() => {
 }
 @media(max-width:360px) {
   .site-navigation-header .consumer-header-inner { width:calc(100% - 24px); }
-  .site-navigation-header .consumer-brand :deep(.brand-logo) { --brand-lockup-width:84px; --brand-visible-width:var(--brand-lockup-width); }
+  .site-navigation-header .consumer-brand :deep(.brand-logo) { max-width:84px; }
 }
 </style>
 

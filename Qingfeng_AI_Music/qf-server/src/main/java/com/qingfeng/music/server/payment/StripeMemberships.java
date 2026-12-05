@@ -42,6 +42,7 @@ final class StripeMemberships {
     private final Map<Boolean,PricingCheck> pricing = new ConcurrentHashMap<>();
     private StripeCheckoutRequests requests() { return new StripeCheckoutRequests(db,gateway); }
     private String lastPendingInvoice = "";
+    private String lastReceiptCheck = "";
 
     StripeMemberships(JdbcTemplate db, TransactionTemplate tx, StripeCheckoutGateway gateway,
                       CreditsLedger ledger, Environment env) {
@@ -209,9 +210,10 @@ final class StripeMemberships {
         view.put("paymentMethods",paymentOptions(options,readiness,false));
         view.put("annualPaymentMethods",paymentOptions(options,annualReadiness,true));
         rows("active_owner=?",owner).stream().findFirst().ifPresent(a->{
-            view.put("plan",a.plan); view.put("status",a.state); view.put("cancelAtEnd",a.stopping);
+            boolean closed=Set.of("canceled","incomplete_expired").contains(a.state);
+            view.put("plan",a.plan); view.put("status",closed?"processing":a.state); view.put("cancelAtEnd",a.stopping||closed);
             view.put("paymentMethod",a.method);
-            view.put("canStop",a.subscription!=null && !a.stopping);
+            view.put("canStop",a.subscription!=null && !a.stopping && !closed);
             if (a.subscription==null && Set.of("creating","open",CANCEL_REQUESTED).contains(a.state))
                 view.put("pendingCheckoutId",a.id);
         });
@@ -734,6 +736,7 @@ final class StripeMemberships {
             reconcileBoundPayments();
         }
         reconcilePendingInvoices(enqueueInvoice);
+        reconcileReceiptChecks(enqueueInvoice);
     }
 
     /** Keyset pagination advances past failures so one broken invoice cannot starve financial checks. */
@@ -821,23 +824,53 @@ final class StripeMemberships {
         var page=gateway.membershipInvoices(a.subscription,a.cursor);
         var data=page.path("data");
         check(data.isArray() && page.path("has_more").isBoolean());
-        var membershipPayments = financialTrackingInstalled() ? payments() : null;
+        boolean waiting=false;
+        var unbooked=new LinkedHashSet<String>();
         for (var summary:data) {
             String invoice=str(summary,"id");
-            String scoped=gateway.merchantId()+":"+gateway.environment()+":"+invoice;
-            boolean delivered = membershipPayments == null
-                    ? !db.queryForList("SELECT invoice_ref FROM membership_period WHERE owner_id=? AND invoice_ref=?",a.owner,scoped).isEmpty()
-                    : membershipPayments.hasInvoice(a.owner,scoped);
-            if (!delivered) enqueueInvoice.accept(invoice);
+            check(invoice.matches("in_[A-Za-z0-9_]{1,125}"));
+            if (!invoiceBooked(a,invoice)) {unbooked.add(invoice);waiting=true;}
         }
         boolean more=page.path("has_more").asBoolean();
         if (more) check(data.size()>0);
-        boolean terminal=Set.of("incomplete_expired","canceled").contains(state) && !more;
-        db.update("""
-            UPDATE stripe_membership_checkout SET status=?,cancel_at_end=?,active_owner=?,scan_cursor=?,revision=revision+1,
-              next_check=TIMESTAMPADD(MINUTE,?,CURRENT_TIMESTAMP) WHERE id=? AND revision=?
-            """,state,sub.path("cancel_at_period_end").asBoolean(false),terminal?null:a.owner,
-                more?str(data.get(data.size()-1),"id"):null,more?1:60,a.id,a.revision);
+        boolean closed=Set.of("incomplete_expired","canceled").contains(state);
+        // A newly paid latest invoice may have appeared ahead of an older page's cursor.
+        // Do not release the owner while a verified receipt is merely queued or its read is unknown.
+        if(closed && !more) {
+            String latest=StripeMembershipFunds.ref(sub.path("latest_invoice"));
+            if(!latest.isBlank()) {
+                check(latest.matches("in_[A-Za-z0-9_]{1,125}"));
+                var original=gateway.membershipInvoice(latest);
+                verifyInvoiceIdentity(a,original,latest);
+                if("paid".equals(str(original,"status")) && !invoiceBooked(a,latest)) {
+                    unbooked.add(latest);waiting=true;
+                }
+            }
+        }
+        // Before V85 is installed keep the conservative, restart-safe page fence.
+        // With V85 the outstanding receipts and cursor commit together, independently.
+        boolean tracked=receiptChecksInstalled(),pageHeld=!tracked&&waiting;
+        String nextPageCursor=pageHeld?a.cursor:more?str(data.get(data.size()-1),"id"):null;
+        if(more && !pageHeld)check(nextPageCursor!=null && !nextPageCursor.equals(a.cursor));
+        boolean awaiting=waiting;
+        int delay=waiting||more?1:60;
+        tx.executeWithoutResult(t->{
+            db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,a.owner);
+            long current=db.queryForObject("SELECT revision FROM stripe_membership_checkout WHERE id=? FOR UPDATE",Long.class,a.id);
+            if(current!=a.revision)return;
+            if(tracked) {
+                for(String invoice:unbooked)rememberReceiptCheck(a,invoice);
+                discardBookedReceiptChecks(a);
+            }
+            boolean pending=tracked?hasReceiptChecks(a):awaiting;
+            boolean terminal=closed&&!more&&!pending;
+            check(db.update("""
+                UPDATE stripe_membership_checkout SET status=?,cancel_at_end=?,active_owner=?,scan_cursor=?,revision=revision+1,
+                  next_check=TIMESTAMPADD(MINUTE,?,CURRENT_TIMESTAMP) WHERE id=? AND revision=?
+                """,state,sub.path("cancel_at_period_end").asBoolean(false),terminal?null:a.owner,nextPageCursor,
+                pending||more?1:delay,a.id,a.revision)==1);
+        });
+        for(String invoice:unbooked)enqueueInvoice.accept(invoice);
         if(invoiceHistoryInstalled())try {
             String latest=StripeMembershipFunds.ref(sub.path("latest_invoice"));
             if(latest.startsWith("in_"))rememberInvoice(a,gateway.membershipInvoice(latest));
@@ -855,6 +888,78 @@ final class StripeMemberships {
 
     private boolean invoiceHistoryInstalled(){return MembershipChannelReservations.installed(db,"stripe_membership_invoice");}
 
+    private boolean receiptChecksInstalled(){return MembershipChannelReservations.installed(db,"stripe_membership_receipt_check");}
+
+    /** Caller holds owner -> checkout; only authenticated paid-invoice pointers are stored. */
+    private void rememberReceiptCheck(Attempt a,String invoice) {
+        var known=db.queryForList("SELECT owner_id,attempt_id FROM stripe_membership_receipt_check WHERE merchant=? AND environment=? AND invoice_id=?",gateway.merchantId(),gateway.environment(),invoice);
+        if(known.isEmpty())db.update("INSERT INTO stripe_membership_receipt_check(merchant,environment,invoice_id,attempt_id,owner_id) VALUES(?,?,?,?,?)",gateway.merchantId(),gateway.environment(),invoice,a.id,a.owner);
+        else check(a.owner.equals(known.get(0).get("owner_id"))&&a.id.equals(known.get(0).get("attempt_id")));
+    }
+
+    private boolean hasReceiptChecks(Attempt a) {
+        return db.queryForObject("SELECT COUNT(*) FROM stripe_membership_receipt_check WHERE merchant=? AND environment=? AND attempt_id=? AND owner_id=?",Long.class,gateway.merchantId(),gateway.environment(),a.id,a.owner)>0;
+    }
+
+    private void discardBookedReceiptChecks(Attempt a) {
+        String table="stripe_membership_receipt_check";
+        String invoice="CONCAT("+table+".merchant,':',"+table+".environment,':',"+table+".invoice_id)";
+        boolean mysql=Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)c->
+            Set.of("MySQL","MariaDB").contains(c.getMetaData().getDatabaseProductName())));
+        java.util.function.BiFunction<String,String,String> same=(left,right)->mysql
+            ?"("+left+" COLLATE utf8mb4_bin)=("+right+" COLLATE utf8mb4_bin)":left+"="+right;
+        var args=new ArrayList<Object>(List.of(gateway.merchantId(),gateway.environment(),a.id,a.owner));
+        // Binary comparison preserves native IDs across old/new collations; scoped constants retain their indexes.
+        String monthly;
+        if(financialTrackingInstalled()) {
+            args.addAll(List.of(gateway.merchantId(),gateway.environment(),a.owner));
+            monthly="EXISTS(SELECT 1 FROM stripe_membership_payment f WHERE f.merchant=? AND f.environment=? AND f.owner_id=? AND "+same.apply("f.invoice_ref",invoice)+")";
+        } else {
+            args.add(a.owner);
+            monthly="EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=? AND "+same.apply("p.invoice_ref",invoice)+")";
+        }
+        String upgrade=MembershipChannelReservations.installed(db,"stripe_membership_upgrade")
+            ?" OR EXISTS(SELECT 1 FROM stripe_membership_upgrade u WHERE u.merchant=? AND u.environment=? AND u.owner_id=? AND u.attempt_id=? AND "+same.apply("u.invoice_id",table+".invoice_id")+" AND u.state='PAID')":"";
+        if(!upgrade.isEmpty())args.addAll(List.of(gateway.merchantId(),gateway.environment(),a.owner,a.id));
+        db.update("DELETE FROM "+table+" WHERE merchant=? AND environment=? AND attempt_id=? AND owner_id=? AND ("+monthly+upgrade+")",args.toArray());
+    }
+
+    /** Keyset progress survives a poison receipt; the table survives a worker restart. */
+    private void reconcileReceiptChecks(java.util.function.Consumer<String> enqueueInvoice) {
+        if(!receiptChecksInstalled())return;
+        var checks=db.queryForList("SELECT invoice_id,attempt_id,owner_id FROM stripe_membership_receipt_check WHERE merchant=? AND environment=? AND invoice_id>? ORDER BY invoice_id LIMIT 10",gateway.merchantId(),gateway.environment(),lastReceiptCheck);
+        for(var row:checks) {
+            String invoice=(String)row.get("invoice_id");lastReceiptCheck=invoice;
+            try {
+                var a=rows("id=?",row.get("attempt_id")).stream().findFirst().orElseThrow();
+                check(a.owner.equals(row.get("owner_id")));
+                if(invoiceBooked(a,invoice))tx.executeWithoutResult(t->{
+                    db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,a.owner);
+                    discardBookedReceiptChecks(a);
+                });
+                else enqueueInvoice.accept(invoice);
+            }catch(RuntimeException pending){log.warn("Membership receipt awaiting reconciliation for {}",invoice);}
+        }
+        if(checks.size()<10)lastReceiptCheck="";
+    }
+
+    private boolean invoiceBooked(Attempt a,String invoice) {
+        String scoped=gateway.merchantId()+":"+gateway.environment()+":"+invoice;
+        boolean monthly=financialTrackingInstalled()?payments().hasInvoice(a.owner,scoped)
+            :!db.queryForList("SELECT invoice_ref FROM membership_period WHERE owner_id=? AND invoice_ref=?",a.owner,scoped).isEmpty();
+        return monthly || MembershipChannelReservations.installed(db,"stripe_membership_upgrade")
+            && !db.queryForList("SELECT id FROM stripe_membership_upgrade WHERE merchant=? AND environment=? AND owner_id=? AND attempt_id=? AND invoice_id=? AND state='PAID'",
+                gateway.merchantId(),gateway.environment(),a.owner,a.id,invoice).isEmpty();
+    }
+
+    private void verifyInvoiceIdentity(Attempt a,JsonNode invoice,String id) {
+        var parent=invoice.path("parent").path("subscription_details");
+        check(id.equals(str(invoice,"id")) && a.subscription.equals(str(parent,"subscription")) && a.id.equals(attempt(parent))
+            && a.customer.equals(str(invoice,"customer")) && invoice.path("livemode").isBoolean()
+            && invoice.path("livemode").asBoolean()==gateway.isLive() && "usd".equals(str(invoice,"currency"))
+            && Set.of("open","paid","draft","void","uncollectible").contains(str(invoice,"status")));
+    }
+
     /** Cache authenticated invoice facts for owner-scoped history; this never grants credits. */
     private void rememberInvoice(Attempt a,JsonNode invoice) {
         if(!invoiceHistoryInstalled()||!Set.of("subscription_create","subscription_cycle").contains(str(invoice,"billing_reason")))return;
@@ -863,19 +968,23 @@ final class StripeMemberships {
             &&a.customer.equals(str(invoice,"customer"))&&invoice.path("livemode").isBoolean()&&invoice.path("livemode").asBoolean()==gateway.isLive()
             &&"usd".equals(str(invoice,"currency"))&&Set.of("open","paid","draft","void","uncollectible").contains(state));
         if("draft".equals(state))return;
-        boolean closed=Set.of("void","uncollectible").contains(state);
+        boolean closed="void".equals(state);
         if(closed) {
-            tx.executeWithoutResult(t->{db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,a.owner);
-                db.update("UPDATE stripe_membership_invoice SET state='CLOSED',revision=revision+1,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND invoice_id=? AND owner_id=? AND subscription_id=?",gateway.merchantId(),gateway.environment(),id,a.owner,a.subscription);
-            });return;
+            int updated=tx.execute(t->{db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,a.owner);
+                return db.update("UPDATE stripe_membership_invoice SET state='VOID',revision=revision+1,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND invoice_id=? AND owner_id=? AND subscription_id=?",gateway.merchantId(),gateway.environment(),id,a.owner,a.subscription);
+            });
+            if(updated>0)return;
         }
         Plan plan=invoicedPlan(a,invoice);var line=only(invoice.path("lines"));
         check(line.path("quantity").asInt()==1&&line.path("amount").asLong(-1)==plan.priceMinor()
             &&!line.path("parent").path("subscription_item_details").path("proration").asBoolean());
         long start=line.path("period").path("start").asLong(-1),end=line.path("period").path("end").asLong(-1),created=invoice.path("created").asLong(-1);
-        check(start>=0&&end>start&&created>=0);long amount=membershipInvoiceTotal(invoice,plan.code(),plan.priceMinor());
-        if(MembershipPricing.POLICY.equals(str(parent.path("metadata"),"qf_tax_policy")))check(amount==plan.priceMinor());
-        String next="paid".equals(state)?"PROCESSING":"PENDING";
+        check(start>=0&&end>start&&created>=0);
+        // A void invoice can have zero payable value. This snapshot is history, never a grant.
+        if(closed&&invoice.has("total"))check(invoice.path("total").isIntegralNumber()&&invoice.path("total").asLong(-1)>=0);
+        long amount=closed?(invoice.has("total")?invoice.path("total").asLong():plan.priceMinor()):membershipInvoiceTotal(invoice,plan.code(),plan.priceMinor());
+        if(!closed&&MembershipPricing.POLICY.equals(str(parent.path("metadata"),"qf_tax_policy")))check(amount==plan.priceMinor());
+        String next=closed?"VOID":"paid".equals(state)?"PROCESSING":"PENDING";
         tx.executeWithoutResult(t->{
             db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,a.owner);
             var old=db.queryForList("SELECT owner_id,subscription_id,state FROM stripe_membership_invoice WHERE merchant=? AND environment=? AND invoice_id=?",gateway.merchantId(),gateway.environment(),id);
@@ -883,7 +992,8 @@ final class StripeMemberships {
                 gateway.merchantId(),gateway.environment(),id,a.owner,a.subscription,plan.code(),amount,plan.credits(),"USD",next,java.sql.Timestamp.from(Instant.ofEpochSecond(start)),java.sql.Timestamp.from(Instant.ofEpochSecond(end)),java.sql.Timestamp.from(Instant.ofEpochSecond(created)));
             else {
                 check(a.owner.equals(old.get(0).get("owner_id"))&&a.subscription.equals(old.get(0).get("subscription_id")));
-                if("PENDING".equals(next)&&Set.of("CLOSED","PROCESSING").contains(old.get(0).get("state")))return;
+                if("VOID".equals(old.get(0).get("state"))) {check(!"paid".equals(state));return;}
+                if("PENDING".equals(next)&&"PROCESSING".equals(old.get(0).get("state")))return;
                 db.update("UPDATE stripe_membership_invoice SET plan_code=?,amount_minor=?,monthly_credits=?,state=?,revision=revision+1,checked_at=CURRENT_TIMESTAMP WHERE merchant=? AND environment=? AND invoice_id=?",plan.code(),amount,plan.credits(),next,gateway.merchantId(),gateway.environment(),id);
             }
         });
@@ -891,7 +1001,9 @@ final class StripeMemberships {
 
     private void reconcilePendingInvoices(java.util.function.Consumer<String> enqueueInvoice) {
         if(!invoiceHistoryInstalled())return;
-        var ids=db.queryForList("SELECT f.invoice_id,f.subscription_id FROM stripe_membership_invoice f WHERE f.merchant=? AND f.environment=? AND f.invoice_id>? AND f.state IN ('PENDING','PROCESSING') AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=f.owner_id AND p.invoice_ref=CONCAT(f.merchant,':',f.environment,':',f.invoice_id)) ORDER BY f.invoice_id LIMIT 10",gateway.merchantId(),gateway.environment(),lastPendingInvoice);
+        // Old versions conflated bad debt and void invoices as CLOSED. Reclassify that
+        // bounded history from authenticated reads; confirmed VOID invoices are not polled again.
+        var ids=db.queryForList("SELECT f.invoice_id,f.subscription_id FROM stripe_membership_invoice f WHERE f.merchant=? AND f.environment=? AND f.invoice_id>? AND (f.state IN ('PENDING','PROCESSING') OR f.state='CLOSED' AND f.ends_at>TIMESTAMPADD(DAY,-180,CURRENT_TIMESTAMP)) AND NOT EXISTS(SELECT 1 FROM membership_period p WHERE p.owner_id=f.owner_id AND p.invoice_ref=CONCAT(f.merchant,':',f.environment,':',f.invoice_id)) ORDER BY f.invoice_id LIMIT 10",gateway.merchantId(),gateway.environment(),lastPendingInvoice);
         for(var row:ids) {
             String id=(String)row.get("invoice_id");lastPendingInvoice=id;
             try {

@@ -287,6 +287,15 @@ public final class StripeCheckoutGateway {
         return post("/payment_intents/" + safeId(id) + "/cancel", Map.of(), "distribution-qr-cancel:" + id);
     }
 
+    JsonNode createRechargeWeChatQr(String reference,Map<String,String> snapshot) {
+        verifyNewPurchase("wechat_pay", snapshot.get("currency").toUpperCase(java.util.Locale.ROOT));
+        var fields=new LinkedHashMap<>(snapshot);
+        // These two fields identify the durable local request and its display deadline, not Stripe parameters.
+        if(!reference.equals(fields.remove("client_reference_id")))throw new IllegalStateException("Wallet snapshot identity mismatch");
+        fields.remove("qr_deadline");
+        return post("/payment_intents",fields,"recharge-wechat-qr:"+reference);
+    }
+
     JsonNode createDistributionSession(String orderId, long amountMinor, String currency) {
         return createDistributionAttempt(orderId, DistributionPayments.REFERENCE_PREFIX + orderId,
                 amountMinor, currency, "wechat_pay");

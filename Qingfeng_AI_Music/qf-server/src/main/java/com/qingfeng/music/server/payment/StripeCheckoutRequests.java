@@ -10,7 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Stored in the order reservation transaction, before the first provider POST. */
 final class StripeCheckoutRequests {
-    static final String MEMBERSHIP="MEMBERSHIP", PACK="PACK";
+    static final String MEMBERSHIP="MEMBERSHIP", PACK="PACK", WECHAT_QR="WECHAT_QR";
     private final JdbcTemplate db;
     private final StripeCheckoutGateway gateway;
     private final ObjectMapper json=new ObjectMapper();

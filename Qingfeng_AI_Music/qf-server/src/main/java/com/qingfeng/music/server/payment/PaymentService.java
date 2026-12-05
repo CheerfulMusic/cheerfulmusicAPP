@@ -102,14 +102,18 @@ public class PaymentService {
         });
     }
     public Map<String,Object> orders(CreatorPrincipal creator) {
+        return orders(creator,0);
+    }
+    public Map<String,Object> orders(CreatorPrincipal creator,int page) {
+        int offset=PaymentOrderPages.offset(page);
         var activation=legacyBoundary().activation();
-        var orders=db.query("SELECT id,status,credits,created_at FROM payment_order WHERE creator_id=? AND provider='AIRWALLEX' ORDER BY created_at DESC,id DESC LIMIT 50",
+        var orders=db.query("SELECT id,status,credits,created_at FROM payment_order WHERE creator_id=? AND provider='AIRWALLEX' ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
             (rs,n)->{
                 var view=new HashMap<String,Object>(Map.of("orderId",rs.getString("id"),"status",rs.getString("status"),"credits",rs.getLong("credits"),"createdAt",rs.getTimestamp("created_at").toInstant().toString()));
                 if(activation!=null&&!rs.getTimestamp("created_at").after(activation))view.put("legacyReadOnly",true);
                 return view;
-            },creator.id());
-        return Map.of("orders",orders);
+            },creator.id(),PaymentOrderPages.SIZE+1,offset);
+        return PaymentOrderPages.view(orders);
     }
     public void webhook(String timestamp,String signature,byte[] body) {
         PaymentGateway.Notification notification=gateway.notification(timestamp,signature,body);

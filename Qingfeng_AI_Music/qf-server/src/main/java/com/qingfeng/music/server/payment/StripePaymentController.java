@@ -22,7 +22,12 @@ public class StripePaymentController {
         var paypal=paypalMemberships==null?Map.<String,Object>of():paypalMemberships.status(creator);
         boolean selected=paypal.containsKey("status")||paypal.containsKey("paidUntil");
         var result=new java.util.LinkedHashMap<String,Object>(selected?paypal:stripe);
+        // Stripe purchase readiness is independent of the currently selected subscription provider.
+        for(String key:java.util.List.of("pricing","annualPricing"))
+            if(stripe.containsKey(key))result.put(key,stripe.get(key));
         result.put("provider",selected?"paypal":"stripe");
+        for(String key:java.util.List.of("cancelledPayPalCheckoutId","paypalRefundPending","paypalRefundReview"))
+            if(paypal.containsKey(key))result.put(key,paypal.get(key));
         result.put("available",Boolean.TRUE.equals(stripe.get("available"))||Boolean.TRUE.equals(paypal.get("available")));
         var options=new java.util.ArrayList<Map<String,Object>>();
         Object raw=stripe.get("paymentMethods");
@@ -100,7 +105,7 @@ public class StripePaymentController {
     @PostMapping("/api/app/stripe/membership/checkout/{id}/cancel")
     public Map<String,Object> cancelCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id) {
         boolean cancelled=memberships.cancelCheckout(creator,id);
-        return Map.of("cancelled",cancelled,"membership",memberships.status(creator,payments.membershipSalesAllowed(creator)));
+        return Map.of("cancelled",cancelled,"membership",membership(creator));
     }
 
     @PostMapping("/api/app/stripe/membership/payment-page")
@@ -138,7 +143,8 @@ public class StripePaymentController {
     }
 
     @GetMapping("/api/app/stripe/orders")
-    public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.orders(creator); }
+    public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal creator,@RequestParam(defaultValue="0") int page) { return payments.orders(creator,page); }
+    public Map<String,Object> orders(CreatorPrincipal creator) { return payments.orders(creator); }
 
     @GetMapping("/api/app/stripe/orders/{id}")
     public Map<String,Object> order(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String id) { return payments.order(creator,id); }

@@ -18,6 +18,18 @@ public class PayPalMembershipController {
     public Map<String,Object> cancel(@AuthenticationPrincipal CreatorPrincipal owner,@PathVariable java.util.UUID id) {
         boolean cancelled=service.cancel(owner,id.toString());return Map.of("cancelled",cancelled,"membership",view.membership(owner));
     }
+    @PostMapping("/api/app/paypal/membership/checkout/{id}/refresh")
+    public Map<String,Object> refresh(@AuthenticationPrincipal CreatorPrincipal owner,@PathVariable java.util.UUID id) {
+        service.checkCheckout(owner,id.toString());return view.membership(owner);
+    }
+    @PostMapping("/api/app/paypal/membership/checkout/{id}/resume")
+    public Map<String,String> resume(@AuthenticationPrincipal CreatorPrincipal owner,@PathVariable java.util.UUID id) {
+        return service.resumeCheckout(owner,id.toString());
+    }
+    @PostMapping("/api/app/paypal/membership/checkout/{id}/complete")
+    public Map<String,Object> complete(@AuthenticationPrincipal CreatorPrincipal owner,@PathVariable java.util.UUID id) {
+        service.completeCheckout(owner,id.toString());return view.membership(owner);
+    }
     @PostMapping("/api/app/paypal/membership/stop-renewal")
     public Map<String,Object> stop(@AuthenticationPrincipal CreatorPrincipal owner) {service.stop(owner);return view.membership(owner);}
 }
