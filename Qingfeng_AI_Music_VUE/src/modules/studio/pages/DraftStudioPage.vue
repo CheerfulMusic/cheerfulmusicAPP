@@ -71,6 +71,8 @@ async function viewQuickResult(){
  await router.push({path:`/works/${quickWorkId.value}`,query:{quick:quickFlow.value.id,mode:'quick',language:quickSession.intent.value?.language||language.value}})
 }
 const musicCatalog=ref<MusicCatalog>(),preferences=ref<MusicPreferences>(),musicBaseline=ref(''),musicIssue=ref(''),musicPersisted=ref(false)
+const musicLoading=ref(false),musicFailureDetail=ref('')
+let retryMusicLoad:()=>Promise<void>=async()=>{}
 const songReference=ref<SongReference>(), referenceIssue=ref(false)
 const hasSongReference=computed(()=>!!songReference.value||!!songReferenceId(route.query.reference)&&!route.query.work)
 const customTouched=ref(false)
@@ -194,6 +196,7 @@ async function initialize() {
   if(inflight)try{await inflight}catch{/* 旧作品的本机副本仍保留。 */}
   if(turn!==initSequence)return
   localPending=false;localSaved.value=true;initialized.value=false; error.value=''; notice.value=''; conflict.value=false; ready.value=false;saving.value=false
+  musicIssue.value='';musicFailureDetail.value='';musicLoading.value=false;retryMusicLoad=async()=>{}
   mode.value=referenceId?'custom':creationMode(query.mode);musicCatalog.value=undefined;preferences.value=undefined;musicBaseline.value='';musicPersisted.value=false;customTouched.value=false
   songReference.value=undefined;referenceIssue.value=false
   composing.value=false;photoWork.value=false;language.value=locale.value;restoreTemplate();validationError.value='';existing.value=undefined;recoveredVersion=undefined;recoveredWorkId=undefined;cacheKey='';draftKey=crypto.randomUUID()
@@ -231,31 +234,54 @@ async function initialize() {
       draft.style = '自动推荐'
     }
     if(!id){const previousKey=cacheKey;cacheKey=recoveryKey(currentCreatorId(),'story',draftKey);const target=`draft:${draftKey}`;internalContext=target;internalRoute=true;try{await router.replace({path:'/create',query:{...query,draft:draftKey}})}finally{internalRoute=false;if(internalContext===target)internalContext=undefined};if(turn!==initSequence)return;if(previousKey!==cacheKey&&local)writeRecovery(cacheKey,local)}
-    try{
-      const revisionId=typeof query.returnRevision==='string'?query.returnRevision:undefined
-      const origin=found&&revisionId&&!local?.structure?getRevision(found.id,revisionId).catch(()=>null):null
-      const [catalog,music,sourceRevision,reference]=await Promise.all([
-        loadMusicCatalog(),found?loadMusicSettings(found.id):null,origin,
-        referenceId&&!found&&!songReference.value?loadSongReference(referenceId).catch(()=>null):undefined,
-      ])
-      if(turn!==initSequence)return
-      if(sourceRevision?.templateId)restoreTemplate(normalizeLyricsStructure(sourceRevision))
-      const sourceLanguage=selectedLyricLanguage(sourceRevision?.language)
-      if(!local&&sourceLanguage)language.value=sourceLanguage
-      musicCatalog.value=catalog
-      photoWork.value=!!music?.photoInspiration
-      if(reference&&validMusicPreferences(reference.preferences,catalog)){
-        songReference.value=reference
-        songReferenceApplied=true
-        language.value=reference.language
-        restoreTemplate(reference.structure)
-        draft.style=catalog.groups.find(group=>group.id==='genre')?.options.find(option=>option.id===reference.preferences.choices.genre?.[0])?.zh||'自动推荐'
-      }else if(reference!==undefined)referenceIssue.value=true
-      const initial=music?.direction?.preferences||(!found?songReference.value?.preferences:undefined)||{...legacyPreferences({...draft,id:'',version:0,createdAt:'',updatedAt:''}),...(agentBrief?{}:{freeText:''}),...(draft.style==='自动推荐'?{choices:{genre:[],instruments:[]}}:{})}
-      musicPersisted.value=!!music?.direction;musicBaseline.value=JSON.stringify(initial);preferences.value=initial
-      if(!songReferenceApplied&&local?.preferences&&validMusicPreferences(local.preferences,catalog)&&local.version===existing.value?.version){preferences.value=local.preferences;customTouched.value=JSON.stringify(local.preferences)!==musicBaseline.value}
-      musicIssue.value=''
-    }catch{musicIssue.value='音乐选项暂时无法读取 请刷新后再使用自定义创作'}
+    const revisionId=typeof query.returnRevision==='string'?query.returnRevision:undefined
+    const origin=found&&revisionId&&!local?.structure?getRevision(found.id,revisionId).catch(()=>null):null
+    const referenceRead=referenceId&&!found&&!songReference.value?loadSongReference(referenceId).catch(()=>null):undefined
+    const initialLanguage=language.value,initialStructure=JSON.stringify(structure.value)
+    let catalogRead:Promise<MusicCatalog>|undefined
+    let settingsRead:Promise<Awaited<ReturnType<typeof loadMusicSettings>>|null>|undefined
+    retryMusicLoad=async()=>{
+      if(!alive||turn!==initSequence||musicLoading.value||preferences.value)return
+      musicLoading.value=true;musicIssue.value='';musicFailureDetail.value=''
+      try{
+        const [catalogResult,musicResult]=await Promise.allSettled([
+          catalogRead??=(loadMusicCatalog().then(catalog=>{
+            if(alive&&turn===initSequence)musicCatalog.value=catalog
+            return catalog
+          }).catch(cause=>{catalogRead=undefined;throw cause})),
+          settingsRead??=(found?loadMusicSettings(found.id).catch(cause=>{settingsRead=undefined;throw cause}):Promise.resolve(null)),
+        ])
+        if(!alive||turn!==initSequence)return
+        if(catalogResult.status==='rejected'||musicResult.status==='rejected'){
+          const failure=catalogResult.status==='rejected'?catalogResult.reason:musicResult.status==='rejected'?musicResult.reason:undefined
+          musicIssue.value=catalogResult.status==='rejected'?'音乐选项未能加载，请重试。':'草稿音乐设置未能加载，请重试。'
+          musicFailureDetail.value=failure instanceof Error?failure.message:''
+          return
+        }
+        const catalog=catalogResult.value,music=musicResult.value
+        const [sourceRevision,reference]=await Promise.all([origin,referenceRead])
+        if(!alive||turn!==initSequence)return
+        if(sourceRevision?.templateId&&JSON.stringify(structure.value)===initialStructure)restoreTemplate(normalizeLyricsStructure(sourceRevision))
+        const sourceLanguage=selectedLyricLanguage(sourceRevision?.language)
+        if(!local&&sourceLanguage&&language.value===initialLanguage)language.value=sourceLanguage
+        musicCatalog.value=catalog
+        photoWork.value=!!music?.photoInspiration
+        if(reference&&validMusicPreferences(reference.preferences,catalog)){
+          songReference.value=reference
+          songReferenceApplied=true
+          language.value=reference.language
+          restoreTemplate(reference.structure)
+          draft.style=catalog.groups.find(group=>group.id==='genre')?.options.find(option=>option.id===reference.preferences.choices.genre?.[0])?.zh||'自动推荐'
+        }else if(reference!==undefined)referenceIssue.value=true
+        const initial=music?.direction?.preferences||(!found?songReference.value?.preferences:undefined)||{...legacyPreferences({...draft,id:'',version:0,createdAt:'',updatedAt:''}),...(agentBrief?{}:{freeText:''}),...(draft.style==='自动推荐'?{choices:{genre:[],instruments:[]}}:{})}
+        musicPersisted.value=!!music?.direction;musicBaseline.value=JSON.stringify(initial);preferences.value=initial
+        if(!songReferenceApplied&&local?.preferences&&validMusicPreferences(local.preferences,catalog)&&local.version===existing.value?.version){preferences.value=local.preferences;customTouched.value=JSON.stringify(local.preferences)!==musicBaseline.value}
+        musicIssue.value=''
+      }catch(cause){
+        if(alive&&turn===initSequence){musicIssue.value='音乐设置未能恢复，请重试。';musicFailureDetail.value=cause instanceof Error?cause.message:''}
+      }finally{if(alive&&turn===initSequence)musicLoading.value=false}
+    }
+    await retryMusicLoad()
     if(found&&mode.value==='quick')await quickSession.restore(found.id,found.title)
     if(turn!==initSequence)return
     void getUsage().then(v=>{if(turn===initSequence)allowance.value=v.lyrics}).catch(()=>{})
@@ -477,6 +503,7 @@ async function checkOriginalLyrics() {
 async function continueMaking(startNew=false) {
   if(composing.value || rewriting.value || quickLocked.value || !ready.value || referenceIssue.value)return
   if(pendingLyrics.value&&!startNew){await checkOriginalLyrics();return}
+  if(mode.value==='custom'&&(!musicCatalog.value||!preferences.value||musicLoading.value||musicIssue.value))return
   if(!hasInspiration.value){rejectAnswer('请先写下一点创作灵感。');return}
   const requestedLanguage=selectedLyricLanguage(language.value)
   if(!requestedLanguage){validationError.value=lyricLanguageError;return}
@@ -693,10 +720,13 @@ onBeforeUnmount(()=>{
           </div>
           <p v-if="mode==='quick'" id="inspiration-guidance" class="save-info">{{ t('点击曲风标签添加可编辑的风格描述。') }}</p>
           <CreationMusicChoices v-if="mode==='custom'&&musicCatalog&&preferences" v-model="preferences" :catalog="musicCatalog" :disabled="composing||rewriting||resetting"><template #structure><LyricsTemplatePicker v-model="structure" :disabled="composing||rewriting||resetting||!initialized||quickLocked"/></template></CreationMusicChoices>
-          <p v-if="mode==='custom'&&musicIssue" class="notice error" role="alert">{{ t(musicIssue) }}</p>
+          <div v-if="mode==='custom'&&(musicIssue||musicLoading)" class="notice" :class="{error:musicIssue}" role="status" aria-live="polite">
+            <p>{{ t(musicLoading?'正在读取音乐选项…':musicIssue) }} <span v-if="musicIssue&&musicFailureDetail">{{ t(musicFailureDetail) }}</span></p>
+            <button v-if="musicIssue" type="button" class="text-button" :disabled="musicLoading||composing||rewriting||resetting" @click="retryMusicLoad">{{ t('重试加载音乐设置') }}</button>
+          </div>
           <details v-if="draft.recipient||draft.occasion||draft.message" class="legacy-inspiration-context"><summary>{{ t('已保留的旧版作品信息') }}</summary><p v-if="draft.recipient">{{ t('收件人：') }}{{ draft.recipient }}</p><p v-if="draft.occasion">{{ draft.occasion }}</p><p v-if="draft.message" class="legacy-message">{{ draft.message }}</p></details>
           <CreationActionBar class="creation-action-bar story-action-bar" :note="mode==='quick' && credits && quickCost!==null ? t('歌词 {lyrics} · 音乐 {music}', {lyrics:credits.lyricsNextCost??0,music:credits.musicCost}) : t(mode==='quick'?'AI 自动完成歌词与谱曲 生成后即可试听':'确认歌词后再生成音乐')">
-            <button class="button creation-primary" type="submit" :disabled="!initialized||composing||rewriting||resetting||quickLocked||!ready||conflict||referenceIssue||(mode==='quick'?!quickReady:!customLyricsReady||!musicCatalog)">
+            <button class="button creation-primary" type="submit" :disabled="!initialized||composing||rewriting||resetting||quickLocked||!ready||conflict||referenceIssue||(mode==='quick'?!quickReady:!customLyricsReady||!musicCatalog||!preferences||musicLoading||!!musicIssue)">
               <span class="studio-desktop-label">{{ composing?t(mode==='quick'?'正在开始创作…':'正在编写歌词…'):t(mode==='quick'?'一键生成音乐':'生成歌词') }}</span>
               <span class="studio-mobile-label">{{ composing?t(mode==='quick'?'开始创作…':'编写中…'):t(mode==='quick'?'一键生成音乐':'生成歌词') }}</span>
               <span v-if="!composing" aria-hidden="true">→</span>

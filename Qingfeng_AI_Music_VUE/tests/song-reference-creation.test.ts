@@ -75,6 +75,51 @@ async function open(route: RouteLocationRaw = '/create?mode=quick') {
   return { router, page, mountPage }
 }
 
+it.each(['catalog', 'settings'] as const)('retries failed %s without discarding successful reads or edited story', async failed => {
+  const work = { ...saved, recipient: '', occasion: '', story: '原来的故事', message: '', style: '自动推荐', title: '', vocalGender: 'AUTO' as const }
+  const preferences = { version: 1 as const, recipeId: null, choices: { genre: ['pop'] }, vocalGender: 'AUTO' as const, freeText: '保留原有音乐要求', negativeText: '' }
+  vi.mocked(loadWork).mockResolvedValue(work)
+  vi.mocked(loadMusicSettings).mockResolvedValue({ work, direction: { preferences, style: 'pop', negativeTags: '', summaryZh: '流行', summaryEn: 'Pop', catalogVersion: 1 } })
+  const error = new ApiError('请求超时，请重试', 408)
+  if (failed === 'catalog') vi.mocked(loadMusicCatalog).mockRejectedValueOnce(error)
+  else vi.mocked(loadMusicSettings).mockRejectedValueOnce(error)
+  const { page } = await open({ path: '/create', query: { work: work.id, mode: 'custom' } })
+  try {
+    expect(page.text()).toContain(failed === 'catalog' ? '音乐选项未能加载' : '草稿音乐设置未能加载')
+    expect(page.text()).toContain('请求超时')
+    expect(page.get<HTMLButtonElement>('.creation-primary').element.disabled).toBe(true)
+    await page.get('#inspiration-input').setValue('失败以后继续写下的故事')
+    await page.get('form').trigger('submit')
+    expect(generateLyrics).not.toHaveBeenCalled()
+    const retry = page.findAll('button').find(button => button.text() === '重试加载音乐设置')!
+    await retry.trigger('click')
+    await flushPromises()
+    expect(page.get<HTMLTextAreaElement>('#inspiration-input').element.value).toBe('失败以后继续写下的故事')
+    expect(page.get<HTMLButtonElement>('.creation-primary').element.disabled).toBe(false)
+    expect(page.text()).not.toContain('未能加载')
+    expect(page.findComponent({ name: 'CreationMusicChoices' }).props('modelValue')).toEqual(preferences)
+    expect(loadMusicCatalog).toHaveBeenCalledTimes(failed === 'catalog' ? 2 : 1)
+    expect(loadMusicSettings).toHaveBeenCalledTimes(failed === 'settings' ? 2 : 1)
+  } finally { page.unmount() }
+})
+
+it('ignores an old settings response after switching to another draft', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof loadMusicSettings>>) => void
+  const work = { ...saved, recipient: '', occasion: '', story: '旧故事', message: '', style: '自动推荐', title: '', vocalGender: 'AUTO' as const }
+  vi.mocked(loadWork).mockResolvedValue(work)
+  vi.mocked(loadMusicSettings).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const { page, router } = await open({ path: '/create', query: { work: work.id, mode: 'custom' } })
+  try {
+    await router.push('/create?mode=custom')
+    await flushPromises()
+    await page.get('#inspiration-input').setValue('新草稿的故事')
+    finish({ work, direction: null })
+    await flushPromises()
+    expect(page.get<HTMLTextAreaElement>('#inspiration-input').element.value).toBe('新草稿的故事')
+    expect(page.get<HTMLButtonElement>('.creation-primary').element.disabled).toBe(false)
+  } finally { page.unmount() }
+})
+
 it.each([
   { name: 'a summit draft with no genre', style: '', composing: false, expectedStyle: '自动推荐' },
   { name: 'visible IME text before compositionend', style: '独立摇滚', composing: true, expectedStyle: '独立摇滚' },
