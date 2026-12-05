@@ -63,6 +63,8 @@ class NativeAuthenticationIntegrationTest {
     private record VenueMigration(String cloudHash,String localHash,String owner) {}
     private static volatile VenueMigration venueMigration;
     private static final AtomicInteger SENT=new AtomicInteger();
+    private static final String CANARY_LEASE_ID="0123456789abcdef0123456789abcdef";
+    private static final String CANARY_LEASE_KEY="qingfeng:login:canary:lease:"+CANARY_LEASE_ID;
     private static final AtomicInteger PROVIDER_REQUESTS=new AtomicInteger(), SMS_DELIVERIES=new AtomicInteger();
     private static volatile boolean EXPERIENCE_UNAVAILABLE;
     private static volatile int BRIDGE_PORT;
@@ -151,7 +153,7 @@ class NativeAuthenticationIntegrationTest {
         LogtoCanary venueCanary(org.springframework.data.redis.core.StringRedisTemplate redis) {
             SharedLoginState state=Boolean.getBoolean("qf.auth.venue.canary.paused")?null
                 :new SharedLoginState(redis,Base64.getEncoder().encodeToString(new byte[32]));
-            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test ",state);
+            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test ",state,CANARY_LEASE_ID);
         }
         @Bean @Primary @ConditionalOnProperty(prefix="qf.auth.venue",name="migration-fixture",havingValue="true")
         LogtoSubjectBridge venueMigrationBridge(){
@@ -210,6 +212,7 @@ class NativeAuthenticationIntegrationTest {
     }
     @Value("${local.server.port}") int port;
     @Autowired IdentityApi identity;
+    @Autowired org.springframework.data.redis.core.StringRedisTemplate fixtureRedis;
     @Autowired org.springframework.beans.factory.ObjectProvider<LogtoAccountRouter> routers;
     @Autowired CreditsLedger credits;
     @Autowired com.qingfeng.music.work.api.WorkApi works;
@@ -585,6 +588,9 @@ class NativeAuthenticationIntegrationTest {
             return;
         }
 
+        fixtureRedis.opsForValue().set(CANARY_LEASE_KEY,"open");
+        venueCode(client,browser,503);
+        fixtureRedis.opsForValue().set(CANARY_LEASE_KEY,"open",java.time.Duration.ofMinutes(2));
         String old="canary-old@example.test";
         USERS.add(old);
         var former=venueBrowser(client,old);
@@ -595,13 +601,25 @@ class NativeAuthenticationIntegrationTest {
         venueCode(client,browser,200);
         try(var peer=venuePeer()){
             assertNotNull(peer,"The canary fixture requires an isolated shared Redis");
-            venueSignIn(((WebServerApplicationContext)peer).getWebServer().getPort(),client,browser,approved);
+            int peerPort=((WebServerApplicationContext)peer).getWebServer().getPort();
+            venueSignIn(peerPort,client,browser,approved);
+            venueProfile(client,browser,approved,browser.creator,19);
+            venueHttp("reject a used canary code",capacitySend(client,browser,"POST",
+                "/api/public/auth/native/email/sign-in",Map.of("email",approved,"code","123456"),null),409);
+
+            int sends=SENT.get();
+            assertTrue(fixtureRedis.delete(CANARY_LEASE_KEY));
+            var retry=venueBrowser(client,approved);
+            venueCode(client,retry,503);
+            venueHttp("pause observed by the second node",capacitySend(peerPort,client,retry,"POST",
+                "/api/public/auth/native/code",Map.of("channel","email","identifier",approved,"purpose","sign-in"),null),503);
+            var unaffected=venueBrowser(client,"legacy-after-pause@example.test");
+            venueCode(client,unaffected,200);
+            venueCheck(client,unaffected,unaffected.identifier,unaffected.creator,19);
+            assertEquals(sends+1,SENT.get());
         }
-        venueProfile(client,browser,approved,browser.creator,19);
         assertFalse(USERS.contains(approved));
         assertTrue(VENUE_LOCAL_USERS.contains(approved));
-        venueHttp("reject a used canary code",capacitySend(client,browser,"POST",
-            "/api/public/auth/native/email/sign-in",Map.of("email",approved,"code","123456"),null),409);
         assertEquals(19,credits.balance(browser.creator));
     }
 

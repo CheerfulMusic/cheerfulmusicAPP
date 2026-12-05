@@ -154,8 +154,8 @@ public class NativeAuthController {
             requireLegacyPhoneBinding(creator);
         }
         if("migration".equals(purpose)&&canary!=null)throw invalid();
-        rate(request,value,true);
         var routing=routingFor(channel,value);
+        rate(request,value,true);
         var route=resolve(routing,channel,value,purpose,creator);
         var client=client(routing,route);var caps=client.capabilities();
         if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();

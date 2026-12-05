@@ -5,6 +5,8 @@ qingfeng.auth.logto.routing.registration-enabled=${LOGTO_ROUTING_REGISTRATION_EN
 qingfeng.auth.logto.routing.canary-mode=${LOGTO_ROUTING_CANARY_MODE:false}
 qingfeng.auth.logto.routing.canary-active=${LOGTO_ROUTING_CANARY_ACTIVE:false}
 qingfeng.auth.logto.routing.canary-emails=${LOGTO_ROUTING_CANARY_EMAILS:}
+# Fresh 32 lowercase hex digits per rollout. No matching expiring Redis marker means paused.
+qingfeng.auth.logto.routing.canary-lease-id=${LOGTO_ROUTING_CANARY_LEASE_ID:}
 # Both APIs use the same private Redis and 32-byte Base64 key, without enabling legacy shared state.
 qingfeng.auth.logto.routing.canary-state-key=${LOGTO_ROUTING_CANARY_STATE_KEY:}
 qingfeng.auth.logto.routing.local-issuer=${LOGTO_ROUTING_LOCAL_ISSUER:}
