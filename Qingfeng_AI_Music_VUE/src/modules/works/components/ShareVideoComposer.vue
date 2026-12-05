@@ -8,6 +8,7 @@ import { copyInternationalShareLink, internationalShareChannels, shareInternatio
 import { chorusStart, preferredShareExcerpt, shareVideoFilename, videoShareData } from '../model/song-share-video'
 import { browserSongVideoType, recordBrowserSongVideo } from '../model/browser-song-share-video'
 import YoutubeUpload from './YoutubeUpload.vue'
+import WechatMediaDownload from './WechatMediaDownload.vue'
 import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
@@ -266,7 +267,9 @@ onBeforeUnmount(() => {
       <button v-if="canSend && !youtubeIntegrated && !insideWechat" type="button" class="primary" :disabled="sending" @click="send()">
         {{ t(youtubeHandoff ? '继续分享到 YouTube' : target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
-      <a v-if="videoDownload" :class="{ primary: !canSend || insideWechat }" :href="videoDownload" :download="filename">
+      <WechatMediaDownload v-if="videoDownload && insideWechat" :url="videoDownload" :filename="filename"
+        type="video/mp4" label="保存视频" />
+      <a v-else-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">
         {{ t(desktopUploadHref ? (target === 'youtube' ? '下载 Shorts 视频' : '下载 Instagram 视频') : '保存视频') }}
       </a>
       <a v-if="videoDownload && desktopUploadHref" :href="desktopUploadHref" target="_blank" rel="noopener noreferrer">
@@ -275,7 +278,9 @@ onBeforeUnmount(() => {
       <a v-else-if="videoDownload && target === 'instagram' && !canSend && instagramHref"
         :href="instagramHref" target="_blank" rel="noopener noreferrer">{{ t('打开 Instagram') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
-      <a v-if="audioDownload && !desktopUploadHref" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
+      <WechatMediaDownload v-if="audioDownload && !desktopUploadHref && insideWechat" :url="audioDownload"
+        :filename="filename.replace(/-music-video\.mp4$/, '-preview.m4a')" type="audio/mp4" label="保存试听音频" />
+      <a v-else-if="audioDownload && !desktopUploadHref" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
       <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
@@ -298,7 +303,7 @@ onBeforeUnmount(() => {
 .share-video-result-info { overflow-wrap: anywhere; }
 .share-video-result-info span { display: block; color: #535a52; margin-top: 4px; }
 .share-video-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
-.share-video-actions :is(button, a) { border: 1px solid #cdd8ca; border-radius: 10px; padding: 8px 11px; background: white; color: #184b35; text-decoration: none; font: inherit; }
+.share-video-actions :is(button, a), .share-video-actions :deep(.wechat-media-download :is(button, a)) { border: 1px solid #cdd8ca; border-radius: 10px; padding: 8px 11px; background: white; color: #184b35; text-decoration: none; font: inherit; }
 .share-video-actions .primary { border-color: #117342; background: #117342; color: white; }
-.share-video-actions button:disabled { opacity: .54; cursor: default; }
+.share-video-actions button:disabled, .share-video-actions :deep(.wechat-media-download button:disabled) { opacity: .54; cursor: default; }
 </style>

@@ -103,3 +103,55 @@ it('renders the full song from its start for YouTube without changing the short-
   expect(wrapper.get('video').attributes('src')).toBe('/clip/file')
   expect(wrapper.text()).toContain('连接 YouTube 频道')
 })
+
+const mediaHeader = Uint8Array.of(0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 1)
+
+it.each([
+  ['video/mp4', '保存视频', 'Song-music-video.mp4', '/clip/file?download=true'],
+  ['audio/mp4', '保存试听音频', 'Song-preview.m4a', '/clip/file?audio=true&download=true'],
+])('validates an authenticated %s response before offering a WeChat download', async (type, label, filename, url) => {
+  const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, {
+    headers: { 'content-type': type, 'content-length': String(mediaHeader.byteLength) },
+  }))
+  vi.stubGlobal('navigator', {})
+  vi.stubGlobal('fetch', fetch)
+  const createUrl = vi.spyOn(URL, 'createObjectURL')
+  const revokeUrl = vi.spyOn(URL, 'revokeObjectURL')
+  api.create.mockResolvedValue({ id: 'job', state: 'READY' })
+  wrapper = mount(ShareVideoComposer, { props: { ...props, insideWechat: true, mobileYoutube: true } })
+  await settle()
+
+  expect(wrapper.find('a[download]').exists()).toBe(false)
+  await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+  await settle()
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: 'same-origin', redirect: 'error' }))
+  expect(createUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ size: mediaHeader.byteLength, type }))
+  expect(wrapper.get('a[download="' + filename + '"]').attributes('href')).toBe('blob:local-video')
+  expect(wrapper.text()).toContain('如果微信无法保存')
+  wrapper.unmount()
+  wrapper = undefined
+  expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:local-video')
+})
+
+it.each(['empty', 'html', 'truncated', 'partial', 'expired'])('keeps a %s WeChat response off the save path', async failure => {
+  const response = new Response(failure === 'empty' ? null : mediaHeader, {
+    status: failure === 'partial' ? 206 : failure === 'expired' ? 401 : 200,
+    headers: {
+      'content-type': failure === 'html' ? 'text/html' : 'audio/mp4',
+      'content-length': String(failure === 'truncated' ? mediaHeader.byteLength + 1 : mediaHeader.byteLength),
+    },
+  })
+  vi.stubGlobal('navigator', {})
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+  const createUrl = vi.spyOn(URL, 'createObjectURL')
+  api.create.mockResolvedValue({ id: 'job', state: 'READY' })
+  wrapper = mount(ShareVideoComposer, { props: { ...props, insideWechat: true } })
+  await settle()
+  await wrapper.findAll('button').find(button => button.text() === '保存试听音频')!.trigger('click')
+  await settle()
+
+  expect(wrapper.find('a[download]').exists()).toBe(false)
+  expect(createUrl).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('文件下载失败')
+  expect(wrapper.text()).toContain('Safari')
+})

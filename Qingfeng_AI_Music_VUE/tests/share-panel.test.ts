@@ -469,7 +469,7 @@ describe('share panel state and poster lifecycle', () => {
     await flush()
     const composer = document.querySelector('#share-video-composer')!
     expect(composer.textContent).toContain('请用手机系统浏览器打开此页面')
-    expect(composer.querySelector('a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    expect(button('保存视频', composer)).toBeDefined()
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
   })
 
@@ -969,7 +969,7 @@ describe('share panel system actions', () => {
     expect(share).toHaveBeenCalledOnce()
     await flush()
     const composer = document.querySelector('#share-video-composer')!
-    expect(composer.querySelector('a.primary[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    expect(button('Save video', composer)).toBeDefined()
     expect(composer.querySelector('[role="status"]')?.textContent).toBe('Save the video and upload it in the destination app.')
   })
 

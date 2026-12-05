@@ -1,0 +1,64 @@
+<script setup lang="ts">
+import { onBeforeUnmount, ref, watch } from 'vue'
+import { t } from '../../../shared/i18n/index'
+
+const props = defineProps<{ url: string; filename: string; type: 'video/mp4' | 'audio/mp4'; label: string }>()
+const objectUrl = ref('')
+const preparing = ref(false)
+const failed = ref(false)
+let transfer: AbortController | undefined
+
+function reset() {
+  transfer?.abort()
+  transfer = undefined
+  if (objectUrl.value) URL.revokeObjectURL(objectUrl.value)
+  objectUrl.value = ''
+  preparing.value = false
+  failed.value = false
+}
+
+async function prepare() {
+  if (preparing.value) return
+  const controller = new AbortController()
+  transfer = controller
+  preparing.value = true
+  failed.value = false
+  const timeout = window.setTimeout(() => controller.abort(), 20_000)
+  try {
+    const response = await fetch(props.url, { credentials: 'same-origin', redirect: 'error', signal: controller.signal })
+    if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0].trim() !== props.type) {
+      throw new Error('Unexpected media response')
+    }
+    const bytes = await response.arrayBuffer()
+    const length = response.headers.get('content-length')
+    if (bytes.byteLength < 12 || new TextDecoder().decode(new Uint8Array(bytes, 4, 4)) !== 'ftyp'
+      || (length !== null && !response.headers.has('content-encoding') && bytes.byteLength !== Number(length))) {
+      throw new Error('Invalid or incomplete media')
+    }
+    if (controller.signal.aborted) throw new Error('Media transfer aborted')
+    if (transfer === controller) objectUrl.value = URL.createObjectURL(new Blob([bytes], { type: props.type }))
+  } catch {
+    if (transfer === controller) failed.value = true
+  } finally {
+    window.clearTimeout(timeout)
+    if (transfer === controller) preparing.value = false
+  }
+}
+
+watch(() => props.url, reset, { flush: 'sync' })
+onBeforeUnmount(reset)
+</script>
+
+<template>
+  <div class="wechat-media-download">
+    <a v-if="objectUrl" :href="objectUrl" :download="filename">{{ t('{action}（文件已就绪）', { action: t(label) }) }}</a>
+    <button v-else type="button" :disabled="preparing" @click="prepare">{{ t(label) }}</button>
+    <p v-if="preparing" role="status">{{ t('正在准备下载文件…') }}</p>
+    <p v-else-if="failed" role="status">{{ t('文件下载失败。请从微信右上角菜单在 Safari 打开此页后重试。') }}</p>
+    <p v-else-if="objectUrl" role="status">{{ t('文件已准备好。如果微信无法保存，请从右上角菜单在 Safari 打开此页。') }}</p>
+  </div>
+</template>
+
+<style scoped>
+.wechat-media-download :is(button, a) { display: inline-block; }
+</style>
