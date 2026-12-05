@@ -163,7 +163,7 @@ watch([expires, () => props.open], ([until, open], _, onCleanup) => {
 })
 function clearShareCard() {
   cardGeneration++
-  if (shareCard.value) URL.revokeObjectURL(shareCard.value.url)
+  if (shareCard.value?.url.startsWith('blob:')) URL.revokeObjectURL(shareCard.value.url)
   shareCard.value = undefined
   cardBusy.value = false
   cardFailed.value = false
@@ -176,7 +176,7 @@ watch([() => props.open, busy, shareLink, publicCover], () => {
 })
 function clearPoster() {
   posterGeneration++; posterBusy.value = false; posterBlob.value = undefined
-  if (posterUrl.value) URL.revokeObjectURL(posterUrl.value)
+  if (posterUrl.value.startsWith('blob:')) URL.revokeObjectURL(posterUrl.value)
   posterUrl.value = ''; posterError.value = ''
 }
 function clearDestination() {
@@ -342,6 +342,34 @@ async function copy() {
   const copied = await copyInternationalShareLink(address, linkInput.value, current)
   if (current()) notice.value = copied ? '复制成功' : '请选中链接手动复制。'
 }
+function readWechatPoster(image: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (image.type !== 'image/png' || !image.size) {
+      reject(new Error('Invalid poster image'))
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read poster'))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(image)
+  })
+}
+
+async function saveWechatPoster(image: Blob) {
+  if (!song.value || sharing.value || !checkLink()) return
+  const turn = generation
+  sharing.value = true
+  notice.value = ''
+  try {
+    const result = await shareInternationalPoster(image, song.value.title)
+    if (result === 'unavailable' && turn === generation && valid()) {
+      notice.value = '请长按海报并选择「保存图片」。如果微信没有保存入口，请用 Safari 打开此页。'
+    }
+  } finally {
+    if (turn === generation) sharing.value = false
+  }
+}
+
 async function makeShareCard() {
   if (!song.value || !valid() || cardBusy.value || shareCard.value) return
   const selected = song.value, card = ++cardGeneration, turn = generation, address = shareLink.value
@@ -359,7 +387,8 @@ async function makeShareCard() {
       cardFailed.value = true
       return
     }
-    shareCard.value = { image, url: URL.createObjectURL(image) }
+    const url = insideWechat ? await readWechatPoster(image) : URL.createObjectURL(image)
+    if (current()) shareCard.value = { image, url }
   } catch {
     if (current()) cardFailed.value = true
   } finally {
@@ -593,7 +622,9 @@ async function makePoster() {
       tagline: invitation.value, quote: quote.value, signature: signature.value.trim(), scanLabel: t('扫码试听'),
     })
     if (turn !== posterGeneration || before !== generation || !props.open || !valid()) return
-    posterUrl.value = URL.createObjectURL(blob)
+    const url = insideWechat ? await readWechatPoster(blob) : URL.createObjectURL(blob)
+    if (turn !== posterGeneration || before !== generation || !props.open || !valid()) return
+    posterUrl.value = url
     posterBlob.value = blob
   } catch {
     if (turn === posterGeneration) posterError.value = '海报生成失败，请重试或复制链接。'
@@ -717,7 +748,9 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
               <button v-if="cardShareData" type="button" class="international-card-primary" :disabled="sharing"
                 @click="sendShareCard">{{ t(cardMode === 'instagram' ? '分享快拍图片' : '分享图卡') }}</button>
               <button v-else-if="cardFailed" type="button" class="international-card-primary" @click="makeShareCard">{{ t('重试') }}</button>
-              <a v-if="shareCard" class="international-secondary" :class="{ 'international-card-primary': !cardShareData }"
+              <button v-if="shareCard && insideWechat" type="button" class="international-card-primary" :disabled="sharing"
+                @click="saveWechatPoster(shareCard.image)">{{ t('下载海报') }}</button>
+              <a v-else-if="shareCard" class="international-secondary" :class="{ 'international-card-primary': !cardShareData }"
                 :href="shareCard.url" :download="shareCardFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('下载海报') }}</a>
               <a class="international-secondary" href="https://www.instagram.com/direct/new/"
@@ -895,13 +928,16 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             <p v-if="posterBusy" role="status">{{ t('正在制作海报…') }}</p>
             <p v-if="posterError" class="notice error" role="alert">{{ t(posterError) }}</p>
             <div class="international-poster-actions">
-              <a v-if="posterUrl" class="international-secondary" :href="posterUrl" :download="posterFilename(song.title)"
+              <button v-if="posterBlob && insideWechat" type="button" class="international-secondary" :disabled="sharing"
+                @click="saveWechatPoster(posterBlob)">{{ t('保存海报') }}</button>
+              <a v-else-if="posterUrl" class="international-secondary" :href="posterUrl" :download="posterFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('保存海报') }}</a>
               <button v-if="posterUrl && hasSystemShare" type="button"
                 class="international-secondary" :disabled="sharing" @click="sharePoster">{{ t('分享海报图片') }}</button>
             </div>
           </div>
           <img v-if="posterUrl" :src="posterUrl" :alt="t('带试听二维码的歌曲海报')">
+          <p v-if="posterUrl && insideWechat">{{ t('也可以长按图片保存。') }}</p>
         </section>
       </template>
       <button v-if="!busy && !summary && error" class="button" type="button" @click="prepareOpenedShare">{{ t('重新读取分享状态') }}</button>

@@ -577,6 +577,36 @@ describe('share panel state and poster lifecycle', () => {
     expect(section.querySelector('img')).not.toBeNull()
     app?.unmount(); app = undefined; expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:poster')
   })
+  it('sends the WeChat card PNG to the system immediately from the poster button', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', share, canShare: () => true })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+
+    button('下载海报', richCard()).click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({
+      files: [expect.objectContaining({ type: 'image/png', size: cardImage.size, name: expect.stringMatching(/\.png$/) })],
+    })
+    expect(richCard().querySelector('a[download]')).toBeNull()
+  })
+
+  it('keeps the WeChat custom poster available for long-press saving if system sharing fails', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('Blocked by browser', 'NotAllowedError'))
+    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', share, canShare: () => true })
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+    openPosterCustomization(); await flush()
+
+    const poster = document.querySelector('.international-poster-workspace')!
+    expect(poster.querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/png;base64,.+/)
+    expect(poster.querySelector('a[download]')).toBeNull()
+    button('保存海报', poster).click()
+    await flush()
+    expect(share).toHaveBeenCalledOnce()
+    expect(document.querySelector('.notice[role="status"]')?.textContent).toContain('请长按海报')
+    expect(document.querySelector('.notice[role="status"]')?.textContent).toContain('Safari')
+  })
+
   it('revocation clears the card, link and generated poster', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true); mocks.revoke.mockResolvedValue(undefined)
     mocks.get.mockResolvedValue(active())
@@ -671,7 +701,7 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
   })
 
   it.each(['iPhone', 'Android Chrome/130.0', 'iPhone MicroMessenger/8.0.60', 'X11; Linux x86_64'])(
-    'puts More Options in slot eight and keeps one poster download on %s', async userAgent => {
+    'puts More Options in slot eight and keeps the poster action on %s', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
@@ -681,11 +711,18 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(entries[7]).toBe(more)
     expect(channelGrid().querySelector('img[src$="/email.svg"]')).toBeNull()
     const downloads = document.querySelectorAll('a[download]')
-    expect(downloads).toHaveLength(1)
-    const download = downloads[0]!
-    expect(richCard().contains(download)).toBe(true)
-    expect(download.textContent?.trim()).toBe(language === 'en' ? 'Download Poster' : '下载海报')
-    expect(download.getAttribute('href')).toBe('blob:share-card')
+    const posterLabel = language === 'en' ? 'Download Poster' : '下载海报'
+    if (userAgent.includes('MicroMessenger')) {
+      expect(downloads).toHaveLength(0)
+      expect(button(posterLabel, richCard())).toBeDefined()
+      expect(richCard().querySelector('img.international-share-card-image')?.getAttribute('src')).toMatch(/^data:image\/png;base64,.+/)
+    } else {
+      expect(downloads).toHaveLength(1)
+      const download = downloads[0]!
+      expect(richCard().contains(download)).toBe(true)
+      expect(download.textContent?.trim()).toBe(posterLabel)
+      expect(download.getAttribute('href')).toBe('blob:share-card')
+    }
     more.click(); await flush()
     expect(document.activeElement).toBe(richCard().querySelector('#rich-share-heading'))
   })
