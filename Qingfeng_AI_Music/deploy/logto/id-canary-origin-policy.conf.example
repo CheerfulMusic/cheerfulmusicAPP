@@ -1,0 +1,25 @@
+# http {} context on the existing US origin Nginx, after the business ALB peer map.
+# $remote_addr must come from the last XFF hop appended by the known ALB socket.
+# Include an empty file until both application egress addresses have been observed.
+geo $remote_addr $qf_id_backend_egress {
+    default 0;
+    include /etc/nginx/qf-singer-us-origin-v1/id-native-egress.conf;
+}
+
+map "$singer_business_alb:$qf_id_backend_egress" $qf_id_private {
+    default 0;
+    "1:1" 1;
+}
+
+# Match the raw request target so encoded aliases cannot reach a different
+# upstream route than the public read-only path listed here.
+map "$qf_id_private:$request_method:$request_uri" $qf_id_request_allowed {
+    default 0;
+    ~^[01]:(GET|HEAD):/(oidc/(\.well-known/openid-configuration|jwks)|api/\.well-known/experience)(\?.*)?$ 1;
+
+    ~^1:GET:/oidc/(auth|me|userinfo)(\?.*)?$ 1;
+    ~^1:POST:/oidc/token(\?.*)?$ 1;
+    ~^1:GET:/api/users(\?.*)?$ 1;
+    ~^1:(POST|PUT):/api/experience(/|\?|$) 1;
+    ~^1:GET:/(sign-in|register|forgot-password|consent|callback|experience|interaction|unknown-session)(/|\?|$) 1;
+}

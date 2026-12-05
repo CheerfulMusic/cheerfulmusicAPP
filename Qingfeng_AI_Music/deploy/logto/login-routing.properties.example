@@ -14,6 +14,13 @@ qingfeng.auth.logto.routing.local-management-client-id=${LOGTO_ROUTING_LOCAL_MAN
 qingfeng.auth.logto.routing.local-management-client-secret=${LOGTO_ROUTING_LOCAL_MANAGEMENT_CLIENT_SECRET:}
 qingfeng.auth.logto.routing.cloud-management-client-id=${LOGTO_ROUTING_CLOUD_MANAGEMENT_CLIENT_ID:}
 qingfeng.auth.logto.routing.cloud-management-client-secret=${LOGTO_ROUTING_CLOUD_MANAGEMENT_CLIENT_SECRET:}
+# Shared Cloud budget is required by the active canary, optional for an existing full-routing deployment.
+# Use another 32-byte Base64 key dedicated to encryption of the short-lived Management token cache.
+qingfeng.auth.logto.routing.cloud-management-shared=${LOGTO_ROUTING_CLOUD_MANAGEMENT_SHARED:false}
+qingfeng.auth.logto.routing.cloud-management-state-key=${LOGTO_ROUTING_CLOUD_MANAGEMENT_STATE_KEY:}
+qingfeng.auth.logto.routing.cloud-management-requests-per-second=${LOGTO_ROUTING_CLOUD_MANAGEMENT_REQUESTS_PER_SECOND:12}
+qingfeng.auth.logto.routing.cloud-management-burst=${LOGTO_ROUTING_CLOUD_MANAGEMENT_BURST:80}
+qingfeng.auth.logto.routing.cloud-management-max-wait-ms=${LOGTO_ROUTING_CLOUD_MANAGEMENT_MAX_WAIT_MS:750}
 qingfeng.auth.logto.routing.contact-hmac-key=${LOGTO_ROUTING_CONTACT_HMAC_KEY:}
 # Instance ID of the self-hosted Google connector. Use the same OAuth client ID as the site's Google entry.
 qingfeng.auth.logto.routing.local-google-connector-id=${LOGTO_ROUTING_LOCAL_GOOGLE_CONNECTOR_ID:}

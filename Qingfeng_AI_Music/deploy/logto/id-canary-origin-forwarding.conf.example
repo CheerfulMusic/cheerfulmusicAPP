@@ -1,0 +1,8 @@
+# Include only in the existing id.cheerfulmusic.com server {} block.
+# Preserve the server's TLS, ALB peer and Host checks and all proxy headers.
+# Replace that server's old read-only method gate and all previous locations.
+if ($qf_id_request_allowed = 0) { return 403; }
+
+location / {
+    proxy_pass http://127.0.0.1:13001;
+}

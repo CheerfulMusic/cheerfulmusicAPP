@@ -16,12 +16,22 @@
 
 - A/B 保持全量 `LOGTO_ROUTING_ENABLED=false` 和原有公开登录设置。私有配置填入两端完全一致的 `LOGTO_ROUTING_CANARY_MODE=true` 与 `LOGTO_ROUTING_CANARY_EMAILS`，预置 `LOGTO_ROUTING_CANARY_ACTIVE=false`。使用独立的灰度状态密钥及双方可达的私有 Redis，现有登录的 Redis 开关、短信区域和会话路径沿用正式配置。
 - 激活前确认增量数据库表、两端目录权限、真实发码连接器和自建 OIDC 应用。验证公开自建入口无法绕过站内白名单建立身份。只有站内后端能够使用自建注册流程的情况下才开放单邮箱注册。激活的 `CANARY_ACTIVE` 和注册开关须在两节点一致后再请测试人操作。
+- 灰度启用 Cloud Management 共享预算。A/B 使用同一个 Redis、相同预算，以及单独的 `LOGTO_ROUTING_CLOUD_MANAGEMENT_STATE_KEY`，其值为 32 随机字节的 Base64。旧全量方案可显式启用 `LOGTO_ROUTING_CLOUD_MANAGEMENT_SHARED`。Redis 不可用、配额用尽或上游响应异常时，目录返回 UNKNOWN，建号继续阻止。短期访问令牌加密后跨节点复用，429 暂停整套租户的新查询。访问令牌刷新和目录读取都计入预算，已获登录凭据的普通 Cloud/Apple 路径继续沿用原实现。
 - 使用站内账户页的邮箱验证码入口，分别记录已授权的 Cloud 老账号和两端查无记录的新账号。Google 使用单独获准的 Gmail 或 Workspace 账号。验码与 Google 同意由测试人操作，跨节点登录用已审批的低流量定向步骤验证。
 - 停止时在 A/B 设 `LOGTO_ROUTING_CANARY_ACTIVE=false`，关闭新增注册，保留模式和名单。名单内的待验证流程停止，避免已注册的自建用户回落到 Cloud 自动注册。上线及回退只用具备名单保护的构建，不移除已验证的账号映射。
+
+### 自建身份入口
+
+美国 A/B 当前的 `id.cheerfulmusic.com` origin 独立于 `auth.cheerfulmusic.com`。原只读配置保留了公开发现，但拦截站内后端需要的授权及发码请求。灰度可保留现有正式 issuer、证书、ALB 和节点，在原有 `id` vhost 上按来源仅向应用放行：
+
+1. 确认现有 ALB 监听为 `X-Forwarded-For` 追加真实直连来源，Nginx 只信任实际 ALB 套接字地址，并使用 `real_ip_recursive off` 取最后一跳。若监听保留客户端传入的头、间接代理替换来源，或无法验证实际地址，继续保持所有写路径关闭。不得信任客户端提交的左侧 IP、任意自定义头或整个 VPC 地址段。
+2. 从监控或受控只读探针确认两台 API 的实际、专用出口地址。以 `<已验证地址>/32 1;` 的格式写入两台机器的私有 `/etc/nginx/qf-singer-us-origin-v1/id-native-egress.conf`。没有已验证地址时保留空文件。仅允许既有可信 ALB 套接字与专用应用来源同时满足。
+3. 在现有 `/etc/nginx/qf-singer-us-origin-v1/nginx.conf` 的 `http` 段加入 [策略片段](id-canary-origin-policy.conf.example)。只在独立的 `id.cheerfulmusic.com` vhost 以 [转发片段](id-canary-origin-forwarding.conf.example) 替换原有方法检查和各个 location，保留原 ALB 来源门禁、Host 校验、TLS 及转发头。公开侧保留发现、JWKS 和只读登录配置。禁止直达 origin 或容器端口。保持 `auth`、Apple 和业务域名各自原有规则。
+4. 配置先通过 `nginx -t`。实际验收记录外部发现读取成功、外部发码和授权被拒绝、客户伪造 XFF 前缀仍被拒绝、每台 API 经同一 HTTPS issuer 的只读目录可达。两端结果一致后才使用白名单发码。停止灰度时先切断站内新流程，再清空私有来源文件并重载，或恢复已留存的原 `id` vhost。
 
 ## 验收和回滚
 
 - 从同一客户端出口在 300 秒内发起 1,000 个会话，前 10 秒每秒 20 个。分别记录发起数、实际收件与验证、最终完成数、API/身份源/邮件的 429 与 5xx、MySQL 连接等待、Redis 健康和重复建号。让 A 节点发码、B 节点验证，另测已发码后摘除 A。验证老账号的原业务归属和新账号的一次性积分。
 - 本机协议负载可用独立回环 Redis 实例和 Maven 测试 `NativeAuthenticationIntegrationTest#summitVenueEmailArrivalSchedule`。设置 `-Dqf.auth.capacity.load=true -Dqf.auth.venue.enabled=true -Dqf.summit.redis-port=<57xxx>`，运行后读取 `qf-server/target/ny-venue-login.json` 和 `ny-venue-arrivals.csv`。复用上述参数，追加 `-Dqf.auth.venue.failover=true` 运行同一测试类的 `emailVerificationSurvivesSendingNodeShutdown`，验证发码节点关闭后另一节点能验证原验证码，且重放不重复发放积分。
-- 即使新用户在自建端注册，账号归属检查仍会使用 Cloud Management API。用压测报告的滚动 10 秒目录请求峰值，加上 Cloud 老用户登录和其他租户流量，向 Logto 核实租户额度。预发须记录真实 Cloud 和自建身份服务的请求数、429 与 5xx，验证受控收件及跨服务器续接。出现超限时停止新增压测流量，归属未知的请求仍走现有保护。
+- 即使新用户在自建端注册，发码前和建号前也各查询一次 Cloud Management API。隔离曲线峰值为滚动 10 秒 234 次。默认共享预算速率 12 次/秒且突发 80 次，因此任意 10 秒内理论最多 200 次，给 Cloud 普通登录保留余量，也意味着默认设置不会承接原峰值。750 毫秒只用于有界等待；HTTP 与 Redis 另有各自超时。实际总额度、普通老用户流量、峰前余量及重试都必须用于审批调整数值。免费租户控制台未显示专属限额，按 [Logto 默认 200 次/10 秒的令牌桶](https://docs.logto.io/logto-cloud/system-limit) 预估。预发须记录真实请求、429 与 5xx 及跨服务器续接；接近上游配额时停止新增负载。
 - 出现误分流、重复绑定或积分、持续验证码未送达、异常 429 或 Redis 不健康时，停止新增负载。将两节点的 `LOGTO_ROUTING_REGISTRATION_ENABLED` 同时设为 `false`，排空活动请求，保留已验证 Cloud 和自建账号的分流路径。应用版本回退使用最近验证过的双源版本及相应私有配置。保留绑定表和两个身份库，确保已经注册的自建用户仍可登录。

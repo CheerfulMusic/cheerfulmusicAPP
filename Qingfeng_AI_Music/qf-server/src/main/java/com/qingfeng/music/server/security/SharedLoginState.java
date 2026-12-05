@@ -157,7 +157,7 @@ public final class SharedLoginState {
     private static String recordKey(Purpose purpose,String subject) {
         return "qingfeng:login:"+purpose.name()+":"+fingerprint(subject);
     }
-    private String encrypt(String binding,byte[] value){
+    String encrypt(String binding,byte[] value){
         if(value.length>MAX_PAYLOAD)throw new Unavailable();
         byte[] iv=new byte[12];random.nextBytes(iv);
         try{
@@ -167,7 +167,7 @@ public final class SharedLoginState {
             return Base64.getEncoder().encodeToString(envelope);
         }catch(GeneralSecurityException failure){throw new Unavailable();}
     }
-    private byte[] decrypt(String binding,String encoded){
+    byte[] decrypt(String binding,String encoded){
         if(encoded.length()>((MAX_PAYLOAD+30)*4/3+4))throw new Unavailable();
         try{
             byte[] envelope=Base64.getDecoder().decode(encoded);
