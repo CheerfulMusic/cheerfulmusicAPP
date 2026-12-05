@@ -59,23 +59,37 @@ public class LogtoConfiguration {
     @ConditionalOnExpression("${qingfeng.auth.logto.routing.enabled:false} || "
         + "(${qingfeng.auth.logto.routing.canary-mode:false} && ${qingfeng.auth.logto.routing.canary-active:false})")
     LogtoAccountRouter logtoAccountRouter(Environment env,JdbcTemplate db,TransactionTemplate tx,
-            LogtoIdentityService identities,LogtoSubjectBridge bridge,JwtDecoderFactory<ClientRegistration> decoders) {
+            LogtoIdentityService identities,LogtoSubjectBridge bridge,JwtDecoderFactory<ClientRegistration> decoders,
+            ObjectProvider<StringRedisTemplate> redis) {
         String cloud=env.getRequiredProperty("qingfeng.auth.logto.issuer");
         String local=env.getRequiredProperty(ROUTING+"local-issuer");
         if(cloud.equals(local))throw new IllegalStateException("Logto routing requires distinct issuers");
         String redirect=env.getProperty("qingfeng.auth.logto.redirect-uri","https://cheerfulmusic.com/api/public/auth/logto/callback");
         var localClient=LogtoNativeClient.forLocal(local,env.getRequiredProperty(ROUTING+"local-client-id"),
             env.getRequiredProperty(ROUTING+"local-client-secret"),redirect,bridge,decoders);
-        return new LogtoAccountRouter(cloud,local,directory(env,"cloud",cloud,true),directory(env,"local",local,false),
+        return new LogtoAccountRouter(cloud,local,directory(env,"cloud",cloud,true,cloudPolicy(env,redis)),
+            directory(env,"local",local,false,null),
             db,tx,identities,bridge,localClient,
             env.getRequiredProperty(ROUTING+"contact-hmac-key"),
             env.getProperty(ROUTING+"historical-phone-coverage-confirmed",Boolean.class,false),
             env.getProperty(ROUTING+"registration-enabled",Boolean.class,false));
     }
 
-    private LogtoAccountRouter.Directory directory(Environment env,String source,String issuer,boolean cloud) {
+    private static LogtoDirectory.CloudPolicy cloudPolicy(Environment env,ObjectProvider<StringRedisTemplate> redis) {
+        boolean canary=env.getProperty(ROUTING+"canary-mode",Boolean.class,false);
+        if(!canary&&!env.getProperty(ROUTING+"cloud-management-shared",Boolean.class,false))return null;
+        var template=redis.getObject();
+        return new LogtoDirectory.CloudPolicy(template,new SharedLoginState(template,
+            env.getRequiredProperty(ROUTING+"cloud-management-state-key")),
+            env.getProperty(ROUTING+"cloud-management-requests-per-second",Integer.class,12),
+            env.getProperty(ROUTING+"cloud-management-burst",Integer.class,80),
+            env.getProperty(ROUTING+"cloud-management-max-wait-ms",Integer.class,750));
+    }
+
+    private LogtoAccountRouter.Directory directory(Environment env,String source,String issuer,boolean cloud,
+                                                   LogtoDirectory.CloudPolicy policy) {
         String prefix=ROUTING+source+"-management-";
         return LogtoDirectory.configured(issuer,env.getRequiredProperty(prefix+"client-id"),
-            env.getRequiredProperty(prefix+"client-secret"),cloud);
+            env.getRequiredProperty(prefix+"client-secret"),cloud,policy);
     }
 }
