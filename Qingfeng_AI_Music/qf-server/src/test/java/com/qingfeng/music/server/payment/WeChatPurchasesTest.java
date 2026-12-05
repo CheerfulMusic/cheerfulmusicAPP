@@ -102,6 +102,68 @@ class WeChatPurchasesTest {
         assertThrows(ResponseStatusException.class,()->reserve(q));assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
         verify(gateway,never()).frozenCheckout(any(),any(),any());
     }
+    @Test void h5ReservationIsOwnerScopedAtomicAndKeepsTheFirstPaymentProvider() {
+        String id=(String)quote("MONTH","basic",null,null).get("quoteId");
+        assertThrows(ResponseStatusException.class,()->purchases.reserveH5(new CreatorPrincipal("b"),id,"AIRWALLEX_SANDBOX",
+            row->fail("Another creator's quote must not reach the provider")));
+        assertThrows(IllegalStateException.class,()->purchases.reserveH5(a,id,"AIRWALLEX_SANDBOX",row->{
+            throw new IllegalStateException("Reservation failed");
+        }));
+        assertNull(db.queryForObject("SELECT order_id FROM wechat_payment_quote WHERE id=?",String.class,id));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+
+        var callbacks=new ArrayList<String>();
+        java.util.function.Consumer<Map<String,Object>> register=row->{
+            assertTrue(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            assertEquals("AIRWALLEX_SANDBOX",row.get("provider"));
+            assertEquals(new BigDecimal("71.28"),row.get("amount"));
+            callbacks.add((String)row.get("id"));
+        };
+        assertEquals(id,purchases.reserveH5(a,id,"AIRWALLEX_SANDBOX",register));
+        assertEquals(id,purchases.reserveH5(a,id,"AIRWALLEX_SANDBOX",register));
+        assertEquals(List.of(id,id),callbacks);
+        verify(gateway,times(1)).verifyNewPurchase("wechat_pay","CNY"); // Quote only.
+        assertEquals(id,purchases.reserveQr(a,id,row->fail("An existing H5 order must never reach Stripe")));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM stripe_checkout_request",Integer.class));
+
+        var b=new CreatorPrincipal("b");
+        String qrId=(String)purchases.quote(b,"MONTH","basic",null,null).get("quoteId");
+        purchases.reserveQr(b,qrId,row->{});
+        assertEquals(qrId,purchases.reserveH5(b,qrId,"AIRWALLEX_SANDBOX",
+            row->fail("An existing Stripe QR order must never reach Airwallex")));
+        assertNotNull(new StripeCheckoutRequests(db,gateway).find(StripeCheckoutRequests.WECHAT_QR,qrId));
+    }
+
+    @Test void h5MembershipUsesVerifiedCnyAndKeepsRefundsOutOfTheStripeScan() {
+        String id=(String)quote("MONTH","basic",null,null).get("quoteId");
+        purchases.reserveH5(a,id,"AIRWALLEX_SANDBOX",row->{});
+        String intent="int_fixture";
+        var receipt=new WeChatPurchases.Receipt(id,"a",intent,"att_fixture",7128,0,Map.of());
+        var initial=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        var wrongReceipt=new WeChatPurchases.Receipt(id,"b",intent,"att_fixture",7128,0,Map.of());
+        assertThrows(ResponseStatusException.class,()->tx.executeWithoutResult(t->purchases.creditH5(initial,wrongReceipt)));
+        assertEquals(0,ledger.balance("a"));
+
+        tx.executeWithoutResult(t->{
+            assertTrue(purchases.creditH5(initial,receipt));
+            db.update("UPDATE payment_order SET status='PAID',provider_capture_id=? WHERE id=?",intent,id);
+            var paid=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+            purchases.applyH5Refunds(paid,receipt,"airwallex_fixture","sandbox");
+        });
+        assertEquals(100,ledger.balance("a"));
+        purchases.reconcileRefunds((ref,refund)->fail("An Airwallex payment must not enqueue Stripe reconciliation"));
+        verify(gateway,never()).retrievePaymentIntent(intent);
+
+        var refunded=new WeChatPurchases.Receipt(id,"a",intent,"att_fixture",7128,7128,Map.of());
+        tx.executeWithoutResult(t->{
+            var paid=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+            purchases.applyH5Refunds(paid,refunded,"airwallex_fixture","sandbox");
+            purchases.applyH5Refunds(paid,refunded,"airwallex_fixture","sandbox");
+        });
+        assertEquals(0,ledger.balance("a"));
+        assertTrue(ledger.membershipPeriods().active("a").isEmpty());
+        assertEquals(7128L,db.queryForObject("SELECT refund_minor FROM wechat_payment_quote WHERE id=?",Long.class,id));
+    }
     @Test void earlyRenewalPreservesCurrentCreditsAndOnlyAllowsOneFutureCycle() {
         buy();var current=ledger.membershipPeriods().active("a").orElseThrow();
         String next=reserve(quote("MONTH","basic",null,null));paid(next);
@@ -278,6 +340,63 @@ class WeChatPurchasesTest {
         var paid=qrIntent(id,"succeeded");when(gateway.retrievePaymentIntent(paid.path("id").asString())).thenReturn(paid);
         assertEquals("PAID",service.order(a,id).get("status"));assertEquals(100,ledger.balance("a"));
         service.order(a,id);assertEquals(100,ledger.balance("a"));
+    }
+
+    @Test void mobileCheckoutReusesTheIntentAndSettlesThroughTheAuthenticatedOrder() throws Exception {
+        migrate("V87__wechat_h5_payments.sql");
+        var service = qrService();
+        var mobile = mock(AirwallexWeChatH5Gateway.class);
+        when(mobile.configured()).thenReturn(true);
+        when(mobile.accountId()).thenReturn("acct_airwallex_fixture");
+        when(mobile.environment()).thenReturn("sandbox");
+        String origin = "https://cheerfulmusic.com";
+        var h5 = new WeChatH5Payments(db, tx, ledger, purchases, mobile, origin, true);
+        ReflectionTestUtils.setField(service, "wechatH5", h5);
+        assertEquals(origin, service.wechatH5Origin());
+        String id = (String) quote("MONTH", "basic", null, null).get("quoteId");
+        String intent = "int_wechat_fixture";
+        long amount = 7128L;
+        String redirect = "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=fixture";
+        var unpaid = new AirwallexWeChatH5Gateway.Snapshot(intent, id, amount,
+                AirwallexWeChatH5Gateway.State.REQUIRES_PAYMENT_METHOD, null, null);
+        var action = new AirwallexWeChatH5Gateway.Snapshot(intent, id, amount,
+                AirwallexWeChatH5Gateway.State.REQUIRES_CUSTOMER_ACTION, redirect, null);
+        when(mobile.create(id, amount, origin + "/recharge?wechat_order=" + id)).thenReturn(unpaid);
+        when(mobile.retrieve(intent, id, amount)).thenReturn(unpaid, action);
+        when(mobile.confirm(intent, id, amount)).thenAnswer(invocation -> {
+            assertEquals(intent, db.queryForObject("SELECT provider_link_id FROM payment_order WHERE id=?", String.class, id));
+            return action;
+        });
+
+        var checkout = service.createWeChat(a, id, true);
+        assertEquals(id, checkout.get("orderId"));
+        assertEquals("PENDING", checkout.get("status"));
+        assertEquals(origin, checkout.get("mobileH5Origin"));
+        assertEquals(redirect, checkout.get("wechatH5Url"));
+        assertEquals(redirect, service.resume(a, id).get("wechatH5Url"));
+        assertFalse(service.order(a, id).containsKey("wechatH5Url"));
+        assertEquals(404, assertThrows(ResponseStatusException.class,
+                () -> service.order(new CreatorPrincipal("b"), id)).getStatusCode().value());
+        assertEquals(0, ledger.balance("a"));
+        verify(mobile, times(1)).create(eq(id), eq(amount), anyString());
+        verify(mobile, times(1)).confirm(intent, id, amount);
+        verify(gateway, never()).createRechargeWeChatQr(anyString(), anyMap());
+
+        db.update("UPDATE wechat_h5_payment SET confirmation_at=? WHERE order_id=?",
+                Timestamp.from(Instant.now().minusSeconds(360)), id);
+        h5.reconcileOrders();
+        verify(mobile, never()).cancel(anyString(), anyString(), anyLong());
+        assertEquals("PENDING", service.order(a, id).get("status"));
+
+        var paid = new AirwallexWeChatH5Gateway.Snapshot(intent, id, amount,
+                AirwallexWeChatH5Gateway.State.SUCCEEDED, null, "att_wechat_fixture");
+        when(mobile.retrieve(intent, id, amount)).thenReturn(paid);
+        when(mobile.refunds(paid)).thenReturn(List.of());
+        assertEquals("PAID", service.order(a, id).get("status"));
+        assertEquals("PAID", service.order(a, id).get("status"));
+        assertEquals(100, ledger.balance("a"));
+        assertEquals("att_wechat_fixture", db.queryForObject(
+                "SELECT provider_capture_id FROM payment_order WHERE id=?", String.class, id));
     }
     @Test void nativeQrCancellationKeepsHistoryAndNeverGrantsUnpaidCredits() {
         var service=qrService();String id=(String)quote("MONTH","basic",null,null).get("quoteId");

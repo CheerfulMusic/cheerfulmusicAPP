@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import MonthlyMembership from './MonthlyMembership.vue'
 import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
 import { usePaymentRefresh } from '../model/payment-refresh'
+import { returnedWeChatOrderId } from '../model/wechat-h5'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { locale } from '../../../shared/i18n'
 import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
@@ -21,6 +22,9 @@ const emit = defineEmits<{ login: []; orders: [] }>()
 const en = computed(() => locale.value === 'en')
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const returnParams = new URLSearchParams(window.location.search)
+let wechatReturnId = returnedWeChatOrderId(returnParams)
+let wechatReturnOwner: string | undefined
+const wechatReturnNotice = ref('')
 const creditPaymentReturn = !returnParams.has('membership') && ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
 const activeView = ref<'membership' | 'credits'>(creditPaymentReturn ? 'credits' : 'membership')
 const membershipState = ref<{ planLabel: string; paidUntil?: string; status?: string; canUpgrade?: boolean }>()
@@ -257,13 +261,49 @@ async function refresh() {
       perAudioDownload.value=b.value.perAudioDownload === true
       if(b.value.enabled) balance.value=b.value.balance
     }
-    if(signedIn.value && (memberPackMode.value||paypalAvailable.value||methods.value.some(method => method.enabled))) {
+    let returned: Omit<Order, 'provider'> | undefined
+    if (wechatReturnOwner && wechatReturnOwner !== owner) {
+      wechatReturnId = undefined
+      wechatReturnOwner = undefined
+      wechatReturnNotice.value = ''
+    }
+    const returnedId = wechatReturnId
+    if (signedIn.value && returnedId) {
+      try {
+        const order = await requestJson<Omit<Order, 'provider'>>('app/stripe/orders/' + returnedId)
+        if (run !== refreshRun) return
+        assertOwner(owner)
+        if (order.orderId !== returnedId || order.paymentMethod !== 'wechat_pay') throw new Error('Payment order changed')
+        returned = order
+        wechatReturnOwner = owner!
+        if (!isPendingOrder(order.status)) wechatReturnId = undefined
+        const cleanUrl = new URL(window.location.href)
+        if (returnedWeChatOrderId(cleanUrl.searchParams) === returnedId) {
+          cleanUrl.searchParams.delete('wechat_order')
+          window.history.replaceState(window.history.state, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash)
+          if (order.purchaseKind === 'TOPUP') activeView.value = 'credits'
+        }
+        if (order.status === 'PAID') wechatReturnNotice.value = en.value ? 'WeChat payment confirmed.' : '微信付款已确认。'
+        else if (isPendingOrder(order.status)) wechatReturnNotice.value = en.value ? 'WeChat payment is pending confirmation. Check the original order before paying again.' : '微信付款待确认，请先核对原订单，勿重复付款。'
+        else wechatReturnNotice.value = en.value ? 'The original WeChat order is closed. Check its details in your orders.' : '原微信订单已关闭，可在订单管理中查看详情。'
+      } catch {
+        if (run !== refreshRun) return
+        assertOwner(owner)
+        wechatReturnNotice.value = en.value ? 'Could not verify this WeChat payment. Check the original order.' : '暂时无法核对微信付款，请查看原订单。'
+      }
+    }
+    if(signedIn.value && (returned||memberPackMode.value||paypalAvailable.value||methods.value.some(method => method.enabled))) {
       const endpoints=['app/paypal/orders','app/stripe/orders','app/payments/orders']
       const histories=await Promise.allSettled(endpoints.map(url=>requestJson<{orders:(Omit<Order,'provider'> & {legacyReadOnly?:boolean})[]}>(url)))
       if(run!==refreshRun) return
       assertOwner(owner)
-      let hasUnresolved=false, stripePaid=false
+      const stripePaid = returned?.status === 'PAID'
+      let hasUnresolved = false, otherStripePaid = false
       const unresolvedStripe: Order[] = []
+      if (returned && isPendingOrder(returned.status)) {
+        unresolvedStripe.push({ ...returned, provider: 'stripe' })
+        hasUnresolved = true
+      }
       for(let i=0;i<histories.length;i++) {
         const history=histories[i]
         if(history.status==='rejected'){hasUnresolved=true;continue}
@@ -272,12 +312,13 @@ async function refresh() {
           // A new Stripe order still needs its own authoritative status, regardless of other channels.
           if(endpoints[i]!=='app/stripe/orders' && order.legacyReadOnly===true)continue
           if(endpoints[i]==='app/stripe/orders') {
+            if (returned?.orderId === order.orderId) continue
             try {
               const current=await requestJson<Omit<Order,'provider'>>(`app/stripe/orders/${encodeURIComponent(order.orderId)}`)
               if(run!==refreshRun) return
               assertOwner(owner)
               if(current.orderId!==order.orderId) throw new Error('Payment order changed')
-              if(current.status==='PAID') stripePaid=true
+              if(current.status==='PAID') otherStripePaid=true
               else if(isPendingOrder(current.status)) { hasUnresolved=true; unresolvedStripe.push({...order,...current,provider:'stripe'}) }
             } catch { hasUnresolved=true; unresolvedStripe.push({...order,status:'UNKNOWN',provider:'stripe'}) }
           } else hasUnresolved=true
@@ -286,7 +327,7 @@ async function refresh() {
       assertOwner(owner)
       pendingStripeOrders.value=unresolvedStripe
       blocked.value=hasUnresolved
-      if(stripePaid) announceCreditsChanged()
+      if(stripePaid || otherStripePaid) announceCreditsChanged()
       // Credits and membership must be read after reconciliation, regardless of whether
       // the webhook or the status lookup confirmed payment first.
       try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}
@@ -352,7 +393,11 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
     assertOwner(owner)
     if (result.orderId!==order.orderId) throw new Error('Payment order changed')
     const terminal=result.status==='PAID' || result.status==='CANCELLED' || result.status==='FAILED'
-    if (action==='resume' && result.wechatQrData && !terminal) { await wechatDialog.value?.showPayment(result); return }
+    if (action==='resume' && (result.wechatQrData || result.wechatH5Url) && !terminal) {
+      if (result.wechatH5Url) rememberOrder(owner, order.orderId, 'stripe')
+      await wechatDialog.value?.showPayment(result)
+      return
+    }
     if (action==='resume' && result.checkoutUrl && !terminal) {
       const url=trustedCheckoutUrl(result.checkoutUrl,'stripe')
       rememberOrder(owner,order.orderId,'stripe')
@@ -445,6 +490,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 <template>
   <div class="recharge">
     <WeChatQuoteDialog ref="wechatDialog" @refresh="refresh" />
+    <p v-if="wechatReturnNotice" class="recovery-message" role="status">{{ wechatReturnNotice }}</p>
     <div class="recharge-account">
       <div class="creator-identity">
         <span class="creator-avatar" aria-hidden="true">{{ signedIn ? avatarInitial : '♪' }}</span>

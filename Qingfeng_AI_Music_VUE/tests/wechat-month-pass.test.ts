@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://merchant.example.test/"}
 import { createApp, nextTick } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import MonthlyMembership from '../src/modules/identity/pages/MonthlyMembership.vue'
@@ -7,9 +8,12 @@ import { requestJson, currentCreatorId } from '../src/shared/http/api-client'
 import { setLocale } from '../src/shared/i18n'
 import { validResponse } from '../src/shared/http/response-contracts'
 import { orderAmount } from '../src/modules/identity/model/order-history'
+import { supportsWeChatH5Browser } from '../src/modules/identity/model/wechat-h5'
 
 vi.mock('../src/shared/http/api-client',()=>({requestJson:vi.fn(),currentCreatorId:vi.fn(()=> 'a')}))
 const request=vi.mocked(requestJson)
+const h5Url = 'https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=wx_test'
+const iPhone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) Mobile/15E148 Safari/604.1'
 vi.mock('qrcode',()=>({default:{toDataURL:vi.fn(async()=> 'data:image/png;base64,cXJjb2Rl')}}))
 const flush=async()=>{for(let i=0;i<5;i++){await Promise.resolve();await nextTick()}}
 const quote={quoteId:'quote-a',kind:'MONTH',usdMinor:990,cnyMinor:7128,credits:100,exchangeRate:7.2,
@@ -19,7 +23,7 @@ beforeEach(()=>{
   Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value:vi.fn()})
   Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value:vi.fn()})
 })
-afterEach(()=>{request.mockReset();vi.mocked(currentCreatorId).mockReturnValue('a')})
+afterEach(()=>{request.mockReset();vi.mocked(currentCreatorId).mockReturnValue('a');vi.restoreAllMocks()})
 
 it('keeps the USD monthly price and requests a CNY quote instead of a recurring contract',async()=>{
   request.mockResolvedValueOnce({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],
@@ -92,4 +96,100 @@ it('accepts only bounded native QR responses in the checkout HTTP contract',()=>
   expect(validResponse('app/wechat/checkout','POST',order,200)).toBe(true)
   expect(validResponse('app/wechat/checkout','POST',{...order,wechatQrData:'a'.repeat(2049)},200)).toBe(false)
   expect(validResponse('app/wechat/checkout','POST',{...order,status:'CANCELLED'},200)).toBe(false)
+})
+
+
+it('opts into H5 after the mobile quote, opens the original checkout and supports retry without a second order', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(iPhone)
+  const navigation = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  request.mockResolvedValueOnce({ ...quote, mobileH5Available: true, mobileH5Origin: 'https://Merchant.Example.Test:443/' })
+    .mockResolvedValueOnce({ orderId: quote.quoteId, status: 'PENDING', wechatH5Url: h5Url, mobileH5Origin: 'https://merchant.example.test' })
+    .mockResolvedValueOnce({ orderId: quote.quoteId, status: 'PAID', credits: 100 })
+  const root = document.createElement('div'), app = createApp(WeChatQuoteDialog)
+  const vm = app.mount(root) as unknown as { open: (selection: unknown) => Promise<void> }
+  await vm.open({ kind: 'MONTH', plan: 'basic' })
+  await flush()
+  root.querySelector<HTMLButtonElement>('.quote-pay')!.click()
+  await flush()
+  expect(request).toHaveBeenLastCalledWith('app/wechat/checkout', 'POST', { quoteId: quote.quoteId, mobileH5: true }, 30000)
+  const link = root.querySelector<HTMLAnchorElement>('a.quote-pay')!
+  expect(link.href).toBe(h5Url)
+  expect(link.getAttribute('referrerpolicy')).toBe('origin')
+  expect(navigation).toHaveBeenCalledOnce()
+  expect(navigation.mock.contexts[0]).toBe(link)
+  expect(root.querySelector('.recharge-wechat-qr')).toBeNull()
+  expect(root.textContent).toContain(quote.quoteId)
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+  link.addEventListener('click', event => event.preventDefault(), { once: true })
+  link.dispatchEvent(click)
+  await flush()
+  expect(request).toHaveBeenCalledTimes(2)
+  Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.includes('核对结果'))!.click()
+  await flush()
+  expect(request).toHaveBeenLastCalledWith('app/stripe/orders/' + quote.quoteId)
+  expect(root.textContent).toContain('付款已确认')
+  expect(root.textContent).not.toContain('打开微信付款')
+  app.unmount()
+})
+
+it.each([
+  ['desktop', 'Mozilla/5.0 Windows', {}],
+  ['WeChat', iPhone + ' MicroMessenger/8.0', {}],
+  ['an unapproved merchant origin', iPhone, { mobileH5Origin: 'https://www.merchant.example.test' }],
+  ['a mobile browser without the capability', iPhone, { mobileH5Available: false }],
+])(
+  'keeps the existing QR checkout on %s',
+  async (_environment, userAgent, capability) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
+    request.mockResolvedValueOnce({ ...quote, mobileH5Available: true, ...capability })
+      .mockResolvedValueOnce({ orderId: quote.quoteId, status: 'PENDING', wechatQrData: 'weixin://fixture', qrExpiresAt: quote.expiresAt })
+    const root = document.createElement('div'), app = createApp(WeChatQuoteDialog)
+    const vm = app.mount(root) as unknown as { open: (selection: unknown) => Promise<void> }
+    await vm.open({ kind: 'MONTH', plan: 'basic' })
+    root.querySelector<HTMLButtonElement>('.quote-pay')!.click()
+    await flush()
+    await flush()
+    expect(request).toHaveBeenLastCalledWith('app/wechat/checkout', 'POST', { quoteId: quote.quoteId }, 30000)
+    expect(root.querySelector('a.quote-pay')).toBeNull()
+    expect(root.querySelector('.recharge-wechat-qr img')).not.toBeNull()
+    app.unmount()
+  },
+)
+
+it('does not open an existing H5 cashier from an unapproved merchant origin', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(iPhone)
+  const root = document.createElement('div'), app = createApp(WeChatQuoteDialog)
+  const vm = app.mount(root) as unknown as { showPayment: (payment: unknown) => Promise<void> }
+  await vm.showPayment({ orderId: quote.quoteId, status: 'PENDING', wechatH5Url: h5Url, mobileH5Origin: 'https://unapproved.example.test' })
+  expect(root.querySelector('a.quote-pay')).toBeNull()
+  expect(root.textContent).toContain('https://unapproved.example.test')
+  expect(request).not.toHaveBeenCalled()
+  app.unmount()
+})
+
+it('does not offer H5 in the native app even when the device is an iPhone', () => {
+  expect(supportsWeChatH5Browser('ios', { userAgent: iPhone, platform: 'iPhone', maxTouchPoints: 5 })).toBe(false)
+  expect(supportsWeChatH5Browser('web', { userAgent: 'Mozilla/5.0 (Linux; Android 15)', platform: 'Linux', maxTouchPoints: 5 })).toBe(true)
+})
+
+it('rejects unsafe, conflicting and terminal H5 actions for both checkout and resume', () => {
+  expect(validResponse('app/wechat/quote', 'POST', { ...quote, mobileH5Available: true }, 200)).toBe(true)
+  expect(validResponse('app/wechat/quote', 'POST', { ...quote, mobileH5Available: 'true' }, 200)).toBe(false)
+  for (const mobileH5Origin of ['http://merchant.example.test', 'https://fake.com@merchant.example.test', 'https://merchant.example.test/recharge']) {
+    expect(validResponse('app/wechat/quote', 'POST', { ...quote, mobileH5Available: true, mobileH5Origin }, 200)).toBe(false)
+  }
+  const pending = { orderId: quote.quoteId, status: 'PENDING', wechatH5Url: h5Url }
+  for (const path of ['app/wechat/checkout', 'app/stripe/orders/quote-a/resume']) {
+    expect(validResponse(path, 'POST', pending, 200)).toBe(true)
+    expect(validResponse(path, 'POST', { ...pending, mobileH5Origin: 'https://merchant.example.test' }, 200)).toBe(true)
+    expect(validResponse(path, 'POST', { ...pending, mobileH5Origin: 'https://merchant.example.test\r\n' }, 200)).toBe(false)
+    expect(validResponse(path, 'POST', { ...pending, status: 'PAID' }, 200)).toBe(false)
+    expect(validResponse(path, 'POST', { ...pending, checkoutUrl: 'https://checkout.stripe.com/' }, 200)).toBe(false)
+    expect(validResponse(path, 'POST', { ...pending, wechatQrData: 'weixin://pay' }, 200)).toBe(false)
+    for (const invalid of [
+      h5Url.replace('https://', 'http://'), h5Url.replace('wx.tenpay.com', 'wx.tenpay.com.evil.test'),
+      h5Url.replace('wx.tenpay.com', 'foo@wx.tenpay.com'), h5Url.replace('wx.tenpay.com', 'wx.tenpay.com:444'),
+      h5Url.replace('checkmweb', 'elsewhere'), h5Url + '#different',
+    ]) expect(validResponse(path, 'POST', { ...pending, wechatH5Url: invalid }, 200)).toBe(false)
+  }
 })

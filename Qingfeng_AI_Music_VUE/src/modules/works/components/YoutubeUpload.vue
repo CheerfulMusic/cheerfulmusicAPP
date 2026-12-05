@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { t } from '../../../shared/i18n'
+import { currentCreatorId } from '../../../shared/http/api-client'
+import { rememberYoutubeDesktopIntent, consumeYoutubeDesktopIntent, clearYoutubeDesktopIntent } from '../model/youtube-desktop-intent'
 import { connectYoutube, disconnectYoutube, uploadYoutubeVideo, youtubeUploadStatus,
   type YoutubeAccount, type YoutubePrivacy, type YoutubeUpload } from '../api/youtube'
 
@@ -9,6 +11,8 @@ const props = defineProps<{
   work: string
   asset: string
   video?: string
+  desktopRequest?: number
+  artist?: string
   songTitle: string
   link: string
   resume?: string
@@ -16,7 +20,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ disconnected: [] }>()
 const title = ref(Array.from(props.songTitle.replace(/[<>]/g, '')).slice(0, 100).join(''))
-const description = ref(t('完整歌曲试听') + '\n' + props.link)
+const description = ref([props.artist, t('完整歌曲试听'), props.link].filter(Boolean).join('\n'))
+const desktopFlow = ref(false), desktopPending = ref(false)
 const privacy = ref<YoutubePrivacy>('private')
 function audiencePreference(): 'yes' | 'no' | '' {
   try {
@@ -29,8 +34,12 @@ watch(() => props.account.channelId, () => { audience.value = audiencePreference
 type UploadMetadata = Parameters<typeof uploadYoutubeVideo>[3]
 const confirmed = ref<UploadMetadata>()
 const upload = ref<YoutubeUpload>()
+const checkedVideo = ref<string>()
 const busy = ref(false), authorizing = ref(false)
 let alive = true
+let leavingForConsent = false
+const owner = currentCreatorId()
+const ownerCurrent = () => alive && owner === currentCreatorId()
 const issue = ref('')
 let turn = 0
 
@@ -44,14 +53,22 @@ const valid = computed(() => !props.renderFailed && audience.value !== '' && !!t
 async function authorize() {
   if (busy.value || authorizing.value) return
   const work = props.work, asset = props.asset, channel = props.account.channelId
-  const current = () => alive && props.work === work && props.asset === asset && props.account.channelId === channel
+  const current = () => ownerCurrent() && props.work === work && props.asset === asset && props.account.channelId === channel
   authorizing.value = true
   issue.value = ''
+  if (desktopFlow.value) rememberYoutubeDesktopIntent(desktopContext())
   try {
     const url = await connectYoutube(work, asset)
-    if (current()) window.location.assign(url)
+    if (current()) {
+      leavingForConsent = true
+      window.location.assign(url)
+    }
   } catch {
-    if (current()) issue.value = '暂时无法连接 YouTube，请重试。'
+    if (current()) {
+      leavingForConsent = false
+      clearYoutubeDesktopIntent()
+      issue.value = '暂时无法连接 YouTube，请重试。'
+    }
   } finally {
     if (alive) authorizing.value = false
   }
@@ -70,7 +87,7 @@ async function disconnect() {
 
 async function check(openStudio: boolean) {
   const video = props.video, channel = props.account.channelId
-  if (!video || !channel || busy.value) return
+  if (!ownerCurrent() || !video || !channel || busy.value) return
   const id = ++turn
   busy.value = true
   issue.value = ''
@@ -78,12 +95,13 @@ async function check(openStudio: boolean) {
     const deadline = Date.now() + 180_000
     do {
       const found = await youtubeUploadStatus(props.work, props.asset, video, channel)
-      if (id !== turn) return
+      if (id !== turn || !ownerCurrent()) return
+      checkedVideo.value = video
       upload.value = found
       if (found.state === 'READY' && openStudio && studio.value) window.location.assign(studio.value)
       if (found.state !== 'PENDING' || !openStudio) return found
       await new Promise(resolve => window.setTimeout(resolve, 2000))
-    } while (id === turn && Date.now() < deadline)
+    } while (id === turn && ownerCurrent() && Date.now() < deadline)
   } catch {
     if (id === turn) issue.value = '暂时无法核对上传状态，请查看进度。'
   } finally {
@@ -93,8 +111,9 @@ async function check(openStudio: boolean) {
 
 function confirmUpload() {
   const channel = props.account.channelId
-  if (!channel || !valid.value || busy.value || locked.value || confirmed.value) return
-  confirmed.value = { title: title.value, description: description.value, privacy: privacy.value,
+  if (!ownerCurrent() || !channel || !valid.value || busy.value || locked.value || confirmed.value) return
+  desktopPending.value = false
+  confirmed.value = { title: title.value, description: description.value, privacy: desktopFlow.value ? 'private' : privacy.value,
     madeForKids: audience.value === 'yes', channelId: channel }
   try { localStorage.setItem('qingfeng.youtube.audience.' + channel, audience.value) }
   catch { /* A future upload can ask for the audience again. */ }
@@ -103,7 +122,7 @@ function confirmUpload() {
 async function start() {
   const video = props.video, channel = props.account.channelId
   const metadata = confirmed.value
-  if (!video || !channel || !metadata || metadata.channelId !== channel || busy.value || locked.value) return
+  if (!ownerCurrent() || !video || !channel || !metadata || metadata.channelId !== channel || busy.value || locked.value) return
   const id = ++turn
   busy.value = true
   issue.value = ''
@@ -111,11 +130,11 @@ async function start() {
   confirmed.value = undefined
   try {
     const found = await uploadYoutubeVideo(props.work, props.asset, video, metadata)
-    if (id !== turn) return
+    if (id !== turn || !ownerCurrent()) return
     upload.value = found
     if (found.state === 'READY' && studio.value) window.location.assign(studio.value)
   } catch (error) {
-    if (id !== turn) return
+    if (id !== turn || !ownerCurrent()) return
     if (typeof error === 'object' && error !== null && 'status' in error && error.status === 403)
       upload.value = { state: 'RECONNECT', videoId: null }
   } finally {
@@ -130,10 +149,12 @@ watch([() => props.work, () => props.asset, () => props.account.channelId], () =
   confirmed.value = undefined
   upload.value = undefined
   issue.value = ''
+  desktopFlow.value = desktopPending.value = false
 }, { flush: 'sync' })
 watch([() => props.video, () => props.account.channelId], async ([video], [previous]) => {
   ++turn
   busy.value = false
+  checkedVideo.value = undefined
   upload.value = undefined
   if (previous) confirmed.value = undefined
   if (!video) return
@@ -144,9 +165,51 @@ watch([() => props.video, () => props.account.channelId], async ([video], [previ
   if (turn === request && confirmed.value && found?.state === 'NEW') void start()
 }, { immediate: true })
 watch(() => props.renderFailed, failed => {
-  if (failed) confirmed.value = undefined
+  if (failed) { confirmed.value = undefined; desktopPending.value = false }
 })
-onBeforeUnmount(() => { alive = false; ++turn; confirmed.value = undefined })
+function desktopContext() {
+  return { owner: currentCreatorId(), work: props.work, asset: props.asset,
+    title: props.songTitle, artist: props.artist || '', link: props.link }
+}
+function beginDesktop() {
+  if (!ownerCurrent() || !owner || (busy.value && locked.value) || authorizing.value) return
+  desktopFlow.value = desktopPending.value = true
+  privacy.value = 'private'
+  if (!props.account.channelId) void authorize()
+}
+watch(() => props.desktopRequest, request => {
+  if (request && request > 0) beginDesktop()
+}, { immediate: true })
+// A return URL alone is never permission to upload. Consume the matching intent
+// written in this tab before the user's Google consent redirect.
+if (props.desktopRequest !== undefined && ['failed', 'cancelled', 'expired'].includes(props.resume || ''))
+  clearYoutubeDesktopIntent()
+if (props.resume === 'connected' && props.desktopRequest !== undefined
+    && consumeYoutubeDesktopIntent(desktopContext())) {
+  desktopFlow.value = desktopPending.value = true
+}
+watch([desktopPending, audience, busy, () => props.account.channelId], () => {
+  if (!ownerCurrent() || !desktopPending.value || !props.account.channelId || busy.value) return
+  if (studio.value) {
+    desktopPending.value = false
+    window.location.assign(studio.value)
+  } else if (upload.value?.state === 'PENDING') {
+    desktopPending.value = false
+    void check(true)
+  } else if (locked.value) desktopPending.value = false
+  else if (!confirmed.value && valid.value && (!props.video || checkedVideo.value === props.video)) confirmUpload()
+}, { immediate: true })
+function cancelAutomaticUpload() {
+  confirmed.value = undefined
+  desktopPending.value = false
+  clearYoutubeDesktopIntent()
+}
+onBeforeUnmount(() => {
+  alive = false
+  ++turn
+  confirmed.value = undefined
+  if (!leavingForConsent && desktopFlow.value) clearYoutubeDesktopIntent()
+})
 </script>
 
 <template>
@@ -161,11 +224,13 @@ onBeforeUnmount(() => { alive = false; ++turn; confirmed.value = undefined })
       </p>
     </template>
     <template v-else>
+      <p v-if="desktopFlow">{{ t('将自动填写歌曲信息，上传为私密视频后打开 YouTube Studio 编辑页。') }}</p>
+      <p v-if="desktopPending && !audience" role="status">{{ t('请先选择儿童受众设置，之后将继续上传。') }}</p>
       <p>{{ t('YouTube 频道') }} · <strong>{{ account.channelTitle }}</strong></p>
       <form v-if="!locked" class="youtube-fields" @submit.prevent="confirmUpload">
         <label>{{ t('视频标题') }} <input v-model="title" :disabled="busy || !!confirmed" required></label>
         <label>{{ t('视频简介') }} <textarea v-model="description" :disabled="busy || !!confirmed" rows="3"></textarea></label>
-        <label>{{ t('可见范围') }}
+        <label v-if="!desktopFlow">{{ t('可见范围') }}
           <select v-model="privacy" :disabled="busy || !!confirmed">
             <option value="private">{{ t('私享') }}</option>
             <option value="unlisted">{{ t('不公开列出') }}</option>
@@ -186,8 +251,9 @@ onBeforeUnmount(() => { alive = false; ++turn; confirmed.value = undefined })
       </form>
       <template v-if="confirmed && !locked">
         <p role="status">{{ t('视频准备就绪后将自动上传到 YouTube。') }}</p>
-        <button type="button" @click="confirmed = undefined">{{ t('取消自动上传') }}</button>
+        <button type="button" @click="cancelAutomaticUpload">{{ t('取消自动上传') }}</button>
       </template>
+      <button v-if="desktopPending && !confirmed && !locked" type="button" @click="cancelAutomaticUpload">{{ t('取消自动上传') }}</button>
       <p v-if="renderFailed" role="status">{{ t('请先重试生成视频，再确认上传。') }}</p>
       <p v-if="upload?.state === 'PENDING'" role="status">{{ t('正在上传到 YouTube…') }}</p>
       <p v-if="upload?.state === 'FAILED'" role="status">{{ t('YouTube 未接受视频。稍后查看进度再重试。') }}</p>

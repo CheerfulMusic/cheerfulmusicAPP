@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { t, locale, discoverHref } from '../../shared/i18n/index'
 import { english } from '../../shared/i18n/en'
-import { readInviteStatus } from '../../modules/beta-access/api'
 import { homePaths } from '../../shared/i18n/home-seo'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -134,14 +133,9 @@ watch(() => !!player.current, value => document.body.classList.toggle('has-previ
 async function refreshHeaderCredits() {
   if (!hasFullNavigation.value) return
   if (!authenticated.value) { await refreshCreditBalance(false); return }
-  if (route.name === 'discover') {
-    // Public Discover also accepts visitors who have signed in without an invite.
-    const access = await readInviteStatus().catch(() => undefined)
-    if (!access?.admitted || route.name !== 'discover' || !authenticated.value) return
-  }
   await refreshCreditBalance(true)
 }
-watch([authenticated, hasFullNavigation, () => route.name === 'discover'], () => { void refreshHeaderCredits() }, { immediate: true })
+watch([authenticated, hasFullNavigation], () => { void refreshHeaderCredits() }, { immediate: true })
 function refreshAccount() {
   if (!hasFullNavigation.value) return
   void Promise.all([
@@ -188,7 +182,7 @@ onBeforeUnmount(() => {
         </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
-          <LanguageSwitcher v-if="!hasFullNavigation || !compactHeader"/>
+          <LanguageSwitcher v-if="isHome || !hasFullNavigation || !compactHeader"/>
           <RouterLink v-if="hasFullNavigation" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/><span class="navigation-label" data-zh="我的音乐" :data-en="english['我的音乐']"><span>{{ t('我的音乐') }}</span></span></RouterLink>
           <RouterLink v-if="hasFullNavigation" class="consumer-recharge" :class="{'is-active':isActive('/recharge')}" :aria-current="isActive('/recharge') ? 'page' : undefined" to="/recharge"><span class="navigation-label" data-zh="充值" data-en="Credits"><span>{{ locale === 'en' ? 'Credits' : '充值' }}</span></span></RouterLink>
           <RewardsMenu v-if="hasFullNavigation && !compactHeader"/>
@@ -225,7 +219,7 @@ onBeforeUnmount(() => {
           <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; menuButton?.focus(); showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
         </nav>
         <div v-if="compactHeader" class="consumer-mobile-menu-actions">
-          <div class="consumer-menu-language"><span>{{ t('界面语言') }}</span><LanguageSwitcher/></div>
+          <div v-if="!isHome" class="consumer-menu-language"><span>{{ t('界面语言') }}</span><LanguageSwitcher/></div>
           <RewardsMenu inline/>
         </div>
         <RouterLink class="consumer-menu-create" to="/create">{{ t('去制作一首歌') }} <NavIcon name="arrow"/></RouterLink>
@@ -426,13 +420,23 @@ onBeforeUnmount(() => {
   .site-navigation-header .consumer-header-actions :deep(.account-trigger-name),.site-navigation-header .consumer-header-actions :deep(.account-chevron),.site-navigation-header .consumer-header-actions :deep(.account-login-label) { display:none; }
   .site-navigation-header .consumer-header-actions :deep(.account-trigger-avatar) { width:32px; height:32px; }
   .site-navigation-header .consumer-header-actions :deep(.account-login-icon) { display:block; width:22px; height:22px; color:var(--accent-text); }
+  .home-light-shell .consumer-header-actions :deep(.language-switch button) { min-inline-size:44px; min-block-size:44px; }
   .discover-mobile-header .discover-mobile-navigation { width:calc(100% - 32px); height:40px; margin:0 auto; gap:24px; justify-content:flex-start; }
   .discover-mobile-header .discover-mobile-navigation a { height:39px; }
   .discover-mobile-header + .navigation-backdrop + .consumer-mobile-menu { top:112px; }
 }
+@media(max-width:480px) {
+  .home-light-shell .consumer-header-actions :deep(.language-switch > span),
+  .home-light-shell .consumer-header-actions :deep(.language-switch button.selected) { display:none; }
+  .home-light-shell .consumer-header-actions :deep(.language-switch button) { border:1px solid var(--line); }
+  .home-light-shell .consumer-header-actions :deep(.mobile-credit-entry) { min-width:44px; }
+}
 @media(max-width:360px) {
   .site-navigation-header .consumer-header-inner { width:calc(100% - 24px); }
   .site-navigation-header .consumer-brand :deep(.brand-logo) { max-width:84px; }
+  .home-light-shell .consumer-brand :deep(.brand-logo) { width:min(100%, var(--brand-icon-size)); }
+  .home-light-shell .consumer-brand :deep(.brand-logo > img) { width:var(--brand-icon-only-width); }
+  .home-light-shell .consumer-header-actions :deep(.mobile-credit-entry) { gap:4px; padding-inline:4px; }
 }
 </style>
 

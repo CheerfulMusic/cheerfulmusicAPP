@@ -1,19 +1,22 @@
 package com.qingfeng.music.server.security;
 
+import com.qingfeng.music.server.invite.LegacyInviteGateTestConfiguration;
 import java.net.*;
 import java.net.http.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@Import(LegacyInviteGateTestConfiguration.class)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
     "spring.datasource.url=jdbc:h2:mem:sms_hook;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-    "qingfeng.invite-gate.enabled=true","qingfeng.invite-gate.codes=fixture-beta-code","qingfeng.invite-gate.signing-key=fixture-beta-signing-secret-with-at-least-thirty-two-characters",
+    "qingfeng.invite-gate.codes=fixture-beta-code","qingfeng.invite-gate.signing-key=fixture-beta-signing-secret-with-at-least-thirty-two-characters",
     "qingfeng.auth.sms-bridge.enabled=true","qingfeng.auth.sms-bridge.bearer-secret=fixture_bridge_secret_with_at_least_43_safe_characters",
     "qingfeng.auth.logto.phone-enabled=true","qingfeng.auth.logto.phone-international-enabled=true",
     "qingfeng.auth.sms-bridge.international.enabled=true","qingfeng.auth.sms-bridge.international.allowed-regions=GB"})

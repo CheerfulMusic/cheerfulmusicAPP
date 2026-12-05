@@ -44,3 +44,11 @@ it('keeps unrelated invited columns out of the public verification flow',()=>{
   expect(editorialPublicationReporter('discover')).toBeUndefined()
   expect(requestEditorialPage).not.toHaveBeenCalled()
 })
+
+it('does not report a public release as an invited release after formal opening', async () => {
+  const send = channel('discover.carousel', 'invited')
+  vi.mocked(readInviteStatus).mockResolvedValue({ enabled: false, admitted: true, csrfToken: '', expiresAt: '' })
+  await editorialPublicationReporter('discover')!()
+  expect(requestEditorialPage).not.toHaveBeenCalled()
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ status: 'unavailable' }), replyTo)
+})

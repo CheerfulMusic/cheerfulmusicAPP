@@ -81,6 +81,6 @@ public class EditorialPublicController {
     }
 
     private boolean publicVisitor(HttpServletRequest request) {
-        return inviteGate.settings().enabled() && inviteGate.expiresAt(request) == 0;
+        return inviteGate.expiresAt(request) == 0;
     }
 }
