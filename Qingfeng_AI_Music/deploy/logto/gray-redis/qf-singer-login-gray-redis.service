@@ -1,0 +1,24 @@
+[Unit]
+Description=Qingfeng Singer allowlisted login state Redis
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/qf-singer-login-gray-redis/users.acl
+
+[Service]
+Type=simple
+User=qf-login-redis
+Group=qf-login-redis
+ExecStartPre=+/usr/sbin/nft list table inet qf_login_gray_16379
+ExecStart=/usr/bin/redis-server /etc/qf-singer-login-gray-redis/redis.conf
+StateDirectory=qf-singer-login-gray-redis
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+MemoryMax=256M
+LimitNOFILE=1024
+TimeoutStopSec=30s
+Restart=no
