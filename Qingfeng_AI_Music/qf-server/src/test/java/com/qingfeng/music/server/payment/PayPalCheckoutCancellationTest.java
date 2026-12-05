@@ -16,6 +16,11 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class PayPalCheckoutCancellationTest {
+    @Test void receiptProofComparesAllIdentifiersWithTheSameExplicitMySqlCollation() {
+        for(String column:List.of("subscription_id","merchant","environment","owner_id"))
+            assertTrue(PayPalCheckoutLifecycle.paymentReceiptJoin(true).contains("(a."+column+" COLLATE utf8mb4_bin)=(p."+column+" COLLATE utf8mb4_bin)"));
+        assertFalse(PayPalCheckoutLifecycle.paymentReceiptJoin(false).contains("COLLATE"));
+    }
     PayPalMembershipsTest f;Connection schema;int activations,refunds;String refundState="completed";
     final List<String> refundKeys=new ArrayList<>();
     @BeforeEach void setup() throws Exception {

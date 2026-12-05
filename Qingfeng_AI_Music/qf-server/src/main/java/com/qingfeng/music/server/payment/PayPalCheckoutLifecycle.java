@@ -61,11 +61,17 @@ final class PayPalCheckoutLifecycle {
         if(!installed())return false;
         var c=control(id,owner);if(c.cancelled())return true;
         if(c.activating()||!c.merchant()&&!unapprovedLegacy)return false;
-        if(db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment p JOIN paypal_membership_checkout a ON a.subscription_id=p.subscription_id AND a.merchant=p.merchant AND a.environment=p.environment AND a.owner_id=p.owner_id WHERE a.id=? AND a.owner_id=?",Integer.class,id,owner)!=0)return false;
+        boolean mysql=Boolean.TRUE.equals(db.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>)connection->Set.of("MySQL","MariaDB").contains(connection.getMetaData().getDatabaseProductName())));
+        if(db.queryForObject("SELECT COUNT(*) FROM paypal_membership_payment p JOIN paypal_membership_checkout a ON "+paymentReceiptJoin(mysql)+" WHERE a.id=? AND a.owner_id=?",Integer.class,id,owner)!=0)return false;
         if(!c.merchant())db.update("INSERT INTO paypal_checkout_lifecycle(attempt_id,owner_id,merchant,environment,activation_mode) VALUES(?,?,?,?,'AUTOMATIC')",id,owner,merchant,environment);
         require(db.update("UPDATE paypal_checkout_lifecycle SET phase='CANCELLED',cancelled_at=CURRENT_TIMESTAMP(6),revision=revision+1 WHERE attempt_id=? AND owner_id=? AND phase='OPEN'",id,owner)==1);
         require(db.update("UPDATE paypal_membership_checkout SET active_owner=NULL,cancel_requested=TRUE,revision=revision+1,next_check=CURRENT_TIMESTAMP WHERE id=? AND owner_id=? AND merchant=? AND environment=?",id,owner,merchant,environment)==1);
         return true;
+    }
+    static String paymentReceiptJoin(boolean mysql) {
+        return java.util.stream.Stream.of("subscription_id","merchant","environment","owner_id")
+            .map(column->mysql?"(a."+column+" COLLATE utf8mb4_bin)=(p."+column+" COLLATE utf8mb4_bin)":"a."+column+"=p."+column)
+            .collect(java.util.stream.Collectors.joining(" AND "));
     }
     /** Called in the receipt transaction instead of opening a paid period for a cancelled purchase. */
     void queueRefund(String id,String owner,String subscription,String sale,int amount,Instant paid) {
