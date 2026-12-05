@@ -87,7 +87,10 @@ class GoogleOAuthSecurityIntegrationTest {
         @Bean
         @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="qf.google.fixture.canary",havingValue="true")
         LogtoCanary googleCanary() {
-            return new LogtoCanary("user@example.test",org.mockito.Mockito.mock(SharedLoginState.class));
+            String leaseId="0123456789abcdef0123456789abcdef";
+            var state=org.mockito.Mockito.mock(SharedLoginState.class);
+            org.mockito.Mockito.when(state.canaryLeaseActive(leaseId)).thenReturn(true);
+            return new LogtoCanary("user@example.test",state,leaseId);
         }
     }
     @Value("${local.server.port}")int port;

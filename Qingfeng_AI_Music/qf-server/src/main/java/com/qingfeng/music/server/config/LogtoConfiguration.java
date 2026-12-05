@@ -51,7 +51,8 @@ public class LogtoConfiguration {
         if (env.getProperty(ROUTING+"canary-active",Boolean.class,false)) {
             state = new SharedLoginState(redis.getObject(),env.getRequiredProperty(ROUTING+"canary-state-key"));
         }
-        return new LogtoCanary(env.getRequiredProperty(ROUTING+"canary-emails"),state);
+        return new LogtoCanary(env.getRequiredProperty(ROUTING+"canary-emails"),state,
+            env.getProperty(ROUTING+"canary-lease-id"));
     }
 
     @Bean @Lazy
