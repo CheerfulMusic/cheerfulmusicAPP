@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PaymentAcceptanceOffersTest {
     private static final String OWNER="00000000-0000-0000-0000-000000000001";
+    private static final String SECOND="00000000-0000-0000-0000-000000000002";
     private static final Instant NOW=Instant.parse("2026-11-13T00:00:00Z");
     private MockEnvironment settings(){return new MockEnvironment().withProperty("qingfeng.payment.acceptance.enabled","true")
         .withProperty("qingfeng.payment.acceptance.owner-id",OWNER).withProperty("qingfeng.payment.acceptance.nonce","abcdef01")
@@ -30,6 +31,23 @@ class PaymentAcceptanceOffersTest {
             assertEquals(!"paypal".equals(methods[i]),view.containsKey("paymentMethod"));
         }
         assertEquals(new BigDecimal("9.90"),new PaymentCatalog(settings()).find("starter-USD").orElseThrow().amount());
+    }
+    @Test void secondOwnerHasAnIndependentQuoteAndSharesTheExplicitExpiry() {
+        var env=settings().withProperty("qingfeng.payment.acceptance.second-owner-id",SECOND)
+            .withProperty("qingfeng.payment.acceptance.second-nonce","fedcba02");
+        var active=offers(env);
+        String first=active.offer(OWNER,"card").orElseThrow().id();
+        String second=active.offer(SECOND,"card").orElseThrow().id();
+        assertEquals("accept-abcdef01-card-USD",first);
+        assertEquals("accept-fedcba02-card-USD",second);
+        assertTrue(active.exclusiveFor(SECOND,true));
+        assertTrue(active.offer("00000000-0000-0000-0000-000000000003","card").isEmpty());
+        assertThrows(ResponseStatusException.class,()->active.select(OWNER,second,"card"));
+        assertThrows(ResponseStatusException.class,()->active.select(SECOND,first,"card"));
+        assertTrue(offers(env.withProperty("qingfeng.payment.acceptance.expires-at",NOW.toString())).offer(SECOND,"card").isEmpty());
+        assertThrows(IllegalArgumentException.class,()->offers(env.withProperty("qingfeng.payment.acceptance.second-nonce","")));
+        assertThrows(IllegalArgumentException.class,()->offers(env.withProperty("qingfeng.payment.acceptance.second-nonce","abcdef01")));
+        assertThrows(IllegalArgumentException.class,()->offers(env.withProperty("qingfeng.payment.acceptance.second-owner-id",OWNER)));
     }
     @Test void expiredAtBoundaryHasNoOfferAndCannotSelectButHistoricalRoutingNeedsNoConfiguration(){
         var expired=offers(settings().withProperty("qingfeng.payment.acceptance.expires-at",NOW.toString()));
