@@ -326,7 +326,7 @@ public class NativeAuthController {
     private String boundCreator(HttpServletRequest request){return identity.resolve(CreatorSessionFilter.token(request)).orElseThrow(NativeAuthController::expired);}
     private static HttpSession session(HttpServletRequest request){var session=request.getSession(false);if(session==null)throw expired();return session;}
     private static LogtoNativeClient.Capabilities capabilities(LogtoNativeClient client) {
-        try{return client.capabilities();}catch(LogtoNativeClient.ProviderFailure unavailable){return null;}
+        try{return client.capabilities();}catch(RuntimeException unavailable){return null;}
     }
     private LogtoNativeClient client(LogtoAccountRouter.Choice choice) {
         var cloud=clients.getIfAvailable();
