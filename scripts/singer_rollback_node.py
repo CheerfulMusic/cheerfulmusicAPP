@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 UNITS = Path('/etc/systemd/system')
@@ -109,12 +110,22 @@ def apply_version(plan, node, role, commit, *, forward, run=subprocess.run):
         run([nginx, '-t', '-c', str(WEB)], check=True)
     run(['systemctl', 'daemon-reload'], check=True)
     run(['systemctl', 'restart', unit], check=True, timeout=180)
-    run(['systemctl', 'is-active', '--quiet', unit], check=True)
-    pid = run(['systemctl', 'show', unit, '-p', 'MainPID', '--value'], check=True,
-              stdout=subprocess.PIPE).stdout.decode().strip()
-    fds = PROC / pid / 'fd'
-    if not any(fd.exists() and os.path.samefile(fd, jar) for fd in fds.iterdir()):
-        raise RuntimeError('Restarted service does not hold the approved JAR')
+    # Type=simple can return before Java opens its JAR. Keep the node drained
+    # while waiting for the current service PID to hold the approved artifact.
+    for attempt in range(60):
+        run(['systemctl', 'is-active', '--quiet', unit], check=True)
+        pid = run(['systemctl', 'show', unit, '-p', 'MainPID', '--value'], check=True,
+                  stdout=subprocess.PIPE).stdout.decode().strip()
+        if not pid.isdigit() or int(pid) < 1:
+            raise RuntimeError('Restarted service has no active PID')
+        try:
+            if any(fd.exists() and os.path.samefile(fd, jar) for fd in (PROC / pid / 'fd').iterdir()):
+                break
+        except FileNotFoundError:
+            pass
+        if attempt == 59:
+            raise RuntimeError('Restarted service does not hold the approved JAR')
+        time.sleep(1)
     if WEB in seen:
         run(['systemctl', 'reload', 'qf-singer-us-origin'], check=True)
     return {'unit': unit, 'pid': int(pid), 'openJarSha256': sha(jar),
