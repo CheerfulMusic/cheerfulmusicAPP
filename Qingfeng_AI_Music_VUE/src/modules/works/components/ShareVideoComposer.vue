@@ -194,7 +194,10 @@ function shareData(target: Channel | undefined) {
   return videoShareData(video.value, props.track.title, props.link, filesOnly)
 }
 const canSend = computed(() => !props.desktopUploadHref && !!shareData(props.target))
-function send(target = props.target) {
+const iosPhotoSave = computed(() => props.mobileVideoShare && props.ios && !props.insideWechat)
+function send(target = props.target, unavailableMessage = target === 'wechat'
+  ? '保存视频后，在微信聊天中发送，好友可直接播放。'
+  : '请保存视频后在目标应用上传。') {
   if (props.desktopUploadHref || sending.value || !preview.value) return false
   const data = shareData(target)
   if (!data) return false
@@ -202,12 +205,13 @@ function send(target = props.target) {
   status.value = ''
   void shareInternationalCard(data).then(result => {
     if (!alive) return
-    if (result === 'unavailable') status.value = target === 'wechat'
-      ? '保存视频后，在微信聊天中发送，好友可直接播放。'
-      : '请保存视频后在目标应用上传。'
+    if (result === 'unavailable') status.value = unavailableMessage
     sending.value = false
   })
   return true
+}
+function saveToPhotos() {
+  send(props.target, '暂时无法打开相册保存菜单，请重试。')
 }
 async function copy() {
   const copied = await copyInternationalShareLink(props.link, copyInput.value, () => alive)
@@ -267,16 +271,18 @@ onBeforeUnmount(() => {
       </button>
       <WechatMediaDownload v-if="videoDownload && insideWechat" :class="{ 'mobile-video-save': mobileVideoShare }" :url="videoDownload" :filename="filename"
         type="video/mp4" label="保存视频" />
+      <button v-else-if="iosPhotoSave" type="button" class="mobile-video-save" :disabled="preparingShare || !canSend || sending"
+        :aria-describedby="videoDownload && !preparingShare ? 'mobile-video-photos-note' : undefined" @click="saveToPhotos">{{ t('保存视频') }}</button>
       <a v-else-if="videoDownload" :class="{ primary: !canSend && !mobileVideoShare, 'mobile-video-save': mobileVideoShare }"
-        :href="videoDownload" :download="filename" :aria-describedby="mobileVideoShare && ios ? 'mobile-video-download-note' : undefined">
+        :href="videoDownload" :download="filename">
         {{ t(desktopUploadHref ? (target === 'youtube' ? '下载 Shorts 视频' : '下载 Instagram 视频') : '保存视频') }}
       </a>
       <button v-else-if="mobileVideoShare" type="button" class="mobile-video-save" disabled>{{ t('保存视频') }}</button>
-      <p v-if="mobileVideoShare && ios && !insideWechat && videoDownload" id="mobile-video-download-note" class="mobile-video-download-note">
-        {{ t('下载后可在「文件」App 中找到视频。') }}
+      <p v-if="iosPhotoSave && videoDownload && !preparingShare" id="mobile-video-photos-note" class="mobile-video-photos-note">
+        {{ t(canSend ? '在系统分享菜单里选择「保存视频」，即可存到相册。' : '此浏览器暂时无法打开相册保存菜单。') }}
       </p>
       <div v-if="mobileVideoShare" id="mobile-video-guide" class="mobile-video-guide">
-        <p v-if="!preparingShare && videoDownload && !canSend">{{ t(insideWechat && ios
+        <p v-if="!preparingShare && videoDownload && !canSend">{{ t(ios
           ? '此浏览器无法分享视频。' : '此浏览器无法分享视频，请保存后到 YouTube 或 Instagram 上传。') }}</p>
         <template v-else>
           <p>{{ t('在手机分享菜单中选择 YouTube 或 Instagram。') }}</p>
@@ -329,7 +335,7 @@ onBeforeUnmount(() => {
 .share-video-compact .mobile-video-save :deep(> :is(button, a)) {
   display: grid; place-content: center; min-height: 44px; text-align: center; font-size: .94rem;
 }
-.mobile-video-save :deep(> p), .share-video-composer .mobile-video-download-note,
+.mobile-video-save :deep(> p), .share-video-composer .mobile-video-photos-note,
 .share-video-compact .share-video-audio :deep(p), .mobile-video-guide p {
   margin: 0; color: #535a52; font-size: .85rem; line-height: 1.45;
 }

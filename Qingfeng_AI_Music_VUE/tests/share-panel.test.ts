@@ -917,15 +917,21 @@ describe('share panel system actions', () => {
   it.each([
     'Mozilla/5.0 (iPhone) Safari/604.1',
     'Mozilla/5.0 (Linux; Android 15) Chrome/130.0',
-  ])('offers a video download on %s without file sharing', async userAgent => {
+  ])('shows the available video save action on %s without file sharing', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
     mount(); await flush()
     const composer = document.querySelector('#share-video-composer')!
     expect(button('Share music video', composer).disabled).toBe(true)
-    expect(composer.textContent).toContain('Save it and upload it in YouTube or Instagram.')
-    expect(composer.querySelector('a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    if (userAgent.includes('iPhone')) {
+      expect(button('Save video', composer).disabled).toBe(true)
+      expect(composer.textContent).toContain('This browser can’t open the menu for saving to Photos.')
+      expect(composer.querySelector('a.mobile-video-save')).toBeNull()
+    } else {
+      expect(composer.textContent).toContain('Save it and upload it in YouTube or Instagram.')
+      expect(composer.querySelector('a.mobile-video-save')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    }
   })
 
   it('waits for the prepared card before rendering the mobile video', async () => {
@@ -972,15 +978,10 @@ describe('share panel system actions', () => {
 
     finishRender({ id: 'rendered-clip', state: 'READY' }); await flush()
     if (userAgent.includes('Safari')) {
-      const save = composer.querySelector<HTMLAnchorElement>('.mobile-video-save')!
-      expect(save.getAttribute('href')).toBe('/fake-video.mp4?download=true')
-      const note = composer.querySelector('#' + save.getAttribute('aria-describedby'))
-      expect(note?.textContent).toContain('Find the downloaded video in the Files app.')
+      expect(button('Save video', composer).disabled).toBe(true)
       const audio = composer.querySelector('.share-video-audio a[download]')
       expect(audio?.getAttribute('href')).toBe('/fake-video.mp4?audio=true&download=true')
       expect(audio?.textContent).toBe('Save preview audio')
-    } else {
-      expect(composer.querySelector('#mobile-video-download-note')).toBeNull()
     }
     expect(shareButton.disabled).toBe(true)
     shareButton.click()
@@ -992,6 +993,20 @@ describe('share panel system actions', () => {
     expect(share).toHaveBeenCalledExactlyOnceWith({
       files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })],
     })
+    if (userAgent.includes('Safari')) {
+      await flush()
+      const save = button('Save video', composer)
+      expect(save.disabled).toBe(false)
+      const note = composer.querySelector('#' + save.getAttribute('aria-describedby'))
+      expect(note?.textContent).toContain('Choose Save Video in the system share menu to save to Photos.')
+      expect(composer.querySelector('a.mobile-video-save')).toBeNull()
+      share.mockRejectedValueOnce(new DOMException('Blocked by browser', 'NotAllowedError'))
+      save.click()
+      expect(share).toHaveBeenLastCalledWith({ files: [share.mock.calls[0]![0].files[0]] })
+      await flush()
+      expect(composer.textContent).toContain('Could not open the menu for saving to Photos. Try again.')
+      expect(save.disabled).toBe(false)
+    }
   })
 
   it('offers a video download when WeChat rejects the share', async () => {
@@ -1014,7 +1029,7 @@ describe('share panel system actions', () => {
 
   it('keeps saving available when preparing the share file fails', async () => {
     const share = vi.fn()
-    vi.stubGlobal('navigator', { userAgent: 'iPhone', share, canShare: () => true })
+    vi.stubGlobal('navigator', { userAgent: 'Android', share, canShare: () => true })
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Video download failed')))
     mocks.get.mockResolvedValue(active())
     mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
