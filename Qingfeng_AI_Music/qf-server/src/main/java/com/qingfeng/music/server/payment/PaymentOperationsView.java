@@ -33,6 +33,7 @@ public final class PaymentOperationsView {
 
     private static String checkoutMethod(String provider, String packageId) {
         if ("PAYPAL".equals(provider) || "PAYPAL_SANDBOX".equals(provider) || "PAYPAL_LIVE".equals(provider)) return "PAYPAL";
+        if ("AIRWALLEX_LIVE".equals(provider) || "AIRWALLEX_SANDBOX".equals(provider)) return "WECHAT_PAY";
         if (!"STRIPE_SANDBOX".equals(provider) && !"STRIPE_LIVE".equals(provider) || packageId == null) return null;
         try {
             return StripePaymentMethods.checkoutMethodForStoredOffer(packageId).toUpperCase(java.util.Locale.ROOT);

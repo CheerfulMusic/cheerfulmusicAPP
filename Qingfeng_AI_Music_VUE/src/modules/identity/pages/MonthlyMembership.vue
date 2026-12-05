@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
-import { requestJson } from '../../../shared/http/api-client'
+import { currentCreatorId, requestJson } from '../../../shared/http/api-client'
 import { trustedCheckoutUrl } from '../model/order-history'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
@@ -334,11 +334,13 @@ async function stopRenewal() {
   finally { busy.value = false }
 }
 async function wechatOrder(action: 'resume' | 'cancel') {
-  if(busy.value || !info.value?.wechatPendingOrderId) return
+  const owner = currentCreatorId(), orderId = info.value?.wechatPendingOrderId
+  if(busy.value || !owner || !orderId) return
   busy.value=true
   try {
-    const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(`app/stripe/orders/${encodeURIComponent(info.value.wechatPendingOrderId)}/${action}`,'POST',undefined,30000)
-    if(action==='resume' && result.wechatQrData) { await wechatDialog.value?.showPayment(result); return }
+    const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(`app/stripe/orders/${encodeURIComponent(orderId)}/${action}`,'POST',undefined,30000)
+    if (owner !== currentCreatorId() || result.orderId !== orderId) throw new Error('Payment order changed')
+    if(action==='resume' && (result.wechatQrData || result.wechatH5Url)) { await wechatDialog.value?.showPayment(result); return }
     if(action==='resume' && result.checkoutUrl) window.location.assign(trustedCheckoutUrl(result.checkoutUrl,'stripe'))
     else await refresh()
   } catch { await refresh(); error.value=true }

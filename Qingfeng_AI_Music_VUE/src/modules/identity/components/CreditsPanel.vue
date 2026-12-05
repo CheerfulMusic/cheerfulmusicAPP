@@ -254,7 +254,7 @@ async function resumeStripe(order: Order) {
       }
       return
     }
-    if (result.wechatQrData) { await wechatDialog.value?.showPayment(result); return }
+    if (result.wechatQrData || result.wechatH5Url) { await wechatDialog.value?.showPayment(result); return }
     if (result.checkoutUrl) { window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe')); return }
     if (isPendingOrder(result.status)) orderNotice.value = '原订单仍在核对中，请勿重复付款。'
   } catch {

@@ -85,6 +85,7 @@ const shareClient = platform.kind === 'web'
   : platform.kind
 const webmailLinks = computed(() => webmailShareLinks(sharePayload.value, shareClient))
 const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
+const youtubeDesktopRequest = ref(0)
 const desktopYoutube = platform.kind === 'web' && !mobileYoutube
 const fullYoutubeVideo = computed(() => desktopYoutube && videoTarget.value === 'youtube' && !!youtubeConnection.value?.enabled)
 const videoVisible = computed(() => videoMode.value || videoTarget.value === 'instagram'
@@ -201,6 +202,7 @@ function clearDestination() {
   fallbackChannel.value = undefined
 }
 function reset() {
+  youtubeDesktopRequest.value = 0
   generation++; busy.value = false; sharing.value = false; summary.value = undefined
   clearDestination()
   wechatTrigger = undefined
@@ -537,6 +539,7 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
   }
   if (channel.id === 'youtube' && desktopYoutube) {
     event.preventDefault()
+    youtubeDesktopRequest.value++
     clearDestination()
     posterOpen.value = false
     cardMode.value = 'share'
@@ -874,6 +877,7 @@ onBeforeUnmount(() => { ++youtubeRequest; generation++; clearDestination(); clea
           :key="JSON.stringify([workId, asset.id, shareLink, fullYoutubeVideo])" ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
           :youtube-account="youtubeConnection" :youtube-resume="youtubeResume"
+          :youtube-desktop-request="desktopYoutube ? youtubeDesktopRequest : undefined"
           :instagram-href="instagramHref" @youtube-disconnected="clearYoutubeConnection" />
         <div v-else-if="videoVisible" class="destination-guide" role="status">
           <template v-if="cardFailed">

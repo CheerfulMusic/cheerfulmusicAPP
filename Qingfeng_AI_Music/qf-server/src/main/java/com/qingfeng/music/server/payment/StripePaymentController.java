@@ -121,18 +121,24 @@ public class StripePaymentController {
     public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.catalog(creator); }
 
     public record WeChatQuoteRequest(String kind,String plan,String packageId,String periodRef) {}
-    public record WeChatCheckoutRequest(String quoteId) {}
+    public record WeChatCheckoutRequest(String quoteId, Boolean mobileH5) {}
 
     @PostMapping("/api/app/wechat/quote")
     public Map<String,Object> wechatQuote(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody WeChatQuoteRequest request) {
         if(wechat==null || !payments.membershipSalesAllowed(creator))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
-        return wechat.quote(creator,request.kind(),request.plan(),request.packageId(),request.periodRef());
+        var result = new java.util.LinkedHashMap<>(wechat.quote(creator,request.kind(),request.plan(),request.packageId(),request.periodRef()));
+        String mobileOrigin = payments.wechatH5Origin();
+        if (mobileOrigin != null) {
+            result.put("mobileH5Available", true);
+            result.put("mobileH5Origin", mobileOrigin);
+        }
+        return result;
     }
 
     @PostMapping("/api/app/wechat/checkout")
     public Map<String,Object> wechatCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody WeChatCheckoutRequest request) {
-        return payments.createWeChat(creator,request.quoteId());
+        return payments.createWeChat(creator,request.quoteId(),Boolean.TRUE.equals(request.mobileH5()));
     }
 
     public Map<String,Object> catalog() { return payments.catalog(); }

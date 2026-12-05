@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.security;
 
+import com.qingfeng.music.server.invite.LegacyInviteGateTestConfiguration;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.HttpCookie;
@@ -27,14 +28,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:summit_invite_gate;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.invite-gate.enabled=true", "qingfeng.invite-gate.codes=QF-SUMMIT-FIXTURE",
+        "qingfeng.invite-gate.codes=QF-SUMMIT-FIXTURE",
         "qingfeng.invite-gate.signing-key=summit-fixture-admission-signing-key-more-than-32-characters",
         "qingfeng.auth.logto.email-enabled=true",
         "qingfeng.summit.new-york.opens-at=2020-01-01T00:00:00",
         "qingfeng.summit.new-york.closes-at=2099-01-01T00:00:00"
 })
 @ActiveProfiles("test")
-@Import(NativeAuthenticationIntegrationTest.Fixture.class)
+@Import({NativeAuthenticationIntegrationTest.Fixture.class, LegacyInviteGateTestConfiguration.class})
 class SummitInviteGateIntegrationTest {
     private static final String QR_KEY = "summit-fixture-qr-key-for-isolated-integration-testing";
     private static final String INVITE_STATUS = "/api/public/invite/status";

@@ -56,7 +56,7 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:operations_workflow;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "server.address=127.0.0.1", "qingfeng.operations.local-admin.enabled=true",
-        "qingfeng.operations.enabled=true", "qingfeng.distribution.preview-enabled=true", "qingfeng.invite-gate.enabled=false",
+        "qingfeng.operations.enabled=true", "qingfeng.distribution.preview-enabled=true", "qingfeng.invite-gate.enabled=true",
         "qingfeng.operations.uploads.enabled=true", "qingfeng.media.staging-directory=target/editorial-test-staging",
         "qingfeng.operations.song-metrics.enabled=true",
         "qingfeng.cdn.enabled=true", "qingfeng.cdn.domain=https://cdn.example.test", "qingfeng.cdn.key-primary=editorial-test-key"
@@ -624,7 +624,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(401, get(staff, "/api/admin/session").statusCode());
     }
 
-    @Test void carouselTakesOverOneReplacementAndRestoresTheOriginalArtworkAndOrder() throws Exception {
+    @Test void carouselKeepsInvitedArtworkPrivateAndSupportsStaffReviewAfterPublicOpening() throws Exception {
         String key = "/api/admin/placements/discover.carousel";
         var visitor = browser();
         var staff = loginStaff();
@@ -657,18 +657,22 @@ class OperationsWorkflowHttpTest {
                 "layout", Map.of("enabled", true, "items", List.of(first, replacement, last)));
         ok(send(staff, "PUT", key + "/draft", edit, "X-CSRF-TOKEN", csrf));
         ok(send(staff, "POST", key + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
-        var managed = ok(get(visitor, PUBLIC)).path("discover.carousel").path("tracks");
+        assertTrue(ok(get(visitor, PUBLIC)).path("discover.carousel").isMissingNode());
+        var managed = ok(get(staff, key + "/publication-check?expectedDraftRevision=3&expectedPublishedVersion=1&targetVersion=1"))
+                .path("invited").path("entries");
         assertEquals(3, managed.size());
         assertEquals("walked-far", managed.get(0).path("ref").path("artwork").asText());
         assertEquals("tomorrow-rock", managed.get(1).path("ref").path("id").asText());
         assertEquals("/discover", managed.get(1).path("ref").path("banner").path("url").asText());
         assertEquals(mobile, managed.get(1).path("ref").path("banner").path("mobileImage").asText());
-        assertEquals("image/jpeg", get(visitor, publicImage + desktop).headers().firstValue("Content-Type").orElseThrow());
-        assertEquals(200, get(visitor, publicImage + mobile).statusCode());
+        assertEquals("image/jpeg", get(staff, upload + "/" + desktop).headers().firstValue("Content-Type").orElseThrow());
+        assertEquals(404, get(visitor, publicImage + desktop).statusCode());
+        assertEquals(404, get(visitor, publicImage + mobile).statusCode());
         assertEquals("prayer", managed.get(2).path("ref").path("artwork").asText());
 
         ok(send(staff, "POST", key + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));
-        var restored = ok(get(visitor, PUBLIC)).path("discover.carousel").path("tracks");
+        var restored = ok(get(staff, key + "/publication-check?expectedDraftRevision=4&expectedPublishedVersion=2&targetVersion=2"))
+                .path("invited").path("entries");
         assertEquals(managed.get(0), restored.get(0));
         assertEquals(managed.get(2), restored.get(2));
         assertEquals("after-midnight", restored.get(1).path("ref").path("id").asText());

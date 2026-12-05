@@ -90,7 +90,6 @@ afterEach(() => {
 
 it('browses published tracks without exposing the invited editorial catalog', async () => {
   setLocale('zh-CN')
-  mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
   const wrapper = await open(true)
   expect(wrapper.text()).toContain('歌曲featured')
   expect(wrapper.text()).not.toContain('CHRISTMAS FEELS LIKE HOME')
@@ -102,11 +101,10 @@ it('browses published tracks without exposing the invited editorial catalog', as
   expect(summitPlaylist.get('.discover-playlist-title > span').text()).toBe('Sounds of New York')
   expect(wrapper.get('#discover-latest').element.previousElementSibling?.id).toBe('discover-summit')
   expect(wrapper.get('#discover-summit').text()).toContain('还没有公开发布的峰会作品。')
-  expect(mocks.invite).toHaveBeenCalledOnce()
+  expect(mocks.invite).not.toHaveBeenCalled()
 })
 
 it.each(['prayer-beneath-the-stars', 'body-language'])('renders published featured and jazz tracks for guests with the configured cover of %s', async id => {
-  mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
   const cover='11111111-1111-4111-8111-111111111111'
   const featured={ ref: { source: 'UPLOADED', id: 'public-featured', version: 0 },
     title: '正式发布的青风推荐', artist: '运营艺人', audio: '/api/public/editorial/uploads/public-featured/audio', cover: '/cover.jpg' }
@@ -130,7 +128,6 @@ it.each(['prayer-beneath-the-stars', 'body-language'])('renders published featur
 
 it('shows up to 32 public summit songs in the compact shelf with a dedicated playback queue', async () => {
   setLocale('zh-CN')
-  mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
   const summit = Array.from({ length: 33 }, (_, index) => song(`summit-${index + 1}`))
   mocks.shelves.mockResolvedValue({ ...shelfData([song('regular')]), summit })
 
@@ -144,13 +141,12 @@ it('shows up to 32 public summit songs in the compact shelf with a dedicated pla
     .toEqual(summit.slice(0, 32).map(entry => entry.song.id))
 })
 
-it('opens Discover on the summit slide and leaves the existing songs in their original order and queue', async () => {
-  mocks.invite.mockResolvedValue({ enabled: false, admitted: true })
+it('opens Discover on the summit slide and keeps ranked public songs in the music queue', async () => {
   const wrapper = await open(true)
   expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
   expect(wrapper.get('.discover-hero-dots button').attributes('aria-pressed')).toBe('true')
   await wrapper.get('[aria-label="下一张推荐"]').trigger('click')
-  expect(wrapper.get('.discover-hero h2').text()).toBe('走了那么远')
+  expect(wrapper.get('.discover-hero h2').text()).toBe('歌曲popular')
   await wrapper.get('.discover-hero-listen').trigger('click')
   expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id)).not.toContain('/newyork')
   await wrapper.get('[aria-label="上一张推荐"]').trigger('click')
@@ -173,7 +169,6 @@ it('restores a shared browse URL and updates it as filters change', async () => 
 describe('Discover editorial layout with real content', () => {
   it('updates the public banner at both schedule boundaries without reloading the page', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    mocks.invite.mockResolvedValue({ enabled: true, admitted: false })
     const before = '2026-11-26T12:00:00Z'
     const start = '2026-11-26T12:00:01Z'
     const end = '2026-11-26T12:00:03Z'
@@ -344,20 +339,16 @@ describe('Discover editorial layout with real content', () => {
       if (tab === 'latest' && !query) return page(latest.slice(offset, offset + 24), !offset)
       return page([song(tab)])
     })
-    mocks.invite.mockResolvedValue({ enabled: true, admitted: true })
-    const wrapper = await open(true)
+    const wrapper = await open()
     expect(wrapper.findAll('#discover-featured .shelf-square li')).toHaveLength(7)
     expect(wrapper.findAll('#discover-latest .shelf-compact li')).toHaveLength(32)
-    expect(wrapper.findAll('.discover-shelf').slice(1, 5).map(section => section.attributes('id'))).toEqual([
-      'discover-summit', 'discover-latest', 'discover-vocal', 'discover-today',
+    expect(wrapper.findAll('.discover-shelf').slice(1, 4).map(section => section.attributes('id'))).toEqual([
+      'discover-latest', 'discover-vocal', 'discover-today',
     ])
     expect(wrapper.get('#discover-vocal .shelf-wide').text()).toContain('歌曲真人')
     expect(wrapper.get('#discover-featured header').text()).toContain('编辑精选')
     expect(wrapper.get('#discover-today header').text()).toContain('新发布优先，同日按发布当天播放量排序')
     const tiles = wrapper.findAll('.discover-playlist-tiles button')
-    expect(wrapper.findAll('.discover-playlist-tiles li strong').map(title => title.text())).toEqual([
-      '纽约 AI 峰会', '欧美流行', 'Hip-Hop&R&B', '圣诞', '华语流行', '电子',
-    ])
     expect(tiles.map(tile => tile.get('strong').text())).toEqual(['欧美流行', 'Hip-Hop&R&B', '圣诞', '华语流行', '电子'])
     expect(tiles.map(tile => tile.get('.discover-playlist-title > span').text())).toEqual([
       '6 首作品', '6 首作品', '4 首作品', '14 首作品', '12 首作品',

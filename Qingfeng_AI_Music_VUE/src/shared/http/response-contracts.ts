@@ -1,5 +1,6 @@
 import { isAgentContinuation } from '../../modules/agent/model/conversation'
 import { isStripeMethod, validCreditPack, validStripeMethods } from '../../modules/identity/model/stripe-payment-methods'
+import { wechatH5MerchantOrigin, wechatH5PaymentUrl } from '../../modules/identity/model/wechat-h5'
 import { validCustomLyricSections } from '../../modules/works/model/lyrics-structure'
 import { matchesSongShortCode } from '../../modules/works/model/song-sharing'
 type Row=Record<string,unknown>
@@ -23,6 +24,9 @@ const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_U
  && (v.legacyReadOnly===undefined||typeof v.legacyReadOnly==='boolean')
  &&(v.amount===undefined&&v.currency===undefined||num(v.amount)&&Number(v.amount)>0&&text(v.currency))
  &&(v.packageId===undefined||text(v.packageId))&&(v.paymentMethod===undefined||isStripeMethod(v.paymentMethod))
+const wechatH5Action = (value: Row) => value.wechatH5Url !== undefined && value.status === 'PENDING'
+ && value.checkoutUrl === undefined && value.wechatQrData === undefined && !!wechatH5PaymentUrl(value.wechatH5Url)
+ && (value.mobileH5Origin === undefined || !!wechatH5MerchantOrigin(value.mobileH5Origin))
 const list=(v:unknown,check:(v:unknown)=>boolean)=>Array.isArray(v)&&v.every(check)
 const album=(v:unknown)=>obj(v)&&text(v.id)&&text(v.title)&&str(v.description)&&num(v.version)&&typeof v.published==='boolean'
  &&(v.coverKey===null||text(v.coverKey))&&list(v.tracks,t=>obj(t)&&text(t.id)&&text(t.title)&&num(t.version)&&typeof t.hasCover==='boolean')
@@ -214,8 +218,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/wechat/quote')return method==='POST'&&obj(value)&&text(value.quoteId)&&['MONTH','TOPUP','UPGRADE'].includes(String(value.kind))
   &&['usdMinor','cnyMinor','credits'].every(k=>Number.isSafeInteger(value[k])&&Number(value[k])>0)
   &&num(value.exchangeRate)&&Number(value.exchangeRate)>0&&text(value.rateAt)&&text(value.expiresAt)&&value.rateSource==='https://www.exchangerate-api.com'
- if(path==='app/wechat/checkout')return method==='POST'&&obj(value)&&text(value.orderId)&&(text(value.checkoutUrl)||value.status==='PAID'
-   ||paymentOrder(value)&&(value.wechatQrData===undefined||value.status==='PENDING'&&text(value.wechatQrData)&&String(value.wechatQrData).length<=2048&&text(value.qrExpiresAt)&&Number.isFinite(Date.parse(String(value.qrExpiresAt)))))
+  &&(value.mobileH5Available===undefined||typeof value.mobileH5Available==='boolean')
+  &&(value.mobileH5Origin===undefined||value.mobileH5Available===true&&!!wechatH5MerchantOrigin(value.mobileH5Origin))
+ if(path==='app/wechat/checkout')return method==='POST'&&obj(value)&&text(value.orderId)
+  &&(value.wechatH5Url!==undefined?wechatH5Action(value):(text(value.checkoutUrl)||value.status==='PAID'
+   ||paymentOrder(value)&&(value.wechatQrData===undefined||value.status==='PENDING'&&text(value.wechatQrData)&&String(value.wechatQrData).length<=2048&&text(value.qrExpiresAt)&&Number.isFinite(Date.parse(String(value.qrExpiresAt))))))
  if(path==='app/stripe/membership/upgrade/quote') {
   if(method!=='POST'||!obj(value)||!Number.isSafeInteger(value.amountMinor)||!Number.isSafeInteger(value.baseAmountMinor)||Number(value.amountMinor)<=0||Number(value.baseAmountMinor)<=0)return false
   if(value.taxIncluded===true)return value.amountMinor===value.baseAmountMinor
@@ -237,7 +244,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/^app\/(payments|paypal|stripe)\/orders\/[^/]+$/.test(path))return method==='GET'&&paymentOrder(value)
  if(/^app\/stripe\/orders\/[^/]+\/cancel$/.test(path))return method==='POST'&&paymentOrder(value)
  if(/^app\/stripe\/orders\/[^/]+\/resume$/.test(path))return method==='POST'&&obj(value)&&text(value.orderId)
-  &&(['PAID','CANCELLED'].includes(String(value.status))||text(value.checkoutUrl)||paymentOrder(value))
+  &&(value.wechatH5Url!==undefined?wechatH5Action(value):(['PAID','CANCELLED'].includes(String(value.status))||text(value.checkoutUrl)||paymentOrder(value)))
  if(/^app\/paypal\/orders\/[^/]+\/resume$/.test(path))return method==='POST'&&obj(value)&&text(value.orderId)&&(['APPROVED','PAID','CANCELLED'].includes(String(value.status))||value.status==='CHECKOUT'&&text(value.checkoutUrl)||value.status==='PENDING'&&value.paymentReviewRequired===true&&paymentOrder(value))
  if(/^app\/paypal\/orders\/[^/]+\/(capture|close)$/.test(path))return method==='POST'&&paymentOrder(value)
  if(path==='app/usage')return obj(value)&&['music','lyrics'].every(k=>obj(value[k])&&num((value[k] as Row).dailyRemaining)&&num((value[k] as Row).active))
