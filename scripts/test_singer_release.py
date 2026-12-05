@@ -283,6 +283,35 @@ class ReleaseStepsTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 singer.check_transition_observations('verify-post-migration-guards','B', bad, guard, None)
 
+    def test_approved_purchases_reopen_only_after_migration_and_a_canary(self):
+        guard = {'history': [], 'windowStartVersion': '86', 'targetVersion': '87'}
+        opened = {'paymentPaused': False, 'lyricsModel': 'gpt-6.1-sol'}
+        closed = {**opened, 'paymentPaused': True}
+        for phase in ('verify-b', 'accept'):
+            singer.check_transition_observations(phase, 'B', opened, guard, None,
+                                                action='deploy', payment_new_orders=True)
+            for bad, authorized in ((opened, False), (closed, True)):
+                with self.subTest(phase=phase, authorized=authorized), self.assertRaises(RuntimeError):
+                    singer.check_transition_observations(phase, 'B', bad, guard, None,
+                                                        action='deploy', payment_new_orders=authorized)
+        for action, phase in (('deploy', 'verify-a'), ('deploy', 'verify-worker-b'),
+                              ('rollback', 'verify-old-a'), ('rollback', 'verify-old-b'),
+                              ('rollback', 'verify-old-worker-b')):
+            singer.check_transition_observations(phase, 'B', closed, guard, None,
+                                                action=action, payment_new_orders=True)
+            with self.subTest(phase=phase), self.assertRaises(RuntimeError):
+                singer.check_transition_observations(phase, 'B', opened, guard, None,
+                                                    action=action, payment_new_orders=True)
+        drained = dict(opened, newWorkIntakePaused=True, drained=True,
+                       inFlightWrites=0, writeTransactionCounts=[0, 0])
+        with self.assertRaisesRegex(RuntimeError, 'have not drained'):
+            singer.check_transition_observations('quiesce-writers', 'A', drained, guard, None,
+                                                action='deploy', payment_new_orders=True)
+        for invalid in ('true', 1, None):
+            with self.assertRaises(ValueError):
+                singer.check_transition_observations('accept', 'A', opened, guard, None,
+                                                    action='deploy', payment_new_orders=invalid)
+
     def test_wrong_packet_and_unhealthy_peer_stop(self):
         packet = self.root / 'pause' / 'baseline-A.sh'
         packet.parent.mkdir()

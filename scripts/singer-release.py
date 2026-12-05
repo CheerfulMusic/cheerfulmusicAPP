@@ -296,7 +296,9 @@ def recovery_database(action, phase, guard):
     return pair
 
 
-def check_transition_observations(phase, node, obs, guard, primary_gtid, *, action=None):
+def check_transition_observations(phase, node, obs, guard, primary_gtid, *, action=None, payment_new_orders=False):
+    if type(payment_new_orders) is not bool:
+        raise ValueError('paymentNewOrders must be a boolean')
     start = int(guard['windowStartVersion'])
     initial_history = [row for row in guard['history'] if int(row['version']) <= start]
     future_history = guard['history'][len(initial_history):]
@@ -373,7 +375,8 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
                 or obs.get('migratedVersions') != []):
             raise RuntimeError('Replica has not applied the exact primary migration watermark')
     elif phase in ('verify-a', 'verify-b', 'verify-worker-b', 'verify-old-a', 'verify-old-b', 'verify-old-worker-b', 'accept'):
-        if obs.get('paymentPaused') is not True or obs.get('lyricsModel') != 'gpt-6.1-sol':
+        reopened = payment_new_orders and action == 'deploy' and phase in ('verify-b', 'accept')
+        if obs.get('paymentPaused') is not (not reopened) or obs.get('lyricsModel') != 'gpt-6.1-sol':
             raise RuntimeError(f'{node} {phase}: operating mode changed')
     return primary_gtid
 
@@ -494,7 +497,8 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
         if guard is not None:
-            primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid, action=action)
+            primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid,
+                                                        action=action, payment_new_orders=plan.get('paymentNewOrders', False))
         print(json.dumps({**expected, 'observations': observations}), flush=True)
 
 def revert_failed_a(plan, folder, repo, token, guard, worker_was_switched):
@@ -533,6 +537,8 @@ def run(args):
         raise ValueError('Action is blocked by this release plan')
     if plan.get('jarSha256') != contract['jarSha256']:
         raise ValueError('Plan JAR differs from this package')
+    if type(plan.get('paymentNewOrders', False)) is not bool:
+        raise ValueError('paymentNewOrders must be a boolean')
     folder = args.plan.resolve().parent
     guard = None
     if args.action == 'deploy':

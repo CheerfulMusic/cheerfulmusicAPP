@@ -63,6 +63,8 @@ python3 scripts/entry_cache.py --jar "$PKG/app.jar" --esa-snapshot "$WINDOW/esa-
 
 ## 暂停与停止条件
 
+正常业务发布可在已批准且固定摘要的计划中设置 `paymentNewOrders: true`。迁移、写入守卫、A 初检及 B Worker 初检仍须实测停购；官网 A 的真实流程验收通过后，B 初检及最终 `accept` 必须实测新购已经恢复。省略该字段沿用限量发布的停购要求。暂停和回退始终要求停购，不因本字段放宽。节点窗口脚本必须保留现有业务配置，并根据实际 Nginx 配置和运行进程生成新购状态回执。
+
 告警使用项目 `scripts/media_health_check.py` 既有 QQ 收件人。若本地邮件服务没有中继，可以将 `QF_ALERT_SMTP_CONFIG` 指向已授权的项目私有 JSON，字段为 `host`、`username`、`passwordFile`，可选 `sender`、`port`、`starttls`。默认使用证书验证的 TLS 465，`starttls: true` 使用 STARTTLS 587。SMTP 口令或服务授权码存于 `passwordFile` 指向的私有文件。测试消息使用独立事件编号，核对一次异常、重复抑制、一次恢复及收件箱时间；系统命令退出和中继接收回执各自单列。
 
 ```sh
