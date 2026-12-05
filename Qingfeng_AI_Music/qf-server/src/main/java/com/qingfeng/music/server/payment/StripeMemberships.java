@@ -817,10 +817,9 @@ final class StripeMemberships {
             refreshCheckout(a);
             return;
         }
-        var sub=gateway.subscription(a.subscription);
-        verifySubscription(a,sub);
-        String state=str(sub,"status");
-        check(Set.of("active","trialing","past_due","unpaid","incomplete","paused","incomplete_expired","canceled").contains(state));
+        var observed=gateway.subscription(a.subscription);
+        verifySubscription(a,observed);
+        check(Set.of("active","trialing","past_due","unpaid","incomplete","paused","incomplete_expired","canceled").contains(str(observed,"status")));
         var page=gateway.membershipInvoices(a.subscription,a.cursor);
         var data=page.path("data");
         check(data.isArray() && page.path("has_more").isBoolean());
@@ -833,6 +832,8 @@ final class StripeMemberships {
         }
         boolean more=page.path("has_more").asBoolean();
         if (more) check(data.size()>0);
+        var sub=!more&&!waiting?finishRefundedCancellation(a,observed):observed;
+        String state=str(sub,"status");
         boolean closed=Set.of("incomplete_expired","canceled").contains(state);
         // A newly paid latest invoice may have appeared ahead of an older page's cursor.
         // Do not release the owner while a verified receipt is merely queued or its read is unknown.
@@ -884,6 +885,22 @@ final class StripeMemberships {
             check(!hasMore||next.startsWith("in_")&&!next.equals(cursor));
             db.update("UPDATE stripe_membership_checkout SET pending_invoice_cursor=? WHERE id=? AND ((pending_invoice_cursor=?) OR (pending_invoice_cursor IS NULL AND ? IS NULL))",next,a.id,cursor,cursor);
         }catch(RuntimeException pending){log.warn("Membership invoice history awaiting reconciliation for {}",a.id);}
+    }
+
+    private JsonNode finishRefundedCancellation(Attempt a,JsonNode sub) {
+        if(!sub.path("cancel_at_period_end").asBoolean() || Set.of("canceled","incomplete_expired").contains(str(sub,"status")))return sub;
+        String latest=StripeMembershipFunds.ref(sub.path("latest_invoice"));
+        String invoice=gateway.merchantId()+":"+gateway.environment()+":"+latest;
+        var periods=((JdbcFencedCreditsLedger)ledger).membershipPeriods();
+        if(!latest.matches("in_[A-Za-z0-9_]{1,125}") || !periods.funding().fullyRefundedStripePeriod(a.owner,invoice))return sub;
+        // Recheck the original money before ending a stopped, fully refunded contract.
+        verifyInvoice(latest).apply().run();
+        if(!periods.funding().fullyRefundedStripePeriod(a.owner,invoice) || periods.nextNonOverlappingStart(a.owner).isPresent())return sub;
+        var current=gateway.subscription(a.subscription);verifySubscription(a,current);
+        if(!current.path("cancel_at_period_end").asBoolean() || !latest.equals(StripeMembershipFunds.ref(current.path("latest_invoice"))))return current;
+        var closed=gateway.finishRefundedCancellation(a.subscription);verifySubscription(a,closed);
+        check("canceled".equals(str(closed,"status")));
+        return closed;
     }
 
     private boolean invoiceHistoryInstalled(){return MembershipChannelReservations.installed(db,"stripe_membership_invoice");}

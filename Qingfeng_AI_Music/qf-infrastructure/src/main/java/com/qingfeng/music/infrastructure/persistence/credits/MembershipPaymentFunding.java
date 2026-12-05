@@ -5,6 +5,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /** Eligibility for the existing period reads, including databases upgraded from before financial tracking. */
 public final class MembershipPaymentFunding {
+    private static final String FULL_STRIPE_REFUND = """
+        SELECT 1 FROM stripe_membership_payment f
+            WHERE f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id
+              AND f.unfunded=TRUE AND f.refund_minor=p.price_minor
+              AND f.refund_review_minor=0 AND f.review_required=FALSE AND f.dispute_status='none'
+        """;
     private final JdbcTemplate db;
     private volatile boolean installed;
 
@@ -20,6 +26,16 @@ public final class MembershipPaymentFunding {
             }
         }));
         return installed;
+    }
+
+    /** Only a fully confirmed refund releases the calendar; a dispute or pending refund does not. */
+    public String calendarPeriodFilter(String readLock) {
+        return installed() ? " AND NOT EXISTS (" + FULL_STRIPE_REFUND + readLock + ")" : "";
+    }
+
+    public boolean fullyRefundedStripePeriod(String owner,String invoice) {
+        return installed() && db.queryForObject("SELECT COUNT(*) FROM membership_period p WHERE p.owner_id=? AND p.invoice_ref=? AND EXISTS ("
+            + FULL_STRIPE_REFUND+")",Integer.class,owner,invoice)==1;
     }
 
     /** The calling query aliases membership_period as p. */

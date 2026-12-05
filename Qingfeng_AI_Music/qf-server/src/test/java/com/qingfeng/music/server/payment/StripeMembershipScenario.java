@@ -144,6 +144,10 @@ final class StripeMembershipScenario {
             case "/checkout/sessions/cs_member": return session();
             case "/subscriptions/sub_member": {
                 if ("POST".equals(method)) {assertEquals("true",fields.get("cancel_at_period_end")); stopped=true;}
+                if ("DELETE".equals(method)) {
+                    assertEquals(Map.of("invoice_now","false","prorate","false"),fields);
+                    subscriptionState="canceled";stopped=false;
+                }
                 var s=json.createObjectNode().put("id","sub_member").put("customer","cus_member").put("status",subscriptionState)
                     .put("latest_invoice",nextPeriod?"in_second":"in_first").put("cancel_at_period_end",stopped).put("livemode",false);
                 s.putObject("metadata").put("qf_membership",reference);return s;
@@ -359,12 +363,10 @@ final class StripeMembershipScenario {
         subscriptionState="canceled";
         db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP");
         service.reconcileDue(i -> fail("Original invoice is already bound"));
-        var blockedCheckout = service.status(owner,true);
-        assertFalse(blockedCheckout.containsKey("paidUntil"));
-        assertNotNull(blockedCheckout.get("nextPurchaseAt"));
-        var failure = assertThrows(ResponseStatusException.class, () -> service.create(owner,"basic"));
-        assertEquals(409,failure.getStatusCode().value());
-        assertTrue(failure.getReason().contains((String)blockedCheckout.get("nextPurchaseAt")));
+        var availableCheckout = service.status(owner,true);
+        assertFalse(availableCheckout.containsKey("paidUntil"));
+        assertFalse(availableCheckout.containsKey("nextPurchaseAt"));
+        assertFalse(availableCheckout.containsKey("status"));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM stripe_membership_checkout",Integer.class));
         service.verifyFinancial("refund.updated",partial,"pi_in_first").apply().run();
         service.verifyInvoice("in_first").apply().run();
