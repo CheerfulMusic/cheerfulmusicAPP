@@ -146,12 +146,12 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
 
     public Map<String,Object> catalog(CreatorPrincipal creator) {
         boolean open=schemaReady() && purchaseAllowed(creator);
-        var methods=paymentMethods.catalog(open);
         boolean privateAcceptance=creator!=null&&acceptanceOffers.exclusiveFor(creator.id(),acceptingNewOrders);
-        if (catalog.memberPacksEnabled()) {
+        var methods=privateAcceptance?paymentMethods.acceptanceCatalog(open):paymentMethods.catalog(open);
+        if (catalog.memberPacksEnabled() && !privateAcceptance) {
             boolean schemaReady = packs.schemaReady();
             var quote = schemaReady ? packs.quote(creator == null ? null : creator.id(), MemberPackOrders.STRIPE_WINDOW) : null;
-            boolean canBuy = open && !privateAcceptance && quote != null && quote.canBuy() && requests().installed();
+            boolean canBuy = open && quote != null && quote.canBuy() && requests().installed();
             var result = new LinkedHashMap<String,Object>();
             result.put("memberPacks",true);
             var example = schemaReady && packs.customReady()
@@ -250,7 +250,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     public Map<String,Object> create(CreatorPrincipal creator, String packageId,String paymentMethod,String periodRef) {
         if (!schemaReady() || !purchaseAllowed(creator)) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"充值暂未开放");
         if(creator==null||creator.id()==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        if (catalog.memberPacksEnabled()) {
+        if (catalog.memberPacksEnabled() && !PaymentAcceptanceOffers.isAcceptance(packageId)) {
             if (!PaymentCatalog.isMemberPack(packageId)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择会员增量包");
             packs.requireSchema();
             packs.requireCurrentOffer(packageId);

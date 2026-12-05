@@ -78,6 +78,10 @@ public final class StripePaymentMethods {
     public List<Map<String, Object>> catalog(boolean purchasingOpen) {
         return catalog(purchasingOpen,usdPackages,wechatOffers);
     }
+    List<Map<String, Object>> acceptanceCatalog(boolean open) {
+        return List.of("card","apple_pay","wechat_pay").stream()
+            .map(id -> method(id,open,List.of(),List.of(),true)).toList();
+    }
     List<Map<String, Object>> customCatalog(boolean open,PaymentCatalog.Package example) {
         return catalog(open,List.of(example),List.of(wechatOffer(example,example.amount(),"USD")));
     }
@@ -146,20 +150,24 @@ public final class StripePaymentMethods {
     public Offer selectAcceptance(PaymentCatalog.Package pack,String method){
         if(!METHODS.contains(method)||!PaymentAcceptanceOffers.storedMethod(pack.id()).equals(method))
             throw rejected(HttpStatus.BAD_REQUEST,"PAYMENT_METHOD_UNSUPPORTED");
-        String reason=disabledReason(method,true);
+        var currencies=acceptanceCurrencies(method);
+        String reason=disabledReason(method,true,currencies);
         if(!reason.isEmpty())throw rejected(HttpStatus.SERVICE_UNAVAILABLE,reason);
-        if(!supportedCurrencies(method).contains(pack.currency()))throw rejected(HttpStatus.BAD_REQUEST,"CURRENCY_UNSUPPORTED");
+        if(!currencies.contains(pack.currency()))throw rejected(HttpStatus.BAD_REQUEST,"CURRENCY_UNSUPPORTED");
         return new Offer(pack.id(),pack.title(),pack.amount(),pack.currency(),pack.credits(),method);
     }
 
     private Map<String, Object> method(String id, boolean purchasingOpen,List<PaymentCatalog.Package> usd,List<Offer> wechat) {
-        var currencies = supportedCurrencies(id);
+        return method(id,purchasingOpen,usd,wechat,false);
+    }
+    private Map<String, Object> method(String id, boolean purchasingOpen,List<PaymentCatalog.Package> usd,List<Offer> wechat,boolean acceptance) {
+        var currencies = acceptance ? acceptanceCurrencies(id) : supportedCurrencies(id);
         List<Offer> offers = "wechat_pay".equals(id)
             ? wechat.stream().filter(offer -> currencies.contains(offer.currency())).toList()
             : usd.stream().map(pack -> new Offer(pack.id(), pack.title(), pack.amount(),
                 pack.currency(), pack.credits(), id)).toList();
-        String reason = disabledReason(id, purchasingOpen);
-        List<String> displayedCurrencies = "wechat_pay".equals(id) && !memberPacks ? WECHAT_CURRENCIES : List.of("USD");
+        String reason = disabledReason(id, purchasingOpen, currencies);
+        List<String> displayedCurrencies = "wechat_pay".equals(id) && (acceptance || !memberPacks) ? WECHAT_CURRENCIES : List.of("USD");
         var options = displayedCurrencies.stream().map(currency -> {
             boolean supported = currencies.contains(currency);
             String currencyReason = supported ? "" : currencies.isEmpty()
@@ -170,6 +178,16 @@ public final class StripePaymentMethods {
             "currencies", currencies, "currencyOptions", options,
             "packages", offers.stream().map(Offer::asMap).toList(),
             "requiresCompatibleDevice", "apple_pay".equals(id));
+    }
+
+    private List<String> acceptanceCurrencies(String method) {
+        if (!"wechat_pay".equals(method)) return List.of("USD");
+        // Private one-off quotes use the merchant's supported currencies, independently of USD member packs.
+        return switch (businessCountry) {
+            case "GB" -> List.of("CNY", "GBP");
+            case "US" -> List.of("USD", "CNY");
+            default -> List.of();
+        };
     }
 
     private List<String> supportedCurrencies(String method) {
@@ -185,6 +203,9 @@ public final class StripePaymentMethods {
     }
 
     private String disabledReason(String method, boolean purchasingOpen) {
+        return disabledReason(method,purchasingOpen,supportedCurrencies(method));
+    }
+    private String disabledReason(String method, boolean purchasingOpen, List<String> currencies) {
         if (!purchasingOpen) return "PAYMENTS_CLOSED";
         boolean configured = switch (method) {
             case "card" -> cardEnabled;
@@ -193,7 +214,7 @@ public final class StripePaymentMethods {
             default -> false;
         };
         if (!configured) return "METHOD_DISABLED";
-        if (supportedCurrencies(method).isEmpty()) return "ACCOUNT_COUNTRY_UNSUPPORTED";
+        if (currencies.isEmpty()) return "ACCOUNT_COUNTRY_UNSUPPORTED";
         return "";
     }
 

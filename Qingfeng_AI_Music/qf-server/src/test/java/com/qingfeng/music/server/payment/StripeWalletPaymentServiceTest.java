@@ -44,6 +44,7 @@ class StripeWalletPaymentServiceTest {
     private TransactionTemplate tx;
     private StripePaymentService service;
     private MockEnvironment environment;
+    private boolean acceptanceMemberPacks;
     private record CheckoutCall(String order,BigDecimal amount,String currency,String method){}
 
     @BeforeEach void startAnOwnedMemoryDatabaseOnly(){
@@ -291,7 +292,7 @@ class StripeWalletPaymentServiceTest {
 
     private StripePaymentService acceptanceService(CreatorPrincipal chosen,String expiry){return acceptanceService(chosen,expiry,"CNY");}
     private StripePaymentService acceptanceService(CreatorPrincipal chosen,String expiry,String currency){
-        var env=walletEnvironment("GB",true).withProperty("qingfeng.payment.acceptance.wechat-currency",currency).withProperty("qingfeng.payment.acceptance.enabled","true")
+        var env=walletEnvironment("GB",true).withProperty("qingfeng.membership.packs-enabled",Boolean.toString(acceptanceMemberPacks)).withProperty("qingfeng.payment.acceptance.wechat-currency",currency).withProperty("qingfeng.payment.acceptance.enabled","true")
             .withProperty("qingfeng.payment.acceptance.owner-id",chosen.id()).withProperty("qingfeng.payment.acceptance.nonce","abcdef01")
             .withProperty("qingfeng.payment.acceptance.expires-at",expiry);
         var result=service(env);ReflectionTestUtils.setField(result,"acceptingNewOrders",false);ReflectionTestUtils.setField(result,"canaryOwnerIds",chosen.id());return result;
@@ -310,7 +311,10 @@ class StripeWalletPaymentServiceTest {
         assertThrows(ResponseStatusException.class,()->expired.create(chosen,"starter-USD","card"));
         assertEquals(0,number("SELECT COUNT(*) FROM payment_order"));assertTrue(creates.isEmpty());
     }
-    @Test void everyPrivateChannelHasAnIndependentImmutableOneCreditSnapshotAndFailedNeverReleasesItsSlot(){
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void everyPrivateChannelHasAnIndependentImmutableOneCreditSnapshotAndFailedNeverReleasesItsSlot(boolean memberPacks){
+        acceptanceMemberPacks=memberPacks;
         var chosen=owner();service=acceptanceService(chosen,"2100-01-01T00:00:00Z");
         for(String channel:List.of("card","apple_pay","wechat_pay")){
             String id=order(service.create(chosen,acceptanceId(channel),channel));var saved=stored(id);
@@ -321,14 +325,20 @@ class StripeWalletPaymentServiceTest {
         }
         assertEquals(3,number("SELECT COUNT(*) FROM payment_order"));assertEquals(3,creates.size());verifyNoInteractions(ledger);
     }
-    @Test void concurrentPrivateCreatesReserveOneOrderUnderTheExistingCreatorRowLock()throws Exception{
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void concurrentPrivateCreatesReserveOneOrderUnderTheExistingCreatorRowLock(boolean memberPacks)throws Exception{
+        acceptanceMemberPacks=memberPacks;
         var chosen=owner();service=acceptanceService(chosen,"2100-01-01T00:00:00Z");
         var start=new java.util.concurrent.CountDownLatch(1);var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         java.util.concurrent.Callable<Boolean> task=()->{start.await();try{service.create(chosen,acceptanceId("card"),"card");return true;}catch(ResponseStatusException duplicate){assertEquals(409,duplicate.getStatusCode().value());return false;}};
         try{var a=pool.submit(task);var b=pool.submit(task);start.countDown();assertEquals(1,(a.get()?1:0)+(b.get()?1:0));}finally{pool.shutdownNow();}
         assertEquals(1,number("SELECT COUNT(*) FROM payment_order"));assertEquals(1,creates.size());verifyNoInteractions(ledger);
     }
-    @Test void latePaidAndRefundUseOriginalPrivateSnapshotAfterAcceptanceIsExpiredOrDisabled(){
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void latePaidAndRefundUseOriginalPrivateSnapshotAfterAcceptanceIsExpiredOrDisabled(boolean memberPacks){
+        acceptanceMemberPacks=memberPacks;
         var chosen=owner();service=acceptanceService(chosen,"2100-01-01T00:00:00Z");
         String id=order(service.create(chosen,acceptanceId("wechat_pay"),"wechat_pay"));fact(id,"complete","paid");
         service=acceptanceService(chosen,"2000-01-01T00:00:00Z");assertEquals("PAID",service.order(chosen,id).get("status"));
@@ -351,6 +361,27 @@ class StripeWalletPaymentServiceTest {
         var temporary=stored(order(service.create(chosen,acceptanceId("card"),"card")));assertEquals(new BigDecimal("0.50"),temporary.get("amount"));assertEquals(1,((Number)temporary.get("credits")).longValue());
         verifyNoInteractions(ledger);
     }
+    @Test void privateStripeOffersOverrideOnlyTheirOwnerWhileMemberPackRulesRemainForEveryoneElse(){
+        acceptanceMemberPacks=true;
+        var chosen=owner();var ordinary=owner();
+        var baseline=service(walletEnvironment("GB",true).withProperty("qingfeng.membership.packs-enabled","true")).catalog(ordinary);
+        service=acceptanceService(chosen,"2100-01-01T00:00:00Z");ReflectionTestUtils.setField(service,"acceptingNewOrders",true);
+        assertEquals(baseline,service.catalog(ordinary));assertEquals(baseline,service.catalog());
+        var quote=service.catalog(chosen);
+        assertEquals(true,quote.get("enabled"));assertFalse(quote.containsKey("memberPacks"));
+        assertTrue(quote.toString().contains(acceptanceId("card")));
+        assertEquals(403,assertThrows(ResponseStatusException.class,()->service.create(ordinary,acceptanceId("card"),"card")).getStatusCode().value());
+        assertThrows(ResponseStatusException.class,()->service.create(chosen,"accept-deadbeef-card-USD","card"));
+        assertThrows(ResponseStatusException.class,()->service.create(chosen,acceptanceId("card"),"apple_pay"));
+        assertThrows(ResponseStatusException.class,()->service.create(chosen,"starter-USD","card"));
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->service.create(ordinary,"starter-USD","card")).getStatusCode().value());
+        assertEquals(0,number("SELECT COUNT(*) FROM payment_order"));assertTrue(creates.isEmpty());
+        var expired=acceptanceService(chosen,"2000-01-01T00:00:00Z");ReflectionTestUtils.setField(expired,"acceptingNewOrders",true);
+        assertEquals(baseline,expired.catalog(chosen));
+        assertThrows(ResponseStatusException.class,()->expired.create(chosen,acceptanceId("card"),"card"));
+        assertEquals(false,expired.catalog(chosen).get("enabled"));verify(ledger,atLeast(0)).hasMembershipPeriods();verifyNoMoreInteractions(ledger);
+    }
+
     @Test void publicGbpOwnerHasOnlyOneMatchingCurrencyAndExpiryRestoresTheNormalCatalog(){
         var chosen=owner();service=acceptanceService(chosen,"2100-01-01T00:00:00Z","GBP");ReflectionTestUtils.setField(service,"acceptingNewOrders",true);
         @SuppressWarnings("unchecked") var methods=(List<Map<String,Object>>)service.catalog(chosen).get("paymentMethods");
@@ -379,7 +410,7 @@ class StripeWalletPaymentServiceTest {
 
     private PayPalPaymentService paypalAcceptance(CreatorPrincipal chosen,String expiry,PayPalCheckoutGateway remote){
         db.execute("CREATE TABLE IF NOT EXISTS payment_risk_case(id VARCHAR(36),order_id VARCHAR(36),owner_id VARCHAR(36),provider VARCHAR(32),status VARCHAR(20))");
-        var env=walletEnvironment("GB",true).withProperty("qingfeng.payment.acceptance.enabled","true")
+        var env=walletEnvironment("GB",true).withProperty("qingfeng.membership.packs-enabled",Boolean.toString(acceptanceMemberPacks)).withProperty("qingfeng.payment.acceptance.enabled","true")
             .withProperty("qingfeng.payment.acceptance.owner-id",chosen.id()).withProperty("qingfeng.payment.acceptance.nonce","abcdef01")
             .withProperty("qingfeng.payment.acceptance.expires-at",expiry);
         var result=new PayPalPaymentService(db,tx,ledger,new PaymentCatalog(env),env){@Override PayPalCheckoutGateway gateway(){return remote;}};
@@ -394,7 +425,10 @@ class StripeWalletPaymentServiceTest {
         return remote;
     }
 
-    @Test void paypalPrivatePriceIsOwnerOnlyAndNormalAndFailedSkuCannotBeUsedForExtraPayments(){
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void paypalPrivatePriceIsOwnerOnlyAndNormalAndFailedSkuCannotBeUsedForExtraPayments(boolean memberPacks){
+        acceptanceMemberPacks=memberPacks;
         var chosen=owner();var remote=paypalRemote();var paypal=paypalAcceptance(chosen,"2100-01-01T00:00:00Z",remote);
         assertFalse(paypal.catalog().toString().contains("accept-"));assertFalse(paypal.catalog(owner()).toString().contains("accept-"));
         assertTrue(paypal.catalog(chosen).toString().contains(acceptanceId("paypal")));assertFalse(paypal.catalog(chosen).toString().contains("starter-USD"));
@@ -403,16 +437,22 @@ class StripeWalletPaymentServiceTest {
         String id=order(paypal.create(chosen.id(),acceptanceId("paypal")));assertEquals(new BigDecimal("0.01"),stored(id).get("amount"));assertEquals(1,((Number)stored(id).get("credits")).longValue());
         db.update("UPDATE payment_order SET status='FAILED' WHERE id=?",id);
         assertThrows(ResponseStatusException.class,()->paypal.create(chosen.id(),acceptanceId("paypal")));assertFalse(paypal.catalog(chosen).toString().contains("accept-"));
-        verify(remote,times(1)).create(anyString(),anyString(),eq(new BigDecimal("0.01")),eq("USD"),anyString(),anyString());verifyNoInteractions(ledger);
+        verify(remote,times(1)).create(anyString(),anyString(),eq(new BigDecimal("0.01")),eq("USD"),anyString(),anyString());verify(ledger,atLeast(0)).hasMembershipPeriods();verifyNoMoreInteractions(ledger);
     }
-    @Test void paypalPrivateConcurrentCreatesShareTheSameCreatorLockAndOnePermanentSlot()throws Exception{
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void paypalPrivateConcurrentCreatesShareTheSameCreatorLockAndOnePermanentSlot(boolean memberPacks)throws Exception{
+        acceptanceMemberPacks=memberPacks;
         var chosen=owner();var remote=paypalRemote();var paypal=paypalAcceptance(chosen,"2100-01-01T00:00:00Z",remote);
         var start=new java.util.concurrent.CountDownLatch(1);var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         java.util.concurrent.Callable<Boolean> task=()->{start.await();try{paypal.create(chosen.id(),acceptanceId("paypal"));return true;}catch(ResponseStatusException duplicate){assertEquals(409,duplicate.getStatusCode().value());return false;}};
         try{var a=pool.submit(task);var b=pool.submit(task);start.countDown();assertEquals(1,(a.get()?1:0)+(b.get()?1:0));}finally{pool.shutdownNow();}
         assertEquals(1,number("SELECT COUNT(*) FROM payment_order"));verify(remote,times(1)).create(anyString(),anyString(),any(),anyString(),anyString(),anyString());verifyNoInteractions(ledger);
     }
-    @Test void paypalLateCompletedCaptureKeepsTheOriginalCentAndOneCreditSnapshotAfterExpiry(){
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void paypalLateCompletedCaptureKeepsTheOriginalCentAndOneCreditSnapshotAfterExpiry(boolean memberPacks){
+        acceptanceMemberPacks=memberPacks;
         var chosen=owner();var remote=paypalRemote();var paypal=paypalAcceptance(chosen,"2100-01-01T00:00:00Z",remote);
         String id=order(paypal.create(chosen.id(),acceptanceId("paypal")));String linked=(String)stored(id).get("provider_link_id");
         var expired=paypalAcceptance(chosen,"2000-01-01T00:00:00Z",remote);
@@ -422,6 +462,26 @@ class StripeWalletPaymentServiceTest {
         var valid=new PayPalCheckoutGateway.Snapshot(linked,id,"COMPLETED",MERCHANT,"CAP_ACCEPT1","COMPLETED",new BigDecimal("0.01"),"USD");
         expired.settle(id,valid);assertEquals("PAID",stored(id).get("status"));verify(ledger).credit(chosen.id(),1L,"payment:"+id);
         assertEquals(new BigDecimal("0.01"),stored(id).get("amount"));assertEquals(1,((Number)stored(id).get("credits")).longValue());
+    }
+
+    @Test void privatePaypalOffersDoNotDisableGlobalMemberPackChecksOrExposeDiscountsToOthers(){
+        acceptanceMemberPacks=true;
+        var chosen=owner();var ordinary=owner();var remote=paypalRemote();
+        var paypal=paypalAcceptance(chosen,"2100-01-01T00:00:00Z",remote);ReflectionTestUtils.setField(paypal,"acceptingNewOrders",true);
+        var baseline=paypal.catalog(ordinary);
+        assertEquals(true,baseline.get("memberPacks"));assertEquals(false,baseline.get("enabled"));
+        assertEquals(baseline,paypal.catalog());assertFalse(baseline.toString().contains("accept-"));
+        var quote=paypal.catalog(chosen);
+        assertEquals(true,quote.get("enabled"));assertFalse(quote.containsKey("memberPacks"));
+        assertTrue(quote.toString().contains(acceptanceId("paypal")));
+        assertEquals(403,assertThrows(ResponseStatusException.class,()->paypal.create(ordinary.id(),acceptanceId("paypal"))).getStatusCode().value());
+        assertThrows(ResponseStatusException.class,()->paypal.create(chosen.id(),"accept-deadbeef-paypal-USD"));
+        assertThrows(ResponseStatusException.class,()->paypal.create(chosen.id(),acceptanceId("card")));
+        assertThrows(ResponseStatusException.class,()->paypal.create(chosen.id(),"starter-USD"));
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->paypal.create(ordinary.id(),"starter-USD")).getStatusCode().value());
+        var expired=paypalAcceptance(chosen,"2000-01-01T00:00:00Z",remote);ReflectionTestUtils.setField(expired,"acceptingNewOrders",true);
+        assertEquals(baseline,expired.catalog(chosen));assertThrows(ResponseStatusException.class,()->expired.create(chosen.id(),acceptanceId("paypal")));
+        assertEquals(0,number("SELECT COUNT(*) FROM payment_order"));verifyNoInteractions(remote);verify(ledger,atLeast(0)).hasMembershipPeriods();verifyNoMoreInteractions(ledger);
     }
 
     @Test void paypalExcludesOnlyTheOrdersAlreadyIsolatedByAnActiveLegacyReadOnlyBoundary(){

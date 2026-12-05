@@ -52,6 +52,26 @@ class StripePaymentMethodsTest {
         assertEquals(200,gb.select("member-pack-200-USD","apple_pay").credits());
     }
 
+    @Test void privateWalletCurrenciesKeepMerchantAndFeatureRestrictionsInMemberPackMode() {
+        var cny = new PaymentCatalog.Package("accept-abcdef01-wechat_pay-CNY","Trial",new BigDecimal("3.00"),"CNY",1);
+        var gbp = new PaymentCatalog.Package("accept-abcdef01-wechat_pay-GBP","Trial",new BigDecimal("0.50"),"GBP",1);
+        for (String country : List.of("GB","US")) {
+            var settings=wechat(country).withProperty("qingfeng.membership.packs-enabled","true");
+            var configured=methods(settings);
+            var ordinary=configured.catalog(true);
+            var privateWechat=configured.acceptanceCatalog(true).stream().filter(m->"wechat_pay".equals(m.get("id"))).findFirst().orElseThrow();
+            assertEquals(true,privateWechat.get("enabled"));assertTrue(packages(privateWechat).isEmpty());
+            assertEquals("CNY",configured.selectAcceptance(cny,"wechat_pay").currency());
+            if (country.equals("GB")) assertEquals("GBP",configured.selectAcceptance(gbp,"wechat_pay").currency());
+            else rejected(HttpStatus.BAD_REQUEST,"CURRENCY_UNSUPPORTED",()->configured.selectAcceptance(gbp,"wechat_pay"));
+            assertEquals(ordinary,configured.catalog(true));
+            var disabled=methods(settings.withProperty("qingfeng.stripe.payment-methods.wechat-pay.enabled","false"));
+            rejected(HttpStatus.SERVICE_UNAVAILABLE,"METHOD_DISABLED",()->disabled.selectAcceptance(cny,"wechat_pay"));
+        }
+        var unsupported=methods(wechat("ZZ").withProperty("qingfeng.membership.packs-enabled","true"));
+        rejected(HttpStatus.SERVICE_UNAVAILABLE,"ACCOUNT_COUNTRY_UNSUPPORTED",()->unsupported.selectAcceptance(cny,"wechat_pay"));
+    }
+
     private static MockEnvironment wechat(String country) {
         return new MockEnvironment().withProperty("qingfeng.stripe.business-country", country)
             .withProperty("qingfeng.stripe.payment-methods.wechat-pay.enabled", "true");
