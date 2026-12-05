@@ -119,7 +119,7 @@ it.each([
   const createUrl = vi.spyOn(URL, 'createObjectURL')
   const revokeUrl = vi.spyOn(URL, 'revokeObjectURL')
   api.create.mockResolvedValue({ id: 'job', state: 'READY' })
-  wrapper = mount(ShareVideoComposer, { props: { ...props, insideWechat: true, mobileYoutube: true } })
+  wrapper = mount(ShareVideoComposer, { props: { ...props, insideWechat: true, mobileVideoShare: true } })
   await settle()
 
   expect(wrapper.find('a[download]').exists()).toBe(false)

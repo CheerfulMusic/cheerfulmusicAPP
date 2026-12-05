@@ -74,13 +74,14 @@ const insideWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = platform.kind === 'web'
   ? internationalShareClient(navigator.userAgent, navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   : platform.kind
-const mobileYoutube = platform.kind === 'web' && shareClient !== 'desktop'
-const desktopWeb = platform.kind === 'web' && !mobileYoutube
+const mobileVideoShare = platform.kind === 'web' && shareClient !== 'desktop'
+const desktopWeb = platform.kind === 'web' && !mobileVideoShare
 const videoVisible = computed(() => videoMode.value || videoTarget.value === 'instagram'
-  || (videoTarget.value === 'youtube' && (mobileYoutube || desktopWeb)))
+  || (videoTarget.value === 'youtube' && desktopWeb))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
   && /Chrome\//i.test(navigator.userAgent) && !insideWechat
-const visibleChannels = internationalShareChannels.filter(channel => channel.id !== 'email')
+const visibleChannels = internationalShareChannels.filter(channel => channel.id !== 'email'
+  && (!mobileVideoShare || (channel.id !== 'youtube' && channel.id !== 'instagram')))
 const channelRoutes = computed(() => visibleChannels.map(channel => ({
   ...channel, ...internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent),
 })))
@@ -95,16 +96,12 @@ const client = platform.kind === 'web' && window.cheerfulWechat?.mode('friend') 
   ? window.cheerfulWechat : undefined
 const desktopWechatQr = platform.kind === 'web' && shareClient === 'desktop' && !insideWechat
 function channelHref(channel: (typeof channelRoutes.value)[number]) {
-  if (mobileYoutube && channel.id === 'youtube') return '#share-video-composer'
   if (channel.id !== 'wechat') return channel.href
   if (insideWechat) return wechatShareEntry(shareLink.value, 'friend')
   return '#wechat-friend-guide'
 }
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
-const prepareMobileVideo = mobileYoutube
-  && (insideWechat || (hasSystemShare && typeof navigator.canShare === 'function'))
-const mobileShareVideoPreparing = computed(() => prepareMobileVideo && !cardFailed.value && (videoComposer.value?.preparingShare ?? true))
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return
   const payload = cardMode.value === 'instagram' ? undefined : sharePayload.value
@@ -494,7 +491,7 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
     void nextTick(() => videoComposer.value?.focusControls())
     return
   }
-  if (channel.id === 'instagram' || (channel.id === 'youtube' && mobileYoutube)) {
+  if (channel.id === 'instagram') {
     event.preventDefault()
     clearDestination()
     posterOpen.value = false
@@ -779,14 +776,13 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         <p v-if="player.current?.id === track?.id && player.error" class="notice error" role="alert">{{ t(player.error) }}</p>
         <div class="share-video-mode">
           <h3 id="international-channel-heading" class="international-channel-heading">{{ t('分享到') }}</h3>
-          <button type="button" :aria-pressed="videoVisible" aria-controls="share-video-composer" @click="toggleVideoMode">
+          <button v-if="!mobileVideoShare" type="button" :aria-pressed="videoVisible" aria-controls="share-video-composer" @click="toggleVideoMode">
             {{ t('有声封面') }}
           </button>
         </div>
         <div class="international-share-channels" role="group" aria-labelledby="international-channel-heading">
           <template v-for="channel in channelRoutes" :key="channel.id">
             <button v-if="channel.id === 'instagram' || (channel.id === 'youtube' && platform.kind === 'web')" type="button"
-              :disabled="mobileShareVideoPreparing && (channel.id === 'instagram' || channel.id === 'youtube')"
               :class="{ 'share-channel-selected': videoVisible && videoTarget === channel.id }"
               :aria-current="(videoVisible && videoTarget === channel.id) || undefined" @click="chooseShareChannel($event, channel)">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
@@ -808,22 +804,19 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             {{ t('更多选项') }}
           </button>
         </div>
-        <p v-if="mobileShareVideoPreparing" class="international-story-guide" role="status">
-          {{ t('正在准备分享用的视频文件…') }}
-        </p>
         <p v-if="webFallback?.fallback" class="international-story-guide">
           <a :href="webFallback.fallback" target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">
             {{ t('应用未打开？在网页继续使用{platform}', { platform: english ? webFallback.label : webFallback.chineseLabel }) }}
           </a>
         </p>
-        <ShareVideoComposer v-if="open && (videoVisible || prepareMobileVideo) && asset && track && shareCard" id="share-video-composer"
-          :hidden="!videoVisible" :mobile-youtube="mobileYoutube" :card="shareCard?.image"
+        <ShareVideoComposer v-if="open && (mobileVideoShare || videoVisible) && asset && track && shareCard" id="share-video-composer"
+          :mobile-video-share="mobileVideoShare" :ios="shareClient === 'ios'" :card="shareCard.image"
           :key="JSON.stringify([workId, asset.id, shareLink, !!desktopUploadHref])"
           ref="videoComposer" :work="workId" :asset="asset.id" :track="track"
           :lyrics="song.lyrics" :artist="song.creator || ''" :link="shareLink" :target="videoTarget" :inside-wechat="insideWechat"
           :desktop-upload-href="desktopUploadHref"
           :instagram-href="instagramHref" />
-        <div v-else-if="videoVisible" class="destination-guide" role="status">
+        <div v-else-if="mobileVideoShare || videoVisible" class="destination-guide" role="status">
           <template v-if="cardFailed">
             <p>{{ t('暂时无法生成分享图卡，请重试。') }}</p>
             <button type="button" class="international-secondary" @click="makeShareCard">{{ t('重试') }}</button>

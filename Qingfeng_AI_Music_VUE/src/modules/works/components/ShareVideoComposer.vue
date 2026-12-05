@@ -13,11 +13,10 @@ import type { YoutubeAccount } from '../api/youtube'
 
 type Channel = typeof internationalShareChannels[number]['id']
 const props = defineProps<{ work: string; asset: string; track: PlayableTrack; lyrics: string; artist: string;
-  link: string; card?: Blob; target?: Channel; insideWechat: boolean; hidden?: boolean; mobileYoutube?: boolean;
+  link: string; card?: Blob; target?: Channel; insideWechat: boolean; mobileVideoShare?: boolean; ios?: boolean;
   desktopUploadHref?: string; instagramHref?: string; youtubeAccount?: YoutubeAccount; youtubeResume?: string; youtubeDesktopRequest?: number }>()
 const emit = defineEmits<{ youtubeDisconnected: [] }>()
-const youtubeHandoff = computed(() => props.mobileYoutube && props.target === 'youtube')
-const youtubeIntegrated = computed(() => !props.mobileYoutube && props.target === 'youtube' && props.youtubeAccount?.enabled)
+const youtubeIntegrated = computed(() => !props.mobileVideoShare && props.target === 'youtube' && props.youtubeAccount?.enabled)
 const serverVideo = ref<string>()
 const panel = ref<HTMLElement>()
 const copyInput = ref<HTMLInputElement>()
@@ -125,7 +124,7 @@ async function generate() {
     localAvailable.value = false
     clearTimeout(offerTimer)
     // Stream the preview immediately. Only devices that can hand off a file need a copy in memory.
-    if (props.desktopUploadHref || (props.insideWechat && !props.mobileYoutube) || typeof navigator.canShare !== 'function'
+    if (props.desktopUploadHref || (props.insideWechat && !props.mobileVideoShare) || typeof navigator.canShare !== 'function'
       || typeof navigator.share !== 'function') return
     const controller = new AbortController()
     transfer = controller
@@ -190,8 +189,8 @@ function previewFailed() {
   status.value = '视频预览未能加载，可重试或下载视频。'
 }
 function shareData(target: Channel | undefined) {
-  if (props.insideWechat && (!props.mobileYoutube || (target !== 'youtube' && target !== 'instagram'))) return
-  const filesOnly = target === 'instagram' || (target === 'youtube' && !!props.mobileYoutube)
+  if (props.insideWechat && !props.mobileVideoShare) return
+  const filesOnly = !!props.mobileVideoShare || target === 'instagram'
   return videoShareData(video.value, props.track.title, props.link, filesOnly)
 }
 const canSend = computed(() => !props.desktopUploadHref && !!shareData(props.target))
@@ -223,7 +222,7 @@ function focusControls() {
   panel.value?.scrollIntoView?.({ block: 'nearest' })
   panel.value?.querySelector('h3')?.focus({ preventScroll: true })
 }
-defineExpose({ focusControls, send, preparingShare })
+defineExpose({ focusControls, send })
 onBeforeUnmount(() => {
   alive = false
   ++turn
@@ -232,14 +231,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="!hidden" ref="panel" class="share-video-composer" aria-labelledby="share-video-title" :aria-busy="readingLyrics || busy">
-    <div class="share-video-text">
+  <section ref="panel" class="share-video-composer" :class="{ 'share-video-compact': mobileVideoShare }"
+    :aria-label="mobileVideoShare ? t('有声封面') : undefined" :aria-labelledby="mobileVideoShare ? undefined : 'share-video-title'"
+    :aria-busy="mobileVideoShare ? preparingShare : readingLyrics || busy">
+    <div v-if="!mobileVideoShare" class="share-video-text">
       <h3 id="share-video-title" tabindex="-1">{{ t(youtubeIntegrated ? 'YouTube 完整歌曲视频' : '有声封面') }}</h3>
       <p v-if="youtubeIntegrated">{{ t('完整音轨 · 16:9 · 1280 × 720') }}</p>
       <p v-else>{{ t(hasChorus ? '15 秒副歌 · 9:16 · 1080 × 1920' : '15 秒试听 · 9:16 · 1080 × 1920') }}</p>
     </div>
-    <p v-if="youtubeHandoff && insideWechat && preview && !canSend">{{ t('请用手机系统浏览器打开此页面，再分享到 YouTube。') }}</p>
-    <div v-if="preview" class="share-video-result" :class="{ landscape: youtubeIntegrated }">
+    <div v-if="preview && !mobileVideoShare" class="share-video-result" :class="{ landscape: youtubeIntegrated }">
       <video :src="preview" controls playsinline preload="metadata" :aria-label="t('有声封面预览')" @error="previewFailed"></video>
       <div class="share-video-result-info">
         <strong>{{ track.title }}</strong>
@@ -250,28 +250,35 @@ onBeforeUnmount(() => {
         <p v-if="target === 'wechat'">{{ t('如果微信只带入了视频，请一并发送完整歌曲链接。') }}</p>
         <p v-else-if="target === 'instagram'">{{ t('上传到 Instagram 快拍后，用链接贴纸添加歌曲短链。') }}</p>
         <p v-else-if="desktopUploadHref && target === 'youtube'">{{ t('选择要上传的视频，再把歌曲链接粘贴到视频简介里。') }}</p>
-        <template v-else-if="youtubeHandoff">
-          <p v-if="canSend">{{ t('在系统分享菜单中选择 YouTube。') }}</p>
-          <p v-if="!insideWechat && !preparingFile">{{ t('也可以保存视频，再打开 YouTube 选择该视频上传。') }}</p>
-        </template>
         <p v-else-if="targetName && !youtubeIntegrated">{{ t('保存视频后，在{platform}上传，并在支持的链接位置粘贴歌曲短链。', { platform: targetName }) }}</p>
         <p v-else>{{ t('保存视频后，在目标应用上传。') }}</p>
       </div>
     </div>
     <p v-if="(readingLyrics || busy) && youtubeIntegrated" role="status">{{ t('正在生成完整歌曲视频…') }}</p>
     <p v-else-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : '正在生成有声封面…') }}</p>
-    <p v-else-if="(youtubeHandoff || target === 'instagram') && preparingFile" role="status">{{ t('正在准备分享用的视频文件…') }}</p>
+    <p v-else-if="(mobileVideoShare || target === 'instagram') && preparingFile" role="status">{{ t('正在准备分享用的视频文件…') }}</p>
     <div class="share-video-actions">
       <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>
       <button v-if="generationFailed" type="button" @click="generate">{{ t(pendingJob ? '查看进度' : '重试') }}</button>
-      <button v-if="canSend && !youtubeIntegrated && !insideWechat" type="button" class="primary" :disabled="sending" @click="send()">
-        {{ t(youtubeHandoff ? '继续分享到 YouTube' : target === 'wechat' ? '分享到微信' : '分享视频') }}
+      <button v-if="mobileVideoShare" type="button" class="primary mobile-video-share" :disabled="preparingShare || !canSend || sending"
+        aria-describedby="mobile-video-guide" @click="send()">{{ t('分享视频') }}</button>
+      <button v-else-if="canSend && !youtubeIntegrated && !insideWechat" type="button" class="primary" :disabled="sending" @click="send()">
+        {{ t(target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
-      <WechatMediaDownload v-if="videoDownload && insideWechat" :url="videoDownload" :filename="filename"
+      <WechatMediaDownload v-if="videoDownload && insideWechat" :class="{ 'mobile-video-save': mobileVideoShare }" :url="videoDownload" :filename="filename"
         type="video/mp4" label="保存视频" />
-      <a v-else-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">
+      <a v-else-if="videoDownload" :class="{ primary: !canSend && !mobileVideoShare, 'mobile-video-save': mobileVideoShare }"
+        :href="videoDownload" :download="filename">
         {{ t(desktopUploadHref ? (target === 'youtube' ? '下载 Shorts 视频' : '下载 Instagram 视频') : '保存视频') }}
       </a>
+      <button v-else-if="mobileVideoShare" type="button" class="mobile-video-save" disabled>{{ t('保存视频') }}</button>
+      <div v-if="mobileVideoShare" id="mobile-video-guide" class="mobile-video-guide">
+        <p v-if="!preparingShare && videoDownload && !canSend">{{ t('此浏览器无法分享视频，请保存后到 YouTube 或 Instagram 上传。') }}</p>
+        <template v-else>
+          <p>{{ t('在手机分享菜单中选择 YouTube 或 Instagram。') }}</p>
+          <p v-if="ios">{{ t('找不到应用？横滑应用一栏，点「更多」。') }}</p>
+        </template>
+      </div>
       <a v-if="videoDownload && desktopUploadHref" :href="desktopUploadHref" target="_blank" rel="noopener noreferrer">
         {{ t(target === 'youtube' ? '打开 YouTube 上传页面' : '打开 Instagram') }}
       </a>
@@ -281,12 +288,12 @@ onBeforeUnmount(() => {
       <WechatMediaDownload v-if="audioDownload && !desktopUploadHref && insideWechat" :url="audioDownload"
         :filename="filename.replace(/-music-video\.mp4$/, '-preview.m4a')" type="audio/mp4" label="保存试听音频" />
       <a v-else-if="audioDownload && !desktopUploadHref" :href="audioDownload" download>{{ t('保存试听音频') }}</a>
-      <button v-if="preview" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
+      <button v-if="preview && !mobileVideoShare" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
       :video="serverVideo" :render-failed="generationFailed && !serverVideo" :song-title="track.title" :artist="artist" :link="link" :resume="youtubeResume" :desktop-request="youtubeDesktopRequest"
       @disconnected="emit('youtubeDisconnected')" />
-    <p v-if="preview && insideWechat && !youtubeHandoff">{{ t('微信未显示保存入口时，请用系统浏览器打开后再保存视频。') }}</p>
+    <p v-if="preview && insideWechat && !mobileVideoShare">{{ t('微信未显示保存入口时，请用系统浏览器打开后再保存视频。') }}</p>
     <p v-if="status" role="status">{{ t(status) }}</p>
     <input v-if="status === '请选中链接手动复制。'" ref="copyInput" :value="link" readonly
       :aria-label="t('歌曲分享链接')" @focus="($event.target as HTMLInputElement).select()">
@@ -306,4 +313,16 @@ onBeforeUnmount(() => {
 .share-video-actions :is(button, a), .share-video-actions :deep(.wechat-media-download :is(button, a)) { border: 1px solid #cdd8ca; border-radius: 10px; padding: 8px 11px; background: white; color: #184b35; text-decoration: none; font: inherit; }
 .share-video-actions .primary { border-color: #117342; background: #117342; color: white; }
 .share-video-actions button:disabled, .share-video-actions :deep(.wechat-media-download button:disabled) { opacity: .54; cursor: default; }
+.share-video-compact { background: #edf5ec; border-color: #cfdfcf; }
+.share-video-compact .share-video-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px; margin: 0; }
+.share-video-compact > p[role="status"] { margin: 0 0 8px; }
+.share-video-compact .share-video-actions > :not(.mobile-video-share, .mobile-video-save) { grid-column: 1 / -1; }
+.share-video-compact .mobile-video-share, .share-video-compact .mobile-video-save:is(a, button),
+.share-video-compact .mobile-video-save :deep(:is(button, a):first-child) {
+  display: block; width: 100%; box-sizing: border-box; min-height: 44px; text-align: center; align-content: center;
+}
+.share-video-compact .mobile-video-save :deep(.primary) { border-color: #cdd8ca; background: white; color: #184b35; }
+.share-video-compact .mobile-video-save :deep(a + p), .mobile-video-guide p { font-size: .85rem; }
+.mobile-video-guide p { margin: 0; }
+.mobile-video-guide p + p { margin-top: 4px; }
 </style>
