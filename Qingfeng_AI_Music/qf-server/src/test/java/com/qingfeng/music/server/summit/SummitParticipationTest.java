@@ -61,6 +61,22 @@ class SummitParticipationTest {
     }
 
     @Test
+    void aPreviousWindowDoesNotQualifyTheSameAccountOrCarryOverItsScan() {
+        var rehearsal = new SummitParticipation(db, profiles, works, KEY, START.minusSeconds(3600), START, clock);
+        clock.now = START.minusSeconds(1);
+        rehearsal.checkIn("registered", rehearsal.scan(KEY));
+        String oldTicket = rehearsal.scan(KEY);
+        clock.now = START;
+        assertFalse(summit.status("registered", oldTicket).qualified());
+        assertFalse(summit.status("registered", oldTicket).awaitingLogin());
+        assertFailure("SUMMIT_CHECK_IN_REQUIRED", () -> summit.startWork("registered", UUID.randomUUID().toString(), true));
+        assertFailure("SUMMIT_SCAN_EXPIRED", () -> summit.checkIn("registered", oldTicket));
+        assertTrue(summit.checkIn("registered", summit.scan(KEY)).qualified());
+        assertEquals(Timestamp.from(START), db.queryForObject(
+                "SELECT checked_in_at FROM summit_participant WHERE creator_id='registered'", Timestamp.class));
+    }
+
+    @Test
     void startWorkRequiresACheckInAndKeepsItsOriginAfterClosing() {
         String ticket = summit.scan(KEY);
         String expired = summit.scan(KEY);
