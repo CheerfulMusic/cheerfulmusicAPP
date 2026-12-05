@@ -111,7 +111,7 @@ FEATURE_MIGRATION_SHA256 = {
     "V84__annual_membership_credit_windows.sql": "9f26cafeea0362965bf905ba53ad16ae57d0658719e0257b30b47265760ca55b",
     "V85__stripe_membership_receipt_checks.sql": "29a39b427470223e5ad0a44342917d822a98bc256871c00e5337672f858a8665",
     "V86__paypal_checkout_cancellation.sql": "040033f5d76c7203fd61e53b04465dd4cfd9cbbb2494282fc8eca7b93f2a63f6",
-    "V87__wechat_h5_payments.sql": "9723934ea91a806108bb1114d1b614157f3307e3026ce65ba7cbf854db10cf60",
+    "V87__wechat_h5_payments.sql": "8be6edbda5e3531173b28b11352d079c515d546d1dbe3ba4db4963196832228e",
     "V79__membership_recovery.sql": "c399e22686bbdb62615dba99a46ce986c01e1a236073b52c45e5492d464d5440",
     "V78__paypal_direct_memberships.sql": "5f5a0fb6d68ac62dfa58af70b5551eb93c2734cdc0894ff5fc4b1a73d5c3c386",
     "V77__membership_checkout_payment_method.sql": "898e29cc67dc75c6c452a40fadc69a844efdc7cf91f8f8a2098c3eb5b86c6328",
