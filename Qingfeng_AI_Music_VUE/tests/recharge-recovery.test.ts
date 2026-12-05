@@ -72,7 +72,7 @@ beforeEach(()=>{
     throw new Error('Unexpected recharge request '+method+' '+path)
   }))
 })
-afterEach(()=>{app?.unmount();app=undefined;vi.restoreAllMocks();vi.unstubAllGlobals();vi.clearAllMocks();resetCreatorSession();setLocale('zh-CN')})
+afterEach(()=>{app?.unmount();app=undefined;window.history.replaceState(null, '', '/');vi.restoreAllMocks();vi.unstubAllGlobals();vi.clearAllMocks();resetCreatorSession();setLocale('zh-CN')})
 async function mount(){
   const root=document.createElement('div');app=createApp(RechargePage)
   app.component('RouterLink',defineComponent({props:['to'],setup(props,{slots}){return()=>h('a',{href:props.to},slots.default?.())}}))
@@ -532,6 +532,7 @@ it.each(['zh-CN','en'])('uses ten discrete $13 steps and confirms credits and ex
   expect(input.type).toBe('range')
   expect([input.min,input.max,input.step,input.value]).toEqual(['1','10','1','1'])
   expect(root.querySelector('.summary-total')?.textContent).toContain('$13.00')
+  expect(root.querySelector('[data-testid="inclusive-price-notice"]')?.textContent).toContain(language==='en'?'The displayed price is your total payment':'页面标价即实付总额')
   expect(root.querySelector('.pack-expiry-notice')?.textContent).toContain(language==='en'?'do not roll over':'不结转至下一订阅周期')
   for(const [unit,amount,credits] of [['3','39.00','300'],['10','130.00','1000'],['2','26.00','200']]) {
     input.value=unit!;input.dispatchEvent(new Event('input'));await nextTick()
@@ -570,7 +571,7 @@ it.each([true,false])('keeps a definite PayPal limit separate from an unknown or
 it('shows the membership requirement without opening checkout for an expired account',async()=>{
   packMode='expired'
   const root=await mount()
-  expect(root.querySelector('[data-testid="member-pack-period"]')?.textContent).toContain('仅有效月会员')
+  expect(root.querySelector('[data-testid="member-pack-period"]')?.textContent).toContain('仅有效付费会员')
   const pay=root.querySelector<HTMLButtonElement>('button.pay-button')!
   expect(pay.disabled).toBe(true)
   pay.click();await drain()
@@ -627,5 +628,32 @@ it('refreshes the period and pending orders after the server rejects a stale quo
   root.querySelector<HTMLButtonElement>('button.pay-button')!.click();await drain()
   expect(calls.filter(call=>call==='GET app/stripe/catalog')).toHaveLength(before+1)
   expect(root.querySelector('[role="alert"]')?.textContent).toContain('已刷新会员周期和订单')
+  expect(submitted).toEqual([])
+})
+
+
+it.each(['PENDING', 'PAID'])('verifies an H5 return against the original WeChat order (%s)', async status => {
+  window.history.replaceState(null, '', '/recharge?wechat_order=' + id)
+  const originalFetch = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/app/stripe/orders/' + id)) {
+      calls.push((init?.method ?? 'GET') + ' app/stripe/orders/' + id)
+      return Promise.resolve(response({ orderId: id, status, credits: 100, purchaseKind: 'TOPUP', paymentMethod: 'wechat_pay' }))
+    }
+    return originalFetch(input, init)
+  })
+  const root = await mount()
+  expect(calls.filter(call => call.endsWith('app/stripe/orders/' + id))).toEqual(['GET app/stripe/orders/' + id])
+  expect(root.textContent).toContain(status === 'PAID' ? '微信付款已确认' : '微信付款待确认')
+  expect(submitted).toEqual([])
+  expect(window.location.search).toBe('')
+  if (status === 'PENDING') expect(root.querySelector('button.resume-payment')?.textContent).toContain('继续原订单付款')
+})
+
+it('ignores an invalid or ambiguous H5 return identifier', async () => {
+  window.history.replaceState(null, '', '/recharge?wechat_order=' + id + '&wechat_order=another-order')
+  const root = await mount()
+  expect(calls.some(call => call.endsWith('app/stripe/orders/' + id))).toBe(false)
+  expect(root.textContent).not.toContain('微信付款已确认')
   expect(submitted).toEqual([])
 })

@@ -5,6 +5,7 @@ import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLe
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import com.qingfeng.music.server.config.CreditSchemaReadiness;
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -43,6 +44,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private DistributionPayments distributionPayments;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private StripeMemberships memberships;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WeChatPurchases wechat;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private WeChatH5Payments wechatH5;
     private org.springframework.beans.factory.ObjectProvider<DistributionCheckoutAttempts> releaseAttempts;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -52,6 +57,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<DistributionFinancialEvents> releaseFunds;
     private java.time.Clock reconciliationClock=java.time.Clock.systemUTC();
+    private StripeCheckoutRequests requests() { return new StripeCheckoutRequests(db,gateway); }
+    @Value("${qingfeng.singer.limited:false}") private boolean checkoutPaused;
     @Value("${qingfeng.stripe.initial-reconcile-delay-seconds:0}") private int initialReconcileDelaySeconds;
     @Value("${qingfeng.stripe.enabled:false}") private boolean enabled;
     @Value("${qingfeng.stripe.accepting-new-orders:false}") private boolean acceptingNewOrders;
@@ -144,7 +151,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         if (catalog.memberPacksEnabled()) {
             boolean schemaReady = packs.schemaReady();
             var quote = schemaReady ? packs.quote(creator == null ? null : creator.id(), MemberPackOrders.STRIPE_WINDOW) : null;
-            boolean canBuy = open && !privateAcceptance && quote != null && quote.canBuy();
+            boolean canBuy = open && !privateAcceptance && quote != null && quote.canBuy() && requests().installed();
             var result = new LinkedHashMap<String,Object>();
             result.put("memberPacks",true);
             var example = schemaReady && packs.customReady()
@@ -154,7 +161,17 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             result.put("memberPackSchemaReady",schemaReady);
             result.put("enabled",canBuy);
             result.put("packages",example == null ? catalog.purchasePackages().stream().map(PaymentCatalog.Package::asMap).toList() : List.of(example.asMap()));
-            result.put("paymentMethods",example == null ? paymentMethods.catalog(canBuy) : paymentMethods.customCatalog(canBuy,example));
+            var packMethods=example == null ? paymentMethods.catalog(canBuy) : paymentMethods.customCatalog(canBuy,example);
+            if(wechat!=null && wechat.available()) {
+                var displayed=result.get("packages");
+                packMethods=packMethods.stream().map(method->{
+                    if(!"wechat_pay".equals(method.get("id")))return method;
+                    return Map.<String,Object>of("id","wechat_pay","enabled",canBuy,"reason",canBuy?"":"PAYMENTS_CLOSED",
+                        "currencies",List.of("USD"),"currencyOptions",List.of(Map.of("currency","USD","enabled",true,"reason","")),
+                        "packages",displayed,"requiresCompatibleDevice",false,"quotedCny",true);
+                }).toList();
+            }
+            result.put("paymentMethods",packMethods);
             if (quote != null) result.put("topupPeriod",quote);
             return result;
         }
@@ -195,6 +212,37 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         return create(creator,packageId,null);
     }
 
+    String wechatH5Origin() { return wechatH5 == null ? null : wechatH5.availableOrigin(); }
+
+    Map<String,Object> createWeChat(CreatorPrincipal creator,String quoteId) {
+        return createWeChat(creator,quoteId,false);
+    }
+
+    Map<String,Object> createWeChat(CreatorPrincipal creator,String quoteId,boolean mobileH5) {
+        if(checkoutPaused || !membershipSalesAllowed(creator)||wechat==null)
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"微信付款暂未开放");
+        if (ownsWechatH5(creator, quoteId)) return viewWechatH5(creator.id(), quoteId, true, false);
+        if (mobileH5 && wechatH5 == null)
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"手机微信支付暂不可用");
+        String id = mobileH5 ? wechatH5.reserve(creator, quoteId)
+                : wechat.reserveQr(creator, quoteId, row -> enqueueOrderReconciliation(row, true));
+        return resume(creator,id);
+    }
+
+    private boolean ownsWechatH5(CreatorPrincipal creator, String id) {
+        return creator != null && wechatH5 != null && wechatH5.owns(creator.id(), id);
+    }
+
+    private Map<String,Object> viewWechatH5(String owner, String id, boolean resume, boolean cancel) {
+        var result = wechatH5.order(owner, id, resume, cancel);
+        var view = orderView(id, result.order());
+        if (result.redirect() != null && result.mobileOrigin() != null) {
+            view.put("wechatH5Url", result.redirect());
+            view.put("mobileH5Origin", result.mobileOrigin());
+        }
+        return view;
+    }
+
     public Map<String,Object> create(CreatorPrincipal creator, String packageId,String paymentMethod) {
         return create(creator,packageId,paymentMethod,null);
     }
@@ -207,6 +255,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             packs.requireSchema();
             packs.requireCurrentOffer(packageId);
             packs.requireQuote(creator.id(),periodRef,MemberPackOrders.STRIPE_WINDOW);
+            requests().requireInstalled();
         }
         if(acceptanceOffers.exclusiveFor(creator.id(),acceptingNewOrders)&&!PaymentAcceptanceOffers.isAcceptance(packageId))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"PAYMENT_ACCEPTANCE_PRIVATE_SKU_REQUIRED");
@@ -237,7 +286,13 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             if(pending!=null&&pending>0) throw new ResponseStatusException(HttpStatus.CONFLICT,"已有待核对订单，请先查看订单状态");
             db.update("INSERT INTO payment_order(id,creator_id,package_id,amount,currency,credits,status,created_at,provider) VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP(6),?)",
                 id,owner,pack.id(),pack.amount(),pack.currency(),pack.credits(),"CREATING",gateway.provider());
-            if (PaymentCatalog.isMemberPack(pack.id())) packs.reserve(owner,id,pack.id(),periodRef,MemberPackOrders.STRIPE_WINDOW);
+            if (PaymentCatalog.isMemberPack(pack.id())) {
+                packs.reserve(owner,id,pack.id(),periodRef,MemberPackOrders.STRIPE_WINDOW);
+                var row=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+                String title=row.get("credits")+" membership credits (expires "+MemberPackOrders.end(row)+")";
+                requests().save(StripeCheckoutRequests.PACK,id,gateway.packRequest(id,title,pack.amount(),pack.currency(),
+                    StripePaymentMethods.checkoutMethodForStoredOffer(pack.id()),(String)row.get("topup_period_ref"),MemberPackOrders.checkoutDeadline(row)));
+            }
             // Capture the original merchant and financial snapshot before any remote POST.
             // This joins the order transaction, so no order can lose its recovery pointer.
             enqueueOrderReconciliation(db.queryForMap("SELECT * FROM payment_order WHERE id=? AND provider=?",id,provider()),true);
@@ -246,6 +301,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
 
     private Map<String,Object> createOrResume(String owner,String id) {
         var row=checkExpiredUnlinkedPack(ownedOrder(owner,id));
+        if(nativeQrSnapshot(row)!=null)return nativeQrView(row,false);
         String status=(String)row.get("status");
         if ("PAID".equals(status) || (MemberPackOrders.isPack(row) && "CANCELLED".equals(status))) return orderView(id,row);
         if (!Set.of("CREATING","PENDING").contains(status)) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已结束或需要人工核对");
@@ -260,13 +316,20 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             try {
                 String method=StripePaymentMethods.checkoutMethodForStoredOffer((String)row.get("package_id"));
                 // Preserve the original card API and its exact idempotency request for legacy orders.
-                if (MemberPackOrders.isPack(row)) {
+                if (wechat!=null && wechat.orderQuote(id)!=null) {
+                    var snapshot=requests().find(StripeCheckoutRequests.PACK,id);
+                    if(snapshot==null)throw new IllegalStateException("WeChat immutable request is missing");
+                    if(Long.parseLong(snapshot.get("expires_at"))<Instant.now().plusSeconds(1800).getEpochSecond())
+                        throw new ResponseStatusException(HttpStatus.CONFLICT,"报价付款时间已结束，请核对原订单");
+                    session=gateway.frozenCheckout(StripeCheckoutRequests.PACK,id,snapshot);
+                } else if (MemberPackOrders.isPack(row)) {
                     long deadline = MemberPackOrders.checkoutDeadline(row);
                     if (!packs.payable(row) || deadline < Instant.now().plusSeconds(1800).getEpochSecond())
                         throw new ResponseStatusException(HttpStatus.CONFLICT,"此订单付款时间已结束，请刷新订单状态");
                     String title = row.get("credits") + " membership credits (expires " + MemberPackOrders.end(row) + ")";
-                    session = gateway.createPackSession(id,title,(BigDecimal)row.get("amount"),(String)row.get("currency"),
-                            method,(String)row.get("topup_period_ref"),deadline);
+                    var snapshot=requests().find(StripeCheckoutRequests.PACK,id);
+                    session = snapshot==null?gateway.createPackSession(id,title,(BigDecimal)row.get("amount"),(String)row.get("currency"),
+                            method,(String)row.get("topup_period_ref"),deadline):gateway.frozenCheckout(StripeCheckoutRequests.PACK,id,snapshot);
                 } else {
                     session="card".equals(method)
                         ?gateway.createSession(id,"Qingfeng music credits",(BigDecimal)row.get("amount"),(String)row.get("currency"))
@@ -300,7 +363,15 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> order(CreatorPrincipal creator,String id) {
+        if (ownsWechatH5(creator, id)) return viewWechatH5(creator.id(), id, false, false);
         var row=checkExpiredUnlinkedPack(ownedOrder(creator.id(),id));
+        if(nativeQrSnapshot(row)!=null) {
+            if(row.get("provider_link_id")!=null && Set.of("CREATING","CREATION_UNKNOWN","PENDING").contains(row.get("status"))) {
+                try { nativeQrResolution(row,false).apply().run(); }
+                catch(StripeCheckoutGateway.StripeRemoteException unavailable) { /* The durable worker retries. */ }
+            }
+            return orderView(id,ownedOrder(creator.id(),id));
+        }
         String session=(String)row.get("provider_link_id");
         if (session!=null && !"PAID".equals(row.get("status"))) {
             try { settleIfPaid(id,session,gateway.retrieveSession(session)); }
@@ -311,14 +382,18 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> resume(CreatorPrincipal creator,String id) {
+        if(checkoutPaused) return order(creator,id);
+        if (ownsWechatH5(creator, id)) return viewWechatH5(creator.id(), id, true, false);
         if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"订单核对暂不可用");
         return createOrResume(creator.id(),id);
     }
 
     /** Cancellation closes Checkout, never refunds money or deletes financial history. */
     public Map<String,Object> cancel(CreatorPrincipal creator,String id) {
+        if (ownsWechatH5(creator, id)) return viewWechatH5(creator.id(), id, false, true);
         String owner=creator.id();
         var row=checkExpiredUnlinkedPack(ownedOrder(owner,id));
+        if(nativeQrSnapshot(row)!=null)return nativeQrView(row,true);
         if ("PAID".equals(row.get("status")) || ("CANCELLED".equals(row.get("status"))
                 && MemberPackOrders.isPack(row) && row.get("provider_link_id")==null)) return orderView(id,row);
         if (!schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"订单核对暂不可用");
@@ -361,13 +436,28 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> orders(CreatorPrincipal creator) {
-        var rows=db.queryForList("SELECT * FROM payment_order WHERE creator_id=? AND provider=? ORDER BY created_at DESC,id DESC LIMIT 50",creator.id(),gateway.provider())
-            .stream().map(row -> {
+        return orders(creator,0);
+    }
+    public Map<String,Object> orders(CreatorPrincipal creator,int page) {
+        int offset=PaymentOrderPages.offset(page);
+        var rows = wechatH5 == null || !wechatH5.configured()
+                ? db.queryForList("""
+                    SELECT * FROM payment_order WHERE creator_id=? AND provider=?
+                    ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?
+                    """, creator.id(), gateway.provider(), PaymentOrderPages.SIZE+1, offset)
+                : db.queryForList("""
+                    SELECT o.* FROM payment_order o LEFT JOIN wechat_h5_payment h ON h.order_id=o.id
+                    WHERE o.creator_id=? AND (o.provider=? OR
+                        (o.provider=? AND h.merchant=? AND h.environment=?))
+                    ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?
+                    """, creator.id(), gateway.provider(), wechatH5.provider(), wechatH5.merchant(),
+                        wechatH5.environment(), PaymentOrderPages.SIZE+1, offset);
+        var views = rows.stream().map(row -> {
                 var view=orderView((String)row.get("id"),row);
                 view.put("createdAt",((java.sql.Timestamp)row.get("created_at")).toInstant().toString());
                 return view;
             }).toList();
-        return Map.of("orders",rows);
+        return PaymentOrderPages.view(views);
     }
 
     public Map<String,Object> webhook(String signature,byte[] rawBody) {
@@ -386,7 +476,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         }
         if (type.startsWith("checkout.session.") && "subscription".equals(text(object.path("mode"))))
             return Map.of("received",true,"ignored",true);
-        if (type.startsWith("payment_intent.") && !isDistributionQrReference(text(object.path("metadata").path("distribution_wechat_qr"))))
+        if (type.startsWith("payment_intent.") && !isDistributionQrReference(text(object.path("metadata").path("distribution_wechat_qr")))
+                && !text(object.path("metadata").path("qf_recharge_wechat_qr")).matches("[0-9a-f-]{36}"))
             return Map.of("received",true,"ignored",true);
         if (!EVENTS.contains(type)) return Map.of("received",true,"ignored",true);
         String eventId=text(event.path("id"));
@@ -433,7 +524,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             if(result==null||!result.verified()||result.evidenceId()==null||result.evidenceId().isBlank()||result.apply()==null||result.ownerId()==null||result.ownerId().isBlank())throw new IllegalStateException("AUTHORITATIVE_STATE_UNKNOWN");
             if(result.pending())inbox.waitForProvider(delivery,result.ownerId(),result.apply(),result.evidenceId());
             else inbox.completeOwned(delivery,result.ownerId(),result.apply(),result.evidenceId());
-        }catch(RuntimeException failed){inbox.retry(delivery);}
+        }catch(RuntimeException failed){inbox.retry(delivery,failed);}
         return true;
     }
 
@@ -443,6 +534,11 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
      */
     @Override public void reconcileOrders(){
         if(!schemaReady())return;
+        if(wechat!=null)wechat.reconcileRefunds((order,refund)->{
+            // A distinct hourly observation rechecks asynchronous refunds and missed callbacks.
+            String observation=order+":"+refund+":"+(Instant.now().getEpochSecond()/3600);
+            recordPointer("wechat-refund-sweep-"+UUID.nameUUIDFromBytes(observation.getBytes(java.nio.charset.StandardCharsets.UTF_8)),"refund.updated",refund);
+        });
         if (distributionPayments != null) distributionPayments.reconcilePending();
         if (releaseAttempts != null) releaseAttempts.ifAvailable(attempts -> attempts.reconcilePending(false));
         var candidates=db.queryForList("SELECT * FROM payment_order WHERE provider=? AND status IN ('CREATING','CREATION_UNKNOWN','PENDING') AND created_at<=TIMESTAMPADD(MINUTE,-5,CURRENT_TIMESTAMP) AND (reconcile_after IS NULL OR reconcile_after<=CURRENT_TIMESTAMP) ORDER BY reconcile_after,created_at,id LIMIT 10",provider());
@@ -509,6 +605,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         if("PAID".equals(row.get("status")))return new Resolution(true,"stripe-order-already-paid:"+id,()->{},owner);
         if(!Set.of("CREATING","CREATION_UNKNOWN","PENDING").contains(row.get("status")))
             return new Resolution(true,"stripe-order-terminal:"+id,()->{},owner);
+        if(nativeQrSnapshot(row)!=null)return nativeQrResolution(row,false);
         String session=(String)row.get("provider_link_id");
         if(session==null&&"CREATING".equals(row.get("status"))
             &&Duration.between(((java.sql.Timestamp)row.get("created_at")).toInstant(),Instant.now(reconciliationClock)).compareTo(Duration.ofMinutes(5))<0)
@@ -528,8 +625,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             verifySession(row,fact);
             if(!session.equals(text(fact.path("id"))))throw new IllegalStateException("Stripe reconciliation session identity mismatch");
             String resolvedSession=session;
-            if("complete".equals(text(fact.path("status")))&&"paid".equals(text(fact.path("payment_status"))))
-                return new Resolution(true,"stripe-order-reconciled:"+session,()->settle(id,resolvedSession,fact),owner);
+            if("complete".equals(text(fact.path("status")))&&"paid".equals(text(fact.path("payment_status")))) {
+                var receipt=prepareWechatReceipt(row,fact);
+                return new Resolution(true,"stripe-order-reconciled:"+session,()->settle(id,resolvedSession,fact,null,receipt),owner);
+            }
             if("expired".equals(text(fact.path("status")))&&"unpaid".equals(text(fact.path("payment_status"))))
                 return new Resolution(true,"stripe-order-expired:"+session,()->linkReconciledSession(row,resolvedSession,"CANCELLED"),owner);
             if("unpaid".equals(text(fact.path("payment_status")))&&Set.of("open","complete").contains(text(fact.path("status"))))
@@ -582,8 +681,9 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private record SessionPage(String match,String progress,boolean coversPackLifetime) {}
     private SessionPage findOriginalSession(Map<String,Object> row){
         Instant created=((java.sql.Timestamp)row.get("created_at")).toInstant();
-        boolean pack=MemberPackOrders.isPack(row);
-        long ceiling=pack ? MemberPackOrders.checkoutDeadline(row) : created.plus(Duration.ofHours(20)).plusSeconds(60).getEpochSecond();
+        var quoted=wechat==null?null:wechat.orderQuote((String)row.get("id"));
+        boolean pack=MemberPackOrders.isPack(row)||quoted!=null;
+        long ceiling=quoted!=null?((Timestamp)quoted.get("expires_at")).toInstant().getEpochSecond():pack ? MemberPackOrders.checkoutDeadline(row) : created.plus(Duration.ofHours(20)).plusSeconds(60).getEpochSecond();
         long until=Math.min(Instant.now(reconciliationClock).getEpochSecond(),ceiling);
         String prefix=pack ? "stripe-pack-page:" : "stripe-page:";
         String cursor=null,match=null;
@@ -658,6 +758,12 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     private Resolution reconcileDistributionQr(String resource) {
         var intent = gateway.retrievePaymentIntent(resource);
         if (!resource.equals(text(intent.path("id")))) throw new IllegalStateException("Wallet payment identity mismatch");
+        String recharge=text(intent.path("metadata").path("qf_recharge_wechat_qr"));
+        if(!recharge.isBlank()) {
+            var rows=db.queryForList("SELECT * FROM payment_order WHERE id=? AND provider=?",recharge,provider());
+            if(rows.size()!=1)throw new IllegalStateException("Wallet order unresolved");
+            return nativeQrResolution(rows.get(0),intent);
+        }
         String reference = text(intent.path("metadata").path("distribution_wechat_qr"));
         if (reference.startsWith(DistributionCheckoutAttempts.STRIPE_PREFIX) && releaseAttempts != null
                 && releaseAttempts.getIfAvailable() != null) return releaseAttempts.getObject().qrEvent(intent, reference);
@@ -688,7 +794,8 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             String intent=idOf(session.path("payment_intent"));
             if (intent.isBlank()) throw new IllegalStateException("Payment reference missing");
             String owner=(String)row.get("creator_id");
-            return new Resolution(true,"stripe-session:"+sessionId,()->settle(orderId,sessionId,session,eventId),owner);
+            var receipt=prepareWechatReceipt(row,session);
+            return new Resolution(true,"stripe-session:"+sessionId,()->settle(orderId,sessionId,session,eventId,receipt),owner);
         }
         if ("checkout.session.expired".equals(kind)&&"expired".equals(providerStatus)) {
             String owner=(String)row.get("creator_id");
@@ -731,6 +838,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         String currency=text(refund.path("currency")).toUpperCase(Locale.ROOT);
         if (amount<=0||!currency.equals(row.get("currency"))) throw new IllegalStateException("Stripe refund amount/currency mismatch");
         String owner=(String)row.get("creator_id"),orderId=(String)row.get("id");
+        if(wechat!=null) {
+            var result=wechat.refund(row,refund);
+            if(result!=null)return result;
+        }
         String paymentIntent=intent;
         if(pending)return Resolution.pending("stripe-refund-pending:"+refundId+":"+refundStatus,()->{},owner);
         if(failed){
@@ -948,9 +1059,14 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     private void settle(String id,String sessionId,JsonNode session) {
-        settle(id,sessionId,session,null);
+        var row=db.queryForMap("SELECT * FROM payment_order WHERE id=? AND provider=?",id,gateway.provider());
+        settle(id,sessionId,session,null,prepareWechatReceipt(row,session));
     }
-    private void settle(String id,String sessionId,JsonNode session,String callbackId) {
+    private WeChatPurchases.Receipt prepareWechatReceipt(Map<String,Object> row,JsonNode session) {
+        if("PAID".equals(row.get("status")))return null;
+        return wechat==null?null:wechat.prepareReceipt(row,session);
+    }
+    private void settle(String id,String sessionId,JsonNode session,String callbackId,WeChatPurchases.Receipt receipt) {
         // Resolve immutable ownership without a row lock, then follow the common owner -> order sequence.
         var candidates=db.queryForList("SELECT * FROM payment_order WHERE id=? AND provider=?",id,gateway.provider());
         if(candidates.size()!=1)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Payment order not found");
@@ -963,19 +1079,24 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             var row=rows.get(0);
             if(!owner.equals(row.get("creator_id")))throw new IllegalStateException("Stripe order owner changed");
             verifySession(row,session);
-            if(!sessionId.equals(text(session.path("id")))||!"complete".equals(text(session.path("status")))||!"paid".equals(text(session.path("payment_status"))))
+            boolean nativeWallet="payment_intent".equals(text(session.path("object")));
+            if(!sessionId.equals(text(session.path("id"))) || !(nativeWallet
+                    ? "succeeded".equals(text(session.path("status")))
+                    : "complete".equals(text(session.path("status")))&&"paid".equals(text(session.path("payment_status")))))
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"Payment is not complete");
-            String intent=idOf(session.path("payment_intent"));
+            String intent=nativeWallet?sessionId:idOf(session.path("payment_intent"));
             if(intent.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT,"Payment reference missing");
             Object prior=row.get("provider_capture_id");
             if(prior!=null&&!intent.equals(prior)) throw new ResponseStatusException(HttpStatus.CONFLICT,"Payment identity mismatch");
             String existingSession=(String)row.get("provider_link_id");
             if(existingSession!=null&&!sessionId.equals(existingSession)) throw new ResponseStatusException(HttpStatus.CONFLICT,"Checkout identity mismatch");
             if(!"PAID".equals(row.get("status"))) {
-                packs.credit(row);
+                if(wechat==null || !wechat.credit(row,session,receipt))packs.credit(row);
                 db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=? WHERE id=? AND provider=?",sessionId,intent,id,gateway.provider());
             }
-            fencedLedger().bindPayment("STRIPE",gateway.merchantId(),gateway.environment(),owner,id,intent,(String)row.get("currency"));
+            if(wechat==null || !wechat.recurringOrder(row))
+                fencedLedger().bindPayment("STRIPE",gateway.merchantId(),gateway.environment(),owner,id,intent,(String)row.get("currency"));
+            if(wechat!=null)wechat.applyTopupRefunds(row,receipt);
             if (completeRecoveryOnPaidCallback && callbackId != null && !"PAID".equals(row.get("status"))) {
                 inbox.completeScheduledRecovery(provider(), gateway.merchantId(), gateway.environment(),
                         orderReconcileId(id), ORDER_RECONCILE, orderRecoveryPayload(row,true), "stripe-paid-callback:" + callbackId);
@@ -984,6 +1105,16 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     private void verifySession(Map<String,Object> row,JsonNode session) {
+        if("payment_intent".equals(text(session.path("object")))) {
+            verifyNativeQr(row,session);
+            return;
+        }
+        if(WeChatPurchases.quotedOrder(row) && (wechat==null || wechat.orderQuote((String)row.get("id"))==null))
+            throw new IllegalStateException("WeChat payment quote is missing; never grant permanent credits");
+        if(wechat!=null) {
+            var q=wechat.orderQuote((String)row.get("id"));
+            if(q!=null)wechat.verify(row,session,q);
+        }
         if (MemberPackOrders.isPack(row) && (!Objects.equals(row.get("topup_period_ref"),text(session.path("metadata").path("member_pack_period")))
                 || !session.path("livemode").isBoolean() || !session.path("amount_total").isIntegralNumber()))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Member pack snapshot mismatch");
@@ -995,6 +1126,77 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
             || session.path("amount_total").asLong(-1)!=expected
             || session.path("livemode").asBoolean(false)!=gateway.isLive())
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Payment snapshot mismatch");
+    }
+
+    private Map<String,String> nativeQrSnapshot(Map<String,Object> row) {
+        return requests().find(StripeCheckoutRequests.WECHAT_QR,(String)row.get("id"));
+    }
+
+    private WeChatQrPayment verifyNativeQr(Map<String,Object> row,JsonNode intent) {
+        String id=(String)row.get("id");var snapshot=nativeQrSnapshot(row);
+        var quote=wechat==null?null:wechat.orderQuote(id);
+        long amount=((BigDecimal)row.get("amount")).movePointRight(2).longValueExact();
+        if(snapshot==null || quote==null || !"CNY".equals(row.get("currency"))
+                || !id.equals(snapshot.get("client_reference_id")) || !Long.toString(amount).equals(snapshot.get("amount"))
+                || !"cny".equals(snapshot.get("currency")) || !id.equals(snapshot.get("metadata[qf_recharge_wechat_qr]"))
+                || !Long.toString(((Timestamp)quote.get("expires_at")).toInstant().getEpochSecond()).equals(snapshot.get("qr_deadline"))
+                || !id.equals(text(intent.path("metadata").path("order_id")))
+                || !Objects.equals(quote.get("period_ref"),text(intent.path("metadata").path("member_pack_period"))))
+            throw new IllegalStateException("Recharge wallet snapshot mismatch");
+        wechat.verify(row,intent,quote);
+        return WeChatQrPayment.verify(intent,(String)row.get("provider_link_id"),id,amount,"CNY",gateway.isLive(),"qf_recharge_wechat_qr");
+    }
+
+    private JsonNode nativeQrIntent(Map<String,Object> row) {
+        String link=(String)row.get("provider_link_id");
+        if(link!=null)return gateway.retrievePaymentIntent(link);
+        // Exact persisted fields + a distinct idempotency key recover a lost response, never a new charge.
+        if(Duration.between(((Timestamp)row.get("created_at")).toInstant(),Instant.now()).compareTo(Duration.ofHours(20))>=0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"原微信订单需人工核对，请勿重复付款");
+        return gateway.createRechargeWeChatQr((String)row.get("id"),nativeQrSnapshot(row));
+    }
+
+    private Resolution nativeQrResolution(Map<String,Object> row,boolean cancel) {
+        if(checkoutPaused && row.get("provider_link_id")==null)
+            return Resolution.pending("stripe-original-wechat-intent-unconfirmed:"+row.get("id"),()->{},(String)row.get("creator_id"));
+        var intent=nativeQrIntent(row);var fact=verifyNativeQr(row,intent);
+        long deadline=Long.parseLong(nativeQrSnapshot(row).get("qr_deadline"));
+        if(fact.state()==WeChatQrPayment.State.OPEN && (cancel || Instant.now().getEpochSecond()>=deadline)) {
+            try { gateway.cancelWeChatQr(fact.id()); }
+            catch(StripeCheckoutGateway.StripeRemoteException race) { /* A payment may have won; retrieve authoritative state. */ }
+            intent=gateway.retrievePaymentIntent(fact.id());
+        }
+        return nativeQrResolution(row,intent);
+    }
+
+    private Resolution nativeQrResolution(Map<String,Object> row,JsonNode intent) {
+        var fact=verifyNativeQr(row,intent);String owner=(String)row.get("creator_id"),id=(String)row.get("id");
+        if(fact.state()==WeChatQrPayment.State.PAID) {
+            var receipt=prepareWechatReceipt(row,intent);
+            return new Resolution(true,"stripe-wallet-paid:"+fact.id(),()->settle(id,fact.id(),intent,null,receipt),owner);
+        }
+        String state=switch(fact.state()) {
+            case CLOSED -> "CANCELLED";case FAILED -> "FAILED";default -> "PENDING";
+        };
+        Runnable apply=()->tx.executeWithoutResult(t->linkReconciledSession(row,fact.id(),state));
+        return "PENDING".equals(state)?Resolution.pending("stripe-wallet-awaiting:"+fact.id(),apply,owner)
+                :new Resolution(true,"stripe-wallet-closed:"+fact.id(),apply,owner);
+    }
+
+    private Map<String,Object> nativeQrView(Map<String,Object> row,boolean cancel) {
+        String owner=(String)row.get("creator_id"),id=(String)row.get("id");
+        if(!Set.of("CREATING","CREATION_UNKNOWN","PENDING").contains(row.get("status")))return orderView(id,row);
+        if(!schemaReady())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"订单核对暂不可用");
+        nativeQrResolution(row,cancel).apply().run();
+        row=ownedOrder(owner,id);var result=orderView(id,row);
+        if("PENDING".equals(row.get("status")) && !cancel) {
+            var fact=verifyNativeQr(row,gateway.retrievePaymentIntent((String)row.get("provider_link_id")));
+            long deadline=Long.parseLong(nativeQrSnapshot(row).get("qr_deadline"));
+            if(fact.state()==WeChatQrPayment.State.OPEN && Instant.now().getEpochSecond()<deadline) {
+                result.put("wechatQrData",fact.qrData());result.put("qrExpiresAt",Instant.ofEpochSecond(deadline).toString());
+            }
+        }
+        return result;
     }
 
     private Map<String,Object> ownedOrder(String owner,String id) {
@@ -1010,6 +1212,7 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         if(row.get("currency")!=null)view.put("currency",row.get("currency"));
         if(row.get("package_id")!=null){view.put("packageId",row.get("package_id"));view.put("paymentMethod",StripePaymentMethods.checkoutMethodForStoredOffer((String)row.get("package_id")));}
         packs.describe(view,row);
+        if(wechat!=null)wechat.describe(view,row);
         return view;
     }
 

@@ -471,6 +471,47 @@ describe('真实 Agent 对话与作品', () => {
 })
 
 describe('会话恢复与任务生命周期', () => {
+  it.each([1, 3])('普通刷新切换会话后，从新会话的首条消息开始（原历史轮次 %i）', async oldEpoch => {
+    const scope = effectScope(), conversation = scope.run(() => useAgentConversation())!
+    api.state.mockResolvedValueOnce(state({
+      historyEpoch: oldEpoch, latestSeq: 12, messages: [message('第一首歌', 12)], songCard: song,
+      hasOlderMessages: true, liked: true, shareUrl: '/first-song',
+    }))
+    await conversation.refresh()
+    api.current.mockResolvedValue({ id: 'c2', currentWorkId: null })
+    let finish!: (snapshot: ConversationSnapshot) => void
+    api.state.mockImplementationOnce(() => new Promise<ConversationSnapshot>(resolve => { finish = resolve }))
+    const refreshing = conversation.refresh()
+    await flushPromises()
+    expect(conversation.conversationId.value).toBe('c2')
+    expect(conversation.messages.value).toEqual([])
+    expect(conversation.songCard.value).toBeNull()
+    expect(conversation.hasOlderMessages.value).toBe(false)
+    expect(conversation.liked.value).toBe(false)
+    expect(conversation.shareUrl.value).toBeNull()
+    const first = { ...message('第二首歌'), conversationId: 'c2' }
+    finish(state({ historyEpoch: 1, latestSeq: 1, messages: [first] }))
+    await refreshing
+    expect(conversation.messages.value).toEqual([first])
+    scope.stop()
+  })
+  it('切到新会话后遇到读取失败，只重试当前会话', async () => {
+    const scope = effectScope(), conversation = scope.run(() => useAgentConversation())!
+    api.state.mockResolvedValueOnce(state({ messages: [message('此前的歌')], songCard: song }))
+    await conversation.refresh()
+    api.current.mockResolvedValue({ id: 'c2', currentWorkId: null })
+    api.state.mockRejectedValueOnce(new Error('暂时无法读取'))
+    await conversation.refresh()
+    expect(conversation.error.value).toBe('暂时无法读取')
+    expect(conversation.messages.value).toEqual([])
+    expect(conversation.songCard.value).toBeNull()
+    const first = { ...message('当前会话'), conversationId: 'c2' }
+    api.state.mockResolvedValueOnce(state({ messages: [first] }))
+    await conversation.refresh()
+    expect(api.state).toHaveBeenLastCalledWith('c2')
+    expect(conversation.messages.value).toEqual([first])
+    scope.stop()
+  })
   it('任务完成后用服务端派生键继续已授权步骤，重复快照不会形成循环', async () => {
     vi.useFakeTimers()
     failTaskStream()

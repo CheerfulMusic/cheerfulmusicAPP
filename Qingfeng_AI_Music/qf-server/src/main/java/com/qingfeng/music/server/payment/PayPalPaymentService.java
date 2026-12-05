@@ -41,6 +41,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     private org.springframework.beans.factory.ObjectProvider<PayPalMemberships> memberships;
     @org.springframework.beans.factory.annotation.Autowired
     void memberships(org.springframework.beans.factory.ObjectProvider<PayPalMemberships> memberships) { this.memberships=memberships; }
+    boolean checkoutPaused() { return configuration.getProperty("qingfeng.singer.limited", Boolean.class, false); }
     boolean membershipSettlementReady() { return ready()&&!localLive()&&inboxEnabled&&inbox!=null; }
     boolean membershipPurchasingReady(com.qingfeng.music.server.security.CreatorPrincipal principal) {
         return principal!=null&&membershipSettlementReady()&&purchaseAllowed(principal.id())
@@ -332,9 +333,13 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
                 && (snapshot.captureStatus() == null || snapshot.captureStatus().isBlank());
     }
     public Map<String,Object> orders(String owner){
+        return orders(owner,0);
+    }
+    public Map<String,Object> orders(String owner,int page){
+        int offset=PaymentOrderPages.offset(page);
         var activation=legacyBoundary().activation();
-        var rows=orderRows("WHERE o.creator_id=? AND o.provider=? ORDER BY o.created_at DESC,o.id DESC LIMIT 50",owner,provider());
-        return Map.of("orders",rows.stream().map(row -> {
+        var rows=orderRows("WHERE o.creator_id=? AND o.provider=? ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?",owner,provider(),PaymentOrderPages.SIZE+1,offset);
+        return PaymentOrderPages.view(rows.stream().map(row -> {
             var view=orderView((String)row.get("id"),row);
             if (!needsOrderReview(row)) view.remove("paymentReviewRequired");
             var created=(java.sql.Timestamp)row.get("created_at");
@@ -378,6 +383,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         return orderView(id, row(owner, id));
     }
     public Map<String,Object> resume(String owner,String id){
+        if(checkoutPaused()) return order(owner,id);
         if(!ready()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal 尚未开放");
         var r=row(owner,id);
         legacyBoundary().requireMutable(r);
@@ -414,6 +420,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         if(!Objects.equals(row.get("provider_link_id"),s.orderId()) || !Objects.equals(row.get("id"),s.reference()) || !Objects.equals(row.get("currency"),s.currency()) || s.amount()==null || ((BigDecimal)row.get("amount")).compareTo(s.amount())!=0 || !merchantId.equals(s.payeeId())) throw new ResponseStatusException(HttpStatus.CONFLICT,"PayPal 订单不匹配");
     }
     public Map<String,Object> capture(String owner,String id){
+        if(checkoutPaused()) return order(owner,id);
         if(!ready()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         var r=row(owner,id);legacyBoundary().requireMutable(r); if("PAID".equals(r.get("status"))) return order(owner,id);
         if(cancellationRequested(r)) return order(owner,id);
@@ -497,6 +504,8 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         String resourceId=resource.path("id").asString();
         if(resourceId.isBlank())resourceId=resource.path("dispute_id").asString();
         normalized.put("resourceId",resourceId);
+        if("PAYMENT.SALE.REFUNDED".equals(type)&&!resource.path("sale_id").asString("").isBlank())
+            normalized.put("saleId",resource.path("sale_id").asString());
         String subscriptionId=resource.path("billing_agreement_id").asString("");
         if(!subscriptionId.isBlank())normalized.put("subscriptionId",subscriptionId);
         normalized.put("orderId",resource.path("supplementary_data").path("related_ids").path("order_id").asString());
@@ -516,7 +525,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             String resource=payload.path("resourceId").asString();
             if(memberships!=null) {
                 var flow=memberships.getIfAvailable();
-                if(flow!=null&&flow.verifiedEvent(event.type(),resource,payload.path("subscriptionId").asString(""))) {
+                if(flow!=null&&flow.verifiedEvent(event.type(),resource,payload.path("subscriptionId").asString(""),payload.path("saleId").asString(""))) {
                     inbox.complete(event,()->{});return true;
                 }
             }
@@ -716,7 +725,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             // money: preserve it for manual review, never assert DONE or unpaid.
             // Activation/DB failures before that check are not historical evidence.
             if(completionCorrelationChecked&&!correlatedNewOrder)inbox.markManual(event,"LEGACY_CHANNEL_UNRESOLVED");
-            else inbox.retry(event);
+            else inbox.retry(event,failed);
         }
         return true;
     }

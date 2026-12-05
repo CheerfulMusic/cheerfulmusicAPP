@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPendingOrder, mergeOrderHistory, trustedCheckoutUrl, type Order } from '../src/modules/identity/model/order-history'
+import { isPendingOrder, mergeOrderHistory, orderMatchesFilter, trustedCheckoutUrl, type Order } from '../src/modules/identity/model/order-history'
 
 it('does not block new orders after a confirmed cancellation', () => {
   expect(isPendingOrder('CANCELLED')).toBe(false)
@@ -10,6 +10,15 @@ it('does not block new orders after a confirmed cancellation', () => {
 import { validResponse } from '../src/shared/http/response-contracts'
 
 describe('order history', () => {
+  it('validates paginated financial snapshots and separates refunds from completed payments', () => {
+    const order: Order = {orderId:'paid',provider:'stripe',status:'PAID',credits:100,createdAt:'2026-12-05T00:00:00Z',financialState:'REFUNDED',refundMinor:7128}
+    expect(validResponse('app/stripe/orders?page=1','GET',{orders:[order],hasMore:true})).toBe(true)
+    expect(validResponse('app/stripe/orders?page=1','GET',{orders:[{...order,refundMinor:-1}],hasMore:false})).toBe(false)
+    expect(validResponse('app/stripe/orders?page=1','GET',{orders:[order],hasMore:'true'})).toBe(false)
+    expect(orderMatchesFilter(order,'refund')).toBe(true)
+    expect(orderMatchesFilter(order,'paid')).toBe(false)
+    expect(orderMatchesFilter({...order,financialState:'REVIEW'},'pending')).toBe(true)
+  })
   it('retains paid orders and updates pending orders without losing their date', () => {
     const original: Order[] = [
       { provider:'paypal', orderId:'one', status:'PAID', credits:100, createdAt:'2026-11-04T10:00:00Z' },

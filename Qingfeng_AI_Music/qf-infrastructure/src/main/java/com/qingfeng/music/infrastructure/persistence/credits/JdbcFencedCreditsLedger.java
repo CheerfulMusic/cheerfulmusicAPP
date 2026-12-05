@@ -6,6 +6,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.jdbc.core.ConnectionCallback;
 import com.qingfeng.music.common.exception.DomainException;
 import java.math.*;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -18,10 +20,9 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     private final boolean mysql;
     private final MembershipCreditPeriods periods;
     final MemberPackCarry packCarry;
-    private static final String EXCLUDED = """
-        (b.status <> 'ACTIVE' OR b.held > 0 OR
-         (p.invoice_ref IS NOT NULL AND (CURRENT_TIMESTAMP(6)<p.starts_at OR CURRENT_TIMESTAMP(6)>=p.ends_at)))
-        """;
+    final boolean creditWindowsInstalled;
+    private final String excludedBatch;
+    private final String lockedExcludedBatch;
     private final JdbcCreditNativeIdentity nativeIdentity;
     public JdbcFencedCreditsLedger(CreditsLedger delegate,JdbcTemplate db,TransactionTemplate tx){
         if(!(delegate instanceof JdbcCreditsLedger actual))throw new IllegalArgumentException("stored-balance JDBC delegate required");
@@ -29,16 +30,39 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         this.packCarry=new MemberPackCarry(db,actual);
         this.mysql=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>)connection->"MySQL".equals(connection.getMetaData().getDatabaseProductName())));
         this.nativeIdentity=new JdbcCreditNativeIdentity(db);
-        boolean installed = Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection -> {
+        Set<String> batchColumns = db.execute((ConnectionCallback<Set<String>>) connection -> {
             var metadata = connection.getMetaData();
             String name = metadata.storesUpperCaseIdentifiers() ? "P0_CREDIT_BATCH" : "p0_credit_batch";
+            var columns = new HashSet<String>();
             try (var cols = metadata.getColumns(connection.getCatalog(), connection.getSchema(), name, "%")) {
-                while (cols.next()) if ("membership_period_ref".equalsIgnoreCase(cols.getString("COLUMN_NAME"))
-                        && name.equalsIgnoreCase(cols.getString("TABLE_NAME"))) return true;
-                return false;
+                while (cols.next()) {
+                    if (name.equalsIgnoreCase(cols.getString("TABLE_NAME")))
+                        columns.add(cols.getString("COLUMN_NAME").toLowerCase(Locale.ROOT));
+                }
             }
-        }));
-        this.periods = installed ? new MembershipCreditPeriods(this, db, mysql) : null;
+            return columns;
+        });
+        this.periods = batchColumns.contains("membership_period_ref") ? new MembershipCreditPeriods(this, db, mysql) : null;
+        this.creditWindowsInstalled = batchColumns.containsAll(Set.of("available_from", "available_until"));
+        String inactive = creditWindowsInstalled ? """
+            CASE WHEN b.available_from IS NULL THEN b.status <> 'ACTIVE'
+                 ELSE b.status <> 'TIMED' OR CURRENT_TIMESTAMP(6)<b.available_from
+                    OR CURRENT_TIMESTAMP(6)>=b.available_until END
+            """ : "b.status <> 'ACTIVE'";
+        this.excludedBatch = exclusion(inactive,false);
+        this.lockedExcludedBatch = exclusion(inactive,mysql);
+    }
+    private String exclusion(String inactive,boolean locking) {
+        String unfundedParent = periods == null ? "FALSE" : """
+            (b.source_type IN ('TOPUP','UPGRADE') AND EXISTS (
+                SELECT 1 FROM p0_credit_batch parent WHERE parent.owner_id=b.owner_id
+                AND parent.membership_period_ref=b.membership_period_ref
+                AND parent.source_type='MONTHLY' AND parent.status='UNFUNDED'%s))
+            """.formatted(locking?" FOR SHARE":"");
+        return """
+            ((%s) OR b.held > 0 OR
+             (p.invoice_ref IS NOT NULL AND (CURRENT_TIMESTAMP(6)<p.starts_at OR CURRENT_TIMESTAMP(6)>=p.ends_at)) OR %s)
+            """.formatted(inactive, unfundedParent);
     }
     public boolean hasMembershipPeriods() { return periods != null; }
 
@@ -48,8 +72,22 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     }
 
     void insertPeriodCredit(String owner, String invoice, String kind, String source, long amount, String reference) {
+        insertPeriodCredit(owner, invoice, kind, source, amount, reference, null, null);
+    }
+
+    void insertPeriodCredit(String owner, String invoice, String kind, String source, long amount, String reference,
+                            Instant from, Instant until) {
         if (!delegate.creditTracked(owner, amount, reference).inserted())
             throw new IllegalStateException("Membership credit reference already used");
+        if (from != null) {
+            // Older readers exclude TIMED batches even if a deployment is rolled back.
+            db.update("""
+                INSERT INTO p0_credit_batch(reference,owner_id,source_type,source_id,original,created_at,membership_period_ref,
+                                            status,available_from,available_until)
+                VALUES(?,?,?,?,?,CURRENT_TIMESTAMP(6),?,'TIMED',?,?)
+                """, reference, owner, kind, source, amount, invoice, Timestamp.from(from), Timestamp.from(until));
+            return;
+        }
         db.update("""
             INSERT INTO p0_credit_batch(reference,owner_id,source_type,source_id,original,created_at,membership_period_ref)
             VALUES(?,?,?,?,?,CURRENT_TIMESTAMP(6),?)
@@ -94,12 +132,13 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         // of period boundaries without requiring UPDATE on the read-only period table.
         var batches = periods == null
             ? db.queryForList("SELECT * FROM p0_credit_batch WHERE owner_id=? ORDER BY created_at,reference FOR UPDATE",owner)
-            : db.queryForList("SELECT b.*, CASE WHEN " + EXCLUDED + """
+            : db.queryForList("SELECT b.*, CASE WHEN " + lockedExcludedBatch + """
                 OR (? AND b.source_type='CREATION_GIFT') THEN 1 ELSE 0 END excluded
                 FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
                 WHERE b.owner_id=? ORDER BY CASE WHEN p.ends_at IS NULL THEN 1 ELSE 0 END,
-                p.ends_at,b.created_at,b.reference
-                """ + (mysql ? " FOR UPDATE OF b FOR SHARE OF p" : " FOR UPDATE"), download,owner);
+                %s,b.created_at,b.reference
+                """.formatted(creditWindowsInstalled ? "COALESCE(b.available_until,p.ends_at)" : "p.ends_at")
+                + (mysql ? " FOR UPDATE OF b FOR SHARE OF p" : " FOR UPDATE"), download,owner);
         long held=0;
         for(var batch:batches) {
             long unavailable = ((Number)batch.get("held")).longValue();
@@ -109,7 +148,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         if(book<0||book-held<amount)throw new DomainException("INSUFFICIENT_CREDITS","积分不足或权益被冻结");
         long remaining=amount;
         for(var batch:batches){
-            if(excluded(batch) || !"ACTIVE".equals(batch.get("status")))continue;
+            if(periods == null ? !"ACTIVE".equals(batch.get("status")) : excluded(batch))continue;
             if(((Number)batch.get("held")).longValue()>0)continue;
             long free=free(batch);
             long take=Math.min(remaining,Math.max(0,free));if(take==0)continue;
@@ -162,7 +201,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
                    - COALESCE(SUM(CASE WHEN blocked THEN remaining ELSE 0 END),0) AS spendable,
                    COALESCE(SUM(CASE WHEN NOT blocked AND source_type='CREATION_GIFT' THEN remaining ELSE 0 END),0) AS restricted
             FROM (SELECT b.source_type,GREATEST(0,b.original-b.consumed-b.adjusted) AS remaining,
-            """ + EXCLUDED + """
+            """ + excludedBatch + """
                 AS blocked FROM p0_credit_batch b LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref
                 WHERE b.owner_id=?) batches
             """, (rs,n) -> {
@@ -281,12 +320,16 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
         String id = (String)order.get("id");
         long paid = minor(order.get("amount"));
         long newTarget;
-        if (com.qingfeng.music.credits.CustomMemberPack.fromSku((String)order.get("package_id")).isPresent()) {
+        var customPack=com.qingfeng.music.credits.CustomMemberPack.fromSku((String)order.get("package_id"));
+        if (customPack.isPresent()) {
             // This batch covers whole credits from this order alone. The period owns the combined residual cents.
             long net = Math.subtractExact(paid,lost);
+            long original=customPack.get().cents();
+            if("CNY".equals(order.get("currency")))
+                net=BigInteger.valueOf(original).multiply(BigInteger.valueOf(net)).divide(BigInteger.valueOf(paid)).longValueExact();
             packCarry.updateNet(id,net,verifiedReturn);
             int rate = com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT;
-            newTarget = paid / rate - net / rate;
+            newTarget = original / rate - net / rate;
         } else {
             long credits = ((Number)order.get("credits")).longValue();
             newTarget = BigInteger.valueOf(credits).multiply(BigInteger.valueOf(lost)).add(BigInteger.valueOf(paid-1))

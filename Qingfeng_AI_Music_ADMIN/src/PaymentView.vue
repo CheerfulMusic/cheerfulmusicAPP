@@ -5,6 +5,7 @@ import { orderLink, paymentIssueLabels, paymentMethodName } from './model'
 import type { DistributionFinance, OperationsClient, Payment, PaymentIssue } from './model'
 import DistributionFinancePanel from './DistributionFinancePanel.vue'
 import MembershipFinancePanel from './MembershipFinancePanel.vue'
+import MembershipRecoveryPanel from './MembershipRecoveryPanel.vue'
 
 const props = defineProps<{
   client: OperationsClient; orderId?: string; initialIssue?: PaymentIssue | ''; canReview: boolean; distributionAcceptance?: boolean
@@ -76,7 +77,7 @@ onMounted(() => void load(0, props.orderId))
       <button type="button" class="button" :class="{ primary: purpose === 'distribution' }" :aria-pressed="purpose === 'distribution'"
         :disabled="pending" @click="switchPurpose('distribution')">全球发行订单</button>
       <button v-if="client.membershipFinance" type="button" class="button" :class="{ primary: purpose === 'membership' }"
-        :aria-pressed="purpose === 'membership'" :disabled="pending" @click="switchPurpose('membership')">月会员资金复核</button>
+        :aria-pressed="purpose === 'membership'" :disabled="pending" @click="switchPurpose('membership')">会员资金复核</button>
     </div>
     <template v-if="purpose !== 'membership'">
     <form class="tools" @submit.prevent="load(0)">
@@ -103,6 +104,8 @@ onMounted(() => void load(0, props.orderId))
     </template>
   </section>
   <MembershipFinancePanel v-if="purpose === 'membership' && client.membershipFinance"
+    :client="client.membershipFinance" @expired="emit('expired')" />
+  <MembershipRecoveryPanel v-if="purpose === 'membership' && canReview && client.membershipFinance?.recovery && client.membershipFinance?.recover"
     :client="client.membershipFinance" @expired="emit('expired')" />
   <section v-if="detail && purpose !== 'membership'" class="panel summary">
     <div class="panel-head"><h2>支付详情</h2><button class="plain" @click="detail = undefined">关闭</button></div>

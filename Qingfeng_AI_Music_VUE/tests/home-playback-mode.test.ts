@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import ExploreMusic from '../src/modules/home/components/ExploreMusic.vue'
 import { getDiscoverShelves } from '../src/modules/artist/api/artist'
-import { discoverJazzRows, discoverRockRows } from '../src/modules/artist/model/discover-genre-tracks'
+import { discoverAudioUrl } from '../src/modules/artist/api/discover-song'
 import { readInviteStatus } from '../src/modules/beta-access/api'
 import { editorialPreviewTrack } from '../src/modules/home/model/editorial-tracks'
 import { loadEditorialPage } from '../src/shared/http/editorial'
@@ -65,7 +65,6 @@ it('converts an uploaded editorial song into a playable track with the supplied 
 })
 
 it('renders a formally published home playlist for a visitor without an invite', async () => {
-  vi.mocked(readInviteStatus).mockResolvedValueOnce({ enabled: true, admitted: false, csrfToken: '', expiresAt: '' })
   // ExploreMusic requests Discover before Home. No draft data is supplied to either public response.
   vi.mocked(loadEditorialPage).mockResolvedValueOnce({}).mockResolvedValueOnce({
     'home.trending.mandopop': { enabled: true, version: 2, tracks: [{
@@ -82,7 +81,36 @@ it('renders a formally published home playlist for a visitor without an invite',
   } finally { wrapper.unmount() }
 })
 
+it('loads public recommendations without requesting beta admission', async () => {
+  vi.mocked(readInviteStatus).mockClear()
+  const wrapper = mount(ExploreMusic, { global: { plugins: [createPinia()], stubs: { RouterLink: true } } })
+  try {
+    await flushPromises()
+    expect(wrapper.find('.explore-music').exists()).toBe(true)
+    expect(loadEditorialPage).toHaveBeenCalledWith('discover', true)
+    expect(readInviteStatus).not.toHaveBeenCalled()
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+function publishedGenreTrack(id: string, title: string) {
+  return { artistId: 'artist-' + id, stageName: '公开歌手', publishedAt: '2026-11-30T00:00:00Z',
+    song: { id, version: 1, title, hasCover: false } }
+}
+
+const jazzTrack = publishedGenreTrack('public-jazz', '公开爵士')
+const rockTrack = publishedGenreTrack('public-rock', '公开摇滚')
+
+function publishGenreFixtures() {
+  vi.mocked(getDiscoverShelves).mockResolvedValueOnce({
+    listeningDataAvailable: true, today: [], vocal: [],
+    genres: { 'jazz-soul': [jazzTrack], rock: [rockTrack] },
+  })
+}
+
 it('expands the remaining inspiration playlists only after clicking More', async () => {
+  publishGenreFixtures()
   const wrapper = mount(ExploreMusic, { global: { plugins: [createPinia()], stubs: { RouterLink: true } } })
   try {
     await flushPromises()
@@ -124,6 +152,7 @@ it('omits More when there are exactly four inspiration playlists', async () => {
 })
 
 it('opens the corresponding Discover genre playlist and queues its songs from the home filters', async () => {
+  publishGenreFixtures()
   vi.stubGlobal('Audio', PreviewAudio)
   const pinia = createPinia()
   const player = usePlayer(pinia)
@@ -133,15 +162,15 @@ it('opens the corresponding Discover genre playlist and queues its songs from th
     await wrapper.findAll('nav button').find(button => button.text() === '爵士')!.trigger('click')
     expect(wrapper.findAll('.playlist-card h3').map(heading => heading.text())).toEqual(['爵士与灵魂乐'])
     await wrapper.get('.explore-track-row').trigger('click')
-    expect(player.tracks.map(song => song.title)).toContain('Prayer Beneath the Stars')
-    expect(player.current?.audio).toBe(discoverJazzRows[0]!.track.audio)
+    expect(player.tracks.map(song => song.title)).toContain(jazzTrack.song.title)
+    expect(player.current?.audio).toBe(discoverAudioUrl(jazzTrack.song))
 
     await wrapper.findAll('nav button').find(button => button.text() === '摇滚')!.trigger('click')
     expect(wrapper.findAll('.playlist-card h3').map(heading => heading.text())).toEqual(['独立摇滚'])
     await wrapper.get('.explore-track-row').trigger('click')
-    expect(player.tracks.map(song => song.title)).toContain('Cardboard Corners')
-    expect(player.tracks.map(song => song.title)).not.toContain('Prayer Beneath the Stars')
-    expect(player.current?.audio).toBe(discoverRockRows[0]!.track.audio)
+    expect(player.tracks.map(song => song.title)).toContain(rockTrack.song.title)
+    expect(player.tracks.map(song => song.title)).not.toContain(jazzTrack.song.title)
+    expect(player.current?.audio).toBe(discoverAudioUrl(rockTrack.song))
   } finally {
     wrapper.unmount()
     player.reset()
@@ -150,7 +179,6 @@ it('opens the corresponding Discover genre playlist and queues its songs from th
 })
 
 it('honors configured Discover playlists and shows public genre releases to visitors', async () => {
-  vi.mocked(readInviteStatus).mockResolvedValueOnce({ enabled: true, admitted: false, csrfToken: '', expiresAt: '' })
   vi.mocked(loadEditorialPage).mockResolvedValueOnce({
     'discover.genre.jazz-soul': {
       enabled: true, version: 1,

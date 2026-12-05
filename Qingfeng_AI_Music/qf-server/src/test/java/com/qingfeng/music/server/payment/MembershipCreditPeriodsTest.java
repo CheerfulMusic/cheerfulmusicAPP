@@ -28,11 +28,44 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MembershipCreditPeriodsTest {
+    @Test void pendingRenewalIsVisibleWithoutGrantingAndPaidSettlementDeduplicatesTheCachedInvoice() {new StripeMembershipScenario(db,ledger).pendingRenewalHistory(true);}
+    @Test void aVoidedUnpaidRenewalClosesItsCachedBillWithoutChangingPaidCredits() {new StripeMembershipScenario(db,ledger).pendingRenewalHistory(false);}
+    @Test void financialSweepFindsAMissedRefundEvenAfterTheSubscriptionIsClosed() {
+        new StripeMembershipScenario(db,ledger).missedRefundIsFoundBySweep();
+    }
+    @Test void membershipBillsAreOwnerScopedAndIncludeVerifiedPeriodsAndUpgradeAmounts() {
+        periods.open("a",period);
+        var other=new Period("other-invoice","other-subscription","premium",period.start(),period.end(),700,4990,"USD");
+        periods.open("b",other);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),new ClassPathResource("db/migration/V79__membership_recovery.sql")).execute(db.getDataSource());
+        db.update("INSERT INTO stripe_membership_upgrade(id,owner_id,merchant,environment,attempt_id,subscription_id,customer_id,item_id,period_ref,starts_at,ends_at,from_plan,from_price,from_minor,from_credits,to_plan,to_price,to_minor,to_credits,state,total_minor) VALUES('upgrade','a','acct','sandbox','attempt','sub','cus','si',?,?,?,?,?,?,?,?,?,?,?,'PAID',1920)",
+            period.invoice(),Timestamp.from(period.start()),Timestamp.from(period.end()),"basic","price_basic",990,100,"standard","price_standard",2590,300);
+        var controller=new MembershipBillsController(db);
+        assertEquals(401,assertThrows(ResponseStatusException.class,()->controller.list(null,0)).getStatusCode().value());
+        var own=controller.list(new CreatorPrincipal("a"),0);
+        assertEquals(2,own.items().size());
+        assertTrue(own.items().stream().noneMatch(b->b.id().equals("other-invoice")));
+        var upgrade=own.items().stream().filter(b->b.kind().equals("UPGRADE")).findFirst().orElseThrow();
+        assertEquals(1920,upgrade.amountMinor());assertEquals(200,upgrade.credits());assertEquals(period.end(),upgrade.endsAt());
+        assertEquals(1,controller.list(new CreatorPrincipal("b"),0).items().size());
+    }
     @Test void taxedMembershipKeepsItsPaidPeriodAfterCancellationAndRefundsTheActualCharge() {
         new StripeMembershipScenario(db,ledger).taxedPaymentRetainsPaidBenefitsAfterStoppingRenewalAndRefundsUseTheGrossAmount();
     }
     @Test void newPayPalSubscriptionsMustUseTheDirectProviderRoute() {
         new StripeMembershipScenario(db,ledger).exercisePayPal();
+    }
+    @Test void annualStripeInvoicesReleaseOnlyTheCurrentMonthlyAllowance() {
+        periods.open("b",period);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V76__stripe_membership_upgrades.sql"),
+            new ClassPathResource("db/migration/V84__annual_membership_credit_windows.sql"))
+            .execute(db.getDataSource());
+        var tx = new TransactionTemplate(new JdbcTransactionManager(db.getDataSource()));
+        var migrated = new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        assertEquals(20,migrated.balance("b"));
+        migrated.debit("b",1,"legacy-monthly-credit");
+        assertEquals(19,migrated.balance("b"));
+        new StripeMembershipScenario(db,migrated).annualCheckoutAndRenewal();
     }
     private JdbcTemplate db;
     private JdbcFencedCreditsLedger ledger;
@@ -63,6 +96,7 @@ class MembershipCreditPeriodsTest {
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__membership_credit_periods.sql")).execute(ds);
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V69__stripe_membership_checkout.sql"),
             new ClassPathResource("db/migration/V75__stripe_membership_payment.sql"),
+            new ClassPathResource("db/migration/V81__stripe_checkout_requests.sql"),
             new ClassPathResource("db/migration/V14__google_identity.sql")).execute(ds);
         db.execute("CREATE TABLE creator_oidc_identity(creator_id VARCHAR(36))");
         db.execute("CREATE TABLE creator_authing_identity(creator_id VARCHAR(36))");
@@ -250,6 +284,12 @@ class MembershipCreditPeriodsTest {
             when(gateway.merchantId()).thenReturn("acct_test");
             when(gateway.environment()).thenReturn("sandbox");
             when(gateway.configured()).thenReturn(true);
+            when(gateway.membershipRequest(anyString(),anyString(),anyLong(),anyString())).thenCallRealMethod();
+            when(gateway.frozenCheckout(eq(StripeCheckoutRequests.MEMBERSHIP),anyString(),any())).thenAnswer(call->{
+                java.util.Map<String,String> f=call.getArgument(2);String method=f.getOrDefault("metadata[qf_payment_method]","card");
+                return "card".equals(method)?gateway.membershipCheckout(call.getArgument(1),f.get("line_items[0][price]"),Long.parseLong(f.get("expires_at")))
+                    :gateway.membershipCheckout(call.getArgument(1),f.get("line_items[0][price]"),Long.parseLong(f.get("expires_at")),method);
+            });
             settings=new MockEnvironment().withProperty("qingfeng.stripe.memberships.basic-price-id","price_Basic")
                     .withProperty("qingfeng.stripe.memberships.standard-price-id","price_Standard")
                     .withProperty("qingfeng.stripe.memberships.premium-price-id","price_Premium");
@@ -280,6 +320,7 @@ class MembershipCreditPeriodsTest {
             var price=json.createObjectNode().put("id","price_Premium").put("active",true).put("livemode",false)
                     .put("currency","usd").put("unit_amount",4990);
             price.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed");
+            price.put("tax_behavior","inclusive");price.putObject("metadata").put("qf_tax_policy",MembershipPricing.POLICY);
             when(gateway.membershipPrice("price_Premium")).thenReturn(price);
         }
 
@@ -366,6 +407,33 @@ class MembershipCreditPeriodsTest {
             assertNotEquals(id.toString(),latest.get("pendingCheckoutId"));
             verify(gateway,times(1)).expireSession("cs_pending");
             verify(gateway,never()).expireSession("cs_new");
+        }
+
+        @Test void pricePreflightControlsNewSalesWithoutCallingProvidersFromMembershipGet() {
+            enablePremium();
+            for(var plan:StripeMemberships.PLANS) {
+                String priceId="price_"+Character.toUpperCase(plan.code().charAt(0))+plan.code().substring(1);
+                var quote=json.createObjectNode().put("id",priceId).put("active",true).put("livemode",false)
+                    .put("currency","usd").put("unit_amount",plan.priceMinor()).put("tax_behavior","inclusive");
+                quote.putObject("metadata").put("qf_tax_policy",MembershipPricing.POLICY);
+                quote.putObject("recurring").put("interval","month").put("interval_count",1).put("usage_type","licensed");
+                when(gateway.membershipPrice(priceId)).thenReturn(quote);
+            }
+            clearInvocations(gateway);
+            assertEquals(false,service.status(owner,true).get("available"));
+            verify(gateway,never()).membershipPrice(anyString());
+            service.checkPricing(owner,true);
+            assertEquals(true,service.status(owner,true).get("available"));
+            settings.withProperty("qingfeng.stripe.memberships.basic-price-id","price_NewBasic");
+            assertEquals(false,service.status(owner,true).get("available"));
+            assertEquals(true,((java.util.Map<?,?>)service.status(owner,true).get("pricing")).get("needsCheck"));
+        }
+
+        @Test void aPendingSchemaUpdateBlocksOnlyNewStripeSalesAndKeepsThePaidPeriodVisible() {
+            periods.open("a",period);enablePremium();db.execute("DROP TABLE stripe_checkout_request");
+            var status=service.status(owner,true);
+            assertEquals(false,status.get("available"));assertEquals(period.end().toString(),status.get("paidUntil"));
+            assertEquals("CHECKOUT_UPDATING",((java.util.Map<?,?>)status.get("pricing")).get("reason"));
         }
 
         @Test void paymentWinsTheRaceWithExpirationAndKeepsItsSubscription() {
@@ -510,16 +578,16 @@ class MembershipCreditPeriodsTest {
         var beforeLoss = funding.find(original.intent());
         funding.recordFinancial(beforeLoss, loss);
         funding.recordFinancial(beforeLoss, loss);
-        assertEquals(4L, ledger.balance("a"));
+        assertEquals(0L, ledger.balance("a"));
         assertTrue(periods.active("a").isEmpty());
         assertThrows(IllegalStateException.class, () -> funding.recordFinancial(beforeLoss, review));
-        ledger.debit("a", 2, "already-paid-independent-pack");
-        assertEquals(2L, ledger.balance("a"));
+        assertThrows(DomainException.class,()->ledger.debit("a", 2, "frozen-independent-pack"));
+        assertEquals(0L, ledger.balance("a"));
 
         var beforeReturn = funding.find(original.intent());
         funding.recordFinancial(beforeReturn, paid);
         funding.recordFinancial(beforeReturn, paid);
-        assertEquals(19L, ledger.balance("a")); // 17 monthly and 2 independently purchased credits remain.
+        assertEquals(21L, ledger.balance("a")); // Funding recovery restores all retained, unspent add-on credits.
         assertEquals(period, periods.active("a").orElseThrow());
 
         funding.recordFinancial(funding.find(original.intent()), loss);
@@ -544,11 +612,23 @@ class MembershipCreditPeriodsTest {
         new StripeMembershipScenario(db, ledger).signedFinancialCallbacks(dispute, expired);
     }
 
+    @Test void inclusiveTaxIsPartOfTheWebsiteTotalAndCancellationKeepsPaidBenefits() {
+        new StripeMembershipScenario(db,ledger).inclusivePaymentKeepsTheWebsiteTotalAndPaidRightsAfterStoppingRenewal();
+    }
+
+    @Test void inclusivePriceReplacementPreservesTheSubscriptionAndGrantsEachRenewalOnce() {
+        new StripeMembershipScenario(db,ledger).taxOnlyPriceReplacementRenewsTheSameSubscriptionWithoutDuplicateCredits();
+    }
+
     @Test void stripeSubscriptionLifecycle() {
         new StripeMembershipScenario(db,ledger).exercise();
     }
 
-    @Test void provesHistoricalRefundsAndKeepsTheIndependentAddOnAndRenewal() {
+    @Test void anInvoiceWithoutAPriceCannotActivateThroughAnEmptyLegacyPriceEntry() {
+        new StripeMembershipScenario(db,ledger).missingInvoicePriceCannotMatchBlankLegacyConfiguration();
+    }
+
+    @Test void provesHistoricalRefundsAndFreezesTheAddOnWithoutChangingItsReceiptOrRenewal() {
         new StripeMembershipScenario(db,ledger).refundLifecycle();
     }
 

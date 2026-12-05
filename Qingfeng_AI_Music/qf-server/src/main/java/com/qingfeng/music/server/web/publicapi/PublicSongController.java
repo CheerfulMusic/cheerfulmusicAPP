@@ -35,6 +35,8 @@ import org.springframework.web.util.HtmlUtils;
 @RestController
 @Profile({"mysql","test"})
 public class PublicSongController {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.qingfeng.music.server.web.MediaCdnSigner listeningCdn;
     static final String DESCRIPTION = "我在 Cheerful Music 创作了一首歌曲，邀请你来听听";
     private static final int X_PLAYER_WIDTH = 480;
     private static final int X_PLAYER_HEIGHT = 270;
@@ -230,7 +232,8 @@ public class PublicSongController {
     @GetMapping("/api/songs/{id}/audio")
     public ResponseEntity<Resource> audio(@PathVariable String id,@RequestHeader(value="Range",required=false) String range) {
         var gift = access.require(id);
-        return AudioResponse.from(media.content(gift.work(),gift.asset()), false, range);
+        return AudioResponse.publicAudio(listeningCdn, () -> media.ref(gift.work(),gift.asset()),
+            () -> media.content(gift.work(),gift.asset()), range);
     }
 
     @PostMapping("/api/songs/{id}/play")

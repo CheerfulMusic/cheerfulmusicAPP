@@ -29,6 +29,7 @@ public final class ArkAudioLyricsProvider implements AudioTranscriptionProvider 
     public boolean supportsAlignment(){return true;}
     public String submit(String audioUrl){throw new Rejected("ARCHIVED_AUDIO_REQUIRED");}
     public Result start(Audio audio,Consumer<String> accepted) {
+        LimitedSupplierSpend.unlisted();
         if(!Double.isFinite(audio.duration())||audio.duration()<=0||audio.duration()>1200)throw new Rejected("AUDIO_DURATION_UNVERIFIED");
         if(audio.lyrics()!=null&&audio.lyrics().length()>16000)throw new Rejected("LYRICS_TOO_LARGE");
         if(audio.source()==null)throw new Rejected("ARCHIVED_AUDIO_REQUIRED");

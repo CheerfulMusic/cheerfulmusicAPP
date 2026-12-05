@@ -41,6 +41,8 @@ class MembershipFinanceController {
     private final TransactionTemplate tx;
     private final MembershipPaymentFunding funding;
     private final ObjectMapper json = new ObjectMapper();
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.qingfeng.music.server.payment.MembershipRecoveryService recovery;
 
     MembershipFinanceController(OpsStaff staff, JdbcTemplate db, TransactionTemplate tx) {
         this.staff = staff;
@@ -57,6 +59,23 @@ class MembershipFinanceController {
     record Review(long revision, String employee, String note, Instant reviewedAt) {}
     record Page(List<Case> items, boolean hasMore) {}
     record RecordReview(@NotNull @Min(0) Long revision, @NotBlank @Size(min=10,max=500) String note) {}
+
+    record RecoveryRequest(@NotBlank String kind,@NotBlank @Size(max=128) String id,@Min(0) long revision,
+                           String eventType,String fingerprint,@Size(max=128) String remoteId,
+                           @NotBlank @Size(min=10,max=1000) String note) {}
+    @GetMapping("/recovery")
+    Object recovery(Authentication auth,@RequestParam(defaultValue="INBOX") String kind,
+                    @RequestParam(defaultValue="0") @Min(0) @Max(1000) int page) {
+        requireFinance(auth);
+        if(recovery==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return recovery.list(kind,page);
+    }
+    @PutMapping("/recovery") @ResponseStatus(HttpStatus.NO_CONTENT)
+    void recover(Authentication auth,@Valid @RequestBody RecoveryRequest body) {
+        var actor=requireFinance(auth);
+        if(recovery==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        recovery.recover(body.kind(),body.id(),body.revision(),body.eventType(),body.fingerprint(),body.remoteId(),actor.id(),body.note());
+    }
 
     @GetMapping
     Page list(Authentication auth, @RequestParam(defaultValue="0") @Min(0) @Max(1000) int page,

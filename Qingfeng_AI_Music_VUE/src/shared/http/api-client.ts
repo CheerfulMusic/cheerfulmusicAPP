@@ -1,14 +1,15 @@
-import { diagnosticToken } from '../analytics/diagnostic-consent'
+import { clearDiagnosticCleanup, clearDiagnosticToken, diagnosticToken } from '../analytics/diagnostic-consent'
 import { migrateRecoveryOwner } from '../drafts/recovery'
 import { platform } from '../../platform'
 import {emptyResponseAllowed,validResponse} from './response-contracts'
+import { uploadRequest } from './upload-request'
 export class ApiError extends Error { constructor(message: string, public status: number, public code?: string, public retryAfter?: number) { super(message) } }
 let csrf = '', sessionPromise: Promise<void> | undefined
 let creatorId = '', associatedGuest = ''
 export const associatedGuestCreatorId = () => associatedGuest
 export const currentCreatorId = () => creatorId
 export function lastKnownCreatorId() { try { return sessionStorage.getItem('qingfeng.lastCreator') || '' } catch { return '' } }
-export function resetCreatorSession() { sessionPromise = undefined; creatorId = ''; associatedGuest = ''; try {sessionStorage.removeItem('qingfeng.lastCreator')} catch {/* 恢复身份不依赖存储。 */} }
+export function resetCreatorSession() { clearDiagnosticToken(); clearDiagnosticCleanup(); sessionPromise = undefined; creatorId = ''; associatedGuest = ''; try {sessionStorage.removeItem('qingfeng.lastCreator')} catch {/* 恢复身份不依赖存储。 */} }
 type RequestScope = { apiBase: string; csrf?: string }
 function endpoint(path: string, base = import.meta.env.VITE_API_BASE_URL || (import.meta.env.MODE === 'native' ? 'https://cheerfulmusic.com/api' : '/api')) {
   if (platform.kind !== 'web' && !base.startsWith('https://')) throw new Error('App需要配置HTTPS API地址')
@@ -42,12 +43,29 @@ const creationItems = {
   REWRITE: ['改写', 'Rewrite'], VIDEO: ['音乐视频', 'Music video'], AVATAR: ['头像', 'Avatar'],
 } as const
 
+const recoverableRead = /^(?:app\/works(?:\/[\w-]+(?:\/generations|\/quick-creations\/[\w-]+)?)?|public\/discover\/songs\/[\w-]+\/\d+\/lyrics)$/
+
+function pauseBeforeReadRetry(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(signal.reason) }
+    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve() }, 250)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+}
+
 async function confirmedResponse<T>(path: string, method: string, timeoutMs: number,
     send: (signal: AbortSignal, receipt?: string) => Promise<Response>, allowConfirmation = true): Promise<T> {
   async function read(receipt?: string) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
-      const response = await send(controller.signal,receipt)
+      let response = await send(controller.signal,receipt)
+      if (method === 'GET' && recoverableRead.test(path.split('?', 1)[0] ?? '') &&
+          (response.status === 502 || response.status === 504) && !response.headers.has('Retry-After')) {
+        void response.body?.cancel().catch(() => {})
+        await pauseBeforeReadRetry(controller.signal)
+        response = await send(controller.signal)
+      }
       if (allowConfirmation && !receipt && method === 'POST' && response.status === 428) {
         const data = await response.clone().json().catch(() => null)
         if (data?.code === 'CREATION_QUOTE_REQUIRED') return { kind: 'offer' as const, quote: data.quote }
@@ -106,15 +124,19 @@ async function decodeResponse<T>(response:Response,path:string,method:string):Pr
   return data as T
 }
 function invalidResponse(){return new ApiError('服务响应不完整，操作结果尚未确认，请先刷新核对，不要重复提交。',0,'INVALID_RESPONSE')}
-export async function uploadForm<T>(path: string, body: FormData, options?: RequestScope | boolean): Promise<T> {
+export async function uploadForm<T>(path: string, body: FormData, options?: RequestScope | boolean,
+    progress?: (percent: number | undefined) => void): Promise<T> {
   const scope = typeof options === 'object' ? options : undefined
   if (!scope) await ensureCreator()
   try{
-    return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => fetch(endpoint(scope ? path : submissionPath(path,'POST'), scope?.apiBase), {
-      method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body,
-      headers: { 'X-XSRF-TOKEN': scope ? scope.csrf ?? '' : csrf, ...(!scope && diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}), ...(options === true ? { Prefer: 'respond-async' } : {}),
-        ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }, signal,
-    }),!scope)
+    return await confirmedResponse<T>(path,'POST',120000, (signal,receipt) => {
+      const url = endpoint(scope ? path : submissionPath(path,'POST'), scope?.apiBase)
+      const headers = { 'X-XSRF-TOKEN': scope ? scope.csrf ?? '' : csrf,
+        ...(!scope && diagnosticToken() ? { 'X-QF-Diagnostic-Consent': diagnosticToken() } : {}),
+        ...(options === true ? { Prefer: 'respond-async' } : {}), ...(receipt ? { 'X-Creation-Confirmation': receipt } : {}) }
+      return progress ? uploadRequest(url, body, headers, signal, platform.kind !== 'web', progress)
+        : fetch(url, { method: 'POST', credentials: platform.kind === 'web' ? 'same-origin' : 'include', body, headers, signal })
+    },!scope)
   }catch(error){
     if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))throw new ApiError('请求超时，请检查网络后重试；不要连续重复提交。',408)
     if(error instanceof TypeError)throw new ApiError('无法连接服务，请检查本地服务和网络连接。',0)

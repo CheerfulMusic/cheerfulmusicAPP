@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.security;
 
+import com.qingfeng.music.server.invite.LegacyInviteGateTestConfiguration;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.HttpCookie;
@@ -27,14 +28,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:summit_invite_gate;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.invite-gate.enabled=true", "qingfeng.invite-gate.codes=QF-SUMMIT-FIXTURE",
+        "qingfeng.invite-gate.codes=QF-SUMMIT-FIXTURE",
         "qingfeng.invite-gate.signing-key=summit-fixture-admission-signing-key-more-than-32-characters",
         "qingfeng.auth.logto.email-enabled=true",
         "qingfeng.summit.new-york.opens-at=2020-01-01T00:00:00",
         "qingfeng.summit.new-york.closes-at=2099-01-01T00:00:00"
 })
 @ActiveProfiles("test")
-@Import(NativeAuthenticationIntegrationTest.Fixture.class)
+@Import({NativeAuthenticationIntegrationTest.Fixture.class, LegacyInviteGateTestConfiguration.class})
 class SummitInviteGateIntegrationTest {
     private static final String QR_KEY = "summit-fixture-qr-key-for-isolated-integration-testing";
     private static final String INVITE_STATUS = "/api/public/invite/status";
@@ -62,18 +63,24 @@ class SummitInviteGateIntegrationTest {
         var initial = ok(get(client, base, INVITE_STATUS));
         assertTrue(initial.path("enabled").asBoolean());
         assertFalse(initial.path("admitted").asBoolean());
+        var directory = get(client, base, "/api/public/summit/artists?preview=true");
+        assertEquals(200, directory.statusCode(), directory.body());
+        assertEquals("no-store", directory.headers().firstValue("Cache-Control").orElseThrow());
+        assertEquals(8, JSON.readTree(directory.body()).path("pageSize").asInt());
+        assertEquals(400, get(client, base, "/api/public/summit/artists?page=0").statusCode());
+        assertEquals(400, get(client, base, "/api/public/summit/artists?page=100001").statusCode());
         String csrf = ok(get(client, base, "/api/public/csrf")).path("token").asText();
         assertFalse(csrf.isBlank());
-        logoutPreparationKeepsLoginGated(client, base);
+        publicLoginKeepsCreationGated(client, base);
         assertEquals(403, post(client, base, SCAN, Map.of("key", QR_KEY), null).statusCode());
         var rejected = post(client, base, SCAN, Map.of("key", "wrong"), csrf);
         assertEquals("SUMMIT_INVALID_QR", JSON.readTree(rejected.body()).path("code").asText());
-        logoutPreparationKeepsLoginGated(client, base);
+        publicLoginKeepsCreationGated(client, base);
 
         var fakeTicket = new HttpCookie("QF_SUMMIT_SCAN", "a".repeat(43));
         fakeTicket.setPath("/api");
         jar.getCookieStore().add(base, fakeTicket);
-        logoutPreparationKeepsLoginGated(client, base);
+        publicLoginKeepsCreationGated(client, base);
         jar.getCookieStore().remove(base, fakeTicket);
 
         assertTrue(ok(post(client, base, SCAN, Map.of("key", QR_KEY), csrf)).path("accepted").asBoolean());
@@ -105,11 +112,11 @@ class SummitInviteGateIntegrationTest {
         requiresInvite(get(client, base, "/api/app/works/" + work));
     }
 
-    private void logoutPreparationKeepsLoginGated(HttpClient client, URI base) throws Exception {
+    private void publicLoginKeepsCreationGated(HttpClient client, URI base) throws Exception {
         String token = ok(get(client, base, "/api/public/csrf")).path("token").asText();
         assertFalse(token.isBlank());
-        requiresInvite(get(client, base, NATIVE_AUTH + "/status"));
-        requiresInvite(post(client, base, "/api/public/session", Map.of(), token));
+        assertFalse(ok(get(client, base, NATIVE_AUTH + "/status")).path("authenticated").asBoolean());
+        ok(post(client, base, "/api/public/session", Map.of(), token));
         requiresInvite(get(client, base, "/api/app/works"));
     }
 

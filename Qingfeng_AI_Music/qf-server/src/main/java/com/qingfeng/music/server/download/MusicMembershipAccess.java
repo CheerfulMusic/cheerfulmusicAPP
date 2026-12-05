@@ -49,6 +49,6 @@ public final class MusicMembershipAccess {
     }
 
     private static DomainException required() {
-        return new DomainException("MEMBERSHIP_REQUIRED","请先开通或续订月会员，再调整或下载歌曲。");
+        return new DomainException("MEMBERSHIP_REQUIRED","请先开通或续订会员，再调整或下载歌曲。");
     }
 }

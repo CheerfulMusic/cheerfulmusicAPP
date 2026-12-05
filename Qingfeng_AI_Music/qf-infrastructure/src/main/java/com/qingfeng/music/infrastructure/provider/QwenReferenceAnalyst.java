@@ -82,6 +82,7 @@ public final class QwenReferenceAnalyst implements ReferenceAnalyst {
             HttpRequest http = HttpRequest.newBuilder(endpoint).timeout(timeout)
                 .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+            LimitedSupplierSpend.text(endpoint, body);
             var tokens = AiModelUsage.before("qwen", endpoint, body);
             HttpResponse<String> response = com.qingfeng.music.common.observability.ProviderObservation.send(client, http, HttpResponse.BodyHandlers.ofString(), com.qingfeng.music.common.observability.ProviderObservation.Operation.PROVIDER_HTTP);
             if (response.statusCode() / 100 == 2) AiModelUsage.reported(tokens, response.body());

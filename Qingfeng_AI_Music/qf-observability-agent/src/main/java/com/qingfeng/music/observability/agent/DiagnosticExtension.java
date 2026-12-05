@@ -69,7 +69,11 @@ public final class DiagnosticExtension implements AutoConfigurationCustomizerPro
             .registerView(InstrumentSelector.builder().setName("db.client.*").build(),View.builder().setAggregation(Aggregation.drop()).build())
             .registerView(
             InstrumentSelector.builder().setName("qingfeng.api.duration").build(),
-            View.builder().setAggregation(Aggregation.explicitBucketHistogram(List.of(.001,.0025,.005,.01,.025,.05,.1,.25,.5,1.0,2.5,5.0,10.0,30.0,60.0,120.0,300.0,600.0))).build());
+            View.builder().setAggregation(Aggregation.explicitBucketHistogram(
+                ExplicitBucketHistogramOptions.builder()
+                    .setBucketBoundaries(List.of(.001,.0025,.005,.01,.025,.05,.1,.25,.5,1.0,2.5,5.0,10.0,30.0,60.0,120.0,300.0,600.0))
+                    .setRecordMinMax(false)
+                    .build())).build());
     }
     static final class DiagnosticSampler implements Sampler {
         private static final SamplingResult DROP=result(SamplingDecision.DROP,Attributes.empty());

@@ -16,6 +16,14 @@ qingfeng.paypal.public-live-enabled=false
 qingfeng.paypal.reconciliation.enabled=false
 qingfeng.payments.enabled=false
 qingfeng.payment-demo.enabled=false
+# Airwallex WeChat H5 requires V87 and an H5-enabled merchant account.
+# Supply the matching account and credentials through private configuration.
+qingfeng.wechat.h5.accepting-new-orders=false
+# qingfeng.wechat.h5.live=true
+# qingfeng.wechat.h5.return-origin=https://cheerfulmusic.com
+# qingfeng.wechat.h5.account-id=
+# qingfeng.wechat.h5.client-id=
+# qingfeng.wechat.h5.api-key=
 qingfeng.auth.sms-bridge.enabled=false
 qingfeng.auth.google.enabled=false
 qingfeng.auth.logto.enabled=false

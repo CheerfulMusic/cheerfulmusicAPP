@@ -3,11 +3,13 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import PhotoStudioPage from '../src/modules/studio/pages/PhotoStudioPage.vue'
+import { ApiError } from '../src/shared/http/api-client'
 import { loadWork, saveWork } from '../src/modules/studio/api/works'
 import { generatePhotoLyrics, getLyricsRequest } from '../src/modules/works/api/detail'
-import { preparePhoto } from '../src/modules/studio/model/photo-upload'
+import { PhotoTooLargeError, preparePhoto } from '../src/modules/studio/model/photo-upload'
 
-vi.mock('../src/shared/http/api-client', () => ({
+vi.mock('../src/shared/http/api-client', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/shared/http/api-client')>(),
   currentCreatorId: () => 'photo-test-owner',
   ensureCreator: async () => {},
 }))
@@ -101,7 +103,7 @@ it('returns an embedded photo result to the conversation without navigating or s
   } finally { page.unmount() }
 })
 
-it('uploads a single photo with the optional story and opens the unconfirmed lyric draft', async () => {
+it('compresses a photo larger than 10 MB before uploading it and opens the unconfirmed lyric draft', async () => {
   const { page, router } = await setup()
   try {
     vi.mocked(saveWork).mockImplementation(async (draft, _, key) => ({
@@ -111,18 +113,15 @@ it('uploads a single photo with the optional story and opens the unconfirmed lyr
       id: 'lyric-revision', workId: '', workVersion: 0, title: '海边', lyrics: '风吹过海面',
       source: 'OPENAI', confirmed: false, createdAt: '',
     })
-    const maxBytes = 10 * 1024 * 1024
     const input = page.get('input[type=file]')
-    const oversized = new File([new Uint8Array(maxBytes + 1)], 'large.png', { type: 'image/png' })
-    Object.defineProperty(input.element, 'files', { configurable: true, value: [oversized] })
-    await input.trigger('change')
-    expect(page.get('[role=alert]').text()).toContain('10 MB')
-    expect(page.find('img').exists()).toBe(false)
-
-    const file = new File([new Uint8Array(maxBytes)], 'beach.png', { type: 'image/png' })
-    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+    const original = new File([new Uint8Array(12 * 1024 * 1024)], 'beach.png', { type: 'image/png' })
+    const file = new File(['jpeg'], 'beach.jpg', { type: 'image/jpeg' })
+    vi.mocked(preparePhoto).mockResolvedValueOnce(file)
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [original] })
     await input.trigger('change')
     await flushPromises()
+    expect(preparePhoto).toHaveBeenCalledExactlyOnceWith(original)
+    expect(page.get<HTMLDialogElement>('dialog[role=alertdialog]').element.open).toBe(false)
     expect(page.get('img').attributes('src')).toBe('blob:photo-test-1')
     await page.get('textarea').setValue('这是妈妈第一次看到海。')
     const picker = page.get('select[name=lyric-language]')
@@ -178,6 +177,42 @@ it('limits the selection to five and uploads the prepared photos in their displa
   } finally { page.unmount() }
 })
 
+it.each([
+  [new ApiError('请求失败（413），请检查服务状态', 413), '请减少照片数量或换用较小的照片'],
+  [new ApiError('上传的照片合计不能超过 5 MB。', 400, 'INVALID_LYRICS_REQUEST'), '合计不能超过 5 MB'],
+])('prompts the user to replace photos after the server rejects upload size', async (failure, message) => {
+  const { page } = await setup(true)
+  try {
+    vi.mocked(saveWork).mockImplementation(async (draft, _, key) => ({ ...draft, id: key!, version: 0, createdAt: '', updatedAt: '' }))
+    vi.mocked(generatePhotoLyrics).mockRejectedValueOnce(failure)
+    const input = page.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['photo'], 'beach.png', { type: 'image/png' })] })
+    await input.trigger('change'); await flushPromises()
+    await page.get('form').trigger('submit'); await flushPromises()
+    const dialog = page.get<HTMLDialogElement>('dialog[role=alertdialog]')
+    expect(dialog.element.open).toBe(true)
+    expect(dialog.text()).toContain(message)
+    expect(getLyricsRequest).not.toHaveBeenCalled()
+    await dialog.get('button').trigger('click')
+    expect(input.attributes('disabled')).toBeUndefined()
+    expect(page.find('img').exists()).toBe(true)
+  } finally { page.unmount() }
+})
+
+it('opens the size alert when local compression cannot make the image small enough', async () => {
+  const { page } = await setup()
+  try {
+    vi.mocked(preparePhoto).mockRejectedValueOnce(new PhotoTooLargeError('照片压缩后仍然过大，请换一张较小的照片。'))
+    const input = page.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['photo'], 'beach.png', { type: 'image/png' })] })
+    await input.trigger('change'); await flushPromises()
+    const dialog = page.get<HTMLDialogElement>('dialog[role=alertdialog]')
+    expect(dialog.element.open).toBe(true)
+    expect(dialog.text()).toContain('照片压缩后仍然过大')
+    expect(page.find('img').exists()).toBe(false)
+  } finally { page.unmount() }
+})
+
 it('downsizes a large photo and tries a lower JPEG quality when the first result exceeds 1 MB', async () => {
   const { preparePhoto: compress } = await vi.importActual<typeof import('../src/modules/studio/model/photo-upload')>(
     '../src/modules/studio/model/photo-upload',
@@ -203,6 +238,8 @@ it('downsizes a large photo and tries a lower JPEG quality when the first result
     expect(drawImage).toHaveBeenLastCalledWith(expect.anything(), 0, 0, 1600, 1200)
     expect(toBlob).toHaveBeenLastCalledWith(expect.any(Function), 'image/jpeg', 0.68)
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:original')
+    toBlob.mockImplementation(callback => callback(new Blob([new Uint8Array(1024 * 1024 + 1)], { type: 'image/jpeg' })))
+    await expect(compress(new File(['large'], 'large.png', { type: 'image/png' }))).rejects.toBeInstanceOf(PhotoTooLargeError)
   } finally {
     context.mockRestore()
     toBlob.mockRestore()

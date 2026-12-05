@@ -26,7 +26,7 @@ class PolicySafetyTest(unittest.TestCase):
     def test_financial_tables_cannot_be_reclassified_as_ordinary(self):
         for table in ('credit_ledger', 'p0_credit_batch', 'membership_gift',
                       'distribution_payment', 'distribution_payment_financial_event',
-                      'stripe_membership_payment', 'stripe_membership_payment_review', 'stripe_membership_upgrade', 'paypal_membership_checkout', 'paypal_membership_payment', 'ops_user_entitlement_operation'):
+                      'wechat_payment_quote', 'stripe_checkout_request', 'stripe_membership_payment', 'stripe_membership_payment_review', 'stripe_membership_upgrade', 'stripe_membership_invoice', 'paypal_membership_checkout', 'paypal_membership_payment', 'paypal_checkout_lifecycle', 'paypal_checkout_refund', 'ops_user_entitlement_operation'):
             with self.subTest(table=table):
                 policy = copy.deepcopy(self.policy)
                 policy['protected_tables'].remove(table)

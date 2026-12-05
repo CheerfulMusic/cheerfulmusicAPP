@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { expect, it, vi } from 'vitest'
+import PremiumWebLayout from '../src/app/layouts/PremiumWebLayout.vue'
 import HomeHero from '../src/modules/home/components/HomeHero.vue'
 import LanguageSwitcher from '../src/shared/i18n/LanguageSwitcher.vue'
 import { locale, setLocale, updatePageLocale } from '../src/shared/i18n'
 import { homePaths, homeSeo } from '../src/shared/i18n/home-seo'
 
 vi.mock('/brand/headline-own-song-regular.svg', () => ({ default: '/brand/headline-own-song-regular.svg' }))
+vi.mock('/brand/header-lockup.svg', () => ({ default: '/brand/header-lockup.svg' }))
+vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 
 function createTestRouter() {
   const component = { template: '<main />' }
@@ -54,6 +58,35 @@ it('switches homepages in both directions while preserving the query and fragmen
   } finally {
     hero.unmount()
     wrapper.unmount()
+  }
+})
+
+it('shows the language switch in the mobile home header and in the menu on other pages', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ enabled: false, authenticated: false })))
+  const router = createTestRouter()
+  setLocale('zh-CN')
+  await router.push('/?utm_source=search#how')
+  const wrapper = shallowMount(PremiumWebLayout, {
+    global: { plugins: [createPinia(), router], stubs: { LanguageSwitcher: false } },
+  })
+  try {
+    for (const language of ['zh-CN', 'en'] as const) {
+      expect(wrapper.find('.consumer-mobile-menu').exists()).toBe(false)
+      await wrapper.get(`.consumer-header .language-switch button[lang="${language}"]`).trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(homePaths[language] + '?utm_source=search#how')
+    }
+    await wrapper.get('.mobile-menu-toggle').trigger('click')
+    expect(wrapper.get('.consumer-mobile-menu').find('.language-switch').exists()).toBe(false)
+
+    await router.push('/create')
+    expect(wrapper.find('.consumer-header .language-switch').exists()).toBe(false)
+    await wrapper.get('.mobile-menu-toggle').trigger('click')
+    expect(wrapper.get('.consumer-mobile-menu').find('.language-switch').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
   }
 })
 

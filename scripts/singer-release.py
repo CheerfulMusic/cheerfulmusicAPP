@@ -1,0 +1,625 @@
+"""Control the US A/B release from an operator checkout. Use Python 3.11+."""
+import argparse
+import ast
+import base64
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from release_gate import HEX64, inspect_artifact, json_bytes, us_history_digest, us_release_history, verify_contract
+from release_mutex import git, owner, release, window
+from entry_cache import verify as verify_entry_cache
+
+
+# A/B route changes use the existing guarded US ALB controller. Node packets are
+# window-specific, reviewed against each node's active systemd, web roots and schema.
+# Rollback selects existing application/static/worker versions against the current schema.
+PHASES = {
+    'prestage': ('baseline', 'stage-both'),
+    'deploy': ('baseline', 'backup-and-restore-drill', 'stage-both', 'hold-new-requests', 'verify-writer-guards', 'quiesce-writers',
+               'migration-and-replica', 'verify-post-migration-guards',
+               'drain-a', 'switch-api-a', 'verify-a', 'canary-a', 'verify-public-a', 'drain-b', 'drain-worker',
+               'switch-worker-b', 'verify-worker-b', 'switch-api-b', 'verify-b', 'restore-traffic', 'accept'),
+    'pause': ('baseline', 'pause-new-requests', 'verify-callbacks-and-reads'),
+    'rollback': ('baseline', 'pause-new-requests', 'verify-rollback-compatibility', 'drain-a',
+                 'restore-api-and-web-a', 'verify-old-a', 'canary-a', 'drain-b', 'drain-worker',
+                 'restore-worker-b', 'verify-old-worker-b', 'restore-api-and-web-b', 'verify-old-b',
+                 'restore-traffic', 'verify-post-release-records'),
+}
+
+
+def digest(path):
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+ALB_STEPS = {'drain-a': ('drain', 'A'), 'canary-a': ('warm', 'A'),
+             'drain-b': ('swap', 'A'), 'restore-traffic': ('restore', 'B')}
+NODES = {'A': 'i-0xih5o4svh2jansn78nr', 'B': 'i-0xi1umbdz9rv1wxg1wiq'}
+BOTH = ('A', 'B')
+TARGETS = {
+    'baseline': BOTH, 'backup-and-restore-drill': BOTH, 'hold-new-requests': BOTH, 'verify-writer-guards': BOTH, 'quiesce-writers': BOTH,
+    'migration-and-replica': BOTH, 'verify-post-migration-guards': BOTH,
+    'stage-both': BOTH, 'switch-api-a': ('A',), 'verify-a': ('A',), 'verify-public-a': ('A',), 'drain-worker': ('B',),
+    'switch-worker-b': ('B',), 'verify-worker-b': ('B',), 'switch-api-b': ('B',),
+    'verify-b': ('B',), 'accept': BOTH, 'pause-new-requests': BOTH,
+    'verify-callbacks-and-reads': BOTH, 'verify-rollback-compatibility': BOTH,
+    'restore-api-and-web-a': ('A',), 'verify-old-a': ('A',),
+    'restore-worker-b': ('B',), 'verify-old-worker-b': ('B',),
+    'restore-api-and-web-b': ('B',), 'verify-old-b': ('B',), 'verify-post-release-records': BOTH,
+}
+
+
+def checked_file(path, expected):
+    if not re.fullmatch('[0-9a-f]{64}', expected) or digest(path) != expected:
+        raise ValueError('Release input digest mismatch: ' + path.name)
+
+
+# Reviewed A API, B API and B Worker registrations on the existing US V86 installation.
+V86_REGISTERED = {
+    'newGuardSha256': '4caa10eb24d35ce6e7ced911ef5508377b385abc0831541562cf5632312b45d5',
+    'manifestSha256': '1cdd3c3ffb5190c87d05e73138209ce78ad8a659c1d6456b74a63a8e90bb0ffd',
+    'wrapperSha256': 'c359bf03ef72ebf518aad2476c72d02eabcc8fe78748682e72c6da569deb090b',
+}
+# Reproduced using the registered V86 source and the canonical V86/V87 checks in the builder.
+V87_GUARD = {
+    'newGuardSha256': '6b32ded88195798c9eb68bc6fbefd907af90e7a1892852fc53f663abe5c156f8',
+    'manifestSha256': '94a173eec2aea5f0b5a88703adcab49e577f274e4f79ab4217ce3ed544429e5c',
+    'wrapperSha256': V86_REGISTERED['wrapperSha256'],
+}
+US_DATABASES = {'A': '32d266cb-ee34-11f1-8307-00163e0e799a', 'B': '32c86a76-ee34-11f1-8f76-00163e0e732b'}
+
+
+def check_database_observation(node, obs, guard, version):
+    readonly = node == 'B'
+    expected = {'node': node, 'database': 'qingfeng_music', 'serverUuid': US_DATABASES[node],
+                'readOnly': readonly, 'superReadOnly': readonly, 'flywayVersion': version,
+                'matchedFlywayRows': version, 'flywaySha256': guard['liveFlywaySha256'], 'failedMigrations': 0,
+                'registeredFilesVerified': 6, 'writerWrapperSha256': guard['wrapperSha256'],
+                'writerClassSha256': guard['newGuardSha256'], 'writerManifestSha256': guard['manifestSha256']}
+    roles = {r: v for r, v in obs.get('roles', {}).items() if not v.get('expectedInactive')}
+    if (any(obs.get(k) != v for k, v in expected.items()) or (readonly and obs.get('bContainsAWatermark') is not True)
+            or set(roles) != ({'api', 'worker'} if readonly else {'api'})
+            or any(not v.get('lastExecStartPreExit') or any(code != 0 for code in v['lastExecStartPreExit'])
+                   or type(v.get('runningPid')) is not int or v['runningPid'] <= 0 for v in roles.values())):
+        raise ValueError(f'{node}: active writer registration or complete V{version} Flyway history differs')
+    return roles
+
+
+def verify_registered_guard(directory, plan, guard, history, previous_jar):
+    version = history[-1]['version']
+    trusted = V86_REGISTERED if version == '86' else V87_GUARD
+    checked_file(directory / 'jdbc-artifacts.json', trusted['manifestSha256'])
+    registry = json.loads((directory / 'jdbc-artifacts.json').read_text())
+    if (any(guard.get(k) != v for k, v in trusted.items())
+            or guard.get('baselineVersion') != version or guard.get('targetVersion') != version
+            or guard.get('sourceCommit') != plan['sourceCommit'] or guard.get('candidateJarSha256') != plan['jarSha256']
+            or guard.get('history') != history[77:]
+            or guard.get('registeredFiles') != registry or len(registry) != 6
+            or guard.get('installRequired') is not False or guard.get('liveFlywayVersion') != version
+            or guard.get('liveFlywayRows') != len(history) or guard.get('liveFlywaySha256') != us_history_digest(history)
+            or guard.get('creditChecksPassed') != 31):
+        raise ValueError('Unrecognized installed US writer guard or Flyway history')
+    for name, value in registry.items():
+        checked_file(directory / name, value)
+    old = inspect_artifact(previous_jar)
+    if (old['sourceCommit'] != guard.get('observedWithReleaseCommit') or old['jarSha256'] != guard.get('observedWithJarSha256')
+            or us_release_history(previous_jar, old, first_version=1) != history):
+        raise ValueError('Previous application differs from the observed release')
+    for node in BOTH:
+        path = directory / f'window-db-{node}.json'
+        receipt = guard['roleReceipts'][node]
+        checked_file(path, receipt['receiptSha256'])
+        obs = json.loads(path.read_text())
+        roles = check_database_observation(node, obs, guard, int(version))
+        if (obs.get('status') != 'PASS' or receipt.get('verifiedRoles') != sorted(roles)
+                or not obs.get('observedUtc') or obs['observedUtc'] != receipt.get('utc')
+                or obs.get('sourceCommit') != old['sourceCommit'] or obs.get('activeCommit') != old['sourceCommit']
+                or obs.get('activeJarSha256') != old['jarSha256']
+                or any(v.get('activeCommit') != old['sourceCommit'] or v.get('activeJarSha256') != old['jarSha256']
+                       or v.get('openJar') is not True or plan['rollback'][node][role]['previousJarSha256'] != old['jarSha256']
+                       for role, v in roles.items())):
+            raise ValueError(f'{node}: rollback JAR does not match the observed active roles')
+    path = directory / 'registered-guard-restore.json'
+    checked_file(path, guard['isolatedGuardReceiptSha256'])
+    tested = json.loads(path.read_text())
+    if (tested.get('activeGuardClass') != guard['newGuardSha256'] or tested.get('registeredManifest') != guard['manifestSha256']
+            or tested.get('registeredFilesVerified') != 6 or tested.get('driverVerified') is not True
+            or tested.get('roleSchemaVerified') != ['shared', 'api', 'worker'] or tested.get('creditChecks') != 31
+            or tested.get('creditChecksPassed') != 31 or tested.get('creditReadiness') != 'PASS'):
+        raise ValueError('Restored database did not pass the installed writer guard')
+
+
+def window_phases(action, plan):
+    phases = PHASES[action]
+    if action == 'deploy' and plan.get('workerBeforePublicA') is True:
+        worker = ('drain-worker', 'switch-worker-b', 'verify-worker-b')
+        remaining = tuple(phase for phase in phases if phase not in worker)
+        ix = remaining.index('verify-public-a')
+        return remaining[:ix] + worker + remaining[ix:]
+    return phases
+
+
+def check_entry_cache(pkg, folder, plan):
+    snapshot = folder / 'esa-cache-snapshot.json'
+    checked_file(snapshot, plan['esaCacheSnapshotSha256'])
+    return verify_entry_cache(pkg / 'app.jar', json.loads(snapshot.read_text()))
+
+
+def packets(folder, action, phase, plan):
+    for node in TARGETS[phase]:
+        name = f'{action}/{phase}-{node}.sh'
+        path = folder / name
+        checked_file(path, plan['packets'][name])
+        yield node, path
+
+
+RESTORE = {'restore-api-and-web-a': 'api', 'restore-api-and-web-b': 'api', 'restore-worker-b': 'worker'}
+SWITCH = {'switch-api-a': 'api', 'switch-api-b': 'api', 'switch-worker-b': 'worker'}
+
+
+def role_packet(plan, node, phase):
+    forward = phase in SWITCH
+    role = SWITCH[phase] if forward else RESTORE[phase]
+    pins = dict(plan['rollback'][node][role])
+    if not pins.get('files') or not pins.get('previousJar') or (forward and not pins.get('candidateJar')):
+        raise ValueError('Window lacks the role configuration or application paths: ' + node + ' ' + role)
+    pins['candidateJarSha256'] = plan['jarSha256']
+    program = Path(__file__).with_name('singer_rollback_node.py').read_text()
+    bound = base64.b64encode(json.dumps(pins).encode('utf-8')).decode('ascii')
+    return ("python3 - <<'QF_PY'\n" + program + "\nimport base64, json\n"
+            + f"observations=apply_version(json.loads(base64.b64decode('{bound}')), '{node}', '{role}', os.environ['QF_RELEASE_COMMIT'], forward={forward})\n"
+            + f"print(json.dumps(dict(node='{node}', phase='{phase}', status='PASS', sourceCommit=os.environ['QF_RELEASE_COMMIT'], "
+            + "jarSha256=os.environ['QF_JAR_SHA256'], owner=os.environ['QF_LOCK_OWNER'], observations=observations)))\nQF_PY\n")
+
+
+def verify_writer_transition(folder, plan, contract, jar):
+    path = folder / 'writer-guard' / 'build.json'
+    checked_file(path, plan['writerGuardBuildSha256'])
+    guard = json.loads(path.read_text())
+    history = us_release_history(jar, contract, first_version=1)
+    target = history[-1]['version']
+    mode = plan.get('writerGuardMode')
+    registered = mode == 'registered-v' + target
+    transition = mode == 'transition-v86-v87' and target == '87'
+    if (target in ('86','87') and not (registered or transition)) or (mode and mode.startswith('registered-') and not registered):
+        raise ValueError('Guard mode does not match the packaged migration target')
+    baseline = target if registered else ('86' if transition else '78')
+    if (guard.get('sourceCommit') != plan['sourceCommit'] or guard.get('candidateJarSha256') != plan['jarSha256']
+            or (guard.get('baselineVersion'), guard.get('targetVersion')) != (baseline, target)
+            or guard.get('history') != history[77:]):
+        raise ValueError('Writer guard does not match the packaged Flyway history')
+    checked_file(path.with_name('FinalWriterJdbcGate.class'), guard['newGuardSha256'])
+    checked_file(path.with_name('jdbc-artifacts.json'), guard['manifestSha256'])
+    registry = json.loads(path.with_name('jdbc-artifacts.json').read_text())
+    if registry.get('FinalWriterJdbcGate.class') != guard['newGuardSha256']:
+        raise ValueError('Writer guard registry differs from the approved class')
+    start = plan.get('observedSchemaVersion')
+    if start not in (baseline, target) or (transition and start != '86'):
+        raise ValueError('Window must pin the observed canonical schema baseline')
+    if registered and target in ('86','87'):
+        verify_registered_guard(path.parent, plan, guard, history, jar.with_name('rollback-app.jar'))
+    if transition:
+        prior = path.parent / 'baseline' / 'build.json'
+        checked_file(prior, plan['installedWriterGuardBuildSha256'])
+        installed = json.loads(prior.read_text())
+        verify_registered_guard(prior.parent, plan, installed, history[:-1], jar.with_name('rollback-app.jar'))
+        expected = {'baselineSourceSha256':'b67bb3aef8a48693a832478b9e6e1f29e9e2555f0aec1a1be0eae62d9790061c',
+                    'baselineHistorySha256':installed['liveFlywaySha256'], 'targetHistorySha256':us_history_digest(history),
+                    'newGuardSha256':V87_GUARD['newGuardSha256'], 'manifestSha256':V87_GUARD['manifestSha256'],
+                    'reproducedProductionClasses':{k:v for k,v in installed['registeredFiles'].items() if k.endswith('.class')}}
+        if any(guard.get(k) != v for k,v in expected.items()):
+            raise ValueError('Transition guard differs from the reproduced V86 guard or the approved V87 artifact')
+        checked_file(path.with_name('v87-transition.patch'), guard['patchSha256'])
+        checks = path.with_name('transition-checks.json')
+        checked_file(checks, plan['writerGuardTransitionChecksSha256'])
+        tested = json.loads(checks.read_text())
+        required = {'sourceCommit':plan['sourceCommit'],'candidateJarSha256':plan['jarSha256'],
+                    'guardSha256':guard['newGuardSha256'],'manifestSha256':guard['manifestSha256'],
+                    'historySha256':{'86':guard['baselineHistorySha256'],'87':guard['targetHistorySha256']},
+                    'verifiedSchemaVersions':['86','87'],'rejectedMissingMigration':True,
+                    'rejectedChecksumMismatch':True,'creditChecksPassed':31}
+        if any(tested.get(k) != v for k,v in required.items()):
+            raise ValueError('Missing real V86/V87 isolated transition guard receipts')
+        guard.update(installedBaseline=installed, liveFlywaySha256=guard['targetHistorySha256'],
+                     wrapperSha256=installed['wrapperSha256'], observedWithReleaseCommit=installed['observedWithReleaseCommit'],
+                     observedWithJarSha256=installed['observedWithJarSha256'])
+    return {**guard, 'windowStartVersion': start, 'installedGuard': registered}
+
+
+def verify_rollback_proof(folder, plan, guard):
+    # A V78 application can start on V84 and still hide valid credits. Require an
+    # actual same-data comparison with a live credit window, not just an UP response.
+    proof = folder / 'rollback-proof.json'
+    checked_file(proof, plan['rollbackProofSha256'])
+    record = json.loads(proof.read_text())
+    pins = {plan['rollback'][node][role]['previousJarSha256']
+            for node, role in (('A', 'api'), ('B', 'api'), ('B', 'worker'))}
+    if (record.get('candidateJarSha256') != plan['jarSha256']
+            or pins != {record.get('rollbackJarSha256')}
+            or record.get('schemaVersion') != guard['targetVersion']
+            or record.get('guardSha256') != guard['newGuardSha256']
+            or record.get('paymentPaused') is not True
+            or not re.fullmatch('[0-9a-f]{64}', record.get('beforeRecordsSha256', ''))
+            or record['beforeRecordsSha256'] != record.get('afterRecordsSha256')
+            or type(record.get('activeWindowCredits')) is not int or record['activeWindowCredits'] <= 0
+            or type(record.get('candidateBalance')) is not int
+            or record['candidateBalance'] < record['activeWindowCredits']
+            or record['candidateBalance'] != record.get('rollbackBalance')
+            or record.get('futureAndExpiredExcluded') is not True):
+        raise ValueError('Rollback artifact has not preserved new records and current credit entitlement')
+    if guard['targetVersion'] in ('86','87'):
+        version = int(guard['targetVersion'])
+        installed = guard.get('installedBaseline', guard)
+        rows = record.get('retainedRows', {})
+        order = record.get('completedOrderCreditLink', {})
+        audio = record.get('savedAudio', {})
+        if (record.get('candidateCommit') != plan['sourceCommit'] or record.get('contractSha256') != plan['contractSha256']
+                or record.get('rollbackCommit') != guard['observedWithReleaseCommit']
+                or record.get('rollbackJarSha256') != guard['observedWithJarSha256']
+                or record.get('liveWriterClassSha256') != installed['newGuardSha256']
+                or record.get('fullyMatchedLiveFlywayRows') != int(installed['targetVersion']) or record.get('activeGuardCreditChecksPassed') != 31
+                or rows.get('history', {}).get('rows') != version
+                or hashlib.sha256(json_bytes(rows)).hexdigest() != record['afterRecordsSha256']
+                or any(type(rows.get(k, {}).get('rows')) is not int or rows[k]['rows'] < 1
+                       or not HEX64.fullmatch(rows[k].get('sha256', ''))
+                       for k in ('orders', 'credit_ledger', 'works', 'accounts', 'batches', 'periods', 'history','media_assets','media_selections'))
+                or order.get('status') != 'PAID' or order.get('batchState') != 'ACTIVE'
+                or not re.fullmatch(r'[1-9][0-9]*', str(order.get('orderCredits', '')))
+                or str(order['orderCredits']) != str(order.get('ledgerCredit')) or str(order['orderCredits']) != str(order.get('grantedBatch'))
+                or any(audio.get(k) != 200 for k in ('listStatus','selectionStatus','streamStatus'))
+                or type(audio.get('bytes')) is not int or audio['bytes'] <= 0 or not HEX64.fullmatch(audio.get('sha256',''))):
+            raise ValueError('Rollback requires the observed previous JAR and retained order, ledger, balance and playable work receipts')
+        if version == 87:
+            financial = ('stripe_membership_checkout', 'stripe_membership_receipt_check', 'paypal_membership_checkout',
+                         'paypal_checkout_lifecycle', 'paypal_checkout_refund', 'wechat_h5_payment')
+            if any(type(rows.get(k,{}).get('rows')) is not int or rows[k]['rows'] < 1 or not HEX64.fullmatch(rows[k].get('sha256',''))
+                   for k in financial):
+                raise ValueError('V87 rollback lacks retained payment, receipt or refund records')
+
+
+def recovery_database(action, phase, guard):
+    if action != 'rollback' or phase != 'verify-rollback-compatibility' or not guard or 'recoveryDatabase' not in guard:
+        return None
+    state = guard['recoveryDatabase']
+    if not isinstance(state, dict) or set(state) != {'version','guardMode'} or guard.get('targetVersion') != '87':
+        raise ValueError('Invalid recovery database binding')
+    pair = (state['version'],state['guardMode'])
+    allowed = ((86,'baseline'),(86,'transition'),(87,'transition')) if guard.get('installedBaseline') else ((87,'transition'),)
+    if type(pair[0]) is not int or pair not in allowed:
+        raise ValueError('Unapproved recovery schema and writer guard pair')
+    return pair
+
+
+def check_transition_observations(phase, node, obs, guard, primary_gtid, *, action=None, payment_new_orders=False):
+    if type(payment_new_orders) is not bool:
+        raise ValueError('paymentNewOrders must be a boolean')
+    start = int(guard['windowStartVersion'])
+    initial_history = [row for row in guard['history'] if int(row['version']) <= start]
+    future_history = guard['history'][len(initial_history):]
+    target = guard.get('targetVersion')
+    role_guard = guard
+    role_history = initial_history if phase == 'verify-writer-guards' else guard['history']
+    if target in ('86','87'):
+        if phase in ('baseline', 'migration-and-replica', 'verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
+            before = bool(future_history) and phase in ('baseline','verify-writer-guards')
+            expected = guard['installedBaseline'] if before and phase == 'baseline' else guard
+            version = start if before else int(target)
+            recovered = recovery_database(action, phase, guard)
+            if recovered:
+                version, mode = recovered
+                role_guard = guard['installedBaseline'] if mode == 'baseline' else guard
+                expected = role_guard
+                role_history = [row for row in guard['history'] if int(row['version']) <= version]
+            if before or (recovered and version == 86):
+                expected = {**expected, 'liveFlywaySha256': guard['baselineHistorySha256']}
+            check_database_observation(node, obs, expected, version)
+            if (guard.get('installedBaseline') or recovered) and phase in ('verify-writer-guards','verify-post-migration-guards','verify-rollback-compatibility'):
+                if obs.get('executedGuardRoles') != (['api'] if node == 'A' else ['api','worker']) or obs.get('executedGuardSha256') != role_guard['newGuardSha256']:
+                    raise RuntimeError(f'{node}: expected writer guard was not executed with each role')
+        if phase == 'verify-post-release-records':
+            before, after = obs.get('countsBefore', {}), obs.get('countsAfter', {})
+            if (obs.get('preserved') is not True or obs.get('schemaUnchanged') is not True or obs.get('observedNode') != node
+                    or not HEX64.fullmatch(obs.get('stableFieldsSha256', '')) or set(before) != set(after)
+                    or not {'payment_order','credit_ledger','music_work'} <= set(before)
+                    or any(type(v) is not int or v < 0 or type(after[k]) is not int or after[k] < v for k,v in before.items())):
+                raise RuntimeError(f'{node}: rollback lacks protected business record receipts')
+    if phase == 'baseline':
+        if obs.get('history') != initial_history:
+            raise RuntimeError(f'{node}: actual database baseline differs from the approved window')
+    elif phase == 'quiesce-writers' and start == 86 and target == '87':
+        samples = obs.get('writeTransactionCounts', [])
+        if (obs.get('paymentPaused') is not True or obs.get('newWorkIntakePaused') is not True or obs.get('drained') is not True
+                or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0 or not isinstance(samples,list)
+                or any(type(n) is not int or n < 0 for n in samples) or samples[-2:] != [0,0]):
+            raise RuntimeError(f'{node}: new purchases, generation intake or active write transactions have not drained')
+    elif phase == 'quiesce-writers' and not guard.get('installedGuard'):
+        if (obs.get('writesPaused') is not True or obs.get('newWorkIntakePaused') is not True
+                or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0
+                or obs.get('paymentPaused') is not True):
+            raise RuntimeError(f'{node}: writes have not quiesced')
+    elif phase == 'quiesce-writers':
+        if (obs.get('newWorkIntakePaused') is not True or obs.get('paymentPaused') is not True
+                or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0):
+            raise RuntimeError(f'{node}: new paid intake or pending dispatch is active')
+    elif phase in ('verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
+        roles = ['api'] if node == 'A' else ['api', 'worker']
+        if (obs.get('history') != role_history
+                or obs.get('guardSha256') != role_guard['newGuardSha256']
+                or obs.get('guardManifestSha256') != role_guard['manifestSha256']
+                or obs.get('verifiedRoles') != roles or obs.get('paymentPaused') is not True
+                or obs.get('lyricsModel') != 'gpt-6.1-sol'):
+            raise RuntimeError(f'{node} {phase}: role guard, schema or operating mode does not match')
+    elif phase == 'migration-and-replica':
+        if obs.get('history') != guard['history']:
+            raise RuntimeError(f'{node}: migrated Flyway rows differ from the approved artifact')
+        if node == 'A':
+            gtid = obs.get('primaryGtidSha256')
+            migrated = [r['version'] for r in future_history]
+            if start == 86 and target == '87' and (obs.get('ddlLockHeldDuringMigration') is not True
+                    or obs.get('ddlLockName') != 'qf_singer_schema_migration'
+                    or type(obs.get('ddlLockConnectionId')) is not int or obs['ddlLockConnectionId'] <= 0):
+                raise RuntimeError('Primary V87 migration lacks its exclusive DDL session receipt')
+            if (not isinstance(gtid, str) or not re.fullmatch('[0-9a-f]{64}', gtid)
+                    or obs.get('readOnly') is not False
+                    or obs.get('migratedVersions') != migrated):
+                raise RuntimeError('Primary migration receipt is incomplete')
+            return gtid
+        if (obs.get('readOnly') is not True or obs.get('gtidCaughtUp') is not True
+                or not primary_gtid or obs.get('primaryGtidSha256') != primary_gtid
+                or obs.get('migratedVersions') != []):
+            raise RuntimeError('Replica has not applied the exact primary migration watermark')
+    elif phase in ('verify-a', 'verify-b', 'verify-worker-b', 'verify-old-a', 'verify-old-b', 'verify-old-worker-b', 'accept'):
+        reopened = payment_new_orders and action == 'deploy' and phase in ('verify-b', 'accept')
+        if obs.get('paymentPaused') is not (not reopened) or obs.get('lyricsModel') != 'gpt-6.1-sol':
+            raise RuntimeError(f'{node} {phase}: operating mode changed')
+    return primary_gtid
+
+
+
+def require_drained(alb, node):
+    result = subprocess.check_output([sys.executable, '-B', str(alb), 'status'], text=True)
+    m = re.search(r'^members (.+?) unhealthy (.+?) unused-at-zero ', result, re.MULTILINE)
+    peer = 'B' if node == 'A' else 'A'
+    if (not m or ast.literal_eval(m[1]) != {node: (0, 'Available'), peer: (100, 'Available')}
+            or ast.literal_eval(m[2])):
+        raise RuntimeError('Target must be drained and peer healthy before service changes')
+
+
+def public_canary(folder, plan, token):
+    runner = folder / 'public-canary.py'
+    checked_file(runner, plan['publicCanarySha256'])
+    start = dt.datetime.now(dt.timezone.utc)
+    env = dict(os.environ, QF_RELEASE_COMMIT=plan['sourceCommit'], QF_JAR_SHA256=plan['jarSha256'],
+               QF_LOCK_OWNER=token, QF_RELEASE_NODE='A')
+    output = subprocess.check_output([sys.executable, '-B', str(runner)], cwd=folder, env=env,
+                                     timeout=1200, text=True)
+    receipt = json.loads(output.strip().splitlines()[-1])
+    expected = dict(sourceCommit=plan['sourceCommit'], jarSha256=plan['jarSha256'], owner=token,
+                    node='A', officialHost='cheerfulmusic.com', status='PASS')
+    if any(receipt.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('Public A canary does not identify this release and window')
+    began, ended = (dt.datetime.fromisoformat(receipt[key].replace('Z', '+00:00'))
+                    for key in ('startedAt', 'completedAt'))
+    if not start - dt.timedelta(seconds=5) <= began <= ended <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5):
+        raise RuntimeError('Public A canary receipt is outside the active window')
+    for key in ('requestId', 'creationId'):
+        if not isinstance(receipt.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', receipt[key]):
+            raise ValueError('Invalid A canary identifier: ' + key)
+    payment_step = 'ordersOpen' if plan.get('paymentNewOrders') is True else 'ordersClosed'
+    if receipt.get('paymentNewOrders', False) is not plan.get('paymentNewOrders', False):
+        raise RuntimeError('Public A canary purchase policy differs from the release plan')
+    required = ('login', payment_step, 'twoUserIsolation', 'lyricsSaved', 'generation', 'refreshRecovery',
+                'playback', 'download', 'singleDebit')
+    if any(receipt.get('steps', {}).get(key, {}).get('status') != 'PASS' for key in required):
+        raise RuntimeError('Public A canary did not complete all core checks')
+    return receipt
+
+
+def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only=False):
+    recovered = recovery_database(action, phase, guard)
+    hooks = {'stage-both': ('stage-upload.py', 'stageUploadSha256'),
+             'drain-a': ('seed-affinity.py', 'seedAffinitySha256')} if action in ('prestage', 'deploy') else {}
+    if phase in hooks:
+        name, key = hooks[phase]
+        checked_file(folder / name, plan[key])
+        subprocess.run([sys.executable, '-B', str(folder / name)], cwd=folder, check=True, timeout=900,
+                       env=dict(os.environ, QF_RELEASE_COMMIT=plan['sourceCommit'], QF_LOCK_OWNER=token,
+                                QF_JAR_SHA256=plan['jarSha256']))
+    if phase in ALB_STEPS:
+        verb, node = ALB_STEPS[phase]
+        alb = Path(plan['albController'])
+        checked_file(alb, plan['albSha256'])
+        for command in ['dry-' + verb, verb]:
+            subprocess.run([sys.executable, '-B', str(alb), command, node], check=True)
+        return
+    wb = Path(plan['workbench'])
+    checked_file(wb, plan['workbenchSha256'])
+    if phase in RESTORE or phase in SWITCH:
+        jobs = [(node, role_packet(plan, node, phase)) for node in TARGETS[phase]]
+    else:
+        jobs = [(node, path.read_text()) for node, path in packets(folder, action, phase, plan)]
+    canary = public_canary(folder, plan, token) if phase == 'verify-public-a' else None
+    watermark = None
+    primary_gtid = None
+    for node, body in jobs:
+        isolated_worker = (plan.get('workerBeforePublicA') is True and
+                           ((action == 'deploy' and phase in ('drain-worker', 'switch-worker-b'))
+                            or (worker_only and phase in ('drain-worker', 'restore-worker-b'))))
+        if isolated_worker:
+            alb = Path(plan['albController'])
+            checked_file(alb, plan['albSha256'])
+            live = subprocess.check_output([sys.executable, '-B', str(alb), 'status'], text=True)
+            match = re.search(r'^members (.+?) unhealthy (.+?) unused-at-zero ', live, re.MULTILINE)
+            if (not match or ast.literal_eval(match[1]) != {'A': (1, 'Available'), 'B': (100, 'Available')}
+                    or ast.literal_eval(match[2])):
+                raise RuntimeError('Worker-only canary requires two healthy unchanged API weights')
+        elif phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
+            alb = Path(plan['albController'])
+            checked_file(alb, plan['albSha256'])
+            require_drained(alb, node)
+        # Only validated identifiers are interpolated. Credentials are resolved by Workbench.
+        if canary:
+            body = (f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_CREATION_ID={canary["creationId"]}\n'
+                    + body)
+        if watermark:
+            body = 'export A_GTID_WATERMARK=' + watermark + '\n' + body
+        if recovered:
+            version, mode = recovered
+            body = f'export QF_DB_EXPECT_VERSION={version} QF_DB_GUARD_MODE={mode}\n' + body
+        script = ('set -eu\n' + f'export QF_RELEASE_COMMIT={plan["sourceCommit"]} QF_LOCK_OWNER={token} '
+                  + f'QF_RELEASE_NODE={node} QF_JAR_SHA256={plan["jarSha256"]}\n' + body)
+        cmd = [str(wb), 'exec', '-r', 'us-east-1', '-i', NODES[node], '-o', 'json',
+               '--profile', plan['profile'], '--timeout', str(plan['timeoutSeconds']), '-c', script]
+        run = subprocess.run(cmd, stdout=subprocess.PIPE, check=True, timeout=plan['timeoutSeconds'] + 120)
+        reply = json.loads(run.stdout)
+        # CLI transport success alone is insufficient. Each packet verifies its own postconditions.
+        if reply.get('exit_code') != 0:
+            raise RuntimeError(f'{node} {phase}: remote process failed')
+        receipt = json.loads(reply.get('stdout', reply.get('output', '')).strip().splitlines()[-1])
+        expected = {'node': node, 'phase': phase, 'sourceCommit': plan['sourceCommit'],
+                    'jarSha256': plan['jarSha256'], 'owner': token, 'status': 'PASS'}
+        if any(receipt.get(k) != v for k, v in expected.items()):
+            raise RuntimeError(f'{node} {phase}: missing bound receipt')
+        observations = receipt.get('observations')
+        if not isinstance(observations, dict) or not observations:
+            raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        if isolated_worker and phase == 'drain-worker' and (
+                observations.get('newWorkIntakePaused') is not True or observations.get('drained') is not True):
+            raise RuntimeError('B worker is still accepting or owns unfinished work')
+        if phase in ('verify-writer-guards', 'migration-and-replica') and node == 'A':
+            watermark = observations.get('aGtidWatermark', '')
+            if not re.fullmatch(r'[0-9a-fA-F:,-]{36,16000}', watermark):
+                raise RuntimeError('Missing A replication watermark')
+        if canary and (observations.get('requestId') != canary['requestId']
+                       or observations.get('matchedOnCandidateA') is not True):
+            raise RuntimeError('Official request was not witnessed by the candidate on A')
+        if guard is not None:
+            primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid,
+                                                        action=action, payment_new_orders=plan.get('paymentNewOrders', False))
+        print(json.dumps({**expected, 'observations': observations}), flush=True)
+
+def revert_failed_a(plan, folder, repo, token, guard, worker_was_switched):
+    steps = ('pause-new-requests',)
+    if worker_was_switched:
+        steps += ('drain-worker', 'restore-worker-b', 'verify-old-worker-b')
+    steps += ('drain-a', 'restore-api-and-web-a', 'verify-old-a')
+    for phase in steps:
+        if owner(repo) != token:
+            raise RuntimeError('Lost release lock before A rollback')
+        execute_phase('rollback', phase, plan, folder, token, guard, worker_only=worker_was_switched)
+    alb = Path(plan['albController'])
+    checked_file(alb, plan['albSha256'])
+    require_drained(alb, 'A')
+    for command in ('dry-restore', 'restore'):
+        subprocess.run([sys.executable, '-B', str(alb), command, 'A'], check=True)
+
+
+def run(args):
+    pkg = args.package.resolve(strict=True)
+    commit = (pkg / 'source-commit.txt').read_text().strip()
+    if not re.fullmatch('[0-9a-f]{40}', commit):
+        raise ValueError('Invalid source commit')
+    evidence = pkg / 'release-contract.json'
+    contract = verify_contract(pkg / 'app.jar', evidence, args.contract_sha256, commit)
+    if args.action == 'inspect':
+        print(json.dumps({'sourceCommit': commit, 'jarSha256': contract['jarSha256'],
+                          'contractSha256': args.contract_sha256, 'phases': PHASES}, indent=2))
+        return
+    if args.plan is None or not args.plan_sha256 or digest(args.plan) != args.plan_sha256:
+        raise ValueError('An independently approved, digest-pinned release plan is required')
+    plan = json.loads(args.plan.read_text())
+    if (plan['sourceCommit'], plan['contractSha256'], plan['topology']) != (commit, args.contract_sha256, 'us-api-a-b-worker-b'):
+        raise ValueError('Plan target or artifact differs from approved candidate')
+    if args.action not in plan['approvedActions'] or (args.action in ('deploy','prestage') and plan['blockers']):
+        raise ValueError('Action is blocked by this release plan')
+    if plan.get('jarSha256') != contract['jarSha256']:
+        raise ValueError('Plan JAR differs from this package')
+    if type(plan.get('paymentNewOrders', False)) is not bool:
+        raise ValueError('paymentNewOrders must be a boolean')
+    folder = args.plan.resolve().parent
+    guard = None
+    if args.action == 'deploy':
+        print(json.dumps(check_entry_cache(pkg, folder, plan)), flush=True)
+        checked_file(folder / 'public-canary.py', plan['publicCanarySha256'])
+        checked_file(folder / 'seed-affinity.py', plan['seedAffinitySha256'])
+        if 'rollback' not in plan['approvedActions']:
+            raise ValueError('A deploy window must include compatible rollback')
+        for phase in ('pause-new-requests', 'verify-old-a'):
+            list(packets(folder, 'rollback', phase, plan))
+    if args.action in ('prestage', 'deploy'):
+        checked_file(folder / 'stage-upload.py', plan['stageUploadSha256'])
+    if args.action in ('deploy', 'rollback') or (args.action == 'prestage' and contract['migrationContract'].get('paypalCheckoutCancellationVersion') == '86'):
+        guard = verify_writer_transition(folder, plan, contract, pkg / 'app.jar')
+        verify_rollback_proof(folder, plan, guard)
+        if args.action == 'rollback' and guard['windowStartVersion'] != guard['targetVersion']:
+            if not guard.get('installedBaseline'):
+                raise ValueError('Rollback must preserve the canonical target schema and its records')
+            # Reuse the approved old JAR proof; the rollback baseline must observe the reached V87 and dual guard.
+            guard = {**guard, 'windowStartVersion':guard['targetVersion']}
+    # Reject missing, stale or partial packets before a lock or any production operation.
+    checked_file(Path(plan['workbench']), plan['workbenchSha256'])
+    for phase in window_phases(args.action, plan):
+        if phase in ALB_STEPS:
+            checked_file(Path(plan['albController']), plan['albSha256'])
+        elif phase in RESTORE or phase in SWITCH:
+            for node in TARGETS[phase]:
+                role_packet(plan, node, phase)
+        else:
+            list(packets(folder, args.action, phase, plan))
+    repo = args.repo.resolve(strict=True)
+    if git(repo, 'rev-parse', commit + '^{commit}') != commit:
+        raise ValueError('Candidate unavailable in operator repository')
+    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py', 'entry_cache.py'):
+        script = Path(__file__).with_name(name)
+        expected = git(repo, 'rev-parse', commit + ':scripts/' + name)
+        if git(repo, 'hash-object', '--path=scripts/' + name, str(script)) != expected:
+            raise ValueError('Operator code differs from the candidate: ' + name)
+    if args.action in ('deploy', 'prestage'):
+        git(repo, 'fetch', '--all')
+        if git(repo, 'rev-parse', 'refs/remotes/origin/main') != commit:
+            raise ValueError('Fetched origin/main differs from verified candidate')
+    with window(repo, commit, args.action) as token:
+        for phase in window_phases(args.action, plan):
+            if owner(repo) != token:
+                raise RuntimeError('Production lock lost')
+            if args.action in ('deploy', 'prestage') and git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split()[0] != commit:
+                raise RuntimeError('Remote main moved. Stop and verify the new candidate.')
+            if digest(args.plan) != args.plan_sha256:
+                raise RuntimeError('Release inputs changed during execution')
+            print(args.action, phase, flush=True)
+            try:
+                execute_phase(args.action, phase, plan, folder, token, guard)
+            except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
+                    revert_failed_a(plan, folder, repo, token, guard,
+                                    phase == 'verify-public-a' and plan.get('workerBeforePublicA') is True)
+                    raise RuntimeError('A acceptance stopped. Compatible A restored, new requests remain paused.') from error
+                raise
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action', choices=['inspect', *PHASES])
+    p.add_argument('--package', required=True, type=Path)
+    p.add_argument('--contract-sha256', required=True)
+    p.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
+    p.add_argument('--plan', type=Path)
+    p.add_argument('--plan-sha256')
+    if len(sys.argv) > 1 and sys.argv[1] in ('lock-status', 'close-settled-window'):
+        q = argparse.ArgumentParser()
+        q.add_argument('operation')
+        q.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
+        q.add_argument('--owner')
+        lock = q.parse_args()
+        if lock.operation == 'lock-status':
+            print(owner(lock.repo) or 'FREE')
+        else:
+            release(lock.repo, lock.owner)
+    else:
+        run(p.parse_args())

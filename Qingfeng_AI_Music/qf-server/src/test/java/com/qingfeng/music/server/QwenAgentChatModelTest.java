@@ -285,9 +285,13 @@ class QwenAgentChatModelTest {
                         exchange.sendResponseHeaders(200,0);exchange.getResponseBody().write('{');exchange.getResponseBody().flush();
                         bodyStarted.countDown();if(afterHeaders!=null)afterHeaders.run();
                         if(!probeDisconnect.await(6,TimeUnit.SECONDS))return;
-                        // Under 256 KiB: failure must come from cancellation, not the byte-limit guard.
-                        byte[] chunk=new byte[4096];
-                        for(int i=0;i<32;i++){exchange.getResponseBody().write(chunk);exchange.getResponseBody().flush();}
+                        // A single burst can fit in the socket buffer before asynchronous cancellation arrives.
+                        // Keep the response open and far below the byte limit while the test waits for the peer.
+                        while (!workers.isShutdown()) {
+                            exchange.getResponseBody().write(' ');
+                            exchange.getResponseBody().flush();
+                            TimeUnit.MILLISECONDS.sleep(20);
+                        }
                     }else{
                         byte[] body=new ObjectMapper().writeValueAsBytes(Map.of("choices",List.of(Map.of("message",Map.of("content","连接已恢复")))));
                         exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);

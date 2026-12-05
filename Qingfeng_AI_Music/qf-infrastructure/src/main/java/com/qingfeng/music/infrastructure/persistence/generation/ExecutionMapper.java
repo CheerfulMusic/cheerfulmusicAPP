@@ -1,5 +1,6 @@
 package com.qingfeng.music.infrastructure.persistence.generation;
 
+import com.qingfeng.music.generation.application.MusicAccounts;
 import org.apache.ibatis.annotations.*;
 import static com.qingfeng.music.generation.application.ExecutionRepository.CHECKING_GRACE_SECONDS;
 import java.time.Instant;
@@ -35,6 +36,53 @@ public interface ExecutionMapper {
     default int inFlight(String provider, Instant now) {
         return countInFlight(provider, now, now.minusSeconds(CHECKING_GRACE_SECONDS));
     }
+    record AccountLoad(String provider, int occupied, int accepted, int uncertain) {}
+
+    @ConstructorArgs({
+        @Arg(column="provider", javaType=String.class, id=true),
+        @Arg(column="occupied", javaType=int.class),
+        @Arg(column="accepted", javaType=int.class),
+        @Arg(column="uncertain", javaType=int.class)
+    })
+    @Select({"<script>", """
+        SELECT provider, COUNT(*) AS occupied,
+            SUM(CASE WHEN status='RUNNING' AND provider_task_id IS NOT NULL AND provider_task_id &lt;&gt; ''
+                AND last_error_code IS NULL THEN 1 ELSE 0 END) AS accepted,
+            SUM(CASE WHEN status IN ('SUBMISSION_UNKNOWN','FAILED') THEN 1 ELSE 0 END) AS uncertain
+        FROM generation_task WHERE provider IN
+        <foreach collection="queues" item="queue" open="(" separator="," close=")">#{queue}</foreach>
+        AND (status IN ('SUBMITTING','RUNNING','SUBMISSION_UNKNOWN')
+            OR (status='QUEUED' AND lease_token IS NOT NULL AND lease_until &gt; #{now})
+            OR (status='FAILED' AND last_error_code='CHECKING_CLOSED' AND provider_task_id IS NULL))
+        GROUP BY provider
+        """, "</script>"})
+    List<AccountLoad> accountLoad(@Param("queues") List<String> queues, @Param("now") Instant now);
+
+    @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)
+    // A SQL wall clock can have a different zone from the JDBC connection. Leases require an instant.
+    @Select("SELECT CAST(UNIX_TIMESTAMP() AS DECIMAL(20,0))*1000000 + EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))")
+    long databaseEpochMicros();
+
+    default Instant databaseNow() {
+        return Instant.EPOCH.plus(databaseEpochMicros(), java.time.temporal.ChronoUnit.MICROS);
+    }
+
+    @Update("""
+        UPDATE generation_task SET provider=#{provider}, lease_token=#{token}, lease_until=#{until}
+        WHERE id=#{id} AND provider=#{waitingQueue} AND status='QUEUED'
+          AND submit_attempts=0 AND provider_task_id IS NULL AND next_attempt_at<=#{now}
+          AND (lease_until IS NULL OR lease_until<=#{now})
+        """)
+    int bindUnassigned(@Param("id") String id, @Param("waitingQueue") String waitingQueue,
+                       @Param("provider") String provider, @Param("token") String token,
+                       @Param("now") Instant now, @Param("until") Instant until);
+
+    @Select("SELECT COUNT(*) FROM generation_task WHERE provider='"+MusicAccounts.UNASSIGNED+"' AND status='QUEUED'")
+    int unassignedWaiting();
+
+    @Select("SELECT provider FROM generation_task WHERE id=#{id} AND lease_token=#{token}")
+    String leasedProvider(@Param("id") String id, @Param("token") String token);
+
     @Select("SELECT provider FROM generation_worker_lock WHERE provider=#{provider} AND (lease_token IS NULL OR lease_until<=#{now} OR lease_token=#{token}) FOR SHARE")
     String sharedGate(@Param("provider")String provider,@Param("token")String token,@Param("now")Instant now);
     @Select("SELECT MIN(next_attempt_at) FROM generation_task WHERE provider=#{provider} AND status='QUEUED' AND next_attempt_at<=#{now} AND (lease_until IS NULL OR lease_until<=#{now})")
@@ -63,6 +111,22 @@ public interface ExecutionMapper {
     int claim(@Param("id")String id,@Param("provider")String provider,@Param("phase")String phase,
               @Param("allowSubmission")boolean allowSubmission,@Param("token")String token,@Param("now")Instant now,@Param("until")Instant until);
     @Select("SELECT * FROM generation_task WHERE id=#{id}") TaskRow find(String id);
+    @Select("SELECT COUNT(*) FROM generation_attempt WHERE task_id=#{id} AND phase='SUBMIT'")
+    int submissionAttempts(String id);
+    record QueryHistory(int queries,Instant acceptedAt) {}
+    @ConstructorArgs({@Arg(column="queries", javaType=int.class),@Arg(column="accepted_at", javaType=Instant.class)})
+    @Select("""
+        SELECT COUNT(CASE WHEN phase='QUERY' THEN 1 END) AS queries,
+          COALESCE(MIN(CASE WHEN phase='SUBMIT' AND outcome='ACCEPTED' THEN COALESCE(ended_at,started_at) END),
+                   MAX(CASE WHEN phase='SUBMIT' THEN started_at END)) AS accepted_at
+        FROM generation_attempt WHERE task_id=#{id}
+        """)
+    QueryHistory queryHistory(String id);
+    @Select("""
+        SELECT COALESCE(last_error_code,'') FROM generation_task WHERE id=#{id} AND lease_token=#{token} AND lease_until>#{now}
+          AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL AND next_attempt_at IS NOT NULL FOR UPDATE
+        """)
+    String lockQuery(@Param("id")String id,@Param("token")String token,@Param("now")Instant now);
     @Update("UPDATE generation_task SET lease_token=NULL,lease_until=NULL WHERE id=#{id} AND lease_token=#{token}")
     void release(@Param("id")String id,@Param("token")String token);
     @Update("UPDATE generation_task SET lease_until=#{until} WHERE id=#{id} AND lease_token=#{token} AND lease_until>#{now}")
@@ -86,8 +150,8 @@ public interface ExecutionMapper {
     void interrupted(@Param("id")String id,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='RUNNING',query_failures=#{failures},last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
     int running(@Param("id")String id,@Param("token")String token,@Param("failures")int failures,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
-    @Update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code=#{code},updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL")
-    int review(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now,@Param("next")Instant next);
+    @Update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code=#{code},updated_at=#{now},next_attempt_at=NULL WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN') AND provider_task_id IS NOT NULL")
+    int holdQuery(@Param("id")String id,@Param("token")String token,@Param("code")String code,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='SAVING',audio_url=#{url},last_error_code=NULL,updated_at=#{now},next_attempt_at=#{now} WHERE id=#{id} AND lease_token=#{token} AND status IN ('RUNNING','SUBMISSION_UNKNOWN')")
     int saving(@Param("id")String id,@Param("token")String token,@Param("url")String url,@Param("now")Instant now);
     @Update("UPDATE generation_task SET audio_url=#{url} WHERE id=#{id} AND lease_token=#{token} AND status='SAVING'")

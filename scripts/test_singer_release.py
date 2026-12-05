@@ -1,0 +1,409 @@
+import importlib.util
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import types
+import unittest
+import zipfile
+from unittest.mock import patch
+
+import singer_rollback_node as rollback
+import release_gate
+
+spec = importlib.util.spec_from_file_location('singer', Path(__file__).with_name('singer-release.py'))
+singer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(singer)
+
+
+class ReleaseStepsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sha = 'a' * 40
+
+    def packaged_migrations(self, last):
+        source = Path(__file__).resolve().parents[1] / 'Qingfeng_AI_Music/qf-infrastructure/src/main/resources/db/migration'
+        migrations = {}
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, 'w') as nested:
+            for path in source.glob('V*__*.sql'):
+                if int(path.name.split('__')[0][1:]) <= last:
+                    data = path.read_bytes()
+                    migrations[path.name] = hashlib.sha256(data).hexdigest()
+                    nested.writestr('db/migration/' + path.name, data)
+        jar = self.root / 'candidate.jar'
+        with zipfile.ZipFile(jar, 'w') as outer:
+            outer.writestr('BOOT-INF/lib/qf-infrastructure-test.jar', inner.getvalue())
+        versions = {'annualMembershipCreditVersion': '84'}
+        if last >= 85:
+            versions['stripeMembershipReceiptCheckVersion'] = '85'
+        if last >= 86:
+            versions['paypalCheckoutCancellationVersion'] = '86'
+        if last >= 87:
+            versions['wechatH5PaymentVersion'] = '87'
+        return jar, {'migrationContract': versions, 'migrations': migrations}
+
+    def test_packaged_history_never_truncates_v86_to_the_historical_v84_tail(self):
+        jar, artifact = self.packaged_migrations(84)
+        self.assertEqual([r['version'] for r in release_gate.us_v84_history(jar, artifact)], list(map(str, range(78,85))))
+        jar, artifact = self.packaged_migrations(86)
+        all_rows = release_gate.us_release_history(jar, artifact, first_version=1)
+        self.assertEqual(len(all_rows), 86)
+        self.assertEqual(release_gate.us_history_digest(all_rows), '275567f27673981a86fed5cc5d891d3894371c22ed101a4370ff0fdada39f736')
+        self.assertEqual(release_gate.us_release_history(jar, artifact), all_rows[77:])
+        with self.assertRaisesRegex(ValueError, 'historical guard'):
+            release_gate.us_v84_history(jar, artifact)
+        for version in (85, 86):
+            name = all_rows[version-1]['script']
+            missing = dict(artifact['migrations']); del missing[name]
+            with self.assertRaises(ValueError):
+                release_gate.us_release_history(jar, {**artifact, 'migrations': missing})
+            damaged = {**artifact['migrations'], name: '0' * 64}
+            with self.assertRaises(ValueError):
+                release_gate.us_release_history(jar, {**artifact, 'migrations': damaged})
+        jar, artifact = self.packaged_migrations(87)
+        extended = release_gate.us_release_history(jar, artifact, first_version=1)
+        self.assertEqual(extended[:-1], all_rows)
+        self.assertEqual((extended[-1]['version'], extended[-1]['checksum']), ('87', -214470926))
+        self.assertEqual(release_gate.us_history_digest(extended), '20a368d98874e3d6a0f798c1522fe49acfce914cf349cf98bd48563818533738')
+
+    def test_v87_transition_separates_old_baseline_tested_guard_migration_and_rollback(self):
+        old_hash, new_hash = '8'*64, '7'*64
+        guard = {**singer.V87_GUARD, 'targetVersion':'87','windowStartVersion':'86',
+                 'history':[{'version':str(n)} for n in range(78,88)],
+                 'liveFlywaySha256':new_hash,'baselineHistorySha256':old_hash,'installedBaseline':singer.V86_REGISTERED}
+        roles = {'api':{'runningPid':1,'lastExecStartPreExit':[0,0]}}
+        old = dict(node='A',database='qingfeng_music',serverUuid=singer.US_DATABASES['A'],readOnly=False,superReadOnly=False,
+                   history=guard['history'][:-1],flywayVersion=86,matchedFlywayRows=86,flywaySha256=old_hash,failedMigrations=0,
+                   registeredFilesVerified=6,writerWrapperSha256=guard['wrapperSha256'],roles=roles,
+                   writerManifestSha256=singer.V86_REGISTERED['manifestSha256'],writerClassSha256=singer.V86_REGISTERED['newGuardSha256'])
+        dual = {**old,'writerManifestSha256':guard['manifestSha256'],'writerClassSha256':guard['newGuardSha256'],
+                'verifiedRoles':['api'],'guardManifestSha256':guard['manifestSha256'],'guardSha256':guard['newGuardSha256'],
+                'executedGuardRoles':['api'],'executedGuardSha256':guard['newGuardSha256'],'paymentPaused':True,'lyricsModel':'gpt-6.1-sol'}
+        applied = {**dual,'history':guard['history'],'flywayVersion':87,'matchedFlywayRows':87,'flywaySha256':new_hash,
+                   'primaryGtidSha256':'a'*64,'migratedVersions':['87'],'ddlLockConnectionId':42,
+                   'ddlLockHeldDuringMigration':True,'ddlLockName':'qf_singer_schema_migration'}
+        drained = dict(paymentPaused=True,newWorkIntakePaused=True,drained=True,inFlightWrites=0,writeTransactionCounts=[2,0,0])
+        def verify(phase,obs,window=guard):
+            return singer.check_transition_observations(phase,'A',obs,window,None)
+        verify('baseline',old)
+        verify('verify-writer-guards',dual)
+        verify('quiesce-writers',drained)
+        self.assertEqual(verify('migration-and-replica',applied),applied['primaryGtidSha256'])
+        verify('verify-post-migration-guards',applied)
+        rollback_window={**guard,'windowStartVersion':'87'}
+        verify('baseline',applied,rollback_window)
+        verify('verify-rollback-compatibility',applied,rollback_window)
+        for phase, bad in [('baseline',dual),('verify-writer-guards',old),('verify-writer-guards',{**dual,'executedGuardRoles':[]}),
+                           ('quiesce-writers',{**drained,'writeTransactionCounts':[1,0]}),
+                           ('migration-and-replica',{**applied,'ddlLockHeldDuringMigration':False}),
+                           ('migration-and-replica',{**applied,'migratedVersions':[]}),('verify-post-migration-guards',dual)]:
+            with self.subTest(phase=phase), self.assertRaises((ValueError, RuntimeError)):
+                verify(phase,bad)
+        with self.assertRaises(ValueError):
+            verify('baseline',old,rollback_window)
+
+        phase='verify-rollback-compatibility'
+        old_executed = {**dual, **old, 'guardSha256':old['writerClassSha256'],
+                        'guardManifestSha256':old['writerManifestSha256'],'executedGuardSha256':old['writerClassSha256']}
+        for version,mode,obs in ((86,'baseline',old_executed),(86,'transition',dual),(87,'transition',applied)):
+            window={**guard,'recoveryDatabase':{'version':version,'guardMode':mode}}
+            singer.check_transition_observations(phase,'A',obs,window,None,action='rollback')
+            with self.assertRaises((ValueError,RuntimeError)):
+                singer.check_transition_observations(phase,'A',{**obs,'executedGuardSha256':'0'*64},window,None,action='rollback')
+        wrong_pair={**guard,'recoveryDatabase':{'version':86,'guardMode':'baseline'}}
+        for observation in (dual,applied,{**old_executed,'history':guard['history']}):
+            with self.assertRaises((ValueError,RuntimeError)):
+                singer.check_transition_observations(phase,'A',observation,wrong_pair,None,action='rollback')
+
+    def test_only_recovery_verification_exports_the_observed_approved_pair(self):
+        phase='verify-rollback-compatibility'
+        guard={'targetVersion':'87','installedBaseline':singer.V86_REGISTERED,
+               'recoveryDatabase':{'version':86,'guardMode':'transition'}}
+        plan={'workbench':'/fake-workbench','workbenchSha256':'1'*64,'profile':'test',
+              'timeoutSeconds':15,'sourceCommit':self.sha,'jarSha256':'2'*64}
+        packet=self.root/'verify.sh';packet.write_text('true')
+        token='3'*40
+        def read(node):
+            receipt=dict(node=node,phase=phase,sourceCommit=self.sha,jarSha256=plan['jarSha256'],
+                         owner=token,status='PASS',observations={'fake':True})
+            return types.SimpleNamespace(stdout=json.dumps({'exit_code':0,'stdout':json.dumps(receipt)}))
+        with (patch.object(singer,'checked_file'),patch.object(singer,'packets',return_value=[('A',packet),('B',packet)]),
+              patch.object(singer,'check_transition_observations'),patch.object(subprocess,'run',side_effect=[read('A'),read('B')]) as remote,
+              patch('builtins.print')):
+            singer.execute_phase('rollback',phase,plan,self.root,token,guard)
+            for call in remote.call_args_list:
+                self.assertIn('export QF_DB_EXPECT_VERSION=86 QF_DB_GUARD_MODE=transition\n',call.args[0][-1])
+        for invalid in ({'version':87,'guardMode':'baseline'},{'version':'86','guardMode':'baseline'},
+                        {'version':86,'guardMode':'transition\nother'},{'version':86},None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError), patch.object(subprocess,'run') as remote:
+                singer.execute_phase('rollback',phase,plan,self.root,token,{**guard,'recoveryDatabase':invalid})
+            remote.assert_not_called()
+        for action,step in (('deploy',phase),('rollback','migration-and-replica'),('prestage','baseline')):
+            self.assertIsNone(singer.recovery_database(action,step,guard))
+        registered={**guard,'installedBaseline':None}
+        with self.assertRaises(ValueError):
+            singer.recovery_database('rollback',phase,registered)
+        self.assertEqual(singer.recovery_database('rollback',phase,{**registered,'recoveryDatabase':{'version':87,'guardMode':'transition'}}),(87,'transition'))
+
+    def test_v86_requires_actual_guard_complete_flyway_and_business_receipts(self):
+        guard = {**singer.V86_REGISTERED, 'targetVersion':'86', 'windowStartVersion':'86',
+                 'history':[{'version':str(i)} for i in range(78,87)], 'liveFlywaySha256':'c'*64,
+                 'observedWithReleaseCommit':'d'*40, 'observedWithJarSha256':'e'*64}
+        roles = {'api': {'lastExecStartPreExit':[0,0],'runningPid':7}, 'worker':{'lastExecStartPreExit':[0,0],'runningPid':8}}
+        obs = dict(database='qingfeng_music', node='B', serverUuid=singer.US_DATABASES['B'], readOnly=True, superReadOnly=True,
+                   matchedFlywayRows=86, flywayVersion=86, flywaySha256=guard['liveFlywaySha256'], failedMigrations=0,
+                   bContainsAWatermark=True, registeredFilesVerified=6, roles=roles, history=guard['history'],
+                   writerClassSha256=guard['newGuardSha256'], writerManifestSha256=guard['manifestSha256'], writerWrapperSha256=guard['wrapperSha256'])
+        singer.check_transition_observations('baseline','B',obs,guard,None)
+        for change in ({'history':guard['history'][:-2]}, {'matchedFlywayRows':84}, {'flywaySha256':'0'*64},
+                       {'writerClassSha256':'0'*64}, {'roles':{'api':roles['api']}}, {'bContainsAWatermark':False}):
+            with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
+                singer.check_transition_observations('baseline','B',{**obs,**change},guard,None)
+        counts = {k:3 for k in ('payment_order','credit_ledger','music_work')}
+        live = dict(preserved=True,schemaUnchanged=True,observedNode='B',stableFieldsSha256='a'*64,countsBefore=counts,countsAfter=counts)
+        singer.check_transition_observations('verify-post-release-records','B',live,guard,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('verify-post-release-records','B',{**live,'countsAfter':{**counts,'music_work':2}},guard,None)
+        role={'previousJarSha256':guard['observedWithJarSha256']}
+        plan=dict(sourceCommit=self.sha,jarSha256='f'*64,contractSha256='a'*64,rollback={'A':{'api':role},'B':{'api':role,'worker':role}})
+        rows={k:{'rows':1,'sha256':'1'*64} for k in ('orders','credit_ledger','works','accounts','batches','periods','media_assets','media_selections')}
+        rows['history']={'rows':86,'sha256':'2'*64}
+        signed=hashlib.sha256(release_gate.json_bytes(rows)).hexdigest()
+        proof=dict(candidateJarSha256=plan['jarSha256'],candidateCommit=self.sha,contractSha256=plan['contractSha256'],
+                   rollbackJarSha256=role['previousJarSha256'],rollbackCommit=guard['observedWithReleaseCommit'],
+                   schemaVersion='86',guardSha256=guard['newGuardSha256'],liveWriterClassSha256=guard['newGuardSha256'],
+                   paymentPaused=True,beforeRecordsSha256=signed,afterRecordsSha256=signed,activeWindowCredits=100,
+                   candidateBalance=116,rollbackBalance=116,futureAndExpiredExcluded=True,fullyMatchedLiveFlywayRows=86,
+                   activeGuardCreditChecksPassed=31,retainedRows=rows,
+                   completedOrderCreditLink=dict(status='PAID',batchState='ACTIVE',orderCredits='5',ledgerCredit='5',grantedBatch='5'),
+                   savedAudio=dict(listStatus=200,selectionStatus=200,streamStatus=200,bytes=1644,sha256='8'*64))
+        path=self.root/'rollback-proof.json'
+        def check(**changes):
+            path.write_text(json.dumps({**proof,**changes}))
+            singer.verify_rollback_proof(self.root,{**plan,'rollbackProofSha256':singer.digest(path)},guard)
+        check()
+        for change in ({'rollbackCommit':'0'*40}, {'schemaVersion':'84'}, {'retainedRows':{**rows,'orders':{'rows':0}}},
+                       {'rollbackBalance':16}, {'completedOrderCreditLink':{}}, {'savedAudio':{}}, {'contractSha256':'9'*64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
+
+    def test_all_phases_have_destinations_and_rollback_skips_db_stages(self):
+        used = set().union(*singer.PHASES.values())
+        self.assertEqual(used, set(singer.TARGETS) | set(singer.ALB_STEPS))
+        self.assertEqual(singer.TARGETS['backup-and-restore-drill'], ('A', 'B'))
+        self.assertEqual(singer.TARGETS['verify-writer-guards'], ('A', 'B'))
+        order = singer.PHASES['deploy']
+        sequence = ('stage-both', 'verify-writer-guards', 'quiesce-writers', 'migration-and-replica',
+                    'verify-post-migration-guards', 'switch-api-a')
+        self.assertEqual(tuple(sorted(sequence, key=order.index)), sequence)
+        self.assertFalse({'backup-and-restore-drill', 'migration-and-replica', 'stage-both'} & set(singer.PHASES['rollback']))
+        self.assertEqual(set(singer.RESTORE), {'restore-api-and-web-a', 'restore-api-and-web-b', 'restore-worker-b'})
+        self.assertLess(singer.PHASES['deploy'].index('canary-a'), singer.PHASES['deploy'].index('verify-public-a'))
+        self.assertLess(singer.PHASES['deploy'].index('verify-public-a'), singer.PHASES['deploy'].index('drain-b'))
+        self.assertEqual(singer.PHASES['prestage'], ('baseline', 'stage-both'))
+        early_worker = singer.window_phases('deploy', {'workerBeforePublicA': True})
+        self.assertLess(early_worker.index('verify-a'), early_worker.index('switch-worker-b'))
+        self.assertLess(early_worker.index('verify-worker-b'), early_worker.index('verify-public-a'))
+        self.assertLess(early_worker.index('verify-public-a'), early_worker.index('switch-api-b'))
+        self.assertEqual(set(early_worker), set(order))
+
+    def test_canary_requires_all_business_results_from_this_window(self):
+        runner = self.root / 'public-canary.py'
+        runner.write_text('# pinned test runner')
+        now = singer.dt.datetime.now(singer.dt.timezone.utc).isoformat()
+        plan = {'sourceCommit': self.sha, 'jarSha256': 'c' * 64, 'publicCanarySha256': singer.digest(runner)}
+        result = dict(sourceCommit=self.sha, jarSha256=plan['jarSha256'], node='A', officialHost='cheerfulmusic.com',
+                      owner='d' * 40, startedAt=now, completedAt=now, status='PASS', requestId='test-request-123',
+                      creationId='work-22', steps={})
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(result)):
+            with self.assertRaisesRegex(RuntimeError, 'core checks'):
+                singer.public_canary(self.root, plan, result['owner'])
+        result['steps'] = {key: {'status': 'PASS'} for key in ('login','ordersClosed','twoUserIsolation','lyricsSaved',
+                           'generation','refreshRecovery','playback','download','singleDebit')}
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(result)):
+            self.assertEqual(singer.public_canary(self.root, plan, result['owner'])['requestId'], result['requestId'])
+            with self.assertRaisesRegex(RuntimeError, 'this release'):
+                singer.public_canary(self.root, plan, 'e' * 40)
+            with self.assertRaisesRegex(RuntimeError, 'purchase policy'):
+                singer.public_canary(self.root, {**plan, 'paymentNewOrders': True}, result['owner'])
+        result['paymentNewOrders'] = True
+        result['steps']['ordersOpen'] = result['steps'].pop('ordersClosed')
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(result)):
+            singer.public_canary(self.root, {**plan, 'paymentNewOrders': True}, result['owner'])
+            with self.assertRaisesRegex(RuntimeError, 'purchase policy'):
+                singer.public_canary(self.root, plan, result['owner'])
+
+    def test_old_jar_starts_but_loses_an_active_credit_window(self):
+        digest = 'b' * 64
+        guard = {'targetVersion': '84', 'newGuardSha256': 'e' * 64}
+        record = {'candidateJarSha256': 'c' * 64, 'rollbackJarSha256': digest, 'beforeRecordsSha256': 'd' * 64,
+                  'afterRecordsSha256': 'd' * 64, 'activeWindowCredits': 100, 'candidateBalance': 116,
+                  'rollbackBalance': 16, 'futureAndExpiredExcluded': True, 'schemaVersion': '84',
+                  'paymentPaused': True, 'guardSha256': guard['newGuardSha256']}
+        role = {'previousJarSha256': digest}
+        plan = {'jarSha256': 'c' * 64, 'rollback': {'A': {'api': role}, 'B': {'api': role, 'worker': role}}}
+        proof = self.root / 'rollback-proof.json'
+        proof.write_text(json.dumps(record))
+        plan['rollbackProofSha256'] = singer.digest(proof)
+        with self.assertRaisesRegex(ValueError, 'credit entitlement'):
+            singer.verify_rollback_proof(self.root, plan, guard)
+        record['rollbackBalance'] = 116
+        proof.write_text(json.dumps(record))
+        plan['rollbackProofSha256'] = singer.digest(proof)
+        singer.verify_rollback_proof(self.root, plan, guard)
+        record['schemaVersion'] = '82'
+        proof.write_text(json.dumps(record))
+        plan['rollbackProofSha256'] = singer.digest(proof)
+        with self.assertRaisesRegex(ValueError, 'credit entitlement'):
+            singer.verify_rollback_proof(self.root, plan, guard)
+
+    def test_migration_receipt_fences_writes_and_binds_replica_and_roles(self):
+        rows = [{'version': str(n)} for n in range(78, 85)]
+        guard = {'history': rows, 'newGuardSha256':'a' * 64, 'manifestSha256':'b' * 64, 'windowStartVersion':'78'}
+        primary = {'history': rows, 'readOnly':False, 'primaryGtidSha256':'1' * 64,
+                   'migratedVersions':[row['version'] for row in rows[1:]]}
+        receipt = singer.check_transition_observations('migration-and-replica','A', primary, guard, None)
+        replica = {**primary, 'readOnly':True,'migratedVersions':[],'gtidCaughtUp':True}
+        singer.check_transition_observations('migration-and-replica','B', replica, guard, receipt)
+        already_v84 = {**guard, 'windowStartVersion':'84'}
+        singer.check_transition_observations('baseline','A',{'history':rows},already_v84,None)
+        singer.check_transition_observations('migration-and-replica','A',{**primary,'migratedVersions':[]},already_v84,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('baseline','A',{'history':rows},guard,None)
+        with self.assertRaises(RuntimeError):
+            singer.check_transition_observations('migration-and-replica','A',primary,already_v84,None)
+        for bad in ({**replica,'history':rows[:5]}, {**replica,'primaryGtidSha256':'2' * 64},
+                    {**replica,'readOnly':False}, {**replica,'migratedVersions':['84']}):
+            with self.assertRaises(RuntimeError):
+                singer.check_transition_observations('migration-and-replica','B', bad, guard, receipt)
+        stopped = {'writesPaused':True,'newWorkIntakePaused':True,'inFlightWrites':0,'paymentPaused':True}
+        singer.check_transition_observations('quiesce-writers','B', stopped, guard, None)
+        with self.assertRaisesRegex(RuntimeError, 'quiesced'):
+            singer.check_transition_observations('quiesce-writers','B', {**stopped,'inFlightWrites':1}, guard, None)
+        roles = {'history':rows, 'guardSha256':guard['newGuardSha256'], 'guardManifestSha256':guard['manifestSha256'],
+                 'verifiedRoles':['api','worker'], 'lyricsModel':'gpt-6.1-sol', 'paymentPaused':True}
+        singer.check_transition_observations('verify-post-migration-guards','B', roles, guard, None)
+        for bad in ({**roles, 'verifiedRoles':['api']}, {**roles, 'lyricsModel':'gpt-6.2-sol'},
+                    {**roles, 'paymentPaused':False}):
+            with self.assertRaises(RuntimeError):
+                singer.check_transition_observations('verify-post-migration-guards','B', bad, guard, None)
+
+    def test_approved_purchases_reopen_only_after_migration_and_a_canary(self):
+        guard = {'history': [], 'windowStartVersion': '86', 'targetVersion': '87'}
+        opened = {'paymentPaused': False, 'lyricsModel': 'gpt-6.1-sol'}
+        closed = {**opened, 'paymentPaused': True}
+        for phase in ('verify-b', 'accept'):
+            singer.check_transition_observations(phase, 'B', opened, guard, None,
+                                                action='deploy', payment_new_orders=True)
+            for bad, authorized in ((opened, False), (closed, True)):
+                with self.subTest(phase=phase, authorized=authorized), self.assertRaises(RuntimeError):
+                    singer.check_transition_observations(phase, 'B', bad, guard, None,
+                                                        action='deploy', payment_new_orders=authorized)
+        for action, phase in (('deploy', 'verify-a'), ('deploy', 'verify-worker-b'),
+                              ('rollback', 'verify-old-a'), ('rollback', 'verify-old-b'),
+                              ('rollback', 'verify-old-worker-b')):
+            singer.check_transition_observations(phase, 'B', closed, guard, None,
+                                                action=action, payment_new_orders=True)
+            with self.subTest(phase=phase), self.assertRaises(RuntimeError):
+                singer.check_transition_observations(phase, 'B', opened, guard, None,
+                                                    action=action, payment_new_orders=True)
+        drained = dict(opened, newWorkIntakePaused=True, drained=True,
+                       inFlightWrites=0, writeTransactionCounts=[0, 0])
+        with self.assertRaisesRegex(RuntimeError, 'have not drained'):
+            singer.check_transition_observations('quiesce-writers', 'A', drained, guard, None,
+                                                action='deploy', payment_new_orders=True)
+        for invalid in ('true', 1, None):
+            with self.assertRaises(ValueError):
+                singer.check_transition_observations('accept', 'A', opened, guard, None,
+                                                    action='deploy', payment_new_orders=invalid)
+
+    def test_wrong_packet_and_unhealthy_peer_stop(self):
+        packet = self.root / 'pause' / 'baseline-A.sh'
+        packet.parent.mkdir()
+        packet.write_text('read-only')
+        with self.assertRaises(ValueError):
+            list(singer.packets(self.root, 'pause', 'baseline', {'packets': {'pause/baseline-A.sh': '0' * 64}}))
+        with patch.object(subprocess, 'check_output', return_value="members {'A': (0, 'Available'), 'B': (100, 'Available')} unhealthy ['B'] unused-at-zero []"):
+            with self.assertRaises(RuntimeError):
+                singer.require_drained(Path('unused'), 'A')
+
+    def test_rollback_restores_owned_configuration_and_keeps_other_files(self):
+        app = self.root / 'apps'
+        jar = app / 'old' / 'app.jar'
+        jar.parent.mkdir(parents=True)
+        jar.write_bytes(b'previous verified application')
+        units = self.root / 'systemd'
+        drop = units / 'qf-singer-api-prod.service.d'
+        drop.mkdir(parents=True)
+        config = drop / 'release.conf'
+        config.write_bytes(b'candidate')
+        unrelated = drop / 'monitoring.conf'
+        unrelated.write_bytes(b'keep')
+        marker = self.root / 'post-release-records'
+        marker.write_bytes(b'order/ledger/work')
+        staging = self.root / 'stage'
+        previous = staging / self.sha / 'rollback' / 'api' / config.name
+        previous.parent.mkdir(parents=True)
+        previous.write_bytes(b'previous')
+        proc = self.root / 'proc'
+        fds = proc / '13' / 'fd'
+        fds.mkdir(parents=True)
+        (fds / '8').symlink_to(jar)
+        plan = {'previousJar': str(jar), 'previousJarSha256': rollback.sha(jar),
+                'files': [{'path': str(config), 'candidateSha256': rollback.sha(config), 'beforeSha256': rollback.sha(previous)}]}
+        commands = []
+        def run(cmd, **kwargs):
+            commands.append(cmd)
+            return types.SimpleNamespace(stdout=b'13\n')
+        with patch.multiple(rollback, APP_ROOT=app, UNITS=units, PROC=proc, STAGING=staging):
+            rollback.restore(plan, 'A', 'api', self.sha, run)
+            rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(config.read_bytes(), b'previous')
+            self.assertTrue(all(c[0] == 'systemctl' for c in commands))
+            self.assertEqual(unrelated.read_bytes(), b'keep')
+            self.assertEqual(marker.read_bytes(), b'order/ledger/work')
+            compatible = previous.parent / 'compatible' / config.name
+            compatible.parent.mkdir()
+            compatible.write_bytes(b'previous application with tested forward-schema support')
+            plan['files'][0]['rollbackSha256'] = rollback.sha(compatible)
+            config.write_bytes(b'candidate')
+            rollback.restore(plan, 'A', 'api', self.sha, run)
+            retried = rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(retried['restoredConfigCount'], 0)
+            self.assertEqual(config.read_bytes(), compatible.read_bytes())
+            self.assertEqual(previous.read_bytes(), b'previous')
+            config.write_bytes(b'candidate')
+            compatible.write_bytes(b'unreviewed override')
+            with self.assertRaisesRegex(ValueError, 'compatible application'):
+                rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(config.read_bytes(), b'candidate')
+            del plan['files'][0]['rollbackSha256']
+            candidate_jar = app / 'candidate' / 'app.jar'
+            candidate_jar.parent.mkdir()
+            candidate_jar.write_bytes(b'verified release candidate')
+            plan.update(candidateJar=str(candidate_jar), candidateJarSha256=rollback.sha(candidate_jar))
+            staged = staging / self.sha / 'activate' / 'api' / config.name
+            staged.parent.mkdir(parents=True)
+            staged.write_bytes(b'unreviewed candidate')
+            config.write_bytes(previous.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'Staged candidate configuration'):
+                rollback.apply_version(plan, 'A', 'api', self.sha, forward=True, run=run)
+            self.assertEqual(config.read_bytes(), previous.read_bytes())
+            staged.write_bytes(b'candidate')
+            (fds / '8').unlink()
+            (fds / '8').symlink_to(candidate_jar)
+            applied = rollback.apply_version(plan, 'A', 'api', self.sha, forward=True, run=run)
+            self.assertEqual(applied['openJarSha256'], rollback.sha(candidate_jar))
+            self.assertEqual(config.read_bytes(), staged.read_bytes())
+            self.assertEqual(unrelated.read_bytes(), b'keep')
+            config.write_bytes(b'changed by someone else')
+            with self.assertRaises(ValueError):
+                rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(config.read_bytes(), b'changed by someone else')
+            plan['files'][0]['path'] = str(marker)
+            with self.assertRaises(ValueError):
+                rollback.restore(plan, 'A', 'api', self.sha, run)
+            self.assertEqual(marker.read_bytes(), b'order/ledger/work')

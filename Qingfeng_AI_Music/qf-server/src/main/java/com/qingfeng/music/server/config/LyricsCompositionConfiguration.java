@@ -73,6 +73,7 @@ public class LyricsCompositionConfiguration {
         if (seedFallbackEnabled(env)) return lyricsWriter;
         if (geminiPrimaryEnabled(env, "custom")) return geminiPrimaryWriter(env);
         if (geminiEnabled(env)) return FallbackLyricsWriter.beforeAcceptance(openAiWriter(env),gemini(env));
+        if (env.getProperty("qingfeng.singer.limited",Boolean.class,false)) return openAiWriter(env);
         var backup = qwenLyricsWriter(env);
         return new FallbackLyricsWriter(openAiWriter(env),backup,backup.hasTimeoutFallback());
     }

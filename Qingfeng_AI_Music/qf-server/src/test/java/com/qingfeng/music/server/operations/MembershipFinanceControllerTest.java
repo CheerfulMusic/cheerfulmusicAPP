@@ -41,6 +41,14 @@ class MembershipFinanceControllerTest {
         when(staff.require(first)).thenReturn(profile("first", true));
         when(staff.require(second)).thenReturn(profile("second", true));
         var controller = new MembershipFinanceController(staff, db, new TransactionTemplate(new JdbcTransactionManager(source)));
+        var recovery=mock(com.qingfeng.music.server.payment.MembershipRecoveryService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"recovery",recovery);
+        assertEquals(403,assertThrows(ResponseStatusException.class,()->controller.recovery(viewer,"INBOX",0)).getStatusCode().value());
+        var recoverBody=new MembershipFinanceController.RecoveryRequest("INBOX","evt_original",8,"invoice.paid","a".repeat(64),null,"核实渠道原始账单后重新处理此回调");
+        assertEquals(403,assertThrows(ResponseStatusException.class,()->controller.recover(viewer,recoverBody)).getStatusCode().value());
+        verifyNoInteractions(recovery);
+        controller.recover(first,recoverBody);
+        verify(recovery).recover("INBOX","evt_original",8,"invoice.paid","a".repeat(64),null,"first",recoverBody.note());
         assertEquals(403,assertThrows(ResponseStatusException.class,() -> controller.list(viewer,0,false)).getStatusCode().value());
         assertEquals(403,assertThrows(ResponseStatusException.class,() -> controller.review(viewer,invoice,
                 new MembershipFinanceController.RecordReview(7L,"Cannot create an audit record."))).getStatusCode().value());

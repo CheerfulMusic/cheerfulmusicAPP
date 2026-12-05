@@ -59,6 +59,7 @@ public final class RoutingMediaFileStore implements MediaFileStore {
         }
     }
     public InputStream open(String key)throws IOException{return store(key).open(value(key));}
+    public InputStream openForPreview(String key)throws IOException{return store(key).openForPreview(value(key));}
     public InputStream open(String key,long offset)throws IOException{return store(key).open(value(key),offset);}
     public boolean readable(String key)throws IOException{return store(key).readable(value(key));}
     public boolean exists(String key){return store(key).exists(value(key));}

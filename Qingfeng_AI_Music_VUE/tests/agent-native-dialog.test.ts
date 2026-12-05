@@ -10,6 +10,7 @@ vi.mock('../src/modules/works/components/CoverEditor.vue', () => ({ default: { p
 vi.mock('../src/modules/studio/pages/PhotoStudioPage.vue', () => ({ default: { props: { embedded: Boolean }, emits: ['created'], template: '<div class="photo-stub"><span>{{ embedded }}</span><button @click="$emit(\'created\', { workId: \'photo-work\', revisionId: \'photo-lyrics\' })">完成照片歌词</button></div>' } }))
 import AgentNativeDialog from '../src/modules/agent/components/AgentNativeDialog.vue'
 import { setLocale } from '../src/shared/i18n'
+import { useAnalyticsConsent } from '../src/shared/analytics/useAnalyticsConsent'
 const wrappers: Array<{ unmount(): void }> = []
 async function dialog(kind: 'upload_audio' | 'upload_cover' | 'recharge' | 'account' | 'privacy' | 'photo') {
   const wrapper = mount(AgentNativeDialog, { props: { kind, workId: 'work-1' } }); wrappers.push(wrapper)
@@ -18,6 +19,14 @@ async function dialog(kind: 'upload_audio' | 'upload_cover' | 'recharge' | 'acco
 beforeEach(() => { vi.clearAllMocks(); api.owner = 'owner-1'; setLocale('zh-CN') })
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 describe('native actions inside the conversation', () => {
+  it('opens the shared privacy settings instead of a second dialog', async () => {
+    const consent = useAnalyticsConsent(); consent.closeSettings()
+    const wrapper = await dialog('privacy')
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(consent.settingsOpen.value).toBe(true)
+    expect(wrapper.emitted('close')).toEqual([[]])
+    consent.closeSettings()
+  })
   it('returns the real photo-created work to the conversation for selection', async () => {
     const wrapper = await dialog('photo')
     await vi.waitFor(() => expect(wrapper.find('.photo-stub').exists()).toBe(true))

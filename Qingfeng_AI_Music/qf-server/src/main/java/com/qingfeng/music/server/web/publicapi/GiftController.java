@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/public/gifts/{token}")
 public class GiftController {
  private final SharingApi sharing;
+ @org.springframework.beans.factory.annotation.Autowired(required=false) private com.qingfeng.music.server.web.MediaCdnSigner cdn;
  private final com.qingfeng.music.server.download.DownloadEntitlements downloads;
  private final com.qingfeng.music.server.download.SharedDownloadGrants grants;
  public GiftController(SharingApi sharing,com.qingfeng.music.server.download.DownloadEntitlements downloads,com.qingfeng.music.server.download.SharedDownloadGrants grants){this.sharing=sharing;this.downloads=downloads;this.grants=grants;}
@@ -20,7 +21,7 @@ public class GiftController {
  @GetMapping public ResponseEntity<SharingApi.Gift> gift(@PathVariable String token){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-QF-Share-Status","active").body(sharing.get(token));}
  @GetMapping("/audio") public ResponseEntity<Resource> audio(@PathVariable String token,@RequestParam(defaultValue="false") boolean download,@RequestHeader(value="Range",required=false) String range,@AuthenticationPrincipal com.qingfeng.music.server.security.CreatorPrincipal principal){
   if(download){String owner=downloads.verifiedOwner(principal);return AudioResponse.from(grants.contentForToken(owner,token),true,range);}
-  return AudioResponse.from(sharing.audio(token),false,range);
+  return AudioResponse.publicAudio(cdn,()->sharing.audioRef(token),()->sharing.audio(token),range);
  }
  public ResponseEntity<Resource> audio(String token,boolean download){return audio(token,download,null,null);}
  public ResponseEntity<Resource> audio(String token,boolean download,String range){return audio(token,download,range,null);}

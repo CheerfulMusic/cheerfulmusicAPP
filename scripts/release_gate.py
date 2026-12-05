@@ -14,6 +14,7 @@ import subprocess
 import sys
 import uuid
 import zipfile
+import zlib
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -104,6 +105,15 @@ FEATURE_MIGRATION_SHA256 = {
     "V73__summit_creator_certificates.sql": "f9605aa39521593f0e9e41f89691378e029c7e0a6370b1c5b00c85c9e6ac805c",
     "V74__summit_panda_inventory.sql": "df28f2130e6e1d293c523bd9f7eff827d9f932caebb1b1ff584b0da6e9b304e8",
     "V75__stripe_membership_payment.sql": "4dfd6dc161c3975171b7854d3ae3e6c9f2fd74d2cd33449437ed2bb830b288cf",
+    "V80__membership_financial_reconciliation.sql": "4706d505d86a65b17aca9c2bd8f90b09050b7da00e7214b6cde6ab760dcb9d69",
+    "V81__stripe_checkout_requests.sql": "eb472e0dc5ac2c3eb67950fc83cf09b2a2c26a993b2854242f5681f80140947d",
+    "V83__wechat_month_pass_quotes.sql": "91dc696be3b03e004ca1deec0de48bf0fdbba7047d7466a4f31cdb97fc2425ca",
+    "V82__membership_recovery_intents.sql": "ab8cf825d49a205c929fb4c315a00627c229c565db414a42aed353743e2efba5",
+    "V84__annual_membership_credit_windows.sql": "9f26cafeea0362965bf905ba53ad16ae57d0658719e0257b30b47265760ca55b",
+    "V85__stripe_membership_receipt_checks.sql": "29a39b427470223e5ad0a44342917d822a98bc256871c00e5337672f858a8665",
+    "V86__paypal_checkout_cancellation.sql": "040033f5d76c7203fd61e53b04465dd4cfd9cbbb2494282fc8eca7b93f2a63f6",
+    "V87__wechat_h5_payments.sql": "8be6edbda5e3531173b28b11352d079c515d546d1dbe3ba4db4963196832228e",
+    "V79__membership_recovery.sql": "c399e22686bbdb62615dba99a46ce986c01e1a236073b52c45e5492d464d5440",
     "V78__paypal_direct_memberships.sql": "5f5a0fb6d68ac62dfa58af70b5551eb93c2734cdc0894ff5fc4b1a73d5c3c386",
     "V77__membership_checkout_payment_method.sql": "898e29cc67dc75c6c452a40fadc69a844efdc7cf91f8f8a2098c3eb5b86c6328",
     "V76__stripe_membership_upgrades.sql": "cefed2ea5e33607c5158f0e2d02ed4a0f6e45fdeeeb997ac744fbf8e6aa94201",
@@ -278,6 +288,15 @@ def verify_migration_set(normalized):
         ("V76__stripe_membership_upgrades.sql", "stripeMembershipUpgradeVersion"),
         ("V77__membership_checkout_payment_method.sql", "membershipPaymentMethodVersion"),
         ("V78__paypal_direct_memberships.sql", "paypalMembershipVersion"),
+        ("V79__membership_recovery.sql", "membershipRecoveryVersion"),
+        ("V80__membership_financial_reconciliation.sql", "membershipFinancialReconciliationVersion"),
+        ("V81__stripe_checkout_requests.sql", "stripeCheckoutRequestVersion"),
+        ("V82__membership_recovery_intents.sql", "membershipRecoveryIntentVersion"),
+        ("V83__wechat_month_pass_quotes.sql", "wechatMonthPassVersion"),
+        ("V84__annual_membership_credit_windows.sql", "annualMembershipCreditVersion"),
+        ("V85__stripe_membership_receipt_checks.sql", "stripeMembershipReceiptCheckVersion"),
+        ("V86__paypal_checkout_cancellation.sql", "paypalCheckoutCancellationVersion"),
+        ("V87__wechat_h5_payments.sql", "wechatH5PaymentVersion"),
     ):
         if name not in normalized:
             break
@@ -484,6 +503,55 @@ def verify_contract(jar, contract_path, trusted_sha, expected_source):
     if not HEX40.fullmatch(contract.get("frontendSourceTree", "")):
         raise GateError("Frontend source provenance missing")
     return contract
+
+
+def us_release_history(jar, artifact, *, first_version=78):
+    """Return the US Flyway rows from the verified package, up to its actual last migration."""
+    versions = artifact['migrationContract']
+    if versions.get('paypalCheckoutCancellationVersion') == '86' and versions.get('stripeMembershipReceiptCheckVersion') == '85':
+        last = 87 if versions.get('wechatH5PaymentVersion') == '87' else 86
+    elif 'stripeMembershipReceiptCheckVersion' not in versions and 'paypalCheckoutCancellationVersion' not in versions:
+        last = 84
+    else:
+        raise GateError('Unsupported US migration target')
+    numbers = sorted(int(name.split('__')[0][1:]) for name in artifact['migrations'])
+    if (versions.get('annualMembershipCreditVersion') != '84' or numbers != list(range(1, last + 1))
+            or first_version not in (1, 78)):
+        raise GateError('Expected the complete canonical US migration chain')
+    with zipfile.ZipFile(jar) as outer:
+        libraries = [name for name in outer.namelist() if name.startswith('BOOT-INF/lib/qf-infrastructure-') and name.endswith('.jar')]
+        if len(libraries) != 1:
+            raise GateError('Expected one packaged infrastructure module')
+        with zipfile.ZipFile(io.BytesIO(outer.read(libraries[0]))) as library:
+            result = []
+            for version in range(first_version, last + 1):
+                matches = [name for name in artifact['migrations'] if name.startswith(f'V{version}__')]
+                if len(matches) != 1:
+                    raise GateError(f'Expected one packaged V{version} migration')
+                name = matches[0]
+                data = library.read('db/migration/' + name)
+                if sha(data) != artifact['migrations'][name]:
+                    raise GateError(f'Packaged V{version} migration differs from the verified artifact')
+                # Flyway 12.4.0 hashes UTF-8 lines without line terminators or the initial BOM.
+                text = data.decode('utf-8-sig').replace('\r', '').replace('\n', '')
+                crc = zlib.crc32(text.encode('utf-8'))
+                checksum = crc if crc < 2**31 else crc - 2**32
+                result.append({'version': str(version), 'script': name, 'checksum': checksum, 'type': 'SQL', 'success': True})
+    return result
+
+
+def us_v84_history(jar, artifact):
+    """The historical transition builder must never produce a V84 guard for a later package."""
+    rows = us_release_history(jar, artifact)
+    if rows[-1]['version'] != '84':
+        raise GateError('The historical guard builder requires a V84 package')
+    return rows
+
+
+def us_history_digest(rows):
+    lines = (f"{r['version']}\t{r['script']}\t{r['checksum']}\t{r['type']}\t{int(r['success'])}\n" for r in rows)
+    return sha(''.join(lines).encode('utf-8'))
+
 
 def check_startup(workspace, manifest_path, jar):
     """Local files only. This does NOT grant permission to connect to production."""

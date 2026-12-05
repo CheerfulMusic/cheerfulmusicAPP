@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime
 
 from daily_fixtures import cohort
+from release_mutex import window
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -38,16 +39,14 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def merged_commit(source, local, upstream):
-    """Prepare the merge without changing an index or a developer's working files."""
-    base = output("git", "merge-base", local, upstream, cwd=source)
-    if base == local:
-        return upstream
-    if base == upstream:
-        return local
-    tree = output("git", "merge-tree", "--write-tree", local, upstream, cwd=source)
-    return output("git", "commit-tree", tree, "-p", local, "-p", upstream,
-                  "-m", "Merge origin/main for daily release", cwd=source)
+def pulled_remote_main(source):
+    """Fetch once and pin the candidate to the pulled origin/main commit.
+
+    Local commits are never release candidates. Fetch and ref read happen together so
+    the returned SHA is exactly the remote tip observed at pull time.
+    """
+    output("git", "fetch", "--all", "--prune", cwd=source)
+    return output("git", "rev-parse", "refs/remotes/origin/main^{commit}", cwd=source)
 
 
 def check_main(source, expected):
@@ -61,20 +60,13 @@ def remote_head(source):
     return line.split()[0]
 
 
-def sync_and_push(source, local, upstream, candidate):
-    check_main(source, local)
-    if remote_head(source) != upstream:
-        raise RuntimeError("Remote main moved during verification; retry the merge and tests")
-    if local != candidate:
-        output("git", "-c", "merge.autoStash=false", "merge", "--ff-only", "--no-autostash",
-               candidate, cwd=source)
-    check_main(source, candidate)
-    if upstream != candidate:
-        # Ordinary non-force push also rejects a concurrent divergent update.
-        output("git", "push", "origin", candidate + ":refs/heads/main", cwd=source)
-    if remote_head(source) != candidate:
-        raise RuntimeError("Remote main does not match the verified candidate")
-    print("Synchronized local and remote main:", candidate, flush=True)
+def verify_remote(source, candidate, phase):
+    """Stop if origin/main moved after the candidate was pinned and verified."""
+    live = remote_head(source)
+    if live != candidate:
+        raise RuntimeError(
+            f"Remote main moved {phase} (now {live}, verified {candidate}); "
+            "retry with the new candidate")
 
 
 def checkout_candidate(source, repo, candidate):
@@ -109,9 +101,8 @@ def main(args):
         count = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
         os.environ.update({f"GIT_CONFIG_KEY_{count}": "http.https://github.com.proxy",
                            f"GIT_CONFIG_VALUE_{count}": proxy.stdout.strip(), "GIT_CONFIG_COUNT": str(count+1)})
-    output("git", "fetch", "--all", "--prune", cwd=source)
-    upstream = output("git", "rev-parse", "refs/remotes/origin/main^{commit}", cwd=source)
-    candidate = merged_commit(source, local, upstream)
+    upstream = pulled_remote_main(source)
+    candidate = upstream
     old, live, checksum = remote(helper, """
 cd /opt/qingfeng-music/current
 pwd -P
@@ -124,9 +115,7 @@ sha256sum app.jar | cut -d' ' -f1
             and re.fullmatch("[a-f0-9]{64}", checksum)):
         raise ValueError("Invalid production baseline")
     print(f"Shenzhen live={live} local={local} origin/main={upstream} candidate={candidate}", flush=True)
-    if candidate == live == upstream and not args.verify_current:
-        if args.publish and local != candidate:
-            sync_and_push(source, local, upstream, candidate)
+    if candidate == live and not args.verify_current:
         print("Already current")
         return
     output("git", "merge-base", "--is-ancestor", live, candidate, cwd=source)
@@ -172,7 +161,6 @@ sha256sum app.jar | cut -d' ' -f1
         print("Build verified",flush=True)
         if not args.publish:
             return
-        sync_and_push(source, local, upstream, candidate)
         if live == candidate:
             return
         tag = "daily-"+candidate[:12]+"-"+uuid.uuid4().hex[:8]
@@ -182,29 +170,33 @@ sha256sum app.jar | cut -d' ' -f1
         planfile.write_text(json.dumps(plan))
         bundle = Path(temp)/"bundle.tgz"
         with tarfile.open(bundle,"w:gz",compresslevel=1) as tar:
-            for path in [jar,contract,package/"source-commit.txt",planfile,SCRIPTS/"daily-server-release.py"]:
+            for path in [jar,contract,package/"source-commit.txt",planfile,
+                         repo/"scripts/daily-server-release.py"]:
                 tar.add(path,arcname=path.name)
-        workbench = Path(os.environ["LOCALAPPDATA"])/"Programs/workbench/workbench.exe"
-        output(workbench,"upload",bundle,dest,"-i",INSTANCE,"-r","cn-shenzhen","-o","json")
-        if remote_head(source) != candidate:
-            raise RuntimeError("Remote main changed after upload; leaving production untouched")
-        remote(helper, f"""umask 077
+        def upload_candidate():
+            verify_remote(source, candidate, "before upload")
+            workbench = Path(os.environ["LOCALAPPDATA"])/"Programs/workbench/workbench.exe"
+            output(workbench,"upload",bundle,dest,"-i",INSTANCE,"-r","cn-shenzhen","-o","json")
+            verify_remote(source, candidate, "after upload; leaving production untouched")
+        with window(source, candidate, "shenzhen-daily", prepare=upload_candidate):
+            remote(helper, f"""set -eu
+umask 077
 echo '{digest(bundle)}  {dest}' | sha256sum -c -
 mkdir -m 700 {stage}
 tar -xzf {dest} -C {stage}
 rm -f {dest}
 systemd-run --unit=qf-{tag} --property=UMask=0077 /usr/bin/python3.11 {stage}/daily-server-release.py
 """)
-        for _ in range(150):
-            receipt = remote(helper, f"if test -f {stage}/result.json; then cat {stage}/result.json; else echo '{{}}'; fi")
-            state = json.loads(receipt).get("state")
-            if state == "COMPLETE":
-                print(receipt)
-                return
-            if state in ("PRECHECK_FAILED","ROLLED_BACK","ROLLBACK_FAILED"):
-                raise RuntimeError(receipt)
-            time.sleep(8)
-        raise RuntimeError(f"Check server receipt {stage}/result.json")
+            for _ in range(150):
+                receipt = remote(helper, f"if test -f {stage}/result.json; then cat {stage}/result.json; else echo '{{}}'; fi")
+                state = json.loads(receipt).get("state")
+                if state == "COMPLETE":
+                    print(receipt)
+                    return
+                if state in ("PRECHECK_FAILED","ROLLED_BACK","ROLLBACK_FAILED"):
+                    raise RuntimeError(receipt)
+                time.sleep(8)
+            raise RuntimeError(f"Check server receipt {stage}/result.json")
 
 
 if __name__ == "__main__":

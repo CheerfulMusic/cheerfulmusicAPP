@@ -50,6 +50,10 @@ export function editorialPublicationReporter(surface: 'home' | 'discover' | 'sum
     try {
       if (audience === 'invited') {
         const status = await readInviteStatus()
+        if (!status.enabled) {
+          send({ status: 'unavailable' })
+          return
+        }
         if (!status.admitted) {
           send({ status: 'invite-required' })
           return

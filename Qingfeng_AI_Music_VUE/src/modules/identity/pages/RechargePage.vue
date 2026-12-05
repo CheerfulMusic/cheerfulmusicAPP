@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import MonthlyMembership from './MonthlyMembership.vue'
+import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
+import { usePaymentRefresh } from '../model/payment-refresh'
+import { returnedWeChatOrderId } from '../model/wechat-h5'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { locale } from '../../../shared/i18n'
 import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
@@ -19,10 +22,14 @@ const emit = defineEmits<{ login: []; orders: [] }>()
 const en = computed(() => locale.value === 'en')
 const signedIn = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const returnParams = new URLSearchParams(window.location.search)
-const creditPaymentReturn = ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
+let wechatReturnId = returnedWeChatOrderId(returnParams)
+let wechatReturnOwner: string | undefined
+const wechatReturnNotice = ref('')
+const creditPaymentReturn = !returnParams.has('membership') && ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
 const activeView = ref<'membership' | 'credits'>(creditPaymentReturn ? 'credits' : 'membership')
 const membershipState = ref<{ planLabel: string; paidUntil?: string; status?: string; canUpgrade?: boolean }>()
 const monthlyMembership = ref<InstanceType<typeof MonthlyMembership>>()
+const wechatDialog = ref<InstanceType<typeof WeChatQuoteDialog>>()
 const displayName = computed(() => logtoState.value.name || accountState.value.name || (en.value ? 'Music creator' : '音乐创作者'))
 const avatarInitial = computed(() => [...displayName.value.trim()].slice(0, 2).join(''))
 const membershipLabel = computed(() => !membershipState.value ? (en.value ? 'Membership status unconfirmed' : '会员状态待确认')
@@ -142,7 +149,7 @@ function methodName(id: PaymentChoice) {
 function methodDescription(id: PaymentChoice) {
   if (id === 'paypal') return en.value ? 'Pay securely with your PayPal account' : '使用 PayPal 账户安全支付'
   if (id === 'apple_pay') return appleGuide.value.title
-  if (id === 'wechat_pay') return en.value ? 'Scan or authorize in WeChat. The displayed currency is the order currency.' : '在微信扫码或授权付款，以下价格为实际订单币种报价。'
+  if (id === 'wechat_pay') return memberPackMode.value ? (en.value ? 'Priced in USD. Confirm your CNY total before paying in WeChat.' : '美元统一定价，付款前确认人民币金额，再使用微信支付。') : (en.value ? 'Scan or authorize in WeChat. The displayed currency is the order currency.' : '在微信扫码或授权付款，以下价格为实际订单币种报价。')
   return en.value ? 'Pay with a credit or debit card' : '使用信用卡或借记卡付款'
 }
 function methodStatus(id: PaymentChoice) {
@@ -173,7 +180,7 @@ function methodStatusLabel(id: PaymentChoice) {
 function availabilityMessage(reason?: string) {
   if (selectedStatus.value === 'quote-error') return en.value ? 'The quote for this payment method is temporarily unavailable. Refresh and try again.' : '当前支付方式的报价暂不可用，请刷新后重试。'
   if (selectedStatus.value === 'schema-unavailable') return en.value ? 'Member pack purchases are temporarily unavailable. Prices are shown below.' : '增量包暂未开放购买，可先查看下方价格。'
-  if (selectedStatus.value === 'membership-required') return en.value ? 'Extra credits require an active paid membership period. Gift and trial access do not include top-ups.' : '仅有效月会员的付费周期可加购积分。赠送或试用会员可在开通付费订阅后加购。'
+  if (selectedStatus.value === 'membership-required') return en.value ? 'Extra credits require an active paid membership period. Gift and trial access do not include top-ups.' : '仅有效付费会员可加购积分。赠送或试用会员可在开通付费订阅后加购。'
   if (selectedStatus.value === 'window-closed') return en.value ? 'This payment method’s purchase window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。'
   if (reason === 'METHOD_DISABLED') return en.value ? 'This payment method is awaiting activation.' : '此支付方式待开通，当前可查看报价。'
   if (reason === 'ACCOUNT_COUNTRY_UNSUPPORTED') return en.value ? 'This payment method is not supported for the merchant account location.' : '当前商户账户地区暂不支持此支付方式。'
@@ -182,7 +189,7 @@ function availabilityMessage(reason?: string) {
 }
 async function refreshMembershipBalance() {
   announceCreditsChanged()
-  if (memberPackMode.value) { await refresh(); return }
+  if (memberPackMode.value && !loading.value) { await refresh(); return }
   try {
     const credits = await requestJson<{ enabled: boolean; balance: number }>('app/credits')
     if (credits.enabled) balance.value = credits.balance
@@ -254,13 +261,49 @@ async function refresh() {
       perAudioDownload.value=b.value.perAudioDownload === true
       if(b.value.enabled) balance.value=b.value.balance
     }
-    if(signedIn.value && (memberPackMode.value||paypalAvailable.value||methods.value.some(method => method.enabled))) {
+    let returned: Omit<Order, 'provider'> | undefined
+    if (wechatReturnOwner && wechatReturnOwner !== owner) {
+      wechatReturnId = undefined
+      wechatReturnOwner = undefined
+      wechatReturnNotice.value = ''
+    }
+    const returnedId = wechatReturnId
+    if (signedIn.value && returnedId) {
+      try {
+        const order = await requestJson<Omit<Order, 'provider'>>('app/stripe/orders/' + returnedId)
+        if (run !== refreshRun) return
+        assertOwner(owner)
+        if (order.orderId !== returnedId || order.paymentMethod !== 'wechat_pay') throw new Error('Payment order changed')
+        returned = order
+        wechatReturnOwner = owner!
+        if (!isPendingOrder(order.status)) wechatReturnId = undefined
+        const cleanUrl = new URL(window.location.href)
+        if (returnedWeChatOrderId(cleanUrl.searchParams) === returnedId) {
+          cleanUrl.searchParams.delete('wechat_order')
+          window.history.replaceState(window.history.state, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash)
+          if (order.purchaseKind === 'TOPUP') activeView.value = 'credits'
+        }
+        if (order.status === 'PAID') wechatReturnNotice.value = en.value ? 'WeChat payment confirmed.' : '微信付款已确认。'
+        else if (isPendingOrder(order.status)) wechatReturnNotice.value = en.value ? 'WeChat payment is pending confirmation. Check the original order before paying again.' : '微信付款待确认，请先核对原订单，勿重复付款。'
+        else wechatReturnNotice.value = en.value ? 'The original WeChat order is closed. Check its details in your orders.' : '原微信订单已关闭，可在订单管理中查看详情。'
+      } catch {
+        if (run !== refreshRun) return
+        assertOwner(owner)
+        wechatReturnNotice.value = en.value ? 'Could not verify this WeChat payment. Check the original order.' : '暂时无法核对微信付款，请查看原订单。'
+      }
+    }
+    if(signedIn.value && (returned||memberPackMode.value||paypalAvailable.value||methods.value.some(method => method.enabled))) {
       const endpoints=['app/paypal/orders','app/stripe/orders','app/payments/orders']
       const histories=await Promise.allSettled(endpoints.map(url=>requestJson<{orders:(Omit<Order,'provider'> & {legacyReadOnly?:boolean})[]}>(url)))
       if(run!==refreshRun) return
       assertOwner(owner)
-      let hasUnresolved=false, stripePaid=false
+      const stripePaid = returned?.status === 'PAID'
+      let hasUnresolved = false, otherStripePaid = false
       const unresolvedStripe: Order[] = []
+      if (returned && isPendingOrder(returned.status)) {
+        unresolvedStripe.push({ ...returned, provider: 'stripe' })
+        hasUnresolved = true
+      }
       for(let i=0;i<histories.length;i++) {
         const history=histories[i]
         if(history.status==='rejected'){hasUnresolved=true;continue}
@@ -269,12 +312,13 @@ async function refresh() {
           // A new Stripe order still needs its own authoritative status, regardless of other channels.
           if(endpoints[i]!=='app/stripe/orders' && order.legacyReadOnly===true)continue
           if(endpoints[i]==='app/stripe/orders') {
+            if (returned?.orderId === order.orderId) continue
             try {
               const current=await requestJson<Omit<Order,'provider'>>(`app/stripe/orders/${encodeURIComponent(order.orderId)}`)
               if(run!==refreshRun) return
               assertOwner(owner)
               if(current.orderId!==order.orderId) throw new Error('Payment order changed')
-              if(current.status==='PAID') stripePaid=true
+              if(current.status==='PAID') otherStripePaid=true
               else if(isPendingOrder(current.status)) { hasUnresolved=true; unresolvedStripe.push({...order,...current,provider:'stripe'}) }
             } catch { hasUnresolved=true; unresolvedStripe.push({...order,status:'UNKNOWN',provider:'stripe'}) }
           } else hasUnresolved=true
@@ -283,7 +327,11 @@ async function refresh() {
       assertOwner(owner)
       pendingStripeOrders.value=unresolvedStripe
       blocked.value=hasUnresolved
-      if(stripePaid){announceCreditsChanged();try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}}
+      if(stripePaid || otherStripePaid) announceCreditsChanged()
+      // Credits and membership must be read after reconciliation, regardless of whether
+      // the webhook or the status lookup confirmed payment first.
+      try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}
+      if(run===refreshRun) await monthlyMembership.value?.refresh()
     }
   } catch { if(run===refreshRun){blocked.value=true; pendingStripeOrders.value=[]; balance.value=null; quoteReadFailed.value={paypal:true,stripe:true}} }
   finally {
@@ -341,10 +389,15 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
   busy.value=true; error.value=''; recoveryMessage.value=''
   try {
     const path=`app/stripe/orders/${encodeURIComponent(order.orderId)}`
-    const result=await requestJson<{orderId:string;status?:OrderStatus;checkoutUrl?:string}>(action==='check'?path:`${path}/${action}`,action==='check'?'GET':'POST',undefined,30000)
+    const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(action==='check'?path:`${path}/${action}`,action==='check'?'GET':'POST',undefined,30000)
     assertOwner(owner)
     if (result.orderId!==order.orderId) throw new Error('Payment order changed')
     const terminal=result.status==='PAID' || result.status==='CANCELLED' || result.status==='FAILED'
+    if (action==='resume' && (result.wechatQrData || result.wechatH5Url) && !terminal) {
+      if (result.wechatH5Url) rememberOrder(owner, order.orderId, 'stripe')
+      await wechatDialog.value?.showPayment(result)
+      return
+    }
     if (action==='resume' && result.checkoutUrl && !terminal) {
       const url=trustedCheckoutUrl(result.checkoutUrl,'stripe')
       rememberOrder(owner,order.orderId,'stripe')
@@ -373,6 +426,10 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
 }
 async function checkout() {
   if(loading.value || busy.value || (provider.value==='paypal' && paypalPreparing.value) || !available.value || !purchase.value || blocked.value || !signedIn.value) return
+  if(paymentChoice.value==='wechat_pay' && memberPackMode.value) {
+    await wechatDialog.value?.open({kind:'TOPUP',packageId:purchase.value.id,periodRef:topupPeriod.value?.reference})
+    return
+  }
   busy.value=true; error.value=''; recoveryMessage.value=''
   try {
     const owner=currentCreatorId(), pack=purchase.value
@@ -423,12 +480,17 @@ async function checkout() {
   finally { busy.value=false }
 }
 function restoredPage(event: PageTransitionEvent) { if(event.persisted && !busy.value && !loading.value) void refresh() }
+usePaymentRefresh({ enabled: () => signedIn.value, busy: () => busy.value || loading.value || !!monthlyMembership.value?.isBusy,
+  pending: () => blocked.value || ['open','creating','processing','incomplete'].includes(membershipState.value?.status ?? ''),
+  refresh: () => refresh(),
+})
 onMounted(() => { quoteTimer=setInterval(() => {quoteNow.value=Date.now()},1000); window.addEventListener('pageshow',restoredPage); void refresh() })
 onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)clearInterval(quoteTimer); window.removeEventListener('pageshow',restoredPage) })
 </script>
 <template>
   <div class="recharge">
-    <div class="recharge-banner"><span>{{ en ? 'Create with music' : '创作灵感季' }}</span><p>{{ en ? 'A song for every inspiration' : '为每一个灵感，留一首歌' }}</p><NavIcon name="music" /></div>
+    <WeChatQuoteDialog ref="wechatDialog" @refresh="refresh" />
+    <p v-if="wechatReturnNotice" class="recovery-message" role="status">{{ wechatReturnNotice }}</p>
     <div class="recharge-account">
       <div class="creator-identity">
         <span class="creator-avatar" aria-hidden="true">{{ signedIn ? avatarInitial : '♪' }}</span>
@@ -446,17 +508,17 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
       <h1>{{ activeView === 'membership' ? (en ? 'Find your creative rhythm' : '选择适合你的创作节奏') : (en ? 'More credits for your next idea' : '为本期创作，加一点灵感') }}</h1>
       <p>{{ activeView === 'membership' ? (en ? 'From your first song to your next collection' : '从第一首歌，到持续创作') : (memberPackMode ? (en ? 'One-time credit purchases for your current paid period' : '按需加购，积分在当前付费周期内有效') : (en ? 'Choose the credits you need for your music' : '选择适合你的创作积分套餐')) }}</p>
       <div class="recharge-tabs" role="group" :aria-label="en ? 'Membership and credits' : '会员与积分'">
-        <button type="button" :aria-pressed="activeView === 'membership'" @click="activeView = 'membership'">{{ en ? 'Monthly membership' : '会员订阅' }}</button>
+        <button type="button" :aria-pressed="activeView === 'membership'" @click="activeView = 'membership'">{{ en ? 'Membership' : '会员订阅' }}</button>
         <button type="button" :aria-pressed="activeView === 'credits'" @click="activeView = 'credits'">{{ en ? 'Extra credits' : '积分加购' }}</button>
       </div>
     </div>
     <section v-show="activeView === 'membership'" class="subscription-view">
-      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Monthly subscription · billed in USD' : '连续包月 · 美元结算' }}</p>
+      <p class="billing-cycle"><NavIcon name="repeat" />{{ en ? 'Membership · USD pricing · applicable taxes included' : '会员订阅 · 美元定价 · 已含适用税费' }}</p>
       <MonthlyMembership v-if="signedIn" ref="monthlyMembership" :key="currentCreatorId() ?? undefined" :download-cost="downloadCost" @state="membershipState = $event" @paid="refreshMembershipBalance" />
       <div v-else class="membership-signin">
         <NavIcon name="music" />
         <h2>{{ en ? 'Your next song starts here' : '让下一个灵感，成为一首歌' }}</h2>
-        <p>{{ en ? 'Sign in to choose a monthly plan and manage your membership.' : '登录后即可查看会员方案，管理订阅与创作积分。' }}</p>
+        <p>{{ en ? 'Sign in to choose a plan and manage your membership.' : '登录后即可查看会员方案，管理订阅与创作积分。' }}</p>
         <button v-if="props.embedded" type="button" class="pay-button" @click="emit('login')">{{ en ? 'Sign in to view plans' : '登录查看会员方案' }}</button>
         <RouterLink v-else class="pay-button" to="/account">{{ en ? 'Sign in to view plans' : '登录查看会员方案' }}</RouterLink>
       </div>
@@ -472,7 +534,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
           {{ en ? `Credits expire on ${periodDate} with your current paid period. Unused credits do not roll over. This is a one-time purchase.` : `增量包仅在本期有效，未使用积分将于 ${periodDate} 清零。增量包为单次付款，不会自动续购。` }}
           <span v-if="!topupPeriod.canBuy || !(quoteNow < Date.parse(topupPeriod.salesUntil))">{{ en ? 'This checkout window has closed. Refresh after renewal.' : '此支付方式的本期购买时间已结束，续订后可刷新加购。' }}</span>
         </template>
-        <template v-else>{{ en ? 'You can buy extra credits during a paid subscription period. Gift and trial access do not include top-ups.' : '仅有效月会员的付费周期可加购积分。赠送或试用会员可在开通付费订阅后加购。' }}</template>
+        <template v-else>{{ availabilityMessage() }}</template>
       </p>
       <div class="recharge-body">
         <div class="main-column">
@@ -536,8 +598,10 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
             <p v-if="selectedStatus === 'membership-required'">{{ en ? 'An active paid subscription is required to purchase extra credits.' : '增量包仅限有效付费订阅会员购买，请先开通会员。' }}</p>
             <button v-if="selectedStatus === 'membership-required'" type="button" class="subscribe-from-pack" @click="activeView = 'membership'">{{ en ? 'View memberships' : '去订阅' }}</button>
           </div>
-          <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ currency }}</strong></div>
-          <div class="summary-total"><span>{{ en?'Total':'合计' }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
+          <div class="summary-line"><span>{{ en?'Credit pack':'积分套餐' }}</span><strong>{{ purchase?.credits ?? '—' }} {{ en?'credits':'积分' }}</strong></div><div class="summary-line"><span>{{ en?'Payment method':'支付方式' }}</span><strong>{{ paymentChoice==='paypal'?'PayPal':methodName(paymentChoice) }}</strong></div><div class="summary-line"><span>{{ en?'Currency':'支付币种' }}</span><strong>{{ paymentChoice==='wechat_pay' && memberPackMode ? 'CNY' : currency }}</strong></div>
+          <div class="summary-total"><span>{{ paymentChoice==='wechat_pay' && memberPackMode ? (en?'Catalog price (USD)':'商品美元价格') : (en?'Total due (tax included)':'实付金额（含税）') }}</span><strong>{{ purchase ? symbol + purchase.amount : '—' }}</strong></div>
+          <p v-if="paymentChoice==='wechat_pay' && memberPackMode" class="explain" data-testid="inclusive-price-notice">{{ en ? 'Priced in USD. Your fixed CNY payment total and exchange rate are shown for confirmation before checkout.' : '美元统一定价，下一步会显示汇率和本订单固定的人民币实付金额，确认后再付款。' }}</p>
+          <p v-else class="explain" data-testid="inclusive-price-notice">{{ en ? 'The displayed price is your total payment, including applicable taxes. We cover payment processing fees.' : '页面标价即实付总额，已含适用税费，支付渠道手续费由我们承担。' }}</p><p class="explain">{{ en?'Credits are added after payment is confirmed.':'付款确认后，积分将添加到你的账号。' }}</p>
           <section v-if="paymentChoice==='apple_pay'" class="apple-guidance" data-testid="apple-pay-compatibility" role="note" :aria-label="en?'Apple Pay instructions':'Apple Pay 付款说明'">
             <h3>{{ appleGuide.title }}</h3><p>{{ appleGuide.detail }}</p>
             <p v-if="appleGuide.scan" class="apple-region">{{ en?'This cross-device flow is unavailable in China mainland. Choose another available payment method there.':'中国大陆不支持此跨设备扫码流程，请选择其他已开通的支付方式。' }}</p>
@@ -598,22 +662,6 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
   font-family: var(--font-sans, "Microsoft YaHei", "PingFang SC", sans-serif);
 }
 .recharge h1, .recharge h2, .recharge h3 { font-family: inherit; }
-.recharge-banner {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  min-height: 62px;
-  padding: 13px 28px;
-  overflow: hidden;
-  border-radius: 12px;
-  background: linear-gradient(110deg, #fa886d 0%, #ef726a 48%, #f8af9b 100%);
-  color: #fff;
-}
-.recharge-banner::after { content: ''; position: absolute; right: -40px; top: 10px; width: 350px; height: 120px; border: 1px solid #ffffff35; border-radius: 50%; transform: rotate(-14deg); }
-.recharge-banner > span { z-index: 1; flex: none; padding: 4px 16px; border-radius: 22px; background: #fff; color: #cd483c; font-size: 13px; font-weight: 700; }
-.recharge-banner p { z-index: 1; margin: 0; padding-left: 24px; border-left: 1px solid #ffffff90; color: #fff; font-size: 19px; font-weight: 650; line-height: 1.4; }
-.recharge-banner > svg { width: 35px; height: 35px; margin-left: auto; opacity: .8; flex: none; }
 .recharge-account { display: flex; align-items: center; flex-wrap: wrap; gap: 18px 26px; padding: 22px 6px; border-bottom: 1px solid #eee7e5; }
 .creator-identity { display: flex; align-items: center; gap: 13px; min-width: 0; }
 .creator-avatar { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: #ef8b78; color: #fff; font-size: 16px; }
@@ -718,10 +766,6 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 }
 @media (max-width: 600px) {
   .recharge { margin: 12px 0 30px; padding: 14px; border-radius: 18px; }
-  .recharge-banner { gap: 12px; padding: 14px; min-height: 58px; }
-  .recharge-banner > span { font-size: 10px; padding: 4px 10px; }
-  .recharge-banner p { padding-left: 12px; font-size: 12px; }
-  .recharge-banner > svg { display: none; }
   .recharge-account { padding: 18px 0; }
   .creator-identity { gap: 9px; }
   .creator-avatar { width: 36px; height: 36px; font-size: 13px; }

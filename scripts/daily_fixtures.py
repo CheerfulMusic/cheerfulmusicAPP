@@ -2,9 +2,11 @@
 import configparser
 from contextlib import ExitStack, contextmanager
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import time
 
 import pymysql
@@ -19,16 +21,26 @@ def cohort(cache, mysql):
         for role, port in (("financial", 23316), ("compatibility", 57346)):
             data = base / "instances" / revision / role
             data.mkdir(parents=True)
-            command = [str(mysql), "--no-defaults", "--console", "--datadir=" + str(data)]
-            subprocess.run(command + ["--initialize-insecure"], check=True, timeout=180)
+            command = [str(mysql), "--no-defaults", "--datadir=" + str(data)]
+            if os.name == "nt":
+                command.append("--console")
+            if sys.platform == "darwin":
+                command.append("--lower-case-table-names=2")
+            subprocess.run(command + ["--initialize-insecure"], cwd=data, check=True, timeout=180)
             config = configparser.ConfigParser()
             config.read(data / "auto.cnf")
             uuid = config["auto"]["server-uuid"]
             instances[role] = {"uuid": uuid, "datadir": str(data)}
-            flags = ["--no-monitor", "--bind-address=127.0.0.1", f"--port={port}", "--mysqlx=OFF",
+            flags = ["--bind-address=127.0.0.1", f"--port={port}", "--mysqlx=OFF",
                      "--skip-log-bin", "--innodb-buffer-pool-size=96M"]
+            if os.name == "nt":
+                flags.append("--no-monitor")
+            else:
+                tmp = data.parent / (role + "-tmp")
+                tmp.mkdir()
+                flags.extend(["--socket=fixture.sock", "--tmpdir=" + str(tmp)])
             log = stack.enter_context((data.parent / (role + ".log")).open("wb"))
-            proc = subprocess.Popen(command + flags, stdout=log, stderr=log)
+            proc = subprocess.Popen(command + flags, cwd=data, stdout=log, stderr=log)
             def stop(process=proc):
                 if process.poll() is None:
                     process.terminate()

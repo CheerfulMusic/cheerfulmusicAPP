@@ -175,6 +175,41 @@ public final class StripeCheckoutGateway {
         return post("/checkout/sessions",fields,"membership-checkout:" + attempt);
     }
 
+    Map<String,String> membershipRequest(String attempt,String price,long expiresAt,String method) {
+        String page=URI.create(returnUrl(true).replace("{CHECKOUT_SESSION_ID}","session")).resolve("/recharge").toString();
+        var fields=new LinkedHashMap<String,String>();
+        fields.put("mode","subscription");fields.put("payment_method_types[0]","card");
+        fields.put("line_items[0][price]",price);fields.put("line_items[0][quantity]","1");
+        fields.put("client_reference_id",attempt);fields.put("expires_at",Long.toString(expiresAt));
+        fields.put("metadata[qf_membership]",attempt);fields.put("subscription_data[metadata][qf_membership]",attempt);
+        fields.put("success_url",page+"?membership=return");fields.put("cancel_url",page+"?membership=cancel");
+        if(!"card".equals(method))fields.put("metadata[qf_payment_method]",method);
+        fields.put("automatic_tax[enabled]","true");fields.put("adaptive_pricing[enabled]","false");
+        fields.put("billing_address_collection","required");fields.put("metadata[qf_tax_policy]",MembershipPricing.POLICY);
+        fields.put("subscription_data[metadata][qf_tax_policy]",MembershipPricing.POLICY);
+        return fields;
+    }
+
+    Map<String,String> packRequest(String id,String title,BigDecimal amount,String currency,String method,String period,long deadline) {
+        var fields=sessionFields(id,title,amount,currency,method);
+        fields.put("expires_at",Long.toString(deadline));fields.put("metadata[member_pack_period]",period);
+        fields.put("payment_intent_data[metadata][member_pack_period]",period);
+        fields.put("success_url",returnUrl(true));fields.put("cancel_url",returnUrl(false));
+        fields.put("adaptive_pricing[enabled]","false");fields.put("line_items[0][price_data][tax_behavior]","inclusive");
+        fields.put("metadata[qf_tax_policy]",MembershipPricing.POLICY);
+        return fields;
+    }
+
+    JsonNode frozenCheckout(String kind,String reference,Map<String,String> fields) {
+        boolean membership=StripeCheckoutRequests.MEMBERSHIP.equals(kind);
+        if(!(membership||StripeCheckoutRequests.PACK.equals(kind)) || fields==null
+            || !reference.equals(fields.get("client_reference_id"))
+            || !(membership?"subscription":"payment").equals(fields.get("mode")))
+            throw new IllegalArgumentException("Invalid frozen checkout identity");
+        verifyNewPurchase(fields.get("payment_method_types[0]"),membership?"USD":fields.get("line_items[0][price_data][currency]").toUpperCase(java.util.Locale.ROOT));
+        return post("/checkout/sessions",fields,(membership?"membership-checkout:":"checkout-session:")+reference);
+    }
+
     JsonNode subscription(String id) {
         verifyAccount();
         return get("/subscriptions/" + safeId(id), null);
@@ -183,6 +218,13 @@ public final class StripeCheckoutGateway {
     JsonNode stopRenewal(String id) {
         verifyAccount();
         return post("/subscriptions/" + safeId(id), Map.of("cancel_at_period_end", "true"), "membership-stop:" + id);
+    }
+
+    JsonNode finishRefundedCancellation(String id) {
+        verifyAccount();
+        String path="/subscriptions/"+safeId(id);
+        if(localTransport!=null)return localTransport.send("DELETE",path,Map.of("invoice_now","false","prorate","false"));
+        return send("DELETE",path,"invoice_now=false&prorate=false",null);
     }
 
     JsonNode previewMembershipUpgrade(String subscription, String item, String price, long start, String request) {
@@ -206,6 +248,20 @@ public final class StripeCheckoutGateway {
         verifyAccount();
         return get("/invoices", "limit=10&status=paid&subscription=" + safeId(subscription)
                 + (after == null ? "" : "&starting_after=" + safeId(after)));
+    }
+    JsonNode membershipOpenInvoices(String subscription,String after) {
+        verifyAccount();
+        return get("/invoices","limit=10&status=open&subscription="+safeId(subscription)+(after==null?"":"&starting_after="+safeId(after)));
+    }
+
+    JsonNode membershipUpgradeInvoices(String subscription,long since,String after) {
+        verifyAccount();
+        return get("/invoices","limit=100&subscription="+safeId(subscription)+"&created%5Bgte%5D="+since
+            +(after==null?"":"&starting_after="+safeId(after)));
+    }
+    JsonNode voidMembershipInvoice(String invoice) {
+        verifyAccount();
+        return post("/invoices/"+safeId(invoice)+"/void",Map.of(),"membership-upgrade-void:"+invoice);
     }
 
     JsonNode paidMembershipPayments(String id) {
@@ -236,6 +292,15 @@ public final class StripeCheckoutGateway {
     JsonNode cancelWeChatQr(String id) {
         verifyAccount();
         return post("/payment_intents/" + safeId(id) + "/cancel", Map.of(), "distribution-qr-cancel:" + id);
+    }
+
+    JsonNode createRechargeWeChatQr(String reference,Map<String,String> snapshot) {
+        verifyNewPurchase("wechat_pay", snapshot.get("currency").toUpperCase(java.util.Locale.ROOT));
+        var fields=new LinkedHashMap<>(snapshot);
+        // These two fields identify the durable local request and its display deadline, not Stripe parameters.
+        if(!reference.equals(fields.remove("client_reference_id")))throw new IllegalStateException("Wallet snapshot identity mismatch");
+        fields.remove("qr_deadline");
+        return post("/payment_intents",fields,"recharge-wechat-qr:"+reference);
     }
 
     JsonNode createDistributionSession(String orderId, long amountMinor, String currency) {
@@ -407,16 +472,21 @@ public final class StripeCheckoutGateway {
             if (idempotencyKey != null) request.header("Idempotency-Key", idempotencyKey);
             if (form == null) request.GET();
             else request.header("Content-Type", "application/x-www-form-urlencoded")
-                .POST(HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8));
+                .method(method,HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8));
             HttpResponse<String> response = http.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new StripeRemoteException(response.statusCode());
             return json.readTree(response.body());
         } catch (StripeRemoteException e) {
             throw e;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new StripeRemoteException(0);
+        } catch (java.io.IOException offline) {
+            throw new StripeRemoteException(0);
         } catch (Exception e) {
             // Do not log headers, request body, provider response or exception message (may contain user data).
-            throw new StripeRemoteException(0);
+            throw new StripeRemoteException(-1);
         }
     }
 

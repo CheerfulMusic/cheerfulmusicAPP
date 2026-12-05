@@ -2,6 +2,7 @@ package com.qingfeng.music.infrastructure.persistence.credits;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -11,10 +12,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** Internal entry points for verified payments. All mutations run under the ledger's owner lock. */
 public final class MembershipCreditPeriods {
     public enum Supplement { TOPUP, UPGRADE }
+    private static final int MONTHS_PER_YEAR = 12;
 
     /** priceMinor is the verified payment total, including any tax; the checkout retains the base plan price. */
     public record Period(String invoice, String subscription, String plan, Instant start, Instant end,
                          long credits, long priceMinor, String currency) {
+        public static final String ANNUAL_SUFFIX = "-annual";
+
         public Period {
             checkKey(invoice, 120);
             checkKey(subscription, 120);
@@ -23,6 +27,8 @@ public final class MembershipCreditPeriods {
                     || !start.isBefore(end) || start.getNano() % 1000 != 0 || end.getNano() % 1000 != 0)
                 throw new IllegalArgumentException("Invalid paid membership period");
         }
+
+        public boolean annual() { return plan.endsWith(ANNUAL_SUFFIX); }
     }
 
     private static final RowMapper<Period> PERIOD = (rs, n) -> new Period(rs.getString("invoice_ref"),
@@ -55,12 +61,14 @@ public final class MembershipCreditPeriods {
 
     public MembershipPaymentFunding funding() { return funding; }
 
-    /** The existing calendar exclusion also applies to periods whose funds were later withdrawn. */
+    public boolean annualInstalled() { return ledger.creditWindowsInstalled; }
+
+    /** Fully refunded periods retain their receipts and expiry but no longer reserve a new purchase. */
     public Optional<Instant> nextNonOverlappingStart(String owner) {
-        var end = db.queryForObject("""
-            SELECT MAX(ends_at) FROM membership_period WHERE owner_id=? AND ends_at>CURRENT_TIMESTAMP(6)
-            """, Timestamp.class, owner);
-        return Optional.ofNullable(end).map(Timestamp::toInstant);
+        return db.query("""
+            SELECT p.ends_at FROM membership_period p WHERE p.owner_id=? AND p.ends_at>CURRENT_TIMESTAMP(6)
+            """ + funding.calendarPeriodFilter(readLock) + " ORDER BY p.ends_at DESC LIMIT 1" + readLock,
+            (row,n)->row.getTimestamp("ends_at").toInstant(),owner).stream().findFirst();
     }
 
     public boolean customPacksInstalled() { return ledger.packCarry.installed(); }
@@ -82,16 +90,29 @@ public final class MembershipCreditPeriods {
             var start = Timestamp.from(period.start());
             var end = Timestamp.from(period.end());
             if (!db.queryForList("""
-                SELECT invoice_ref FROM membership_period WHERE owner_id=? AND starts_at<? AND ends_at>?
-                """ + readLock, owner, end, start).isEmpty()) throw new IllegalStateException("Overlapping membership period");
+                SELECT p.invoice_ref FROM membership_period p WHERE p.owner_id=? AND p.starts_at<? AND p.ends_at>?
+                """ + funding.calendarPeriodFilter(readLock) + readLock, owner, end, start).isEmpty()) throw new IllegalStateException("Overlapping membership period");
             db.update("""
                 INSERT INTO membership_period(invoice_ref,owner_id,subscription_ref,plan_code,starts_at,ends_at,
                                               monthly_credits,price_minor,currency)
                 VALUES(?,?,?,?,?,?,?,?,?)
                 """, period.invoice(), owner, period.subscription(), period.plan(), start, end, period.credits(),
                 period.priceMinor(), period.currency());
-            grant(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits());
+            if (period.annual()) grantAnnualCredits(owner, period);
+            else grant(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits());
         });
+    }
+
+    private void grantAnnualCredits(String owner, Period period) {
+        var anchor = period.start().atOffset(ZoneOffset.UTC);
+        if (!annualInstalled() || !anchor.plusMonths(MONTHS_PER_YEAR - 1).toInstant().isBefore(period.end()))
+            throw new IllegalStateException("Annual membership credit windows are unavailable or invalid");
+        for (int month = 0; month < MONTHS_PER_YEAR; month++) {
+            Instant from = anchor.plusMonths(month).toInstant();
+            Instant until = month + 1 == MONTHS_PER_YEAR ? period.end() : anchor.plusMonths(month + 1).toInstant();
+            String reference = "member:invoice:" + period.invoice() + ":" + month;
+            ledger.insertPeriodCredit(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits(), reference, from, until);
+        }
     }
 
     public void supplement(String owner, String invoice, Supplement kind, String order, long amount) {
@@ -121,15 +142,21 @@ public final class MembershipCreditPeriods {
 
     public void setStripePaymentUnfunded(String owner, String invoice, boolean unfunded) {
         ledger.write(owner, () -> {
-            String reference = "member:invoice:" + invoice;
-            String status = db.queryForObject("""
-                SELECT status FROM p0_credit_batch WHERE reference=? AND owner_id=?
-                  AND membership_period_ref=? AND source_type='MONTHLY' FOR UPDATE
-                """, String.class, reference, owner, invoice);
-            if (!"ACTIVE".equals(status) && !"UNFUNDED".equals(status))
+            if (!unfunded && !db.queryForList("""
+                SELECT p.invoice_ref FROM membership_period p JOIN membership_period original
+                  ON p.owner_id=original.owner_id AND p.starts_at<original.ends_at AND p.ends_at>original.starts_at
+                WHERE original.owner_id=? AND original.invoice_ref=? AND p.invoice_ref<>?
+                """ + funding.calendarPeriodFilter(readLock) + readLock, owner, invoice, invoice).isEmpty())
+                throw new IllegalStateException("Restored membership funds overlap a replacement period; financial review required");
+            String batchMatch = " WHERE owner_id=? AND membership_period_ref=? AND source_type='MONTHLY'";
+            var states = db.queryForList("SELECT status FROM p0_credit_batch" + batchMatch + " FOR UPDATE",
+                    String.class, owner, invoice);
+            String funded = states.size() == MONTHS_PER_YEAR ? "TIMED" : "ACTIVE";
+            if ((states.size() != 1 && states.size() != MONTHS_PER_YEAR)
+                    || states.stream().anyMatch(state -> !funded.equals(state) && !"UNFUNDED".equals(state)))
                 throw new IllegalStateException("Unexpected monthly credit batch state");
-            String next = unfunded ? "UNFUNDED" : "ACTIVE";
-            if (!next.equals(status)) db.update("UPDATE p0_credit_batch SET status=? WHERE reference=?", next, reference);
+            String next = unfunded ? "UNFUNDED" : funded;
+            db.update("UPDATE p0_credit_batch SET status=?" + batchMatch + " AND status<>?", next, owner, invoice, next);
         });
     }
 
@@ -158,8 +185,14 @@ public final class MembershipCreditPeriods {
             long base = amount;
             if (custom.isPresent()) {
                 var p = custom.get();
-                if (p.quotedCredits() != amount || !"USD".equals(snapshot.get("currency"))
-                        || p.amount().compareTo((java.math.BigDecimal)snapshot.get("amount")) != 0)
+                boolean usd="USD".equals(snapshot.get("currency")) && p.amount().compareTo((java.math.BigDecimal)snapshot.get("amount"))==0;
+                boolean converted=false;
+                if("CNY".equals(snapshot.get("currency"))) {
+                    var quotes=db.queryForList("SELECT usd_minor,cny_minor FROM wechat_payment_quote WHERE order_id=? AND owner_id=? AND kind='TOPUP' AND period_ref=?",order,owner,invoice);
+                    converted=quotes.size()==1 && ((Number)quotes.get(0).get("usd_minor")).longValue()==p.cents()
+                        && ((Number)quotes.get(0).get("cny_minor")).longValue()==((java.math.BigDecimal)snapshot.get("amount")).movePointRight(2).longValueExact();
+                }
+                if (p.quotedCredits() != amount || !(usd||converted))
                     throw new IllegalStateException("Custom member pack price mismatch");
                 base = p.cents() / com.qingfeng.music.credits.CustomMemberPack.CENTS_PER_CREDIT;
             }

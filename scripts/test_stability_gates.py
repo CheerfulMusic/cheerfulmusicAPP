@@ -381,6 +381,15 @@ class GateTests(unittest.TestCase):
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V87__wechat_h5_payments.sql", "87", "wechatH5PaymentVersion"),
+            ("V86__paypal_checkout_cancellation.sql", "86", "paypalCheckoutCancellationVersion"),
+            ("V85__stripe_membership_receipt_checks.sql", "85", "stripeMembershipReceiptCheckVersion"),
+            ("V84__annual_membership_credit_windows.sql", "84", "annualMembershipCreditVersion"),
+            ("V83__wechat_month_pass_quotes.sql", "83", "wechatMonthPassVersion"),
+            ("V82__membership_recovery_intents.sql", "82", "membershipRecoveryIntentVersion"),
+            ("V81__stripe_checkout_requests.sql", "81", "stripeCheckoutRequestVersion"),
+            ("V80__membership_financial_reconciliation.sql", "80", "membershipFinancialReconciliationVersion"),
+            ("V79__membership_recovery.sql", "79", "membershipRecoveryVersion"),
             ("V78__paypal_direct_memberships.sql", "78", "paypalMembershipVersion"),
             ("V77__membership_checkout_payment_method.sql", "77", "membershipPaymentMethodVersion"),
             ("V76__stripe_membership_upgrades.sql", "76", "stripeMembershipUpgradeVersion"),
@@ -499,6 +508,39 @@ class GateTests(unittest.TestCase):
         with self.assertRaisesRegex(gate.GateError,"Unsafe"):gate.checked_zip(raw.getvalue())
 
 class MediaTests(unittest.TestCase):
+    def test_configured_smtp_uses_tls_and_the_existing_recipient(self):
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / 'credential'
+            secret.write_text('isolated-fixture')
+            config = Path(directory) / 'mail.json'
+            config.write_text(json.dumps({'host':'smtp.fixture.invalid','username':'oncall@fixture.invalid','passwordFile':str(secret)}))
+            with patch.dict(os.environ, QF_ALERT_SMTP_CONFIG=str(config)), patch.object(media.smtplib,'SMTP_SSL') as tls:
+                client = tls.return_value
+                client.send_message.return_value = {}
+                self.assertTrue(media.send_mail('演练', '恢复'))
+                self.assertEqual(tls.call_args.args, ('smtp.fixture.invalid',465))
+                client.login.assert_called_once_with('oncall@fixture.invalid','isolated-fixture')
+                self.assertEqual(str(client.send_message.call_args.args[0]['To']), media.MAIL_TO)
+                client.send_message.return_value = {media.MAIL_TO:(550,b'refused')}
+                self.assertFalse(media.send_mail('演练', '拒收'))
+
+    def test_qq_alarm_recovery_is_retried_and_deduplicated_across_probes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(media, 'STATUS', str(Path(directory) / 'status.json')), \
+             patch.object(media, 'log'), patch.object(media, 'send_mail', side_effect=[True, False, True, True]) as deliver:
+            media.write_status('OK', 'before incident')
+            media.maybe_alert('initial OK', '', recovery=True)
+            media.write_status('FAIL', 'first incident')
+            media.maybe_alert('failure', '')
+            media.maybe_alert('duplicate', '')
+            media.write_status('OK', 'recovered')
+            media.maybe_alert('recovery', '', recovery=True)
+            self.assertEqual(media.read_status()['notified_state'], 'FAIL')
+            media.maybe_alert('recovery retry', '', recovery=True)
+            media.maybe_alert('duplicate recovery', '', recovery=True)
+            media.write_status('FAIL', 'second incident')
+            media.maybe_alert('new incident', '')
+            self.assertEqual([call.args[0] for call in deliver.call_args_list], ['failure', 'recovery', 'recovery retry', 'new incident'])
+
     def props(self):
         return {"qingfeng.cdn.domain":"https://media.fixture.invalid","qingfeng.cdn.key-primary":"synthetic-key",
                 "qingfeng.oss.endpoint":"https://oss.fixture.invalid","qingfeng.oss.bucket":"test-fixture",

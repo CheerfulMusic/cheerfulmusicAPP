@@ -1,5 +1,6 @@
 import { isAgentContinuation } from '../../modules/agent/model/conversation'
 import { isStripeMethod, validCreditPack, validStripeMethods } from '../../modules/identity/model/stripe-payment-methods'
+import { wechatH5MerchantOrigin, wechatH5PaymentUrl } from '../../modules/identity/model/wechat-h5'
 import { validCustomLyricSections } from '../../modules/works/model/lyrics-structure'
 import { matchesSongShortCode } from '../../modules/works/model/song-sharing'
 type Row=Record<string,unknown>
@@ -16,11 +17,16 @@ const logtoAuthorizationUrl=(v:unknown)=>{
 }
 const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)
 const paymentOrder=(v:unknown)=>obj(v)&&text(v.orderId)&&['CREATING','CREATION_UNKNOWN','PENDING','PAID','CANCELLED','FAILED','UNKNOWN'].includes(String(v.status))&&num(v.credits)
+ && (v.financialState===undefined||['PAID','REVIEW','REFUNDED','PARTIAL_REFUND'].includes(String(v.financialState)))
+ && (v.refundMinor===undefined||Number.isSafeInteger(v.refundMinor)&&Number(v.refundMinor)>=0)
  && (v.paymentReviewRequired===undefined||typeof v.paymentReviewRequired==='boolean')
  && (v.cancellationRequested===undefined||typeof v.cancellationRequested==='boolean')
  && (v.legacyReadOnly===undefined||typeof v.legacyReadOnly==='boolean')
  &&(v.amount===undefined&&v.currency===undefined||num(v.amount)&&Number(v.amount)>0&&text(v.currency))
  &&(v.packageId===undefined||text(v.packageId))&&(v.paymentMethod===undefined||isStripeMethod(v.paymentMethod))
+const wechatH5Action = (value: Row) => value.wechatH5Url !== undefined && value.status === 'PENDING'
+ && value.checkoutUrl === undefined && value.wechatQrData === undefined && !!wechatH5PaymentUrl(value.wechatH5Url)
+ && (value.mobileH5Origin === undefined || !!wechatH5MerchantOrigin(value.mobileH5Origin))
 const list=(v:unknown,check:(v:unknown)=>boolean)=>Array.isArray(v)&&v.every(check)
 const album=(v:unknown)=>obj(v)&&text(v.id)&&text(v.title)&&str(v.description)&&num(v.version)&&typeof v.published==='boolean'
  &&(v.coverKey===null||text(v.coverKey))&&list(v.tracks,t=>obj(t)&&text(t.id)&&text(t.title)&&num(t.version)&&typeof t.hasCover==='boolean')
@@ -109,6 +115,12 @@ const quickCreation=(v:unknown)=>obj(v)&&text(v.id)&&text(v.workId)&&['QUEUED','
 export const emptyResponseAllowed=(path:string,method:string)=>method==='DELETE'&&/^app\/artist-albums\/[\w-]+(?:\?version=\d+)?$/.test(path)||method==='DELETE'&&/^app\/works\/[^/]+\/shares(?:\/[^/]+)?$/.test(path)||method==='POST'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/retry-archive$/.test(path)||/^public\/discover\/songs\/[^/]+\/\d+\/play$/.test(path))||method==='GET'&&(/^app\/works\/[^/]+\/generations\/[^/]+\/music-settings$/.test(path)||/^app\/works\/[^/]+\/quick-creations\/latest$/.test(path))
 /** 校验应用实际依赖的字段。HTTP 200只代表传输成功，不代表业务结果完整。 */
 export function validResponse(path:string,method:string,value:unknown,httpStatus?:number):boolean{
+ if(path.split('?')[0]==='public/summit/artists')return method==='GET'&&obj(value)
+   &&Number.isSafeInteger(value.total)&&Number(value.total)>=0&&Number.isSafeInteger(value.page)&&Number(value.page)>=1
+   &&[8,24].includes(Number(value.pageSize))&&list(value.artists,row=>obj(row)&&text(row.artistId)&&text(row.stageName)
+   &&(row.avatarKey===null||text(row.avatarKey))&&Number.isSafeInteger(row.songs)&&Number(row.songs)>0)
+   &&(value.artists as unknown[]).length<=Number(value.pageSize)
+ if(path==='public/listening/status')return obj(value)&&typeof value.authenticated==='boolean'&&value.previewSeconds===30&&str(value.cdnOrigin)
  if(path==='public/summit/status'||path==='app/summit/check-in')
   return obj(value)&&typeof value.open==='boolean'&&typeof value.qualified==='boolean'
     &&typeof value.awaitingLogin==='boolean'&&typeof value.signedIn==='boolean'
@@ -132,7 +144,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='public/csrf')return obj(value)&&text(value.token)
  if(path==='app/image-reviews')return method==='GET'&&list(value,row=>obj(row)
    &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER'].includes(String(row.kind))
-   &&['APPROVED','PENDING','REJECTED'].includes(String(row.status)))
+   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status)))
  if(/^public\/discover\/songs\/[^/]+\/\d+$/.test(path))return method==='GET'&&obj(value)&&discoverSong(value.release)
    &&(value.durationSeconds===null||num(value.durationSeconds))&&str(value.lyrics)&&str(value.description)
    &&typeof value.signedIn==='boolean'&&typeof value.canEditDescription==='boolean'&&discoverLikes(value.likes)
@@ -202,6 +214,25 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/^app\/song-listening\/[A-Za-z0-9_-]{43}\/story$/.test(path))return ['GET','PUT'].includes(method)&&obj(value)&&str(value.text)
  if(path==='app/hot-songs/reactions')return method==='GET'&&obj(value)&&list(value.liked,text)&&list(value.favorited,text)
  if(/^app\/hot-songs\/[^/]+\/(?:like|favorite)$/.test(path))return ['POST','DELETE'].includes(method)&&obj(value)&&hotStat(value.stat)&&typeof value.liked==='boolean'&&typeof value.favorited==='boolean'
+ if(path.split('?')[0]==='app/membership/bills')return method==='GET'&&obj(value)&&typeof value.hasMore==='boolean'&&list(value.items,b=>obj(b)&&text(b.id)&&text(b.kind)&&text(b.plan)&&num(b.amountMinor)&&num(b.credits)&&text(b.currency)&&text(b.state)&&num(b.refundMinor)&&text(b.createdAt)&&(b.startsAt===null||text(b.startsAt))&&(b.endsAt===null||text(b.endsAt)))
+ if(path==='app/wechat/quote')return method==='POST'&&obj(value)&&text(value.quoteId)&&['MONTH','TOPUP','UPGRADE'].includes(String(value.kind))
+  &&['usdMinor','cnyMinor','credits'].every(k=>Number.isSafeInteger(value[k])&&Number(value[k])>0)
+  &&num(value.exchangeRate)&&Number(value.exchangeRate)>0&&text(value.rateAt)&&text(value.expiresAt)&&value.rateSource==='https://www.exchangerate-api.com'
+  &&(value.mobileH5Available===undefined||typeof value.mobileH5Available==='boolean')
+  &&(value.mobileH5Origin===undefined||value.mobileH5Available===true&&!!wechatH5MerchantOrigin(value.mobileH5Origin))
+ if(path==='app/wechat/checkout')return method==='POST'&&obj(value)&&text(value.orderId)
+  &&(value.wechatH5Url!==undefined?wechatH5Action(value):(text(value.checkoutUrl)||value.status==='PAID'
+   ||paymentOrder(value)&&(value.wechatQrData===undefined||value.status==='PENDING'&&text(value.wechatQrData)&&String(value.wechatQrData).length<=2048&&text(value.qrExpiresAt)&&Number.isFinite(Date.parse(String(value.qrExpiresAt))))))
+ if(path==='app/stripe/membership/upgrade/quote') {
+  if(method!=='POST'||!obj(value)||!Number.isSafeInteger(value.amountMinor)||!Number.isSafeInteger(value.baseAmountMinor)||Number(value.amountMinor)<=0||Number(value.baseAmountMinor)<=0)return false
+  if(value.taxIncluded===true)return value.amountMinor===value.baseAmountMinor
+    &&(value.taxMinor===undefined?value.pending===true:Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.taxMinor)<=Number(value.amountMinor))
+  return (value.taxIncluded===undefined||value.taxIncluded===false)
+    &&(value.taxMinor===undefined?value.taxIncluded===false&&value.pending===true&&Number(value.amountMinor)>=Number(value.baseAmountMinor)
+      :Number.isSafeInteger(value.taxMinor)&&Number(value.taxMinor)>=0&&Number(value.amountMinor)===Number(value.baseAmountMinor)+Number(value.taxMinor))
+ }
+ if(path==='app/stripe/membership/pricing/check')return method==='POST'&&obj(value)&&typeof value.available==='boolean'
+ if(/^app\/stripe\/membership\/upgrade\/[^/]+\/cancel$/.test(path))return method==='POST'&&obj(value)&&obj(value.result)&&['CLOSED','PAID','CANCEL_REQUESTED','MANUAL'].includes(String(value.result.state))&&obj(value.membership)&&typeof value.membership.available==='boolean'
  if(path==='app/credits')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&num(value.balance)&&num(value.musicCost)
  if(path==='app/referrals')return method==='GET'&&obj(value)&&text(value.code)
  if(path==='app/referrals/accept')return method==='POST'&&obj(value)&&value.accepted===true
@@ -209,11 +240,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(/^app\/stripe\/membership\/checkout\/[^/]+\/cancel$/.test(path))
   return method==='POST'&&obj(value)&&typeof value.cancelled==='boolean'&&obj(value.membership)&&typeof value.membership.available==='boolean'
  if(path==='app/paypal/sdk-config')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&str(value.clientId)&&['sandbox','production'].includes(String(value.environment))&&(!value.enabled||text(value.clientId))
- if(path==='app/payments/orders'||path==='app/paypal/orders'||path==='app/stripe/orders')return method==='POST'?obj(value)&&text(value.orderId)&&text(value.checkoutUrl)&&(path!=='app/paypal/orders'||value.paypalOrderId===undefined||text(value.paypalOrderId)):method==='GET'&&obj(value)&&list(value.orders,o=>paymentOrder(o)&&obj(o)&&text(o.createdAt))
+ if(['app/payments/orders','app/paypal/orders','app/stripe/orders'].includes(path.split('?')[0]!))return method==='POST'?obj(value)&&text(value.orderId)&&text(value.checkoutUrl)&&(path!=='app/paypal/orders'||value.paypalOrderId===undefined||text(value.paypalOrderId)):method==='GET'&&obj(value)&&(value.hasMore===undefined||typeof value.hasMore==='boolean')&&list(value.orders,o=>paymentOrder(o)&&obj(o)&&text(o.createdAt))
  if(/^app\/(payments|paypal|stripe)\/orders\/[^/]+$/.test(path))return method==='GET'&&paymentOrder(value)
  if(/^app\/stripe\/orders\/[^/]+\/cancel$/.test(path))return method==='POST'&&paymentOrder(value)
  if(/^app\/stripe\/orders\/[^/]+\/resume$/.test(path))return method==='POST'&&obj(value)&&text(value.orderId)
-  &&(['PAID','CANCELLED'].includes(String(value.status))||text(value.checkoutUrl)||paymentOrder(value))
+  &&(value.wechatH5Url!==undefined?wechatH5Action(value):(['PAID','CANCELLED'].includes(String(value.status))||text(value.checkoutUrl)||paymentOrder(value)))
  if(/^app\/paypal\/orders\/[^/]+\/resume$/.test(path))return method==='POST'&&obj(value)&&text(value.orderId)&&(['APPROVED','PAID','CANCELLED'].includes(String(value.status))||value.status==='CHECKOUT'&&text(value.checkoutUrl)||value.status==='PENDING'&&value.paymentReviewRequired===true&&paymentOrder(value))
  if(/^app\/paypal\/orders\/[^/]+\/(capture|close)$/.test(path))return method==='POST'&&paymentOrder(value)
  if(path==='app/usage')return obj(value)&&['music','lyrics'].every(k=>obj(value[k])&&num((value[k] as Row).dailyRemaining)&&num((value[k] as Row).active))

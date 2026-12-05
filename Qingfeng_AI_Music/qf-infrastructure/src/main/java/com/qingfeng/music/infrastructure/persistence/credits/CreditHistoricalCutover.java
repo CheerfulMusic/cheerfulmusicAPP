@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 78, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 87, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -670,6 +670,60 @@ public final class CreditHistoricalCutover {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
                     require("V78__paypal_direct_memberships.sql".equals(name) && (int) crc.getValue() == 413994186
                             && "5f5a0fb6d68ac62dfa58af70b5551eb93c2734cdc0894ff5fc4b1a73d5c3c386".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 79) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V79__membership_recovery.sql".equals(name) && (int) crc.getValue() == -548372194
+                            && "c399e22686bbdb62615dba99a46ce986c01e1a236073b52c45e5492d464d5440".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 80) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V80__membership_financial_reconciliation.sql".equals(name) && (int) crc.getValue() == -287199098
+                            && "4706d505d86a65b17aca9c2bd8f90b09050b7da00e7214b6cde6ab760dcb9d69".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 81) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V81__stripe_checkout_requests.sql".equals(name) && (int) crc.getValue() == -1434001102
+                            && "eb472e0dc5ac2c3eb67950fc83cf09b2a2c26a993b2854242f5681f80140947d".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 82) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V82__membership_recovery_intents.sql".equals(name) && (int) crc.getValue() == 547694182
+                            && "ab8cf825d49a205c929fb4c315a00627c229c565db414a42aed353743e2efba5".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 83) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V83__wechat_month_pass_quotes.sql".equals(name) && (int) crc.getValue() == -794417642
+                            && "91dc696be3b03e004ca1deec0de48bf0fdbba7047d7466a4f31cdb97fc2425ca".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 84) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V84__annual_membership_credit_windows.sql".equals(name) && (int) crc.getValue() == 698461210
+                            && "9f26cafeea0362965bf905ba53ad16ae57d0658719e0257b30b47265760ca55b".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 85) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V85__stripe_membership_receipt_checks.sql".equals(name) && (int) crc.getValue() == 196756031
+                            && "29a39b427470223e5ad0a44342917d822a98bc256871c00e5337672f858a8665".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 86) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V86__paypal_checkout_cancellation.sql".equals(name) && (int) crc.getValue() == -447232252
+                            && "040033f5d76c7203fd61e53b04465dd4cfd9cbbb2494282fc8eca7b93f2a63f6".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 87) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V87__wechat_h5_payments.sql".equals(name) && (int) crc.getValue() == -214470926
+                            && "8be6edbda5e3531173b28b11352d079c515d546d1dbe3ba4db4963196832228e".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

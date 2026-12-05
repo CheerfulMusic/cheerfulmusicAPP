@@ -30,6 +30,7 @@ public final class DoubaoRecordingLyricsProvider implements AudioTranscriptionPr
     public int resultWaitSeconds(){return 14400;}
     public String submit(String audio){throw new Rejected("ARCHIVED_AUDIO_REQUIRED");}
     public Result start(Audio audio,Consumer<String> accepted){
+        LimitedSupplierSpend.unlisted();
         if(!isConfigured())throw new Rejected("PROVIDER_NOT_CONFIGURED");
         URI url;try{url=URI.create(audio.url());}catch(RuntimeException error){throw new Rejected("ARCHIVED_AUDIO_URL_INVALID");}
         if(!"https".equalsIgnoreCase(url.getScheme())||url.getHost()==null||url.getUserInfo()!=null||url.getFragment()!=null)throw new Rejected("ARCHIVED_AUDIO_URL_INVALID");

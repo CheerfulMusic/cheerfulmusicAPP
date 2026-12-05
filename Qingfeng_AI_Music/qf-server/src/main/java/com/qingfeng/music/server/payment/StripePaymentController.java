@@ -13,16 +13,21 @@ public class StripePaymentController {
     public StripePaymentController(StripePaymentService payments) { this.payments=payments; }
     @org.springframework.beans.factory.annotation.Autowired private StripeMemberships memberships;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private PayPalMemberships paypalMemberships;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private WeChatPurchases wechat;
 
     @GetMapping("/api/app/stripe/membership")
     public Map<String,Object> membership(@AuthenticationPrincipal CreatorPrincipal creator) {
         var stripe=memberships.status(creator,payments.membershipSalesAllowed(creator));
-        if(paypalMemberships==null)return stripe;
-        paypalMemberships.refresh(creator);
-        var paypal=paypalMemberships.status(creator);
+        if(paypalMemberships!=null)paypalMemberships.refresh(creator);
+        var paypal=paypalMemberships==null?Map.<String,Object>of():paypalMemberships.status(creator);
         boolean selected=paypal.containsKey("status")||paypal.containsKey("paidUntil");
         var result=new java.util.LinkedHashMap<String,Object>(selected?paypal:stripe);
+        // Stripe purchase readiness is independent of the currently selected subscription provider.
+        for(String key:java.util.List.of("pricing","annualPricing"))
+            if(stripe.containsKey(key))result.put(key,stripe.get(key));
         result.put("provider",selected?"paypal":"stripe");
+        for(String key:java.util.List.of("cancelledPayPalCheckoutId","paypalRefundPending","paypalRefundReview"))
+            if(paypal.containsKey(key))result.put(key,paypal.get(key));
         result.put("available",Boolean.TRUE.equals(stripe.get("available"))||Boolean.TRUE.equals(paypal.get("available")));
         var options=new java.util.ArrayList<Map<String,Object>>();
         Object raw=stripe.get("paymentMethods");
@@ -31,27 +36,64 @@ public class StripePaymentController {
             options.add(Map.of("id",method,"enabled",enabled));
         }
         options.add(Map.of("id","paypal","enabled",Boolean.TRUE.equals(paypal.get("available"))));
+        boolean wechatReady=wechat!=null&&wechat.available()&&payments.membershipSalesAllowed(creator);
+        options.add(Map.of("id","wechat_pay","enabled",wechatReady,"recurring",false,"chargeCurrency","CNY"));
+        if(wechatReady)result.put("available",true);
         result.put("paymentMethods",options);
+        result.put("annualAvailable",Boolean.TRUE.equals(stripe.get("annualAvailable"))||Boolean.TRUE.equals(paypal.get("annualAvailable")));
+        result.put("annualPlans",StripeMemberships.plans(true));
+        var annualOptions=new java.util.ArrayList<Map<String,Object>>();
+        Object annualRaw=stripe.get("annualPaymentMethods");
+        for(String method:java.util.List.of("card","apple_pay")) {
+            boolean enabled=Boolean.TRUE.equals(stripe.get("annualAvailable"))&&annualRaw instanceof java.util.List<?> list&&list.stream().anyMatch(m->m instanceof Map<?,?> item&&method.equals(item.get("id"))&&Boolean.TRUE.equals(item.get("enabled")));
+            annualOptions.add(Map.of("id",method,"enabled",enabled));
+        }
+        annualOptions.add(Map.of("id","paypal","enabled",Boolean.TRUE.equals(paypal.get("annualAvailable"))));
+        result.put("annualPaymentMethods",annualOptions);
+        if(wechat!=null)wechat.enrich(creator.id(),result,payments.membershipSalesAllowed(creator));
         return result;
     }
 
     public record SubscriptionRequest(String plan,String paymentMethod) {
         public SubscriptionRequest(String plan) { this(plan,null); }
     }
-    public record UpgradeRequest(String plan, String periodRef, String fromPlan) {}
+
+    @PostMapping("/api/app/stripe/membership/pricing/check")
+    public Map<String,Object> checkPricing(@AuthenticationPrincipal CreatorPrincipal creator,
+                                           @RequestParam(defaultValue="false") boolean annual) {
+        memberships.checkPricing(creator,payments.membershipSalesAllowed(creator),annual);
+        return membership(creator);
+    }
+
+    public record CancelUpgradeRequest(String periodRef) {}
+
+    @PostMapping("/api/app/stripe/membership/upgrade/{id}/cancel")
+    public Map<String,Object> cancelUpgrade(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id,
+                                           @RequestBody CancelUpgradeRequest request) {
+        var result=memberships.cancelUpgrade(creator,id.toString(),request.periodRef());
+        return Map.of("result",result,"membership",membership(creator));
+    }
+    public record UpgradeRequest(String plan, String periodRef, String fromPlan, Long amountMinor) {
+        public UpgradeRequest(String plan,String periodRef,String fromPlan) { this(plan,periodRef,fromPlan,null); }
+    }
+
+    @PostMapping("/api/app/stripe/membership/upgrade/quote")
+    public Map<String,Object> upgradeQuote(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody UpgradeRequest request) {
+        if (!payments.membershipSalesAllowed(creator))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+        return memberships.upgrade(creator,request.plan(),request.periodRef(),request.fromPlan(),null,true);
+    }
 
     @PostMapping("/api/app/stripe/membership/upgrade")
     public Map<String,Object> upgrade(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody UpgradeRequest request) {
         if (!payments.membershipSalesAllowed(creator))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
-        return memberships.upgrade(creator,request.plan(),request.periodRef(),request.fromPlan());
+        return memberships.upgrade(creator,request.plan(),request.periodRef(),request.fromPlan(),request.amountMinor(),false);
     }
 
     @PostMapping("/api/app/stripe/membership/checkout")
     public Map<String,String> subscribe(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody SubscriptionRequest request) {
-        if (!payments.membershipSalesAllowed(creator))
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
-        return memberships.create(creator,request.plan(),request.paymentMethod());
+        return memberships.create(creator,request.plan(),request.paymentMethod(),payments.membershipSalesAllowed(creator));
     }
 
     @PostMapping("/api/app/stripe/membership/stop-renewal")
@@ -63,7 +105,7 @@ public class StripePaymentController {
     @PostMapping("/api/app/stripe/membership/checkout/{id}/cancel")
     public Map<String,Object> cancelCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id) {
         boolean cancelled=memberships.cancelCheckout(creator,id);
-        return Map.of("cancelled",cancelled,"membership",memberships.status(creator,payments.membershipSalesAllowed(creator)));
+        return Map.of("cancelled",cancelled,"membership",membership(creator));
     }
 
     @PostMapping("/api/app/stripe/membership/payment-page")
@@ -78,6 +120,27 @@ public class StripePaymentController {
     @GetMapping("/api/app/stripe/catalog")
     public Map<String,Object> catalog(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.catalog(creator); }
 
+    public record WeChatQuoteRequest(String kind,String plan,String packageId,String periodRef) {}
+    public record WeChatCheckoutRequest(String quoteId, Boolean mobileH5) {}
+
+    @PostMapping("/api/app/wechat/quote")
+    public Map<String,Object> wechatQuote(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody WeChatQuoteRequest request) {
+        if(wechat==null || !payments.membershipSalesAllowed(creator))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+        var result = new java.util.LinkedHashMap<>(wechat.quote(creator,request.kind(),request.plan(),request.packageId(),request.periodRef()));
+        String mobileOrigin = payments.wechatH5Origin();
+        if (mobileOrigin != null) {
+            result.put("mobileH5Available", true);
+            result.put("mobileH5Origin", mobileOrigin);
+        }
+        return result;
+    }
+
+    @PostMapping("/api/app/wechat/checkout")
+    public Map<String,Object> wechatCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@RequestBody WeChatCheckoutRequest request) {
+        return payments.createWeChat(creator,request.quoteId(),Boolean.TRUE.equals(request.mobileH5()));
+    }
+
     public Map<String,Object> catalog() { return payments.catalog(); }
 
     @PostMapping("/api/app/stripe/orders")
@@ -86,7 +149,8 @@ public class StripePaymentController {
     }
 
     @GetMapping("/api/app/stripe/orders")
-    public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal creator) { return payments.orders(creator); }
+    public Map<String,Object> orders(@AuthenticationPrincipal CreatorPrincipal creator,@RequestParam(defaultValue="0") int page) { return payments.orders(creator,page); }
+    public Map<String,Object> orders(CreatorPrincipal creator) { return payments.orders(creator); }
 
     @GetMapping("/api/app/stripe/orders/{id}")
     public Map<String,Object> order(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String id) { return payments.order(creator,id); }

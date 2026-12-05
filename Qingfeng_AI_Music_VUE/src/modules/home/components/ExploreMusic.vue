@@ -9,7 +9,6 @@ import { editorialPreviewTrack } from '../model/editorial-tracks'
 import { loadHouseRecommendations } from '../model/published-recommendations'
 import { discoverInspirationPlaylists, inspirationGenres } from '../model/inspiration-genres'
 import { getDiscoverShelves, type DiscoverShelves } from '../../artist/api/artist'
-import { readInviteStatus } from '../../beta-access/api'
 import { captureRef, editorialCapture, editorialPublicationReporter } from '../../../shared/http/editorial-capture'
 import PlaylistCard from './PlaylistCard.vue'
 import PlaylistDetails from './PlaylistDetails.vue'
@@ -25,7 +24,6 @@ const playlistsExpanded = ref(false)
 const placements=ref<EditorialPage>({})
 const discoverPlacements=ref<EditorialPage>({})
 const discoverShelves=ref<DiscoverShelves>()
-const discoverAdmitted=ref(false)
 const playlists=computed(() => originalPlaylists.value.flatMap(playlist => {
   const slot = placements.value['home.trending.' + playlist.id]
   if (!slot) return [playlist]
@@ -44,7 +42,7 @@ const rankedPlaylists=computed(()=>playlists.value.map(playlist=>({
   tracks:[...playlist.tracks].sort((a,b)=>(ranking.value[a.id]??99)-(ranking.value[b.id]??99)),
 })))
 const genrePlaylists=computed(()=>discoverInspirationPlaylists(discoverPlacements.value,discoverShelves.value,
-  discoverAdmitted.value,originalPlaylists.value.flatMap(playlist=>playlist.tracks)))
+  originalPlaylists.value.flatMap(playlist=>playlist.tracks)))
 const allPlaylists=computed(()=>[...rankedPlaylists.value,...genrePlaylists.value])
 const fullQueues=computed(()=>new Map(allPlaylists.value.map(playlist=>[playlist.id,playlist.tracks])))
 const visible=computed(()=>{
@@ -68,9 +66,8 @@ async function choose(id:string){filter.value=id;more.value=false;playlistsExpan
 onMounted(async()=>{
   const report=editorialPublicationReporter('home')
   if(report){await report();return}
-  void loadEditorialPage('discover').then(value=>{discoverPlacements.value=value})
+  void loadEditorialPage('discover', true).then(value=>{discoverPlacements.value=value})
   void getDiscoverShelves().then(value=>{discoverShelves.value=value}).catch(()=>{})
-  void readInviteStatus().then(value=>{discoverAdmitted.value=value.admitted}).catch(()=>{})
   const capture = editorialCapture('home')
   const [available, , houseReady] = await Promise.all([loadEditorialPage('home'), loadHotSongs(),
     capture?.key === 'home.trending.electronic' ? loadHouseRecommendations() : Promise.resolve(true)])

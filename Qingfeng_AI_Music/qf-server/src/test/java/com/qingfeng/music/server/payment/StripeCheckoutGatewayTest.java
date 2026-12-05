@@ -10,6 +10,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 /** Offline verification of the real Stripe SDK signature boundary. No HTTP or database. */
 class StripeCheckoutGatewayTest {
@@ -104,5 +106,23 @@ class StripeCheckoutGatewayTest {
         assertEquals(400,assertThrows(ResponseStatusException.class,()->gateway.retrieveRefund("../charges/ch_other")).getStatusCode().value());
         assertThrows(ArithmeticException.class,()->gateway.createSession("fixture","Credits",new java.math.BigDecimal("9.901"),"USD"));
         assertThrows(IllegalArgumentException.class,()->gateway.createSession("fixture","Credits",new java.math.BigDecimal("9.90"),"GBP"));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void refundedCancellationSendsDeleteToTheOriginalSubscription() throws Exception {
+        var gateway=gateway("sandbox","sk_test_offline_fixture");
+        ReflectionTestUtils.setField(gateway,"accountVerified",true);
+        var http=mock(java.net.http.HttpClient.class);
+        var response=(java.net.http.HttpResponse<String>)mock(java.net.http.HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);when(response.body()).thenReturn("{\"id\":\"sub_original\",\"status\":\"canceled\"}");
+        doAnswer(call->{
+            java.net.http.HttpRequest request=call.getArgument(0);
+            assertEquals("DELETE",request.method());
+            assertEquals("https://api.stripe.com/v1/subscriptions/sub_original",request.uri().toString());
+            assertEquals("2025-03-31.basil",request.headers().firstValue("Stripe-Version").orElseThrow());
+            return response;
+        }).when(http).send(any(java.net.http.HttpRequest.class),any(java.net.http.HttpResponse.BodyHandler.class));
+        ReflectionTestUtils.setField(gateway,"http",http);
+        assertEquals("canceled",gateway.finishRefundedCancellation("sub_original").path("status").asString());
     }
 }

@@ -28,6 +28,7 @@ const emit = defineEmits<{
 }>()
 const assets = ref<AudioAsset[]>([]), selected = ref(''), error = ref(''), player = usePlayer()
 let selectionVersion=0,epoch=0,alive=true
+let selectionRequest = Promise.resolve()
 const reading=ref(false)
 const listed = ref(false)
 const deleting = ref('')
@@ -90,18 +91,20 @@ function show(asset:AudioAsset){selected.value=asset.id;emit('selected',asset)}
 watch(() => props.finalizedAsset, updated => {
  if (updated) assets.value = assets.value.map(item => item.id === updated.id ? updated : item)
 })
-async function select(asset: AudioAsset, forPlayback = false) {
- if(deleting.value)return
- const turn=epoch
- try {
-  const saved=await selectAudio(props.work.id,asset.id,selectionVersion)
-  if(!alive||turn!==epoch)return
-  selectionVersion=saved.version
-  show(saved.asset ?? asset)
- } catch(e) {
-  if(forPlayback && e instanceof ApiError && e.code==='MEMBERSHIP_REQUIRED')return
-  if(alive&&turn===epoch)error.value=e instanceof Error?e.message:'当前歌曲版本已改变，请刷新后再选择。'
- }
+function select(asset: AudioAsset, forPlayback = false) {
+ const turn = epoch
+ selectionRequest = selectionRequest.then(async () => {
+  if (!alive || turn !== epoch || deleting.value || selected.value === asset.id) return
+  try {
+   const saved = await selectAudio(props.work.id, asset.id, selectionVersion)
+   if (!alive || turn !== epoch) return
+   selectionVersion = saved.version
+   show(saved.asset ?? asset)
+  } catch (e) {
+   if (forPlayback && e instanceof ApiError && e.code === 'MEMBERSHIP_REQUIRED') return
+   if (alive && turn === epoch) error.value = e instanceof Error ? e.message : '当前歌曲版本已改变，请刷新后再选择。'
+  }
+ })
 }
 async function load(){
  if(reading.value||!alive)return
@@ -150,7 +153,7 @@ function play(asset: AudioAsset) {
  const track=(item:AudioAsset)=>({id:item.id,title:recordingTitle(item),cover:props.cover||defaultCover(),audio:audioUrl(props.work.id,item.id),provenance:item.origin})
  player.setQueue(assets.value.filter(item=>!item.sectionEdit||item.id===selected.value).map(track),false)
  void player.toggle(track(asset))
- if(!memberMusicLocked.value && asset.id!==selected.value)void select(asset,true)
+ if ((asset.origin === 'GENERATED' && !asset.sectionEdit) || !memberMusicLocked.value) select(asset, true)
 }
 </script>
 <template>
@@ -164,7 +167,7 @@ function play(asset: AudioAsset) {
       </p>
       <article v-for="item in assets" :key="item.id" :id="'audio-version-'+item.id" tabindex="-1" class="audio-row-item" :class="{selected:selected===item.id}">
         <label>
-          <input type="radio" :checked="selected===item.id" :value="item.id" :disabled="!!deleting||(item.sectionEdit&&item.id!==selected)" @change="select(item)">
+          <input type="radio" :name="'work-audio-version-' + work.id" :checked="selected===item.id" :value="item.id" :disabled="!!deleting||(item.sectionEdit&&item.id!==selected)" @change="select(item)">
           <span>
             {{ item.origin === 'IMPORTED' ? t('导入音频 · 非AI生成') : recordingTitle(item) }}
             <small>

@@ -148,6 +148,7 @@ public final class DistributionCheckoutAttempts {
     }
 
     public Checkout checkout(String owner, String id, String methodName, long expectedAmount, boolean wechatQr) {
+        if(payments.checkoutPaused()) return read(owner,id);
         var method = method(methodName);
         payments.requirePilotOwner(owner);
         if (payments.singleOrderPilot() && (!payments.pilotMethod(method) || !payments.pilotOrder(owner, id)))
@@ -268,7 +269,7 @@ public final class DistributionCheckoutAttempts {
         requireScope(row);
         var before = paypal.gateway().retrieve(row.remote());
         String state = paypalResult(row, before);
-        if ("PAID".equals(state) || !"APPROVED".equals(before.orderStatus()) || !before.captureId().isEmpty())
+        if (payments.checkoutPaused() || "PAID".equals(state) || !"APPROVED".equals(before.orderStatus()) || !before.captureId().isEmpty())
             return view(owner, id, null, false);
         var reserved = tx.execute(transaction -> {
             lock(owner, id);
@@ -600,7 +601,7 @@ public final class DistributionCheckoutAttempts {
         boolean canResume = attempt != null && attempt.id().equals(expectedAttempt) && "OPEN".equals(attempt.status())
                 && order.payment() == DistributionOrder.Payment.PENDING;
         var options = optionsFor(owner, order.platforms());
-        if (attempt == null && payments.hasLinkedCheckout(owner, id)) {
+        if (!payments.checkoutPaused() && attempt == null && payments.hasLinkedCheckout(owner, id)) {
             options = List.of(quote(order.platforms(), Method.WECHAT_PAY));
         }
         return new Checkout(order, attempt == null ? null : viewAttempt(attempt), options,

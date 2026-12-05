@@ -31,6 +31,77 @@ import static org.mockito.Mockito.*;
 /** Real migrations, ledger, orders, refunds and concurrency. Only the provider transport is local. */
 @EnabledIfEnvironmentVariable(named="QF_QUICK_MYSQL_TEST_PORT", matches="57346")
 class MemberPackPurchaseMySqlTest {
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void refundReturnAndReplacementUseCurrentReadsDespiteAnEarlierSnapshot(boolean fundsReturnFirst) {
+        initialize("86");
+        var periods=ledger.membershipPeriods();
+        var start=Instant.ofEpochSecond(clock.get()).minusSeconds(60);
+        var period=new Period("refund-original","stripe-original","basic",start,start.plusSeconds(86400),100,990,"USD");
+        var payment=new StripeMembershipFunds.Payment(period.invoice(),buyer.id(),"cus_original","pi_original","ch_original",990);
+        var store=new StripeMembershipPayments(db,tx,periods,account,"sandbox");
+        var funded=StripeMembershipFunds.Snapshot.funded();
+        store.recordInvoice(period,payment,funded,false);
+        var evidence=new StripeMembershipFunds.Evidence(Map.of("re_original",990L),Map.of(),Set.of("re_original"),Map.of(),"",null,Map.of(),Map.of());
+        store.recordFinancial(store.find(payment.intent()),new StripeMembershipFunds.Snapshot(990,0,"none",true,false,false,evidence));
+        var replacement=new Period("replacement","stripe-new","basic",start.plusSeconds(30),period.end().plusSeconds(30),100,990,"USD");
+        var worker=Executors.newSingleThreadExecutor();
+        try {
+            tx.executeWithoutResult(status->{
+                assertEquals(990,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment WHERE invoice_ref=?",Long.class,period.invoice()));
+                try {
+                    worker.submit(()->{
+                        if(fundsReturnFirst)store.recordFinancial(store.find(payment.intent()),funded);
+                        else periods.open(buyer.id(),replacement);
+                    }).get(10,TimeUnit.SECONDS);
+                } catch(Exception failure) {throw new RuntimeException(failure);}
+                if(fundsReturnFirst) {
+                    assertTrue(periods.nextNonOverlappingStart(buyer.id()).isPresent());
+                    assertThrows(IllegalStateException.class,()->periods.open(buyer.id(),replacement));
+                } else assertThrows(IllegalStateException.class,()->store.recordFinancial(store.find(payment.intent()),funded));
+                status.setRollbackOnly();
+            });
+        } finally {worker.shutdownNow();}
+        assertEquals(100,ledger.balance(buyer.id()));
+        assertEquals(!fundsReturnFirst,db.queryForObject("SELECT unfunded FROM stripe_membership_payment WHERE invoice_ref=?",Boolean.class,period.invoice()));
+        assertEquals(fundsReturnFirst?period.invoice():replacement.invoice(),periods.active(buyer.id()).orElseThrow().invoice());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void cancelledPaypalPurchasesAndRefundRecoverySurviveMySqlMigrationAndMixedLegacyCollations(boolean mixedCollations) {
+        initialize("85");
+        if(mixedCollations)db.execute("ALTER TABLE paypal_membership_checkout MODIFY id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL");
+        org.flywaydb.core.Flyway.configure().dataSource(db.getDataSource()).locations("classpath:db/migration").target("86").load().migrate();
+        String id=UUID.randomUUID().toString();var gateway=mock(PayPalCheckoutGateway.class);
+        var lifecycle=new PayPalCheckoutLifecycle(db,tx,()->gateway,"merchant","sandbox");
+        tx.executeWithoutResult(t->{
+            db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",buyer.id());
+            db.update("INSERT INTO paypal_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,plan_id,price_minor,monthly_credits,subscription_id,state) VALUES(?,?,?,'merchant','sandbox','basic','P-BASIC',990,100,'I-MEMBER','APPROVAL_PENDING')",id,buyer.id(),buyer.id());
+            lifecycle.newPurchase(id,buyer.id());assertTrue(lifecycle.cancelPurchase(id,buyer.id(),false));
+        });
+        assertNull(db.queryForObject("SELECT active_owner FROM paypal_membership_checkout WHERE id=?",String.class,id));
+        assertDoesNotThrow(()->MembershipChannelReservations.requireOtherChannelFree(db,buyer.id(),false));
+        Instant paid=Instant.ofEpochSecond(clock.get());
+        tx.executeWithoutResult(t->{db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",buyer.id());lifecycle.queueRefund(id,buyer.id(),"I-MEMBER","SALE1",990,paid);});
+        var original=json.createObjectNode().put("id","SALE1").put("billing_agreement_id","I-MEMBER").put("state","completed").put("create_time",paid.toString());
+        original.putObject("amount").put("currency","USD").put("total","9.90");
+        when(gateway.membershipSale("SALE1")).thenReturn(original);var disputes=json.createObjectNode();disputes.putArray("items");when(gateway.disputesForCapture("SALE1")).thenReturn(disputes);
+        var refund=json.createObjectNode().put("id","REFUND1").put("sale_id","SALE1").put("state","completed");refund.putObject("amount").put("currency","USD").put("total","9.90");
+        when(gateway.refundMembershipSale(org.mockito.ArgumentMatchers.eq("SALE1"),org.mockito.ArgumentMatchers.anyString())).thenReturn(refund);
+        lifecycle.reconcileRefunds();new PayPalCheckoutLifecycle(db,tx,()->gateway,"merchant","sandbox").reconcileRefunds();
+        assertEquals("REFUNDED",db.queryForObject("SELECT state FROM paypal_checkout_refund WHERE transaction_id='SALE1'",String.class));
+        verify(gateway,times(1)).refundMembershipSale(org.mockito.ArgumentMatchers.eq("SALE1"),org.mockito.ArgumentMatchers.anyString());
+        assertEquals(0,ledger.balance(buyer.id()));assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE owner_id=?",Integer.class,buyer.id()));
+        assertEquals(990,new MembershipBillsController(db).list(buyer,0,false,"refund").items().get(0).refundMinor());
+        assertEquals("CANCELLED",new MembershipBillsController(db).list(buyer,0,false,"closed").items().get(0).state());
+    }
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void receiptChecksSurviveRealMySqlMigrationRestartAndEarlierPageBooking(boolean mixedCollations) {
+        initialize("85");
+        if(mixedCollations)db.execute("ALTER TABLE stripe_membership_receipt_check MODIFY merchant VARCHAR(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL, MODIFY environment VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL, MODIFY invoice_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL");
+        db.update("INSERT INTO creator(id,created_at) VALUES ('a',CURRENT_TIMESTAMP),('b',CURRENT_TIMESTAMP)");
+        SubscriptionPaymentFollowupTest.assertReceiptProgressAcrossRestart(db,ledger);
+    }
+
     private final String account="acct_offline12345678";
     private final CreatorPrincipal buyer=new CreatorPrincipal(UUID.randomUUID().toString());
     private final ObjectMapper json=new ObjectMapper();
@@ -67,6 +138,10 @@ class MemberPackPurchaseMySqlTest {
             }
         };
         Flyway.configure().dataSource(source).locations("classpath:db/migration").target(version).load().migrate();
+        // Exercise the additive request journal together with historical credit/pack schemas.
+        if(Integer.parseInt(version)>=70 && Integer.parseInt(version)<81)
+            new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/migration/V81__stripe_checkout_requests.sql")).execute(source);
         db=new JdbcTemplate(source);
         tx=new TransactionTemplate(new JdbcTransactionManager(source));
         db.update("UPDATE p0_credit_cutover_state SET status='ACTIVE',activated_at=CURRENT_TIMESTAMP,evidence='isolated new schema' WHERE id=1 AND status='PREPARING'");
@@ -139,6 +214,28 @@ class MemberPackPurchaseMySqlTest {
         ReflectionTestUtils.setField(paypal,"environment","sandbox");
         ReflectionTestUtils.setField(paypal,"merchantId","merchant");
         return paypal;
+    }
+
+    @Test void debitUsesCurrentBaseFundingEvenAfterAnOlderRepeatableReadSnapshot() throws Exception {
+        initialize("70");open("current",clock.get()-10,firstEnd);
+        var periods=ledger.membershipPeriods();
+        periods.supplement(buyer.id(),"current",com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement.TOPUP,"pack",50);
+        periods.supplement(buyer.id(),"current",com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods.Supplement.UPGRADE,"upgrade",25);
+        var worker=Executors.newSingleThreadExecutor();
+        try {
+            tx.executeWithoutResult(status->{
+                assertEquals(175,ledger.balance(buyer.id())); // Establish an earlier consistent-read snapshot.
+                try {worker.submit(()->periods.setStripePaymentUnfunded(buyer.id(),"current",true)).get(5,TimeUnit.SECONDS);}
+                catch(Exception failed){throw new AssertionError(failed);}
+                assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+                    ()->ledger.debit(buyer.id(),1,"blocked-after-refund"));
+                status.setRollbackOnly();
+            });
+            assertEquals(0,ledger.balance(buyer.id()));
+            periods.setStripePaymentUnfunded(buyer.id(),"current",false);
+            assertEquals(175,ledger.balance(buyer.id()));
+            ledger.debit(buyer.id(),175,"restored");assertEquals(0,ledger.balance(buyer.id()));
+        }finally{worker.shutdownNow();}
     }
 
     @Test void songDebitOnlyNeedsReadAccessToMembershipDates() throws SQLException {
@@ -315,7 +412,7 @@ class MemberPackPurchaseMySqlTest {
         assertEquals(0,ledger.balance(buyer.id()));
     }
 
-    @Test void quotesRemainVisibleButNeitherChannelAcceptsOrdersBeforeV70() {
+    @Test void quotesRemainVisibleButNeitherChannelAcceptsOrdersBeforeV70() throws Exception {
         initialize("64");
         var wallet=mock(PayPalCheckoutGateway.class);
         var gateway=gateway();
@@ -344,8 +441,78 @@ class MemberPackPurchaseMySqlTest {
         verifyNoInteractions(wallet);
         Flyway.configure().dataSource(db.getDataSource()).target("70").load().migrate();
         assertEquals(false,oldWriter.catalog(buyer).get("enabled"));
-        assertEquals(true,stripe(gateway).catalog(buyer).get("enabled"));
+        assertEquals(false,stripe(gateway).catalog(buyer).get("enabled"));
         assertEquals(true,paypal(wallet).catalog(buyer).get("enabled"));
+        assertEquals(503,assertThrows(ResponseStatusException.class,
+            ()->stripe(gateway).create(buyer,"member-pack-100-USD","card","one")).getStatusCode().value());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+        verify(gateway,never()).frozenCheckout(anyString(),anyString(),any());
+        // PayPal retains its V70 behavior; V81 is a Stripe request-journal requirement.
+        when(wallet.create(anyString(),anyString(),eq(new BigDecimal("13.00")),eq("USD"),anyString(),anyString()))
+            .thenReturn(new PayPalCheckoutGateway.Created("PP_BOUNDARY","https://www.sandbox.paypal.com/checkoutnow?token=PP_BOUNDARY"));
+        var paypal=paypal(wallet);
+        String pp=(String)paypal.create(buyer.id(),"member-pack-100-USD","one").get("orderId");
+        var ppPaid=new PayPalCheckoutGateway.Snapshot("PP_BOUNDARY",pp,"COMPLETED","merchant","CAP_BOUNDARY","COMPLETED",new BigDecimal("13.00"),"USD");
+        when(wallet.retrieve("PP_BOUNDARY")).thenReturn(ppPaid);
+        assertEquals("PAID",paypal.recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+        assertEquals("PAID",paypal.recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+        verify(wallet,times(1)).create(anyString(),anyString(),any(),anyString(),anyString(),anyString());
+        assertEquals(200,ledger.balance(buyer.id()));
+
+        // A historical V70 order predates request snapshots. Seed only its original reservation,
+        // then exercise the normal recovery APIs (never create a production fixture).
+        String legacy=UUID.randomUUID().toString();
+        tx.executeWithoutResult(state->{
+            db.update("INSERT INTO payment_order(id,creator_id,package_id,amount,currency,credits,status,created_at,provider) VALUES(?,?,?,13.00,'USD',100,'CREATING',CURRENT_TIMESTAMP(6),?)",
+                legacy,buyer.id(),"member-pack-100-USD",gateway.provider());
+            new MemberPackOrders(db,ledger).reserve(buyer.id(),legacy,"member-pack-100-USD","one",MemberPackOrders.STRIPE_WINDOW);
+        });
+        var legacyService=stripe(gateway);
+        String legacySession=(String)legacyService.resume(buyer,legacy).get("orderId");
+        assertEquals(legacy,legacySession);
+        assertEquals(legacy,legacyService.resume(buyer,legacy).get("orderId"));
+        assertEquals("PENDING",legacyService.order(buyer,legacy).get("status"));
+        assertEquals(1,sessions.size());
+        verify(gateway,times(1)).createPackSession(eq(legacy),anyString(),eq(new BigDecimal("13.00")),
+            eq("USD"),eq("card"),eq("one"),anyLong());
+        for(String version:List.of("71","78","80")){
+            Flyway.configure().dataSource(db.getDataSource()).target(version).load().migrate();
+            assertEquals(version,db.queryForObject("SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank DESC LIMIT 1",String.class));
+            var current=stripe(gateway);
+            assertEquals(false,current.catalog(buyer).get("enabled"));
+            String sku=Integer.parseInt(version)>=72?"member-pack-v1-1300-r0-USD":"member-pack-100-USD";
+            assertEquals(503,assertThrows(ResponseStatusException.class,()->current.create(buyer,sku,"card","one")).getStatusCode().value());
+            assertEquals(legacy,current.resume(buyer,legacy).get("orderId"));
+            assertEquals("PAID",paypal(wallet).recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM payment_order",Integer.class));
+            assertEquals(200,ledger.balance(buyer.id()));
+        }
+        Flyway.configure().dataSource(db.getDataSource()).target("81").load().migrate();
+        assertEquals("81",db.queryForObject("SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank DESC LIMIT 1",String.class));
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        var stripe=stripe(gateway);
+        var oldPaid=sessions.get(session(legacy));
+        oldPaid.put("status","complete").put("payment_status","paid").put("payment_intent","pi_boundary_old");
+        assertEquals("PAID",stripe.resume(buyer,legacy).get("status"));
+        assertEquals("PAID",stripe.order(buyer,legacy).get("status"));
+        assertEquals(300,ledger.balance(buyer.id()));
+        assertEquals(true,stripe.catalog(buyer).get("enabled"));
+        String id=(String)stripe.create(buyer,"member-pack-v1-1300-r0-USD","card","one").get("orderId");
+        assertEquals(id,stripe.resume(buyer,id).get("orderId"));
+        assertEquals(id,stripe.resume(buyer,id).get("orderId"));
+        assertThrows(ResponseStatusException.class,()->stripe.create(buyer,"member-pack-v1-1300-r0-USD","card","one"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM stripe_checkout_request WHERE reference_id=?",Integer.class,id));
+        verify(gateway,times(1)).frozenCheckout(eq(StripeCheckoutRequests.PACK),eq(id),any());
+        var paid=sessions.get(session(id));
+        paid.put("status","complete").put("payment_status","paid").put("payment_intent","pi_boundary_new");
+        deliverPaidTwice(stripe,paid);
+        assertEquals("PAID",stripe.resume(buyer,id).get("status"));
+        assertEquals(400,ledger.balance(buyer.id()));
+        Flyway.configure().dataSource(db.getDataSource()).target("84").load().migrate();
+        Flyway.configure().dataSource(db.getDataSource()).target("84").load().validate();
+        assertEquals("PAID",stripe(gateway).order(buyer,legacy).get("status"));
+        assertEquals("PAID",paypal(wallet).recover(buyer.id(),pp,"PP_BOUNDARY").get("status"));
+        assertEquals(400,ledger.balance(buyer.id()));
     }
 
     @Test void recoveringAnAlreadyPaidPaypalOrderRetainsRefundReviewAndVerifiedRefund() {
@@ -378,7 +545,7 @@ class MemberPackPurchaseMySqlTest {
         var stripe=stripe(gateway);
         // This interruption leaves the durable reservation without a provider session.
         doThrow(new IllegalStateException("interrupted before Checkout")).when(gateway)
-            .createPackSession(anyString(),anyString(),any(),anyString(),anyString(),anyString(),anyLong());
+            .frozenCheckout(eq(StripeCheckoutRequests.PACK),anyString(),any());
         assertThrows(IllegalStateException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one"));
         String id=db.queryForObject("SELECT id FROM payment_order",String.class);
         var page=json.createObjectNode().put("object","list").put("has_more",false);
@@ -411,7 +578,7 @@ class MemberPackPurchaseMySqlTest {
         doAnswer(call->{
             call.callRealMethod();
             throw new IllegalStateException("lost provider response");
-        }).when(gateway).createPackSession(anyString(),anyString(),any(),anyString(),anyString(),anyString(),anyLong());
+        }).when(gateway).frozenCheckout(eq(StripeCheckoutRequests.PACK),anyString(),any());
         assertThrows(IllegalStateException.class,()->stripe.create(buyer,"member-pack-100-USD","card","one"));
         String id=db.queryForObject("SELECT id FROM payment_order",String.class);
         var session=sessions.values().iterator().next();

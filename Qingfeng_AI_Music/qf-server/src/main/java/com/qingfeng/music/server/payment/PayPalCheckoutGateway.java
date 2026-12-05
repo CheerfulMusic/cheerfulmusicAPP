@@ -119,20 +119,30 @@ public final class PayPalCheckoutGateway {
 
     JsonNode membershipPlan(String id) { requireMembershipId(id,"P-"); return transport.send("GET","/v1/billing/plans/"+id,Map.of(),null); }
     JsonNode createMembership(String reference,String plan,String returnPage) {
+        return createMembership(reference,plan,returnPage,false);
+    }
+    JsonNode createMembership(String reference,String plan,String returnPage,boolean merchantActivation) {
         requireReference(reference);requireMembershipId(plan,"P-");requireReturnUrl(returnPage);
+        String suffix=merchantActivation?"&membership_checkout="+reference:"";
         var body=Map.of("plan_id",plan,"custom_id",reference,"application_context",Map.of(
-            "shipping_preference","NO_SHIPPING","user_action","SUBSCRIBE_NOW",
-            "return_url",returnPage+"?membership=return","cancel_url",returnPage+"?membership=cancel"));
+            "shipping_preference","NO_SHIPPING","user_action",merchantActivation?"CONTINUE":"SUBSCRIBE_NOW",
+            "return_url",returnPage+"?membership=return"+suffix,"cancel_url",returnPage+"?membership=cancel"+suffix));
         return transport.send("POST","/v1/billing/subscriptions",Map.of("PayPal-Request-Id","member-"+reference,"Prefer","return=representation"),JSON.writeValueAsString(body));
     }
     JsonNode membership(String id) { requireMembershipId(id,"I-");return transport.send("GET","/v1/billing/subscriptions/"+id+"?fields=plan",Map.of(),null); }
     void cancelMembership(String id) { requireMembershipId(id,"I-");transport.send("POST","/v1/billing/subscriptions/"+id+"/cancel",Map.of(),"{\"reason\":\"Customer requested cancellation\"}"); }
+    void activateMembership(String id) {requireMembershipId(id,"I-");transport.send("POST","/v1/billing/subscriptions/"+id+"/activate",Map.of(),"{\"reason\":\"Buyer confirmed subscription purchase\"}");}
+    JsonNode refundMembershipSale(String sale,String requestId) {
+        requireOrderId(sale);requireReference(requestId);
+        return transport.send("POST","/v1/payments/sale/"+sale+"/refund",Map.of("PayPal-Request-Id",requestId),"{}");
+    }
     JsonNode membershipTransactions(String id,java.time.Instant start,java.time.Instant end) {
         requireMembershipId(id,"I-");
         return transport.send("GET","/v1/billing/subscriptions/"+id+"/transactions?start_time="+java.net.URLEncoder.encode(start.toString(),StandardCharsets.UTF_8)
             +"&end_time="+java.net.URLEncoder.encode(end.toString(),StandardCharsets.UTF_8),Map.of(),null);
     }
     JsonNode membershipSale(String id) { requireOrderId(id);return transport.send("GET","/v1/payments/sale/"+id,Map.of(),null); }
+    JsonNode membershipRefund(String id) { requireOrderId(id);return transport.send("GET","/v1/payments/refund/"+id,Map.of(),null); }
     String membershipApproval(JsonNode subscription) { return approvalUrl(subscription); }
     private static void requireMembershipId(String id,String prefix) {
         if(id==null || !id.matches(java.util.regex.Pattern.quote(prefix)+"[A-Z0-9]{1,125}"))throw new IllegalArgumentException("Invalid PayPal membership identifier");

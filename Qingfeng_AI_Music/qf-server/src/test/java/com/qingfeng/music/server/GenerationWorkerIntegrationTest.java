@@ -7,12 +7,15 @@ import com.qingfeng.music.generation.api.GenerationApi;
 import com.qingfeng.music.generation.application.*;
 import com.qingfeng.music.generation.application.port.*;
 import com.qingfeng.music.generation.domain.GenerationStatus;
+import com.qingfeng.music.credits.CreditsLedger;
+import com.qingfeng.music.infrastructure.persistence.credits.JdbcCreditsLedger;
 import com.qingfeng.music.media.application.MediaService;
 import com.qingfeng.music.infrastructure.persistence.generation.*;
 import java.io.*;
 import java.nio.*;
 import java.time.*;
 import java.util.UUID;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -29,6 +32,7 @@ class GenerationWorkerIntegrationTest {
     @Autowired IdentityApi identity; @Autowired WorkApi works; @Autowired LyricsApi lyrics;
     @Autowired ExecutionRepository repository; @Autowired TaskMapper mapper; @Autowired MediaService media;
     @Autowired AudioCandidates candidates;
+    @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     static class Time extends Clock {
         volatile Instant now=Instant.now().plusSeconds(10);
@@ -38,10 +42,10 @@ class GenerationWorkerIntegrationTest {
     }
     static class Provider implements MusicProvider {
         String name="offline-"+UUID.randomUUID(); AtomicInteger submissions=new AtomicInteger(),queries=new AtomicInteger();Request received;
-        boolean unknown,rejected,queryFailure,validationFailure,connectFailure; String audioUrl="https://audio.test/song.wav"; CountDownLatch entered,release;
+        String rejectionCode; boolean unknown,queryFailure,validationFailure,connectFailure; String audioUrl="https://audio.test/song.wav"; CountDownLatch entered,release;
         public void validate(Request request){if(validationFailure)throw new com.qingfeng.music.common.exception.DomainException("INVALID_MUSIC_INPUT","offline validation");}
         public String name(){return name;} public boolean isConfigured(){return true;}
-        public Submission submit(Request request,String key){received=request;submissions.incrementAndGet();if(entered!=null){entered.countDown();try{if(!release.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS))throw new IllegalStateException();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException();}}if(unknown)throw new IllegalStateException("模拟断线");if(rejected)throw new Rejected();return new Submission("external-"+key);}
+        public Submission submit(Request request,String key){received=request;submissions.incrementAndGet();if(entered!=null){entered.countDown();try{if(!release.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS))throw new IllegalStateException();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException();}}if(unknown)throw new IllegalStateException("模拟断线");if(rejectionCode!=null)throw new Rejected(rejectionCode);return new Submission("external-"+key);}
         java.util.List<AudioInfo> tracks=java.util.List.of();
         public Result query(String id){queries.incrementAndGet();if(queryFailure){queryFailure=false;throw new IllegalStateException("模拟查询断线");}return new Result(id,GenerationStatus.SAVING,audioUrl,null,tracks);}
     }
@@ -71,12 +75,84 @@ class GenerationWorkerIntegrationTest {
         assertEquals(GenerationStatus.FAILED,status(f));assertEquals("LOCAL_PREPARATION_FAILED",f.api().list(f.owner(),f.work()).get(0).errorCode());
         assertEquals(0,f.provider().submissions.get());assertEquals(0,jdbc.queryForObject("SELECT submit_attempts FROM generation_task WHERE id=?",Integer.class,f.id()));
     }
-    @Test void repeatedQueryFailureSwitchesToBackgroundReviewAndLaterRecoversTheOriginalTask(){
-        var f=fixture();var w=worker(f,url->new ByteArrayInputStream(wav())).withRecoveryPolicy(Duration.ofHours(2),2);w.runOnce();
-        for(int n=0;n<2;n++){f.time().advance(31);f.provider().queryFailure=true;assertTrue(w.runOnce());}
-        assertEquals(GenerationStatus.SUBMISSION_UNKNOWN,status(f));assertEquals("QUERY_REVIEW_REQUIRED",f.api().list(f.owner(),f.work()).get(0).errorCode());
+    @Test void repeatedQueryFailureParksTheReceiptAndAOneShotReviewRecoversItAfterRestarts() throws Exception {
+        var f=fixture();
+        var ledger=reviewFixtureLedger();
+        var submitted=f.api().list(f.owner(),f.work()).get(0);
+        String debit="music:"+f.work()+":"+submitted.requestKey();
+        ledger.credit(f.owner(),100,"review-fixture:"+f.id()); ledger.debit(f.owner(),30,debit);
+        try(var w=worker(f,url->new ByteArrayInputStream(wav())).withRecoveryPolicy(Duration.ofHours(2),2)) {
+            assertTrue(w.runOnce());
+            for(int n=0;n<2;n++) { f.time().advance(31); f.provider().queryFailure=true; assertTrue(w.runOnce()); }
+        }
+        var held=f.api().list(f.owner(),f.work()).get(0);
+        assertEquals("QUERY_REVIEW_REQUIRED",held.errorCode()); assertNull(held.nextAttemptAt());
         assertEquals("external-"+f.id(),jdbc.queryForObject("SELECT provider_task_id FROM generation_task WHERE id=?",String.class,f.id()));
-        assertFalse(w.runOnce());f.time().advance(301);assertTrue(w.runOnce());assertEquals(GenerationStatus.SAVING,status(f));w.runOnce();assertEquals(GenerationStatus.SUCCEEDED,status(f));assertEquals(1,f.provider().submissions.get());
+        var phase=ExecutionRepository.Phase.QUERY;
+        try(var first=worker(f,url->new ByteArrayInputStream(wav())); var second=worker(f,url->new ByteArrayInputStream(wav()))) {
+            f.time().advance(7*86400); assertFalse(first.runOnce(phase)); assertFalse(second.runOnce(phase));
+            assertFalse(repository.closeChecking(f.work(),f.id(),f.time().instant()));
+            assertEquals(2,f.provider().queries.get());
+            // The admin API can schedule exactly one new lookup, even if this lookup fails.
+            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",f.time().instant(),f.id());
+            f.provider().queryFailure=true;
+            assertTrue(first.runOnce(phase)); assertFalse(second.runOnce(phase));
+            f.time().advance(86400); assertFalse(second.runOnce(phase)); assertEquals(3,f.provider().queries.get());
+            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",f.time().instant(),f.id());
+            var pool=Executors.newFixedThreadPool(2);
+            try {
+                var one=pool.submit(()->first.runOnce(phase)); var two=pool.submit(()->second.runOnce(phase));
+                assertNotEquals(one.get(30,TimeUnit.SECONDS),two.get(30,TimeUnit.SECONDS));
+            } finally { pool.shutdownNow(); }
+            assertEquals(GenerationStatus.SAVING,status(f)); assertTrue(second.runOnce(ExecutionRepository.Phase.ARCHIVE));
+        }
+        assertEquals(GenerationStatus.SUCCEEDED,status(f)); assertEquals(1,f.provider().submissions.get()); assertEquals(4,f.provider().queries.get());
+        assertEquals(70,ledger.balance(f.owner()));
+        assertEquals(List.of("DEBIT"),jdbc.queryForList("SELECT entry_type FROM credit_ledger WHERE owner_id=? AND reference_id=?",String.class,f.owner(),debit));
+        var asset=media.list(f.owner(),f.work()).get(0);
+        try(var audio=media.open(f.owner(),f.work(),asset.id()).source().open()){assertArrayEquals(wav(),audio.readAllBytes());}
+    }
+
+    CreditsLedger reviewFixtureLedger() {
+        return new JdbcCreditsLedger(jdbc,transactions);
+    }
+    @Test void legacyReviewsAndInterruptedLookupsRespectPersistentTimeAndAttemptBudgets() {
+        var f=fixture(); var phase=ExecutionRepository.Phase.QUERY;
+        try(var w=worker(f,url->new ByteArrayInputStream(wav()))) {
+            assertTrue(w.runOnce()); f.time().advance(31);
+            jdbc.update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code='PROVIDER_DELAYED' WHERE id=?",f.id());
+            assertTrue(w.runOnce(phase)); assertNull(f.api().list(f.owner(),f.work()).get(0).nextAttemptAt());
+            // Simulate pre-upgrade records and crashes that left their QUERY attempts unfinished.
+            jdbc.update("UPDATE generation_task SET status='RUNNING',last_error_code=NULL,next_attempt_at=? WHERE id=?",f.time().instant(),f.id());
+            for(int i=0;i<180;i++)repository.attempt(f.id(),"QUERY",f.time().instant());
+            assertTrue(w.runOnce(phase)); assertNull(f.api().list(f.owner(),f.work()).get(0).nextAttemptAt());
+            var aged=fixture(); try(var late=worker(aged,url->new ByteArrayInputStream(wav()))) {
+                assertTrue(late.runOnce()); aged.time().advance(1800); assertTrue(late.runOnce(phase)); assertFalse(late.runOnce(phase));
+                assertEquals(0,aged.provider().queries.get());
+            }
+            assertEquals(0,f.provider().queries.get()); assertEquals(1,f.provider().submissions.get());
+        }
+    }
+    @Test void interruptedAuthorizedQueryStaysParkedEvenAfterLeaseExpiry() {
+        var f=fixture();
+        try(var w=worker(f,url->new ByteArrayInputStream(wav()))) {
+            assertTrue(w.runOnce()); f.time().advance(31);
+            jdbc.update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN',last_error_code='MANUAL_QUERY_REQUESTED' WHERE id=?",f.id());
+            var now=f.time().instant();
+            var claim=repository.claim(f.provider().name(),UUID.randomUUID().toString(),now,now.plusSeconds(120),ExecutionRepository.Phase.QUERY,1).orElseThrow();
+            assertNotNull(repository.beginQuery(claim,now,Duration.ofSeconds(1),1));
+            assertNull(repository.beginQuery(claim,now,Duration.ofSeconds(1),1));
+            f.time().advance(300); assertFalse(w.runOnce(ExecutionRepository.Phase.QUERY));
+            assertEquals(0,f.provider().queries.get());assertEquals(1,f.provider().submissions.get());
+        }
+    }
+    @Test void aLongQueueWaitDoesNotSpendTheAcceptedReceiptsQueryWindow() {
+        var f=fixture();
+        jdbc.update("UPDATE generation_task SET created_at=? WHERE id=?",f.time().instant().minusSeconds(86400),f.id());
+        try(var w=worker(f,url->new ByteArrayInputStream(wav()))) {
+            assertTrue(w.runOnce()); f.time().advance(31); assertTrue(w.runOnce(ExecutionRepository.Phase.QUERY));
+            assertEquals(GenerationStatus.SAVING,status(f)); assertEquals(1,f.provider().queries.get());
+        }
     }
     @Test void workerCannotSubmitDuringTheFiveSecondUndoWindow(){var f=fixture();var task=f.api().list(f.owner(),f.work()).get(0);f.time().now=task.createdAt().plusSeconds(4);var w=worker(f,url->new ByteArrayInputStream(wav()));assertFalse(w.runOnce());assertEquals(0,f.provider().submissions.get());f.time().now=task.createdAt().plusSeconds(6);assertTrue(w.runOnce());assertEquals(1,f.provider().submissions.get());}
 
@@ -359,7 +435,53 @@ class GenerationWorkerIntegrationTest {
         var f=fixture();f.provider().entered=new CountDownLatch(1);f.provider().release=new CountDownLatch(1);var executor=Executors.newSingleThreadExecutor();
         try{var running=executor.submit(()->worker(f,url->new ByteArrayInputStream(wav())).runOnce());assertTrue(f.provider().entered.await(TEST_WAIT_SECONDS,TimeUnit.SECONDS));assertFalse(worker(f,url->new ByteArrayInputStream(wav())).runOnce());f.provider().release.countDown();assertTrue(running.get(TEST_WAIT_SECONDS,TimeUnit.SECONDS));assertEquals(1,f.provider().submissions.get());}finally{f.provider().release.countDown();executor.shutdownNow();}
     }
-    @Test void explicitRejectionFailsWithoutAutomaticRetry(){var f=fixture();f.provider().rejected=true;var w=worker(f,url->new ByteArrayInputStream(wav()));w.runOnce();assertEquals(GenerationStatus.FAILED,status(f));assertFalse(w.runOnce());assertEquals(1,f.provider().submissions.get());}
+    @Test void advertisedCreateAndReadWindowsSurviveWorkerReplacementWithoutMovingTheReceipt() {
+        var upstream=new Provider(){
+            public Submission submit(Request input,String key){if(submissions.incrementAndGet()==1)throw new Rejected("PROVIDER_RATE_LIMITED",Duration.ofSeconds(181));return new Submission("external-"+key);}
+            public Result query(String id){if(queries.incrementAndGet()==1)throw new QueryRateLimited(Duration.ofSeconds(241));return new Result(id,GenerationStatus.SAVING,audioUrl);}
+        };
+        var f=fixture(upstream,new Time()); var spare=new Provider();
+        java.util.function.Supplier<GenerationWorker> replace=()->{
+            var route=new ResilientMusicProvider(upstream,f.time()); route.withAccounts(new MusicAccounts(route,java.util.Map.of(spare.name(),spare),java.util.Set.of()));
+            return new GenerationWorker(repository,route,url->new ByteArrayInputStream(wav()),media,f.time(),Duration.ofMinutes(2),2);
+        };
+        try(var first=replace.get()){assertTrue(first.runOnce(ExecutionRepository.Phase.SUBMIT));}
+        f.time().advance(180);
+        try(var next=replace.get()) {
+            assertFalse(next.runOnce(ExecutionRepository.Phase.SUBMIT)); f.time().advance(1); assertTrue(next.runOnce(ExecutionRepository.Phase.SUBMIT));
+            f.time().advance(11); assertTrue(next.runOnce(ExecutionRepository.Phase.QUERY));
+        }
+        f.time().advance(240);
+        try(var finalWorker=replace.get()) {
+            assertFalse(finalWorker.runOnce(ExecutionRepository.Phase.QUERY)); f.time().advance(1);assertTrue(finalWorker.runOnce(ExecutionRepository.Phase.QUERY));
+            assertTrue(finalWorker.runOnce(ExecutionRepository.Phase.ARCHIVE));
+        }
+        assertEquals(2,upstream.submissions.get());assertEquals(2,upstream.queries.get());assertEquals(0,spare.submissions.get());
+        assertEquals(GenerationStatus.SUCCEEDED,status(f));
+    }
+    @Test void pooledRejectionsStopAfterThreeAttemptsAcrossWorkerRestarts() {
+        var f = fixture();
+        f.provider().rejectionCode = "PROVIDER_RATE_LIMITED";
+        var spare = new Provider();
+        for (int scan = 1; scan <= 4; scan++) {
+            var route = new ResilientMusicProvider(f.provider(), f.time());
+            route.withAccounts(new MusicAccounts(route, java.util.Map.of(spare.name(), spare), java.util.Set.of()));
+            try (var restarted = new GenerationWorker(repository, route, url -> new ByteArrayInputStream(wav()),
+                    media, f.time(), Duration.ofMinutes(2), 2)) {
+                assertTrue(restarted.runOnce(ExecutionRepository.Phase.SUBMIT));
+                assertEquals(scan <= 3 ? GenerationStatus.QUEUED : GenerationStatus.FAILED, status(f));
+                assertEquals(Math.min(scan, 3), f.provider().submissions.get());
+                assertFalse(restarted.runOnce(ExecutionRepository.Phase.SUBMIT));
+            }
+            f.time().advance(61);
+        }
+        assertEquals(3, f.provider().submissions.get());
+        assertEquals(0, spare.submissions.get());
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND phase='SUBMIT' AND outcome='REJECTED'",
+                Integer.class, f.id()));
+        assertEquals("PROVIDER_RATE_LIMITED", f.api().list(f.owner(), f.work()).get(0).errorCode());
+    }
+    @Test void explicitRejectionFailsWithoutAutomaticRetry(){var f=fixture();f.provider().rejectionCode="PROVIDER_REJECTED";var w=worker(f,url->new ByteArrayInputStream(wav()));w.runOnce();assertEquals(GenerationStatus.FAILED,status(f));assertFalse(w.runOnce());assertEquals(1,f.provider().submissions.get());}
     @Test void concurrencyLimitOnePreservesSerialDispatchWhenRequested(){var f=fixture();var original=f.api().list(f.owner(),f.work()).get(0);f.api().submit(f.owner(),f.work(),original.revisionId(),UUID.randomUUID().toString());var w=worker(f,url->new ByteArrayInputStream(wav())).withConcurrencyLimit(1);assertTrue(w.runOnce());assertFalse(w.runOnce());assertEquals(1,f.provider().submissions.get());assertEquals(1,f.api().list(f.owner(),f.work()).stream().filter(t->t.status()==GenerationStatus.QUEUED).count());}
 
     @Test void differentCreatorsCanGenerateTogetherUpToTheInFlightLimit(){

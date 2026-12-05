@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, currentCreatorId, ensureCreator, requestJson } from '../../../shared/http/api-client'
 import { accountState } from '../../../shared/identity/account-state'
 import { announceCreditsChanged } from '../../../shared/identity/credit-balance'
@@ -7,9 +7,12 @@ import { logtoState } from '../../../shared/identity/logto-state'
 import { t, locale } from '../../../shared/i18n'
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
+import MembershipBills from './MembershipBills.vue'
+import WeChatQuoteDialog, { type WeChatPayment } from './WeChatQuoteDialog.vue'
 import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { canCapturePaypal, paypalReturn } from '../model/paypal-return'
-import { isPendingOrder, mergeOrderHistory, orderAmount, trustedCheckoutUrl, type Order } from '../model/order-history'
+import { isPendingOrder, mergeOrderHistory, orderAmount, orderMatchesFilter, trustedCheckoutUrl, type Order, type Provider } from '../model/order-history'
+import { usePaymentRefresh } from '../model/payment-refresh'
 
 const props = withDefaults(defineProps<{ preview?: boolean; mode?: 'balance' | 'orders' }>(), { preview: false })
 const ordersOnly = props.mode === 'orders'
@@ -27,12 +30,20 @@ const credits = ref<Credits>(), loading = ref(true), busy = ref(false), error = 
 const historyUnavailable = ref(false)
 const orderNotice = ref('')
 const recentOrders = ref<Order[]>([])
+const wechatDialog = ref<InstanceType<typeof WeChatQuoteDialog>>()
+const historyPages = ref<Record<Provider,number>>({airwallex:0,paypal:0,stripe:0})
+const moreHistory = ref<Record<Provider,boolean>>({airwallex:false,paypal:false,stripe:false})
+const loadingMore = ref(false), billsRefresh = ref(0)
+const readingHistory = ref(false)
+const hasMoreHistory = computed(() => Object.values(moreHistory.value).some(Boolean))
+const historyBase = (provider: Provider) => provider === 'paypal' ? 'app/paypal/orders' : provider === 'stripe' ? 'app/stripe/orders' : 'app/payments/orders'
 const orderPeriod = ref<number>(0)
 const filters = [
   { id: 'all', label: '全部' },
   { id: 'pending', label: '待处理' },
   { id: 'paid', label: '已完成' },
   { id: 'closed', label: '已关闭' },
+  { id: 'refund', label: '退款' },
 ] as const
 const orderFilter = ref<typeof filters[number]['id']>('all')
 const expandedOrder = ref('')
@@ -47,9 +58,7 @@ function paymentMethodLabel(order: Order) {
 const visibleOrders = computed(() => {
   if (ordersOnly) {
     const filter = orderFilter.value
-    if (filter === 'all') return recentOrders.value
-    return recentOrders.value.filter(order => filter === 'pending' ? isPendingOrder(order.status)
-      : filter === 'paid' ? order.status === 'PAID' : order.status === 'CANCELLED' || order.status === 'FAILED')
+    return recentOrders.value.filter(order => orderMatchesFilter(order, filter))
   }
   if (!orderPeriod.value) return recentOrders.value
   const now = Date.now()
@@ -67,9 +76,12 @@ const orderOwner = computed(() => JSON.stringify([
   logtoState.value.authenticated, logtoState.value.email, logtoState.value.phoneMasked, logtoState.value.name,
 ]))
 let loadEpoch = 0
-async function load() {
+async function load(options?: { silent?: boolean }) {
   const epoch = ++loadEpoch
-  loading.value = true; error.value = ''; orderNotice.value = ''; historyUnavailable.value = false; recentOrders.value = []
+  readingHistory.value=true
+  const silent = options?.silent === true
+  if (!silent) loading.value = true
+  error.value = ''; orderNotice.value = ''; historyUnavailable.value = false
   if (isPreview) {
     credits.value = { enabled: true, balance: 0, musicCost: 5 }
     loading.value = false
@@ -83,14 +95,27 @@ async function load() {
       let stillPending = false
       let recent: Order[] = []
       let paidAny = false
+      let financialChanged = false
       let paypalLimitOrder: string | undefined
       let failedHistory = false
       for (const provider of ['airwallex','paypal','stripe'] as const) {
-        const base = provider === 'paypal' ? 'app/paypal/orders' : provider === 'stripe' ? 'app/stripe/orders' : 'app/payments/orders'
+        const base = historyBase(provider)
         let history: { orders: Omit<Order, 'provider'>[] }
-        try { history = await requestJson<{orders:Omit<Order, 'provider'>[]}>(base) }
-        catch { failedHistory = true; continue }
+        try {
+          const orders: Omit<Order,'provider'>[] = []
+          for(let page=0;page<=historyPages.value[provider];page++) {
+            const result=await requestJson<{orders:Omit<Order,'provider'>[];hasMore?:boolean}>(base+(page?`?page=${page}`:''))
+            if(epoch !== loadEpoch || currentCreatorId() !== creatorId) return
+            orders.push(...result.orders)
+            moreHistory.value[provider]=result.hasMore === true
+            if(!result.hasMore) { historyPages.value[provider]=page;break }
+          }
+          history={orders}
+        }
+        catch { failedHistory = true; recent=mergeOrderHistory(recent,recentOrders.value.filter(order=>order.provider===provider));continue }
         recent = mergeOrderHistory(recent, history.orders.map(order => ({ ...order, provider })))
+        if(history.orders.some(order=>order.status==='PAID' && recentOrders.value.some(previous=>previous.provider===provider && previous.orderId===order.orderId && isPendingOrder(previous.status))))paidAny=true
+        if(history.orders.some(order=>recentOrders.value.some(previous=>previous.provider===provider && previous.orderId===order.orderId && (previous.financialState!==order.financialState || previous.refundMinor!==order.refundMinor))))financialChanged=true
         const unresolved = history.orders.filter(order => isPendingOrder(order.status))
         const pending = [...new Set([...unresolved.map(order => order.orderId), ...readPendingOrders(localStorage, creatorId, provider)])]
         const returned = provider === 'paypal' ? paypalReturn(window.location.search) : null
@@ -133,12 +158,13 @@ async function load() {
       }
       if (epoch !== loadEpoch) return
       recentOrders.value = recent
+      if(silent) billsRefresh.value++
       historyUnavailable.value = failedHistory
       if (failedHistory) orderNotice.value = '暂时无法核对全部订单，请稍后刷新再购买。'
       else if (paypalLimitOrder && recent.some(order => order.orderId === paypalLimitOrder && isPendingOrder(order.status))) orderNotice.value = paypalLimitNotice()
       else if (stillPending) orderNotice.value = '有订单仍待确认，请稍后刷新；请先核对付款记录，避免重复支付。'
       else if (paidAny) orderNotice.value = '支付已确认，积分余额已更新。'
-      if (ordersOnly && paidAny) announceCreditsChanged()
+      if (ordersOnly && (paidAny || financialChanged)) announceCreditsChanged()
     }
     if (ordersOnly) return
     const balance = await requestJson<Credits>('app/credits').catch(() => undefined)
@@ -148,7 +174,23 @@ async function load() {
   } catch {
     if (epoch === loadEpoch) error.value = ordersOnly ? '订单暂时无法读取，请稍后刷新。' : '暂时无法读取积分信息，请稍后重试。'
   }
-  finally { if (epoch === loadEpoch) loading.value = false }
+  finally { if (epoch === loadEpoch) { loading.value = false; readingHistory.value=false } }
+}
+async function loadMore() {
+  if(readingHistory.value || loading.value || busy.value || loadingMore.value || !hasMoreHistory.value) return
+  loadingMore.value=true
+  const owner=currentCreatorId(), epoch=loadEpoch
+  try {
+    for(const provider of ['airwallex','paypal','stripe'] as const) {
+      if(!moreHistory.value[provider]) continue
+      const page=historyPages.value[provider]+1
+      const result=await requestJson<{orders:Omit<Order,'provider'>[];hasMore?:boolean}>(`${historyBase(provider)}?page=${page}`)
+      if(owner!==currentCreatorId() || epoch!==loadEpoch) return
+      recentOrders.value=mergeOrderHistory(recentOrders.value,result.orders.map(order=>({...order,provider})))
+      historyPages.value[provider]=page;moreHistory.value[provider]=result.hasMore===true
+    }
+  } catch { orderNotice.value='更多订单暂时无法读取，请稍后重试。' }
+  finally { loadingMore.value=false }
 }
 async function retryPaypal(order: Order) {
   if (isPreview || busy.value || order.provider !== 'paypal' || order.paymentReviewRequired || order.legacyReadOnly) return
@@ -201,7 +243,7 @@ async function resumeStripe(order: Order) {
   if (!creatorId) return
   busy.value = true; error.value = ''; orderNotice.value = ''
   try {
-    const result = await requestJson<Pick<Order, 'orderId' | 'status'> & {checkoutUrl?:string}>(`app/stripe/orders/${encodeURIComponent(order.orderId)}/resume`, 'POST', undefined, 60000)
+    const result = await requestJson<Pick<Order, 'orderId' | 'status'> & WeChatPayment>(`app/stripe/orders/${encodeURIComponent(order.orderId)}/resume`, 'POST', undefined, 60000)
     if (creatorId !== currentCreatorId() || result.orderId !== order.orderId) throw new Error('Identity or order changed')
     if (result.status === 'PAID' || result.status === 'CANCELLED' || result.status === 'FAILED') {
       if (result.status === 'PAID') announceCreditsChanged()
@@ -212,6 +254,7 @@ async function resumeStripe(order: Order) {
       }
       return
     }
+    if (result.wechatQrData || result.wechatH5Url) { await wechatDialog.value?.showPayment(result); return }
     if (result.checkoutUrl) { window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'stripe')); return }
     if (isPendingOrder(result.status)) orderNotice.value = '原订单仍在核对中，请勿重复付款。'
   } catch {
@@ -267,6 +310,9 @@ function orderStatus(status: Order['status']) {
   return status === 'PAID' ? '支付已确认' : status === 'CANCELLED' ? '已取消支付' : status === 'FAILED' ? '支付失败' : status === 'PENDING' ? '订单等待支付确认' : status === 'CREATING' ? '订单创建状态待核对' : '订单状态暂无法确认'
 }
 function orderBadge(order: Order) {
+  if (order.financialState === 'REFUNDED') return { label: '已退款', tone: 'closed' }
+  if (order.financialState === 'PARTIAL_REFUND') return { label: '部分退款', tone: 'checking' }
+  if (order.financialState === 'REVIEW' || order.status === 'PAID' && order.paymentReviewRequired) return { label: '待核对', tone: 'checking' }
   if (order.status === 'PAID') return { label: '已完成', tone: 'paid' }
   if (order.status === 'CANCELLED') return { label: '已关闭', tone: 'closed' }
   if (order.status === 'FAILED') return { label: '支付失败', tone: 'closed' }
@@ -275,25 +321,35 @@ function orderBadge(order: Order) {
   if (order.status === 'PENDING' && !(order.provider === 'paypal' && paypalApproved.value.includes(order.orderId))) return { label: '待支付', tone: 'due' }
   return { label: '确认中', tone: 'checking' }
 }
-onMounted(load)
+usePaymentRefresh({enabled:()=>signedIn.value && !balanceOnly && !isPreview,
+  busy:()=>readingHistory.value || loading.value || busy.value || loadingMore.value,
+  pending:()=>recentOrders.value.some(order=>isPendingOrder(order.status) || order.paymentReviewRequired),
+  refresh:()=>load({silent:true}),
+})
+onMounted(() => load())
+onUnmounted(() => { ++loadEpoch })
 watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
   expandedOrder.value = ''
   paypalApproved.value = []
+  recentOrders.value=[]
+  historyPages.value={airwallex:0,paypal:0,stripe:0}
+  moreHistory.value={airwallex:false,paypal:false,stripe:false}
   void load()
 })
 </script>
 <template>
+  <WeChatQuoteDialog ref="wechatDialog" @refresh="load()" />
   <section :id="balanceOnly ? undefined : 'payment-orders'" :class="ordersOnly ? 'order-page' : ['credits-section', { 'balance-only': balanceOnly }]" :aria-label="t(ordersOnly ? '我的订单' : '创作积分')">
     <header v-if="ordersOnly" class="order-heading">
       <h1>{{ t('我的订单') }}</h1>
-      <button v-if="signedIn" type="button" class="order-refresh" :disabled="loading || busy" @click="load">
+      <button v-if="signedIn" type="button" class="order-refresh" :disabled="loading || busy" @click="load()">
         <NavIcon name="clock" />{{ t('已付款但状态未更新？请先刷新订单。') }}
       </button>
     </header>
     <div v-else class="credits-head">
       <NavIcon v-if="balanceOnly" name="coins" />
       <div><span v-if="!balanceOnly" class="eyebrow">{{ t('为下一首歌准备') }}</span><h2>{{ t('创作积分') }}</h2><p>{{ t('购买积分，用于创作歌曲。') }}</p></div>
-      <button v-if="!balanceOnly || error || balanceUnavailable" type="button" class="refresh" :disabled="loading || busy" @click="load">{{ t('刷新') }}</button>
+      <button v-if="!balanceOnly || error || balanceUnavailable" type="button" class="refresh" :disabled="loading || busy" @click="load()">{{ t('刷新') }}</button>
     </div>
     <div v-if="!isPreview && !props.mode" class="recharge-entry">
       <RouterLink class="recharge-link" to="/recharge">{{ t('充值积分') }}</RouterLink>
@@ -312,6 +368,7 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
       <div v-if="!ordersOnly && credits && (signedIn || credits.enabled)" class="balance"><span>{{ t('可用积分') }}</span><strong>{{ credits.balance }}</strong><small v-if="credits.enabled && !balanceOnly">{{ t('每次歌曲生成消耗 {count} 积分', {count: credits.musicCost}) }}</small></div>
       <p v-if="orderNotice" class="subtle" role="status">{{ t(orderNotice) }}</p>
       <p v-if="balanceUnavailable" class="subtle" role="status">{{ t('暂时无法读取积分信息，请稍后重试。') }}</p>
+      <MembershipBills v-if="signedIn && !balanceOnly && !isPreview" :key="orderOwner" :exclude-we-chat="true" :filter="orderFilter" :refresh-token="billsRefresh" />
       <component :is="ordersOnly ? 'div' : 'details'" v-if="signedIn && !balanceOnly" :class="{ history: !ordersOnly }">
         <summary v-if="!ordersOnly">{{ t('我的订单') }}</summary>
         <p v-if="!ordersOnly" class="history-help">{{ t('待付款订单可继续支付或申请取消；是否可取消由服务端核对付款状态。') }}</p>
@@ -329,43 +386,45 @@ watch(() => ordersOnly ? orderOwner.value : signedIn.value, () => {
           <span>{{ t('订单') }}</span><span>{{ t('金额') }}</span><span>{{ t('状态') }}</span><span>{{ t('操作') }}</span>
         </div>
         <ul class="orders"><li v-for="order in visibleOrders" :key="orderKey(order)">
-          <div v-if="ordersOnly" class="order-title"><strong>{{ t(order.topupEndsAt ? '会员增量包' : '积分充值') }}</strong><span v-if="order.topupEndsAt">{{ t('积分到期时间') }} · {{ orderTime(order.topupEndsAt) }}</span><span v-if="order.lateTopupReceipt">{{ t(order.topupRefundStatus === 'REFUNDED' ? '已核实全额退款' : order.topupRefundStatus === 'PARTIAL' ? '已核实部分退款，剩余款项待核对' : '此款在原周期结束后确认，请凭订单号查询退款处理。') }}</span><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
+          <div v-if="ordersOnly" class="order-title"><strong>{{ order.purchaseKind==='MONTH' ? (locale==='en' ? 'WeChat monthly pass' : '微信月卡') : order.purchaseKind==='UPGRADE' ? (locale==='en' ? 'Membership upgrade' : '会员升级') : t(order.topupEndsAt ? '会员增量包' : '积分充值') }}</strong><span v-if="order.topupEndsAt">{{ t('积分到期时间') }} · {{ orderTime(order.topupEndsAt) }}</span><span v-if="order.lateTopupReceipt">{{ t(order.topupRefundStatus === 'REFUNDED' ? '已核实全额退款' : order.topupRefundStatus === 'PARTIAL' ? '已核实部分退款，剩余款项待核对' : '此款在原周期结束后确认，请凭订单号查询退款处理。') }}</span><span>{{ t('订单号') }}：{{ order.orderId }}</span></div>
           <div v-else><strong>{{ t(order.paymentReviewRequired ? orderBadge(order).label : orderStatus(order.status)) }}</strong> · {{ paymentMethodLabel(order) }}<template v-if="order.credits != null"> · {{ order.creditsExact ?? order.credits }} {{ t('积分') }}</template><template v-if="orderTime(order.createdAt)"> · {{ orderTime(order.createdAt) }}</template></div>
           <div v-if="ordersOnly || orderAmount(order)" class="order-amount"><span v-if="ordersOnly" class="order-mobile-label">{{ t('金额') }}</span>{{ orderAmount(order) || '—' }}</div>
           <div v-if="ordersOnly" class="order-badge" :data-tone="orderBadge(order).tone">{{ t(orderBadge(order).label) }}</div>
           <div v-else class="order-number">{{ t('订单号') }}：<code>{{ order.orderId }}</code></div>
           <div v-if="isPendingOrder(order.status) && order.provider === 'paypal'" class="order-actions">
             <template v-if="order.paymentReviewRequired || order.legacyReadOnly">
-              <button type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+              <button type="button" class="order-action plain" :disabled="busy" @click="load()">{{ t('刷新状态') }}</button>
               <button v-if="order.status === 'PENDING' && !order.cancellationRequested && !order.legacyReadOnly" type="button" class="order-action cancel-order" :disabled="busy" @click="cancelPaypal(order)">{{ t('申请取消') }}</button>
             </template>
             <template v-else>
             <button v-if="paypalApproved.includes(order.orderId)" type="button" class="order-action primary" :disabled="busy" @click="retryPaypal(order)">{{ t('重新确认支付') }}</button>
             <button v-else-if="order.status === 'PENDING'" type="button" class="order-action primary" :disabled="busy" @click="resumePaypal(order)">{{ t('继续支付') }}</button>
             <button v-if="order.status === 'PENDING'" type="button" class="order-action cancel-order" :disabled="busy" @click="cancelPaypal(order)">{{ t('取消订单') }}</button>
-            <button v-else-if="ordersOnly && !paypalApproved.includes(order.orderId)" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+            <button v-else-if="ordersOnly && !paypalApproved.includes(order.orderId)" type="button" class="order-action plain" :disabled="busy" @click="load()">{{ t('刷新状态') }}</button>
             <p v-else-if="!ordersOnly" class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
             </template>
           </div>
           <div v-if="isPendingOrder(order.status) && order.provider === 'stripe'" class="order-actions">
-            <button v-if="ordersOnly && order.status !== 'PENDING'" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+            <button v-if="ordersOnly && order.status !== 'PENDING'" type="button" class="order-action plain" :disabled="busy" @click="load()">{{ t('刷新状态') }}</button>
             <button v-else type="button" class="order-action primary" :disabled="busy" @click="resumeStripe(order)">{{ t(ordersOnly ? '继续支付' : '继续核对订单') }}</button>
             <button v-if="order.status === 'PENDING'" type="button" class="order-action cancel-order" :disabled="busy" @click="cancelStripe(order)">{{ t('取消订单') }}</button>
             <p v-else-if="!ordersOnly" class="subtle">{{ t('订单创建结果尚未确认，请刷新核对，暂不能直接取消。') }}</p>
           </div>
           <div v-if="ordersOnly && (order.provider === 'airwallex' || !isPendingOrder(order.status))" class="order-actions">
-            <button v-if="isPendingOrder(order.status)" type="button" class="order-action plain" :disabled="busy" @click="load">{{ t('刷新状态') }}</button>
+            <button v-if="isPendingOrder(order.status)" type="button" class="order-action plain" :disabled="busy" @click="load()">{{ t('刷新状态') }}</button>
             <button v-else type="button" class="order-action plain" :aria-expanded="expandedOrder === orderKey(order)"
               @click="expandedOrder = expandedOrder === orderKey(order) ? '' : orderKey(order)">{{ t(expandedOrder === orderKey(order) ? '收起详情' : '查看详情') }}</button>
           </div>
           <dl v-if="ordersOnly && expandedOrder === orderKey(order) && !isPendingOrder(order.status)" class="order-details">
-            <div><dt>{{ t('状态') }}</dt><dd>{{ t(orderStatus(order.status)) }}</dd></div>
+            <div><dt>{{ t('状态') }}</dt><dd>{{ t(order.financialState && order.financialState !== 'PAID' ? orderBadge(order).label : orderStatus(order.status)) }}</dd></div>
+            <div v-if="order.refundMinor && order.currency"><dt>{{ t('退款金额') }}</dt><dd>{{ order.currency }} {{ (order.refundMinor / 100).toFixed(2) }}</dd></div>
             <div><dt>{{ t('支付方式') }}</dt><dd>{{ paymentMethodLabel(order) }}</dd></div>
             <div v-if="order.credits != null"><dt>{{ t('积分') }}</dt><dd>{{ order.creditsExact ?? order.credits }}</dd></div>
             <div v-if="orderTime(order.createdAt)"><dt>{{ t('下单时间') }}</dt><dd>{{ orderTime(order.createdAt) }}</dd></div>
           </dl>
         </li></ul>
         </template>
+        <button v-if="hasMoreHistory" type="button" class="order-action" :disabled="readingHistory || loading || busy || loadingMore" @click="loadMore">{{ t(loadingMore ? '正在读取订单…' : '加载更多订单') }}</button>
       </component>
       <template v-if="isPreview">
         <div class="selection-head"><div><h3>{{ t('选择积分套餐') }}</h3><p>{{ t('选择适合你的创作计划。') }}</p></div><span class="currency-label">USD $</span></div>

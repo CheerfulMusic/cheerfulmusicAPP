@@ -7,12 +7,26 @@ import java.util.*;
 import java.time.Instant;
 import java.sql.Timestamp;
 import com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.State;
+import com.qingfeng.music.infrastructure.persistence.usage.BoundedMusicAdmission;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.TransactionDefinition;
 
 public final class JdbcQuickCreationRepository implements QuickCreationRepository {
     private final JdbcTemplate jdbc;private final TransactionTemplate transactions;
+    private final TransactionTemplate boundedTransactions;
+    private int maxPending;
+    private static final String RETRY_ELIGIBLE = """
+        work_id=? AND id=? AND task_id IS NULL
+        AND (status='FAILED' OR (status='SUBMISSION_UNKNOWN' AND error_code='LYRICS_SUBMISSION_UNKNOWN'))
+        AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP(6))
+        AND NOT EXISTS (SELECT 1 FROM lyrics_composition_request r
+          WHERE r.work_id=quick_creation.work_id AND r.request_key=quick_creation.lyrics_key
+            AND r.status IN ('QUEUED','PENDING','UNKNOWN'))
+        AND NOT EXISTS (SELECT 1 FROM generation_task g
+          WHERE g.work_id=quick_creation.work_id AND g.request_key=quick_creation.music_key)
+        """;
     private static final String SELECT="SELECT q.*,w.owner_id FROM quick_creation q JOIN music_work w ON w.id=q.work_id AND w.deleted_at IS NULL ";
     private final java.util.function.Consumer<String> diagnosticTask;
     public JdbcQuickCreationRepository(JdbcTemplate jdbc,TransactionTemplate transactions){this(jdbc,transactions,id->{});}
@@ -25,6 +39,8 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
             java.util.function.Consumer<String> diagnosticTask, WorkflowEvents events) {
         this.jdbc = jdbc;
         this.transactions = transactions;
+        this.boundedTransactions=new TransactionTemplate(transactions.getTransactionManager(),transactions);
+        this.boundedTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.diagnosticTask = diagnosticTask;
         this.events = events;
         boolean mysql = Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
@@ -35,10 +51,37 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
                 ? "j.scope_id=CAST(q.work_id AS BINARY) AND j.request_key=CAST(q.lyrics_key AS BINARY)"
                 : "j.scope_id=q.work_id AND j.request_key=q.lyrics_key";
     }
-    public Entry create(Entry entry){return transactions.execute(tx->{
+    public JdbcQuickCreationRepository withBoundedPendingAdmission(int maximum) {
+        if (maximum<1) throw new IllegalArgumentException("Bounded Quick creation requires a positive max-pending");
+        maxPending=maximum;
+        return this;
+    }
+    private TransactionTemplate admissionTransactions() { return maxPending>0?boundedTransactions:transactions; }
+    private void lockBoundedMusicGate() {
+        if (maxPending<1) return;
+        Integer isolation=jdbc.execute((ConnectionCallback<Integer>)java.sql.Connection::getTransactionIsolation);
+        if (isolation==null || isolation!=java.sql.Connection.TRANSACTION_READ_COMMITTED)
+            throw new IllegalStateException("Bounded Quick admission requires a READ_COMMITTED transaction");
+        jdbc.queryForObject("SELECT kind FROM model_usage_lock WHERE kind='MUSIC' FOR UPDATE",String.class);
+    }
+    private int pending(String suffix,Object... args) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM quick_creation q JOIN music_work w ON w.id=q.work_id WHERE ("+BoundedMusicAdmission.PRE_GENERATION+") "+suffix,Integer.class,args);
+    }
+    private int musicActive(String owner) {
+        String predicate=maxPending>0
+                ? BoundedMusicAdmission.ACTIVE_GENERATION
+                : "w.deleted_at IS NULL AND g.status IN ('QUEUED','SUBMITTING','RUNNING','SAVING','SUBMISSION_UNKNOWN')";
+        return jdbc.queryForObject("SELECT COUNT(*) FROM generation_task g JOIN music_work w ON w.id=g.work_id WHERE w.owner_id=? AND "+predicate,Integer.class,owner);
+    }
+    private void requirePendingCapacity() {
+        if (maxPending>0 && pending("")>=maxPending)
+            throw new DomainException("GLOBAL_GENERATION_BUSY","一键创作前置队列已满，请稍后重试。");
+    }
+    public Entry create(Entry entry){return admissionTransactions().execute(tx->{
         // 与额度准入及访客迁移保持相同顺序：创建者锁在作品锁之前。
         if(jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,entry.owner()).isEmpty())throw new DomainException("CREATOR_SESSION_CHANGED","登录身份已改变，请刷新后继续。");
         // 仅锁一个作品做去重准入；事务在模型调用前结束。
+        lockBoundedMusicGate();
         var versions=jdbc.queryForList("SELECT version FROM music_work WHERE id=? AND owner_id=? AND deleted_at IS NULL FOR UPDATE",Long.class,entry.workId(),entry.owner());
         if(versions.isEmpty())throw new DomainException("WORK_NOT_FOUND","作品不存在或你无权访问");
         var prior=query("WHERE q.work_id=? AND q.request_key=?",entry.workId(),entry.requestKey());
@@ -50,7 +93,7 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
                 bindQuote(saved.id());
             return saved;
         }
-        if(!query("WHERE w.owner_id=? AND q.work_id<>? AND q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') LIMIT 1",entry.owner(),entry.workId()).isEmpty())
+        if(maxPending<1 && !query("WHERE w.owner_id=? AND q.work_id<>? AND q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC') LIMIT 1",entry.owner(),entry.workId()).isEmpty())
             throw new DomainException("PERSONAL_GENERATION_BUSY","你已有一键创作正在处理，请先查看原作品。");
         if(versions.get(0)!=entry.workVersion())throw new DomainException("WORK_VERSION_CONFLICT","作品已修改，请载入当前内容后继续。");
         if(jdbc.queryForObject("""
@@ -60,8 +103,9 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
             """,Integer.class,entry.workId())>0||
            jdbc.queryForObject("SELECT COUNT(*) FROM generation_task WHERE work_id=? AND status IN ('QUEUED','SUBMITTING','RUNNING','SAVING','SUBMISSION_UNKNOWN')",Integer.class,entry.workId())>0)
             throw new DomainException("QUICK_CREATION_PENDING","这份作品正在制作，请先查看原任务进度。");
-        if(jdbc.queryForObject("SELECT COUNT(*) FROM generation_task t JOIN music_work w ON w.id=t.work_id WHERE w.owner_id=? AND w.deleted_at IS NULL AND t.status IN ('QUEUED','SUBMITTING','RUNNING','SAVING','SUBMISSION_UNKNOWN')",Integer.class,entry.owner())>0)
+        if ((maxPending>0 && pending("AND w.owner_id=?",entry.owner())>0) || musicActive(entry.owner())>0)
             throw new DomainException("PERSONAL_GENERATION_BUSY","你已有音乐正在制作，请先查看原作品。");
+        requirePendingCapacity();
         jdbc.update("INSERT INTO quick_creation(id,work_id,work_version,request_key,language,status,lyrics_key,music_key,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,'QUEUED',?,?,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))",
             entry.id(),entry.workId(),entry.workVersion(),entry.requestKey(),entry.language(),entry.lyricsKey(),entry.musicKey());
         bindQuote(entry.id());
@@ -129,12 +173,13 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
             events.schedule(WorkflowEvents.Stage.QUICK, id, token, due);
         });
     }
-    public boolean retry(String work,String id,String lyricsKey){return transactions.execute(tx->{
+    public boolean retry(String work,String id,String lyricsKey){return admissionTransactions().execute(tx->{
         var entry=find(work,id);
         if (entry.isEmpty()) return false;
         String owner=entry.get().owner();
-        if (jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner).isEmpty()
-            || jdbc.queryForList("SELECT version FROM music_work WHERE id=? AND owner_id=? AND deleted_at IS NULL FOR UPDATE",Long.class,work,owner).isEmpty()) return false;
+        if (jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner).isEmpty()) return false;
+        lockBoundedMusicGate();
+        if (jdbc.queryForList("SELECT version FROM music_work WHERE id=? AND owner_id=? AND deleted_at IS NULL FOR UPDATE",Long.class,work,owner).isEmpty()) return false;
         var approval=com.qingfeng.music.credits.CreationSpending.current();
         if (approval!=null) {
             if (jdbc.queryForObject("SELECT COUNT(*) FROM creation_quote WHERE id=? AND quick_flow=?",Long.class,approval.quoteId(),id)==1) return true;
@@ -144,12 +189,26 @@ public final class JdbcQuickCreationRepository implements QuickCreationRepositor
                 """,Long.class,id,approval.quoteId())!=1)
                 throw new DomainException("CREATION_QUOTE_STALE","原一键创作已更新，请重新核对费用。");
         }
-        if (!query("""
+        if (maxPending<1 && !query("""
             WHERE w.owner_id=? AND q.id<>?
               AND (q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
                    OR (w.id=? AND q.status='SUBMISSION_UNKNOWN' AND COALESCE(q.error_code,'')<>'LYRICS_SUBMISSION_UNKNOWN'))
             LIMIT 1 FOR UPDATE
             """,owner,id,work).isEmpty()) return false;
+        if (maxPending>0) {
+            // Keep the existing same-work flow fence; cross-work admission uses the shared stage predicates.
+            if (!query("""
+                WHERE w.owner_id=? AND q.id<>? AND q.work_id=?
+                  AND (q.status IN ('QUEUED','WRITING','LYRICS_READY','SUBMITTING_MUSIC')
+                    OR (q.status='SUBMISSION_UNKNOWN' AND COALESCE(q.error_code,'')<>'LYRICS_SUBMISSION_UNKNOWN'))
+                LIMIT 1 FOR UPDATE
+                """,owner,id,work).isEmpty()) return false;
+            if (jdbc.queryForObject("SELECT COUNT(*) FROM quick_creation WHERE "+RETRY_ELIGIBLE,Integer.class,work,id)==0) return false;
+            if (pending("AND w.owner_id=? AND q.id<>?",owner,id)>0 || musicActive(owner)>0)
+                throw new DomainException("PERSONAL_GENERATION_BUSY","你已有创作正在处理，请先查看原作品。");
+            // A still-held unknown flow keeps its original slot; a terminal flow needs a new one.
+            if (pending("AND q.id=?",id)==0) requirePendingCapacity();
+        }
         boolean changed=jdbc.update("""
             UPDATE quick_creation
             SET status=CASE WHEN revision_id IS NULL THEN 'QUEUED' ELSE 'LYRICS_READY' END,

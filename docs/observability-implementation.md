@@ -2,7 +2,7 @@
 
 批准范围：所有业务 API 匿名指标、授权用户 24 小时请求明细、关键业务层级与 SQL、持久任务跨实例关联、独立观测存储、30 天稳定性指标。
 
-固定验证基线：Java agent 2.23.0 / OTel API、SDK 1.57.0 / Collector Contrib 0.145.0 / Data Prepper 2.13.0 / OpenSearch 3.5.0 / Prometheus 3.9.1。锁定版本通过集成验证后才作为运行基线，不使用 latest。
+固定验证基线：Java agent 2.33.1 / OTel API、SDK 1.67.0 / Collector Contrib 0.145.0 / Data Prepper 2.13.0 / OpenSearch 3.5.0 / Prometheus 3.9.1。锁定版本通过集成验证后才作为运行基线，不使用 latest。（2026-12-04 安全升级：原基线为 Java agent 2.23.0 / OTel 1.57.0，升级后需重新完成隔离链路验证。）
 
 隔离 Compose 明确只供本机测试：OpenSearch 安全插件禁用，端口仅绑定回环地址，容器使用独立项目名与 D 盘数据目录。生产必须启用独立凭据、TLS 和访问控制；这些测试配置不能用于生产。
 
@@ -107,7 +107,7 @@ Collector 文件队列可跨重启保留，但不是端到端零丢失承诺。D
 
 运行报告保存在 `D:/it_ai/qf-observability-isolation/` 的 `verification.json`、`fault-verification.json`、`benchmark.json` 和构建验证日志中，不提交令牌及原始诊断数据。
 
-版本配置依据：[Java agent 支持范围](https://opentelemetry.io/docs/zero-code/java/agent/supported-libraries/)、[SDK 1.57.0 自定义接口](https://github.com/open-telemetry/opentelemetry-java/blob/v1.57.0/sdk-extensions/autoconfigure-spi/src/main/java/io/opentelemetry/sdk/autoconfigure/spi/AutoConfigurationCustomizer.java)、[Data Prepper 2.13.0 trace source](https://github.com/opensearch-project/data-prepper/blob/2.13.0/data-prepper-plugins/otel-trace-source/README.md)、[MySQL 驱动追踪开关](https://dev.mysql.com/doc/connector-j/en/connector-j-opentelemetry.html)。
+版本配置依据：[Java agent 支持范围](https://opentelemetry.io/docs/zero-code/java/agent/supported-libraries/)、[SDK 1.67.0 自定义接口](https://github.com/open-telemetry/opentelemetry-java/blob/v1.67.0/sdk-extensions/autoconfigure-spi/src/main/java/io/opentelemetry/sdk/autoconfigure/spi/AutoConfigurationCustomizer.java)、[Data Prepper 2.13.0 trace source](https://github.com/opensearch-project/data-prepper/blob/2.13.0/data-prepper-plugins/otel-trace-source/README.md)、[MySQL 驱动追踪开关](https://dev.mysql.com/doc/connector-j/en/connector-j-opentelemetry.html)。
 
 ## 2026-11-29 复审修复
 
