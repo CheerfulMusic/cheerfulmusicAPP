@@ -102,7 +102,8 @@ function channelHref(channel: (typeof channelRoutes.value)[number]) {
 }
 const hasSystemShare = !insideWechat && typeof navigator.share === 'function'
 const canUseMobileShareSheet = platform.kind === 'web' && shareClient !== 'desktop' && hasSystemShare
-const prepareMobileVideo = mobileYoutube && hasSystemShare && typeof navigator.canShare === 'function'
+const prepareMobileVideo = mobileYoutube
+  && (insideWechat || (hasSystemShare && typeof navigator.canShare === 'function'))
 const mobileShareVideoPreparing = computed(() => prepareMobileVideo && !cardFailed.value && (videoComposer.value?.preparingShare ?? true))
 const cardShareData = computed(() => {
   if (!hasSystemShare || !shareCard.value || !song.value || cardHandoffUnavailable.value) return

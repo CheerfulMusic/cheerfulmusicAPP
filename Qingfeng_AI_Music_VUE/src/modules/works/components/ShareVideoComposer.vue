@@ -124,7 +124,7 @@ async function generate() {
     localAvailable.value = false
     clearTimeout(offerTimer)
     // Stream the preview immediately. Only devices that can hand off a file need a copy in memory.
-    if (props.desktopUploadHref || props.insideWechat || typeof navigator.canShare !== 'function'
+    if (props.desktopUploadHref || (props.insideWechat && !props.mobileYoutube) || typeof navigator.canShare !== 'function'
       || typeof navigator.share !== 'function') return
     const controller = new AbortController()
     transfer = controller
@@ -189,12 +189,13 @@ function previewFailed() {
   status.value = '视频预览未能加载，可重试或下载视频。'
 }
 function shareData(target: Channel | undefined) {
+  if (props.insideWechat && (!props.mobileYoutube || (target !== 'youtube' && target !== 'instagram'))) return
   const filesOnly = target === 'instagram' || (target === 'youtube' && !!props.mobileYoutube)
   return videoShareData(video.value, props.track.title, props.link, filesOnly)
 }
-const canSend = computed(() => !props.desktopUploadHref && !props.insideWechat && !!shareData(props.target))
+const canSend = computed(() => !props.desktopUploadHref && !!shareData(props.target))
 function send(target = props.target) {
-  if (props.desktopUploadHref || props.insideWechat || sending.value || !preview.value) return false
+  if (props.desktopUploadHref || sending.value || !preview.value) return false
   const data = shareData(target)
   if (!data) return false
   sending.value = true
@@ -236,7 +237,7 @@ onBeforeUnmount(() => {
       <p v-if="youtubeIntegrated">{{ t('完整音轨 · 16:9 · 1280 × 720') }}</p>
       <p v-else>{{ t(hasChorus ? '15 秒副歌 · 9:16 · 1080 × 1920' : '15 秒试听 · 9:16 · 1080 × 1920') }}</p>
     </div>
-    <p v-if="youtubeHandoff && insideWechat">{{ t('请用手机系统浏览器打开此页面，再分享到 YouTube。') }}</p>
+    <p v-if="youtubeHandoff && insideWechat && preview && !canSend">{{ t('请用手机系统浏览器打开此页面，再分享到 YouTube。') }}</p>
     <div v-if="preview" class="share-video-result" :class="{ landscape: youtubeIntegrated }">
       <video :src="preview" controls playsinline preload="metadata" :aria-label="t('有声封面预览')" @error="previewFailed"></video>
       <div class="share-video-result-info">
@@ -262,10 +263,10 @@ onBeforeUnmount(() => {
     <div class="share-video-actions">
       <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>
       <button v-if="generationFailed" type="button" @click="generate">{{ t(pendingJob ? '查看进度' : '重试') }}</button>
-      <button v-if="canSend && !youtubeIntegrated" type="button" class="primary" :disabled="sending" @click="send()">
+      <button v-if="canSend && !youtubeIntegrated && !insideWechat" type="button" class="primary" :disabled="sending" @click="send()">
         {{ t(youtubeHandoff ? '继续分享到 YouTube' : target === 'wechat' ? '分享到微信' : '分享视频') }}
       </button>
-      <a v-if="videoDownload" :class="{ primary: !canSend }" :href="videoDownload" :download="filename">
+      <a v-if="videoDownload" :class="{ primary: !canSend || insideWechat }" :href="videoDownload" :download="filename">
         {{ t(desktopUploadHref ? (target === 'youtube' ? '下载 Shorts 视频' : '下载 Instagram 视频') : '保存视频') }}
       </a>
       <a v-if="videoDownload && desktopUploadHref" :href="desktopUploadHref" target="_blank" rel="noopener noreferrer">

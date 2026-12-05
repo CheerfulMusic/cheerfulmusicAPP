@@ -353,6 +353,7 @@ describe('share panel state and poster lifecycle', () => {
     loadWechatClient()
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
+    const videoJobs = mocks.createVideo.mock.calls.length
     const anchor = channel('wechat')
     expect(anchor.pathname).toBe('/s/' + shortCode)
     expect(anchor.hash).toBe('#share-friend')
@@ -361,7 +362,7 @@ describe('share panel state and poster lifecycle', () => {
     anchor.click(); await flush()
     expect(navigates).toBe(true)
     expect(mocks.qr).not.toHaveBeenCalled()
-    expect(mocks.createVideo).not.toHaveBeenCalled()
+    expect(mocks.createVideo).toHaveBeenCalledTimes(videoJobs)
     expect(share).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
   })
@@ -456,16 +457,19 @@ describe('share panel state and poster lifecycle', () => {
     clickChannel('youtube')
     expect(share).toHaveBeenCalledExactlyOnceWith({ files: [expect.objectContaining({ name: '第二首-music-video.mp4' })] })
   })
-  it('gives an embedded WeChat user browser instructions without opening either uploader', async () => {
-    const share = vi.fn()
-    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', share, canShare: () => true })
+  it('prepares video in WeChat without the system share API and offers a download', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger' })
     mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
+
     mount(); await flush()
-    expect(mocks.createVideo).not.toHaveBeenCalled()
+    expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
+    expect(document.querySelector('#share-video-composer')).toBeNull()
     expect(clickChannel('youtube')).toBe(false)
     await flush()
-    expect(document.querySelector('#share-video-composer')?.textContent).toContain('请用手机系统浏览器打开此页面')
-    expect(share).not.toHaveBeenCalled()
+    const composer = document.querySelector('#share-video-composer')!
+    expect(composer.textContent).toContain('请用手机系统浏览器打开此页面')
+    expect(composer.querySelector('a[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
   })
 
@@ -915,6 +919,8 @@ describe('share panel system actions', () => {
     ['Instagram', 'Android'],
     ['YouTube', 'iPhone'],
     ['YouTube', 'Android'],
+    ['Instagram', 'iPhone MicroMessenger'],
+    ['YouTube', 'iPhone MicroMessenger'],
   ])('enables %s after preloading and shares the MP4 on one tap on %s', async (destination, userAgent) => {
     const share = vi.fn().mockResolvedValue(undefined)
     let finishRender!: (value: { id: string; state: 'READY' }) => void
@@ -947,6 +953,24 @@ describe('share panel system actions', () => {
     expect(share).toHaveBeenCalledExactlyOnceWith({
       files: [expect.objectContaining({ type: 'video/mp4', name: '我的歌-music-video.mp4' })],
     })
+  })
+
+  it.each(['Instagram', 'YouTube'])('offers a video download when WeChat rejects the share for %s', async destination => {
+    const share = vi.fn().mockRejectedValue(new DOMException('Blocked by browser', 'NotAllowedError'))
+    vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', share, canShare: () => true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('video data', {
+      headers: { 'content-type': 'video/mp4' },
+    })))
+    mocks.get.mockResolvedValue(active())
+    mocks.createVideo.mockResolvedValue({ id: 'rendered-clip', state: 'READY' })
+
+    mount(); await flush()
+    button(destination).click()
+    expect(share).toHaveBeenCalledOnce()
+    await flush()
+    const composer = document.querySelector('#share-video-composer')!
+    expect(composer.querySelector('a.primary[download]')?.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+    expect(composer.querySelector('[role="status"]')?.textContent).toBe('Save the video and upload it in the destination app.')
   })
 
   it.each(['Instagram', 'YouTube'])('enables manual %s sharing when preparing the share file fails', async destination => {
