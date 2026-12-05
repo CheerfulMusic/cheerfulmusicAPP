@@ -610,6 +610,24 @@ it('shows the next eligible start without opening checkout or implying paid bene
   app.unmount()
 })
 
+it('reopens every membership plan after the refunded contract reservation is cleared', async () => {
+  request.mockResolvedValueOnce({available:true,plans,plan:'basic',status:'active',cancelAtEnd:true,nextPurchaseAt:'2027-01-04T15:18:57Z'})
+    .mockResolvedValueOnce({available:true,plans,paymentMethods:[{id:'card',enabled:true}]})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await settle();await settle()
+  expect(root.querySelector('.monthly-plans')).toBeNull()
+  Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.textContent?.includes('刷新订阅状态'))!.click()
+  await settle();await settle()
+  const choices=root.querySelectorAll<HTMLButtonElement>('.subscribe-button')
+  expect(choices).toHaveLength(3)
+  expect(Array.from(choices).every(button=>!button.disabled)).toBe(true)
+  expect(root.textContent).not.toContain('新的会员周期可开通时间')
+  choices[0]!.click();await settle();await settle()
+  expect(root.querySelector<HTMLDialogElement>('.payment-dialog')?.open).toBe(true)
+  expect(request.mock.calls.every(call=>call[0]==='app/stripe/membership')).toBe(true)
+  app.unmount()
+})
+
 it('cancels the displayed unpaid checkout once and makes all three plans selectable again', async () => {
   request.mockResolvedValueOnce(pending)
   let resolveCancellation!: (result: unknown) => void

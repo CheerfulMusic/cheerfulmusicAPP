@@ -63,12 +63,12 @@ public final class MembershipCreditPeriods {
 
     public boolean annualInstalled() { return ledger.creditWindowsInstalled; }
 
-    /** The existing calendar exclusion also applies to periods whose funds were later withdrawn. */
+    /** Fully refunded periods retain their receipts and expiry but no longer reserve a new purchase. */
     public Optional<Instant> nextNonOverlappingStart(String owner) {
-        var end = db.queryForObject("""
-            SELECT MAX(ends_at) FROM membership_period WHERE owner_id=? AND ends_at>CURRENT_TIMESTAMP(6)
-            """, Timestamp.class, owner);
-        return Optional.ofNullable(end).map(Timestamp::toInstant);
+        return db.query("""
+            SELECT p.ends_at FROM membership_period p WHERE p.owner_id=? AND p.ends_at>CURRENT_TIMESTAMP(6)
+            """ + funding.calendarPeriodFilter(readLock) + " ORDER BY p.ends_at DESC LIMIT 1" + readLock,
+            (row,n)->row.getTimestamp("ends_at").toInstant(),owner).stream().findFirst();
     }
 
     public boolean customPacksInstalled() { return ledger.packCarry.installed(); }
@@ -90,8 +90,8 @@ public final class MembershipCreditPeriods {
             var start = Timestamp.from(period.start());
             var end = Timestamp.from(period.end());
             if (!db.queryForList("""
-                SELECT invoice_ref FROM membership_period WHERE owner_id=? AND starts_at<? AND ends_at>?
-                """ + readLock, owner, end, start).isEmpty()) throw new IllegalStateException("Overlapping membership period");
+                SELECT p.invoice_ref FROM membership_period p WHERE p.owner_id=? AND p.starts_at<? AND p.ends_at>?
+                """ + funding.calendarPeriodFilter(readLock) + readLock, owner, end, start).isEmpty()) throw new IllegalStateException("Overlapping membership period");
             db.update("""
                 INSERT INTO membership_period(invoice_ref,owner_id,subscription_ref,plan_code,starts_at,ends_at,
                                               monthly_credits,price_minor,currency)
@@ -142,6 +142,12 @@ public final class MembershipCreditPeriods {
 
     public void setStripePaymentUnfunded(String owner, String invoice, boolean unfunded) {
         ledger.write(owner, () -> {
+            if (!unfunded && !db.queryForList("""
+                SELECT p.invoice_ref FROM membership_period p JOIN membership_period original
+                  ON p.owner_id=original.owner_id AND p.starts_at<original.ends_at AND p.ends_at>original.starts_at
+                WHERE original.owner_id=? AND original.invoice_ref=? AND p.invoice_ref<>?
+                """ + funding.calendarPeriodFilter(readLock) + readLock, owner, invoice, invoice).isEmpty())
+                throw new IllegalStateException("Restored membership funds overlap a replacement period; financial review required");
             String batchMatch = " WHERE owner_id=? AND membership_period_ref=? AND source_type='MONTHLY'";
             var states = db.queryForList("SELECT status FROM p0_credit_batch" + batchMatch + " FOR UPDATE",
                     String.class, owner, invoice);

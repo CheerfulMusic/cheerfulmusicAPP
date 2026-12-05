@@ -220,6 +220,13 @@ public final class StripeCheckoutGateway {
         return post("/subscriptions/" + safeId(id), Map.of("cancel_at_period_end", "true"), "membership-stop:" + id);
     }
 
+    JsonNode finishRefundedCancellation(String id) {
+        verifyAccount();
+        String path="/subscriptions/"+safeId(id);
+        if(localTransport!=null)return localTransport.send("DELETE",path,Map.of("invoice_now","false","prorate","false"));
+        return send("DELETE",path,"invoice_now=false&prorate=false",null);
+    }
+
     JsonNode previewMembershipUpgrade(String subscription, String item, String price, long start, String request) {
         verifyNewPurchase("card", "USD");
         return post("/invoices/create_preview", Map.of(
@@ -465,7 +472,7 @@ public final class StripeCheckoutGateway {
             if (idempotencyKey != null) request.header("Idempotency-Key", idempotencyKey);
             if (form == null) request.GET();
             else request.header("Content-Type", "application/x-www-form-urlencoded")
-                .POST(HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8));
+                .method(method,HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8));
             HttpResponse<String> response = http.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new StripeRemoteException(response.statusCode());
