@@ -13,8 +13,17 @@
   const windowsWechat = wechat && /Windows NT|WindowsWechat/i.test(navigator.userAgent)
   const tablet = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1
   const harmonyPc = /\b(?:OpenHarmony|HarmonyOS|ArkWeb)\b/i.test(navigator.userAgent) && /\bPC\b/i.test(navigator.userAgent)
+  const mobileWechat = wechat && !windowsWechat && !harmonyPc &&
+    (tablet || /Android|iPhone|iPad|iPod|Mobile|Phone|Tablet/i.test(navigator.userAgent))
   const desktopBrowser = !wechat && !tablet && (harmonyPc || !/Android|iPhone|iPad|iPod|Mobile|Phone|Tablet/i.test(navigator.userAgent))
   const shareSheet = byId('share-sheet')
+  const sheetBody = shareSheet.querySelector('.sheet-body'), menuGuide = byId('wechat-menu-guide')
+  const menuFeedback = byId('wechat-menu-feedback'), closeMenu = byId('close-wechat-menu')
+  if (englishShare) {
+    byId('wechat-menu-heading').textContent = '① Tap ··· at the top right of WeChat'
+    byId('wechat-menu-hint').textContent = 'Tap the menu directly; keep this guide open.'
+    closeMenu.textContent = 'Back to song'
+  }
   const status = byId('status')
   const guide = byId('wechat-guide'), qr = byId('wechat-qr')
   const desktopButton = byId('wechat')
@@ -71,12 +80,22 @@
   }
   function sdkFeedback() {
     // Windows WeChat can build a card from the page metadata even if JS-SDK setup fails.
-    if (wechat && !windowsWechat && selected) feedback.textContent = sdkState === 'failed' ? '歌曲卡片暂时无法准备，可稍后重试或使用音乐海报。' :
-      sdkState === 'loading' ? '正在准备歌曲卡片…' : ''
+    if (wechat && !windowsWechat && selected) {
+      const message = sdkState === 'failed'
+        ? (englishShare ? 'The song card could not be prepared. Try again later or use a music poster.' : '歌曲卡片暂时无法准备，可稍后重试或使用音乐海报。')
+        : sdkState === 'loading' ? (englishShare ? 'Preparing your song card…' : '正在准备歌曲卡片…') : ''
+      feedback.textContent = message
+      menuFeedback.textContent = message
+    }
   }
   function resetDestination() {
     qrRequest++
     selected = ''
+    menuGuide.hidden = true
+    sheetBody.hidden = false
+    shareSheet.classList.remove('wechat-menu-guiding')
+    shareSheet.setAttribute('aria-labelledby', 'share-heading')
+    menuFeedback.textContent = ''
     guide.hidden = true
     qr.hidden = true
     qr.removeAttribute('src')
@@ -124,6 +143,16 @@
       instruction.textContent = windowsWechat
         ? '在微信浏览器的「…」菜单选择「' + desktopMenuItem + '」，即可发送网页卡片。'
         : '点微信右上角「…」，选择「' + menuItem + '」。'
+      if (mobileWechat) {
+        byId('wechat-menu-destination').textContent = englishShare
+          ? '② Choose “' + (destination === 'friend' ? 'Send to Chat' : 'Share to Moments') + '”'
+          : '② 选择「' + menuItem + '」'
+        sheetBody.hidden = true
+        menuGuide.hidden = false
+        shareSheet.classList.add('wechat-menu-guiding')
+        shareSheet.setAttribute('aria-labelledby', 'wechat-menu-heading')
+        closeMenu.focus({ preventScroll: true })
+      }
       sdkFeedback()
       return
     }
@@ -199,6 +228,23 @@
     }
   }
   byId('copy').onclick = copy
+  closeMenu.onclick = () => byId('close-share').click()
+  byId('close-share').addEventListener('click', resetDestination)
+  shareSheet.addEventListener('close', resetDestination)
+  shareSheet.addEventListener('cancel', resetDestination)
+  shareSheet.addEventListener('keydown', event => {
+    if (!menuGuide.hidden && event.key === 'Tab') {
+      event.preventDefault()
+      closeMenu.focus({ preventScroll: true })
+    }
+    if (!menuGuide.hidden && event.key === 'Escape' && typeof shareSheet.showModal !== 'function') {
+      event.preventDefault()
+      closeMenu.click()
+    }
+  })
+  shareSheet.addEventListener('click', event => {
+    if (!menuGuide.hidden && (event.target === menuGuide || event.target === shareSheet)) closeMenu.click()
+  })
   const audio = document.querySelector('audio')
   let playCounted = false
   audio.addEventListener('playing', () => {
