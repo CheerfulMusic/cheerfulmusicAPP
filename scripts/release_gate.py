@@ -509,7 +509,7 @@ def us_release_history(jar, artifact, *, first_version=78):
     """Return the US Flyway rows from the verified package, up to its actual last migration."""
     versions = artifact['migrationContract']
     if versions.get('paypalCheckoutCancellationVersion') == '86' and versions.get('stripeMembershipReceiptCheckVersion') == '85':
-        last = 86
+        last = 87 if versions.get('wechatH5PaymentVersion') == '87' else 86
     elif 'stripeMembershipReceiptCheckVersion' not in versions and 'paypalCheckoutCancellationVersion' not in versions:
         last = 84
     else:
