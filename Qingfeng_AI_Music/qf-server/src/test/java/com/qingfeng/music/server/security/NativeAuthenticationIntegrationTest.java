@@ -635,7 +635,10 @@ class NativeAuthenticationIntegrationTest {
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
     @org.junit.jupiter.api.Timeout(value=8,unit=TimeUnit.MINUTES)
     void summitVenueEmailArrivalSchedule()throws Exception {
-        try(var peer=venuePeer()){
+        boolean singleNode=Boolean.getBoolean("qf.auth.venue.single-node");
+        if(singleNode)assertTrue(venueSettings().containsKey("spring.data.redis.port"),
+            "Single-node capacity requires an isolated Redis");
+        try(var peer=singleNode?null:venuePeer()){
             int verificationPort=peer==null?port:((WebServerApplicationContext)peer).getWebServer().getPort();
             runVenueSchedule(verificationPort);
         }
@@ -790,7 +793,7 @@ class NativeAuthenticationIntegrationTest {
         int firstTen=Arrays.stream(startsBySecond,0,10).sum();
         int cloudNew=USERS.size()-2,localNew=VENUE_LOCAL_USERS.size()-1;
         counters.put("environment",crossNode?"Two API nodes on one host, one H2 and one loopback Redis; code sent on A and verified on B"
-            :"Single API node with H2");
+            :Boolean.getBoolean("qf.auth.venue.single-node")?"Single API node with H2 and loopback Redis":"Single API node with H2");
         counters.put("providers","Two loopback OIDC protocol fixtures with 50ms processing delays; synthetic directories; no external email");
         counters.put("arrivalsIn300Seconds",starts);
         counters.put("firstTenSecondArrivals",firstTen);

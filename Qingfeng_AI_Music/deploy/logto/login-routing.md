@@ -19,9 +19,16 @@
 - 使用站内账户页的邮箱验证码入口，分别记录已授权的 Cloud 老账号和两端查无记录的新账号。Google 使用单独获准的 Gmail 或 Workspace 账号。验码与 Google 同意由测试人操作，跨节点登录用已审批的低流量定向步骤验证。
 - 停止时在 A/B 设 `LOGTO_ROUTING_CANARY_ACTIVE=false`，关闭新增注册，保留模式和名单。名单内的待验证流程停止，避免已注册的自建用户回落到 Cloud 自动注册。上线及回退只用具备名单保护的构建，不移除已验证的账号映射。
 
+## 单节点白名单试验
+
+- 两台正常节点都缺少可安全访问的共享 Redis 时，将白名单试验限制在单台已验证节点、单个受控邮箱和获批入口。只有具备 TLS、身份核验和全程固定路由的私有入口才可发码。同一受控会话的发码、验码及后续登录必须命中该节点。普通 ALB 的 Cookie 黏性不足以隔离试验流量。
+- 保持全量分流、旧登录共享状态、普通 API 的 Redis 限流及现有 ALB 健康路径不变。候选应用启用白名单模式和独立状态密钥。若两个候选都可能收到试验流量，未接入 Redis 的节点必须用同一白名单在暂停模式拒绝试验请求。预先核对候选端到 Redis 的鉴权、命名空间和超时。
+- 停止时先关闭试验节点的 `LOGTO_ROUTING_CANARY_ACTIVE`，保留白名单和模式以避免试验邮箱自动落回旧注册链路。出现节点失联、误分流、Redis 认证失败或无法确认请求走向时停止发码。单节点试验仅验证真实连接器和身份路径，跨机 ALB、Redis 及 Logto PostgreSQL 容灾另行验收。
+
 ## 验收和回滚
 
 - 从同一客户端出口在 300 秒内发起 1,000 个会话，前 10 秒每秒 20 个。分别记录发起数、实际收件与验证、最终完成数、API/身份源/邮件的 429 与 5xx、MySQL 连接等待、Redis 健康和重复建号。让 A 节点发码、B 节点验证，另测已发码后摘除 A。验证老账号的原业务归属和新账号的一次性积分。
 - 本机协议负载可用独立回环 Redis 实例和 Maven 测试 `NativeAuthenticationIntegrationTest#summitVenueEmailArrivalSchedule`。设置 `-Dqf.auth.capacity.load=true -Dqf.auth.venue.enabled=true -Dqf.summit.redis-port=<57xxx>`，运行后读取 `qf-server/target/ny-venue-login.json` 和 `ny-venue-arrivals.csv`。复用上述参数，追加 `-Dqf.auth.venue.failover=true` 运行同一测试类的 `emailVerificationSurvivesSendingNodeShutdown`，验证发码节点关闭后另一节点能验证原验证码，且重放不重复发放积分。
+- 在上述峰值测试追加 `-Dqf.auth.venue.single-node=true`，保留真实回环 Redis 并让单个 API 承接全部登录负载。报告记录该拓扑。身份服务和收件仍由本机夹具模拟。
 - 即使新用户在自建端注册，账号归属检查仍会使用 Cloud Management API。用压测报告的滚动 10 秒目录请求峰值，加上 Cloud 老用户登录和其他租户流量，向 Logto 核实租户额度。预发须记录真实 Cloud 和自建身份服务的请求数、429 与 5xx，验证受控收件及跨服务器续接。出现超限时停止新增压测流量，归属未知的请求仍走现有保护。
 - 出现误分流、重复绑定或积分、持续验证码未送达、异常 429 或 Redis 不健康时，停止新增负载。将两节点的 `LOGTO_ROUTING_REGISTRATION_ENABLED` 同时设为 `false`，排空活动请求，保留已验证 Cloud 和自建账号的分流路径。应用版本回退使用最近验证过的双源版本及相应私有配置。保留绑定表和两个身份库，确保已经注册的自建用户仍可登录。
