@@ -34,10 +34,22 @@ class PayPalCheckoutCancellationTest {
     }
     @AfterEach void close() throws Exception {schema.close();}
     void enable() {org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(schema,new ClassPathResource("db/migration/V86__paypal_checkout_cancellation.sql"));}
-    PayPalCheckoutLifecycle lifecycle() {return new PayPalCheckoutLifecycle(f.db,new TransactionTemplate(new JdbcTransactionManager(f.db.getDataSource())),f.gateway,"merchant","sandbox");}
+    PayPalCheckoutLifecycle lifecycle() {return new PayPalCheckoutLifecycle(f.db,new TransactionTemplate(new JdbcTransactionManager(f.db.getDataSource())),()->f.gateway,"merchant","sandbox");}
     ObjectNode refund(String sale) {var p=f.json.createObjectNode().put("id","REFUND1").put("sale_id",sale).put("state",refundState);p.putObject("amount").put("currency","USD").put("total","9.90");return p;}
     void settle() {f.db.update("UPDATE paypal_membership_checkout SET next_check=CURRENT_TIMESTAMP");f.service.reconcileDue();}
     void legacyCancelled() {f.service.create(f.owner,"basic");enable();assertTrue(f.service.cancel(f.owner,f.reference));}
+    @Test void closedMembershipStatusKeepsCancelledHistoryWithoutProviderCredentials() {
+        legacyCancelled();
+        f.env.setProperty("qingfeng.paypal.memberships.enabled", "false");
+        doThrow(new IllegalArgumentException("Missing PayPal credentials")).when(f.payments).gateway();
+
+        var status = f.service.status(f.owner);
+        assertEquals(false, status.get("available"));
+        assertEquals(false, status.get("annualAvailable"));
+        assertEquals(f.reference, status.get("cancelledPayPalCheckoutId"));
+        assertNoBenefits();
+    }
+
     void latePayment() {f.state="ACTIVE";f.paid=true;settle();}
     void assertNoBenefits() {assertEquals(0,f.ledger.balance("owner"));assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));}
 

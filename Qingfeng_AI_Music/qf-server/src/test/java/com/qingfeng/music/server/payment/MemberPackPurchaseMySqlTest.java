@@ -72,7 +72,7 @@ class MemberPackPurchaseMySqlTest {
         if(mixedCollations)db.execute("ALTER TABLE paypal_membership_checkout MODIFY id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL");
         org.flywaydb.core.Flyway.configure().dataSource(db.getDataSource()).locations("classpath:db/migration").target("86").load().migrate();
         String id=UUID.randomUUID().toString();var gateway=mock(PayPalCheckoutGateway.class);
-        var lifecycle=new PayPalCheckoutLifecycle(db,tx,gateway,"merchant","sandbox");
+        var lifecycle=new PayPalCheckoutLifecycle(db,tx,()->gateway,"merchant","sandbox");
         tx.executeWithoutResult(t->{
             db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",buyer.id());
             db.update("INSERT INTO paypal_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,plan_id,price_minor,monthly_credits,subscription_id,state) VALUES(?,?,?,'merchant','sandbox','basic','P-BASIC',990,100,'I-MEMBER','APPROVAL_PENDING')",id,buyer.id(),buyer.id());
@@ -87,7 +87,7 @@ class MemberPackPurchaseMySqlTest {
         when(gateway.membershipSale("SALE1")).thenReturn(original);var disputes=json.createObjectNode();disputes.putArray("items");when(gateway.disputesForCapture("SALE1")).thenReturn(disputes);
         var refund=json.createObjectNode().put("id","REFUND1").put("sale_id","SALE1").put("state","completed");refund.putObject("amount").put("currency","USD").put("total","9.90");
         when(gateway.refundMembershipSale(org.mockito.ArgumentMatchers.eq("SALE1"),org.mockito.ArgumentMatchers.anyString())).thenReturn(refund);
-        lifecycle.reconcileRefunds();new PayPalCheckoutLifecycle(db,tx,gateway,"merchant","sandbox").reconcileRefunds();
+        lifecycle.reconcileRefunds();new PayPalCheckoutLifecycle(db,tx,()->gateway,"merchant","sandbox").reconcileRefunds();
         assertEquals("REFUNDED",db.queryForObject("SELECT state FROM paypal_checkout_refund WHERE transaction_id='SALE1'",String.class));
         verify(gateway,times(1)).refundMembershipSale(org.mockito.ArgumentMatchers.eq("SALE1"),org.mockito.ArgumentMatchers.anyString());
         assertEquals(0,ledger.balance(buyer.id()));assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE owner_id=?",Integer.class,buyer.id()));
