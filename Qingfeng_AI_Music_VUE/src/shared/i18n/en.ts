@@ -2038,7 +2038,6 @@ export const english: Record<string, string> = {
   "另一页面已更新故事。本机内容已保留，请先核对再选择保存或载入。": "This story was updated in another tab. Your local changes are safe. Review them before saving or loading the other version.",
   "用本机内容继续": "Keep my local changes",
   "载入服务器版本": "Load the saved version",
-  "重试保存": "Retry saving",
   "将用本机内容更新服务器故事，确定继续吗？": "Replace the saved story with your local changes?",
   "载入服务器版本将替换本机修改，确定继续吗？": "Load the saved story and replace your local changes?",
   "请先解决保存问题，再继续创作。": "Resolve the saving issue before continuing.",
