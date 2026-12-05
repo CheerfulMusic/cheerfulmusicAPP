@@ -14,6 +14,7 @@ import sys
 from release_gate import HEX64, inspect_artifact, json_bytes, us_history_digest, us_release_history, verify_contract
 from release_mutex import git, owner, release, window
 from entry_cache import verify as verify_entry_cache
+import singer_readonly_canary as readonly_canary
 
 
 # A/B route changes use the existing guarded US ALB controller. Node packets are
@@ -392,6 +393,7 @@ def require_drained(alb, node):
 
 
 def public_canary(folder, plan, token):
+    readonly_canary.verify_plan(folder, plan)
     runner = folder / 'public-canary.py'
     checked_file(runner, plan['publicCanarySha256'])
     start = dt.datetime.now(dt.timezone.utc)
@@ -408,12 +410,18 @@ def public_canary(folder, plan, token):
                     for key in ('startedAt', 'completedAt'))
     if not start - dt.timedelta(seconds=5) <= began <= ended <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5):
         raise RuntimeError('Public A canary receipt is outside the active window')
-    for key in ('requestId', 'creationId'):
+    readonly = readonly_canary.mode(plan) == readonly_canary.MODE
+    for key in (('requestId',) if readonly else ('requestId', 'creationId')):
         if not isinstance(receipt.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', receipt[key]):
             raise ValueError('Invalid A canary identifier: ' + key)
     payment_step = 'ordersOpen' if plan.get('paymentNewOrders') is True else 'ordersClosed'
     if receipt.get('paymentNewOrders', False) is not plan.get('paymentNewOrders', False):
         raise RuntimeError('Public A canary purchase policy differs from the release plan')
+    if readonly:
+        readonly_canary.verify_receipt(plan, receipt, ended)
+        return receipt
+    if receipt.get('mode', 'live') != 'live':
+        raise RuntimeError('Expected a full live A canary')
     required = ('login', payment_step, 'twoUserIsolation', 'lyricsSaved', 'generation', 'refreshRecovery',
                 'playback', 'download', 'singleDebit')
     if any(receipt.get('steps', {}).get(key, {}).get('status') != 'PASS' for key in required):
@@ -465,8 +473,9 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
             require_drained(alb, node)
         # Only validated identifiers are interpolated. Credentials are resolved by Workbench.
         if canary:
-            body = (f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_CREATION_ID={canary["creationId"]}\n'
-                    + body)
+            mode = readonly_canary.mode(plan)
+            create = '' if mode == readonly_canary.MODE else ' QF_CANARY_CREATION_ID=' + canary['creationId']
+            body = f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_MODE={mode}{create}\n' + body
         if watermark:
             body = 'export A_GTID_WATERMARK=' + watermark + '\n' + body
         if recovered:
@@ -499,6 +508,8 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         if canary and (observations.get('requestId') != canary['requestId']
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
+        if canary and readonly_canary.mode(plan) == readonly_canary.MODE:
+            readonly_canary.verify_node(observations, canary)
         if guard is not None:
             primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid,
                                                         action=action, payment_new_orders=plan.get('paymentNewOrders', False))
@@ -544,6 +555,8 @@ def run(args):
         raise ValueError('paymentNewOrders must be a boolean')
     folder = args.plan.resolve().parent
     guard = None
+    if args.action in ('deploy', 'prestage'):
+        readonly_canary.verify_plan(folder, plan)
     if args.action == 'deploy':
         print(json.dumps(check_entry_cache(pkg, folder, plan)), flush=True)
         checked_file(folder / 'public-canary.py', plan['publicCanarySha256'])
@@ -575,7 +588,8 @@ def run(args):
     repo = args.repo.resolve(strict=True)
     if git(repo, 'rev-parse', commit + '^{commit}') != commit:
         raise ValueError('Candidate unavailable in operator repository')
-    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py', 'entry_cache.py'):
+    for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py', 'entry_cache.py',
+                 'singer_readonly_canary.py'):
         script = Path(__file__).with_name(name)
         expected = git(repo, 'rev-parse', commit + ':scripts/' + name)
         if git(repo, 'hash-object', '--path=scripts/' + name, str(script)) != expected:
@@ -595,7 +609,7 @@ def run(args):
             print(args.action, phase, flush=True)
             try:
                 execute_phase(args.action, phase, plan, folder, token, guard)
-            except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+            except (RuntimeError, ValueError, LookupError, TypeError, OSError, subprocess.SubprocessError) as error:
                 if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
                     revert_failed_a(plan, folder, repo, token, guard,
                                     phase == 'verify-public-a' and plan.get('workerBeforePublicA') is True)
