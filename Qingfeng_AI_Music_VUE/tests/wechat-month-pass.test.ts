@@ -44,6 +44,47 @@ it('keeps the USD monthly price and requests a CNY quote instead of a recurring 
   app.unmount()
 })
 
+it('recovers from a WeChat monthly order opened while the Apple Pay dialog is already open', async () => {
+  const membership = { available: true, plans: [{ code: 'basic', priceMinor: 990, credits: 100 }],
+    paymentMethods: [{ id: 'card', enabled: true }, { id: 'apple_pay', enabled: true }] }
+  request.mockResolvedValueOnce(membership)
+    .mockRejectedValueOnce(new Error('Membership checkout conflict'))
+    .mockResolvedValueOnce({ ...membership, wechatPendingOrderId: 'order-a' })
+    .mockResolvedValueOnce({ orderId: 'order-a', status: 'CANCELLED' })
+    .mockResolvedValueOnce(membership)
+  const root = document.createElement('div'), app = createApp(MonthlyMembership)
+  app.mount(root)
+  const chooseApplePay = async () => {
+    root.querySelector<HTMLButtonElement>('.subscribe-button')!.click()
+    await flush()
+    const radio = root.querySelector<HTMLInputElement>('input[value="apple_pay"]')!
+    radio.checked = true
+    radio.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+  }
+  await flush()
+  await chooseApplePay()
+  root.querySelector<HTMLButtonElement>('.payment-confirm')!.click()
+  await flush()
+  expect(request).toHaveBeenCalledWith('app/stripe/membership/checkout', 'POST', { plan: 'basic', paymentMethod: 'apple_pay' }, 30000)
+  expect(HTMLDialogElement.prototype.close).toHaveBeenCalled()
+  const recovery = root.querySelector('[data-testid="wechat-membership-recovery"]')!
+  expect(recovery).not.toBeNull()
+  expect(recovery.textContent).toContain('有一笔微信会员订单待处理')
+  expect(recovery.textContent).toContain('继续微信付款')
+  expect(root.textContent).not.toContain('暂时无法确认订阅状态')
+  expect(root.textContent).not.toContain('会员订阅暂未开放')
+  expect(root.querySelector('.subscribe-button')).toBeNull()
+  recovery.querySelectorAll<HTMLButtonElement>('button')[1]!.click()
+  await flush()
+  expect(request).toHaveBeenCalledWith('app/stripe/orders/order-a/cancel', 'POST', undefined, 30000)
+  expect(root.textContent).toContain('本次购买已取消')
+  expect(request.mock.calls.filter(([path]) => path.endsWith('/membership/checkout'))).toHaveLength(1)
+  await chooseApplePay()
+  expect(root.querySelector<HTMLButtonElement>('.payment-confirm')!.disabled).toBe(false)
+  app.unmount()
+})
+
 it('retains current paid rights, shows manual renewal and sends a one-off upgrade quote',async()=>{
   request.mockResolvedValueOnce({available:true,provider:'wechat',plan:'basic',status:'active',paidUntil:'2099-01-01T00:00:00Z',
     cancelAtEnd:true,canStop:false,wechatCanRenew:true,upgrade:{available:true,pending:false,offers:[
