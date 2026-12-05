@@ -153,7 +153,8 @@ class NativeAuthenticationIntegrationTest {
         LogtoCanary venueCanary(org.springframework.data.redis.core.StringRedisTemplate redis) {
             SharedLoginState state=Boolean.getBoolean("qf.auth.venue.canary.paused")?null
                 :new SharedLoginState(redis,Base64.getEncoder().encodeToString(new byte[32]));
-            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test ",state,CANARY_LEASE_ID);
+            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test ",state,
+                state==null?null:new LogtoCanaryLease(redis,CANARY_LEASE_ID));
         }
         @Bean @Primary @ConditionalOnProperty(prefix="qf.auth.venue",name="migration-fixture",havingValue="true")
         LogtoSubjectBridge venueMigrationBridge(){
