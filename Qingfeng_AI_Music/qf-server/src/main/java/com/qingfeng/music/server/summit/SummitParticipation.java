@@ -28,6 +28,8 @@ public class SummitParticipation {
     public static final Duration LOGIN_WINDOW = Duration.ofMinutes(15);
     private static final ZoneId NEW_YORK = ZoneId.of("America/New_York");
     private static final SecureRandom RANDOM = new SecureRandom();
+    // Scan tickets store their expiry, exactly LOGIN_WINDOW after issuance.
+    private static final String EVENT_TICKET = " WHERE token_hash=? AND expires_at>? AND expires_at>=? AND expires_at<?";
     private final JdbcTemplate db;
     private final ArtistProfileService profiles;
     private final WorkApi works;
@@ -89,18 +91,22 @@ public class SummitParticipation {
         if (creator == null || !profiles.hasAccount(creator)) {
             throw new DomainException("SUMMIT_LOGIN_REQUIRED", "请先登录，再完成峰会签到。");
         }
-        if (!storage.ready()) throw closed();
+        if (qrDigest == null || !storage.ready()) throw closed();
         db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE", String.class, creator);
         if (qualified(creator)) {
             if (validToken(ticket)) db.update("DELETE FROM summit_pending_check_in WHERE token_hash=?", ticketHash(ticket));
             return new Status(isOpen(clock.instant()), true, false, true);
         }
         Instant now = clock.instant();
-        if (!validToken(ticket) || db.update("DELETE FROM summit_pending_check_in WHERE token_hash=? AND expires_at>?",
-                ticketHash(ticket), Timestamp.from(now)) != 1) {
+        if (!validToken(ticket) || db.update("DELETE FROM summit_pending_check_in" + EVENT_TICKET,
+                ticketHash(ticket), Timestamp.from(now), Timestamp.from(opensAt.plus(LOGIN_WINDOW)),
+                Timestamp.from(closesAt.plus(LOGIN_WINDOW))) != 1) {
             throw new DomainException("SUMMIT_SCAN_EXPIRED", "签到链接已过期，请重新扫描现场二维码。");
         }
-        db.update("INSERT INTO summit_participant(creator_id,checked_in_at) VALUES (?,?)", creator, Timestamp.from(now));
+        db.update("""
+                INSERT INTO summit_participant(creator_id,checked_in_at) VALUES (?,?)
+                ON DUPLICATE KEY UPDATE checked_in_at=?
+                """, creator, Timestamp.from(now), Timestamp.from(now));
         return new Status(isOpen(now), true, false, true);
     }
 
@@ -108,7 +114,7 @@ public class SummitParticipation {
     public WorkApi.Work startWork(String creator, String requestId, boolean chinese) {
         if (!storage.ready()) throw closed();
         db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE", String.class, creator);
-        if (!qualified(creator) || !profiles.hasAccount(creator)) {
+        if (creator == null || !profiles.hasAccount(creator)) {
             throw new DomainException("SUMMIT_CHECK_IN_REQUIRED", "请先扫码登录，完成峰会签到。");
         }
         var previous = db.query("""
@@ -116,6 +122,7 @@ public class SummitParticipation {
                 WHERE w.id=? AND w.owner_id=?
                 """, (rs, index) -> rs.getString(1), requestId, creator);
         if (!previous.isEmpty()) return works.get(creator, requestId);
+        if (!qualified(creator)) throw new DomainException("SUMMIT_CHECK_IN_REQUIRED", "请先扫码登录，完成峰会签到。");
         if (!isOpen(clock.instant())) throw closed();
         if (!db.queryForList("SELECT id FROM music_work WHERE id=?", String.class, requestId).isEmpty()) {
             throw new DomainException("SUMMIT_WORK_ALREADY_EXISTS", "作品已存在，请返回峰会页重新开始创作。");
@@ -135,14 +142,16 @@ public class SummitParticipation {
     }
 
     private boolean qualified(String creator) {
-        return creator != null && !db.queryForList("SELECT creator_id FROM summit_participant WHERE creator_id=?",
-                String.class, creator).isEmpty();
+        return creator != null && opensAt != null && !db.queryForList(
+                "SELECT creator_id FROM summit_participant WHERE creator_id=? AND checked_in_at>=?",
+                String.class, creator, Timestamp.from(opensAt)).isEmpty();
     }
 
     private boolean pending(String ticket) {
-        return validToken(ticket) && !db.queryForList(
-                "SELECT token_hash FROM summit_pending_check_in WHERE token_hash=? AND expires_at>?",
-                String.class, ticketHash(ticket), Timestamp.from(clock.instant())).isEmpty();
+        return qrDigest != null && validToken(ticket) && !db.queryForList(
+                "SELECT token_hash FROM summit_pending_check_in" + EVENT_TICKET, String.class,
+                ticketHash(ticket), Timestamp.from(clock.instant()), Timestamp.from(opensAt.plus(LOGIN_WINDOW)),
+                Timestamp.from(closesAt.plus(LOGIN_WINDOW))).isEmpty();
     }
 
     private boolean isOpen(Instant now) {
