@@ -66,14 +66,20 @@ V86_REGISTERED = {
     'manifestSha256': '1cdd3c3ffb5190c87d05e73138209ce78ad8a659c1d6456b74a63a8e90bb0ffd',
     'wrapperSha256': 'c359bf03ef72ebf518aad2476c72d02eabcc8fe78748682e72c6da569deb090b',
 }
+# Reproduced using the registered V86 source and the canonical V86/V87 checks in the builder.
+V87_GUARD = {
+    'newGuardSha256': '9da31208dd3900a1419aaf04e660cc312f6a85f0aed1b9c296888f08e4f32d10',
+    'manifestSha256': '1bc717e9c2a9e7bb094ec9e8e542d62550ae07fdcc79dea8b4c27699107b0e94',
+    'wrapperSha256': V86_REGISTERED['wrapperSha256'],
+}
 US_DATABASES = {'A': '32d266cb-ee34-11f1-8307-00163e0e799a', 'B': '32c86a76-ee34-11f1-8f76-00163e0e732b'}
 
 
-def check_v86_observation(node, obs, guard):
+def check_database_observation(node, obs, guard, version):
     readonly = node == 'B'
     expected = {'node': node, 'database': 'qingfeng_music', 'serverUuid': US_DATABASES[node],
-                'readOnly': readonly, 'superReadOnly': readonly, 'flywayVersion': 86,
-                'matchedFlywayRows': 86, 'flywaySha256': guard['liveFlywaySha256'], 'failedMigrations': 0,
+                'readOnly': readonly, 'superReadOnly': readonly, 'flywayVersion': version,
+                'matchedFlywayRows': version, 'flywaySha256': guard['liveFlywaySha256'], 'failedMigrations': 0,
                 'registeredFilesVerified': 6, 'writerWrapperSha256': guard['wrapperSha256'],
                 'writerClassSha256': guard['newGuardSha256'], 'writerManifestSha256': guard['manifestSha256']}
     roles = {r: v for r, v in obs.get('roles', {}).items() if not v.get('expectedInactive')}
@@ -81,29 +87,36 @@ def check_v86_observation(node, obs, guard):
             or set(roles) != ({'api', 'worker'} if readonly else {'api'})
             or any(not v.get('lastExecStartPreExit') or any(code != 0 for code in v['lastExecStartPreExit'])
                    or type(v.get('runningPid')) is not int or v['runningPid'] <= 0 for v in roles.values())):
-        raise ValueError(f'{node}: active writer registration or complete V86 Flyway history differs')
+        raise ValueError(f'{node}: active writer registration or complete V{version} Flyway history differs')
     return roles
 
 
-def verify_registered_v86(directory, plan, guard, registry, history, previous_jar):
-    if (any(guard.get(k) != v for k, v in V86_REGISTERED.items())
+def verify_registered_guard(directory, plan, guard, history, previous_jar):
+    version = history[-1]['version']
+    trusted = V86_REGISTERED if version == '86' else V87_GUARD
+    checked_file(directory / 'jdbc-artifacts.json', trusted['manifestSha256'])
+    registry = json.loads((directory / 'jdbc-artifacts.json').read_text())
+    if (any(guard.get(k) != v for k, v in trusted.items())
+            or guard.get('baselineVersion') != version or guard.get('targetVersion') != version
+            or guard.get('sourceCommit') != plan['sourceCommit'] or guard.get('candidateJarSha256') != plan['jarSha256']
+            or guard.get('history') != history[77:]
             or guard.get('registeredFiles') != registry or len(registry) != 6
-            or guard.get('installRequired') is not False or guard.get('liveFlywayVersion') != '86'
-            or guard.get('liveFlywayRows') != 86 or guard.get('liveFlywaySha256') != us_history_digest(history)
+            or guard.get('installRequired') is not False or guard.get('liveFlywayVersion') != version
+            or guard.get('liveFlywayRows') != len(history) or guard.get('liveFlywaySha256') != us_history_digest(history)
             or guard.get('creditChecksPassed') != 31):
-        raise ValueError('Unrecognized installed US V86 writer guard or Flyway history')
+        raise ValueError('Unrecognized installed US writer guard or Flyway history')
     for name, value in registry.items():
         checked_file(directory / name, value)
     old = inspect_artifact(previous_jar)
     if (old['sourceCommit'] != guard.get('observedWithReleaseCommit') or old['jarSha256'] != guard.get('observedWithJarSha256')
             or us_release_history(previous_jar, old, first_version=1) != history):
-        raise ValueError('Previous application differs from the observed V86 release')
+        raise ValueError('Previous application differs from the observed release')
     for node in BOTH:
         path = directory / f'window-db-{node}.json'
         receipt = guard['roleReceipts'][node]
         checked_file(path, receipt['receiptSha256'])
         obs = json.loads(path.read_text())
-        roles = check_v86_observation(node, obs, guard)
+        roles = check_database_observation(node, obs, guard, int(version))
         if (obs.get('status') != 'PASS' or receipt.get('verifiedRoles') != sorted(roles)
                 or not obs.get('observedUtc') or obs['observedUtc'] != receipt.get('utc')
                 or obs.get('sourceCommit') != old['sourceCommit'] or obs.get('activeCommit') != old['sourceCommit']
@@ -111,7 +124,7 @@ def verify_registered_v86(directory, plan, guard, registry, history, previous_ja
                 or any(v.get('activeCommit') != old['sourceCommit'] or v.get('activeJarSha256') != old['jarSha256']
                        or v.get('openJar') is not True or plan['rollback'][node][role]['previousJarSha256'] != old['jarSha256']
                        for role, v in roles.items())):
-            raise ValueError(f'{node}: V86 rollback JAR does not match the observed active roles')
+            raise ValueError(f'{node}: rollback JAR does not match the observed active roles')
     path = directory / 'registered-guard-restore.json'
     checked_file(path, guard['isolatedGuardReceiptSha256'])
     tested = json.loads(path.read_text())
@@ -173,9 +186,10 @@ def verify_writer_transition(folder, plan, contract, jar):
     target = history[-1]['version']
     mode = plan.get('writerGuardMode')
     registered = mode == 'registered-v' + target
-    if (target == '86' and not registered) or (mode and mode.startswith('registered-') and not registered):
+    transition = mode == 'transition-v86-v87' and target == '87'
+    if (target in ('86','87') and not (registered or transition)) or (mode and mode.startswith('registered-') and not registered):
         raise ValueError('Guard mode does not match the packaged migration target')
-    baseline = target if registered else '78'
+    baseline = target if registered else ('86' if transition else '78')
     if (guard.get('sourceCommit') != plan['sourceCommit'] or guard.get('candidateJarSha256') != plan['jarSha256']
             or (guard.get('baselineVersion'), guard.get('targetVersion')) != (baseline, target)
             or guard.get('history') != history[77:]):
@@ -185,11 +199,36 @@ def verify_writer_transition(folder, plan, contract, jar):
     registry = json.loads(path.with_name('jdbc-artifacts.json').read_text())
     if registry.get('FinalWriterJdbcGate.class') != guard['newGuardSha256']:
         raise ValueError('Writer guard registry differs from the approved class')
-    if target == '86':
-        verify_registered_v86(path.parent, plan, guard, registry, history, jar.with_name('rollback-app.jar'))
     start = plan.get('observedSchemaVersion')
-    if start not in (guard['baselineVersion'], guard['targetVersion']):
+    if start not in (baseline, target) or (transition and start != '86'):
         raise ValueError('Window must pin the observed canonical schema baseline')
+    if registered and target in ('86','87'):
+        verify_registered_guard(path.parent, plan, guard, history, jar.with_name('rollback-app.jar'))
+    if transition:
+        prior = path.parent / 'baseline' / 'build.json'
+        checked_file(prior, plan['installedWriterGuardBuildSha256'])
+        installed = json.loads(prior.read_text())
+        verify_registered_guard(prior.parent, plan, installed, history[:-1], jar.with_name('rollback-app.jar'))
+        expected = {'baselineSourceSha256':'b67bb3aef8a48693a832478b9e6e1f29e9e2555f0aec1a1be0eae62d9790061c',
+                    'baselineHistorySha256':installed['liveFlywaySha256'], 'targetHistorySha256':us_history_digest(history),
+                    'newGuardSha256':V87_GUARD['newGuardSha256'], 'manifestSha256':V87_GUARD['manifestSha256'],
+                    'reproducedProductionClasses':{k:v for k,v in installed['registeredFiles'].items() if k.endswith('.class')}}
+        if any(guard.get(k) != v for k,v in expected.items()):
+            raise ValueError('Transition guard differs from the reproduced V86 guard or the approved V87 artifact')
+        checked_file(path.with_name('v87-transition.patch'), guard['patchSha256'])
+        checks = path.with_name('transition-checks.json')
+        checked_file(checks, plan['writerGuardTransitionChecksSha256'])
+        tested = json.loads(checks.read_text())
+        required = {'sourceCommit':plan['sourceCommit'],'candidateJarSha256':plan['jarSha256'],
+                    'guardSha256':guard['newGuardSha256'],'manifestSha256':guard['manifestSha256'],
+                    'historySha256':{'86':guard['baselineHistorySha256'],'87':guard['targetHistorySha256']},
+                    'verifiedSchemaVersions':['86','87'],'rejectedMissingMigration':True,
+                    'rejectedChecksumMismatch':True,'creditChecksPassed':31}
+        if any(tested.get(k) != v for k,v in required.items()):
+            raise ValueError('Missing real V86/V87 isolated transition guard receipts')
+        guard.update(installedBaseline=installed, liveFlywaySha256=guard['targetHistorySha256'],
+                     wrapperSha256=installed['wrapperSha256'], observedWithReleaseCommit=installed['observedWithReleaseCommit'],
+                     observedWithJarSha256=installed['observedWithJarSha256'])
     return {**guard, 'windowStartVersion': start, 'installedGuard': registered}
 
 
@@ -214,16 +253,18 @@ def verify_rollback_proof(folder, plan, guard):
             or record['candidateBalance'] != record.get('rollbackBalance')
             or record.get('futureAndExpiredExcluded') is not True):
         raise ValueError('Rollback artifact has not preserved new records and current credit entitlement')
-    if guard['targetVersion'] == '86':
+    if guard['targetVersion'] in ('86','87'):
+        version = int(guard['targetVersion'])
+        installed = guard.get('installedBaseline', guard)
         rows = record.get('retainedRows', {})
         order = record.get('completedOrderCreditLink', {})
         audio = record.get('savedAudio', {})
         if (record.get('candidateCommit') != plan['sourceCommit'] or record.get('contractSha256') != plan['contractSha256']
                 or record.get('rollbackCommit') != guard['observedWithReleaseCommit']
                 or record.get('rollbackJarSha256') != guard['observedWithJarSha256']
-                or record.get('liveWriterClassSha256') != guard['newGuardSha256']
-                or record.get('fullyMatchedLiveFlywayRows') != 86 or record.get('activeGuardCreditChecksPassed') != 31
-                or rows.get('history', {}).get('rows') != 86
+                or record.get('liveWriterClassSha256') != installed['newGuardSha256']
+                or record.get('fullyMatchedLiveFlywayRows') != int(installed['targetVersion']) or record.get('activeGuardCreditChecksPassed') != 31
+                or rows.get('history', {}).get('rows') != version
                 or hashlib.sha256(json_bytes(rows)).hexdigest() != record['afterRecordsSha256']
                 or any(type(rows.get(k, {}).get('rows')) is not int or rows[k]['rows'] < 1
                        or not HEX64.fullmatch(rows[k].get('sha256', ''))
@@ -233,15 +274,30 @@ def verify_rollback_proof(folder, plan, guard):
                 or str(order['orderCredits']) != str(order.get('ledgerCredit')) or str(order['orderCredits']) != str(order.get('grantedBatch'))
                 or any(audio.get(k) != 200 for k in ('listStatus','selectionStatus','streamStatus'))
                 or type(audio.get('bytes')) is not int or audio['bytes'] <= 0 or not HEX64.fullmatch(audio.get('sha256',''))):
-            raise ValueError('V86 rollback requires the observed previous JAR and retained order, ledger, balance and playable work receipts')
+            raise ValueError('Rollback requires the observed previous JAR and retained order, ledger, balance and playable work receipts')
+        if version == 87:
+            financial = ('stripe_membership_checkout', 'stripe_membership_receipt_check', 'paypal_membership_checkout',
+                         'paypal_checkout_lifecycle', 'paypal_checkout_refund', 'wechat_h5_payment')
+            if any(type(rows.get(k,{}).get('rows')) is not int or rows[k]['rows'] < 1 or not HEX64.fullmatch(rows[k].get('sha256',''))
+                   for k in financial):
+                raise ValueError('V87 rollback lacks retained payment, receipt or refund records')
 
 
 def check_transition_observations(phase, node, obs, guard, primary_gtid):
-    upgrade = guard['windowStartVersion'] == '78'
-    initial_history = guard['history'][:1] if upgrade else guard['history']
-    if guard.get('targetVersion') == '86':
+    start = int(guard['windowStartVersion'])
+    initial_history = [row for row in guard['history'] if int(row['version']) <= start]
+    future_history = guard['history'][len(initial_history):]
+    target = guard.get('targetVersion')
+    if target in ('86','87'):
         if phase in ('baseline', 'migration-and-replica', 'verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
-            check_v86_observation(node, obs, guard)
+            before = bool(future_history) and phase in ('baseline','verify-writer-guards')
+            expected = guard['installedBaseline'] if before and phase == 'baseline' else guard
+            if before:
+                expected = {**expected, 'liveFlywaySha256': guard['baselineHistorySha256']}
+            check_database_observation(node, obs, expected, start if before else int(target))
+            if guard.get('installedBaseline') and phase in ('verify-writer-guards','verify-post-migration-guards','verify-rollback-compatibility'):
+                if obs.get('executedGuardRoles') != (['api'] if node == 'A' else ['api','worker']) or obs.get('executedGuardSha256') != guard['newGuardSha256']:
+                    raise RuntimeError(f'{node}: transition guard was not executed with each role')
         if phase == 'verify-post-release-records':
             before, after = obs.get('countsBefore', {}), obs.get('countsAfter', {})
             if (obs.get('preserved') is not True or obs.get('schemaUnchanged') is not True or obs.get('observedNode') != node
@@ -252,6 +308,12 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid):
     if phase == 'baseline':
         if obs.get('history') != initial_history:
             raise RuntimeError(f'{node}: actual database baseline differs from the approved window')
+    elif phase == 'quiesce-writers' and start == 86 and target == '87':
+        samples = obs.get('writeTransactionCounts', [])
+        if (obs.get('paymentPaused') is not True or obs.get('newWorkIntakePaused') is not True or obs.get('drained') is not True
+                or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0 or not isinstance(samples,list)
+                or any(type(n) is not int or n < 0 for n in samples) or samples[-2:] != [0,0]):
+            raise RuntimeError(f'{node}: new purchases, generation intake or active write transactions have not drained')
     elif phase == 'quiesce-writers' and not guard.get('installedGuard'):
         if (obs.get('writesPaused') is not True or obs.get('newWorkIntakePaused') is not True
                 or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0
@@ -275,7 +337,11 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid):
             raise RuntimeError(f'{node}: migrated Flyway rows differ from the approved artifact')
         if node == 'A':
             gtid = obs.get('primaryGtidSha256')
-            migrated = [r['version'] for r in guard['history'][1:]] if upgrade else []
+            migrated = [r['version'] for r in future_history]
+            if start == 86 and target == '87' and (obs.get('ddlLockHeldDuringMigration') is not True
+                    or obs.get('ddlLockName') != 'qf_singer_schema_migration'
+                    or type(obs.get('ddlLockConnectionId')) is not int or obs['ddlLockConnectionId'] <= 0):
+                raise RuntimeError('Primary V87 migration lacks its exclusive DDL session receipt')
             if (not isinstance(gtid, str) or not re.fullmatch('[0-9a-f]{64}', gtid)
                     or obs.get('readOnly') is not False
                     or obs.get('migratedVersions') != migrated):
@@ -458,7 +524,10 @@ def run(args):
         guard = verify_writer_transition(folder, plan, contract, pkg / 'app.jar')
         verify_rollback_proof(folder, plan, guard)
         if args.action == 'rollback' and guard['windowStartVersion'] != guard['targetVersion']:
-            raise ValueError('Rollback must preserve the canonical target schema and its records')
+            if not guard.get('installedBaseline'):
+                raise ValueError('Rollback must preserve the canonical target schema and its records')
+            # Reuse the approved old JAR proof; the rollback baseline must observe the reached V87 and dual guard.
+            guard = {**guard, 'windowStartVersion':guard['targetVersion']}
     # Reject missing, stale or partial packets before a lock or any production operation.
     checked_file(Path(plan['workbench']), plan['workbenchSha256'])
     for phase in window_phases(args.action, plan):

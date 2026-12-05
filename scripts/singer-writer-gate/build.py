@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the historical V78/V84 transition. V86 windows use the observed, registered V86 guard."""
+"""Reproduce the installed writer classes, then build the exact V78/V84 or V86/V87 transition."""
 import argparse
 import difflib
 import hashlib
@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from release_gate import inspect_artifact, us_v84_history
+from release_gate import inspect_artifact, us_release_history, us_history_digest, us_v84_history
 
 SOURCE_HASH = "23f7a7ddfce170dc5c1ecd0b0c99b6e6538fbf38b87446efe31609484e0fc820"
 CORE = "FinalWriterJdbcGate.class"
@@ -23,6 +23,14 @@ REGISTERED = {
     "mysql-connector-j-9.7.0.jar": "0353648eaa1c91e0f4020c959abf756bc866ffd583df22ae6b6f6e0cbd43eb44",
 }
 BEFORE_78 = '            if ("78".equals(r.getString(1))) {'
+V86_SOURCE = 'b67bb3aef8a48693a832478b9e6e1f29e9e2555f0aec1a1be0eae62d9790061c'
+V86_REGISTERED = {
+    **REGISTERED,
+    CORE: '4caa10eb24d35ce6e7ced911ef5508377b385abc0831541562cf5632312b45d5',
+    'FinalWriterJdbcGate$Candidate.class': 'd903c3098b3a0807bb9d607fc73bd0c46fec4846e5cfd240199d9fa012bd950b',
+    'FinalWriterJdbcGate$CreditCheck.class': '56733bf17856b5fe5059e65d13a9249a49ba1a05f09bd41b5b39f2f6e07d61c5',
+    'FinalWriterJdbcGate$Guard.class': 'ba9ebd250273a1e2ca79e2703be1401210908e3b15261e8a53435229bf833bff',
+}
 
 
 def transition_check(history):
@@ -48,43 +56,85 @@ def compile_classes(javac, source, folder):
     return {p.name: digest(p.read_bytes()) for p in folder.glob("*.class")}
 
 
+def patch_v86_source(text, history):
+    if [r['version'] for r in history] != [str(i) for i in range(1, 88)]:
+        raise ValueError('A V86 to V87 transition requires the complete V87 history')
+    original = ('                try(ResultSet r=s.executeQuery("SELECT version,success FROM flyway_schema_history '
+                'WHERE version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1")) {\n\n'
+                '                    require(r.next() && "86".equals(r.getString(1)) && r.getBoolean(2),"UNEXPECTED_FLYWAY_VERSION");\n\n'
+                '                }')
+    if text.count(original) != 1:
+        raise ValueError('The reproduced V86 source does not contain its registered schema check')
+    patched = text.replace(original, '                checkReleaseHistory(s);').rstrip()
+    if not patched.endswith('}'):
+        raise ValueError('Missing class body')
+    method = '''
+    static void checkReleaseHistory(Statement statement) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        int count = 0;
+        try (ResultSet row = statement.executeQuery("SELECT version,script,checksum,type,success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank")) {
+            while (row.next()) {
+                count++;
+                require(count <= 87 && Integer.toString(count).equals(row.getString(1)) && row.getBoolean(5), "UNEXPECTED_FLYWAY_VERSION");
+                String line = count + "\\t" + row.getString(2) + "\\t" + row.getString(3) + "\\t" + row.getString(4) + "\\t1\\n";
+                digest.update(line.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        String actual = HexFormat.of().formatHex(digest.digest());
+        require((count == 86 && actual.equals("BASELINE")) || (count == 87 && actual.equals("TARGET")), "UNEXPECTED_FLYWAY_VERSION");
+    }
+'''
+    return patched[:-1] + method.replace('BASELINE', us_history_digest(history[:-1])).replace('TARGET', us_history_digest(history)) + '}\n'
+
+
 def build(javac, source, jar, out):
     original = source.read_bytes()
-    if digest(original) != SOURCE_HASH or source.name != "FinalWriterJdbcGate.java":
-        raise ValueError("Expected the verified V78 guard source")
+    source_hash = digest(original)
+    if source_hash not in (SOURCE_HASH, V86_SOURCE) or source.name != "FinalWriterJdbcGate.java":
+        raise ValueError("Expected the verified V78 or V86 guard source")
     if out.exists() and any(out.iterdir()):
         raise ValueError("Use an empty output directory")
     artifact = inspect_artifact(jar)
-    history = us_v84_history(jar, artifact)
-    if history[0]['script'] != 'V78__paypal_direct_memberships.sql' or history[0]['checksum'] != 413994186:
-        raise ValueError('Candidate package does not match the original guard at V78')
     text = original.decode().replace("\r\n", "\n")
-    if text.count(BEFORE_78) != 1:
-        raise ValueError("Unexpected V78 history check")
-    patched = text.replace(BEFORE_78, transition_check(history) + BEFORE_78)
-    registered_classes = {k:v for k,v in REGISTERED.items() if k.endswith(".class")}
+    if source_hash == V86_SOURCE:
+        baseline, target = '86', '87'
+        rows = us_release_history(jar, artifact, first_version=1)
+        patched = patch_v86_source(text, rows)
+        history = rows[77:]
+        extra = {'baselineHistorySha256': us_history_digest(rows[:-1]), 'targetHistorySha256': us_history_digest(rows)}
+        registry = V86_REGISTERED
+    else:
+        baseline, target = '78', '84'
+        history = us_v84_history(jar, artifact)
+        if history[0]['script'] != 'V78__paypal_direct_memberships.sql' or history[0]['checksum'] != 413994186 or text.count(BEFORE_78) != 1:
+            raise ValueError('Candidate package or source does not match the original V78 guard')
+        patched = text.replace(BEFORE_78, transition_check(history) + BEFORE_78)
+        extra = {}
+        registry = REGISTERED
+    registered_classes = {k:v for k,v in registry.items() if k.endswith(".class")}
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out) as tmpdir:
         tmp = Path(tmpdir)
         if compile_classes(javac, source, tmp/"original") != registered_classes:
             raise ValueError("Compiler failed to reproduce production guard classes byte-for-byte")
         replacement = tmp/source.name
-        replacement.write_bytes(patched.replace("\n","\r\n").encode())
+        replacement.write_bytes((patched if source_hash == V86_SOURCE else patched.replace("\n","\r\n")).encode())
         rebuilt = compile_classes(javac, replacement, tmp/"candidate")
         if set(rebuilt) != set(registered_classes) or {k for k in rebuilt if rebuilt[k] != registered_classes[k]} != {CORE}:
             raise ValueError("Only the main guard class may change")
         (out/CORE).write_bytes((tmp/"candidate"/CORE).read_bytes())
-    manifest = dict(REGISTERED)
+    manifest = dict(registry)
     manifest[CORE] = rebuilt[CORE]
     (out/"jdbc-artifacts.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
     patch = difflib.unified_diff(text.splitlines(True), patched.splitlines(True),
                                   fromfile="current/FinalWriterJdbcGate.java", tofile="candidate/FinalWriterJdbcGate.java")
-    (out/"v84-transition.patch").write_text("".join(patch))
-    record = {"baselineSourceSha256": SOURCE_HASH, "reproducedProductionClasses": registered_classes,
+    patch_path = out / f'v{target}-transition.patch'
+    patch_path.write_text("".join(patch))
+    record = {"baselineSourceSha256": source_hash, "reproducedProductionClasses": registered_classes,
               "sourceCommit": artifact['sourceCommit'], "candidateJarSha256": artifact['jarSha256'],
-              "baselineVersion": "78", "targetVersion": "84", "history": history,
+              "baselineVersion": baseline, "targetVersion": target, "history": history, **extra,
               "newGuardSha256": rebuilt[CORE], "manifestSha256": digest((out/"jdbc-artifacts.json").read_bytes()),
-              "patchSha256": digest((out/"v84-transition.patch").read_bytes()),
+              "patchSha256": digest(patch_path.read_bytes()),
               "compiler": subprocess.check_output([str(javac),"-version"],text=True).strip()}
     (out/"build.json").write_text(json.dumps(record, indent=2) + "\n")
 

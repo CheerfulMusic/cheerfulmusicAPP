@@ -41,6 +41,8 @@ class ReleaseStepsTest(unittest.TestCase):
             versions['stripeMembershipReceiptCheckVersion'] = '85'
         if last >= 86:
             versions['paypalCheckoutCancellationVersion'] = '86'
+        if last >= 87:
+            versions['wechatH5PaymentVersion'] = '87'
         return jar, {'migrationContract': versions, 'migrations': migrations}
 
     def test_packaged_history_never_truncates_v86_to_the_historical_v84_tail(self):
@@ -61,6 +63,47 @@ class ReleaseStepsTest(unittest.TestCase):
             damaged = {**artifact['migrations'], name: '0' * 64}
             with self.assertRaises(ValueError):
                 release_gate.us_release_history(jar, {**artifact, 'migrations': damaged})
+        jar, artifact = self.packaged_migrations(87)
+        extended = release_gate.us_release_history(jar, artifact, first_version=1)
+        self.assertEqual(extended[:-1], all_rows)
+        self.assertEqual((extended[-1]['version'], extended[-1]['checksum']), ('87', -519952818))
+        self.assertEqual(release_gate.us_history_digest(extended), '863c18f092c4ee7f7166b231fd351c4d6cfdd94ac5126b60c616bba491ccaf18')
+
+    def test_v87_transition_separates_old_baseline_tested_guard_migration_and_rollback(self):
+        old_hash, new_hash = '8'*64, '7'*64
+        guard = {**singer.V87_GUARD, 'targetVersion':'87','windowStartVersion':'86',
+                 'history':[{'version':str(n)} for n in range(78,88)],
+                 'liveFlywaySha256':new_hash,'baselineHistorySha256':old_hash,'installedBaseline':singer.V86_REGISTERED}
+        roles = {'api':{'runningPid':1,'lastExecStartPreExit':[0,0]}}
+        old = dict(node='A',database='qingfeng_music',serverUuid=singer.US_DATABASES['A'],readOnly=False,superReadOnly=False,
+                   history=guard['history'][:-1],flywayVersion=86,matchedFlywayRows=86,flywaySha256=old_hash,failedMigrations=0,
+                   registeredFilesVerified=6,writerWrapperSha256=guard['wrapperSha256'],roles=roles,
+                   writerManifestSha256=singer.V86_REGISTERED['manifestSha256'],writerClassSha256=singer.V86_REGISTERED['newGuardSha256'])
+        dual = {**old,'writerManifestSha256':guard['manifestSha256'],'writerClassSha256':guard['newGuardSha256'],
+                'verifiedRoles':['api'],'guardManifestSha256':guard['manifestSha256'],'guardSha256':guard['newGuardSha256'],
+                'executedGuardRoles':['api'],'executedGuardSha256':guard['newGuardSha256'],'paymentPaused':True,'lyricsModel':'gpt-6.1-sol'}
+        applied = {**dual,'history':guard['history'],'flywayVersion':87,'matchedFlywayRows':87,'flywaySha256':new_hash,
+                   'primaryGtidSha256':'a'*64,'migratedVersions':['87'],'ddlLockConnectionId':42,
+                   'ddlLockHeldDuringMigration':True,'ddlLockName':'qf_singer_schema_migration'}
+        drained = dict(paymentPaused=True,newWorkIntakePaused=True,drained=True,inFlightWrites=0,writeTransactionCounts=[2,0,0])
+        def verify(phase,obs,window=guard):
+            return singer.check_transition_observations(phase,'A',obs,window,None)
+        verify('baseline',old)
+        verify('verify-writer-guards',dual)
+        verify('quiesce-writers',drained)
+        self.assertEqual(verify('migration-and-replica',applied),applied['primaryGtidSha256'])
+        verify('verify-post-migration-guards',applied)
+        rollback_window={**guard,'windowStartVersion':'87'}
+        verify('baseline',applied,rollback_window)
+        verify('verify-rollback-compatibility',applied,rollback_window)
+        for phase, bad in [('baseline',dual),('verify-writer-guards',old),('verify-writer-guards',{**dual,'executedGuardRoles':[]}),
+                           ('quiesce-writers',{**drained,'writeTransactionCounts':[1,0]}),
+                           ('migration-and-replica',{**applied,'ddlLockHeldDuringMigration':False}),
+                           ('migration-and-replica',{**applied,'migratedVersions':[]}),('verify-post-migration-guards',dual)]:
+            with self.subTest(phase=phase), self.assertRaises((ValueError, RuntimeError)):
+                verify(phase,bad)
+        with self.assertRaises(ValueError):
+            verify('baseline',old,rollback_window)
 
     def test_v86_requires_actual_guard_complete_flyway_and_business_receipts(self):
         guard = {**singer.V86_REGISTERED, 'targetVersion':'86', 'windowStartVersion':'86',
