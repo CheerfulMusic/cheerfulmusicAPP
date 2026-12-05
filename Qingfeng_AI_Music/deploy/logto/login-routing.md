@@ -25,7 +25,7 @@
 美国 A/B 当前的 `id.cheerfulmusic.com` origin 独立于 `auth.cheerfulmusic.com`。原只读配置保留了公开发现，但拦截站内后端需要的授权及发码请求。灰度可保留现有正式 issuer、证书、ALB 和节点，在原有 `id` vhost 上按来源仅向应用放行：
 
 1. 确认现有 ALB 监听为 `X-Forwarded-For` 追加真实直连来源，Nginx 只信任实际 ALB 套接字地址，并使用 `real_ip_recursive off` 取最后一跳。若监听保留客户端传入的头、间接代理替换来源，或无法验证实际地址，继续保持所有写路径关闭。不得信任客户端提交的左侧 IP、任意自定义头或整个 VPC 地址段。
-2. 从监控或受控只读探针确认两台 API 的实际、专用出口地址。以 `<已验证地址>/32 1;` 的格式写入两台机器的私有 `/etc/nginx/qf-singer-us-origin-v1/id-native-egress.conf`。没有已验证地址时保留空文件。仅允许既有可信 ALB 套接字与专用应用来源同时满足。
+2. 从监控或受控只读探针确认两台 API 的实际、专用出口地址。实例的公开 EIP 不能代替真实出口证据。以 `<已验证地址>/32 1;` 的格式写入两台机器的私有 `/etc/nginx/qf-singer-us-origin-v1/id-native-egress.conf`，仅将可信 ALB 套接字地址写入同目录下的 `id-native-alb-peers.conf`。业务源站探针和服务器自身地址不加入 ALB 清单。没有已验证地址时保留空文件。两份清单必须同时匹配才允许后端身份操作。
 3. 在现有 `/etc/nginx/qf-singer-us-origin-v1/nginx.conf` 的 `http` 段加入 [策略片段](id-canary-origin-policy.conf.example)。只在独立的 `id.cheerfulmusic.com` vhost 以 [转发片段](id-canary-origin-forwarding.conf.example) 替换原有方法检查和各个 location，保留原 ALB 来源门禁、Host 校验、TLS 及转发头。公开侧保留发现、JWKS 和只读登录配置。禁止直达 origin 或容器端口。保持 `auth`、Apple 和业务域名各自原有规则。
 4. 配置先通过 `nginx -t`。实际验收记录外部发现读取成功、外部发码和授权被拒绝、客户伪造 XFF 前缀仍被拒绝、每台 API 经同一 HTTPS issuer 的只读目录可达。两端结果一致后才使用白名单发码。停止灰度时先切断站内新流程，再清空私有来源文件并重载，或恢复已留存的原 `id` vhost。
 

@@ -1,12 +1,18 @@
-# http {} context on the existing US origin Nginx, after the business ALB peer map.
+# http {} context on the existing US origin Nginx.
 # $remote_addr must come from the last XFF hop appended by the known ALB socket.
-# Include an empty file until both application egress addresses have been observed.
+# Use exact ALB socket addresses, separate from the broader business-origin peer list.
+geo $realip_remote_addr $qf_id_alb_peer {
+    default 0;
+    include /etc/nginx/qf-singer-us-origin-v1/id-native-alb-peers.conf;
+}
+
+# Include an empty file until both dedicated application egress addresses have been observed.
 geo $remote_addr $qf_id_backend_egress {
     default 0;
     include /etc/nginx/qf-singer-us-origin-v1/id-native-egress.conf;
 }
 
-map "$singer_business_alb:$qf_id_backend_egress" $qf_id_private {
+map "$qf_id_alb_peer:$qf_id_backend_egress" $qf_id_private {
     default 0;
     "1:1" 1;
 }
