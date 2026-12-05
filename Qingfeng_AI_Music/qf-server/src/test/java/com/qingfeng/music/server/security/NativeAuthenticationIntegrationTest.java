@@ -558,6 +558,32 @@ class NativeAuthenticationIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.failover",matches="true")
+    void emailVerificationSurvivesSendingNodeShutdown() throws Exception {
+        var client=HttpClient.newHttpClient();
+        String address="node-loss-venue@example.test";
+        var browser=venueBrowser(client,address);
+        int codesBefore=SENT.get();
+        int sendingPort;
+        try(var sender=venuePeer()){
+            assertNotNull(sender,"The failover fixture requires an isolated shared Redis");
+            sendingPort=((WebServerApplicationContext)sender).getWebServer().getPort();
+            venueHttp("send on the departing node",capacitySend(sendingPort,client,browser,"POST",
+                "/api/public/auth/native/code",Map.of("channel","email","identifier",address,"purpose","sign-in"),null),200);
+        }
+
+        var departedNode=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+sendingPort+"/api/public/auth/native/status"))
+            .timeout(java.time.Duration.ofSeconds(2)).GET().build();
+        assertThrows(java.net.ConnectException.class,()->HttpClient.newHttpClient()
+            .send(departedNode,HttpResponse.BodyHandlers.discarding()));
+        venueCheck(client,browser,address,browser.creator,19);
+        venueHttp("reject replay on the surviving node",capacitySend(client,browser,"POST",
+            "/api/public/auth/native/email/sign-in",Map.of("email",address,"code","123456"),null),409);
+        assertEquals(codesBefore+1,SENT.get());
+        assertEquals(19,credits.balance(browser.creator));
+    }
+
+    @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
     @org.junit.jupiter.api.Timeout(value=8,unit=TimeUnit.MINUTES)
     void summitVenueEmailArrivalSchedule()throws Exception {
