@@ -375,6 +375,11 @@ class WeChatPurchasesTest {
         assertEquals(redirect, checkout.get("wechatH5Url"));
         assertEquals(redirect, service.resume(a, id).get("wechatH5Url"));
         assertFalse(service.order(a, id).containsKey("wechatH5Url"));
+        ReflectionTestUtils.setField(service,"checkoutPaused",true);
+        var paused=service.resume(a,id);
+        assertFalse(paused.containsKey("wechatH5Url"));assertFalse(paused.containsKey("mobileH5Origin"));
+        assertThrows(ResponseStatusException.class,()->service.createWeChat(a,id,true));
+        ReflectionTestUtils.setField(service,"checkoutPaused",false);
         assertEquals(404, assertThrows(ResponseStatusException.class,
                 () -> service.order(new CreatorPrincipal("b"), id)).getStatusCode().value());
         assertEquals(0, ledger.balance("a"));
