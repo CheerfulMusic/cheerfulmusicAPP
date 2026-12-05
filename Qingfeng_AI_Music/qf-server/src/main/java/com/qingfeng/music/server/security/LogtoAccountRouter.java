@@ -1,0 +1,303 @@
+package com.qingfeng.music.server.security;
+
+import com.qingfeng.music.common.exception.DomainException;
+import com.qingfeng.music.identity.api.IdentityApi;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** Resolve by contact, authenticate by issuer and subject, then bind to the existing business identity. */
+public final class LogtoAccountRouter {
+    public enum Kind { CLOUD, LOCAL, NEW, MIGRATION, UNKNOWN, REVIEW }
+    public record Locator(String channel,String value) {
+        public static Locator of(String channel,String value) {
+            if ("email".equals(channel) && value != null && !value.isBlank()) {
+                return new Locator(channel,value.trim().toLowerCase(Locale.ROOT));
+            }
+            if ("phone".equals(channel) && value != null && value.matches("\\+?[1-9][0-9]{7,14}")) {
+                return new Locator(channel,value.startsWith("+") ? value : "+"+value);
+            }
+            throw new IllegalArgumentException("Invalid Logto contact");
+        }
+        @Override public String toString(){return "Logto contact";}
+    }
+    public record Lookup(boolean complete,Set<String> subjects) {
+        public Lookup { subjects=Set.copyOf(subjects); }
+        public static Lookup unknown(){return new Lookup(false,Set.of());}
+        public static Lookup complete(Set<String> subjects){return new Lookup(true,subjects);}
+    }
+    @FunctionalInterface public interface Directory { Lookup lookup(Locator locator); }
+    public record Choice(Kind kind,String issuer,String subjectHash,String owner,String canonicalHash) {
+        public boolean allowed(){return issuer!=null;}
+        public boolean newAccount(){return kind==Kind.NEW;}
+        @Override public String toString(){return kind.name();}
+    }
+    private record Binding(String issuer,String subjectHash,String canonicalHash,String creator,String migratedFrom) {}
+    private record Owner(String id,boolean conflict) {
+        boolean matches(String creator){return !conflict && Objects.equals(id,creator);}
+    }
+
+    private final String cloudIssuer,localIssuer;
+    private final Directory cloud,local;
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final LogtoIdentityService identities;
+    private final LogtoSubjectBridge bridge;
+    private final LogtoNativeClient localClient;
+    private final byte[] contactKey;
+    private final boolean historicalPhoneCoverage;
+    private final boolean registrationEnabled;
+
+    public LogtoAccountRouter(String cloudIssuer,String localIssuer,Directory cloud,Directory local,JdbcTemplate db,
+            TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,LogtoNativeClient localClient,
+            String contactKey,boolean historicalPhoneCoverage,boolean registrationEnabled) {
+        if(cloudIssuer.equals(localIssuer) || !bridge.compatibleWithRouting(cloudIssuer,localIssuer))
+            throw new IllegalStateException("Inconsistent Logto routing issuers");
+        this.cloudIssuer=cloudIssuer;this.localIssuer=localIssuer;this.cloud=cloud;this.local=local;this.db=db;
+        this.tx=tx;this.identities=identities;this.bridge=bridge;this.localClient=localClient;
+        this.contactKey=Base64.getDecoder().decode(contactKey);
+        if(this.contactKey.length!=32)throw new IllegalStateException("Logto routing requires a 256-bit contact key");
+        this.historicalPhoneCoverage=historicalPhoneCoverage;
+        this.registrationEnabled=registrationEnabled;
+        db.query("SELECT locator_hash,issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash,verified_at "+
+            "FROM logto_login_route WHERE 1=0",(row,n)->row.getString(1));
+    }
+
+    public LogtoNativeClient localClient(){return localClient;}
+    public String stateNamespace(){return cloudIssuer+"|native-routed|"+localIssuer;}
+    public LogtoNativeClient client(Choice choice,LogtoNativeClient cloudClient) {
+        if(!choice.allowed())throw failure(choice.kind());
+        if(localIssuer.equals(choice.issuer()))return localClient;
+        if(cloudIssuer.equals(choice.issuer()))return cloudClient;
+        throw failure(Kind.REVIEW);
+    }
+
+    public Choice resolve(Locator contact) {
+        Binding binding=binding(contact,false);
+        if(binding!=null && !valid(binding))return stopped(Kind.REVIEW);
+        if(binding!=null && binding.migratedFrom()!=null)return verified(binding);
+
+        Lookup old=probe(cloud,contact), next=probe(local,contact);
+        if(old.subjects().size()>1 || next.subjects().size()>1)return stopped(Kind.REVIEW);
+        String oldHash=one(old,cloudIssuer),nextHash=one(next,localIssuer);
+        if(oldHash!=null && nextHash!=null) {
+            var migration=bridge.migration(cloudIssuer,localIssuer,nextHash);
+            if(migration==null || !migration.oldHash().equals(oldHash) || !owner(oldHash).matches(migration.creator())
+                || conflicts(nextHash,migration.creator()) || (binding!=null && !cloudIssuer.equals(binding.issuer())))
+                return stopped(Kind.REVIEW);
+            Choice migrated=migratedByCloudSubject(oldHash);
+            return migrated==null?new Choice(Kind.CLOUD,cloudIssuer,oldHash,migration.creator(),oldHash):migrated;
+        }
+
+        if(binding!=null) {
+            Lookup home=cloudIssuer.equals(binding.issuer())?old:next;
+            String hit=cloudIssuer.equals(binding.issuer())?oldHash:nextHash;
+            String other=cloudIssuer.equals(binding.issuer())?nextHash:oldHash;
+            if(other!=null || (home.complete() && !binding.subjectHash().equals(hit)))return stopped(Kind.REVIEW);
+            Choice migrated=cloudIssuer.equals(binding.issuer())?migratedByCloudSubject(binding.subjectHash()):null;
+            return migrated==null?verified(binding):migrated;
+        }
+        if(oldHash!=null && next.complete())return candidate(Kind.CLOUD,cloudIssuer,oldHash);
+        if(nextHash!=null) {
+            var choice=candidate(Kind.LOCAL,localIssuer,nextHash);
+            if(choice.owner()!=null)return choice;
+            if(!old.complete())return stopped(Kind.UNKNOWN);
+            return stopped(Kind.REVIEW);
+        }
+        if(!old.complete() || !next.complete())return stopped(Kind.UNKNOWN);
+        if(historical(contact))return stopped(Kind.REVIEW);
+        if(!registrationEnabled)return stopped(Kind.UNKNOWN);
+        return new Choice(Kind.NEW,localIssuer,null,null,null);
+    }
+
+    /** Existing Cloud owner verifies its explicitly approved local subject without registering an account. */
+    public Choice migration(Locator contact,String creator) {
+        Choice current=resolve(contact);
+        if(current.kind()==Kind.LOCAL && Objects.equals(current.owner(),creator))return current;
+        if(current.kind()!=Kind.CLOUD || !Objects.equals(current.owner(),creator))throw failure(Kind.REVIEW);
+        Lookup accounts=probe(local,contact);
+        if(!accounts.complete())throw failure(Kind.UNKNOWN);
+        String localHash=one(accounts,localIssuer);
+        var migration=localHash==null?null:bridge.migration(cloudIssuer,localIssuer,localHash);
+        if(migration==null || !migration.creator().equals(creator) || !migration.oldHash().equals(current.subjectHash())
+            || !owner(migration.oldHash()).matches(creator) || conflicts(localHash,creator))throw failure(Kind.REVIEW);
+        return new Choice(Kind.MIGRATION,localIssuer,localHash,creator,migration.oldHash());
+    }
+
+    public String issuerForOwner(String creator) {
+        var rows=db.query("""
+            SELECT DISTINCT issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash
+            FROM logto_login_route WHERE creator_id=?
+            """,(row,n)->new Binding(row.getString(1),row.getString(2),row.getString(3),row.getString(4),row.getString(5)),creator);
+        var checked=rows.stream().filter(this::valid).toList();
+        if(checked.stream().anyMatch(row->row.migratedFrom()!=null))return localIssuer;
+        var issuers=checked.stream().map(Binding::issuer).distinct().toList();
+        if(issuers.size()!=1)throw failure(Kind.REVIEW);
+        return issuers.get(0);
+    }
+
+    public Choice forPhoneBinding(Locator contact,String creator) {
+        String issuer=issuerForOwner(creator);
+        Choice route=resolve(contact);
+        if(route.newAccount())return new Choice(Kind.NEW,issuer,null,creator,null);
+        if(route.allowed() && issuer.equals(route.issuer()) && creator.equals(route.owner()))return route;
+        throw failure(route.kind()==Kind.UNKNOWN?Kind.UNKNOWN:Kind.REVIEW);
+    }
+
+    public void completePhoneBinding(Locator locator,Choice choice,String token,String creator,String subject,String phone) {
+        String actual=subjectHash(choice.issuer(),subject);
+        if(!creator.equals(choice.owner()) || !locator.equals(Locator.of("phone",phone))
+            || (!choice.newAccount() && !actual.equals(choice.subjectHash())))throw failure(Kind.REVIEW);
+        tx.executeWithoutResult(status->{
+            Binding prior=binding(locator,true);
+            if(prior!=null && (!valid(prior) || !compatible(prior,choice,actual)))throw failure(Kind.REVIEW);
+            String canonical=choice.canonicalHash()==null?actual:choice.canonicalHash();
+            boolean migrated=!actual.equals(canonical);
+            identities.bindPhoneRouted(token,creator,choice.issuer(),subject,phone,migrated);
+            store(locator,new Binding(choice.issuer(),actual,canonical,creator,migrated?canonical:null),prior);
+        });
+    }
+
+    public void confirmNew(Locator contact,Choice selected) {
+        if(!selected.newAccount())throw failure(Kind.REVIEW);
+        Kind current=resolve(contact).kind();
+        if(current!=Kind.NEW)throw failure(current==Kind.UNKNOWN?Kind.UNKNOWN:Kind.REVIEW);
+    }
+
+    public IdentityApi.Session complete(Locator locator,Choice choice,String token,String browser,
+                                         String subject,String email,String phone,String name) {
+        if(!choice.allowed() || subject==null || subject.isBlank() || subject.length()>255
+            || !locator.equals(Locator.of(locator.channel(),locator.channel().equals("email")?email:phone)))
+            throw failure(Kind.REVIEW);
+        String actual=subjectHash(choice.issuer(),subject);
+        if(!choice.newAccount() && !actual.equals(choice.subjectHash()))throw failure(Kind.REVIEW);
+        if(choice.kind()==Kind.MIGRATION && !browser.equals(choice.owner()))throw failure(Kind.REVIEW);
+        try {
+            return completeOnce(locator,choice,token,browser,subject,email,phone,name,actual);
+        } catch (org.springframework.dao.DuplicateKeyException | org.springframework.dao.PessimisticLockingFailureException conflict) {
+            return completeOnce(locator,choice,token,browser,subject,email,phone,name,actual);
+        }
+    }
+
+    private IdentityApi.Session completeOnce(Locator locator,Choice choice,String token,String browser,String subject,
+                                               String email,String phone,String name,String actual) {
+        return tx.execute(status -> {
+            Binding prior=binding(locator,true);
+            if(prior!=null && (!valid(prior) || !compatible(prior,choice,actual)))throw failure(Kind.REVIEW);
+            if(choice.newAccount() && historical(locator) && (prior==null || !prior.subjectHash().equals(actual)))
+                throw failure(Kind.REVIEW);
+            var signed=identities.signInRouted(token,browser,choice.issuer(),subject,email,phone,name,
+                choice.kind()==Kind.MIGRATION || !actual.equals(choice.canonicalHash()) && !choice.newAccount(),
+                choice.newAccount());
+            if(choice.owner()!=null && !choice.owner().equals(signed.creatorId()))throw failure(Kind.REVIEW);
+            String canonical=choice.canonicalHash()==null?actual:choice.canonicalHash();
+            String migrated=localIssuer.equals(choice.issuer()) && !actual.equals(canonical)?canonical:null;
+            store(locator,new Binding(choice.issuer(),actual,canonical,signed.creatorId(),migrated),prior);
+            return signed;
+        });
+    }
+
+    public static DomainException failure(Kind kind) {
+        if(kind==Kind.UNKNOWN)return new DomainException("LOGIN_UNAVAILABLE","暂时无法核实账号，请稍后重试");
+        return new DomainException("LOGIN_ACCOUNT_REVIEW","无法确认账号归属，请使用原登录方式或联系支持");
+    }
+
+    private static Choice stopped(Kind kind){return new Choice(kind,null,null,null,null);}
+    private Choice candidate(Kind kind,String issuer,String subject) {
+        Owner owner=owner(subject);
+        if(owner.conflict())return stopped(Kind.REVIEW);
+        if(kind==Kind.LOCAL && owner.id()==null)return stopped(Kind.REVIEW);
+        return new Choice(kind,issuer,subject,owner.id(),subject);
+    }
+    private Choice verified(Binding row) {
+        return new Choice(cloudIssuer.equals(row.issuer())?Kind.CLOUD:Kind.LOCAL,row.issuer(),
+            row.subjectHash(),row.creator(),row.canonicalHash());
+    }
+    private boolean valid(Binding row) {
+        if(!owner(row.canonicalHash()).matches(row.creator()))return false;
+        if(row.migratedFrom()==null)
+            return (row.issuer().equals(cloudIssuer)||row.issuer().equals(localIssuer)) && row.subjectHash().equals(row.canonicalHash());
+        var migration=bridge.migration(cloudIssuer,row.issuer(),row.subjectHash());
+        return migration!=null && row.issuer().equals(localIssuer) && migration.creator().equals(row.creator())
+            && migration.oldHash().equals(row.migratedFrom()) && migration.oldHash().equals(row.canonicalHash())
+            && !conflicts(row.subjectHash(),row.creator());
+    }
+    private boolean compatible(Binding row,Choice choice,String actual) {
+        return (row.issuer().equals(choice.issuer()) && row.subjectHash().equals(actual))
+            || (!actual.equals(choice.canonicalHash()) && localIssuer.equals(choice.issuer())
+                && cloudIssuer.equals(row.issuer()) && row.creator().equals(choice.owner())
+                && row.subjectHash().equals(choice.canonicalHash()));
+    }
+    private Choice migratedByCloudSubject(String cloudHash) {
+        return db.query("""
+            SELECT DISTINCT issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash
+            FROM logto_login_route WHERE migrated_from_hash=?
+            """,(row,n)->new Binding(row.getString(1),row.getString(2),row.getString(3),row.getString(4),row.getString(5)),cloudHash)
+            .stream().filter(this::valid).findFirst().map(this::verified).orElse(null);
+    }
+    private Owner owner(String hash) {
+        List<String> owners=db.query("SELECT creator_id FROM creator_oidc_identity WHERE subject_hash=? UNION SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",
+            (row,n)->row.getString(1),hash,hash);
+        return new Owner(owners.size()==1?owners.get(0):null,owners.size()>1);
+    }
+    private boolean conflicts(String hash,String creator) {
+        Owner owner=owner(hash);
+        return owner.conflict() || (owner.id()!=null && !owner.id().equals(creator));
+    }
+    private boolean historical(Locator key) {
+        if(key.channel().equals("email"))return !db.queryForList("""
+            SELECT creator_id FROM creator_oidc_identity WHERE LOWER(email)=?
+            UNION SELECT creator_id FROM creator_google_identity WHERE LOWER(email)=?
+            UNION SELECT creator_id FROM creator_authing_identity WHERE LOWER(email)=?
+            """,String.class,key.value(),key.value(),key.value()).isEmpty();
+        if(historicalPhoneCoverage)return false;
+        String suffix=key.value().substring(key.value().length()-4);
+        return !db.queryForList("""
+            SELECT creator_id FROM creator_phone_binding WHERE RIGHT(phone_masked,4)=?
+            UNION SELECT creator_id FROM creator_oidc_identity WHERE RIGHT(phone_masked,4)=?
+            """,String.class,suffix,suffix).isEmpty();
+    }
+    private Binding binding(Locator locator,boolean locked) {
+        return db.query("SELECT issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash FROM logto_login_route WHERE locator_hash=?"
+            +(locked?" FOR UPDATE":""),(row,n)->new Binding(row.getString(1),row.getString(2),row.getString(3),
+            row.getString(4),row.getString(5)),locatorHash(locator)).stream().findFirst().orElse(null);
+    }
+    private void store(Locator contact,Binding next,Binding prior) {
+        String hash=locatorHash(contact);
+        if(prior==null) {
+            db.update("INSERT INTO logto_login_route(locator_hash,issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash) VALUES(?,?,?,?,?,?)",
+                hash,next.issuer(),next.subjectHash(),next.canonicalHash(),next.creator(),next.migratedFrom());
+        } else if(!prior.equals(next)) {
+            db.update("UPDATE logto_login_route SET issuer=?,subject_hash=?,canonical_hash=?,creator_id=?,migrated_from_hash=?,verified_at=CURRENT_TIMESTAMP WHERE locator_hash=?",
+                next.issuer(),next.subjectHash(),next.canonicalHash(),next.creator(),next.migratedFrom(),hash);
+        }
+    }
+    private String locatorHash(Locator key) {
+        try {
+            Mac mac=Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(contactKey,"HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(("logto-route\0"+key.channel()+"\0"+key.value()).getBytes(StandardCharsets.UTF_8)));
+        }catch(java.security.GeneralSecurityException error){throw new IllegalStateException("Missing contact hashing algorithm",error);}
+    }
+    static String subjectHash(String issuer,String subject) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest((issuer+"\0"+subject).getBytes(StandardCharsets.UTF_8)));
+        }catch(java.security.NoSuchAlgorithmException error){throw new IllegalStateException(error);}
+    }
+    private static Lookup probe(Directory source,Locator contact) {
+        Lookup result=source.lookup(contact);
+        return result==null || !result.complete()?Lookup.unknown():result;
+    }
+    private static String one(Lookup result,String issuer) {
+        return result.subjects().size()==1?subjectHash(issuer,result.subjects().iterator().next()):null;
+    }
+}

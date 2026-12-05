@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from '../../../shared/i18n/index'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { platform } from '../../../platform'
 import { ensureCreator, requestJson } from '../../../shared/http/api-client'
@@ -79,6 +79,7 @@ onMounted(async () => {
     if (logtoResult === 'success' && logtoState.value.authenticated) { logtoNotice.value = '登录成功，你的音乐已关联到当前账号。'; player.reset() }
     else if (logtoResult === 'success') logtoError.value = '登录状态尚未确认，请刷新后重试。'
     else if (logtoResult === 'conflict') logtoError.value = '当前作品属于另一个账号。请使用原账号登录查看。'
+    else if (logtoResult === 'verification_required') logtoNotice.value = '请先使用站内邮箱验证码核验账号。'
     else if (logtoResult === 'failed') logtoError.value = '登录未完成，请重试。'
     else if (logtoResult === 'cancelled') logtoNotice.value = '已取消登录，当前作品仍在此设备。'
   } catch (e) {
@@ -88,6 +89,10 @@ onMounted(async () => {
     if ((typeof result === 'string' && googleLoginFeedback(result, false)) || typeof logtoResult === 'string' || route.query.session === 'signed-out') {
       const query = { ...route.query }; delete query.google; delete query.logto; delete query.session
       await router.replace({ query })
+    }
+    if (result === 'verification_required' || logtoResult === 'verification_required') {
+      await nextTick()
+      showLoginDialog()
     }
   }
 })

@@ -28,7 +28,7 @@ class NativeAuthAvailabilityTest {
         var client=mock(LogtoNativeClient.class);var identity=mock(IdentityApi.class);
         when(clients.getIfAvailable()).thenReturn(client);
         when(identity.resolve(nullable(String.class))).thenReturn(Optional.of("guest"));
-        when(client.capabilities()).thenReturn(new LogtoNativeClient.Capabilities(true,true,true,true));
+        when(client.capabilities()).thenReturn(new LogtoNativeClient.Capabilities(true,true,true,true,true,true));
         when(client.begin(anyString())).thenReturn(mock(LogtoNativeClient.Interaction.class));
         when(client.sendCode(any(),anyString(),anyString(),anyString())).thenReturn("verification");
         var clock=mock(java.time.Clock.class);

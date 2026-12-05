@@ -8,6 +8,8 @@ export function googleLoginFeedback(result: unknown, authenticated: boolean): { 
       return { kind: 'info', message: '已取消 Google 登录。' }
     case 'conflict':
       return { kind: 'error', message: '这个 Google 账号已关联另一份音乐收藏。请使用原账号登录查看当前作品。' }
+    case 'verification_required':
+      return { kind: 'info', message: '请先使用站内邮箱验证码核验账号。' }
     case 'failed':
       return { kind: 'error', message: 'Google 登录未完成，请重试。' }
     default:

@@ -48,29 +48,38 @@ public final class LogtoOAuthFlow {
     private final AuthorizationRequestRepository<OAuth2AuthorizationRequest> requests=new BoundRequests();
     private final String issuer;
     private final String appleIdpName;
+    private final boolean nativeRouting;
 
     public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,String redirectUri,String appleIdpName){
         this(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,null);
     }
     public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,String redirectUri,String appleIdpName,LogtoSubjectBridge bridge){
-        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri,bridge),appleIdpName);
+        this(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,bridge,false);
     }
-    private static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri,LogtoSubjectBridge bridge){
+    public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,
+                          String redirectUri,String appleIdpName,LogtoSubjectBridge bridge,boolean nativeRouting){
+        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri,bridge,"logto",nativeRouting),appleIdpName,nativeRouting);
+    }
+    static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri,
+                                           LogtoSubjectBridge bridge,String registrationId,boolean routing){
         URI url=URI.create(issuer);
+        URI redirect=URI.create(redirectUri);
         boolean localIssuer="http".equals(url.getScheme())&&Set.of("localhost","127.0.0.1").contains(url.getHost())&&url.getPort()==3001;
         boolean productionIssuer=SELF_HOSTED_ISSUER.equals(issuer) ||
             ("https".equals(url.getScheme())&&"auth.cheerfulmusic.com".equals(url.getHost())&&url.getPort()==-1);
         boolean migrationIssuer=bridge!=null && bridge.explicitlyTrusts(issuer);
-        if(!(localIssuer||productionIssuer||migrationIssuer)||!"/oidc".equals(url.getPath())||url.getQuery()!=null||url.getFragment()!=null||url.getUserInfo()!=null)
+        // Routing endpoints are explicit server configuration. Staging can use its own HTTPS hosts.
+        boolean configuredIssuer=routing&&"https".equals(url.getScheme())&&url.getHost()!=null&&url.getPort()==-1;
+        if(!(localIssuer||productionIssuer||migrationIssuer||configuredIssuer)||!"/oidc".equals(url.getRawPath())||url.getQuery()!=null||url.getFragment()!=null||url.getUserInfo()!=null)
             throw new IllegalStateException("Invalid Logto issuer");
-        URI redirect=URI.create(redirectUri);
         boolean production="https".equals(redirect.getScheme())&&"cheerfulmusic.com".equals(redirect.getHost())&&redirect.getPort()==-1;
         boolean local="http".equals(redirect.getScheme())&&Set.of("localhost","127.0.0.1").contains(redirect.getHost());
-        if(!(production||local)||!CALLBACK.equals(redirect.getPath())||redirect.getQuery()!=null||redirect.getFragment()!=null||redirect.getUserInfo()!=null)
+        boolean staging=routing&&"https".equals(redirect.getScheme())&&redirect.getHost()!=null&&redirect.getPort()==-1;
+        if(!(production||local||staging)||!CALLBACK.equals(redirect.getRawPath())||redirect.getQuery()!=null||redirect.getFragment()!=null||redirect.getUserInfo()!=null)
             throw new IllegalStateException("Invalid Logto redirect URI");
         if(clientId.isBlank()||clientSecret.isBlank())throw new IllegalStateException("Logto server credentials required");
         // OIDC discovery supplies Logto's current authorization, token and signing-key endpoints.
-        return ClientRegistrations.fromIssuerLocation(issuer).registrationId("logto")
+        return ClientRegistrations.fromIssuerLocation(issuer).registrationId(registrationId)
             .clientId(clientId).clientSecret(clientSecret).redirectUri(redirectUri).scope("openid","profile","email","phone").build();
     }
     // A local registration lets protocol tests inspect the authorization request without a live provider.
@@ -78,7 +87,12 @@ public final class LogtoOAuthFlow {
         this(identity,identities,issuer,registration,"");
     }
     LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,ClientRegistration registration,String appleIdpName){
+        this(identity,identities,issuer,registration,appleIdpName,false);
+    }
+    private LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,ClientRegistration registration,
+                           String appleIdpName,boolean nativeRouting){
         this.identity=identity;this.identities=identities;this.issuer=issuer;
+        this.nativeRouting=nativeRouting;
         if(appleIdpName!=null&&!appleIdpName.isBlank()&&!SOCIAL_IDP.matcher(appleIdpName).matches())
             throw new IllegalStateException("Invalid Logto Apple identity provider name");
         this.appleIdpName=appleIdpName==null||appleIdpName.isBlank()?null:appleIdpName;
@@ -90,6 +104,7 @@ public final class LogtoOAuthFlow {
         return start(request,response,null,null);
     }
     public String start(HttpServletRequest request,HttpServletResponse response,String method,String loginHint){
+        if(nativeRouting)throw new DomainException("LOGTO_USE_SITE_LOGIN","请使用站内邮箱或手机号验证码登录");
         var target=LoginTarget.parse(method,loginHint,appleIdpName);
         String token=CreatorSessionFilter.token(request);
         String creator=identity.resolve(token).orElseThrow(()->new DomainException("LOGTO_SESSION_REQUIRED","请刷新页面后重新开始登录"));
@@ -122,7 +137,8 @@ public final class LogtoOAuthFlow {
         requests.saveAuthorizationRequest(authorization,request,response);
         return authorization.getAuthorizationRequestUri();
     }
-    public boolean supportsApple(){return appleIdpName!=null;}
+    public boolean supportsApple(){return !nativeRouting&&appleIdpName!=null;}
+    public boolean supportsAccountCenter(){return !nativeRouting;}
     ClientRegistration clientRegistration(){return clients.findByRegistrationId("logto");}
     /** Only configured, validated origins contribute to the Account Center redirect. */
     public URI accountCenterUri(){
@@ -165,6 +181,7 @@ public final class LogtoOAuthFlow {
             }));
     }
     private void success(HttpServletRequest request,HttpServletResponse response,Authentication authentication)throws IOException{
+        if(nativeRouting){finish(request,response,"verification_required");return;}
         String outcome="failed";
         try{
             var saved=(OAuth2AuthorizationRequest)request.getAttribute(CONTEXT);

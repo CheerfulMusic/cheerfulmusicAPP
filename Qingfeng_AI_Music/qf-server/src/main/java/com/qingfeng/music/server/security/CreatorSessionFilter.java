@@ -44,7 +44,9 @@ public class CreatorSessionFilter extends OncePerRequestFilter {
                 if(value.subjectId()!=null)request.setAttribute("qf.diagnostic.subject",value.subjectId());
             });}catch(RuntimeException diagnosticFailure){identity.resolve(token(request)).ifPresent(id->SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new CreatorPrincipal(id),null,List.of(new SimpleGrantedAuthority("ROLE_CREATOR")))));}
         }
-        else if (request.getRequestURI().startsWith("/api/app/") || isGiftDownload(request)) identity.resolve(token(request)).ifPresent(id ->
+        else if (request.getRequestURI().startsWith("/api/app/") || isGiftDownload(request)
+                || ("POST".equals(request.getMethod())&&"/api/public/auth/native/migration".equals(request.getRequestURI())))
+            identity.resolve(token(request)).ifPresent(id ->
             SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new CreatorPrincipal(id),null,List.of(new SimpleGrantedAuthority("ROLE_CREATOR")))));
         chain.doFilter(request,response);
     }

@@ -61,7 +61,7 @@ watch(codeKey, () => { code.value = '' })
 watch(loginDialogOpen, async open => {
   if (!open) { if (dialog.value?.open) dialog.value.close(); return }
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  method.value = 'email'; emailMode.value = 'sign-in'
+  method.value = 'email'; emailMode.value = summitLogin.value ? 'code' : 'sign-in'
   email.value = ''; phone.value = ''; password.value = ''; code.value = ''; country.value = 'CN'
   showPassword.value = false; error.value = ''; notice.value = ''; fieldError.value = ''
   const version = ++epoch
@@ -81,7 +81,10 @@ async function loadNativeStatus(version: number) {
   nativeLoading.value = true; nativeFailed.value = false; nativeStatus.value = undefined
   try {
     const status = await readNativeLoginStatus()
-    if (currentDialog(version)) nativeStatus.value = status
+    if (currentDialog(version)) {
+      nativeStatus.value = status
+      if (status.emailCodePreferred && emailMode.value === 'sign-in' && !password.value) emailMode.value = 'code'
+    }
   } catch {
     if (currentDialog(version)) nativeFailed.value = true
   } finally {
@@ -116,7 +119,9 @@ function onClosed() {
 function onBackdropClick(event: MouseEvent) { event.stopPropagation() }
 function changeMethod(next: 'email' | 'phone') {
   if (locked.value) return
-  method.value = next; emailMode.value = 'sign-in'; clearSensitive()
+  method.value = next
+  emailMode.value = summitLogin.value || nativeStatus.value?.emailCodePreferred ? 'code' : 'sign-in'
+  clearSensitive()
 }
 function changeMode(next: EmailMode) {
   if (locked.value || next === 'reset' && !nativeStatus.value?.passwordResetEnabled) return

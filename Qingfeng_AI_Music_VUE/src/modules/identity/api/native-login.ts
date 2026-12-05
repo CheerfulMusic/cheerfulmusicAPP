@@ -7,6 +7,7 @@ export interface NativeLoginStatus {
   emailPasswordEnabled: boolean
   passwordResetEnabled: boolean
   emailCodeEnabled: boolean
+  emailCodePreferred?: boolean
   phoneEnabled: boolean
   phoneInternationalEnabled: boolean
   phoneAllowedRegions?: string[]

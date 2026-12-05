@@ -26,7 +26,8 @@ public final class LogtoNativeClient {
     private volatile long capabilitiesUntil;
     private long capabilitiesUnavailableUntil;
 
-    public record Capabilities(boolean emailPassword, boolean emailCode, boolean phone, boolean reset) {}
+    public record Capabilities(boolean emailPassword, boolean emailCode, boolean phone, boolean reset,
+                               boolean emailRegistration, boolean phoneRegistration) {}
     public record VerifiedUser(String subject, String email, String phone, String name) {}
     public static final class ProviderFailure extends RuntimeException {
         private final int status;
@@ -60,6 +61,11 @@ public final class LogtoNativeClient {
     public LogtoNativeClient(LogtoOAuthFlow flow, JwtDecoderFactory<ClientRegistration> decoders) {
         this(flow.clientRegistration(), decoders.createDecoder(flow.clientRegistration()));
     }
+    public static LogtoNativeClient forLocal(String issuer,String clientId,String clientSecret,String redirectUri,
+                                               LogtoSubjectBridge bridge,JwtDecoderFactory<ClientRegistration> decoders) {
+        var registration=LogtoOAuthFlow.registration(issuer,clientId,clientSecret,redirectUri,bridge,"logto-local",true);
+        return new LogtoNativeClient(registration,decoders.createDecoder(registration));
+    }
     LogtoNativeClient(ClientRegistration registration, JwtDecoder decoder) {
         this.registration=registration; this.decoder=decoder;
         this.origin=URI.create(registration.getProviderDetails().getIssuerUri()).resolve("/");
@@ -77,7 +83,15 @@ public final class LogtoNativeClient {
             if("email".equals(type)){password=method.path("password").asBoolean();email=method.path("verificationCode").asBoolean();}
             if("phone".equals(type))phone=method.path("verificationCode").asBoolean();
         }
-        capabilities=new Capabilities(password,email,phone,config.path("forgotPassword").path("email").asBoolean());
+        boolean emailRegistration=false,phoneRegistration=false;
+        if("SignInAndRegister".equals(config.path("signInMode").asText())||"Register".equals(config.path("signInMode").asText())){
+            for(var identifier:config.path("signUp").path("identifiers")){
+                emailRegistration|="email".equals(identifier.asText());
+                phoneRegistration|="phone".equals(identifier.asText());
+            }
+        }
+        capabilities=new Capabilities(password,email,phone,config.path("forgotPassword").path("email").asBoolean(),
+            emailRegistration,phoneRegistration);
         capabilitiesUntil=System.currentTimeMillis()+60000;
         return capabilities;
     }
@@ -164,7 +178,7 @@ public final class LogtoNativeClient {
         }
         throw unavailable();
     }
-    private JsonNode api(CookieManager http,String method,String path,Object data) {
+    private JsonNode api(NativeFlowCookies http,String method,String path,Object data) {
         var builder=HttpRequest.newBuilder(origin.resolve(path)).timeout(Duration.ofSeconds(15))
             .header("Accept","application/json").header("Origin",origin.toString().replaceAll("/$",""))
             .header("Referer",origin.resolve("/sign-in").toString());
@@ -172,7 +186,8 @@ public final class LogtoNativeClient {
         else builder.header("Content-Type","application/json").method(method,HttpRequest.BodyPublishers.ofString(json.writeValueAsString(data)));
         return parse(send(http,builder.build()));
     }
-    private HttpResponse<String> send(CookieManager cookies,HttpRequest request) {
+    private HttpResponse<String> send(NativeFlowCookies cookies,HttpRequest request) {
+        if(!origin.equals(cookies.origin()))throw unavailable();
         checkProvider(request.uri());
         try {
             var builder=HttpRequest.newBuilder(request,(name,value)->!name.equalsIgnoreCase("Cookie")&&!name.equalsIgnoreCase("Cookie2"));

@@ -1,0 +1,17 @@
+# 自建 Logto 登录分流
+
+站内邮箱验证码入口先识别账号归属，再发码并绑定本次验证的身份源。未迁移的 Cloud 账号保留 Cloud 登录。自建端已有可信映射的账号继续在自建端登录。只有两端查询完整、查无存量且业务库查无历史关联，才在自建端创建新账号。查询失败暂缓验证，身份冲突交由核验。绑定以 issuer/sub 为准，归属持久化到原业务用户。Google 登录继续接受已有的可信绑定，首次遇到的 Google 身份引导回站内验证码核验。
+
+## 接入预发
+
+1. 准备两个 API 实例、独立业务 MySQL、私有 Redis、自建 Logto 与 PostgreSQL、独立邮件连接器和受控收件箱。沿用业务 Cloud issuer 的历史值。生产自建 issuer 通过已审核的 HTTPS 域名提供，预发用独立 HTTPS issuer。管理员端口走私网。
+2. 在已备份并确认归属的业务库执行 [登录分流建表脚本](login-routing-schema.mysql.sql)，检查建表语句、外键和索引。它是单独审批的增量操作，使用 V87 的库也可接入。先在预发确认旧版应用仍能读写同一套业务数据。
+3. 自建 Logto 开启邮箱验证码登录与注册。峰会注册选择邮箱验证流程，密码设为可选项。配置隔离的邮件接收端。核对两端 Traditional Web App 的回调地址与业务入口一致，分别为两端配置 Management API 应用。生产 Cloud 自定义域 `auth.cheerfulmusic.com` 对应管理租户 `hslzwz.logto.app`，预发 Cloud 使用自己的 `<tenant>.logto.app` issuer。服务端只用管理凭据换取访问令牌并执行精确目录读取。 [Logto 注册配置](https://docs.logto.io/end-user-flows/sign-up-and-sign-in/sign-up) · [Logto Management API](https://docs.logto.io/integrate-logto/interact-with-management-api)
+4. 两台 API 使用相同的 [分流配置](login-routing.properties.example) 与 [共享登录配置](../summit-login-ha.properties.example)。分别生成 32 字节随机值作为 Base64 格式的联系标识 HMAC 密钥和 Redis 登录状态密钥，经私有配置注入。需要现场预算时加载 [峰会预算](../summit-login.properties.example)。两节点的应用版本、Redis、签名密钥和限流配置一致后，再切流。
+5. 先启用分流并保持 `LOGTO_ROUTING_REGISTRATION_ENABLED=false`。使用授权样本核对 Cloud 老用户的邮箱、手机号和社交绑定覆盖范围，确认只存在 Cloud 的账号被识别。完成目录覆盖和自建邮件验证后，才启用首次注册。已导入的账号需要经过已核验的 subject bridge 和原业务账号下的迁移验证，才切到自建。
+
+## 验收和回滚
+
+- 从同一客户端出口在 300 秒内发起 1,000 个会话，前 10 秒每秒 20 个。分别记录发起数、实际收件与验证、最终完成数、API/身份源/邮件的 429 与 5xx、MySQL 连接等待、Redis 健康和重复建号。让 A 节点发码、B 节点验证，另测已发码后摘除 A。验证老账号的原业务归属和新账号的一次性积分。
+- 本机协议负载可用独立回环 Redis 实例和 Maven 测试 `NativeAuthenticationIntegrationTest#summitVenueEmailArrivalSchedule`。设置 `-Dqf.auth.capacity.load=true -Dqf.auth.venue.enabled=true -Dqf.summit.redis-port=<57xxx>`，运行后读取 `qf-server/target/ny-venue-login.json` 和 `ny-venue-arrivals.csv`。预发还需要实测受控收件、实际 Logto 容量及跨服务器续接。
+- 出现误分流、重复绑定或积分、持续验证码未送达、异常 429 或 Redis 不健康时，停止新增负载。将两节点的 `LOGTO_ROUTING_REGISTRATION_ENABLED` 同时设为 `false`，排空活动请求，保留已验证 Cloud 和自建账号的分流路径。应用版本回退使用最近验证过的双源版本及相应私有配置。保留绑定表和两个身份库，确保已经注册的自建用户仍可登录。

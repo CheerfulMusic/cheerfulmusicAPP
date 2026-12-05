@@ -13,7 +13,8 @@ public class GoogleOAuthConfiguration {
     @Bean GoogleOAuthFlow googleOAuthFlow(IdentityApi identity,
         @Value("${qingfeng.auth.google.client-id:${GOOGLE_CLIENT_ID:}}")String clientId,
         @Value("${qingfeng.auth.google.client-secret:${GOOGLE_CLIENT_SECRET:}}")String clientSecret,
-        @Value("${qingfeng.auth.google.redirect-uri:https://cheerfulmusic.com/api/public/auth/google/callback}")String redirectUri){
-        return new GoogleOAuthFlow(identity,clientId,clientSecret,redirectUri);
+        @Value("${qingfeng.auth.google.redirect-uri:https://cheerfulmusic.com/api/public/auth/google/callback}")String redirectUri,
+        @Value("${qingfeng.auth.logto.routing.enabled:false}")boolean nativeRouting){
+        return new GoogleOAuthFlow(identity,clientId,clientSecret,redirectUri,nativeRouting);
     }
 }

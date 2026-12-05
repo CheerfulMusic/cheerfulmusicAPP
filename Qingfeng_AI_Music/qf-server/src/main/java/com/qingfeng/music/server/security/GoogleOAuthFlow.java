@@ -31,6 +31,7 @@ public final class GoogleOAuthFlow {
     private static final String CONTEXT=GoogleOAuthFlow.class.getName()+".request";
     private static final String CREATOR="qingfeng_creator",TOKEN="qingfeng_token_hash",CREATED="qingfeng_started";
     private final IdentityApi identity;
+    private final boolean existingAccountsOnly;
     private final ClientRegistrationRepository clients;
     private AuthorizationRequestRepository<OAuth2AuthorizationRequest> delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
     private SharedLoginState shared;
@@ -44,7 +45,10 @@ public final class GoogleOAuthFlow {
     private final AuthorizationRequestRepository<OAuth2AuthorizationRequest> requests;
 
     public GoogleOAuthFlow(IdentityApi identity,String clientId,String clientSecret,String redirectUri){
-        this(identity,registration(clientId,clientSecret,redirectUri));
+        this(identity,clientId,clientSecret,redirectUri,false);
+    }
+    public GoogleOAuthFlow(IdentityApi identity,String clientId,String clientSecret,String redirectUri,boolean existingAccountsOnly){
+        this(identity,registration(clientId,clientSecret,redirectUri),existingAccountsOnly);
     }
     private static ClientRegistration registration(String clientId,String clientSecret,String redirectUri){
         if(clientId.isBlank()||clientSecret.isBlank())throw new IllegalStateException("Google login requires private server credentials");
@@ -56,7 +60,11 @@ public final class GoogleOAuthFlow {
     }
     // Package-private constructor lets protocol tests use an isolated signed-token provider.
     GoogleOAuthFlow(IdentityApi identity,ClientRegistration client){
+        this(identity,client,false);
+    }
+    GoogleOAuthFlow(IdentityApi identity,ClientRegistration client,boolean existingAccountsOnly){
         this.identity=identity;clients=new InMemoryClientRegistrationRepository(client);
+        this.existingAccountsOnly=existingAccountsOnly;
         resolver=new DefaultOAuth2AuthorizationRequestResolver(clients,"/unused-google-get-entry");
         resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce().andThen(builder->builder.additionalParameters(parameters->parameters.put("prompt","select_account"))));
         requests=new BoundRequests();
@@ -95,11 +103,16 @@ public final class GoogleOAuthFlow {
             if(saved==null||!(authentication.getPrincipal() instanceof OidcUser user))throw new IllegalStateException("Missing Google login context");
             String token=CreatorSessionFilter.token(request);
             if(!Objects.equals(saved.getAttribute(TOKEN),fingerprint(token)))throw new IllegalStateException("Creator session changed");
-            var session=identity.signInWithGoogle(token,saved.getAttribute(CREATOR),user.getSubject(),user.getEmail(),user.getFullName());
+            var session=existingAccountsOnly
+                ?identity.signInWithExistingGoogle(token,saved.getAttribute(CREATOR),user.getSubject(),user.getEmail(),user.getFullName())
+                :identity.signInWithGoogle(token,saved.getAttribute(CREATOR),user.getSubject(),user.getEmail(),user.getFullName());
             GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);
             var cookie=ResponseCookie.from("QF_SESSION",session.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build();
             response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome="success";
-        }catch(DomainException error){if("GOOGLE_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";}
+        }catch(DomainException error){
+            if("GOOGLE_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";
+            if("GOOGLE_VERIFICATION_REQUIRED".equals(error.code()))outcome="verification_required";
+        }
         catch(RuntimeException error){/* Never expose provider tokens, credentials or database errors. */}
         finish(request,response,outcome);
     }

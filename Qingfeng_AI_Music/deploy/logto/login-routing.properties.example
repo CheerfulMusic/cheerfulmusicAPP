@@ -1,0 +1,13 @@
+# Private overlay for both API nodes. Include summit-login-ha.properties and the event limits separately.
+qingfeng.auth.logto.routing.enabled=${LOGTO_ROUTING_ENABLED:false}
+qingfeng.auth.logto.routing.registration-enabled=${LOGTO_ROUTING_REGISTRATION_ENABLED:false}
+qingfeng.auth.logto.routing.local-issuer=${LOGTO_ROUTING_LOCAL_ISSUER:}
+qingfeng.auth.logto.routing.local-client-id=${LOGTO_ROUTING_LOCAL_CLIENT_ID:}
+qingfeng.auth.logto.routing.local-client-secret=${LOGTO_ROUTING_LOCAL_CLIENT_SECRET:}
+qingfeng.auth.logto.routing.local-management-client-id=${LOGTO_ROUTING_LOCAL_MANAGEMENT_CLIENT_ID:}
+qingfeng.auth.logto.routing.local-management-client-secret=${LOGTO_ROUTING_LOCAL_MANAGEMENT_CLIENT_SECRET:}
+qingfeng.auth.logto.routing.cloud-management-client-id=${LOGTO_ROUTING_CLOUD_MANAGEMENT_CLIENT_ID:}
+qingfeng.auth.logto.routing.cloud-management-client-secret=${LOGTO_ROUTING_CLOUD_MANAGEMENT_CLIENT_SECRET:}
+qingfeng.auth.logto.routing.contact-hmac-key=${LOGTO_ROUTING_CONTACT_HMAC_KEY:}
+# Enable this only after reconciling historical full phone coverage in both directories.
+qingfeng.auth.logto.routing.historical-phone-coverage-confirmed=${LOGTO_ROUTING_PHONE_COVERAGE_CONFIRMED:false}

@@ -29,7 +29,7 @@ public class LogtoAuthController {
     @GetMapping("/status")public ResponseEntity<Map<String,Object>> status(HttpServletRequest request){
         var logto=flow.getIfAvailable();boolean enabled=logto!=null;
         var profile=identity.resolve(CreatorSessionFilter.token(request)).flatMap(identities::profile);
-        Map<String,Object> result=new LinkedHashMap<>();result.put("enabled",enabled);result.put("emailEnabled",enabled&&emailEnabled);result.put("phoneEnabled",enabled&&phoneEnabled);result.put("appleEnabled",enabled&&logto.supportsApple());result.put("authenticated",profile.isPresent());result.put("accountCenterEnabled",enabled&&accountCenterEnabled&&profile.isPresent());
+        Map<String,Object> result=new LinkedHashMap<>();result.put("enabled",enabled);result.put("emailEnabled",enabled&&emailEnabled);result.put("phoneEnabled",enabled&&phoneEnabled);result.put("appleEnabled",enabled&&logto.supportsApple());result.put("authenticated",profile.isPresent());result.put("accountCenterEnabled",enabled&&logto.supportsAccountCenter()&&accountCenterEnabled&&profile.isPresent());
         profile.ifPresent(value->{
             if(value.email()!=null)result.put("email",value.email());if(value.phoneMasked()!=null)result.put("phoneMasked",value.phoneMasked());if(value.name()!=null)result.put("name",value.name());
         });

@@ -30,6 +30,18 @@ public final class LogtoSubjectBridge {
     private static final Pattern CREATOR = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private record Alias(String oldHash, String creator) {}
     record Keys(String identity, String phone, String owner) {}
+    record Migration(String oldHash,String creator) {}
+
+    boolean compatibleWithRouting(String cloud,String local) {
+        return sourceIssuer==null || (sourceIssuer.equals(cloud) && targetIssuer.equals(local));
+    }
+
+    Migration migration(String cloud,String local,String localHash) {
+        if(sourceIssuer==null || !sourceIssuer.equals(cloud) || !targetIssuer.equals(local))return null;
+        Alias alias=aliases.get(localHash);
+        return alias==null?null:new Migration(alias.oldHash(),alias.creator());
+    }
+
 
     private final String sourceIssuer;
     private final String targetIssuer;

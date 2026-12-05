@@ -38,7 +38,7 @@ class LogtoIssuerRegistrationTest {
             .userInfoUri(issuer+"/me").userNameAttributeName("sub");
         try (var discovery=mockStatic(ClientRegistrations.class)) {
             discovery.when(()->ClientRegistrations.fromIssuerLocation(issuer)).thenReturn(metadata);
-            var flow=configuration.logtoOAuthFlow(identity,null,bridge,issuer,"project-client","test-only",CALLBACK,"");
+            var flow=configuration.logtoOAuthFlow(identity,null,bridge,issuer,"project-client","test-only",CALLBACK,"",new MockEnvironment());
             assertNotNull(configuration.logtoNativeClient(flow,configuration.idTokenDecoderFactory()));
             var request=new MockHttpServletRequest("POST","/api/public/auth/logto/start");
             request.setCookies(new Cookie("QF_SESSION","test-session"));

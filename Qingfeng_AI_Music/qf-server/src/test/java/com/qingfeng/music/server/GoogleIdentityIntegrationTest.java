@@ -16,6 +16,18 @@ class GoogleIdentityIntegrationTest {
     @Autowired IdentityApi identity;
     @Autowired WorkApi works;
     private final WorkApi.Draft draft=new WorkApi.Draft("妈妈","生日祝福","一起做饭的回忆","谢谢你","民谣","回家的风");
+    @Test void routingModeKeepsKnownGoogleSubjectAndRequiresVerificationForAnUnknownSubject(){
+        String subject=UUID.randomUUID().toString();
+        var first=identity.create();
+        var owner=identity.signInWithGoogle(first.token(),first.creatorId(),subject,"same@example.test",null);
+        var browser=identity.create();
+        var failure=assertThrows(DomainException.class,()->identity.signInWithExistingGoogle(browser.token(),
+            browser.creatorId(),UUID.randomUUID().toString(),"same@example.test",null));
+        assertEquals("GOOGLE_VERIFICATION_REQUIRED",failure.code());
+        assertTrue(identity.googleIdentity(browser.creatorId()).isEmpty());
+        assertEquals(owner.creatorId(),identity.signInWithExistingGoogle(browser.token(),browser.creatorId(),
+            subject,"same@example.test",null).creatorId());
+    }
     @Test void firstGoogleBindingKeepsAnonymousWorksAndRotatesSession(){
         var anonymous=identity.create();var work=works.create(anonymous.creatorId(),draft);
         var google=identity.signInWithGoogle(anonymous.token(),anonymous.creatorId(),UUID.randomUUID().toString(),"one@example.test","用户");

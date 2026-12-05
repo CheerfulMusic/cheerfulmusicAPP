@@ -1087,12 +1087,14 @@
         "@PostMapping(\"/password/reset\")",
         "@PostMapping(\"/phone/sign-in\")",
         "@PostMapping(\"/phone/bind\")",
-        "@PostMapping(\"/email/sign-in\")"
+        "@PostMapping(\"/email/sign-in\")",
+        "@PostMapping(\"/migration\")"
       ],
       "mode": "native",
       "flows": [
         "login",
-        "account_settings"
+        "account_settings",
+        "verified_identity_migration"
       ]
     },
     {

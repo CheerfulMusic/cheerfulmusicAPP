@@ -2,6 +2,8 @@
 
 This directory runs the open-source Logto identity service and its own PostgreSQL database. The application's MySQL database is separate. The PostgreSQL named volume persists through container restarts and `docker compose down`; do not run `docker compose down -v` on an instance with user data.
 
+For Cloud and self-hosted sign-in on the same business site, see [the routing and capacity runbook](login-routing.md).
+
 The image versions are pinned in `compose.yml`. Logto listens on host loopback ports 3001 (authentication) and 3002 (Admin Console). PostgreSQL port 5432 is available only to containers on this Compose network.
 
 ## Local setup

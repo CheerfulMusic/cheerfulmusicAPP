@@ -44,7 +44,7 @@ class MainlandMasLoginRoutingTest {
             String expected) throws Exception {
         var logto=mock(LogtoNativeClient.class);
         var flow=mock(LogtoNativeClient.Interaction.class);
-        when(logto.capabilities()).thenReturn(new LogtoNativeClient.Capabilities(true,true,providerPhone,true));
+        when(logto.capabilities()).thenReturn(new LogtoNativeClient.Capabilities(true,true,providerPhone,true,true,providerPhone));
         when(logto.begin("SignIn")).thenReturn(flow);
         when(logto.sendCode(eq(flow),eq("phone"),anyString(),eq("SignIn"))).thenReturn("fixture-verification");
         var identity=mock(IdentityApi.class);

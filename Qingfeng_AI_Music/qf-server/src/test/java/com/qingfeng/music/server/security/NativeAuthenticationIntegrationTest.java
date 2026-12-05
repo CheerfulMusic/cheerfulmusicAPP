@@ -1,5 +1,6 @@
 package com.qingfeng.music.server.security;
 
+import com.qingfeng.music.server.MusicApplication;
 import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jose.jwk.*;
@@ -11,6 +12,7 @@ import com.sun.net.httpserver.*;
 import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
@@ -19,7 +21,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.*;
 import org.springframework.boot.test.context.*;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.*;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.oauth2.client.oidc.authentication.OidcIdTokenDecoderFactory;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.core.*;
@@ -27,6 +37,8 @@ import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.test.context.*;
 import tools.jackson.databind.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 /** Real HTTP Experience/OIDC/ES384 protocol fixture; no real messages, passwords or provider credentials. */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
@@ -39,14 +51,23 @@ import static org.junit.jupiter.api.Assertions.*;
 @ActiveProfiles("test") @Import(NativeAuthenticationIntegrationTest.Fixture.class)
 class NativeAuthenticationIntegrationTest {
     private static final ObjectMapper JSON=new ObjectMapper();
+    private static final String H2_URL="jdbc:h2:mem:native_auth;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
     private static final Map<String,Flow> FLOWS=new ConcurrentHashMap<>();
     private static final Set<String> USERS=ConcurrentHashMap.newKeySet();
+    private static final Set<String> VENUE_LOCAL_USERS=ConcurrentHashMap.newKeySet();
+    private static final Queue<Long> VENUE_CLOUD_LOOKUPS=new ConcurrentLinkedQueue<>();
+    private static final Queue<Long> VENUE_CLOUD_AUTH=new ConcurrentLinkedQueue<>();
+    private static final Queue<Long> VENUE_LOCAL_AUTH=new ConcurrentLinkedQueue<>();
+    private static volatile long venueZero;
+    private static volatile String unavailableVenueContact="";
+    private record VenueMigration(String cloudHash,String localHash,String owner) {}
+    private static volatile VenueMigration venueMigration;
     private static final AtomicInteger SENT=new AtomicInteger();
     private static final AtomicInteger PROVIDER_REQUESTS=new AtomicInteger(), SMS_DELIVERIES=new AtomicInteger();
     private static volatile boolean EXPERIENCE_UNAVAILABLE;
     private static volatile int BRIDGE_PORT;
     private static final ECKey KEY,WRONG;
-    private static final HttpServer PROVIDER;
+    private static final HttpServer PROVIDER, VENUE_LOCAL;
     private static final String REDIRECT="http://127.0.0.1:8081/api/public/auth/logto/callback";
     private static final class Flow {
         volatile String id,state,nonce,challenge,event,channel,value,verification;
@@ -55,39 +76,109 @@ class NativeAuthenticationIntegrationTest {
     static {
         try{
             KEY=new ECKeyGenerator(Curve.P_384).keyID("native").generate();WRONG=new ECKeyGenerator(Curve.P_384).keyID("wrong").generate();
-            PROVIDER=HttpServer.create(new InetSocketAddress("127.0.0.1",0),128);
-            PROVIDER.setExecutor(Executors.newFixedThreadPool(32,task->{var thread=new Thread(task,"native-provider-fixture");thread.setDaemon(true);return thread;}));
-            PROVIDER.createContext("/",exchange->{try{handle(exchange);}catch(Throwable error){error.printStackTrace();reply(exchange,500,Map.of("code","fixture_failure"));}});
-            PROVIDER.start();
+            PROVIDER=fixtureServer("native-provider-fixture");
+            VENUE_LOCAL=Boolean.getBoolean("qf.auth.venue.enabled")?fixtureServer("native-local-provider-fixture"):null;
         }catch(Exception error){throw new ExceptionInInitializerError(error);}
     }
-    static String issuer(){return "http://127.0.0.1:"+PROVIDER.getAddress().getPort()+"/oidc";}
+    private static HttpServer fixtureServer(String name)throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),128);
+        server.setExecutor(Executors.newFixedThreadPool(32,task->{var thread=new Thread(task,name);thread.setDaemon(true);return thread;}));
+        server.createContext("/",exchange->{try{handle(exchange);}catch(Throwable error){error.printStackTrace();reply(exchange,500,Map.of("code","fixture_failure"));}});
+        server.start();
+        return server;
+    }
+    private static String issuerAt(int port){return "http://127.0.0.1:"+port+"/oidc";}
+    static String issuer(){return issuerAt(PROVIDER.getAddress().getPort());}
     @DynamicPropertySource static void properties(DynamicPropertyRegistry registry){
         registry.add("qingfeng.auth.logto.issuer",NativeAuthenticationIntegrationTest::issuer);
         if(Boolean.getBoolean("qf.auth.capacity.load")) {
-            var settings=new Properties();
-            try(var reader=java.nio.file.Files.newBufferedReader(java.nio.file.Path.of("../deploy/summit-login.properties.example"))){settings.load(reader);}
-            catch(java.io.IOException error){throw new IllegalStateException(error);}
+            var settings=venueSettings();
             settings.forEach((key,value)->registry.add(key.toString(),value::toString));
             // This legacy mixed-channel test also exercises 1,000 SMS callbacks in both modes.
             // The venue's email-only deployment configuration leaves SMS at its ordinary limits.
             registry.add("qingfeng.auth.rate-limit.sms-callback-ip-per-minute",()->"3000");
             registry.add("qingfeng.auth.sms-bridge.hourly-limit",()->"3000");
             registry.add("qingfeng.auth.sms-bridge.ip-hourly-limit",()->"3000");
-            registry.add("qingfeng.invite-gate.enabled",()->"true");
-            registry.add("qingfeng.invite-gate.codes",()->"QF-SUMMIT-FIXTURE-2026");
-            registry.add("qingfeng.invite-gate.signing-key",()->"summit-fixture-private-key-more-than-32-characters");
             registry.add("qingfeng.auth.sms-bridge.international.allowed-regions",()->"GB,US");
             registry.add("qingfeng.auth.sms-bridge.international.sender-id-us",()->"12025550199");
         }
     }
+    private static Properties venueSettings() {
+        var settings=new Properties();
+        try(var reader=Files.newBufferedReader(Path.of("../deploy/summit-login.properties.example"))){settings.load(reader);}
+        catch(java.io.IOException error){throw new IllegalStateException(error);}
+        settings.setProperty("qingfeng.invite-gate.enabled","true");
+        settings.setProperty("qingfeng.invite-gate.codes","QF-SUMMIT-FIXTURE-2026");
+        settings.setProperty("qingfeng.invite-gate.signing-key","summit-fixture-private-key-more-than-32-characters");
+        String redisPort=System.getProperty("qf.summit.redis-port","");
+        if(redisPort.matches("57[0-9]{3}")&&Boolean.getBoolean("qf.auth.venue.enabled")){
+            settings.setProperty("spring.data.redis.host","127.0.0.1");
+            settings.setProperty("spring.data.redis.port",redisPort);
+            settings.setProperty("spring.data.redis.database","13");
+            settings.setProperty("qingfeng.redis.enabled","true");
+            settings.setProperty("qingfeng.redis.api-rate-limit-enabled","false");
+            settings.setProperty("qingfeng.auth.shared-state-enabled","true");
+            settings.setProperty("qingfeng.auth.state-encryption-key",Base64.getEncoder().encodeToString(new byte[32]));
+        }
+        return settings;
+    }
+
+    private static ConfigurableApplicationContext venuePeer() {
+        var settings=venueSettings();
+        if(!settings.containsKey("spring.data.redis.port"))return null;
+        settings.setProperty("server.address","127.0.0.1");
+        settings.setProperty("server.port","0");
+        settings.setProperty("spring.datasource.url",H2_URL);
+        settings.setProperty("spring.flyway.enabled","false");
+        settings.setProperty("spring.sql.init.mode","never");
+        settings.setProperty("qingfeng.auth.logto.issuer",issuer());
+        settings.setProperty("qingfeng.auth.logto.email-enabled","true");
+        var args=settings.stringPropertyNames().stream().map(name->"--"+name+"="+settings.getProperty(name)).toArray(String[]::new);
+        return new SpringApplicationBuilder(MusicApplication.class,Fixture.class).profiles("test").run(args);
+    }
     @TestConfiguration(proxyBeanMethods=false) static class Fixture {
         @Bean @Primary SmsOtpSender fixtureSmsSender(){return (phone,code)->SMS_DELIVERIES.incrementAndGet();}
-        @Bean LogtoNativeClient nativeClient(){
+        @Bean LogtoNativeClient nativeClient(){return clientFor(issuer());}
+        @Bean @Primary @ConditionalOnProperty(prefix="qf.auth.venue",name="migration-fixture",havingValue="true")
+        LogtoSubjectBridge venueMigrationBridge(){
+            var bridge=mock(LogtoSubjectBridge.class);
+            when(bridge.compatibleWithRouting(anyString(),anyString())).thenReturn(true);
+            when(bridge.migration(anyString(),anyString(),anyString())).thenAnswer(invocation->{
+                var alias=venueMigration;
+                return alias!=null&&alias.localHash().equals(invocation.getArgument(2))
+                    ?new LogtoSubjectBridge.Migration(alias.cloudHash(),alias.owner()):null;
+            });
+            when(bridge.resolve(any(),anyString(),anyString(),anyString(),anyBoolean())).thenAnswer(invocation->{
+                String hash=invocation.getArgument(2);
+                var alias=venueMigration;
+                return alias!=null&&alias.localHash().equals(hash)
+                    ?new LogtoSubjectBridge.Keys(alias.cloudHash(),alias.cloudHash(),alias.owner())
+                    :new LogtoSubjectBridge.Keys(hash,hash,null);
+            });
+            return bridge;
+        }
+        @Bean @ConditionalOnProperty(prefix="qf.auth.venue",name="enabled",havingValue="true")
+        LogtoAccountRouter venueRouter(JdbcTemplate db,TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge){
+            String local=issuerAt(VENUE_LOCAL.getAddress().getPort());
+            new ResourceDatabasePopulator(new FileSystemResource(Path.of("../deploy/logto/login-routing-schema.mysql.sql")))
+                .execute(Objects.requireNonNull(db.getDataSource()));
+            return new LogtoAccountRouter(issuer(),local,contact->{
+                trackVenueRequest(VENUE_CLOUD_LOOKUPS);
+                return directoryLookup(contact,USERS);
+            },contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
+                Base64.getEncoder().encodeToString(new byte[32]),true,true);
+        }
+        private static LogtoAccountRouter.Lookup directoryLookup(LogtoAccountRouter.Locator contact,Set<String> users){
+            try{Thread.sleep(50);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return LogtoAccountRouter.Lookup.unknown();}
+            if(users==USERS && (contact.value().startsWith("unknown-venue-") || unavailableVenueContact.equals(contact.value())))
+                return LogtoAccountRouter.Lookup.unknown();
+            return LogtoAccountRouter.Lookup.complete(users.contains(contact.value())?Set.of(subject(contact.value())):Set.of());
+        }
+        private LogtoNativeClient clientFor(String issuer){
             var registration=ClientRegistration.withRegistrationId("logto").clientId("native-client").clientSecret("fixture-secret")
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC).authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
-                .redirectUri(REDIRECT).scope("openid","profile","email","phone").issuerUri(issuer()).authorizationUri(issuer()+"/auth")
-                .tokenUri(issuer()+"/token").jwkSetUri(issuer()+"/jwks").userInfoUri(issuer()+"/me").userNameAttributeName("sub").build();
+                .redirectUri(REDIRECT).scope("openid","profile","email","phone").issuerUri(issuer).authorizationUri(issuer+"/auth")
+                .tokenUri(issuer+"/token").jwkSetUri(issuer+"/jwks").userInfoUri(issuer+"/me").userNameAttributeName("sub").build();
             var factory=new OidcIdTokenDecoderFactory();factory.setJwsAlgorithmResolver(client->SignatureAlgorithm.ES384);
             return new LogtoNativeClient(registration,factory.createDecoder(registration));
         }
@@ -95,6 +186,7 @@ class NativeAuthenticationIntegrationTest {
     @Value("${local.server.port}") int port;
     @Autowired IdentityApi identity;
     @Autowired CreditsLedger credits;
+    @Autowired com.qingfeng.music.work.api.WorkApi works;
     private record Browser(HttpClient client,CookieManager cookies,String csrf,String creator){}
     private Browser browser()throws Exception{
         var jar=new CookieManager(null,CookiePolicy.ACCEPT_ALL);var client=HttpClient.newBuilder().cookieHandler(jar).followRedirects(HttpClient.Redirect.NEVER).build();
@@ -180,6 +272,17 @@ class NativeAuthenticationIntegrationTest {
         var response=post(browser,"/register",Map.of("email",email,"password","correct-password","code","123456"));
         assertEquals(200,response.statusCode(),response.body());assertTrue(USERS.contains(email));assertEquals(19,credits.balance(browser.creator));
     }
+    @Test void aPendingInteractionCannotReachAnotherIssuer() {
+        String otherIssuer="http://localhost:"+PROVIDER.getAddress().getPort()+"/oidc";
+        var snapshot=new LogtoNativeClient.Interaction.Snapshot(
+                URI.create(otherIssuer).resolve("/").toString(),"state","nonce","verifier",List.of());
+        var other=LogtoNativeClient.Interaction.restore(snapshot,otherIssuer);
+        var client=new Fixture().nativeClient();
+        int before=PROVIDER_REQUESTS.get();
+        assertThrows(LogtoNativeClient.ProviderFailure.class,()->client.identify(other,"synthetic-verification"));
+        assertEquals(before,PROVIDER_REQUESTS.get(),"A mismatched issuer must be rejected before the network call");
+    }
+
     @Test void phoneOtpAndEmailOtpRegisterWithoutPasswordAndStayOnSameOrigin()throws Exception{
         var status=JSON.readTree(send(HttpClient.newHttpClient(),"GET","/api/public/auth/native/status",null,null).body());
         assertTrue(status.path("phoneEnabled").asBoolean());
@@ -311,7 +414,10 @@ class NativeAuthenticationIntegrationTest {
         CapacityBrowser(CookieManager cookies,String identifier){this.cookies=cookies;this.identifier=identifier;}
     }
     private HttpResponse<String> capacitySend(HttpClient client,CapacityBrowser b,String method,String path,Object data,String authorization)throws Exception {
-        var uri=URI.create("http://127.0.0.1:"+port+path);var builder=HttpRequest.newBuilder(uri).timeout(java.time.Duration.ofSeconds(30));
+        return capacitySend(port,client,b,method,path,data,authorization);
+    }
+    private HttpResponse<String> capacitySend(int target,HttpClient client,CapacityBrowser b,String method,String path,Object data,String authorization)throws Exception {
+        var uri=URI.create("http://127.0.0.1:"+target+path);var builder=HttpRequest.newBuilder(uri).timeout(java.time.Duration.ofSeconds(30));
         if(b.csrf!=null)builder.header("X-XSRF-TOKEN",b.csrf);
         if(authorization!=null)builder.header("Authorization",authorization);
         if(data!=null)builder.header("Content-Type","application/json");
@@ -321,13 +427,281 @@ class NativeAuthenticationIntegrationTest {
     }
     private static long selectorCount(){return Thread.getAllStackTraces().keySet().stream().filter(t->t.getName().startsWith("HttpClient-")&&t.getName().endsWith("SelectorManager")).count();}
 
+    private static final long SECOND=1_000_000_000L;
+    private static final class VenueArrival {
+        long scheduled,started=-1,sent=-1,signed=-1,checked=-1;
+        String error="";
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    void venueRegistrationCanResumeAfterCloudLookupRecovers()throws Exception {
+        var client=HttpClient.newHttpClient();
+        String address="pending-new-venue@example.test";
+        var browser=venueBrowser(client,address);
+        venueCode(client,browser,200);
+        unavailableVenueContact=address;
+        try {
+            var response=capacitySend(client,browser,"POST","/api/public/auth/native/email/sign-in",
+                Map.of("email",address,"code","123456"),null);
+            assertFalse(VENUE_LOCAL_USERS.contains(address),"Unknown ownership must block new accounts");
+            assertEquals(0,credits.balance(browser.creator));
+            assertEquals(503,response.statusCode());
+            assertEquals("LOGIN_UNAVAILABLE",JSON.readTree(response.body()).path("code").asText());
+        } finally {
+            unavailableVenueContact="";
+        }
+        venueCheck(client,browser,address,browser.creator,19);
+        assertTrue(VENUE_LOCAL_USERS.contains(address));
+        assertFalse(USERS.contains(address));
+        var replay=capacitySend(client,browser,"POST","/api/public/auth/native/email/sign-in",
+            Map.of("email",address,"code","123456"),null);
+        assertEquals(409,replay.statusCode());
+        assertEquals(19,credits.balance(browser.creator),"A repeated verification cannot grant credits again");
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.migration-fixture",matches="true")
+    void verifiedMigrationKeepsTheCloudBusinessOwnerWorkAndCredits()throws Exception {
+        var client=HttpClient.newHttpClient();
+        String address="migration-venue@example.test";
+        USERS.add(address);
+        var oldBrowser=venueBrowser(client,address);
+        venueHttp("old Cloud password",capacitySend(client,oldBrowser,"POST","/api/public/auth/native/password/sign-in",
+            Map.of("email",address,"password","correct-password"),null),200);
+        String owner=oldBrowser.creator;
+        credits.credit(owner,7,"route-migration-fixture");
+        var work=works.create(owner,new com.qingfeng.music.work.api.WorkApi.Draft("歌手","峰会","欢迎","验证","民谣","账户作品"));
+        VENUE_LOCAL_USERS.add(address);
+        String local=issuerAt(VENUE_LOCAL.getAddress().getPort());
+        venueMigration=new VenueMigration(LogtoAccountRouter.subjectHash(issuer(),subject(address)),
+            LogtoAccountRouter.subjectHash(local,subject(address)),owner);
+        try{
+            venueHttp("migration code",capacitySend(client,oldBrowser,"POST","/api/public/auth/native/code",
+                Map.of("channel","email","identifier",address,"purpose","migration"),null),200);
+            venueHttp("confirm migration",capacitySend(client,oldBrowser,"POST","/api/public/auth/native/migration",
+                Map.of("email",address,"code","123456"),null),200);
+            venueProfile(client,oldBrowser,address,owner,7);
+            var returning=venueBrowser(client,address);
+            venueHttp("return to local",capacitySend(client,returning,"POST","/api/public/auth/native/password/sign-in",
+                Map.of("email",address,"password","correct-password"),null),200);
+            venueProfile(client,returning,address,owner,7);
+            assertEquals(work.id(),works.get(owner,work.id()).id());
+        }finally{venueMigration=null;}
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    @org.junit.jupiter.api.Timeout(value=8,unit=TimeUnit.MINUTES)
+    void summitVenueEmailArrivalSchedule()throws Exception {
+        try(var peer=venuePeer()){
+            int verificationPort=peer==null?port:((WebServerApplicationContext)peer).getWebServer().getPort();
+            runVenueSchedule(verificationPort);
+        }
+    }
+    private void runVenueSchedule(int verificationPort)throws Exception {
+        var client=HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(5)).build();
+        String old="old-venue-user@example.test";
+        String conflict="conflict-venue-user@example.test";
+        USERS.addAll(Set.of(old,conflict));
+        VENUE_LOCAL_USERS.add(conflict);
+        var first=venueBrowser(client,old);
+        venueCode(client,first,200);
+        venueCheck(client,first,old,first.creator,0);
+        var returning=venueBrowser(client,old);
+        venueHttp("returning Cloud login",capacitySend(client,returning,"POST","/api/public/auth/native/password/sign-in",
+            Map.of("email",old,"password","correct-password"),null),200);
+        venueProfile(client,returning,old,first.creator,0);
+        int otpBeforeChecks=SENT.get();
+        venueCode(client,venueBrowser(client,conflict),409);
+        venueCode(client,venueBrowser(client,"unknown-venue-user@example.test"),503);
+        assertEquals(otpBeforeChecks,SENT.get(),"Unknown or conflicting accounts must not receive codes");
+        assertEquals(Set.of(conflict),VENUE_LOCAL_USERS,"The existing Cloud account must stay on Cloud");
+
+        var pool=new ScheduledThreadPoolExecutor(24);
+        pool.prestartAllCoreThreads();
+        var arrivals=new VenueArrival[1000];
+        var done=new CompletableFuture<?>[arrivals.length];
+        Set<String> owners=ConcurrentHashMap.newKeySet();
+        int codesBefore=SENT.get();
+        venueZero=System.nanoTime()+2*SECOND;
+        try {
+            for(int i=0;i<arrivals.length;i++) {
+                final int ordinal=i;
+                var arrival=new VenueArrival();
+                arrivals[i]=arrival;
+                var result=new CompletableFuture<Void>();
+                done[i]=result;
+                arrival.scheduled=i<200?i*SECOND/20:10*SECOND+(i-200)*290*SECOND/800;
+                pool.schedule(()->{
+                    arrival.started=System.nanoTime()-venueZero;
+                    try {
+                        String address="new-venue-"+ordinal+"@example.test";
+                        var browser=venueBrowser(client,address);
+                        venueCode(client,browser,200);
+                        arrival.sent=System.nanoTime()-venueZero;
+                        pool.schedule(()->{
+                            try{
+                                venueSignIn(verificationPort,client,browser,address);
+                                arrival.signed=System.nanoTime()-venueZero;
+                                venueProfile(client,browser,address,browser.creator,19);
+                                assertTrue(owners.add(browser.creator),"Duplicate business owner");
+                                arrival.checked=System.nanoTime()-venueZero;
+                            }catch(Throwable error){arrival.error=error.toString();}
+                            finally{result.complete(null);}
+                        },7+ordinal%5,TimeUnit.SECONDS);
+                    }catch(Throwable error){arrival.error=error.toString();result.complete(null);}
+                },Math.max(0,venueZero+arrival.scheduled-System.nanoTime()),TimeUnit.NANOSECONDS);
+            }
+            CompletableFuture.allOf(done).get(340,TimeUnit.SECONDS);
+            venueReport(arrivals,owners.size(),SENT.get()-codesBefore,verificationPort!=port);
+        } finally {pool.shutdownNow();venueZero=0;}
+    }
+
+    private CapacityBrowser venueBrowser(HttpClient client,String address)throws Exception {
+        var browser=new CapacityBrowser(new CookieManager(null,CookiePolicy.ACCEPT_ALL),address);
+        var status=capacitySend(client,browser,"GET","/api/public/invite/status",null,null);
+        venueHttp("gate status",status,200);
+        browser.csrf=JSON.readTree(status.body()).path("csrfToken").asText();
+        venueHttp("invite",capacitySend(client,browser,"POST","/api/public/invite/enter",Map.of("code","QF-SUMMIT-FIXTURE-2026"),null),200);
+        var session=capacitySend(client,browser,"POST","/api/public/session",Map.of(),null);
+        venueHttp("guest session",session,200);
+        browser.creator=JSON.readTree(session.body()).path("creatorId").asText();
+        assertFalse(browser.creator.isEmpty());
+        venueHttp("native status",capacitySend(client,browser,"GET","/api/public/auth/native/status",null,null),200);
+        return browser;
+    }
+
+    private void venueCode(HttpClient client,CapacityBrowser browser,int expected)throws Exception {
+        venueHttp("send code",capacitySend(client,browser,"POST","/api/public/auth/native/code",
+            Map.of("channel","email","identifier",browser.identifier,"purpose","sign-in"),null),expected);
+    }
+
+    private void venueSignIn(HttpClient client,CapacityBrowser browser,String email)throws Exception {
+        venueSignIn(port,client,browser,email);
+    }
+    private void venueSignIn(int target,HttpClient client,CapacityBrowser browser,String email)throws Exception {
+        venueHttp("verify code",capacitySend(target,client,browser,"POST","/api/public/auth/native/email/sign-in",
+            Map.of("email",email,"code","123456"),null),200);
+    }
+
+    private void venueProfile(HttpClient client,CapacityBrowser browser,String email,String owner,int welcome)throws Exception {
+        var state=capacitySend(client,browser,"GET","/api/public/auth/native/status",null,null);
+        venueHttp("signed-in status",state,200);
+        var profile=JSON.readTree(state.body());
+        assertTrue(profile.path("authenticated").asBoolean(),"Missing authenticated status");
+        assertTrue(email.equals(profile.path("email").asText()),"Wrong authenticated identity");
+        String session=browser.cookies.getCookieStore().getCookies().stream().filter(c->c.getName().equals("QF_SESSION"))
+            .map(HttpCookie::getValue).findFirst().orElseThrow();
+        assertTrue(owner.equals(identity.resolve(session).orElseThrow()),"Wrong business owner");
+        assertEquals(welcome,credits.balance(owner),"Unexpected welcome balance");
+    }
+
+    private void venueCheck(HttpClient client,CapacityBrowser browser,String email,String owner,int welcome)throws Exception {
+        venueSignIn(client,browser,email);
+        venueProfile(client,browser,email,owner,welcome);
+    }
+
+    private static void venueHttp(String step,HttpResponse<String> response,int expected){
+        assertEquals(expected,response.statusCode(),step);
+    }
+
+    private static void trackVenueRequest(Queue<Long> timeline){
+        long anchor=venueZero;
+        if(anchor!=0) {
+            long time=System.nanoTime()-anchor;
+            if(time>=0)timeline.add(time);
+        }
+    }
+
+    private static long maxVenueRequestsInTenSeconds(Queue<Long> timeline){
+        var ordered=timeline.stream().sorted().toList();
+        int start=0,max=0;
+        for(int end=0;end<ordered.size();end++){
+            while(ordered.get(end)-ordered.get(start)>=10*SECOND)start++;
+            max=Math.max(max,end-start+1);
+        }
+        return max;
+    }
+
+    private static void venueReport(VenueArrival[] arrivals,int owners,int codes,boolean crossNode)throws Exception {
+        int[] startsBySecond=new int[300];
+        int[] codesBySecond=new int[320];
+        var counters=new LinkedHashMap<String,Object>();
+        var sendLatency=new ArrayList<Long>();
+        var verificationLatency=new ArrayList<Long>();
+        var errors=new LinkedHashMap<String,Integer>();
+        try(var out=Files.newBufferedWriter(Path.of("target/ny-venue-arrivals.csv"))){
+            out.write("ordinal,scheduled_ns,started_ns,code_accepted_ns,authenticated_ns,owner_checked_ns\n");
+            for(int i=0;i<arrivals.length;i++){
+                var a=arrivals[i];
+                if(a.started>=0&&a.started<300*SECOND)startsBySecond[(int)(a.started/SECOND)]++;
+                if(a.sent>=0){
+                    if(a.sent<320*SECOND)codesBySecond[(int)(a.sent/SECOND)]++;
+                    sendLatency.add(a.sent-a.started);
+                }
+                if(a.signed>=0)verificationLatency.add(a.signed-a.sent-(7+i%5)*SECOND);
+                if(!a.error.isEmpty())errors.merge(a.error,1,Integer::sum);
+                out.write(i+","+a.scheduled+","+a.started+","+a.sent+","+a.signed+","+a.checked+"\n");
+            }
+        }
+        int starts=Arrays.stream(startsBySecond).sum();
+        int firstTen=Arrays.stream(startsBySecond,0,10).sum();
+        int cloudNew=USERS.size()-2,localNew=VENUE_LOCAL_USERS.size()-1;
+        counters.put("environment",crossNode?"Two API nodes on one host, one H2 and one loopback Redis; code sent on A and verified on B"
+            :"Single API node with H2");
+        counters.put("providers","Two loopback OIDC protocol fixtures with 50ms processing delays; synthetic directories; no external email");
+        counters.put("arrivalsIn300Seconds",starts);
+        counters.put("firstTenSecondArrivals",firstTen);
+        counters.put("firstTenArrivalsEachSecond",Arrays.copyOf(startsBySecond,10));
+        counters.put("startsEachSecond",startsBySecond);
+        counters.put("codesAcceptedEachSecond",codesBySecond);
+        counters.put("codesSentInFixture",codes);
+        counters.put("distinctOwnersWithExpectedIdentityAndWelcomeCredits",owners);
+        counters.put("newCloudUsers",cloudNew);
+        counters.put("newSelfHostedFixtureUsers",localNew);
+        counters.put("cloudDirectoryLookups",VENUE_CLOUD_LOOKUPS.size());
+        counters.put("cloudDirectoryMaxRolling10Seconds",maxVenueRequestsInTenSeconds(VENUE_CLOUD_LOOKUPS));
+        counters.put("cloudOidcRequests",VENUE_CLOUD_AUTH.size());
+        counters.put("selfHostedOidcRequests",VENUE_LOCAL_AUTH.size());
+        counters.put("selfHostedOidcMaxRolling10Seconds",maxVenueRequestsInTenSeconds(VENUE_LOCAL_AUTH));
+        counters.put("codeAcceptanceFromArrivalP95Ms",venueP95(sendLatency));
+        counters.put("verifyToAuthenticatedP95MsExcludingSimulatedCodeEntryDelay",venueP95(verificationLatency));
+        counters.put("checkedWithin300Seconds",Arrays.stream(arrivals).filter(a->a.checked>=0&&a.checked<300*SECOND).count());
+        counters.put("lastOwnerCheckMs",Arrays.stream(arrivals).mapToLong(a->a.checked).max().orElse(-1)/1_000_000);
+        counters.put("preflight","Cloud-only identity binds on first visit and reuses its business owner; conflict and UNKNOWN stop before sending");
+        counters.put("errors",errors);
+        Files.writeString(Path.of("target/ny-venue-login.json"),JSON.writerWithDefaultPrettyPrinter().writeValueAsString(counters));
+        assertTrue(errors.isEmpty(),errors.toString());
+        assertEquals(1000,starts);
+        assertEquals(200,firstTen);
+        assertEquals(1000,codes);
+        assertEquals(1000,owners);
+        assertEquals(1000,localNew);
+        assertEquals(0,cloudNew);
+        assertEquals(2000,VENUE_CLOUD_LOOKUPS.size());
+    }
+
+    private static double venueP95(List<Long> latency){
+        if(latency.isEmpty())return -1;
+        latency.sort(Long::compare);
+        return latency.get((int)Math.ceil(latency.size()*0.95)-1)/1_000_000.0;
+    }
+
     private static void handle(HttpExchange x)throws Exception{
         PROVIDER_REQUESTS.incrementAndGet();
+        int requestPort=x.getLocalAddress().getPort();
+        boolean venueLocal=VENUE_LOCAL!=null&&VENUE_LOCAL.getAddress().getPort()==requestPort;
+        var users=venueLocal?VENUE_LOCAL_USERS:USERS;
+        trackVenueRequest(venueLocal?VENUE_LOCAL_AUTH:VENUE_CLOUD_AUTH);
         if(Boolean.getBoolean("qf.auth.capacity.load"))Thread.sleep(50);
         String path=x.getRequestURI().getPath();
         if(path.equals("/api/.well-known/experience")&&EXPERIENCE_UNAVAILABLE){reply(x,503,Map.of("code","fixture.unavailable"));return;}
         if(path.equals("/oidc/jwks")){reply(x,200,new JWKSet(KEY.toPublicJWK()).toJSONObject());return;}
-        if(path.equals("/api/.well-known/experience")){reply(x,200,Map.of("signIn",Map.of("methods",List.of(Map.of("identifier","email","password",true,"verificationCode",true),Map.of("identifier","phone","verificationCode",true))),"forgotPassword",Map.of("email",true)));return;}
+        if(path.equals("/api/.well-known/experience")){reply(x,200,Map.of(
+            "signInMode","SignInAndRegister","signUp",Map.of("identifiers",List.of("email","phone")),
+            "signIn",Map.of("methods",List.of(Map.of("identifier","email","password",true,"verificationCode",true),Map.of("identifier","phone","verificationCode",true))),
+            "forgotPassword",Map.of("email",true)));return;}
         if(path.equals("/oidc/auth")){
             var query=query(x.getRequestURI().getRawQuery());var f=new Flow();f.id=UUID.randomUUID().toString();f.state=query.get("state");f.nonce=query.get("nonce");f.challenge=query.get("code_challenge");FLOWS.put(f.id,f);
             assertEquals("S256",query.get("code_challenge_method"));assertFalse(query.containsKey("code_verifier"));
@@ -338,7 +712,7 @@ class NativeAuthenticationIntegrationTest {
             var form=query(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));var f=FLOWS.get(form.get("code"));
             if(f==null||f.redeemed||!challenge(form.get("code_verifier")).equals(f.challenge)||!REDIRECT.equals(form.get("redirect_uri"))) {reply(x,400,Map.of("code","invalid_grant"));return;}
             f.redeemed=true;String invalid=f.value.split("-")[0];
-            var claims=new JWTClaimsSet.Builder().issuer(invalid.equals("issuer")?"https://other.invalid":issuer()).audience(invalid.equals("audience")?"other":"native-client")
+            var claims=new JWTClaimsSet.Builder().issuer(invalid.equals("issuer")?"https://other.invalid":issuerAt(requestPort)).audience(invalid.equals("audience")?"other":"native-client")
                 .subject(subject(f)).issueTime(new Date()).expirationTime(Date.from(Instant.now().plusSeconds(invalid.equals("expiry")?-600:300)))
                 .claim("nonce",invalid.equals("nonce")?"wrong":f.nonce).build();
             var jwt=new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.ES384).keyID(KEY.getKeyID()).build(),claims);jwt.sign(new ECDSASigner(invalid.equals("signature")?WRONG:KEY));
@@ -357,7 +731,7 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/api/experience")){f.event=body.path("interactionEvent").asText();reply(x,204,null);return;}
         if(path.equals("/api/experience/verification/password")){
             f.channel="email";f.value=body.path("identifier").path("value").asText();
-            if(!USERS.contains(f.value)||!body.path("password").asText().equals("correct-password")){reply(x,422,Map.of("code","session.invalid_credentials"));return;}
+            if(!users.contains(f.value)||!body.path("password").asText().equals("correct-password")){reply(x,422,Map.of("code","session.invalid_credentials"));return;}
             f.verified=true;f.verification="v-"+f.id;reply(x,200,Map.of("verificationId",f.verification));return;
         }
         if(path.equals("/api/experience/verification/verification-code")){
@@ -383,12 +757,12 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/api/experience/identification")){
             if(!f.verified||!Objects.equals(f.verification,body.path("verificationId").asText())){reply(x,400,Map.of("code","session.verification_failed"));return;}
             if(f.event.equals("Register")){
-                if(!USERS.add(f.value)){reply(x,422,Map.of("code","user.email_already_in_use"));return;}f.identified=true;
+                if(!users.add(f.value)){reply(x,422,Map.of("code","user.email_already_in_use"));return;}f.identified=true;
                 // Real Logto/Koa responds 201 text/plain Created, rather than a JSON object.
                 byte[] created="Created".getBytes(StandardCharsets.UTF_8);x.getResponseHeaders().set("Content-Type","text/plain; charset=utf-8");
                 x.sendResponseHeaders(201,created.length);x.getResponseBody().write(created);x.close();return;
             }
-            if(!USERS.contains(f.value)){reply(x,404,Map.of("code","user.user_not_exist"));return;}
+            if(!users.contains(f.value)){reply(x,404,Map.of("code","user.user_not_exist"));return;}
             f.identified=true;reply(x,204,null);return;
         }
         if(path.equals("/api/experience/profile/password")){assertTrue(f.identified);assertEquals("ForgotPassword",f.event);reply(x,204,null);return;}
@@ -402,7 +776,8 @@ class NativeAuthenticationIntegrationTest {
         }
         return null;
     }
-    private static String subject(Flow f){return UUID.nameUUIDFromBytes(f.value.getBytes(StandardCharsets.UTF_8)).toString();}
+    private static String subject(Flow f){return subject(f.value);}
+    private static String subject(String value){return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)).toString();}
     private static String challenge(String verifier)throws Exception{return Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));}
     private static Map<String,String> query(String raw){Map<String,String> result=new HashMap<>();for(String pair:raw.split("&")){String[] p=pair.split("=",2);result.put(URLDecoder.decode(p[0],StandardCharsets.UTF_8),URLDecoder.decode(p.length==2?p[1]:"",StandardCharsets.UTF_8));}return result;}
     private static void redirect(HttpExchange x,String location)throws Exception{x.getResponseHeaders().set("Location",location);x.sendResponseHeaders(303,-1);x.close();}

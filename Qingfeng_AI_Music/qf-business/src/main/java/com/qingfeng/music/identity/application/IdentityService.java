@@ -52,6 +52,13 @@ public class IdentityService implements IdentityApi {
     public Optional<GoogleIdentity> googleIdentity(String creatorId){return repository.googleIdentity(creatorId);}
     @Transactional
     public Session signInWithGoogle(String currentToken,String expectedCreator,String subject,String email,String name){
+        return signInGoogle(currentToken,expectedCreator,subject,email,name,true);
+    }
+    @Transactional
+    public Session signInWithExistingGoogle(String currentToken,String expectedCreator,String subject,String email,String name){
+        return signInGoogle(currentToken,expectedCreator,subject,email,name,false);
+    }
+    private Session signInGoogle(String currentToken,String expectedCreator,String subject,String email,String name,boolean allowRegistration){
         if(subject==null||subject.isBlank()||subject.length()>255||!subject.chars().allMatch(c->c>=33&&c<=126))throw googleFailure("GOOGLE_LOGIN_FAILED");
         if(expectedCreator==null||!repository.lockCreator(expectedCreator)||resolve(currentToken).filter(expectedCreator::equals).isEmpty())throw googleFailure("GOOGLE_SESSION_CHANGED");
         // Hashing the issuer/sub key preserves case sensitivity under MySQL's default collation.
@@ -62,6 +69,7 @@ public class IdentityService implements IdentityApi {
             target=owner.get();
             if(!target.equals(expectedCreator)&&!claimGuestWorks(currentToken,expectedCreator,target))throw googleFailure("GOOGLE_ACCOUNT_CONFLICT");
         }else{
+            if(!allowRegistration)throw googleFailure("GOOGLE_VERIFICATION_REQUIRED");
             if(repository.googleIdentity(expectedCreator).isPresent())throw googleFailure("GOOGLE_ACCOUNT_CONFLICT");
             boolean firstLogin = !repository.hasOtherIdentity(expectedCreator);
             repository.bindGoogle(expectedCreator,subjectHash,profile(email,320),profile(name,200),Instant.now());

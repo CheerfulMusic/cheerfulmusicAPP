@@ -1013,6 +1013,8 @@ export const english: Record<string, string> = {
   '已取消 Google 登录。': 'Google sign-in was cancelled.',
   '这个 Google 账号已关联另一份音乐收藏。请使用原账号登录查看当前作品。': 'This Google account belongs to another music collection. Sign in to your original account to view your current music.',
   'Google 登录未完成，请重试。': 'Google sign-in did not finish. Please try again.',
+  '请先使用站内邮箱验证码核验账号。': 'Verify your account with an email code here first.',
+  '暂时无法确认账号归属，请使用原登录方式或联系支持。': 'We could not verify this account. Use your original sign-in method or contact support.',
   '暂时无法开始 Google 登录，请稍后重试。': 'Google sign-in is temporarily unavailable. Try again later.',
   "请刷新页面后重试改写。": "Refresh the page and try rewriting again.",
   "请填写1至4000字的创作灵感后再改写。": "Enter an idea between 1 and 4,000 characters before rewriting.",

@@ -47,9 +47,21 @@ public class LogtoIdentityService {
     @Transactional
     public IdentityApi.Session signIn(String currentToken, String expectedCreator, String issuer,
                                       String subject, String verifiedEmail, String verifiedPhone, String name) {
+        return signInVerified(currentToken,expectedCreator,issuer,subject,verifiedEmail,verifiedPhone,name,true,true);
+    }
+
+    @Transactional
+    IdentityApi.Session signInRouted(String currentToken,String expectedCreator,String issuer,String subject,
+                                     String verifiedEmail,String verifiedPhone,String name,boolean migrated,boolean registered) {
+        return signInVerified(currentToken,expectedCreator,issuer,subject,verifiedEmail,verifiedPhone,name,migrated,registered);
+    }
+
+    private IdentityApi.Session signInVerified(String currentToken,String expectedCreator,String issuer,String subject,
+                                               String verifiedEmail,String verifiedPhone,String name,boolean bridge,boolean registered) {
         if (issuer == null || issuer.isBlank() || subject == null || subject.isBlank() || subject.length() > 255)
             throw failure("LOGTO_LOGIN_FAILED");
-        var keys = subjectBridge.resolve(db, issuer, hash(issuer + "\0" + subject), expectedCreator, false);
+        String key=hash(issuer + "\0" + subject);
+        var keys = bridge ? subjectBridge.resolve(db,issuer,key,expectedCreator,false) : new LogtoSubjectBridge.Keys(key,key,null);
         // Bind only to the browser creator that initiated this verified OIDC flow.
         var locked = db.query("SELECT id FROM creator WHERE id=? FOR UPDATE", (rs, n) -> rs.getString(1), expectedCreator);
         if (locked.isEmpty() || identity.resolve(currentToken).filter(expectedCreator::equals).isEmpty())
@@ -70,7 +82,7 @@ public class LogtoIdentityService {
             db.update("INSERT INTO creator_oidc_identity(subject_hash,creator_id,email,phone_masked,display_name,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
                 subjectHash, expectedCreator, trim(verifiedEmail, 320), maskedPhone(verifiedPhone), trim(name, 200),
                 Timestamp.from(now), Timestamp.from(now));
-            if (firstLogin) firstLoginCredits.grant(expectedCreator);
+            if (firstLogin && registered) firstLoginCredits.grant(expectedCreator);
         }
         db.update("UPDATE creator_oidc_identity SET email=?,phone_masked=?,display_name=?,updated_at=? WHERE subject_hash=?",
             trim(verifiedEmail, 320), maskedPhone(verifiedPhone), trim(name, 200), Timestamp.from(Instant.now()), subjectHash);
@@ -100,9 +112,20 @@ public class LogtoIdentityService {
 
     @Transactional
     public void bindPhone(String token,String creator,String issuer,String subject,String phone) {
+        bindVerifiedPhone(token,creator,issuer,subject,phone,true);
+    }
+
+    @Transactional
+    void bindPhoneRouted(String token,String creator,String issuer,String subject,String phone,boolean useBridge) {
+        bindVerifiedPhone(token,creator,issuer,subject,phone,useBridge);
+    }
+
+    private void bindVerifiedPhone(String token,String creator,String issuer,String subject,String phone,boolean useBridge) {
         if (issuer == null || issuer.isBlank() || subject == null || subject.isBlank() || subject.length() > 255
             || phone == null || phone.isBlank()) throw failure("LOGTO_LOGIN_FAILED");
-        var keys = subjectBridge.resolve(db, issuer, hash(issuer + "\0" + subject), creator, true);
+        String subjectKey=hash(issuer + "\0" + subject);
+        var keys = useBridge ? subjectBridge.resolve(db,issuer,subjectKey,creator,true)
+            : new LogtoSubjectBridge.Keys(subjectKey,subjectKey,null);
         db.query("SELECT id FROM creator WHERE id=? FOR UPDATE",(rs,n)->rs.getString(1),creator);
         if(identity.resolve(token).filter(creator::equals).isEmpty()||!canBindPhone(creator))throw failure("LOGTO_SESSION_CHANGED");
         String key=keys.phone();
@@ -120,10 +143,14 @@ public class LogtoIdentityService {
     @Transactional
     public void revokeSessionsForVerifiedEmail(String email) {
         var owners=db.query("SELECT creator_id FROM creator_oidc_identity WHERE LOWER(email)=LOWER(?)",(rs,n)->rs.getString(1),email);
-        for(String owner:owners.stream().distinct().sorted().toList()) {
-            db.query("SELECT id FROM creator WHERE id=? FOR UPDATE",(rs,n)->rs.getString(1),owner);
-            db.update("DELETE FROM creator_session WHERE creator_id=?",owner);
-        }
+        for(String owner:owners.stream().distinct().sorted().toList())revokeSessionsForOwner(owner);
+    }
+
+    @Transactional
+    public void revokeSessionsForOwner(String owner) {
+        if(owner==null)return;
+        db.query("SELECT id FROM creator WHERE id=? FOR UPDATE",(rs,n)->rs.getString(1),owner);
+        db.update("DELETE FROM creator_session WHERE creator_id=?",owner);
     }
 
     private boolean hasOidcIdentity(String creator) {

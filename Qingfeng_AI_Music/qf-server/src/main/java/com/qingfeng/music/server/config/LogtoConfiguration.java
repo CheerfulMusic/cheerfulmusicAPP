@@ -5,6 +5,10 @@ import com.qingfeng.music.server.security.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.*;
+import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.util.Set;
 import org.springframework.security.oauth2.client.oidc.authentication.OidcIdTokenDecoderFactory;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
@@ -20,7 +24,8 @@ public class LogtoConfiguration {
     /** Logto signs ID tokens with ES384; legacy Google sign-in still uses RS256. */
     @Bean JwtDecoderFactory<ClientRegistration> idTokenDecoderFactory(){
         var factory=new OidcIdTokenDecoderFactory();
-        factory.setJwsAlgorithmResolver(client->"logto".equals(client.getRegistrationId())?SignatureAlgorithm.ES384:SignatureAlgorithm.RS256);
+        factory.setJwsAlgorithmResolver(client->Set.of("logto","logto-local").contains(client.getRegistrationId())
+            ?SignatureAlgorithm.ES384:SignatureAlgorithm.RS256);
         return factory;
     }
     @Bean LogtoOAuthFlow logtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,LogtoSubjectBridge bridge,
@@ -28,7 +33,32 @@ public class LogtoConfiguration {
         @Value("${qingfeng.auth.logto.client-id:}")String clientId,
         @Value("${qingfeng.auth.logto.client-secret:}")String clientSecret,
         @Value("${qingfeng.auth.logto.redirect-uri:https://cheerfulmusic.com/api/public/auth/logto/callback}")String redirectUri,
-        @Value("${qingfeng.auth.logto.apple-idp-name:}")String appleIdpName){
-        return new LogtoOAuthFlow(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,bridge);
+        @Value("${qingfeng.auth.logto.apple-idp-name:}")String appleIdpName,Environment env){
+        return new LogtoOAuthFlow(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,bridge,
+            env.getProperty(ROUTING+"enabled",Boolean.class,false));
+    }
+
+    private static final String ROUTING="qingfeng.auth.logto.routing.";
+
+    @Bean @ConditionalOnProperty(prefix="qingfeng.auth.logto.routing",name="enabled",havingValue="true")
+    LogtoAccountRouter logtoAccountRouter(Environment env,JdbcTemplate db,TransactionTemplate tx,
+            LogtoIdentityService identities,LogtoSubjectBridge bridge,JwtDecoderFactory<ClientRegistration> decoders) {
+        String cloud=env.getRequiredProperty("qingfeng.auth.logto.issuer");
+        String local=env.getRequiredProperty(ROUTING+"local-issuer");
+        if(cloud.equals(local))throw new IllegalStateException("Logto routing requires distinct issuers");
+        String redirect=env.getProperty("qingfeng.auth.logto.redirect-uri","https://cheerfulmusic.com/api/public/auth/logto/callback");
+        var localClient=LogtoNativeClient.forLocal(local,env.getRequiredProperty(ROUTING+"local-client-id"),
+            env.getRequiredProperty(ROUTING+"local-client-secret"),redirect,bridge,decoders);
+        return new LogtoAccountRouter(cloud,local,directory(env,"cloud",cloud,true),directory(env,"local",local,false),
+            db,tx,identities,bridge,localClient,
+            env.getRequiredProperty(ROUTING+"contact-hmac-key"),
+            env.getProperty(ROUTING+"historical-phone-coverage-confirmed",Boolean.class,false),
+            env.getProperty(ROUTING+"registration-enabled",Boolean.class,false));
+    }
+
+    private LogtoAccountRouter.Directory directory(Environment env,String source,String issuer,boolean cloud) {
+        String prefix=ROUTING+source+"-management-";
+        return LogtoDirectory.configured(issuer,env.getRequiredProperty(prefix+"client-id"),
+            env.getRequiredProperty(prefix+"client-secret"),cloud);
     }
 }
