@@ -1,0 +1,3 @@
+user default off
+user login-gray-a reset on #A_SHA256 -@all resetkeys resetchannels ~qingfeng:{native-login:*}:lock ~qingfeng:{native-login:*}:pending +auth +hello +ping +select +client|setname +get +set +del +pexpire +psetex +evalsha +eval
+user login-gray-b reset on #B_SHA256 -@all resetkeys resetchannels ~qingfeng:{native-login:*}:lock ~qingfeng:{native-login:*}:pending +auth +hello +ping +select +client|setname +get +set +del +pexpire +psetex +evalsha +eval
