@@ -3156,6 +3156,7 @@ export const english: Record<string, string> = {
   "本机生成未完成，请重试或查看服务端进度。": "The video could not be created on this device. Try again or check the server's progress.",
   "分享视频": "Share video",
   "分享有声封面": "Share music video",
+  "下载后可在「文件」App 中找到视频。": "Find the downloaded video in the Files app.",
   '分享到微信': 'Share to WeChat',
   '在系统分享菜单中选择微信，再选择要发送的聊天。': 'Choose WeChat in your device’s share menu, then choose a chat.',
   '保存视频后，在微信聊天中发送，好友可直接播放。': 'Save the video and send it in a WeChat chat so the recipient can play it there.',

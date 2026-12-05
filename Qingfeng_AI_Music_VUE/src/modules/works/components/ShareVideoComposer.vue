@@ -268,10 +268,13 @@ onBeforeUnmount(() => {
       <WechatMediaDownload v-if="videoDownload && insideWechat" :class="{ 'mobile-video-save': mobileVideoShare }" :url="videoDownload" :filename="filename"
         type="video/mp4" label="保存视频" />
       <a v-else-if="videoDownload" :class="{ primary: !canSend && !mobileVideoShare, 'mobile-video-save': mobileVideoShare }"
-        :href="videoDownload" :download="filename">
+        :href="videoDownload" :download="filename" :aria-describedby="mobileVideoShare && ios ? 'mobile-video-download-note' : undefined">
         {{ t(desktopUploadHref ? (target === 'youtube' ? '下载 Shorts 视频' : '下载 Instagram 视频') : '保存视频') }}
       </a>
       <button v-else-if="mobileVideoShare" type="button" class="mobile-video-save" disabled>{{ t('保存视频') }}</button>
+      <p v-if="mobileVideoShare && ios && !insideWechat && videoDownload" id="mobile-video-download-note" class="mobile-video-download-note">
+        {{ t('下载后可在「文件」App 中找到视频。') }}
+      </p>
       <div v-if="mobileVideoShare" id="mobile-video-guide" class="mobile-video-guide">
         <p v-if="!preparingShare && videoDownload && !canSend">{{ t(insideWechat && ios
           ? '此浏览器无法分享视频。' : '此浏览器无法分享视频，请保存后到 YouTube 或 Instagram 上传。') }}</p>
@@ -286,11 +289,11 @@ onBeforeUnmount(() => {
       <a v-else-if="videoDownload && target === 'instagram' && !canSend && instagramHref"
         :href="instagramHref" target="_blank" rel="noopener noreferrer">{{ t('打开 Instagram') }}</a>
       <a v-if="preview && target === 'wechat' && !insideWechat && !canSend" href="weixin://">{{ t('打开微信') }}</a>
-      <WechatMediaDownload v-if="audioDownload && !desktopUploadHref && insideWechat" :url="audioDownload"
-        :class="{ 'mobile-video-audio': mobileVideoShare }"
-        :filename="filename.replace(/-music-video\.mp4$/, '-preview.m4a')" type="audio/mp4" label="保存试听音频" />
-      <a v-else-if="audioDownload && !desktopUploadHref" :class="{ 'mobile-video-audio': mobileVideoShare }"
-        :href="audioDownload" download>{{ t('保存试听音频') }}</a>
+      <div v-if="audioDownload && !desktopUploadHref" class="share-video-audio">
+        <WechatMediaDownload v-if="insideWechat" :url="audioDownload"
+          :filename="filename.replace(/-music-video\.mp4$/, '-preview.m4a')" type="audio/mp4" label="保存试听音频" />
+        <a v-else :href="audioDownload" download>{{ t('保存试听音频') }}</a>
+      </div>
       <button v-if="preview && !mobileVideoShare" type="button" @click="copy">{{ t(target === 'wechat' ? '复制完整歌曲链接' : '复制歌曲链接') }}</button>
     </div>
     <YoutubeUpload v-if="youtubeIntegrated && youtubeAccount" :account="youtubeAccount" :work="work" :asset="asset"
@@ -326,13 +329,16 @@ onBeforeUnmount(() => {
 .share-video-compact .mobile-video-save :deep(> :is(button, a)) {
   display: grid; place-content: center; min-height: 44px; text-align: center; font-size: .94rem;
 }
-.mobile-video-save :deep(> p), .mobile-video-audio :deep(> p), .mobile-video-guide p {
+.mobile-video-save :deep(> p), .share-video-composer .mobile-video-download-note,
+.share-video-compact .share-video-audio :deep(p), .mobile-video-guide p {
   margin: 0; color: #535a52; font-size: .85rem; line-height: 1.45;
 }
 .mobile-video-guide p + p { margin-top: 4px; }
-.mobile-video-audio.wechat-media-download { border-top: 1px solid #cfdfcf; padding-top: 8px; }
-.mobile-video-audio :deep(> p) { margin-top: 6px; }
-.mobile-video-audio :deep(> :is(button, a)), .share-video-actions > a.mobile-video-audio {
-  font-size: .88rem;
+.share-video-audio { display: contents; }
+.share-video-compact .share-video-audio { display: block; border-top: 1px solid #cfdfcf; padding-top: 8px; }
+.share-video-compact .share-video-audio :deep(p) { margin-top: 6px; }
+.share-video-compact .share-video-audio > a,
+.share-video-compact .share-video-audio :deep(.wechat-media-download :is(button, a)) {
+  display: inline-flex; align-items: center; box-sizing: border-box; min-height: 44px; font-size: .88rem;
 }
 </style>

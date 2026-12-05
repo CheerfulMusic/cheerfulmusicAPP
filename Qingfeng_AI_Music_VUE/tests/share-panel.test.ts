@@ -942,7 +942,7 @@ describe('share panel system actions', () => {
     expect(share).not.toHaveBeenCalled()
   })
 
-  it.each(['iPhone', 'Android', 'iPhone MicroMessenger'])('shows a single video action and shares the MP4 on one tap on %s', async userAgent => {
+  it.each(['Mozilla/5.0 (iPhone) Version/18.7 Mobile Safari/604.1', 'Android', 'iPhone MicroMessenger'])('shows a single video action and shares the MP4 on one tap on %s', async userAgent => {
     const share = vi.fn().mockResolvedValue(undefined)
     let finishRender!: (value: { id: string; state: 'READY' }) => void
     let finishDownload!: (value: Blob) => void
@@ -971,6 +971,17 @@ describe('share panel system actions', () => {
     expect(share).not.toHaveBeenCalled()
 
     finishRender({ id: 'rendered-clip', state: 'READY' }); await flush()
+    if (userAgent.includes('Safari')) {
+      const save = composer.querySelector<HTMLAnchorElement>('.mobile-video-save')!
+      expect(save.getAttribute('href')).toBe('/fake-video.mp4?download=true')
+      const note = composer.querySelector('#' + save.getAttribute('aria-describedby'))
+      expect(note?.textContent).toContain('Find the downloaded video in the Files app.')
+      const audio = composer.querySelector('.share-video-audio a[download]')
+      expect(audio?.getAttribute('href')).toBe('/fake-video.mp4?audio=true&download=true')
+      expect(audio?.textContent).toBe('Save preview audio')
+    } else {
+      expect(composer.querySelector('#mobile-video-download-note')).toBeNull()
+    }
     expect(shareButton.disabled).toBe(true)
     shareButton.click()
     expect(share).not.toHaveBeenCalled()
