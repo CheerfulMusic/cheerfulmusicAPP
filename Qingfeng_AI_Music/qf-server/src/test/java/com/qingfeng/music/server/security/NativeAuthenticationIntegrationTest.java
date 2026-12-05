@@ -123,9 +123,9 @@ class NativeAuthenticationIntegrationTest {
             settings.setProperty("spring.data.redis.host","127.0.0.1");
             settings.setProperty("spring.data.redis.port",redisPort);
             settings.setProperty("spring.data.redis.database","13");
-            settings.setProperty("qingfeng.redis.enabled","true");
+            settings.setProperty("qingfeng.redis.enabled",Boolean.toString(!Boolean.getBoolean("qf.auth.venue.canary")));
             settings.setProperty("qingfeng.redis.api-rate-limit-enabled","false");
-            settings.setProperty("qingfeng.auth.shared-state-enabled","true");
+            settings.setProperty("qingfeng.auth.shared-state-enabled",Boolean.toString(!Boolean.getBoolean("qf.auth.venue.canary")));
             settings.setProperty("qingfeng.auth.state-encryption-key",Base64.getEncoder().encodeToString(new byte[32]));
         }
         return settings;
@@ -147,6 +147,12 @@ class NativeAuthenticationIntegrationTest {
     @TestConfiguration(proxyBeanMethods=false) static class Fixture {
         @Bean @Primary SmsOtpSender fixtureSmsSender(){return (phone,code)->SMS_DELIVERIES.incrementAndGet();}
         @Bean LogtoNativeClient nativeClient(){return clientFor(issuer());}
+        @Bean @ConditionalOnProperty(prefix="qf.auth.venue",name="canary",havingValue="true")
+        LogtoCanary venueCanary(org.springframework.data.redis.core.StringRedisTemplate redis) {
+            SharedLoginState state=Boolean.getBoolean("qf.auth.venue.canary.paused")?null
+                :new SharedLoginState(redis,Base64.getEncoder().encodeToString(new byte[32]));
+            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test ",state);
+        }
         @Bean @Primary @ConditionalOnProperty(prefix="qf.auth.venue",name="migration-fixture",havingValue="true")
         LogtoSubjectBridge venueMigrationBridge(){
             var bridge=mock(LogtoSubjectBridge.class);
@@ -555,6 +561,48 @@ class NativeAuthenticationIntegrationTest {
             venueProfile(client,returning,address,owner,7);
             assertEquals(work.id(),works.get(owner,work.id()).id());
         }finally{venueMigration=null;}
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.canary",matches="true")
+    void canaryUsesSharedStateOnlyForApprovedEmailsAndRetainsTheLegacyPath() throws Exception {
+        var client=HttpClient.newHttpClient();
+        String outside="legacy-outside-canary@example.test";
+        var ordinary=venueBrowser(client,outside);
+        venueCode(client,ordinary,200);
+        venueCheck(client,ordinary,outside,ordinary.creator,19);
+        assertTrue(USERS.contains(outside));
+        assertFalse(VENUE_LOCAL_USERS.contains(outside));
+
+        String approved="canary-new@example.test";
+        var browser=venueBrowser(client,approved);
+        if(Boolean.getBoolean("qf.auth.venue.canary.paused")){
+            int sends=SENT.get();
+            venueCode(client,browser,503);
+            assertEquals(sends,SENT.get());
+            assertFalse(USERS.contains(approved));
+            assertFalse(VENUE_LOCAL_USERS.contains(approved));
+            return;
+        }
+
+        String old="canary-old@example.test";
+        USERS.add(old);
+        var former=venueBrowser(client,old);
+        venueCode(client,former,200);
+        venueCheck(client,former,old,former.creator,0);
+        assertFalse(VENUE_LOCAL_USERS.contains(old));
+
+        venueCode(client,browser,200);
+        try(var peer=venuePeer()){
+            assertNotNull(peer,"The canary fixture requires an isolated shared Redis");
+            venueSignIn(((WebServerApplicationContext)peer).getWebServer().getPort(),client,browser,approved);
+        }
+        venueProfile(client,browser,approved,browser.creator,19);
+        assertFalse(USERS.contains(approved));
+        assertTrue(VENUE_LOCAL_USERS.contains(approved));
+        venueHttp("reject a used canary code",capacitySend(client,browser,"POST",
+            "/api/public/auth/native/email/sign-in",Map.of("email",approved,"code","123456"),null),409);
+        assertEquals(19,credits.balance(browser.creator));
     }
 
     @Test

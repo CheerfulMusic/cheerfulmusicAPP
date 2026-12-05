@@ -30,10 +30,14 @@ public class NativeAuthController {
     private final String issuer;
     private final NativeLoginRateLimiter rateLimiter;
     private SharedLoginState shared;
-    private LogtoAccountRouter routing;
+    private java.util.function.Supplier<LogtoAccountRouter> routers=()->null;
+    private LogtoCanary canary;
 
-    @org.springframework.beans.factory.annotation.Autowired(required=false)
-    void useAccountRouter(LogtoAccountRouter routing){this.routing=routing;}
+    @org.springframework.beans.factory.annotation.Autowired
+    void useAccountRouting(ObjectProvider<LogtoAccountRouter> routers,ObjectProvider<LogtoCanary> canary){
+        this.routers=routers::getIfAvailable;
+        this.canary=canary.getIfAvailable();
+    }
     private static final tools.jackson.databind.ObjectMapper FLOW_JSON = new tools.jackson.databind.ObjectMapper();
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
@@ -46,8 +50,10 @@ public class NativeAuthController {
         @Override public String toString(){return "Pending native login";}
     }
     private static final class Slot {
+        final LogtoAccountRouter router;
         Pending pending;
         SharedLoginState.Claim claim;
+        Slot(LogtoAccountRouter router){this.router=router;}
         void ensureOwned(){if(claim!=null)claim.ensureOwned();}
     }
     private static final class Pending {
@@ -91,6 +97,7 @@ public class NativeAuthController {
     @GetMapping("/status") public ResponseEntity<Map<String,Object>> status(HttpServletRequest request){
         boolean password=false,email=false,phone=false,reset=false;
         var client=clients.getIfAvailable();
+        var routing=canary==null?routers.get():null;
         if(client!=null) {
             var cloud=capabilities(client);
             var local=routing==null?null:capabilities(routing.localClient());
@@ -113,9 +120,10 @@ public class NativeAuthController {
 
     @PostMapping("/password/sign-in") public ResponseEntity<Map<String,Object>> password(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
         String email=email(input.email);password(input.password,false);boundCreator(request);rate(request,email,false);
-        var route=resolve("email",email,"password",null);
-        var client=client(route);if(!emailEnabled||!client.capabilities().emailPassword())throw unavailable();
-        return withFlow(request,true,slot -> {
+        var routing=routingFor("email",email);
+        var route=resolve(routing,"email",email,"password",null);
+        var client=client(routing,route);if(!emailEnabled||!client.capabilities().emailPassword())throw unavailable();
+        return withFlow(request,true,routing,slot -> {
             slot.pending=null;
             var flow=client.begin("SignIn");
             try{
@@ -141,14 +149,19 @@ public class NativeAuthController {
                 throw new Failure(400,"LOGIN_REGION_UNAVAILABLE","当前暂不支持向该地区发送验证码");
         }
         String creator=boundCreator(request);
-        if("bind".equals(purpose)&&(!"phone".equals(channel)||!identities.canBindPhone(creator)))throw expired();
+        if("bind".equals(purpose)){
+            if(!"phone".equals(channel)||!identities.canBindPhone(creator))throw expired();
+            requireLegacyPhoneBinding(creator);
+        }
+        if("migration".equals(purpose)&&canary!=null)throw invalid();
         rate(request,value,true);
-        var route=resolve(channel,value,purpose,creator);
-        var client=client(route);var caps=client.capabilities();
+        var routing=routingFor(channel,value);
+        var route=resolve(routing,channel,value,purpose,creator);
+        var client=client(routing,route);var caps=client.capabilities();
         if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();
         boolean routedRegistration=route!=null&&route.newAccount()&&!"bind".equals(purpose);
         if(routedRegistration&&!("email".equals(channel)?caps.emailRegistration():caps.phoneRegistration()))throw unavailable();
-        return withFlow(request,true,slot -> {
+        return withFlow(request,true,routing,slot -> {
             String event="register".equals(purpose)||routedRegistration?"Register":"reset".equals(purpose)?"ForgotPassword":"SignIn";
             try{
                 var flow=client.begin(event);
@@ -161,14 +174,14 @@ public class NativeAuthController {
 
     @PostMapping("/register") public ResponseEntity<Map<String,Object>> register(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
         String value=email(input.email);password(input.password,true);code(input.code);rate(request,value,false);
-        return withFlow(request,false,slot -> {
-            Pending pending=pending(request,slot,"email",value,"register");var client=client(pending.route);
+        return withFlow(request,false,routingFor("email",value),slot -> {
+            Pending pending=pending(request,slot,"email",value,"register");var client=client(slot.router,pending.route);
             try{
                 if (!pending.codeVerified) {
                     client.verifyCode(pending.flow,"email",value,pending.verification,input.code);
                     pending.codeVerified = true;
                 }
-                confirmNew(pending);
+                confirmNew(slot,pending);
                 client.registrationPassword(pending.flow,input.password);
                 client.identify(pending.flow,pending.verification);
                 return finish(request,response,slot,client,pending.flow,"email",value,pending.route);
@@ -178,8 +191,8 @@ public class NativeAuthController {
 
     @PostMapping("/password/reset") public ResponseEntity<Map<String,Object>> reset(@RequestBody Credentials input,HttpServletRequest request){
         String value=email(input.email);password(input.password,true);code(input.code);rate(request,value,false);
-        return withFlow(request,false,slot -> {
-            Pending pending=pending(request,slot,"email",value,"reset");var client=client(pending.route);
+        return withFlow(request,false,routingFor("email",value),slot -> {
+            Pending pending=pending(request,slot,"email",value,"reset");var client=client(slot.router,pending.route);
             try{
                 if (!pending.codeVerified) {
                     client.verifyCode(pending.flow,"email",value,pending.verification,input.code);
@@ -204,14 +217,16 @@ public class NativeAuthController {
     }
     @PostMapping("/phone/bind") public ResponseEntity<Map<String,Object>> bindPhone(@RequestBody Credentials input,HttpServletRequest request){
         String value=phone(input.phone);code(input.code);rate(request,value,false);
-        return withFlow(request,false,slot -> {
-            Pending pending=pending(request,slot,"phone",value,"bind");var client=client(pending.route);
+        return withFlow(request,false,routingFor("phone",value),slot -> {
+            Pending pending=pending(request,slot,"phone",value,"bind");
+            requireLegacyPhoneBinding(pending.creator);
+            var client=client(slot.router,pending.route);
             try{
                 client.verifyCode(pending.flow,"phone",value,pending.verification,input.code);
                 try{client.identify(pending.flow,pending.verification);}
                 catch(LogtoNativeClient.ProviderFailure missing){
                     if(!"user.user_not_exist".equals(missing.code()))throw missing;
-                    confirmNew(pending);
+                    confirmNew(slot,pending);
                     client.switchToRegister(pending.flow);client.identify(pending.flow,pending.verification);
                 }
                 var verified=client.complete(pending.flow);
@@ -220,7 +235,7 @@ public class NativeAuthController {
                 try{
                     String token=CreatorSessionFilter.token(request);
                     if(pending.route==null)identities.bindPhone(token,pending.creator,issuer,verified.subject(),verified.phone());
-                    else routing.completePhoneBinding(LogtoAccountRouter.Locator.of("phone",value),pending.route,token,
+                    else slot.router.completePhoneBinding(LogtoAccountRouter.Locator.of("phone",value),pending.route,token,
                         pending.creator,verified.subject(),verified.phone());
                 }
                 catch(DomainException conflict){throw new Failure(409,"LOGIN_ACCOUNT_CONFLICT","该手机号或当前账号已绑定");}
@@ -233,7 +248,7 @@ public class NativeAuthController {
     }
     @PostMapping("/migration") public ResponseEntity<Map<String,Object>> migrate(@RequestBody Credentials input,
                                                                                   HttpServletRequest request,HttpServletResponse response){
-        if(routing==null || (input.email==null)==(input.phone==null))throw invalid();
+        if(canary!=null || routers.get()==null || (input.email==null)==(input.phone==null))throw invalid();
         String channel=input.email==null?"phone":"email";
         String value=input.email==null?phone(input.phone):email(input.email);
         return finishCode(channel,value,input.code,"migration",request,response);
@@ -246,14 +261,14 @@ public class NativeAuthController {
     private ResponseEntity<Map<String,Object>> finishCode(String channel,String value,String code,String purpose,
                                                            HttpServletRequest request,HttpServletResponse response){
         code(code);rate(request,value,false);
-        return withFlow(request,false,slot -> {
-            Pending pending=pending(request,slot,channel,value,purpose);var client=client(pending.route);
+        return withFlow(request,false,routingFor(channel,value),slot -> {
+            Pending pending=pending(request,slot,channel,value,purpose);var client=client(slot.router,pending.route);
             try{
                 if(!pending.codeVerified){
                     client.verifyCode(pending.flow,channel,value,pending.verification,code);
                     if(pending.route!=null&&pending.route.newAccount())pending.codeVerified=true;
                 }
-                if(pending.route!=null&&pending.route.newAccount())confirmNew(pending);
+                if(pending.route!=null&&pending.route.newAccount())confirmNew(slot,pending);
                 try{client.identify(pending.flow,pending.verification);}
                 catch(LogtoNativeClient.ProviderFailure missing){
                     if(pending.route!=null||!"user.user_not_exist".equals(missing.code()))throw missing;
@@ -274,7 +289,7 @@ public class NativeAuthController {
         try{
             String token=CreatorSessionFilter.token(request);
             signed=route==null?identities.signIn(token,creator,issuer,verified.subject(),verified.email(),verified.phone(),verified.name())
-                :routing.complete(LogtoAccountRouter.Locator.of(channel,value),route,token,creator,verified.subject(),
+                :slot.router.complete(LogtoAccountRouter.Locator.of(channel,value),route,token,creator,verified.subject(),
                     verified.email(),verified.phone(),verified.name());
         } catch(DomainException conflict){throw routeFailure(conflict);}
         slot.pending=null;
@@ -286,17 +301,19 @@ public class NativeAuthController {
     private Pending pending(HttpServletRequest request,Slot slot,String channel,String value,String purpose){
         String creator=boundCreator(request);
         Pending p=slot.pending;
-        if(p==null||(p.route==null)!=(routing==null)||System.currentTimeMillis()-p.started>600000||!p.creator.equals(creator)||!p.tokenHash.equals(hash(CreatorSessionFilter.token(request)))
+        if(p==null||(p.route==null)!=(slot.router==null)||System.currentTimeMillis()-p.started>600000||!p.creator.equals(creator)||!p.tokenHash.equals(hash(CreatorSessionFilter.token(request)))
             ||!p.channel.equals(channel)||!p.value.equals(value)||!p.purpose.equals(purpose)||p.attempts++>=5){slot.pending=null;throw expired();}
         return p;
     }
-    private <T> T withFlow(HttpServletRequest request,boolean create,java.util.function.Function<Slot,T> operation){
-        Slot slot=new Slot();
-        if(shared!=null){
+    private <T> T withFlow(HttpServletRequest request,boolean create,LogtoAccountRouter routing,java.util.function.Function<Slot,T> operation){
+        Slot slot=new Slot(routing);
+        SharedLoginState state=canary!=null&&routing!=null?canary.state():shared;
+        if(state!=null){
             String token=CreatorSessionFilter.token(request);
             if(token==null || token.isBlank())throw expired();
             String namespace=routing==null?issuer:routing.stateNamespace();
-            var claim=shared.take(hash(namespace+"|"+token));
+            if(canary!=null&&routing!=null)namespace+="|canary";
+            var claim=state.take(hash(namespace+"|"+token));
             slot.claim=claim;
             try{
                 if(claim.original()!=null){
@@ -328,12 +345,28 @@ public class NativeAuthController {
     private static LogtoNativeClient.Capabilities capabilities(LogtoNativeClient client) {
         try{return client.capabilities();}catch(RuntimeException unavailable){return null;}
     }
-    private LogtoNativeClient client(LogtoAccountRouter.Choice choice) {
+    private LogtoNativeClient client(LogtoAccountRouter routing,LogtoAccountRouter.Choice choice) {
         var cloud=clients.getIfAvailable();
         if(cloud==null)throw unavailable();
         return choice==null?cloud:routing.client(choice,cloud);
     }
-    private LogtoAccountRouter.Choice resolve(String channel,String value,String purpose,String creator) {
+    private LogtoAccountRouter routingFor(String channel,String value) {
+        if(canary==null)return routers.get();
+        if(!"email".equals(channel)||!canary.includes(value))return null;
+        if(!canary.active())throw unavailable();
+        try {
+            var routing=routers.get();
+            if(routing!=null)return routing;
+        } catch(org.springframework.beans.BeansException failure) {
+            // A canary dependency failure must never send the selected account to the legacy provider.
+        }
+        throw unavailable();
+    }
+    private void requireLegacyPhoneBinding(String creator) {
+        if(canary!=null&&identities.profile(creator).map(profile->canary.includes(profile.email())).orElse(false))
+            throw invalid();
+    }
+    private LogtoAccountRouter.Choice resolve(LogtoAccountRouter routing,String channel,String value,String purpose,String creator) {
         if(routing==null){if("migration".equals(purpose))throw invalid();return null;}
         var contact=LogtoAccountRouter.Locator.of(channel,value);
         try{
@@ -346,9 +379,9 @@ public class NativeAuthController {
             return choice;
         }catch(DomainException error){throw routeFailure(error);}
     }
-    private void confirmNew(Pending pending) {
+    private void confirmNew(Slot slot,Pending pending) {
         if(pending.route!=null)try{
-            routing.confirmNew(LogtoAccountRouter.Locator.of(pending.channel,pending.value),pending.route);
+            slot.router.confirmNew(LogtoAccountRouter.Locator.of(pending.channel,pending.value),pending.route);
         }catch(DomainException error){throw routeFailure(error);}
     }
     private static Failure routeFailure(DomainException error) {

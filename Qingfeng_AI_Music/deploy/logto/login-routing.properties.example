@@ -1,6 +1,12 @@
-# Private overlay for both API nodes. Include summit-login-ha.properties and the event limits separately.
+# Private overlay for both API nodes. Apply summit-login-ha and event limits only during a separately approved full rollout.
 qingfeng.auth.logto.routing.enabled=${LOGTO_ROUTING_ENABLED:false}
 qingfeng.auth.logto.routing.registration-enabled=${LOGTO_ROUTING_REGISTRATION_ENABLED:false}
+# Keep full routing disabled when this scope is present. Leave mode and emails set when pausing.
+qingfeng.auth.logto.routing.canary-mode=${LOGTO_ROUTING_CANARY_MODE:false}
+qingfeng.auth.logto.routing.canary-active=${LOGTO_ROUTING_CANARY_ACTIVE:false}
+qingfeng.auth.logto.routing.canary-emails=${LOGTO_ROUTING_CANARY_EMAILS:}
+# Both APIs use the same private Redis and 32-byte Base64 key, without enabling legacy shared state.
+qingfeng.auth.logto.routing.canary-state-key=${LOGTO_ROUTING_CANARY_STATE_KEY:}
 qingfeng.auth.logto.routing.local-issuer=${LOGTO_ROUTING_LOCAL_ISSUER:}
 qingfeng.auth.logto.routing.local-client-id=${LOGTO_ROUTING_LOCAL_CLIENT_ID:}
 qingfeng.auth.logto.routing.local-client-secret=${LOGTO_ROUTING_LOCAL_CLIENT_SECRET:}

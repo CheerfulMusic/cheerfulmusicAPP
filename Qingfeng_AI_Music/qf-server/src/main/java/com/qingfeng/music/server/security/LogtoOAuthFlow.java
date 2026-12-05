@@ -100,12 +100,18 @@ public final class LogtoOAuthFlow {
         resolver=new DefaultOAuth2AuthorizationRequestResolver(clients,"/unused-logto-entry");
         resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
     }
+    private LogtoCanary canary;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useCanary(LogtoCanary canary) { this.canary=canary; }
+
     public String start(HttpServletRequest request,HttpServletResponse response){
         return start(request,response,null,null);
     }
     public String start(HttpServletRequest request,HttpServletResponse response,String method,String loginHint){
         if(nativeRouting)throw new DomainException("LOGTO_USE_SITE_LOGIN","请使用站内邮箱或手机号验证码登录");
         var target=LoginTarget.parse(method,loginHint,appleIdpName);
+        if(canary!=null&&target!=null&&"email".equals(target.method())&&canary.includes(target.hint()))
+            throw new DomainException("LOGTO_USE_SITE_LOGIN","请使用站内邮箱验证码登录");
         String token=CreatorSessionFilter.token(request);
         String creator=identity.resolve(token).orElseThrow(()->new DomainException("LOGTO_SESSION_REQUIRED","请刷新页面后重新开始登录"));
         if(shared==null)request.getSession(true).setMaxInactiveInterval(600);
@@ -189,6 +195,7 @@ public final class LogtoOAuthFlow {
             String token=CreatorSessionFilter.token(request);
             if(!Objects.equals(saved.getAttribute(TOKEN),fingerprint(token)))throw new IllegalStateException("Creator session changed");
             String email=Boolean.TRUE.equals(user.getClaim("email_verified"))?user.getEmail():null;
+            if(canary!=null&&canary.includes(user.getEmail())){finish(request,response,"verification_required");return;}
             String phone=Boolean.TRUE.equals(user.getClaim("phone_number_verified"))?user.getClaimAsString("phone_number"):null;
             var session=identities.signIn(token,saved.getAttribute(CREATOR),issuer,user.getSubject(),email,phone,user.getFullName());
             GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);

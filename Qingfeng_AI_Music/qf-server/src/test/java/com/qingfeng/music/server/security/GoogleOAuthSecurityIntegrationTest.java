@@ -40,7 +40,9 @@ class GoogleOAuthSecurityIntegrationTest {
     private static final Map<String,Grant> GRANTS=new ConcurrentHashMap<>();
     private static final String REDIRECT="http://127.0.0.1:8081/api/public/auth/google/callback";
     private static final LogtoAccountRouter LOCAL_ROUTER=org.mockito.Mockito.mock(LogtoAccountRouter.class);
-    private record Grant(String subject,String nonce,String challenge,String invalidClaim){}
+    private record Grant(String subject,String nonce,String challenge,String invalidClaim){
+        String email(){return "outside-canary".equals(invalidClaim)?"outside-canary@example.test":"user@example.test";}
+    }
     static{
         try{
             KEY=new RSAKeyGenerator(2048).keyID("google-test-key").generate();
@@ -54,7 +56,8 @@ class GoogleOAuthSecurityIntegrationTest {
                     var builder=new JWTClaimsSet.Builder().issuer("issuer".equals(grant.invalidClaim())?"https://invalid.example":"https://accounts.google.com")
                         .audience("audience".equals(grant.invalidClaim())?"another-client":"google-test-client").subject(grant.subject())
                         .issueTime(new Date()).expirationTime(Date.from(Instant.now().plusSeconds("expiry".equals(grant.invalidClaim())?-600:300)))
-                        .claim("nonce","nonce".equals(grant.invalidClaim())?"incorrect-nonce":grant.nonce()).claim("email","user@example.test").claim("email_verified",true).claim("name","Google测试用户");
+                        .claim("nonce","nonce".equals(grant.invalidClaim())?"incorrect-nonce":grant.nonce()).claim("email_verified",true).claim("name","Google测试用户");
+                    if(!"userinfo-only".equals(grant.invalidClaim()))builder.claim("email",grant.email());
                     if("workspace".equals(grant.invalidClaim()))builder.claim("hd","example.test");
                     var claims=builder.build();
                     var jwt=new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(KEY.getKeyID()).build(),claims);jwt.sign(new RSASSASigner("signature".equals(grant.invalidClaim())?OTHER_KEY:KEY));
@@ -64,7 +67,7 @@ class GoogleOAuthSecurityIntegrationTest {
             });
             PROVIDER.createContext("/userinfo",exchange->{
                 String authorization=exchange.getRequestHeaders().getFirst("Authorization");Grant grant=authorization==null?null:GRANTS.get(authorization.replace("Bearer ",""));
-                if(grant==null){exchange.sendResponseHeaders(401,-1);}else{byte[] body=("{\"sub\":\""+grant.subject()+"\",\"email\":\"user@example.test\",\"email_verified\":true,\"name\":\"Google测试用户\"}").getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);}exchange.close();
+                if(grant==null){exchange.sendResponseHeaders(401,-1);}else{byte[] body=("{\"sub\":\""+grant.subject()+"\",\"email\":\""+grant.email()+"\",\"email_verified\":true,\"name\":\"Google测试用户\"}").getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);}exchange.close();
             });
             PROVIDER.start();
         }catch(Exception error){throw new ExceptionInInitializerError(error);}
@@ -78,8 +81,13 @@ class GoogleOAuthSecurityIntegrationTest {
                 .redirectUri(REDIRECT).scope("openid","email","profile").authorizationUri(base+"/authorize").tokenUri(base+"/token")
                 .jwkSetUri(base+"/jwks").issuerUri("https://accounts.google.com").userInfoUri(base+"/userinfo").userNameAttributeName("sub").clientName("Google").build();
             return Boolean.getBoolean("qf.google.fixture.routed")
-                ?new GoogleOAuthFlow(identity,client,true,"fixture-google",()->LOCAL_ROUTER)
+                ?new GoogleOAuthFlow(identity,client,!Boolean.getBoolean("qf.google.fixture.canary"),"fixture-google",()->LOCAL_ROUTER)
                 :new GoogleOAuthFlow(identity,client);
+        }
+        @Bean
+        @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="qf.google.fixture.canary",havingValue="true")
+        LogtoCanary googleCanary() {
+            return new LogtoCanary("user@example.test",org.mockito.Mockito.mock(SharedLoginState.class));
         }
     }
     @Value("${local.server.port}")int port;
@@ -126,6 +134,7 @@ class GoogleOAuthSecurityIntegrationTest {
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.routed",matches="true")
     void routedCallbackUsesLocalLoginAfterGoogleVerifiesAnAuthoritativeIdentity()throws Exception{
+        org.mockito.Mockito.reset(LOCAL_ROUTER);
         var browser=browser();
         var unverified=start(browser);
         var response=callback(browser,unverified.get("state"),code(unverified,""));
@@ -143,6 +152,26 @@ class GoogleOAuthSecurityIntegrationTest {
         assertEquals("/account?logto=success",ok.headers().firstValue("location").orElseThrow());
         assertEquals(localSession.creatorId(),identity.resolve(cookie(browser)).orElseThrow());
         assertTrue(identity.googleIdentity(localSession.creatorId()).isEmpty());
+    }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.canary",matches="true")
+    void unlistedGoogleProofUsesTheExistingGoogleFlow() throws Exception {
+        org.mockito.Mockito.reset(LOCAL_ROUTER);
+        var browser=browser();
+        var authorization=start(browser);
+        var response=callback(browser,authorization.get("state"),code(authorization,"outside-canary"));
+        assertEquals("/account?google=success",response.headers().firstValue("location").orElseThrow());
+        assertTrue(identity.googleIdentity(browser.creator()).isPresent());
+        org.mockito.Mockito.verifyNoInteractions(LOCAL_ROUTER);
+    }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.canary",matches="true")
+    void reservedUserInfoEmailWithoutTokenProofCannotCreateALegacyAccount() throws Exception {
+        org.mockito.Mockito.reset(LOCAL_ROUTER);
+        var browser=browser();
+        var authorization=start(browser);
+        var response=callback(browser,authorization.get("state"),code(authorization,"userinfo-only"));
+        assertEquals("/account?google=verification_required",response.headers().firstValue("location").orElseThrow());
+        assertTrue(identity.googleIdentity(browser.creator()).isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(LOCAL_ROUTER);
     }
     @Test void wrongStateAndChangedSessionDoNotBindOrOverwriteCurrentIdentity()throws Exception{
         var browser=browser();String old=cookie(browser);var authorization=start(browser);String code=code(authorization,"");

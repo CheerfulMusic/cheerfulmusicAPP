@@ -4,8 +4,11 @@ import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.server.security.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.*;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.Set;
@@ -40,7 +43,20 @@ public class LogtoConfiguration {
 
     private static final String ROUTING="qingfeng.auth.logto.routing.";
 
-    @Bean @ConditionalOnProperty(prefix="qingfeng.auth.logto.routing",name="enabled",havingValue="true")
+    @Bean @ConditionalOnProperty(prefix="qingfeng.auth.logto.routing",name="canary-mode",havingValue="true")
+    LogtoCanary logtoCanary(Environment env,ObjectProvider<StringRedisTemplate> redis) {
+        if (env.getProperty(ROUTING+"enabled",Boolean.class,false))
+            throw new IllegalStateException("Logto canary and full routing are mutually exclusive");
+        SharedLoginState state = null;
+        if (env.getProperty(ROUTING+"canary-active",Boolean.class,false)) {
+            state = new SharedLoginState(redis.getObject(),env.getRequiredProperty(ROUTING+"canary-state-key"));
+        }
+        return new LogtoCanary(env.getRequiredProperty(ROUTING+"canary-emails"),state);
+    }
+
+    @Bean @Lazy
+    @ConditionalOnExpression("${qingfeng.auth.logto.routing.enabled:false} || "
+        + "(${qingfeng.auth.logto.routing.canary-mode:false} && ${qingfeng.auth.logto.routing.canary-active:false})")
     LogtoAccountRouter logtoAccountRouter(Environment env,JdbcTemplate db,TransactionTemplate tx,
             LogtoIdentityService identities,LogtoSubjectBridge bridge,JwtDecoderFactory<ClientRegistration> decoders) {
         String cloud=env.getRequiredProperty("qingfeng.auth.logto.issuer");

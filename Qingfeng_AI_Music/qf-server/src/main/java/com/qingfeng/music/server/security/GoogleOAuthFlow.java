@@ -37,6 +37,9 @@ public final class GoogleOAuthFlow {
     private final ClientRegistrationRepository clients;
     private AuthorizationRequestRepository<OAuth2AuthorizationRequest> delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
     private SharedLoginState shared;
+    private LogtoCanary canary;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useCanary(LogtoCanary canary) { this.canary=canary; }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void useSharedState(SharedLoginState store) {
         var registration=clients.findByRegistrationId("google");
@@ -133,14 +136,17 @@ public final class GoogleOAuthFlow {
     private record GoogleSignIn(IdentityApi.Session session,boolean selfHosted){}
 
     private GoogleSignIn signIn(String token,String browser,OidcUser user){
-        if(!existingAccountsOnly)
+        var proof=user.getIdToken();
+        boolean scoped=canary!=null&&(canary.includes(proof.getEmail())||canary.includes(user.getEmail()));
+        if(!existingAccountsOnly&&!scoped)
             return new GoogleSignIn(identity.signInWithGoogle(token,browser,user.getSubject(),user.getEmail(),user.getFullName()),false);
         try{
             return new GoogleSignIn(identity.signInWithExistingGoogle(token,browser,user.getSubject(),user.getEmail(),user.getFullName()),false);
         }catch(DomainException error){
-            if(!"GOOGLE_VERIFICATION_REQUIRED".equals(error.code())||localConnectorId.isEmpty())throw error;
-            var proof=user.getIdToken();
             String email=proof.getEmail();
+            if(!"GOOGLE_VERIFICATION_REQUIRED".equals(error.code())||localConnectorId.isEmpty()
+                || (scoped&&(!canary.active()||!canary.includes(email)||!email.equalsIgnoreCase(user.getEmail()))))
+                throw error;
             if(!googleControlsEmail(email,proof.getEmailVerified(),proof.getClaimAsString("hd")))throw error;
             var routing=logtoRouting.get();
             if(routing==null)throw error;

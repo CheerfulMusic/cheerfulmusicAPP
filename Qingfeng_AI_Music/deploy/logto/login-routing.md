@@ -12,6 +12,13 @@
 6. 短信范围为中国大陆和英国。启用站内短信桥接，分别配置大陆和英国送达通道，国际允许列表设为 `GB`。两地都启用时选择桥接模式并将 `qingfeng.auth.logto.phone-mainland-mas-enabled` 设为 `false`，实测各地受控号码的收件。 [Logto 短信连接器](https://docs.logto.io/connectors/sms-connectors)
 7. 在自建端配置官方 Google 连接器，OAuth Client ID 与网站 Google 入口一致。将连接器实例 ID 写入两节点的 `LOGTO_ROUTING_LOCAL_GOOGLE_CONNECTOR_ID`。预发确认 Cloud 管理接口可按 `google` 和 Google subject 精确查询，覆盖旧租户的社交身份。验收已绑定账号、全新 Google 账号、查不到归属及重复回调。第三方邮箱缺少 Google 权威证明时引导站内邮箱验证码。 [Google 连接器](https://docs.logto.io/integrations/google) · [Google 身份凭证校验](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 
+## 正式环境单邮箱灰度
+
+- A/B 保持全量 `LOGTO_ROUTING_ENABLED=false` 和原有公开登录设置。私有配置填入两端完全一致的 `LOGTO_ROUTING_CANARY_MODE=true` 与 `LOGTO_ROUTING_CANARY_EMAILS`，预置 `LOGTO_ROUTING_CANARY_ACTIVE=false`。使用独立的灰度状态密钥及双方可达的私有 Redis，现有登录的 Redis 开关、短信区域和会话路径沿用正式配置。
+- 激活前确认增量数据库表、两端目录权限、真实发码连接器和自建 OIDC 应用。验证公开自建入口无法绕过站内白名单建立身份。只有站内后端能够使用自建注册流程的情况下才开放单邮箱注册。激活的 `CANARY_ACTIVE` 和注册开关须在两节点一致后再请测试人操作。
+- 使用站内账户页的邮箱验证码入口，分别记录已授权的 Cloud 老账号和两端查无记录的新账号。Google 使用单独获准的 Gmail 或 Workspace 账号。验码与 Google 同意由测试人操作，跨节点登录用已审批的低流量定向步骤验证。
+- 停止时在 A/B 设 `LOGTO_ROUTING_CANARY_ACTIVE=false`，关闭新增注册，保留模式和名单。名单内的待验证流程停止，避免已注册的自建用户回落到 Cloud 自动注册。上线及回退只用具备名单保护的构建，不移除已验证的账号映射。
+
 ## 验收和回滚
 
 - 从同一客户端出口在 300 秒内发起 1,000 个会话，前 10 秒每秒 20 个。分别记录发起数、实际收件与验证、最终完成数、API/身份源/邮件的 429 与 5xx、MySQL 连接等待、Redis 健康和重复建号。让 A 节点发码、B 节点验证，另测已发码后摘除 A。验证老账号的原业务归属和新账号的一次性积分。
