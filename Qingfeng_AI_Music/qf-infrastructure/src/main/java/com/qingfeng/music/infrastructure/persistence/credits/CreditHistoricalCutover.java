@@ -722,8 +722,8 @@ public final class CreditHistoricalCutover {
                 }
                 if (version == 87) {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-                    require("V87__wechat_h5_payments.sql".equals(name) && (int) crc.getValue() == -519952818
-                            && "9723934ea91a806108bb1114d1b614157f3307e3026ce65ba7cbf854db10cf60".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                    require("V87__wechat_h5_payments.sql".equals(name) && (int) crc.getValue() == -214470926
+                            && "8be6edbda5e3531173b28b11352d079c515d546d1dbe3ba4db4963196832228e".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

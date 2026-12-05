@@ -343,7 +343,11 @@ class WeChatPurchasesTest {
     }
 
     @Test void mobileCheckoutReusesTheIntentAndSettlesThroughTheAuthenticatedOrder() throws Exception {
-        migrate("V87__wechat_h5_payments.sql");
+        var migration = new ClassPathResource("db/migration/V87__wechat_h5_payments.sql");
+        String schema = migration.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        int table = schema.indexOf("CREATE TABLE wechat_h5_payment");
+        // H2 uses the schema's single collation and does not support MySQL's PREPARE syntax.
+        db.execute(schema.substring(table, schema.indexOf(" DEFAULT CHARACTER SET", table)));
         var service = qrService();
         var mobile = mock(AirwallexWeChatH5Gateway.class);
         when(mobile.configured()).thenReturn(true);

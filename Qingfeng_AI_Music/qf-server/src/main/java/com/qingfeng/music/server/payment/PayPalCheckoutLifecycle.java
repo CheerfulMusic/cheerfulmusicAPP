@@ -82,7 +82,8 @@ final class PayPalCheckoutLifecycle {
             var row=saved.get(0);require(id.equals(row.get("attempt_id"))&&owner.equals(row.get("owner_id"))&&subscription.equals(row.get("subscription_id"))
                 &&amount==((Number)row.get("amount_minor")).intValue()&&paid.equals(((Timestamp)row.get("paid_at")).toInstant()));return;
         }
-        db.update("INSERT INTO paypal_checkout_refund(merchant,environment,transaction_id,attempt_id,owner_id,subscription_id,amount_minor,paid_at,request_id) VALUES(?,?,?,?,?,?,?,?,?)",
+        // The first claim is eligible immediately, including on databases that round timestamp values differently.
+        db.update("INSERT INTO paypal_checkout_refund(merchant,environment,transaction_id,attempt_id,owner_id,subscription_id,amount_minor,paid_at,request_id,next_check) VALUES(?,?,?,?,?,?,?,?,?,TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)))",
             merchant,environment,sale,id,owner,subscription,amount,Timestamp.from(paid),UUID.randomUUID().toString());
     }
     void enrichStatus(String owner,Map<String,Object> view) {
@@ -94,17 +95,17 @@ final class PayPalCheckoutLifecycle {
     }
     void reconcileRefunds() {
         if(!installed())return;
-        for(var row:db.queryForList("SELECT transaction_id FROM paypal_checkout_refund WHERE merchant=? AND environment=? AND state IN ('NEW','SENDING','PENDING') AND next_check<=CURRENT_TIMESTAMP ORDER BY next_check LIMIT 10",merchant,environment)) {
+        for(var row:db.queryForList("SELECT transaction_id FROM paypal_checkout_refund WHERE merchant=? AND environment=? AND state IN ('NEW','SENDING','PENDING') AND next_check<=CURRENT_TIMESTAMP(6) ORDER BY next_check LIMIT 10",merchant,environment)) {
             try {reconcileRefund((String)row.get("transaction_id"));}
             catch(RuntimeException retry) {
-                db.update("UPDATE paypal_checkout_refund SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE merchant=? AND environment=? AND transaction_id=? AND next_check<=CURRENT_TIMESTAMP AND state IN ('NEW','SENDING','PENDING')",merchant,environment,row.get("transaction_id"));
+                db.update("UPDATE paypal_checkout_refund SET next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP(6)) WHERE merchant=? AND environment=? AND transaction_id=? AND next_check<=CURRENT_TIMESTAMP(6) AND state IN ('NEW','SENDING','PENDING')",merchant,environment,row.get("transaction_id"));
             }
         }
     }
     void reconcileRefund(String sale) {
         var found=refund(sale);require(found.size()==1);var row=found.get(0);
         String state=(String)row.get("state"),owner=(String)row.get("owner_id");
-        if(Set.of("REFUNDED","REVIEW").contains(state)||((Timestamp)row.get("next_check")).toInstant().isAfter(Instant.now()))return;
+        if(Set.of("REFUNDED","REVIEW").contains(state)||((Number)row.get("refund_due")).intValue()!=1)return;
         require(control((String)row.get("attempt_id"),owner).cancelled());
         // A native v1 sale is not a v2 capture. Never send its ID to the v2 refund API.
         var gateway=gatewaySupplier.get();
@@ -122,7 +123,7 @@ final class PayPalCheckoutLifecycle {
         long revision=((Number)row.get("revision")).longValue();
         boolean claimed=Boolean.TRUE.equals(tx.execute(t->{
             lock(owner);
-            return db.update("UPDATE paypal_checkout_refund SET state='SENDING',first_sent_at=COALESCE(first_sent_at,CURRENT_TIMESTAMP(6)),next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP),revision=revision+1 WHERE merchant=? AND environment=? AND transaction_id=? AND revision=? AND next_check<=CURRENT_TIMESTAMP AND state IN ('NEW','SENDING')",
+            return db.update("UPDATE paypal_checkout_refund SET state='SENDING',first_sent_at=COALESCE(first_sent_at,CURRENT_TIMESTAMP(6)),next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP(6)),revision=revision+1 WHERE merchant=? AND environment=? AND transaction_id=? AND revision=? AND next_check<=CURRENT_TIMESTAMP(6) AND state IN ('NEW','SENDING')",
                 merchant,environment,sale,revision)==1;
         }));
         if(!claimed)return;
@@ -161,11 +162,16 @@ final class PayPalCheckoutLifecycle {
     private void finish(Map<String,Object> row,String state,String refundId) {
         tx.executeWithoutResult(t->{
             lock((String)row.get("owner_id"));
-            db.update("UPDATE paypal_checkout_refund SET state=?,refund_id=COALESCE(refund_id,?),next_check=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP),revision=revision+1 WHERE merchant=? AND environment=? AND transaction_id=? AND revision=? AND state<>'REFUNDED' AND (state<>'REVIEW' OR ?='REFUNDED')",
+            db.update("UPDATE paypal_checkout_refund SET state=?,refund_id=COALESCE(refund_id,?),next_check=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP(6)),revision=revision+1 WHERE merchant=? AND environment=? AND transaction_id=? AND revision=? AND state<>'REFUNDED' AND (state<>'REVIEW' OR ?='REFUNDED')",
                 state,refundId,merchant,environment,row.get("transaction_id"),row.get("revision"),state);
         });
     }
-    private List<Map<String,Object>> refund(String sale) {return db.queryForList("SELECT * FROM paypal_checkout_refund WHERE merchant=? AND environment=? AND transaction_id=?",merchant,environment,sale);}
+    private List<Map<String,Object>> refund(String sale) {
+        return db.queryForList("""
+            SELECT *,CASE WHEN next_check<=CURRENT_TIMESTAMP(6) THEN 1 ELSE 0 END AS refund_due
+            FROM paypal_checkout_refund WHERE merchant=? AND environment=? AND transaction_id=?
+            """,merchant,environment,sale);
+    }
     private void lock(String owner) {require(db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).size()==1);}
     private static long minor(JsonNode value) {require("USD".equals(text(value,"currency")));return new BigDecimal(text(value,"total")).movePointRight(2).longValueExact();}
     private static String text(JsonNode node,String field) {return node.path(field).asString("");}
