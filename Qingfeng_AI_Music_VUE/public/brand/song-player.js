@@ -189,18 +189,22 @@
     document.body.classList.remove('sharing', 'sheet-fallback')
     trigger.focus({ preventScroll: true })
   }
-  trigger.onclick = () => {
+  function openShare() {
     if (sheet.hasAttribute('open')) return
     if (typeof sheet.showModal === 'function') sheet.showModal()
     else { sheet.setAttribute('open', ''); document.body.classList.add('sheet-fallback') }
     document.body.classList.add('sharing')
     close.focus({ preventScroll: true })
   }
+  trigger.onclick = () => {
+    openShare()
+    sheet.dispatchEvent(new CustomEvent('song-share-open'))
+  }
   // Consume the handoff hint so native menu sharing also uses the listening URL.
   const destination = { '#share-friend': 'friend', '#share-timeline': 'timeline' }[location.hash]
   if (destination) {
     history.replaceState(history.state, '', location.pathname + location.search)
-    trigger.click()
+    openShare()
     byId(destination).click()
   }
   close.onclick = dismiss
