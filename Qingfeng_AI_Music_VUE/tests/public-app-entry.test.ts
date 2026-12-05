@@ -26,7 +26,7 @@ it.each([['/', 'home'], ['/create', 'studio'], ['/account', 'identity']])(
         stubs: {
           PremiumWebLayout: true,
           AppLayout: true,
-          LoginModal: true,
+          LazyLoginModal: true,
           GuestListeningDialog: true,
           WelcomeModal: true,
           QuickCompletionNotice: true,
@@ -37,7 +37,7 @@ it.each([['/', 'home'], ['/create', 'studio'], ['/account', 'identity']])(
     })
     try {
       expect(wrapper.get('main').text()).toBe('Public app content')
-      expect(wrapper.find('login-modal-stub').exists()).toBe(true)
+      expect(wrapper.find('lazy-login-modal-stub').exists()).toBe(true)
       expect(fetch).not.toHaveBeenCalled()
     } finally {
       wrapper.unmount()
