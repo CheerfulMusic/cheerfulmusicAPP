@@ -45,6 +45,10 @@ public final class InviteGateFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        if (!gate.settings().enabled()) {
+            chain.doFilter(request, response);
+            return;
+        }
         String path = request.getServletPath();
         boolean apiLike = path.startsWith("/api/") || path.startsWith("/media/");
         boolean post = "POST".equals(request.getMethod());
@@ -81,7 +85,7 @@ public final class InviteGateFilter extends OncePerRequestFilter {
                 || ("GET".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[a-z0-9-]{1,64}/(?:lyrics|creation-reference)"))
                 || ("POST".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[A-Za-z0-9_-]{1,64}/play"));
         boolean summitMedia = read && RecommendationOssRedirect.isSummitMediaPath(path);
-        if (!gate.settings().enabled() || !apiLike || publicSong || songPlay || publicGift || publicArtist
+        if (!apiLike || publicSong || songPlay || publicGift || publicArtist
                 || publicDiscoverSong || listening || legacySample || publicLogin || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
                 || logout || summitScan || (summitLogin && gate.hasPendingSummitScan(request)) || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response);

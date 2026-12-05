@@ -1,4 +1,4 @@
-# 本地启用内测门禁时，复制为 invite-gate.local.properties（已被 .gitignore 排除）。
+# 旧版内测门禁回滚参考。正式开放版本忽略这些配置。
 # 生产使用 /etc/qingfeng-music/invite-gate.properties，切勿提交真实邀请码或签名密钥。
 qingfeng.invite-gate.enabled=false
 qingfeng.invite-gate.codes=

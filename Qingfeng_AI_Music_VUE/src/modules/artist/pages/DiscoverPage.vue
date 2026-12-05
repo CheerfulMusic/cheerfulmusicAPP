@@ -7,7 +7,6 @@ import { usePlayer, type PlayableTrack } from '../../../shared/player/store'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 import { discoverAudioUrl, discoverCoverUrl, discoverSongHref } from '../api/discover-song'
-import { readInviteStatus } from '../../beta-access/api'
 import ArtistAvatar from '../components/ArtistAvatar.vue'
 import DiscoverSongCard from '../components/DiscoverSongCard.vue'
 import DiscoverShelf from '../components/DiscoverShelf.vue'
@@ -37,9 +36,8 @@ import { newYorkSummit } from '../../music-events/event'
 
 const props = defineProps<{ publicEntry?: boolean }>()
 const showSummit = computed(() => !!props.publicEntry)
-// Editorial audio without a discover publication remains in the previously invited experience.
-const editorialAccess = ref(!props.publicEntry)
-const checkingEditorialAccess = ref(!!props.publicEntry)
+// Keep the web catalogue on the public editorial audience.
+const editorialAccess = computed(() => !props.publicEntry)
 
 const tabs = [
   { id: 'latest', label: '最新发布' },
@@ -95,7 +93,6 @@ const supplementalHeroSong = ref<DiscoverSong>()
 const mascotRelease = ref<DiscoverSong>()
 const velvetHours = ref<PublishedShelfTrack>()
 const editorialLoading = ref(true)
-const waitingForEntry = computed(() => checkingEditorialAccess.value && editorialLoading.value)
 const selectedHeroId = ref('')
 const unavailableHeroImages = ref(new Set<string>())
 const heroPaused = ref(false)
@@ -590,23 +587,11 @@ watch(() => player.discoverPlay, publication => {
   if (shelves.value?.listeningDataAvailable) void loadShelves()
 }, { flush: 'sync' })
 
-async function loadInvitedEditorial(editorial: ReturnType<typeof loadEditorial>) {
-  if (props.publicEntry) {
-    try {
-      const status = await readInviteStatus()
-      if (disposed) return
-      if (!status.admitted) { void refreshEditorial(true); return }
-      editorialAccess.value = true
-    } catch {
-      if (!disposed) void refreshEditorial(true)
-      return
-    } finally {
-      checkingEditorialAccess.value = false
-    }
-  }
-  const christmas = loadChristmasPlaylist()
-  const overrides = refreshEditorial()
+function loadEditorialPlacements(editorial: ReturnType<typeof loadEditorial>) {
+  const overrides = refreshEditorial(props.publicEntry)
   const capture = editorialCapture('discover')
+  if (!editorialAccess.value && !capture) return
+  const christmas = loadChristmasPlaylist()
   if (capture) void Promise.all([editorial, christmas, overrides,
     capture.key.endsWith('.electronic') ? loadHouseRecommendations() : Promise.resolve(true)])
     .then(([failed, christmasReady, , houseReady]) => {
@@ -635,7 +620,7 @@ onMounted(() => {
   if (report) { void report(); return }
   initializeHeroRotation()
   readBrowseUrl()
-  void loadInvitedEditorial(loadEditorial())
+  loadEditorialPlacements(loadEditorial())
 })
 onActivated(() => { inactive = false; readBrowseUrl(); restartHeroRotation() })
 onDeactivated(() => { inactive = true; heroHovered.value = false; heroFocused.value = false; restartHeroRotation() })
@@ -662,12 +647,12 @@ onBeforeUnmount(() => {
             :aria-label="t('搜索歌曲、歌手或歌单')" @search="!search && query && submitSearch">
         </form>
       </div>
-      <nav v-if="!browseOpen && !waitingForEntry" class="discover-mobile-genres" :aria-label="t('浏览风格')">
+      <nav v-if="!browseOpen" class="discover-mobile-genres" :aria-label="t('浏览风格')">
         <a class="is-current" href="#discover-top" @click.prevent="returnToShelves">{{ t('全部') }}</a>
         <a v-for="section in discoverGenres" :key="section.id" :href="'#discover-' + section.id">{{ t(section.label) }}</a>
       </nav>
       <h1 id="discover-top" class="discover-page-heading">{{ discoverSeo[locale].heading }}</h1>
-      <section v-if="!browseOpen && (!waitingForEntry || isSummitSlide) && activeHero" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
+      <section v-if="!browseOpen && activeHero" class="discover-hero" :aria-label="t('广场推荐')" :aria-roledescription="t('轮播')"
         @mouseenter="heroHovered = true" @mouseleave="heroHovered = false" @focusin="heroFocused = true" @focusout="heroFocusOut">
         <div v-if="heroSlideCount > 1" class="discover-hero-preview discover-hero-preview-before">
           <picture>
@@ -722,7 +707,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="!waitingForEntry || browseOpen" class="discover-width discover-content">
+    <div class="discover-width discover-content">
       <section class="discover-main" :class="{ 'is-browsing': browseOpen }" :aria-label="t('音乐广场')">
         <section v-if="editorialAccess || showSummitPlaylist" id="discover-playlists" class="discover-playlists" aria-labelledby="discover-playlists-title">
           <header class="discover-section-heading">

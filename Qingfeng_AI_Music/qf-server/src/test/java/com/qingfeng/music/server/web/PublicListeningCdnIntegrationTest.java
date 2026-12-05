@@ -6,6 +6,7 @@ import com.aliyun.oss.model.*;
 import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.invite.LegacyInviteGateTestConfiguration;
 import java.io.*;
 import java.net.*;
 import java.net.http.*;
@@ -38,11 +39,11 @@ import static org.mockito.Mockito.*;
     "qingfeng.listening.guest-preview.enabled=true", "qingfeng.listening.prewarm.enabled=false",
     "qingfeng.cdn.enabled=true", "qingfeng.cdn.key-primary=local-fixture-key",
     "qingfeng.oss.bucket=", "qingfeng.media.storage=local",
-    "qingfeng.invite-gate.enabled=true", "qingfeng.invite-gate.codes=LISTENING-TEST",
+    "qingfeng.invite-gate.codes=LISTENING-TEST",
     "qingfeng.invite-gate.signing-key=test-only-signing-key-at-least-32-characters",
     "qingfeng.invite-gate.ip-attempts-per-minute=1000"})
 @ActiveProfiles("test")
-@Import(PublicListeningCdnIntegrationTest.Fixtures.class)
+@Import({PublicListeningCdnIntegrationTest.Fixtures.class, LegacyInviteGateTestConfiguration.class})
 class PublicListeningCdnIntegrationTest {
     static final String ASSET="11111111-1111-4111-8111-111111111111";
     static final String SAMPLE="/media/sample-love-v2-preview-128.mp3";

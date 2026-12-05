@@ -2,19 +2,22 @@ package com.qingfeng.music.server;
 
 import com.qingfeng.music.lyrics.playback.PlaybackLyrics;
 import com.qingfeng.music.server.hotsong.RecommendationSamples;
+import com.qingfeng.music.server.invite.LegacyInviteGateTestConfiguration;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Opt-in replay of real, read-only exported timelines into synthetic local identities/audio records. */
 @EnabledIfEnvironmentVariable(named="QF_LYRIC_DATASET_TEST",matches="true")
+@Import(LegacyInviteGateTestConfiguration.class)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"server.address=127.0.0.1",
         "spring.datasource.url=jdbc:h2:mem:lyrics_dataset;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.invite-gate.enabled=true","qingfeng.invite-gate.codes=LYRICS-LOCAL-TEST",
+        "qingfeng.invite-gate.codes=LYRICS-LOCAL-TEST",
         "qingfeng.invite-gate.signing-key=local-only-lyrics-signing-key-with-more-than-32-characters",
         "qingfeng.generation.enabled=true","qingfeng.lyrics.timing.enabled=true","qingfeng.usage.timing.daily-per-creator=2"})
 class LyricsExistingSongsLocalTest extends LyricsPreparationIntegrationTest {
