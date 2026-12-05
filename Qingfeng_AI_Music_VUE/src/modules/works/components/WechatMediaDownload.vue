@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { t } from '../../../shared/i18n/index'
+import { shareInternationalCard } from '../model/international-song-sharing'
+import { videoShareData } from '../model/song-share-video'
 
 const props = defineProps<{ url: string; filename: string; type: 'video/mp4' | 'audio/mp4'; label: string }>()
 const objectUrl = ref('')
 const preparing = ref(false)
 const failed = ref(false)
+const photoMode = props.type === 'video/mp4' && /iPhone/i.test(navigator.userAgent)
+const prepareForPhotos = photoMode && typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
+const photoFile = shallowRef<File>()
+const photoShareData = computed(() => videoShareData(photoFile.value, '', '', true))
+const photoMenuUnavailable = ref(false)
+const sharing = ref(false)
 let transfer: AbortController | undefined
 
 function reset() {
@@ -15,6 +23,9 @@ function reset() {
   objectUrl.value = ''
   preparing.value = false
   failed.value = false
+  photoFile.value = undefined
+  photoMenuUnavailable.value = false
+  sharing.value = false
 }
 
 async function prepare() {
@@ -36,7 +47,12 @@ async function prepare() {
       throw new Error('Invalid or incomplete media')
     }
     if (controller.signal.aborted) throw new Error('Media transfer aborted')
-    if (transfer === controller) objectUrl.value = URL.createObjectURL(new Blob([bytes], { type: props.type }))
+    if (transfer !== controller) return
+    const media = prepareForPhotos
+      ? new File([bytes], props.filename, { type: props.type })
+      : new Blob([bytes], { type: props.type })
+    objectUrl.value = URL.createObjectURL(media)
+    if (media instanceof File) photoFile.value = media
   } catch {
     if (transfer === controller) failed.value = true
   } finally {
@@ -45,16 +61,39 @@ async function prepare() {
   }
 }
 
-watch(() => props.url, reset, { flush: 'sync' })
+async function saveToPhotos() {
+  const data = photoShareData.value
+  if (!data || sharing.value || photoMenuUnavailable.value) return
+  const file = photoFile.value
+  sharing.value = true
+  const result = await shareInternationalCard(data)
+  if (file !== photoFile.value) return
+  photoMenuUnavailable.value = result === 'unavailable'
+  sharing.value = false
+}
+
+watch(() => props.url, () => {
+  reset()
+  if (prepareForPhotos) void prepare()
+}, { immediate: true, flush: 'sync' })
 onBeforeUnmount(reset)
 </script>
 
 <template>
   <div class="wechat-media-download">
-    <a v-if="objectUrl" :href="objectUrl" :download="filename">{{ t('{action}（文件已就绪）', { action: t(label) }) }}</a>
+    <button v-if="photoShareData && !photoMenuUnavailable" type="button" class="primary" :disabled="sharing" @click="saveToPhotos">
+      {{ t(label) }}
+    </button>
+    <a v-if="objectUrl" :href="objectUrl" :download="filename">
+      {{ photoMode ? t('下载视频到文件') : t('{action}（文件已就绪）', { action: t(label) }) }}
+    </a>
     <button v-else type="button" :disabled="preparing" @click="prepare">{{ t(label) }}</button>
     <p v-if="preparing" role="status">{{ t('正在准备下载文件…') }}</p>
     <p v-else-if="failed" role="status">{{ t('文件下载失败。请从微信右上角菜单在 Safari 打开此页后重试。') }}</p>
+    <p v-else-if="photoShareData && !photoMenuUnavailable">{{ t('在系统分享菜单里选择「存储视频」，即可存到相册。') }}</p>
+    <p v-else-if="objectUrl && photoMode" role="status">
+      {{ t('微信无法打开相册保存菜单。可以下载到「文件」，或从微信右上角菜单在 Safari 打开。') }}
+    </p>
     <p v-else-if="objectUrl" role="status">{{ t('文件已准备好。如果微信无法保存，请从右上角菜单在 Safari 打开此页。') }}</p>
   </div>
 </template>

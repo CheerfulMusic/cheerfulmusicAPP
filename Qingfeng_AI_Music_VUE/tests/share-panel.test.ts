@@ -970,7 +970,7 @@ describe('share panel system actions', () => {
     await flush()
     const composer = document.querySelector('#share-video-composer')!
     expect(button('Save video', composer)).toBeDefined()
-    expect(composer.querySelector('[role="status"]')?.textContent).toBe('Save the video and upload it in the destination app.')
+    expect(composer.querySelector(':scope > [role="status"]')?.textContent).toBe('Save the video and upload it in the destination app.')
   })
 
   it.each(['Instagram', 'YouTube'])('enables manual %s sharing when preparing the share file fails', async destination => {

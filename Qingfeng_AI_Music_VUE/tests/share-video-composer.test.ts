@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ShareVideoComposer from '../src/modules/works/components/ShareVideoComposer.vue'
+import WechatMediaDownload from '../src/modules/works/components/WechatMediaDownload.vue'
 
 const api = vi.hoisted(() => ({
   lyrics: vi.fn(), create: vi.fn(), status: vi.fn(), record: vi.fn(),
@@ -154,4 +155,53 @@ it.each(['empty', 'html', 'truncated', 'partial', 'expired'])('keeps a %s WeChat
   expect(createUrl).not.toHaveBeenCalled()
   expect(wrapper.text()).toContain('文件下载失败')
   expect(wrapper.text()).toContain('Safari')
+})
+
+it.each(['shared', 'denied', 'unsupported'])('offers iPhone Photos saving with a Files fallback when sharing is %s', async result => {
+  const share = result === 'denied'
+    ? vi.fn().mockRejectedValue(new DOMException('Permission denied', 'NotAllowedError'))
+    : vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', canShare: () => result !== 'unsupported', share })
+  const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, { headers: { 'content-type': 'video/mp4' } }))
+  vi.stubGlobal('fetch', fetch)
+  wrapper = mount(WechatMediaDownload, {
+    props: { type: 'video/mp4', url: '/clip/file?download=true', filename: 'Song-music-video.mp4', label: '保存视频' },
+  })
+
+  expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  await settle()
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(share).not.toHaveBeenCalled()
+
+  if (result !== 'unsupported') {
+    wrapper.get('button').element.click()
+    expect(share).toHaveBeenCalledExactlyOnceWith({
+      files: [expect.objectContaining({ name: 'Song-music-video.mp4', type: 'video/mp4', size: mediaHeader.byteLength })],
+    })
+    await settle()
+  } else {
+    expect(wrapper.find('button').exists()).toBe(false)
+  }
+
+  expect(wrapper.get('a[download]').text()).toBe('下载视频到文件')
+  expect(wrapper.get('a[download]').attributes('href')).toBe('blob:local-video')
+  if (result === 'shared') expect(wrapper.text()).toContain('在系统分享菜单里选择「存储视频」')
+  else expect(wrapper.text()).toContain('在 Safari 打开')
+})
+
+it('keeps iPhone WeChat preview audio on the Files flow', async () => {
+  const share = vi.fn()
+  vi.stubGlobal('navigator', { userAgent: 'iPhone MicroMessenger', canShare: () => true, share })
+  const fetch = vi.fn().mockResolvedValue(new Response(mediaHeader, { headers: { 'content-type': 'audio/mp4' } }))
+  vi.stubGlobal('fetch', fetch)
+  wrapper = mount(WechatMediaDownload, {
+    props: { type: 'audio/mp4', url: '/clip/file?audio=true&download=true', filename: 'Song-preview.m4a', label: '保存试听音频' },
+  })
+  await settle()
+  expect(fetch).not.toHaveBeenCalled()
+
+  await wrapper.get('button').trigger('click')
+  await settle()
+  expect(wrapper.get('a[download="Song-preview.m4a"]').attributes('href')).toBe('blob:local-video')
+  expect(share).not.toHaveBeenCalled()
 })
