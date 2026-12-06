@@ -38,7 +38,9 @@ class GenerationWorkerIntegrationTest {
     static class Time extends Clock {
         volatile Instant now=Instant.now().plusSeconds(10);
         public ZoneId getZone(){return ZoneOffset.UTC;} public Clock withZone(ZoneId z){return this;}
-        public Instant instant(){return now;} void advance(long seconds){now=now.plusSeconds(seconds);}
+        // The worker and TIMESTAMP(6) task columns both operate at microsecond precision.
+        public Instant instant(){return now.truncatedTo(ChronoUnit.MICROS);}
+        void advance(long seconds){now=now.plusSeconds(seconds);}
         void allowSubmission(Instant createdAt){var eligible=createdAt.plusSeconds(6);if(now.isBefore(eligible))now=eligible;}
     }
     static class Provider implements MusicProvider {
@@ -95,14 +97,11 @@ class GenerationWorkerIntegrationTest {
             assertFalse(repository.closeChecking(f.work(),f.id(),f.time().instant()));
             assertEquals(2,f.provider().queries.get());
             // The admin API can schedule exactly one new lookup, even if this lookup fails.
-            // Match the worker clock's microsecond precision when writing to TIMESTAMP(6).
-            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",
-                    f.time().instant().truncatedTo(ChronoUnit.MICROS),f.id());
+            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",f.time().instant(),f.id());
             f.provider().queryFailure=true;
             assertTrue(first.runOnce(phase)); assertFalse(second.runOnce(phase));
             f.time().advance(86400); assertFalse(second.runOnce(phase)); assertEquals(3,f.provider().queries.get());
-            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",
-                    f.time().instant().truncatedTo(ChronoUnit.MICROS),f.id());
+            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",f.time().instant(),f.id());
             var pool=Executors.newFixedThreadPool(2);
             try {
                 var one=pool.submit(()->first.runOnce(phase)); var two=pool.submit(()->second.runOnce(phase));
