@@ -7,19 +7,16 @@ import { logtoState } from '../identity/logto-state'
 import { maskedPhoneLabel } from '../identity/phone-label'
 import { showLoginDialog } from '../identity/login-dialog'
 import NavIcon from './NavIcon.vue'
-import { analyticsAccess } from '../../modules/analytics/api/analytics'
+import { useAnalyticsNavigationAccess } from '../../modules/analytics/model/navigation-access'
 
 const props = defineProps<{ navigationOpen?: boolean }>()
 const emit = defineEmits<{ opened: [] }>()
 const route = useRoute()
 const root = ref<HTMLElement>(), trigger = ref<HTMLButtonElement>(), panel = ref<HTMLElement>()
-const open = ref(false), error = ref(''), analyticsAllowed = ref(false)
+const open = ref(false), error = ref('')
+const analyticsAllowed = useAnalyticsNavigationAccess(open)
 const contactText = ref<HTMLElement>()
 const copyStatus = ref('')
-async function refreshAnalyticsAccess() {
-  try { analyticsAllowed.value = (await analyticsAccess()).allowed === true }
-  catch { analyticsAllowed.value = false }
-}
 const authenticated = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
 const accountPage = computed(() => route.name === 'identity' || route.name === 'account-orders')
 const contact = computed(() => logtoState.value.authenticated
@@ -79,8 +76,8 @@ async function signOut() {
 }
 watch(() => route.fullPath, () => { void close() })
 watch(() => props.navigationOpen, value => { if (value) void close() })
-watch(authenticated, value => { if (!value) { analyticsAllowed.value = false; void close() } else void refreshAnalyticsAccess() })
-onMounted(() => { document.addEventListener('pointerdown', outside); window.addEventListener('blur', windowBlur); if (authenticated.value) void refreshAnalyticsAccess() })
+watch(authenticated, value => { if (!value) void close() })
+onMounted(() => { document.addEventListener('pointerdown', outside); window.addEventListener('blur', windowBlur) })
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); window.removeEventListener('blur', windowBlur) })
 </script>
 <template>

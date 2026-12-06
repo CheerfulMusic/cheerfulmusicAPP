@@ -134,6 +134,13 @@ const trend = computed(() => buildTrend(summary.value?.daily ?? [], days.value))
 const totalSamples = computed(() => pages.value.reduce((sum, row) => sum + (row.samples || 0), 0))
 const recharge = computed(() => summary.value?.recharge)
 const recharges = computed(() => summary.value?.recharges ?? [])
+const rechargeAmount = computed(() => {
+  const amounts = recharge.value?.amountsByCurrency
+  if (!amounts) return number(recharge.value?.amount)
+  const formatted = Object.entries(amounts).sort(([first], [second]) => first.localeCompare(second))
+    .map(([currency, amount]) => amount.toLocaleString(locale.value, { style: 'currency', currency, currencyDisplay: 'code' }))
+  return formatted.join(' · ') || number(0)
+})
 const countries = computed(() => summary.value?.countries ?? [])
 const refreshLabel = computed(() => (updatedAt.value ? t('更新于 {time}', { time: timeOnly(updatedAt.value) }) : t('尚未更新')))
 
@@ -251,7 +258,7 @@ const detailRowsForUser = computed(() => userPages.value[pageUsersKey(days.value
           <AnalyticsKpiCard :label="t('平均访问时长')" :value="durationValue(totals?.avgDurationMs)" :hint="totalSamples ? t('基于 {count} 次有效停留', { count: number(totalSamples) }) : t('还没有有效停留样本')" icon="clock" tint="violet" />
           <AnalyticsKpiCard :label="t('累计停留时长')" :value="durationValue(totals?.totalDurationMs)" :hint="t('会话数 {sessions} · 有效停留 {samples} 次', { sessions: number(totals?.sessions), samples: number(totalSamples) })" icon="hourglass" tint="amber" />
           <AnalyticsKpiCard :label="t('创作次数')" :value="number(totals?.creations ?? summary?.creations)" :hint="t('周期内新增作品')" tint="coral" />
-          <AnalyticsKpiCard :label="t('充值总额')" :value="number(recharge?.amount)" :hint="t('已支付 {orders} 笔 · 未做汇率换算', { orders: number(recharge?.orders) })" tint="green" />
+          <AnalyticsKpiCard :label="t('充值总额')" :value="rechargeAmount" :hint="t('已支付 {orders} 笔 · 未做汇率换算', { orders: number(recharge?.orders) })" tint="green" />
           <AnalyticsKpiCard :label="t('已支付订单')" :value="number(recharge?.orders)" :hint="t('累计 {credits} 积分', { credits: number(recharge?.credits) })" tint="amber" />
         </div>
       </section>
@@ -317,7 +324,7 @@ const detailRowsForUser = computed(() => userPages.value[pageUsersKey(days.value
 
       <section class="block" aria-labelledby="sec-recharge">
         <div class="section-title"><h2 id="sec-recharge">{{ t('充值明细') }}</h2></div>
-        <p class="block-hint">{{ t('周期内全部充值订单（含待支付 / 失败），按时间倒序；「已支付」为实际成交。金额可能含多币种，合计值未做汇率换算（不同币种金额相加仅供参考）。') }}</p>
+        <p class="block-hint">{{ recharge?.amountsByCurrency ? t('包含积分充值和会员付款，按时间倒序。已支付金额按币种展示。') : t('周期内全部充值订单（含待支付 / 失败），按时间倒序；「已支付」为实际成交。金额可能含多币种，合计值未做汇率换算（不同币种金额相加仅供参考）。') }}</p>
         <div v-if="unavailable" class="analytics-unavailable" role="alert">
           <strong>{{ t('充值数据不可用') }}</strong>
           <span>{{ t('查询失败时不会显示成没有充值。') }}</span>

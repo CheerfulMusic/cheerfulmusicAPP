@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -324,26 +325,43 @@ public class AnalyticsViewController {
             body.put("creations", template.query(
                     "SELECT COUNT(*) c FROM music_work WHERE created_at >= ?",
                     (rs, n) -> rs.getLong("c"), since).stream().findFirst().orElse(0L));
-            // 充值汇总：只统计已支付（PAID）订单；金额按 DECIMAL 取出后转 double 入 JSON。
-            body.put("recharge", template.query(
-                    "SELECT COUNT(*) orders, COALESCE(SUM(amount),0) amount, COALESCE(SUM(credits),0) credits "
-                            + "FROM payment_order WHERE status='PAID' AND created_at >= ?",
+            String rechargeSource = AnalyticsRechargeQueries.source(template);
+            var recharge = new LinkedHashMap<String, Object>();
+            var amountsByCurrency = new LinkedHashMap<String, BigDecimal>();
+            long paidOrders = 0;
+            long purchasedCredits = 0;
+            BigDecimal legacyTotal = BigDecimal.ZERO;
+            for (var currency : template.query(
+                    "SELECT currency, COUNT(*) orders, COALESCE(SUM(amount),0) amount, COALESCE(SUM(credits),0) credits "
+                            + "FROM " + rechargeSource + " r WHERE status='PAID' AND created_at >= ? GROUP BY currency",
                     (rs, n) -> {
                         var row = new LinkedHashMap<String, Object>();
+                        row.put("currency", rs.getString("currency"));
                         row.put("orders", rs.getLong("orders"));
-                        row.put("amount", rs.getDouble("amount"));
+                        row.put("amount", rs.getBigDecimal("amount"));
                         row.put("credits", rs.getLong("credits"));
                         return row;
-                    }, since).stream().findFirst().orElseGet(LinkedHashMap::new));
+                    }, since)) {
+                BigDecimal amount = (BigDecimal) currency.get("amount");
+                amountsByCurrency.put((String) currency.get("currency"), amount);
+                paidOrders += (long) currency.get("orders");
+                purchasedCredits += (long) currency.get("credits");
+                legacyTotal = legacyTotal.add(amount);
+            }
+            recharge.put("orders", paidOrders);
+            recharge.put("credits", purchasedCredits);
+            recharge.put("amount", legacyTotal.doubleValue());
+            recharge.put("amountsByCurrency", amountsByCurrency);
+            body.put("recharge", recharge);
             // 充值明细：周期内全部订单（含未支付/失败），关联身份表给出账号信息，按时间倒序。
             body.put("recharges", template.query(
-                    "SELECT " + (fullLists ? "p.id, " : "") + "p.creator_id, p.package_id, p.amount, p.currency, p.credits, p.status, p.created_at, "
+                    "SELECT " + (fullLists ? "p.id, " : "") + "p.creator_id, p.package_id, p.amount, p.currency, p.credits, p.status, p.created_at,p.source, "
                             + "(SELECT s.country FROM site_event s WHERE s.creator_id=p.creator_id AND s.created_at<=p.created_at "
                             + "AND s.country IS NOT NULL AND s.country<>'' ORDER BY s.created_at DESC, s.id DESC LIMIT 1) visit_country, "
                             + "COALESCE(g.email, o.email) email, COALESCE(g.display_name, o.display_name, a.display_name) name, o.phone_masked, "
                             + "CASE WHEN g.creator_id IS NOT NULL THEN 'GOOGLE' WHEN o.email IS NOT NULL AND o.email <> '' THEN 'OIDC_EMAIL' "
                             + "WHEN o.creator_id IS NOT NULL THEN 'OIDC_PHONE' WHEN a.creator_id IS NOT NULL THEN 'AUTHING' ELSE 'GUEST' END account_type "
-                            + "FROM payment_order p LEFT JOIN creator_google_identity g ON g.creator_id=p.creator_id "
+                            + "FROM " + rechargeSource + " p LEFT JOIN creator_google_identity g ON g.creator_id=p.creator_id "
                             + "LEFT JOIN creator_oidc_identity o ON o.creator_id=p.creator_id "
                             + "LEFT JOIN creator_authing_identity a ON a.creator_id=p.creator_id "
                             + "WHERE p.created_at >= ? ORDER BY p.created_at DESC" + (fullLists ? ", p.id DESC" : "") + listLimit,
@@ -359,6 +377,7 @@ public class AnalyticsViewController {
                         row.put("countryCode", visitCountry == null ? "" : AnalyticsDetailService.countryCode(visitCountry));
                         if (fullLists) row.put("orderId", rs.getString("id"));
                         row.put("packageId", rs.getString("package_id"));
+                        row.put("source", rs.getString("source"));
                         row.put("amount", rs.getDouble("amount"));
                         row.put("currency", rs.getString("currency"));
                         row.put("credits", rs.getLong("credits"));

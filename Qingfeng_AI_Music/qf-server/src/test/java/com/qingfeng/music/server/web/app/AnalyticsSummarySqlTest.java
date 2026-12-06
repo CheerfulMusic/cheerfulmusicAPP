@@ -48,6 +48,73 @@ class AnalyticsSummarySqlTest {
             statement.execute("INSERT INTO creator_google_identity VALUES ('creator-1','jiang@example.com','Jiang')");
             statement.execute("INSERT INTO music_work VALUES ('w1','creator-1','r','o','s','m','style','Title',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
             statement.execute("INSERT INTO payment_order VALUES ('o1','creator-1','starter-CNY',99.00,'CNY',1000,NULL,'PAID',CURRENT_TIMESTAMP)");
+            statement.execute("""
+                    CREATE TABLE membership_period (
+                      invoice_ref VARCHAR(120), owner_id VARCHAR(36), subscription_ref VARCHAR(120), plan_code VARCHAR(40),
+                      price_minor BIGINT, currency VARCHAR(3), monthly_credits BIGINT, starts_at TIMESTAMP(6))
+                    """);
+            statement.execute("""
+                    INSERT INTO membership_period VALUES
+                      ('acct_example:live:in_paid','creator-1','acct_example:live:sub_one','basic',990,'USD',100,CURRENT_TIMESTAMP),
+                      ('paypal:merchant:live:sale_paid','creator-1','paypal:merchant:live:sub_two','plus',1990,'USD',200,CURRENT_TIMESTAMP),
+                      ('wechat:acct_example:live:already_ordered','creator-1','wechat:acct_example:live:sub','basic',9900,'CNY',1000,CURRENT_TIMESTAMP),
+                      ('acct_example:sandbox:in_test','creator-1','acct_example:sandbox:sub_test','basic',990,'USD',100,CURRENT_TIMESTAMP)
+                    """);
+            statement.execute("""
+                    CREATE TABLE stripe_membership_payment (
+                      invoice_ref VARCHAR(120),owner_id VARCHAR(36),unfunded BOOLEAN,review_required BOOLEAN,refund_minor BIGINT)
+                    """);
+            statement.execute("INSERT INTO stripe_membership_payment VALUES ('acct_example:live:in_paid','creator-1',FALSE,FALSE,0)");
+            statement.execute("""
+                    CREATE TABLE paypal_membership_payment (
+                      invoice_ref VARCHAR(120),owner_id VARCHAR(36),unfunded BOOLEAN,paid_at TIMESTAMP(6),
+                      merchant VARCHAR(80),environment VARCHAR(16),transaction_id VARCHAR(128))
+                    """);
+            statement.execute("""
+                    INSERT INTO paypal_membership_payment VALUES
+                      ('paypal:merchant:live:sale_paid','creator-1',FALSE,CURRENT_TIMESTAMP,'merchant','live','sale_paid')
+                    """);
+            statement.execute("""
+                    CREATE TABLE stripe_membership_invoice (
+                      invoice_id VARCHAR(120),owner_id VARCHAR(36),merchant VARCHAR(80),environment VARCHAR(16),subscription_id VARCHAR(128),
+                      plan_code VARCHAR(40),amount_minor BIGINT,currency VARCHAR(3),monthly_credits BIGINT,state VARCHAR(32),
+                      provider_created_at TIMESTAMP(6))
+                    """);
+            statement.execute("""
+                    INSERT INTO stripe_membership_invoice VALUES
+                      ('in_paid','creator-1','acct_example','live','sub_one','basic',990,'USD',100,'PROCESSING',CURRENT_TIMESTAMP),
+                      ('in_pending','creator-1','acct_example','live','sub_pending','basic',990,'USD',100,'PROCESSING',CURRENT_TIMESTAMP),
+                      ('in_upgrade','creator-1','acct_example','live','sub_one','plus',1000,'USD',200,'PROCESSING',CURRENT_TIMESTAMP)
+                    """);
+            statement.execute("""
+                    CREATE TABLE stripe_membership_upgrade (
+                      id VARCHAR(36), owner_id VARCHAR(36), merchant VARCHAR(80), environment VARCHAR(16), invoice_id VARCHAR(128),
+                      to_plan VARCHAR(40), from_minor BIGINT, to_minor BIGINT, total_minor BIGINT, from_credits BIGINT,
+                      to_credits BIGINT, review_required BOOLEAN, unfunded BOOLEAN, state VARCHAR(32), created_at TIMESTAMP(6))
+                    """);
+            statement.execute("""
+                    INSERT INTO stripe_membership_upgrade VALUES
+                      ('upgrade','creator-1','acct_example','live','in_upgrade','plus',990,1990,1000,100,200,FALSE,FALSE,'PAID',CURRENT_TIMESTAMP)
+                    """);
+            statement.execute("""
+                    CREATE TABLE paypal_membership_checkout (
+                      id VARCHAR(36),owner_id VARCHAR(36),merchant VARCHAR(80),environment VARCHAR(16),subscription_id VARCHAR(128),
+                      plan_code VARCHAR(40),price_minor BIGINT,monthly_credits BIGINT,state VARCHAR(32),created_at TIMESTAMP(6))
+                    """);
+            statement.execute("""
+                    INSERT INTO paypal_membership_checkout VALUES
+                      ('paypal-paid','creator-1','merchant','live','sub_two','plus',1990,200,'ACTIVE',CURRENT_TIMESTAMP),
+                      ('paypal-cancel','creator-1','merchant','live','sub_cancel','plus',1990,200,'CANCELLED',CURRENT_TIMESTAMP)
+                    """);
+            statement.execute("""
+                    CREATE TABLE paypal_checkout_refund (
+                      transaction_id VARCHAR(32),attempt_id VARCHAR(36),owner_id VARCHAR(36),merchant VARCHAR(80),
+                      environment VARCHAR(16),amount_minor BIGINT,state VARCHAR(32),paid_at TIMESTAMP(6))
+                    """);
+            statement.execute("""
+                    INSERT INTO paypal_checkout_refund VALUES
+                      ('refund_sale','paypal-cancel','creator-1','merchant','live',1990,'REFUNDED',CURRENT_TIMESTAMP)
+                    """);
         }
 
         var identity = mock(IdentityApi.class);
@@ -64,6 +131,17 @@ class AnalyticsSummarySqlTest {
         assertNotNull(body);
         assertEquals(true, body.get("allowed"));
         assertFalse(body.containsKey("error"), "四条统计 SQL 必须全部在真实数据库上执行成功");
+        var recharge = (Map<String, Object>) body.get("recharge");
+        assertEquals(4L, recharge.get("orders"));
+        var byCurrency = (Map<String, java.math.BigDecimal>) recharge.get("amountsByCurrency");
+        assertEquals(2, byCurrency.size());
+        assertEquals(0, new java.math.BigDecimal("99.00").compareTo(byCurrency.get("CNY")));
+        assertEquals(0, new java.math.BigDecimal("39.80").compareTo(byCurrency.get("USD")));
+        var recharges = (List<Map<String, Object>>) body.get("recharges");
+        assertEquals(6, recharges.size(), "原订单、两笔会员实付、升级、待核验发票、已退款订单各展示一次");
+        assertEquals(1L, recharges.stream().filter(row -> "PROCESSING".equals(row.get("status"))).count());
+        assertEquals(1L, recharges.stream().filter(row -> "REFUNDED".equals(row.get("status"))).count());
+        assertTrue(recharges.stream().anyMatch(row -> "PAYPAL_MEMBERSHIP".equals(row.get("source"))));
         assertEquals(5L, ((Map<String, Object>) body.get("totals")).get("pv"));
         assertEquals(2L, ((Map<String, Object>) body.get("totals")).get("pageviews"), "真实 PV 只数 pageview，不把离开事件算进去");
         assertEquals(3L, ((Map<String, Object>) body.get("totals")).get("uv"));

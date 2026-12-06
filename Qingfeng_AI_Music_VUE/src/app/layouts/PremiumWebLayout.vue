@@ -18,10 +18,12 @@ import { logtoState, refreshLogtoState } from '../../shared/identity/logto-state
 import { creditBalance, refreshCreditBalance } from '../../shared/identity/credit-balance'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { distributionPublicEntry } from '../../modules/distribution/api'
+import { useAnalyticsNavigationAccess } from '../../modules/analytics/model/navigation-access'
 
 const route = useRoute(), player = usePlayer()
 const screen = window.matchMedia('(max-width: 1200px)')
 const mobile = ref(screen.matches), menuOpen = ref(false)
+const analyticsAllowed = useAnalyticsNavigationAccess(menuOpen)
 const compactScreen = window.matchMedia('(max-width:760px)')
 const compactHeader = ref(compactScreen.matches)
 const menuButton = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
@@ -215,6 +217,7 @@ onBeforeUnmount(() => {
           <template v-if="authenticated">
             <RouterLink to="/account" :class="{'is-active':route.name==='identity'}"><NavIcon name="account-settings"/>{{ t('账号管理') }}</RouterLink>
             <RouterLink to="/account/orders" :class="{'is-active':route.name==='account-orders'}"><NavIcon name="orders"/>{{ t('我的订单') }}</RouterLink>
+            <RouterLink v-if="analyticsAllowed" to="/analytics" :aria-current="route.name==='analytics' ? 'page' : undefined"><NavIcon name="dashboard"/>{{ t('数据看板') }}</RouterLink>
           </template>
           <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; menuButton?.focus(); showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
         </nav>

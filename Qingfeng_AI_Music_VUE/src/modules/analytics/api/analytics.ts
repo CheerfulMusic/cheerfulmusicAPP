@@ -14,9 +14,10 @@ export type AnalyticsUserSort = 'active' | 'latest'
 export interface AnalyticsRechargeRow {
   creatorId: string; accountType: string; name: string | null; email: string | null; phoneMasked: string | null
   orderId?: string; packageId: string; amount: number; currency: string; credits: number; status: string; createdAt: string
+  source?: 'ORDER' | 'STRIPE_MEMBERSHIP' | 'PAYPAL_MEMBERSHIP'
   country?: string | null; countryCode?: string | null
 }
-export interface AnalyticsRecharge { orders: number; amount: number; credits: number }
+export interface AnalyticsRecharge { orders: number; amount: number; credits: number; amountsByCurrency?: Record<string, number> }
 export interface AnalyticsCountryRow { country: string; countryCode?: string; visitors: number; hits: number }
 export interface AnalyticsSummary {
   allowed: boolean; days?: number; totals?: AnalyticsTotals; daily?: AnalyticsDaily[]
