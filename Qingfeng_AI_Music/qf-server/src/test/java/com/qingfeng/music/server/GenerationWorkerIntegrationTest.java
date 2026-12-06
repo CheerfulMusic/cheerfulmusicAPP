@@ -14,6 +14,7 @@ import com.qingfeng.music.infrastructure.persistence.generation.*;
 import java.io.*;
 import java.nio.*;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.List;
 import java.util.concurrent.*;
@@ -94,11 +95,14 @@ class GenerationWorkerIntegrationTest {
             assertFalse(repository.closeChecking(f.work(),f.id(),f.time().instant()));
             assertEquals(2,f.provider().queries.get());
             // The admin API can schedule exactly one new lookup, even if this lookup fails.
-            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",f.time().instant(),f.id());
+            // Match the worker clock's microsecond precision when writing to TIMESTAMP(6).
+            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",
+                    f.time().instant().truncatedTo(ChronoUnit.MICROS),f.id());
             f.provider().queryFailure=true;
             assertTrue(first.runOnce(phase)); assertFalse(second.runOnce(phase));
             f.time().advance(86400); assertFalse(second.runOnce(phase)); assertEquals(3,f.provider().queries.get());
-            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",f.time().instant(),f.id());
+            jdbc.update("UPDATE generation_task SET last_error_code='MANUAL_QUERY_REQUESTED',next_attempt_at=? WHERE id=?",
+                    f.time().instant().truncatedTo(ChronoUnit.MICROS),f.id());
             var pool=Executors.newFixedThreadPool(2);
             try {
                 var one=pool.submit(()->first.runOnce(phase)); var two=pool.submit(()->second.runOnce(phase));
