@@ -14,6 +14,7 @@ import com.qingfeng.music.infrastructure.persistence.generation.*;
 import java.io.*;
 import java.nio.*;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.List;
 import java.util.concurrent.*;
@@ -37,7 +38,9 @@ class GenerationWorkerIntegrationTest {
     static class Time extends Clock {
         volatile Instant now=Instant.now().plusSeconds(10);
         public ZoneId getZone(){return ZoneOffset.UTC;} public Clock withZone(ZoneId z){return this;}
-        public Instant instant(){return now;} void advance(long seconds){now=now.plusSeconds(seconds);}
+        // The worker and TIMESTAMP(6) task columns both operate at microsecond precision.
+        public Instant instant(){return now.truncatedTo(ChronoUnit.MICROS);}
+        void advance(long seconds){now=now.plusSeconds(seconds);}
         void allowSubmission(Instant createdAt){var eligible=createdAt.plusSeconds(6);if(now.isBefore(eligible))now=eligible;}
     }
     static class Provider implements MusicProvider {

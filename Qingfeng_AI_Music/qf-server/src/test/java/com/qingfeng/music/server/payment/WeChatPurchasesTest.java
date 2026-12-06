@@ -7,6 +7,8 @@ import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -329,7 +331,9 @@ class WeChatPurchasesTest {
         if("succeeded".equals(state))intent.set("latest_charge",nativePayment(intent.path("id").asString(),0).path("latest_charge"));
         return intent;
     }
-    @Test void nativeQrReusesTheOriginalIntentAndOnlyGrantsOnVerifiedPayment() {
+    @ParameterizedTest
+    @ValueSource(strings = {"ch_", "py_"})
+    void nativeQrReusesTheOriginalIntentAndOnlyGrantsOnVerifiedPayment(String chargePrefix) {
         var service=qrService();var q=quote("MONTH","basic",null,null);String id=(String)q.get("quoteId");
         when(gateway.createRechargeWeChatQr(eq(id),anyMap())).thenAnswer(c->{
             var intent=qrIntent(id,"requires_action");when(gateway.retrievePaymentIntent(intent.path("id").asString())).thenReturn(intent);return intent;
@@ -337,7 +341,10 @@ class WeChatPurchasesTest {
         var first=service.createWeChat(a,id);assertTrue(first.containsKey("wechatQrData"));assertFalse(first.containsKey("checkoutUrl"));
         var second=service.resume(a,id);assertEquals(first.get("wechatQrData"),second.get("wechatQrData"));assertEquals(0,ledger.balance("a"));
         verify(gateway,times(1)).createRechargeWeChatQr(eq(id),anyMap());verify(gateway,never()).frozenCheckout(anyString(),anyString(),anyMap());
-        var paid=qrIntent(id,"succeeded");when(gateway.retrievePaymentIntent(paid.path("id").asString())).thenReturn(paid);
+        var paid=qrIntent(id,"succeeded");
+        var charge=(ObjectNode)paid.path("latest_charge");
+        charge.put("id",chargePrefix+charge.path("id").asString().substring(3));
+        when(gateway.retrievePaymentIntent(paid.path("id").asString())).thenReturn(paid);
         assertEquals("PAID",service.order(a,id).get("status"));assertEquals(100,ledger.balance("a"));
         service.order(a,id);assertEquals(100,ledger.balance("a"));
     }

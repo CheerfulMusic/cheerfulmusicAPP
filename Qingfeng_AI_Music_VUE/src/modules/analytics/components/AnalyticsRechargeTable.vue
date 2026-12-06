@@ -17,6 +17,8 @@ const statusClass = (status: string) =>
 const statuses: Record<string, string> = {
   PAID: '已支付', PENDING: '待支付', CANCELLED: '已取消', FAILED: '失败',
   REFUNDED: '已退款', DISPUTED: '争议中', CREATED: '已创建', EXPIRED: '已过期',
+  PROCESSING: '处理中', REVIEW: '待核对', PARTIAL_REFUND: '部分退款', CLOSED: '已关闭',
+  APPROVAL_PENDING: '待用户授权', REFUND_PENDING: '退款处理中',
 }
 const statusLabel = (status: string) => t(Object.hasOwn(statuses, status) ? statuses[status]! : '其他状态')
 const currencyLabel = (currency: string) => /^[A-Z]{3}$/.test(currency)
@@ -91,7 +93,11 @@ const { page, displayed } = useAnalyticsPagination(visible)
             <td class="col-type">
               <span class="type-badge" :class="{ guest: isGuest(row.accountType) }">{{ accountTypeLabel(row.accountType) }}</span>
             </td>
-            <td class="col-pkg">{{ Number.isFinite(row.credits) ? t('{credits} 积分套餐', { credits: row.credits.toLocaleString(locale) }) : '—' }}</td>
+            <td class="col-pkg">
+              <template v-if="row.source === 'STRIPE_MEMBERSHIP'">{{ t('Stripe 会员付款') }}</template>
+              <template v-else-if="row.source === 'PAYPAL_MEMBERSHIP'">{{ t('PayPal 会员付款') }}</template>
+              <template v-else>{{ Number.isFinite(row.credits) ? t('{credits} 积分套餐', { credits: row.credits.toLocaleString(locale) }) : '—' }}</template>
+            </td>
             <td class="col-amount">{{ amount(row) }} <small>{{ currencyLabel(row.currency) }}</small></td>
             <td class="col-credits">{{ Number.isFinite(row.credits) ? row.credits.toLocaleString(locale) : '—' }}</td>
             <td class="col-status"><span class="status-badge" :class="statusClass(row.status)">{{ statusLabel(row.status) }}</span></td>

@@ -15,6 +15,17 @@ describe('数据看板响应契约', () => {
     expect(validResponse('app/analytics/summary', 'GET', summary)).toBe(true)
   })
 
+  it('validates per-currency recharge totals while retaining older summary responses', () => {
+    const recharge = { orders: 2, amount: 12, credits: 100 }
+    expect(validResponse('app/analytics/summary', 'GET', { ...summary, recharge })).toBe(true)
+    expect(validResponse('app/analytics/summary', 'GET', {
+      ...summary, recharge: { ...recharge, amountsByCurrency: { USD: 2, CNY: 10 } },
+    })).toBe(true)
+    expect(validResponse('app/analytics/summary', 'GET', {
+      ...summary, recharge: { ...recharge, amountsByCurrency: { USD: '2' } },
+    })).toBe(false)
+  })
+
   it('QUERY_FAILED 必须只带 error；夹带半份指标仍判非法，避免把不确定数据渲染成 0', () => {
     expect(validResponse('app/analytics/summary', 'GET', { allowed: true, days: 30, error: 'QUERY_FAILED' })).toBe(true)
     expect(validResponse('app/analytics/summary', 'GET', { allowed: true, days: 30, totals, error: 'QUERY_FAILED' })).toBe(false)
@@ -29,8 +40,9 @@ describe('数据看板响应契约', () => {
     expect(validResponse('app/analytics/summary', 'GET', { ...summary, users: [{ ...user, pv: 'many' }] })).toBe(false)
   })
 
-  it('access 明确拒绝时不带 viewer 也合法', () => {
+  it('access 可以不返回拒绝账号的展示名，也允许已授权账号的展示名为空', () => {
     expect(validResponse('app/analytics/access', 'GET', { allowed: false })).toBe(true)
-    expect(validResponse('app/analytics/access', 'GET', { allowed: true, viewer: '' })).toBe(false)
+    expect(validResponse('app/analytics/access', 'GET', { allowed: true, viewer: '' })).toBe(true)
+    expect(validResponse('app/analytics/access', 'GET', { allowed: true })).toBe(false)
   })
 })

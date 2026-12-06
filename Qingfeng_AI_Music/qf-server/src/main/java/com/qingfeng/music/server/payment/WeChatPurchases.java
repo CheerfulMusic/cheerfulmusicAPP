@@ -262,7 +262,8 @@ final class WeChatPurchases {
             && intent.path("amount_received").asLong(-1)==amount && intent.path("livemode").isBoolean()
             && intent.path("livemode").asBoolean()==gateway.isLive(),"微信原始付款凭据不匹配");
         var charge=intent.path("latest_charge");String chargeId=id(charge);
-        require(chargeId.matches("ch_[A-Za-z0-9_]{1,125}"),"原始交易缺失");
+        // Stripe can return a py_ Charge for a WeChat Pay PaymentIntent.
+        require(chargeId.matches("(?:ch|py)_[A-Za-z0-9_]{1,125}"),"原始交易缺失");
         if(charge.isString())charge=gateway.retrieveCharge(chargeId);
         require(chargeId.equals(id(charge)) && "charge".equals(charge.path("object").asString())
             && intentId.equals(id(charge.path("payment_intent"))) && "succeeded".equals(charge.path("status").asString())
