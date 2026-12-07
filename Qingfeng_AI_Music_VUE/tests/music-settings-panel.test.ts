@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { confirmCreation } from '../src/shared/creation/confirmation'
 import { ApiError, currentCreatorId } from '../src/shared/http/api-client'
 import { recoveryKey, writeRecovery } from '../src/shared/drafts/recovery'
 import type { Work } from '../src/modules/studio'
@@ -37,6 +38,7 @@ vi.mock('../src/modules/works/api/detail', () => ({
   getLyricsRequest: api.requestState,
   getRevision: api.revisionById,
 }))
+vi.mock('../src/shared/creation/confirmation',()=>({confirmCreation:vi.fn(async()=>true)}))
 vi.mock('../src/shared/http/system', () => ({ getSystemInfo: api.system }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ replace: api.replaceRoute }) }))
 
@@ -402,7 +404,7 @@ it.each(['unknown', 'pending', 'late result'])('checks an uncertain partial rewr
 })
 
 it('sends the live draft for a full rewrite and keeps it when a response only changes punctuation', async () => {
-  vi.stubGlobal('confirm', vi.fn(() => true))
+  vi.mocked(confirmCreation).mockResolvedValue(true)
   const panel = mount(LyricsPanel, { props: { work } })
   try {
     await flushPromises()
@@ -455,7 +457,7 @@ it('uses the saved revision language for polishing and regeneration after a diff
 })
 
 it('recovers a full rewrite after timeout without resubmitting or discarding the submitted draft', async () => {
-  vi.stubGlobal('confirm', vi.fn(() => true))
+  vi.mocked(confirmCreation).mockResolvedValue(true)
   const panel = mount(LyricsPanel, { props: { work } })
   try {
     await flushPromises()
@@ -499,7 +501,7 @@ it('ignores a late suggestion when the lyric draft changes during rewriting', as
 })
 
 it.each([false, true])('checks the timed-out rewrite before retry (late revision: %s)', async late => {
-  vi.stubGlobal('confirm', vi.fn(() => true))
+  vi.mocked(confirmCreation).mockResolvedValue(true)
   const panel = mount(LyricsPanel, { props: { work } })
   try {
     await flushPromises()

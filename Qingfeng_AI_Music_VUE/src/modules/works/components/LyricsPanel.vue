@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmCreation } from '../../../shared/creation/confirmation'
 import { selectedLyricLanguage } from '../../../shared/i18n/lyric-language'
 import { lyricFailureMessage, lyricNewRequestConfirmation, lyricOutcomeUnknownMessage } from '../model/lyric-recovery'
 import CreditCostHint from '../../../shared/credits/CreditCostHint.vue'
@@ -317,14 +318,16 @@ async function compose(rewrite=false,startNew=false){
   if(retryReleased.value&&!startNew){await refreshRequest();return}
   const attempt=requestKey.value?pendingFullRewrite.value:rewrite&&editorText.value.trim()?{source:editorText.value,title:draftValue().title,baseId:active.value?.id}:undefined
   if(rewrite&&!attempt)return
-  if(dirty.value&&!window.confirm(t('生成新歌词后将显示新版本，当前未保存的修改会被替换，是否继续？')))return
   retryFullRewrite=!!attempt
   composing.value=true;error.value='';notice.value='';errorKind.value='compose';creditShort.value=false
   try{
+    if(dirty.value&&!(await confirmCreation({title:t('确认生成歌词'),message:t('生成新歌词后将显示新版本，当前未保存的修改会被替换，是否继续？'),confirmLabel:t('继续生成歌词')})))return
+    if(!alive)return
     if(retryReleased.value){
       await recoverRequest()
       if(!alive||!retryReleased.value)return
-      if(!window.confirm(t(lyricNewRequestConfirmation)))return
+      if(!(await confirmCreation({title:t('确认生成歌词'),message:t(lyricNewRequestConfirmation),confirmLabel:t('继续生成歌词')})))return
+      if(!alive)return
       // Keep the old key until the new request has passed the price check.
       error.value='';notice.value=''
       await refreshCredits()

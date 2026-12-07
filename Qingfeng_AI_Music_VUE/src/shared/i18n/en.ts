@@ -1,5 +1,17 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '确认生成音乐': 'Confirm music generation',
+  '确认生成歌词': 'Confirm lyrics generation',
+  '确认创作': 'Confirm creation',
+  '本次免费，确认后开始创作。': 'This creation is free. Confirm to get started.',
+  '确认后将按以下费用开始创作。': 'Confirm the costs below to start creating.',
+  '开始生成音乐': 'Generate music',
+  '开始生成歌词': 'Generate lyrics',
+  '继续生成歌词': 'Continue with lyrics',
+  '本次合计': 'Total',
+  '暂不生成': 'Not now',
+  '请先处理当前创作确认。': 'Please finish the current creation confirmation first.',
+  '创作确认已中断，请返回作品后重新确认。': 'Confirmation was interrupted. Return to your song and confirm again.',
   '充值': 'Top up',
   '我的积分': 'My credits',
   '界面语言': 'Language',

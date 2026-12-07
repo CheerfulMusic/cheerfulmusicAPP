@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmCreation } from '../../../shared/creation/confirmation'
 import CreationActionBar from '../components/CreationActionBar.vue'
 import LyricLanguagePicker from '../components/LyricLanguagePicker.vue'
 import LyricsTemplatePicker from '../../works/components/LyricsTemplatePicker.vue'
@@ -229,7 +230,8 @@ async function submit(startNew = false) {
     if (outcomeUnknown.value) {
       await checkOriginal()
       if (!alive || needsCheck.value || !draft || !outcomeUnknown.value) return
-      if (!window.confirm(t(lyricNewRequestConfirmation))) return
+      if (!(await confirmCreation({title:t('确认生成歌词'),message:t(lyricNewRequestConfirmation),confirmLabel:t('继续生成歌词')}))) return
+      if (!alive || currentCreatorId() !== owner) return
     }
     if (draftWorkId.value) await refreshCredits()
     const gate = await guardCredits(() => credits.value, refreshCredits)
