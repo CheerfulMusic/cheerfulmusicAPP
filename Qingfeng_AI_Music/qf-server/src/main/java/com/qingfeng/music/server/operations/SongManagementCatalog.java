@@ -36,9 +36,16 @@ final class SongManagementCatalog {
     private final CoverFileStore coverFiles;
     private final PlaybackLyricsRepository timelines;
     private final RecommendationOssRedirect samples;
+    private final boolean mysql;
     SongManagementCatalog(JdbcTemplate db,MediaApi media,MediaFileStore files,CoverApi covers,
                           CoverFileStore coverFiles,PlaybackLyricsRepository timelines,RecommendationOssRedirect samples) {
         this.db=db;this.media=media;this.files=files;this.covers=covers;this.coverFiles=coverFiles;this.timelines=timelines;this.samples=samples;
+        try(var connection=Objects.requireNonNull(db.getDataSource()).getConnection()) {
+            mysql="MySQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName());
+        } catch(java.sql.SQLException error) {throw new IllegalStateException("Cannot identify song catalog database",error);}
+    }
+    private String textProjection(String expression) {
+        return mysql?"CONVERT("+expression+" USING utf8mb4) COLLATE utf8mb4_unicode_ci":expression;
     }
     static String base(Source source,String id){return "/api/admin/songs/"+source+"/"+id;}
     private static String title(String text){return text==null||text.isBlank()?"未命名歌曲":text;}
@@ -52,15 +59,16 @@ final class SongManagementCatalog {
         if(!status.isBlank()&&!Set.of("PUBLIC","PRIVATE","DELETED").contains(status))throw bad("歌曲状态无效");
         var args=new ArrayList<Object>();
         var union=new StringBuilder("""
-            SELECT 'WORK' source,w.id,w.title,COALESCE(p.stage_name,'') artist,w.owner_id,
-              CASE WHEN w.deleted_at IS NOT NULL THEN 'DELETED'
-                WHEN EXISTS(SELECT 1 FROM artist_song_release r WHERE r.work_id=w.id AND r.show_on_profile=TRUE) THEN 'PUBLIC' ELSE 'PRIVATE' END song_status,
+            SELECT %s source,%s id,%s title,%s artist,%s owner_id,
+              %s song_status,
               (SELECT COUNT(*) FROM media_asset m WHERE m.work_id=w.id) recordings,w.created_at,
               (SELECT MAX(m.duration_s) FROM media_asset m WHERE m.work_id=w.id) duration_s
             FROM music_work w LEFT JOIN artist_profile p ON p.creator_id=w.owner_id
             UNION ALL
             SELECT 'UPLOAD',u.id,u.title,u.artist,NULL,'PRIVATE',1,u.uploaded_at,NULL FROM ops_uploaded_track u
-            """);
+            """.formatted(textProjection("'WORK'"),textProjection("w.id"),textProjection("w.title"),
+                textProjection("COALESCE(p.stage_name,'')"),textProjection("w.owner_id"),
+                textProjection("CASE WHEN w.deleted_at IS NOT NULL THEN 'DELETED' WHEN EXISTS(SELECT 1 FROM artist_song_release r WHERE r.work_id=w.id AND r.show_on_profile=TRUE) THEN 'PUBLIC' ELSE 'PRIVATE' END")));
         for(var sample:OperationsCatalog.metricSamples()) {
             union.append(" UNION ALL SELECT 'SAMPLE',?,?,?,NULL,'PUBLIC',1,?,NULL");
             args.add(sample.ref().id());args.add(sample.title());args.add(sample.artist());args.add(Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
