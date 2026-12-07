@@ -58,16 +58,22 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
         if (request.getAttribute(VERIFIED_WEBHOOK_GATE) instanceof Runnable gate) gate.run();
     }
 
-    private void checkVerifiedWebhook(String path) {
+    private void checkVerifiedWebhook(String path, HttpServletResponse response) {
         boolean admitted;
         try {
             admitted = allow("verified-payment-webhook:" + path, webhookLimit);
         } catch (RuntimeException unavailable) {
+            response.setHeader("Retry-After", "30");
+            response.setHeader("Cache-Control", "no-store");
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "Payment callback admission unavailable");
         }
-        if (!admitted) throw new org.springframework.web.server.ResponseStatusException(
-                org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "Payment callback rate limit");
+        if (!admitted) {
+            response.setHeader("Retry-After", "60");
+            response.setHeader("Cache-Control", "no-store");
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "Payment callback rate limit");
+        }
     }
 
     protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain)throws ServletException,IOException{
@@ -82,7 +88,7 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
                 response.setStatus(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE);
                 return;
             }
-            request.setAttribute(VERIFIED_WEBHOOK_GATE, (Runnable) () -> checkVerifiedWebhook(path));
+            request.setAttribute(VERIFIED_WEBHOOK_GATE, (Runnable) () -> checkVerifiedWebhook(path,response));
             // Stripe and Airwallex verify the request locally before spending any admission quota.
             if (!path.equals("/api/public/paypal/webhook")) {
                 chain.doFilter(request,response);
