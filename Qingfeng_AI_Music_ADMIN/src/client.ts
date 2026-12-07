@@ -136,6 +136,7 @@ export function serverClient(): OperationsClient {
     imageReviews: () => call<PendingImageReview[]>('/image-reviews'),
     imageReviewPreview: id => '/api/admin' + review(id) + '/preview',
     decideImageReview: (id, approve, note) => call<void>(review(id), 'PUT', { approve, note }),
+    channelMonitoring: () => call<import('./model').ChannelSnapshot>('/channel-monitoring'),
     songMetrics: (source, q, owner, page) => call<SongMetricPage>('/song-metrics?' + new URLSearchParams({ source, q, owner, page: String(page) })),
     editSongMetric: (source, id, edit) => call<SongMetric>(metric(source, id), 'PUT', edit),
     songMetricHistory: (source, id, page) => call<SongMetricChange[]>(metric(source, id) + '/history?page=' + page),

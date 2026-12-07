@@ -24,6 +24,12 @@ import static org.junit.jupiter.api.Assertions.*;
 @ActiveProfiles("test")
 @Import(GuestListeningSecurityIntegrationTest.Controllers.class)
 class GuestListeningSecurityIntegrationTest {
+    @org.springframework.test.context.DynamicPropertySource
+    static void previewEncoder(org.springframework.test.context.DynamicPropertyRegistry properties) {
+        String executable = System.getenv("QF_VIDEO_TEST_FFMPEG");
+        if (executable != null && !executable.isBlank())
+            properties.add("qingfeng.video.ffmpeg", () -> executable);
+    }
     @Value("${local.server.port}") int port;
     @Autowired FilterChainProxy security;
     @Test void securityChainGatesAudioBeforeAnySampleRedirect() {

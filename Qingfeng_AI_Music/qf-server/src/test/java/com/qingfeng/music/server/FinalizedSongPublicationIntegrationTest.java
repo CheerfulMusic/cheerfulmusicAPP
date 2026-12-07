@@ -56,6 +56,12 @@ import static org.mockito.Mockito.when;
         "qingfeng.generation.enabled=true", "qingfeng.image-review.enabled=true", "qingfeng.membership.access-enabled=true"
 })
 class FinalizedSongPublicationIntegrationTest {
+    @org.springframework.test.context.DynamicPropertySource
+    static void shareEncoder(org.springframework.test.context.DynamicPropertyRegistry properties) {
+        String executable = System.getenv("QF_TEST_SHARE_FFMPEG");
+        if (executable != null && !executable.isBlank())
+            properties.add("qingfeng.video.ffmpeg", () -> executable);
+    }
     @MockitoBean ImageModerationGateway gateway;
     @Autowired IdentityApi identity;
     @Autowired WorkApi works;
