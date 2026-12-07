@@ -1,3 +1,4 @@
+import type { SongManagementClient } from './song-management'
 export type CarouselBanner = {
   desktopImage?: string | null; mobileImage?: string | null; jump?: 'SONG' | 'URL' | null
   url?: string | null; startsAt?: string | null; endsAt?: string | null
@@ -31,7 +32,7 @@ export type FrontPublication =
   | { status: 'loaded'; version: number; count: number; enabled: boolean; images?: { checked: number; failed: number } }
   | { status: 'fallback' | 'invite-required' | 'unavailable' }
 
-export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean; canRedeemSummitRewards?: boolean; canViewUserEntitlements?: boolean; canGrantUserCredits?: boolean; canGrantUserMembership?: boolean; canViewEntitlementAudit?: boolean }
+export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean; canRedeemSummitRewards?: boolean; canViewUserEntitlements?: boolean; canGrantUserCredits?: boolean; canGrantUserMembership?: boolean; canViewEntitlementAudit?: boolean; canViewSongs?: boolean; canDownloadSongs?: boolean; canProcessSongs?: boolean; canEditSongs?: boolean }
 export type EntitlementKind = 'CREDITS' | 'MEMBERSHIP'
 export type EntitlementReason = 'OPERATIONS' | 'COMPENSATION' | 'EVENT' | 'OTHER'
 export type EntitlementInput = { kind: EntitlementKind; amount: number; plan: string | null; days: number; reason: EntitlementReason; note: string }
@@ -205,6 +206,7 @@ export type ChannelSnapshot = {
   }[]
 }
 export interface OperationsClient {
+  songManagement?: SongManagementClient
   channelMonitoring?(): Promise<ChannelSnapshot>
   userEntitlements?: UserEntitlementsClient
   access?: AccessClient

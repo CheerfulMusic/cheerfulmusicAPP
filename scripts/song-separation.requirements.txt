@@ -1,0 +1,6 @@
+# Isolated CPU separation worker; not an application or system Python dependency.
+demucs==4.0.1
+torch==2.5.1
+torchaudio==2.5.1
+numpy==1.26.4
+SoundFile==0.13.1

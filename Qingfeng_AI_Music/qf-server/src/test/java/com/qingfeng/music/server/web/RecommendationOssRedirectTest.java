@@ -17,6 +17,16 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RecommendationOssRedirectTest {
+    @Test void administrativeSampleCoverUsesOnlyAllowlistedObjectsAndRealImageType()throws Exception {
+        var oss=mock(OSS.class);var metadata=new com.aliyun.oss.model.ObjectMetadata();metadata.setContentLength(128);
+        when(oss.getObjectMetadata(eq("private-bucket"),anyString())).thenReturn(metadata);
+        var redirect=new RecommendationOssRedirect(oss,"private-bucket",true,Clock.systemUTC());
+        var cover=redirect.image("/media/recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg");
+        assertEquals("image/jpeg",cover.contentType());assertEquals(128,cover.size());
+        assertThrows(java.io.IOException.class,()->redirect.image("/media/recommendations/unknown-cover.jpg"));
+        assertThrows(java.io.IOException.class,()->redirect.image("https://untrusted.test/cover.jpg"));
+        verify(oss,times(1)).getObjectMetadata(eq("private-bucket"),anyString());
+    }
     @Test void summitAssetsRequireCdnAndOnlyAllowKnownPaths() {
         String audio = "/media/recommendations/nyc-summit-welcome-to-new-york-5e20350ed60f-original.mp3";
         String cover = "/media/recommendations/nyc-summit-welcome-to-new-york-01815718f853-cover.jpg";

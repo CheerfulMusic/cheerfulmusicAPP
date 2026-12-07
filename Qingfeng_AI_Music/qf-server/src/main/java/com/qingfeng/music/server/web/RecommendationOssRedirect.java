@@ -106,6 +106,17 @@ public final class RecommendationOssRedirect {
     }
 
     public com.qingfeng.music.media.api.MediaApi.Content source(String path) throws java.io.IOException {
+        return content(path,"audio/mpeg");
+    }
+    /** Same fixed catalog allowlist as audio; no caller-provided URL or arbitrary OSS object. */
+    public com.qingfeng.music.media.api.MediaApi.Content image(String path) throws java.io.IOException {
+        if(path==null||!path.matches("/media/[a-zA-Z0-9/_-]+\\.(?:jpg|jpeg|png|webp)"))throw new java.io.IOException("Unknown sample cover");
+        String type=path.endsWith(".png")?"image/png":path.endsWith(".webp")?"image/webp":"image/jpeg";
+        var result=content(path,type);
+        if(result.size()<=0||result.size()>5L*1024*1024)throw new java.io.IOException("Invalid sample cover size");
+        return result;
+    }
+    private com.qingfeng.music.media.api.MediaApi.Content content(String path,String contentType) throws java.io.IOException {
         String key = objectKey(path.substring("/media/".length())).orElseThrow(() -> new java.io.IOException("Unknown sample"));
         if (client != null && bucket != null && !bucket.isBlank()) {
             try {
@@ -116,7 +127,7 @@ public final class RecommendationOssRedirect {
                     if (sizes.size() >= 512) sizes.clear();
                     sizes.put(key, new SampleSize(size, now + TimeUnit.MINUTES.toNanos(1)));
                 }
-                return new com.qingfeng.music.media.api.MediaApi.Content(size, "audio/mpeg", "sample.mp3", new com.qingfeng.music.media.api.MediaApi.Source() {
+                return new com.qingfeng.music.media.api.MediaApi.Content(size, contentType, path.substring(path.lastIndexOf('/')+1), new com.qingfeng.music.media.api.MediaApi.Source() {
                     public java.io.InputStream open() { return openObject(key, false); }
                     public java.io.InputStream openForPreview() { return openObject(key, true); }
                 });
@@ -125,7 +136,7 @@ public final class RecommendationOssRedirect {
             }
         }
         var resource = new org.springframework.core.io.ClassPathResource("static" + path);
-        return new com.qingfeng.music.media.api.MediaApi.Content(resource.contentLength(), "audio/mpeg", "sample.mp3", resource::getInputStream);
+        return new com.qingfeng.music.media.api.MediaApi.Content(resource.contentLength(), contentType, path.substring(path.lastIndexOf('/')+1), resource::getInputStream);
     }
 
     private java.io.InputStream openObject(String key, boolean preview) {
