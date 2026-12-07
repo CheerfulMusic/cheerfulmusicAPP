@@ -266,7 +266,7 @@ public class NativeAuthController {
             try{
                 if(!pending.codeVerified){
                     client.verifyCode(pending.flow,channel,value,pending.verification,code);
-                    if(pending.route!=null&&pending.route.newAccount())pending.codeVerified=true;
+                    if(pending.route!=null&&(pending.route.newAccount()||pending.route.recovery()))pending.codeVerified=true;
                 }
                 if(pending.route!=null&&pending.route.newAccount())confirmNew(slot,pending);
                 try{client.identify(pending.flow,pending.verification);}
@@ -372,7 +372,7 @@ public class NativeAuthController {
         try{
             if("migration".equals(purpose))return routing.migration(contact,creator);
             if("bind".equals(purpose))return routing.forPhoneBinding(contact,creator);
-            var choice=routing.resolve(contact);
+            var choice="email".equals(channel)&&"sign-in".equals(purpose)?routing.resolveEmailOtp(contact):routing.resolve(contact);
             if(!choice.allowed() || ("register".equals(purpose) && !choice.newAccount())
                 || (Set.of("password","reset").contains(purpose) && choice.newAccount()))
                 throw LogtoAccountRouter.failure(choice.kind());
