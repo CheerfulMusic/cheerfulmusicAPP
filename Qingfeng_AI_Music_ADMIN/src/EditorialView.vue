@@ -64,6 +64,7 @@ const audienceLabel = (audience: EditorialAudience) => key.value === 'summit.new
   : audience === 'guest' ? '无邀请码' : '有邀请码'
 const baseline = computed(() => history.value.find(item => item.version === 0))
 const currentRelease = computed(() => history.value.find(item => item.version === current.value?.publishedVersion))
+const pendingPresentation = computed(() => currentRelease.value && layoutDiff(currentRelease.value.layout, draft.value).displayChanged.length)
 const comparison = computed(() => currentRelease.value ? layoutDiff(currentRelease.value.layout, draft.value) : undefined)
 const trackName = (item: Ref, track?: Track) => item.displayTitle ?? track?.title ?? item.id
 const displayName = (item: Ref) => trackName(item, known.value[refKey(item)]) + (item.group === 'wide' ? '（横卡）' : '')
@@ -79,6 +80,9 @@ function applyTrackEdit(edit: Pick<Ref, 'displayTitle' | 'coverImage'>) {
 
 function trackCover(reference: Ref, track?: Track) {
   return (reference.coverImage && props.client.carouselImageUrl(reference.coverImage)) || track?.cover
+}
+function publishedRef(reference: Ref) {
+  return currentRelease.value?.layout.items.find(item => placementRefKey(item) === placementRefKey(reference))
 }
 
 async function playTrack(reference: Ref, track?: Track) {
@@ -299,12 +303,15 @@ function frontStatus(audience: EditorialAudience) {
   if (found.status === 'unavailable') return '前台暂时无法读取'
   if (found.status !== 'loaded') return ''
   if (found.version !== current.value?.publishedVersion) return '前台读取 v' + found.version + '，与后台版本不同'
-  return '已读到 v' + found.version + (found.enabled ? ' · ' + found.count + ' 首曲目' : ' · 已停用')
+  if (!found.images) return '已读到 v' + found.version + '，前台尚未支持封面核验，请更新前台后重试'
+  if (found.images.failed) return '已读到 v' + found.version + '，但 ' + found.images.failed + ' 张封面加载失败，请重试'
+  return '已读到 v' + found.version + (found.enabled ? ' · ' + found.count + ' 首曲目 · ' + found.images.checked + ' 张封面已核验' : ' · 已停用')
 }
 
 function frontMatches(audience: EditorialAudience) {
   const found = frontResults.value[audience]
   return typeof found === 'object' && found.status === 'loaded' && found.version === current.value?.publishedVersion
+    && !!found.images && found.images.failed === 0
 }
 
 async function release(target?: number, confirmEmpty?: boolean) {
@@ -355,6 +362,7 @@ async function release(target?: number, confirmEmpty?: boolean) {
     </div>
     <section v-if="checkedPlacement && current.publishedVersion" class="panel summary publication-status">
       <div class="panel-head"><h2>前台生效确认</h2><span class="quiet">后台已发布 v{{ current.publishedVersion }}</span></div>
+      <p class="quiet">列表展示当前草稿。{{ pendingPresentation ? pendingPresentation + ' 首歌曲的名称或封面待发布。' : '' }}保存草稿不会改变线上内容，请正式发布后核验前台版本与封面。</p>
       <div v-for="audience in audiences" :key="audience" class="publication-status-row">
         <strong>{{ audienceLabel(audience) }}</strong>
         <span :class="{ 'publication-confirmed': frontMatches(audience) }" role="status">{{ frontStatus(audience) }}</span>
@@ -456,7 +464,7 @@ async function release(target?: number, confirmEmpty?: boolean) {
     @close="publicationReview = undefined" @confirm="confirmEmpty => release(publicationReview?.targetVersion ?? undefined, confirmEmpty)" />
   <CarouselBannerEditor v-if="bannerReference" :client="client" :reference="bannerReference" :title="displayName(bannerReference)"
     @close="bannerReference = undefined" @apply="applyBanner" @expired="emit('expired')" />
-  <EditorialTrackEditor v-if="trackEditor" :client="client" :reference="trackEditor.reference" :track="trackEditor.track"
+  <EditorialTrackEditor v-if="trackEditor" :client="client" :reference="trackEditor.reference" :track="trackEditor.track" :published="publishedRef(trackEditor.reference)"
     @close="trackEditor = undefined" @apply="applyTrackEdit" @expired="emit('expired')" />
   <dialog ref="picker" class="picker" @close="pickerOpen = false; pickMode = 'library'; audio = undefined"
     @cancel="uploading && $event.preventDefault()">

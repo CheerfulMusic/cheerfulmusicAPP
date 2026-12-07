@@ -30,6 +30,14 @@ test('uses the public media origin for summit sample covers and audio without mo
   assert.equal(publicSongMediaUrl(other, 'admin.cheerfulmusic.com'), other)
 })
 
+test('routes published replacement covers to the public host while private previews remain on the admin', () => {
+  const path = '/api/public/editorial/banner-images/new-cover'
+  assert.equal(publicSongMediaUrl(path, 'admin.cheerfulmusic.com'), 'https://cheerfulmusic.com' + path)
+  assert.equal(publicSongMediaUrl(path, 'localhost'), path)
+  const preview = '/api/admin/carousel/banner-images/new-cover'
+  assert.equal(publicSongMediaUrl(preview, 'admin.cheerfulmusic.com'), preview)
+})
+
 test('moves a row without changing the original and ignores invalid moves', () => {
   const items = ['a', 'b', 'c']
   assert.deepEqual(move(items, 0, 2), ['b', 'c', 'a'])

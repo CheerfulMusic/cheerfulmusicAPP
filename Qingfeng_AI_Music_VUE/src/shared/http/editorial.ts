@@ -26,6 +26,7 @@ export type EditorialPage = Record<string, EditorialSlot>
 
 type EditorialSurface = 'home' | 'discover' | 'summit'
 const last: Partial<Record<EditorialSurface | 'discover-public', EditorialPage>> = {}
+const requests: Partial<Record<EditorialSurface | 'discover-public', number>> = {}
 
 export async function requestEditorialPage(surface: EditorialSurface, publicAudience = false): Promise<EditorialPage> {
   const result = await requestJson<EditorialPage>('public/editorial?surface=' + surface + (publicAudience ? '&publicAudience=true' : ''))
@@ -33,12 +34,16 @@ export async function requestEditorialPage(surface: EditorialSurface, publicAudi
   return result
 }
 
-export async function loadEditorialPage(surface: EditorialSurface, publicAudience = false): Promise<EditorialPage> {
+export async function loadEditorialPage(surface: EditorialSurface, publicAudience = false, onFailure?: () => void): Promise<EditorialPage> {
   const key = publicAudience ? 'discover-public' : surface
+  const request = requests[key] = (requests[key] ?? 0) + 1
   try {
-    last[key] = await requestEditorialPage(surface, publicAudience)
+    const page = await requestEditorialPage(surface, publicAudience)
+    if (requests[key] === request) last[key] = page
+    return page
   } catch {
     // Keep the last successful placement configuration for the SPA lifetime.
+    onFailure?.()
   }
   return last[key] ?? {}
 }

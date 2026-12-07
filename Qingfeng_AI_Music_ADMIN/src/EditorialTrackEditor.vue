@@ -7,7 +7,7 @@ import type { OperationsClient, Ref, Track } from './model'
 const MAX_COVER_MB = 20
 const MAX_UPLOAD_BYTES = 900 * 1024
 
-const props = defineProps<{ client: OperationsClient; reference: Ref; track: Track }>()
+const props = defineProps<{ client: OperationsClient; reference: Ref; track: Track; published?: Ref }>()
 const emit = defineEmits<{ apply: [edit: Pick<Ref, 'displayTitle' | 'coverImage'>]; close: []; expired: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const title = ref(props.reference.displayTitle ?? props.track.title)
@@ -20,6 +20,8 @@ let compression: AbortController | undefined
 const error = ref('')
 const artwork = computed(() => preview.value
   || (coverImage.value && props.client.carouselImageUrl(coverImage.value)) || props.track.cover)
+const publishedArtwork = computed(() => props.published
+  ? (props.published.coverImage && props.client.carouselImageUrl(props.published.coverImage)) || props.track.cover : '')
 
 function setFile(next?: File) {
   if (preview.value) URL.revokeObjectURL(preview.value)
@@ -94,13 +96,16 @@ onBeforeUnmount(() => { compression?.abort(); setFile() })
       <button type="button" class="plain" :disabled="busy" @click="dialog?.close()">关闭</button>
     </div>
     <form class="song-form" @submit.prevent="apply">
+      <p class="quiet">仅修改本栏目的展示名称和封面，不改变歌曲原始资料、搜索或详情页。保存草稿并正式发布后，前台本栏目才会更新。</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <div v-if="publishedArtwork" class="song-cover"><img :src="publishedArtwork" alt="当前线上封面" width="88" height="88"><small class="quiet">当前线上封面</small></div>
       <label class="field">展示名称
         <input v-model="title" :placeholder="track.title" maxlength="200" :disabled="busy">
       </label>
       <div class="song-cover">
         <img v-if="artwork" :src="artwork" alt="封面预览" width="88" height="88">
         <div class="field">
+          <small class="quiet">草稿封面</small>
           <label class="field">更换封面
             <input type="file" accept="image/jpeg,image/png" :disabled="busy || compressing" @change="chooseImage">
           </label>

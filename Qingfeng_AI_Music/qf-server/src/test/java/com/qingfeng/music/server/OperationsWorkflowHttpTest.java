@@ -594,6 +594,13 @@ class OperationsWorkflowHttpTest {
         assertEquals(original.path("title"), ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0).path("title"));
         assertEquals(404, get(visitor, imageUrl).statusCode());
 
+        var review = ok(get(staff, FEATURED + "/publication-check?expectedDraftRevision=4&expectedPublishedVersion=1"));
+        String previewCover = "/api/admin/carousel/banner-images/" + imageId;
+        assertEquals(previewCover, review.path("invited").path("entries").get(0).path("cover").asText());
+        assertEquals(previewCover, review.path("guest").path("entries").get(0).path("cover").asText());
+        assertEquals(200, get(staff, previewCover).statusCode());
+        assertEquals(401, get(visitor, previewCover).statusCode());
+
         ok(send(staff, "POST", FEATURED + "/publish", publish(4, 1, null), "X-CSRF-TOKEN", csrf));
         var displayed = ok(get(visitor, PUBLIC)).path("discover.featured").path("tracks").get(0);
         assertEquals("新的推荐名称", displayed.path("title").asText());

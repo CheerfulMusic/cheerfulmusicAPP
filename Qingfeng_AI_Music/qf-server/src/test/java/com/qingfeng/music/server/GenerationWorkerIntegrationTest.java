@@ -58,6 +58,32 @@ class GenerationWorkerIntegrationTest {
     GenerationWorker worker(Fixture f,AudioDownloader downloader){return new GenerationWorker(repository,f.provider(),downloader,media,f.time(),Duration.ofMinutes(2),2);}
     byte[] wav(){var b=ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN);b.put("RIFF".getBytes()).putInt(40).put("WAVEfmt ".getBytes()).putInt(16).putShort((short)1).putShort((short)1).putInt(8000).putInt(16000).putShort((short)2).putShort((short)16).put("data".getBytes()).putInt(4).putInt(0);return b.array();}
     GenerationStatus status(Fixture f){return f.api().list(f.owner(),f.work()).get(0).status();}
+    @Test void transientArchiveConnectionFailureRecoversWithoutAnotherGenerationOrLeakingTheUrl() throws Exception {
+        var f=fixture();var downloads=new AtomicInteger();
+        f.provider().audioUrl="https://audio.test/song.wav?signature=private-test-signature";
+        var messages=new java.util.ArrayList<String>();
+        var logger=java.util.logging.Logger.getLogger(GenerationWorker.class.getName());
+        var handler=new java.util.logging.Handler(){
+            public void publish(java.util.logging.LogRecord record){if(record.getMessage().contains(f.id()))messages.add(record.getMessage());}
+            public void flush(){}public void close(){}
+        };
+        logger.addHandler(handler);
+        try(var w=worker(f,url->{
+            if(downloads.incrementAndGet()==1)throw new AudioDownloader.DownloadFailure(AudioDownloader.Problem.IO,
+                    new java.net.SocketException("connection reset: "+url));
+            return new ByteArrayInputStream(wav());
+        })) {
+            assertTrue(w.runOnce(ExecutionRepository.Phase.SUBMIT));f.time().advance(11);
+            assertTrue(w.runOnce(ExecutionRepository.Phase.QUERY));
+            assertTrue(w.runOnce(ExecutionRepository.Phase.ARCHIVE));
+            assertEquals(GenerationStatus.SUCCEEDED,status(f));
+            assertEquals(2,downloads.get());assertEquals(1,f.provider().submissions.get());
+            assertEquals(0,jdbc.queryForObject("SELECT archive_attempts FROM generation_task WHERE id=?",Integer.class,f.id()));
+            assertEquals(1,media.list(f.owner(),f.work()).size());
+            assertTrue(messages.stream().anyMatch(m->m.contains("music_download_retry")&&m.contains("SocketException")&&m.contains("host=audio.test")));
+            assertTrue(messages.stream().noneMatch(m->m.contains("signature=")||m.contains("private-test-signature")));
+        }finally{logger.removeHandler(handler);}
+    }
     @Test void emptyScansAcrossThreeNodesLeaveTheProviderLockUntouched() throws Exception {
         String provider = "idle-" + UUID.randomUUID();
         var pool = Executors.newFixedThreadPool(3);

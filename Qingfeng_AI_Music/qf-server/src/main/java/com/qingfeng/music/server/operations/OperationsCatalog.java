@@ -138,6 +138,7 @@ final class OperationsCatalog implements EditorialCatalog {
     }
 
     static String adminCover(TrackRef ref, String cover) {
+        if (ref.coverImage() != null) return "/api/admin/carousel/banner-images/" + ref.coverImage();
         if (ref.source() != Source.SAMPLE || RecommendationOssRedirect.isSummitMediaPath(cover)) return cover;
         if (!ref.id().startsWith("vocal-") && !RecommendationOssRedirect.isSamplePath(sampleArtwork(ref.id(), cover))) return cover;
         return "/api/admin/catalog/samples/" + ref.id() + "/cover";

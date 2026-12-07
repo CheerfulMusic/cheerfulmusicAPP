@@ -28,7 +28,7 @@ export type PublicationReview = {
 }
 export type EditorialAudience = 'invited' | 'guest'
 export type FrontPublication =
-  | { status: 'loaded'; version: number; count: number; enabled: boolean }
+  | { status: 'loaded'; version: number; count: number; enabled: boolean; images?: { checked: number; failed: number } }
   | { status: 'fallback' | 'invite-required' | 'unavailable' }
 
 export type Employee = { id: string; name: string; canEdit: boolean; canPublish: boolean; canViewPayments: boolean; canReviewDistribution: boolean; distributionAcceptance?: boolean; rbacManaged?: boolean; canManageStaff?: boolean; canManageChannels?: boolean; canReviewRefunds?: boolean; canViewContent?: boolean; canReviewImages?: boolean; canAdjustSongMetrics?: boolean; canRedeemSummitRewards?: boolean; canViewUserEntitlements?: boolean; canGrantUserCredits?: boolean; canGrantUserMembership?: boolean; canViewEntitlementAudit?: boolean }
@@ -281,10 +281,11 @@ export const PUBLIC_EDITORIAL_ORIGIN = 'https://cheerfulmusic.com'
 
 const publishedSongMedia = /^\/api\/public\/artists\/[\w-]+\/songs\/[\w-]+\/\d+\/(?:cover|audio)(?:[?#]|$)/
 const publicSummitMedia = /^\/media\/recommendations\/nyc-summit-[a-z0-9-]+-[a-f0-9]{12}-(?:cover\.jpg|original\.mp3)(?:[?#]|$)/
+const publicEditorialMedia = /^\/api\/public\/editorial\/(?:banner-images\/[\w-]+|uploads\/[\w-]+\/(?:cover|audio))(?:[?#]|$)/
 
 export function publicSongMediaUrl(path: string, hostname: string, origin = PUBLIC_EDITORIAL_ORIGIN) {
   if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return path
-  return publishedSongMedia.test(path) || publicSummitMedia.test(path) ? new URL(path, origin).href : path
+  return publishedSongMedia.test(path) || publicSummitMedia.test(path) || publicEditorialMedia.test(path) ? new URL(path, origin).href : path
 }
 
 export const refKey = (ref: Ref) => `${ref.source}:${ref.id}:${ref.version}`
