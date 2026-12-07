@@ -372,7 +372,8 @@ public class NativeAuthController {
         try{
             if("migration".equals(purpose))return routing.migration(contact,creator);
             if("bind".equals(purpose))return routing.forPhoneBinding(contact,creator);
-            var choice="email".equals(channel)&&"sign-in".equals(purpose)?routing.resolveEmailOtp(contact):routing.resolve(contact);
+            var choice=Set.of("sign-in","register").contains(purpose)
+                ?routing.resolveForCode(contact,"email".equals(channel)&&"sign-in".equals(purpose)):routing.resolve(contact);
             if(!choice.allowed() || ("register".equals(purpose) && !choice.newAccount())
                 || (Set.of("password","reset").contains(purpose) && choice.newAccount()))
                 throw LogtoAccountRouter.failure(choice.kind());
@@ -382,9 +383,17 @@ public class NativeAuthController {
     private void confirmNew(Slot slot,Pending pending) {
         if(pending.route!=null)try{
             slot.router.confirmNew(LogtoAccountRouter.Locator.of(pending.channel,pending.value),pending.route);
-        }catch(DomainException error){throw routeFailure(error);}
+        }catch(DomainException error){
+            if("LOGIN_RATE_LIMITED".equals(error.code()))pending.attempts--;
+            throw routeFailure(error);
+        }
     }
     private static Failure routeFailure(DomainException error) {
+        if("LOGIN_RATE_LIMITED".equals(error.code())){
+            var retry=limited();
+            retry.retryAfter=2;
+            return retry;
+        }
         if("LOGIN_UNAVAILABLE".equals(error.code()))return unavailable();
         if("LOGIN_ACCOUNT_REVIEW".equals(error.code()))return new Failure(409,error.code(),error.getMessage());
         return new Failure(409,"LOGIN_ACCOUNT_CONFLICT","当前账号无法合并，请退出后重新登录");

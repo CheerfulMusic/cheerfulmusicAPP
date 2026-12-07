@@ -103,6 +103,20 @@ class CloudDirectoryBudgetRedisTest {
         System.out.println("One shared Management token POST, four GETs, fourteen rejected by a combined burst of five");
     }
 
+    @Test void newCodesCannotConsumeTheSharedVerificationReserve() {
+        var a=directory(connect(8),1,6,250);
+        var b=directory(connect(8),1,6,250);
+        assertEquals(EMPTY,a.lookup(CONTACT,true));
+        assertEquals(EMPTY,b.lookup(CONTACT,true));
+        assertEquals(EMPTY,a.lookup(CONTACT,true));
+        assertEquals(LogtoAccountRouter.Lookup.busy(),b.lookup(CONTACT,true));
+        assertEquals(EMPTY,b.lookup(CONTACT));
+        assertEquals(EMPTY,a.lookup(CONTACT));
+        assertEquals(LogtoAccountRouter.Lookup.busy(),b.lookup(CONTACT));
+        assertEquals(1,tokenPosts.get());
+        assertEquals(5,directoryReads.get());
+    }
+
     @Test void coldNodesLimitRefreshToOneProviderCall() throws Exception {
         var a=directory(connect(10),20,40,750);
         var b=directory(connect(10),20,40,750);

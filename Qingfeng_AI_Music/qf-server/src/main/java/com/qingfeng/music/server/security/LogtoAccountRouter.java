@@ -17,7 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /** Resolve by contact, authenticate by issuer and subject, then bind to the existing business identity. */
 public final class LogtoAccountRouter {
-    public enum Kind { CLOUD, LOCAL, NEW, RECOVERY, MIGRATION, UNKNOWN, REVIEW }
+    public enum Kind { CLOUD, LOCAL, NEW, RECOVERY, MIGRATION, UNKNOWN, REVIEW, BUSY }
     public record Locator(String channel,String value) {
         public static Locator of(String channel,String value) {
             if ("email".equals(channel) && value != null && !value.isBlank()) {
@@ -30,13 +30,15 @@ public final class LogtoAccountRouter {
         }
         @Override public String toString(){return "Logto contact";}
     }
-    public record Lookup(boolean complete,Set<String> subjects) {
-        public Lookup { subjects=Set.copyOf(subjects); }
-        public static Lookup unknown(){return new Lookup(false,Set.of());}
-        public static Lookup complete(Set<String> subjects){return new Lookup(true,subjects);}
+    public record Lookup(boolean complete,Set<String> subjects,boolean capacityLimited) {
+        public Lookup { subjects=complete?Set.copyOf(subjects):Set.of(); }
+        public static Lookup unknown(){return new Lookup(false,Set.of(),false);}
+        public static Lookup busy(){return new Lookup(false,Set.of(),true);}
+        public static Lookup complete(Set<String> subjects){return new Lookup(true,subjects,false);}
     }
     @FunctionalInterface public interface Directory {
         Lookup lookup(Locator locator);
+        default Lookup lookup(Locator locator,boolean startingCode){return lookup(locator);}
         default Lookup google(String subject){return Lookup.unknown();}
     }
     public record Choice(Kind kind,String issuer,String subjectHash,String owner,String canonicalHash) {
@@ -132,23 +134,28 @@ public final class LogtoAccountRouter {
     }
 
     public Choice resolve(Locator contact) {
-        return resolve(contact,false);
+        return resolve(contact,false,false);
     }
 
     public Choice resolveEmailOtp(Locator contact) {
-        return resolve(contact,true);
+        return resolve(contact,true,false);
     }
 
-    private Choice resolve(Locator contact,boolean emailOtp) {
+    public Choice resolveForCode(Locator contact,boolean emailSignIn) {
+        return resolve(contact,emailSignIn,true);
+    }
+
+    private Choice resolve(Locator contact,boolean emailOtp,boolean startingCode) {
         Binding binding=binding(contact,false);
         if(binding!=null && !valid(binding))return stopped(Kind.REVIEW);
         if(binding!=null && binding.migratedFrom()!=null)return verified(binding);
 
-        Lookup old=probe(cloud,contact), next=probe(local,contact);
+        Lookup old=cloud.lookup(contact,startingCode), next=probe(local,contact);
+        if(old==null)old=Lookup.unknown();
         if(old.subjects().size()>1 || next.subjects().size()>1)return stopped(Kind.REVIEW);
         String oldHash=one(old,cloudIssuer),nextHash=one(next,localIssuer);
         if(binding==null && recoveryContact(contact)) {
-            if(!old.complete() || !next.complete())return stopped(Kind.UNKNOWN);
+            if(!old.complete() || !next.complete())return incomplete(old);
             if(emailOtp && oldHash==null && nextHash!=null && recoveryAllowed(contact,nextHash)
                 && owner(nextHash).matches(null) && !historical(contact) && !recordedSubject(nextHash))
                 return new Choice(Kind.RECOVERY,localIssuer,nextHash,null,nextHash);
@@ -175,10 +182,10 @@ public final class LogtoAccountRouter {
         if(nextHash!=null) {
             var choice=candidate(Kind.LOCAL,localIssuer,nextHash);
             if(choice.owner()!=null)return choice;
-            if(!old.complete())return stopped(Kind.UNKNOWN);
+            if(!old.complete())return incomplete(old);
             return stopped(Kind.REVIEW);
         }
-        if(!old.complete() || !next.complete())return stopped(Kind.UNKNOWN);
+        if(!old.complete() || !next.complete())return incomplete(old);
         if(historical(contact))return stopped(Kind.REVIEW);
         if(!registrationEnabled)return stopped(Kind.UNKNOWN);
         return new Choice(Kind.NEW,localIssuer,null,null,null);
@@ -215,7 +222,7 @@ public final class LogtoAccountRouter {
         Choice route=resolve(contact);
         if(route.newAccount())return new Choice(Kind.NEW,issuer,null,creator,null);
         if(route.allowed() && issuer.equals(route.issuer()) && creator.equals(route.owner()))return route;
-        throw failure(route.kind()==Kind.UNKNOWN?Kind.UNKNOWN:Kind.REVIEW);
+        throw failure(route.kind()==Kind.UNKNOWN||route.kind()==Kind.BUSY?route.kind():Kind.REVIEW);
     }
 
     public void completePhoneBinding(Locator locator,Choice choice,String token,String creator,String subject,String phone) {
@@ -235,7 +242,7 @@ public final class LogtoAccountRouter {
     public void confirmNew(Locator contact,Choice selected) {
         if(!selected.newAccount())throw failure(Kind.REVIEW);
         Kind current=resolve(contact).kind();
-        if(current!=Kind.NEW)throw failure(current==Kind.UNKNOWN?Kind.UNKNOWN:Kind.REVIEW);
+        if(current!=Kind.NEW)throw failure(current==Kind.UNKNOWN||current==Kind.BUSY?current:Kind.REVIEW);
     }
 
     public IdentityApi.Session complete(Locator locator,Choice choice,String token,String browser,
@@ -248,7 +255,7 @@ public final class LogtoAccountRouter {
         if(choice.kind()==Kind.MIGRATION && !browser.equals(choice.owner()))throw failure(Kind.REVIEW);
         if(choice.recovery()){
             var current=resolveEmailOtp(locator);
-            if(current.kind()==Kind.UNKNOWN)throw failure(Kind.UNKNOWN);
+            if(current.kind()==Kind.UNKNOWN||current.kind()==Kind.BUSY)throw failure(Kind.UNKNOWN);
             if(!current.recovery() || !current.subjectHash().equals(actual))throw failure(Kind.REVIEW);
         }
         try {
@@ -281,8 +288,13 @@ public final class LogtoAccountRouter {
     }
 
     public static DomainException failure(Kind kind) {
+        if(kind==Kind.BUSY)return new DomainException("LOGIN_RATE_LIMITED","登录请求较多，请稍后重试");
         if(kind==Kind.UNKNOWN)return new DomainException("LOGIN_UNAVAILABLE","暂时无法核实账号，请稍后重试");
         return new DomainException("LOGIN_ACCOUNT_REVIEW","无法确认账号归属，请使用原登录方式或联系支持");
+    }
+
+    private static Choice incomplete(Lookup cloud) {
+        return stopped(cloud.capacityLimited()?Kind.BUSY:Kind.UNKNOWN);
     }
 
     private static Choice stopped(Kind kind){return new Choice(kind,null,null,null,null);}

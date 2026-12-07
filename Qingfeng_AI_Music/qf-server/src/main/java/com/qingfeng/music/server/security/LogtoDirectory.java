@@ -74,12 +74,17 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
 
     @Override
     public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator key) {
+        return lookup(key,false);
+    }
+
+    @Override
+    public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator key,boolean startingCode) {
         String field = key.channel().equals("phone") ? "primaryPhone" : "primaryEmail";
         String value = key.channel().equals("phone") ? key.value().substring(1) : key.value();
         return users("search."+field+"="+encode(value)+"&mode."+field+"=exact&isCaseSensitive=false",row->{
             var contact=row.path(field);
             return contact.isString()&&LogtoAccountRouter.Locator.of(key.channel(),contact.asText()).equals(key);
-        });
+        },startingCode);
     }
 
     @Override public LogtoAccountRouter.Lookup google(String subject) {
@@ -87,15 +92,15 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
             row->{
                 var id=row.path("identities").path("google").path("userId");
                 return id.isString()&&subject.equals(id.asText());
-            });
+            },false);
     }
 
-    private LogtoAccountRouter.Lookup users(String filter,Predicate<JsonNode> matchesIdentity) {
-        if(budget!=null&&!budget.tryEnter())return LogtoAccountRouter.Lookup.unknown();
+    private LogtoAccountRouter.Lookup users(String filter,Predicate<JsonNode> matchesIdentity,boolean startingCode) {
+        if(budget!=null&&!budget.tryEnter())return LogtoAccountRouter.Lookup.busy();
         try {
             long deadline=budget==null?0:budget.deadline();
             var cached=budget==null?null:budget.token(deadline,this::fetchToken);
-            if(budget!=null)budget.reserve(deadline);
+            if(budget!=null)budget.reserve(deadline,startingCode);
             URI uri = endpoint.resolve("/api/users?page=1&page_size="+PAGE_SIZE+"&"+filter);
             var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(3))
                 .header("Authorization","Bearer "+(cached==null?accessToken():cached.value())).header("Accept","application/json").GET().build();
@@ -120,6 +125,8 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
                     || !matches.add(id)) return LogtoAccountRouter.Lookup.unknown();
             }
             return LogtoAccountRouter.Lookup.complete(matches);
+        } catch (RedisCloudDirectoryBudget.CapacityExceeded error) {
+            return LogtoAccountRouter.Lookup.busy();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return LogtoAccountRouter.Lookup.unknown();
