@@ -188,7 +188,9 @@ export interface CheckoutView {
 export const distributionPaymentOptions = (platforms: string[]) =>
   call<{ multichannel: boolean; options: CheckoutOption[] }>(root + '/payment-options?' + new URLSearchParams({ platforms: platforms.join(',') }))
 export const distributionPayment = (id: string) => call<CheckoutView>(path(id) + '/payment')
-export function distributionCheckout(id: string, choice?: CheckoutOption) {
+export async function distributionCheckout(id: string, choice?: CheckoutOption) {
+  if (distributionFormal && !choice)
+    throw new ApiError(copy('请先确认付款方式和金额后重试。', 'Confirm the payment method and amount before trying again.'), 409, 'DISTRIBUTION_CHECKOUT_REQUIRED')
   const requestQr = distributionFormal && (!choice || choice.method === 'WECHAT_PAY')
   const url = path(id) + '/checkout' + (requestQr ? '?wechatQr=true' : '')
   return call<CheckoutView>(url, 'POST', choice ? { method: choice.method, amountMinor: choice.amountMinor } : undefined)

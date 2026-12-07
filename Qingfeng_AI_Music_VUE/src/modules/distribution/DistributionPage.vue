@@ -81,15 +81,28 @@ let lastRequest = { signature: '', key: '' }
 let autoPayId = ''
 let autoPayChoice: CheckoutOption | undefined
 let paymentTimer: number | undefined
+let paymentReadSequence = 0
 const multichannel = ref(false)
 const paymentOptions = ref<CheckoutOption[]>([])
 const paymentAttempt = ref<CheckoutAttempt>()
-const paymentMethod = ref<CheckoutMethod>()
+const selectedPaymentMethod = ref<CheckoutMethod>()
 const wechatQr = ref<{ orderId: string; attemptId?: string; image: string }>()
-watch(paymentMethod, () => { wechatQr.value = undefined }, { flush: 'sync' })
-const activeAttempt = computed(() => paymentAttempt.value
-  && ['CREATING', 'OPEN', 'CAPTURING'].includes(paymentAttempt.value.status) ? paymentAttempt.value : undefined)
-const checkoutChoice = computed(() => activeAttempt.value ?? paymentOptions.value.find(item => item.method === paymentMethod.value))
+const paymentQuote = computed(() => paymentAttempt.value
+  && ['CREATING', 'OPEN', 'CAPTURING', 'PAID'].includes(paymentAttempt.value.status) ? paymentAttempt.value : undefined)
+const activeAttempt = computed(() => paymentQuote.value?.status !== 'PAID' ? paymentQuote.value : undefined)
+const paymentMethod = computed({
+  get: () => paymentQuote.value?.method ?? selectedPaymentMethod.value,
+  set: (method: CheckoutMethod | undefined) => { if (!activeAttempt.value) selectedPaymentMethod.value = method },
+})
+watch(paymentMethod, () => { wechatQr.value = undefined; clearPaymentTimer() }, { flush: 'sync' })
+const checkoutChoice = computed(() => paymentQuote.value ?? paymentOptions.value.find(item => item.method === paymentMethod.value))
+const displayedPaymentOptions = computed(() => {
+  const active = paymentQuote.value
+  if (!active) return paymentOptions.value
+  return paymentOptions.value.some(option => option.method === active.method)
+    ? paymentOptions.value.map(option => option.method === active.method ? active : option)
+    : [active, ...paymentOptions.value]
+})
 const confirmAmount = computed(() => checkoutChoice.value
   ? checkoutMoney(checkoutChoice.value.amountMinor, checkoutChoice.value.currency) : checkoutMoney(total.value, quoteCurrency.value))
 const requestStorageKey = computed(() => 'qingfeng.distribution.pending-checkout'
@@ -176,6 +189,43 @@ function assignPayment(value: CheckoutView) {
   paymentAttempt.value = value.attempt ?? undefined
   choosePaymentOptions(value.options ?? [])
 }
+function paymentUnavailable() {
+  return new ApiError(c('暂时无法读取付款信息，请刷新支付状态后重试。',
+    'Payment information is unavailable. Refresh the payment status and try again.'), 503, 'DISTRIBUTION_PAYMENT_UNAVAILABLE')
+}
+function clearCheckoutChoice() {
+  clearPaymentTimer()
+  wechatQr.value = undefined
+  paymentAttempt.value = undefined
+  paymentOptions.value = []
+  selectedPaymentMethod.value = undefined
+  multichannel.value = distributionFormal
+}
+function assignPaymentRead(payment: CheckoutView | undefined, value: Order) {
+  if (payment) { assignPayment(payment); return }
+  assignOrder(value)
+  if (distributionFormal && value.payment === 'PENDING') {
+    clearCheckoutChoice()
+    throw paymentUnavailable()
+  }
+}
+function sameCheckoutChoice(actual: CheckoutOption, expected: CheckoutOption) {
+  return actual.method === expected.method && actual.currency === expected.currency && actual.amountMinor === expected.amountMinor
+    && !!actual.platformAmounts && !!expected.platformAmounts
+    && Object.keys(actual.platformAmounts).length === Object.keys(expected.platformAmounts).length
+    && Object.entries(expected.platformAmounts).every(([id, amount]) => actual.platformAmounts[id] === amount)
+}
+function validateCheckout(id: string, value: CheckoutView, expected?: CheckoutOption) {
+  const legacyWechat = !value.attempt && expected?.method === 'WECHAT_PAY' && expected.currency === 'CNY'
+    && value.order.currency === 'CNY' && expected.amountMinor === value.order.totalMinor
+  if (value.order.id === id && (value.order.payment !== 'PENDING' || !distributionFormal
+      || (expected && (value.attempt ? sameCheckoutChoice(value.attempt, expected) : legacyWechat)
+        && (!value.wechatQrData || expected.method === 'WECHAT_PAY')))) return
+  clearCheckoutChoice()
+  throw new ApiError(c('返回的付款方式或金额与选择不一致，已停止付款跳转。请刷新支付状态核对。',
+    'The checkout method or amount differs from your selection. Checkout stopped. Refresh the payment status to check it.'),
+  409, 'DISTRIBUTION_CHECKOUT_MISMATCH')
+}
 async function readOrderPayment(id: string) {
   if (!paymentChannelsAvailable.value) return
   try { return await distributionPayment(id) }
@@ -187,6 +237,7 @@ function confirmPlatforms() {
       const result = await distributionPaymentOptions(platforms.value)
       if (!current()) return
       multichannel.value = result.multichannel
+      if (distributionFormal && !result.multichannel) { clearCheckoutChoice(); throw paymentUnavailable() }
       choosePaymentOptions(result.options)
     }
     advance(2)
@@ -287,8 +338,7 @@ async function load() {
       const payment = await readOrderPayment(id)
       const result = payment?.order ?? await distributionPageApi.value.get(id)
       if (turn === loadSequence) {
-        if (payment) assignPayment(payment)
-        else assignOrder(result)
+        assignPaymentRead(payment, result)
       }
       return
     }
@@ -315,23 +365,23 @@ async function load() {
     if (turn !== loadSequence) return
     catalog.value = available
     if (id) {
+      const autoCheckout = autoPayId === id
+      const requestedChoice = autoCheckout ? autoPayChoice : undefined
+      if (autoCheckout) { autoPayId = ''; autoPayChoice = undefined }
       const payment = await readOrderPayment(id)
       const result = payment?.order ?? await distributionPageApi.value.get(id)
       if (turn !== loadSequence) return
-      multichannel.value = payment != null
-      if (payment) assignPayment(payment)
-      else assignOrder(result)
+      multichannel.value = payment != null || distributionFormal
+      if (result.payment === 'PENDING') step.value = 2
+      assignPaymentRead(payment, result)
       if (result.payment === 'PENDING') {
         step.value = 2
         const current = () => turn === loadSequence
-        if (autoPayId === id) {
-          autoPayId = ''
-          const choice = autoPayChoice
-          autoPayChoice = undefined
-          await startPayment(id, current, choice)
+        if (autoCheckout) {
+          await startPayment(id, current, requestedChoice)
         } else if (distributionFormal && route.query.checkout === 'paypal-return' && payment?.attempt?.method === 'PAYPAL'
           && payment.attempt.id === route.query.attempt && activeAttempt.value) {
-          await finishCheckout(id, await distributionCapture(id, payment.attempt.id), current, 'PAYPAL')
+          await finishCheckout(id, await distributionCapture(id, payment.attempt.id), current, payment.attempt)
         } else if (distributionFormal && route.query.checkout) {
           feedback.value = c('支付结果仍在核对，请刷新支付状态。', 'Payment is still being verified. Refresh the payment status.')
           if (route.query.checkout !== 'cancel') pollPayment(id, turn)
@@ -482,7 +532,19 @@ function createAndPay() {
   })
 }
 async function startPayment(id: string, current: () => boolean, choice = checkoutChoice.value) {
+  clearPaymentTimer()
+  if (paymentQuote.value?.status === 'PAID') throw paymentUnavailable()
+  if (distributionFormal && (!multichannel.value || !choice)) throw paymentUnavailable()
   if (multichannel.value && !choice) return
+  if (choice) {
+    selectedPaymentMethod.value = choice.method
+    const quoted = activeAttempt.value ?? paymentOptions.value.find(option => option.method === choice.method)
+    if (!quoted || !sameCheckoutChoice(quoted, choice)) {
+      throw new ApiError(c('付款方式或报价已变化，请核对当前付款信息后重新确认。',
+        'The payment method or quote has changed. Check the current payment information and confirm again.'),
+      409, 'DISTRIBUTION_CHECKOUT_CHANGED')
+    }
+  }
   let checkout: CheckoutView
   if (distributionFormal && activeAttempt.value?.status === 'CAPTURING' && activeAttempt.value.method === 'PAYPAL') {
     checkout = await distributionCapture(id, activeAttempt.value.id)
@@ -492,16 +554,18 @@ async function startPayment(id: string, current: () => boolean, choice = checkou
       : { order: await distributionPageApi.value.pay(id), checkoutUrl: null }
   }
   if (!current()) return
-  if (distributionFormal && checkout.captureReady && checkout.attempt?.method === 'PAYPAL')
+  validateCheckout(id, checkout, choice)
+  if (distributionFormal && checkout.order.payment === 'PENDING' && checkout.captureReady && checkout.attempt?.method === 'PAYPAL')
     checkout = await distributionCapture(id, checkout.attempt.id)
-  await finishCheckout(id, checkout, current, choice?.method)
+  await finishCheckout(id, checkout, current, choice)
   if (current() && distributionLocalAcceptance.value && checkout.order.payment === 'PAID')
     feedback.value = c('模拟支付回调已验证。请继续填写发行资料。', 'The simulated payment callback was verified. Continue with your release details.')
 }
 
-async function finishCheckout(id: string, checkout: CheckoutView, current: () => boolean, method?: CheckoutMethod) {
+async function finishCheckout(id: string, checkout: CheckoutView, current: () => boolean, choice?: CheckoutOption) {
   if (!current()) return
-  if (checkout.order.id !== id) throw new Error('Unexpected checkout order')
+  validateCheckout(id, checkout, choice)
+  const method = choice?.method
   wechatQr.value = undefined
   if (multichannel.value) assignPayment(checkout)
   else assignOrder(checkout.order)
@@ -514,7 +578,8 @@ async function finishCheckout(id: string, checkout: CheckoutView, current: () =>
     wechatQr.value = { orderId: id, attemptId: checkout.attempt?.id, image }
     feedback.value = ''
     pollPayment(id, loadSequence)
-  } else if (distributionFormal && checkout.checkoutUrl) {
+  } else if (distributionFormal && checkout.order.payment === 'PENDING' && checkout.checkoutUrl
+      && (!checkout.attempt || checkout.attempt.status === 'OPEN')) {
     window.location.assign(trustedCheckoutUrl(checkout.checkoutUrl, method === 'PAYPAL' ? 'paypal' : 'stripe'))
   } else if (editable.value) {
     advance(3)
@@ -527,27 +592,34 @@ async function finishCheckout(id: string, checkout: CheckoutView, current: () =>
 }
 
 function clearPaymentTimer() {
+  ++paymentReadSequence
   if (paymentTimer != null) window.clearTimeout(paymentTimer)
   paymentTimer = undefined
 }
 
 function pollPayment(id: string, turn: number, remaining = 6) {
   clearPaymentTimer()
+  const request = paymentReadSequence
   if (remaining <= 0) return
   paymentTimer = window.setTimeout(async () => {
-    if (turn !== loadSequence || step.value !== 2) return
+    if (turn !== loadSequence || step.value !== 2 || request !== paymentReadSequence) return
     if (!busy.value) {
       try {
         const payment = await readOrderPayment(id)
         const updated = payment?.order ?? await distributionPageApi.value.get(id)
-        if (turn !== loadSequence || step.value !== 2 || busy.value) return
-        if (payment) assignPayment(payment)
-        else assignOrder(updated)
+        if (turn !== loadSequence || step.value !== 2 || busy.value || request !== paymentReadSequence) return
+        assignPaymentRead(payment, updated)
         if (editable.value) { advance(3); return }
         if (updated.payment !== 'PENDING') { await router.replace(detailRoute(id)); return }
-      } catch { /* The user can still refresh the original order after a network failure. */ }
+      } catch (cause) {
+        const unavailable = cause instanceof ApiError && cause.code === 'DISTRIBUTION_PAYMENT_UNAVAILABLE'
+        if (turn === loadSequence && step.value === 2 && (request === paymentReadSequence || unavailable)) {
+          clearCheckoutChoice()
+          error.value = message(cause)
+        }
+      }
     }
-    if (turn === loadSequence && step.value === 2) pollPayment(id, turn, remaining - 1)
+    if (turn === loadSequence && step.value === 2 && request === paymentReadSequence) pollPayment(id, turn, remaining - 1)
   }, 5000)
 }
 
@@ -558,24 +630,36 @@ function payOrder() {
 function refreshPayment() {
   return run(async current => {
     if (!order.value) return
-    const payment = await readOrderPayment(order.value.id)
-    const result = payment?.order ?? await distributionPageApi.value.get(order.value.id)
-    if (!current()) return
-    if (payment) assignPayment(payment)
-    else assignOrder(result)
-    if (editable.value) advance(3)
-    else if (result.payment !== 'PENDING') await router.replace(detailRoute(result.id))
-    else feedback.value = c('暂未收到支付确认。', 'Payment confirmation has not arrived yet.')
+    clearPaymentTimer()
+    try {
+      const payment = await readOrderPayment(order.value.id)
+      const result = payment?.order ?? await distributionPageApi.value.get(order.value.id)
+      if (!current()) return
+      assignPaymentRead(payment, result)
+      if (editable.value) advance(3)
+      else if (result.payment !== 'PENDING') await router.replace(detailRoute(result.id))
+      else {
+        feedback.value = c('暂未收到支付确认。', 'Payment confirmation has not arrived yet.')
+        if (distributionFormal && paymentQuote.value) pollPayment(result.id, loadSequence)
+      }
+    } catch (cause) {
+      if (current()) clearCheckoutChoice()
+      throw cause
+    }
   })
 }
 function closeCheckout() {
   return run(async current => {
     if (!order.value || !activeAttempt.value) return
+    clearPaymentTimer()
     const result = await distributionCloseCheckout(order.value.id, activeAttempt.value.id)
     if (!current()) return
     assignPayment(result)
     if (editable.value) advance(3)
-    else if (activeAttempt.value) feedback.value = c('上一笔付款仍在核对。', 'The previous payment is still being verified.')
+    else if (activeAttempt.value) {
+      feedback.value = c('上一笔付款仍在核对。', 'The previous payment is still being verified.')
+      if (distributionFormal) pollPayment(result.order.id, loadSequence)
+    }
   })
 }
 function cancel() {
@@ -844,9 +928,9 @@ function eventName(type: string) {
         <aside v-if="step === 2 && currentSong" class="distribution-panel distribution-summary">
           <h2>{{ c('支付确认', 'Payment confirmation') }}</h2>
           <p class="distribution-subtitle">{{ c('共 {n} 个平台', '{n} platforms').replace('{n}', String(selectedOffers.length)) }}</p>
-          <fieldset v-if="multichannel && paymentOptions.length" class="distribution-payment-options" :disabled="busy || !!activeAttempt">
+          <fieldset v-if="multichannel && displayedPaymentOptions.length" class="distribution-payment-options" :disabled="busy || !!paymentQuote">
             <legend>{{ c('付款方式', 'Payment method') }}</legend>
-            <label v-for="option in paymentOptions" :key="option.method">
+            <label v-for="option in displayedPaymentOptions" :key="option.method">
               <input v-model="paymentMethod" type="radio" name="distribution-pay-method" :value="option.method">
               <span>{{ checkoutMethodLabel(option.method) }}</span>
               <strong>{{ checkoutMoney(option.amountMinor, option.currency) }}</strong>
@@ -874,9 +958,10 @@ function eventName(type: string) {
             <p>{{ c('模拟支付不会扣款或产生退款。此申请仅用于测试。', 'Simulated payment does not charge you or issue refunds. This application is for testing only.') }}</p>
           </details>
           <DistributionWechatQr v-if="wechatQr" :key="wechatQr.attemptId ?? wechatQr.orderId" :order-id="wechatQr.orderId" :image="wechatQr.image" />
-          <button v-else type="button" class="distribution-button primary full" :disabled="busy || (!order && !termsAccepted) || (multichannel && !checkoutChoice)"
+          <button v-else type="button" class="distribution-button primary full" :disabled="busy || paymentQuote?.status === 'PAID' || (!order && !termsAccepted) || (multichannel && !checkoutChoice)"
             @click="order ? payOrder() : createAndPay()">
             <template v-if="busy">{{ c('正在处理订单…', 'Processing order…') }}</template>
+            <template v-else-if="paymentQuote?.status === 'PAID'">{{ c('正在核对已收到的付款…', 'Verifying the payment received…') }}</template>
             <template v-else-if="multichannel && !checkoutChoice">{{ c('支付暂不可用', 'Payment unavailable') }}</template>
             <template v-else>
               {{ distributionFormal

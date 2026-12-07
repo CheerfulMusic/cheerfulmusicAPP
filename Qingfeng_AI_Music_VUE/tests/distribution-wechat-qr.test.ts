@@ -87,15 +87,20 @@ async function open(){
 const pay='.distribution-summary button.primary, .distribution-button.primary.full'
 
 describe('distribution WeChat checkout',()=>{
-  it.each(['WECHAT_PAY','CARD','APPLE_PAY','PAYPAL',undefined] as const)('opts into QR only for wallet or legacy default (%s)',async method=>{
+  it.each(['WECHAT_PAY','CARD','APPLE_PAY','PAYPAL'] as const)('opts into QR only for the selected wallet (%s)',async method=>{
     mocks.request.mockResolvedValue(makeView('one',null))
-    await distributionCheckout('one',method && option(method))
-    const hasQr=!method||method==='WECHAT_PAY'
+    await distributionCheckout('one',option(method))
+    const hasQr=method==='WECHAT_PAY'
     expect(mocks.request.mock.calls[0]?.[0]).toBe('app/distribution/orders/one/checkout'+(hasQr?'?wechatQr=true':''))
   })
 
-  it.each([false,true])('shows only a locally rendered wallet code, including legacy checkout (%s)',async legacy=>{
-    const views=mockOrders({legacy})
+  it('requires an explicit payment method instead of silently defaulting to WeChat', async () => {
+    await expect(distributionCheckout('one')).rejects.toMatchObject({ code: 'DISTRIBUTION_CHECKOUT_REQUIRED' })
+    expect(mocks.request).not.toHaveBeenCalled()
+  })
+
+  it('shows only a locally rendered wallet code for the current checkout',async()=>{
+    const views=mockOrders()
     const page=await open()
     await page.get(pay).trigger('click')
     await vi.waitFor(()=>expect(page.find('.distribution-wechat-qr img').exists()).toBe(true))
@@ -105,13 +110,20 @@ describe('distribution WeChat checkout',()=>{
     const refresh=()=>page.findAll('button').find(b=>b.text()==='Refresh payment status')!.trigger('click')
     await refresh();await flushPromises()
     expect(page.find('.distribution-wechat-qr').exists()).toBe(true)
-    if(!legacy){
-      views.set('one',makeView('one','replacement'))
-      await refresh();await flushPromises()
-      expect(page.find('.distribution-wechat-qr').exists()).toBe(false)
-    }
+    views.set('one',makeView('one','replacement'))
+    await refresh();await flushPromises()
+    expect(page.find('.distribution-wechat-qr').exists()).toBe(false)
     route.params.id='two';await flushPromises()
     expect(page.find('.distribution-wechat-qr').exists()).toBe(false)
+  })
+
+  it('stops payment when the payment information endpoint is missing', async () => {
+    mockOrders({ legacy: true })
+    const page = await open()
+    expect(page.find('.distribution-wechat-qr').exists()).toBe(false)
+    expect(page.get(pay).attributes('disabled')).toBeDefined()
+    expect(page.get('[role="alert"]').text()).toContain('Payment information is unavailable')
+    expect(mocks.request.mock.calls.some(([, method]) => method === 'POST')).toBe(false)
   })
 
   it.each(['route', 'identity'])('discards a code rendered after a change of %s', async change => {
