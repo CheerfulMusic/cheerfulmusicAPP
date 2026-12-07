@@ -499,7 +499,8 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertEquals(404, expired.statusCode());
   assertEquals("no-store", expired.headers().firstValue("Cache-Control").orElseThrow());
   assertTrue(text(expired).contains("歌曲分享链接已过期"));
-  assertTrue(text(expired).contains("请联系发给你链接的人，让对方重新启用公开试听"));
+  assertTrue(text(expired).contains("请联系这首歌的发布者，请对方重新启用公开试听"));
+  assertTrue(text(expired).contains("如果链接是朋友转发的，可以请朋友代为转告"));
   assertTrue(text(expired).contains(">刷新页面</a>"));
   assertFalse(text(expired).contains("property=\"og:"));
   assertFalse(text(expired).contains("/api/songs/"));
@@ -507,6 +508,8 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   var expiredFullUrl = call(null, "GET", "/song/" + id + "?lang=en", null);
   assertEquals(404, expiredFullUrl.statusCode());
   assertTrue(text(expiredFullUrl).contains("This song link has expired"));
+  assertTrue(text(expiredFullUrl).contains("Ask the person who published this song to enable public listening again"));
+  assertTrue(text(expiredFullUrl).contains("If a friend forwarded the link, ask them to pass the request along"));
   assertEquals(404, call(null, "GET", "/api/songs/" + id + "/audio", null).statusCode());
 
   assertEquals(id, json(call(owner, "POST", api + "/shares", consent), 200).path("songId").asString());

@@ -203,8 +203,8 @@ public class PublicSongController {
                 "lang", english ? "en" : "zh-CN",
                 "title", english ? "This song link has expired" : "歌曲分享链接已过期",
                 "guidance", english
-                        ? "Ask the person who sent you this link to enable public listening again. Then refresh this page to listen."
-                        : "请联系发给你链接的人，让对方重新启用公开试听。启用后，刷新本页即可继续收听。",
+                        ? "Ask the person who published this song to enable public listening again. If a friend forwarded the link, ask them to pass the request along. Once public listening is enabled, refresh this page to listen."
+                        : "请联系这首歌的发布者，请对方重新启用公开试听。如果链接是朋友转发的，可以请朋友代为转告。启用后，刷新本页即可继续收听。",
                 "refresh", english ? "Refresh page" : "刷新页面");
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
