@@ -140,6 +140,17 @@
       ]
     },
     {
+      "controller": "ChannelMonitoringController",
+      "source": "com/qingfeng/music/server/operations/ChannelMonitoringController.java",
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/admin/channel-monitoring\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Staff managers read an aggregate monitoring snapshot through the operations dashboard"
+      ]
+    },
+    {
       "controller": "SongMetricsController",
       "source": "com/qingfeng/music/server/operations/SongMetricsController.java",
       "mappingDeclarations": [
