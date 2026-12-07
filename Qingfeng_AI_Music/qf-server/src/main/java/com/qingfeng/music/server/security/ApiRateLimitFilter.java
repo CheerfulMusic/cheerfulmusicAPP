@@ -62,8 +62,11 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
         boolean coverNotice = "POST".equals(request.getMethod())
             && path.startsWith(com.qingfeng.music.server.ai.CoverCapacityCallbacks.PREFIX);
         var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        String actor=auth!=null&&auth.getPrincipal() instanceof CreatorPrincipal creator?creator.id():request.getRemoteAddr();
-        String key=coverNotice?"cover-provider-notice:"+actor:webhook?"payment-webhook:"+path:(analytics?"analytics:":write?"write:":"read:")+actor;
+        String sourceIp=request.getRemoteAddr();
+        String actor=auth!=null&&auth.getPrincipal() instanceof CreatorPrincipal creator?creator.id():sourceIp;
+        // This limit runs before signature verification. Isolate ingress by transport source and provider.
+        String key=coverNotice?"cover-provider-notice:"+actor:webhook?"payment-webhook:"+path+":"+sourceIp
+                :analytics?"analytics:"+sourceIp:(write?"write:":"read:")+actor;
         int limit=coverNotice?3000:webhook?webhookLimit:analytics?300:write?60:180;
         if ("POST".equals(request.getMethod()) && path.equals("/api/public/auth/sms/deliver")) {
             key="login-sms-callback:"+request.getRemoteAddr(); limit=login.smsCallbackIpPerMinute();

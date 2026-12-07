@@ -147,7 +147,7 @@ describe('public song listener page', () => {
     expect(document.querySelector<HTMLMetaElement>('meta[property="og:image"]')?.content).toBe(fields.richImage)
     const sdk = document.querySelector<HTMLScriptElement>('script[src*="jweixin"]')!
     sdk.onerror?.call(sdk, new Event('error'))
-    expect(inside.fetch).toHaveBeenCalledWith('/api/wechat/jssdk-error?reason=SDK_LOAD', expect.anything())
+    expect(inside.fetch).toHaveBeenCalledWith('/api/wechat/jssdk-error?reason=SDK_LOAD&stage=SDK_LOAD&detail=NETWORK', expect.anything())
     expect(document.getElementById('wechat-feedback')?.textContent).toBe('')
     expect(inside.assign).not.toHaveBeenCalled()
     expect(inside.navigator.share).not.toHaveBeenCalled()
@@ -261,7 +261,8 @@ describe('public song listener page', () => {
       wx.error.mock.calls[0][0]({ errMsg: 'config:invalid signature' })
       timeline.fail({ errMsg: 'updateTimelineShareData:permission denied' })
       expect(fetch.mock.calls.slice(1).map(([url]) => url)).toEqual([
-        '/api/wechat/jssdk-error?reason=INVALID_SIGNATURE', '/api/wechat/jssdk-error?reason=PERMISSION_DENIED',
+        '/api/wechat/jssdk-error?reason=INVALID_SIGNATURE&stage=SDK_CONFIG&detail=INVALID_SIGNATURE',
+        '/api/wechat/jssdk-error?reason=PERMISSION_DENIED&stage=SHARE_DATA&detail=PERMISSION_DENIED',
       ])
     }
   })
@@ -281,7 +282,7 @@ describe('public song listener page', () => {
     expect(document.querySelector<HTMLMetaElement>('meta[property="og:url"]')?.content).toBe(fields.shareUrl)
   })
 
-  it('reports configuration failure when a WeChat card acknowledgment times out', async () => {
+  it('reports a card acknowledgment timeout and accepts its later success', async () => {
     const { fetch, globals, wx } = openSong('song-timeout', true)
     const sdk = document.querySelector<HTMLScriptElement>('script[src*="jweixin"]')!
     await sdk.onload?.call(sdk, new Event('load'))
@@ -290,13 +291,13 @@ describe('public song listener page', () => {
     const feedback = document.getElementById('wechat-feedback')!
     wx.updateAppMessageShareData.mock.calls[0][0].success()
     expect(feedback.textContent).toContain('正在准备歌曲卡片')
-    const [deadline, ms] = globals.setTimeout.mock.calls[0]
+    const [deadline, ms] = globals.setTimeout.mock.calls.at(-1)!
     expect(ms).toBe(12000)
     deadline()
     expect(feedback.textContent).toContain('歌曲卡片暂时无法准备')
-    expect(fetch).toHaveBeenCalledWith('/api/wechat/jssdk-error?reason=CONFIG_FAILED', expect.anything())
+    expect(fetch).toHaveBeenCalledWith('/api/wechat/jssdk-error?reason=CONFIG_FAILED&stage=SHARE_DATA&detail=TIMEOUT', expect.anything())
     wx.updateTimelineShareData.mock.calls[0][0].success()
-    expect(feedback.textContent).toContain('歌曲卡片暂时无法准备')
+    expect(feedback.textContent).toBe('')
   })
 
   it('disposes a WeChat card without accepting callbacks from the previous song', async () => {

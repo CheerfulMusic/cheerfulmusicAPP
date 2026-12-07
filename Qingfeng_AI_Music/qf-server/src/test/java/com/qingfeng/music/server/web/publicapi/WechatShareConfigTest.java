@@ -12,9 +12,38 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import tools.jackson.databind.ObjectMapper;
 
 class WechatShareConfigTest {
+    @Test void acceptsLegacyFailureReportsAndStructuredDiagnosticsWithoutCallingWeChat() throws Exception {
+        var client=mock(WechatOfficialClient.class);
+        var mvc=MockMvcBuilders.standaloneSetup(new WechatShareConfigController(client,"https://cheerfulmusic.com")).build();
+        mvc.perform(post("/api/wechat/jssdk-error").param("reason","CONFIG_FAILED"))
+            .andExpect(status().isNoContent());
+        mvc.perform(post("/api/wechat/jssdk-error").param("reason","CONFIG_FAILED")
+                .param("stage","SIGNATURE").param("detail","HTTP_ERROR").param("status","503"))
+            .andExpect(status().isNoContent());
+        mvc.perform(post("/api/wechat/jssdk-error").param("reason","SDK_LOAD")
+                .param("stage","SDK_LOAD").param("detail","TIMEOUT"))
+            .andExpect(status().isNoContent());
+        verifyNoInteractions(client);
+    }
+
+    @Test void rejectsUnboundedDiagnosticCategoriesAndNonErrorHttpStatuses() throws Exception {
+        var mvc=MockMvcBuilders.standaloneSetup(new WechatShareConfigController(
+            mock(WechatOfficialClient.class),"https://cheerfulmusic.com")).build();
+        mvc.perform(post("/api/wechat/jssdk-error").param("reason","CONFIG_FAILED").param("stage","anything"))
+            .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/wechat/jssdk-error").param("reason","CONFIG_FAILED").param("detail","anything"))
+            .andExpect(status().isBadRequest());
+        for(String value:new String[]{"200","399","600","not-a-status"})
+            mvc.perform(post("/api/wechat/jssdk-error").param("reason","CONFIG_FAILED").param("status",value))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test void sendsOfficialNewsAndReusesTheSigningAccessToken() throws Exception {
         var http = mock(HttpClient.class);
         var client = new WechatOfficialClient("official-account", "server-only", http);

@@ -43,13 +43,23 @@ public class WechatShareConfigController {
     }
 
     public enum ClientFailure { INVALID_SIGNATURE, PERMISSION_DENIED, SDK_LOAD, CONFIG_FAILED }
+    public enum ClientStage { UNKNOWN, SDK_LOAD, SIGNATURE, SDK_CONFIG, SHARE_DATA }
+    public enum ClientDetail { UNKNOWN, TIMEOUT, HTTP_ERROR, NETWORK, INVALID_RESPONSE, INVALID_DOMAIN,
+        INVALID_SIGNATURE, PERMISSION_DENIED, SDK_UNAVAILABLE }
     private final EnumMap<ClientFailure,Long> reported = new EnumMap<>(ClientFailure.class);
 
     @PostMapping("/api/wechat/jssdk-error")
-    public synchronized ResponseEntity<Void> clientError(@RequestParam ClientFailure reason) {
+    public synchronized ResponseEntity<Void> clientError(@RequestParam ClientFailure reason,
+            @RequestParam(defaultValue="UNKNOWN") ClientStage stage,
+            @RequestParam(defaultValue="UNKNOWN") ClientDetail detail,
+            @RequestParam(required=false) Integer status) {
+        if (status != null && (status < 400 || status > 599))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         long minute = Instant.now().getEpochSecond()/60;
+        // Keep the existing per-reason limit; client-controlled categories must not amplify logs.
         if (!Long.valueOf(minute).equals(reported.put(reason,minute)))
-            LOG.warn("WeChat JS-SDK client reported {}", reason);
+            LOG.warn("WeChat JS-SDK client reported {} stage={} detail={} httpStatus={}",
+                    reason,stage,detail,status == null ? "none" : status);
         return ResponseEntity.noContent().build();
     }
 
