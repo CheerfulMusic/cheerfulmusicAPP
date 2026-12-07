@@ -124,17 +124,45 @@ describe('Discover song detail', () => {
     expect(mocks.login).not.toHaveBeenCalled()
   })
 
-  it.each(['iPhone Mobile Safari', 'Android Mobile Chrome', 'iPhone Mobile MicroMessenger'])(
-    'keeps the native desktop link entries out of the share dialog on %s', async agent => {
-      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
-      const view = await open()
-      await view.get('[aria-haspopup="dialog"]').trigger('click')
-      const destinations = document.querySelector('.discover-share-dialog .share-destinations')!
-      expect(destinations.querySelectorAll('a')).toHaveLength(0)
-      expect([...destinations.querySelectorAll('button')].map(button => button.textContent?.trim()))
-        .toEqual(['微信好友', '朋友圈'])
-    },
-  )
+  it.each([
+    ['iPhone Mobile Safari', '_blank', ['微信']],
+    ['iPhone Mobile MicroMessenger', null, ['微信好友', '朋友圈']],
+    ['Android Mobile MicroMessenger', null, ['微信好友', '朋友圈']],
+  ] as const)('offers HTTPS links and the appropriate WeChat actions on %s', async (agent, target, wechatActions) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+    const view = await open()
+    await view.get('[aria-haspopup="dialog"]').trigger('click')
+    const destinations = document.querySelector('.discover-share-dialog .share-destinations')!
+    expect([...destinations.querySelectorAll('button')].map(button => button.textContent?.trim())).toEqual(wechatActions)
+    const links = [...destinations.querySelectorAll<HTMLAnchorElement>('a')]
+    expect(links.map(link => link.textContent?.trim())).toEqual(['WhatsApp', '脸书', '电报', 'X'])
+    expect(links.map(link => {
+      const href = new URL(link.href)
+      return [link.getAttribute('target'), href.protocol, href.searchParams.get('url') ?? href.searchParams.get('u') ?? href.searchParams.get('text')]
+    })).toEqual(Array.from({ length: 4 }, () => [target, 'https:', url]))
+    expect(document.querySelector('.discover-share-link button')?.textContent).toBe('复制本曲链接')
+  })
+
+  it.each([true, false])('opens iOS system sharing from WeChat or copies the song link when unavailable (%s)', async available => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', {
+      userAgent: 'iPhone Mobile Safari', clipboard: { writeText }, ...(available ? { share } : {}),
+    })
+    const view = await open()
+    await view.get('[aria-haspopup="dialog"]').trigger('click')
+    const panel = document.querySelector<HTMLDialogElement>('.discover-share-dialog')!
+    panel.querySelector<HTMLButtonElement>('.share-destinations button')!.click()
+    await flushPromises()
+    if (available) {
+      expect(share).toHaveBeenCalledExactlyOnceWith({ title: '晚风车站 · 青风音乐', text: '一首木吉他民谣。', url })
+      expect(writeText).not.toHaveBeenCalled()
+    } else {
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
+      expect(panel.querySelector('.discover-share-link [role="status"]')?.textContent).toBe('复制成功')
+    }
+    expect(mocks.qr).not.toHaveBeenCalled()
+  })
 
   it('prepares the public card and opens the chosen guide when reached from a WeChat QR code', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Mobile MicroMessenger')
