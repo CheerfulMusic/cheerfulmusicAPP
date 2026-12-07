@@ -31,21 +31,25 @@ class EditorialPersistenceTest {
     private static final Instant NOW = Instant.parse("2026-11-25T08:00:00Z");
     private EditorialService service;
     private JdbcEditorialRepository repository;
+    private JdbcTemplate db;
     private EditorialCatalog catalog;
     private boolean available;
+    private final java.util.Set<String> hiddenVersions = new java.util.HashSet<>();
 
     @BeforeEach void database() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:ops_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql"),
                 new ClassPathResource("db/operations/V2__carousel_banner_images.sql"),
                 new ClassPathResource("db/operations/V11__vocal_placement.sql")).execute(source);
-        repository = new JdbcEditorialRepository(new JdbcTemplate(source),
+        db = new JdbcTemplate(source);
+        repository = new JdbcEditorialRepository(db,
                 new TransactionTemplate(new DataSourceTransactionManager(source)));
         available = true;
         catalog = new EditorialCatalog() {
             @Override public List<Track> search(String query) { return find(SONG).stream().toList(); }
             @Override public Optional<Track> find(TrackRef ref) {
-                return available && (ref.id().equals(SONG.id()) || ref.id().equals(PUBLIC.id()) || ref.id().equals(PUBLIC_EXTRA.id()) || ref.id().equals(UPLOAD.id()))
+                return available && !hiddenVersions.contains(ref.id() + ":" + ref.version())
+                        && (ref.id().equals(SONG.id()) || ref.id().equals(PUBLIC.id()) || ref.id().equals(PUBLIC_EXTRA.id()) || ref.id().equals(UPLOAD.id()))
                         ? Optional.of(new Track(ref, "song", "artist", "/media/test.mp3", "/media/test.jpg", null, null, "pop"))
                         : Optional.empty();
             }
@@ -57,8 +61,68 @@ class EditorialPersistenceTest {
         return new EditorialService(repository, catalog, Clock.fixed(now, ZoneOffset.UTC));
     }
 
+    private EditorialService.Placement publishedReference() {
+        var base = service.importBaseline(SLOT, 0, new EditorialService.Layout(true, List.of(PUBLIC, SONG)), "employee");
+        service.publish(SLOT, base.revision(), 0, UUID.randomUUID(), "employee", null, false);
+        return service.placements().stream().filter(row -> row.key().equals(SLOT)).findFirst().orElseThrow();
+    }
+
+    @Test void explicitlyRepairsOnlyTheStaleReferenceAndPreservesHistoryAndUnpublishedDraft() {
+        var current = publishedReference();
+        var draftOnly = new EditorialCatalog.TrackRef(SONG.source(), SONG.id(), 0, null, null, null, "未发布的改动", null);
+        var draft = service.save(SLOT, current.revision(), 1, new EditorialService.Layout(true, List.of(draftOnly, PUBLIC)));
+        var original = repository.release(SLOT, 1).orElseThrow();
+        hiddenVersions.add(PUBLIC.id() + ":1");
+        assertEquals(List.of(SONG), service.published("discover", true).get(SLOT).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        var request = UUID.randomUUID();
+        var repaired = service.repairReference(SLOT, draft.revision(), 1, request, "employee", PUBLIC.id(), 1, 2);
+        var replacement = new EditorialCatalog.TrackRef(PUBLIC.source(), PUBLIC.id(), 2);
+        assertEquals(List.of(replacement, SONG), repaired.layout().items());
+        assertEquals(2, repaired.version());
+        assertEquals(original, repository.release(SLOT, 1).orElseThrow());
+        var after = service.placements().stream().filter(row -> row.key().equals(SLOT)).findFirst().orElseThrow();
+        assertEquals(List.of(draftOnly, replacement), after.draft().items());
+        assertEquals(List.of(replacement, SONG), service.published("discover", true).get(SLOT).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertEquals(repaired, service.repairReference(SLOT, draft.revision(), 1, request, "employee", PUBLIC.id(), 1, 2));
+        assertThrows(EditorialService.Rejected.class,
+                () -> service.repairReference(SLOT, draft.revision(), 1, request, "employee", PUBLIC.id(), 1, 3));
+        assertEquals(3, service.history(SLOT, 0).size()); // baseline plus two immutable publications
+    }
+
+    @Test void repairRejectsAnAvailableOldVersionAndAnUnavailableOrPrivateNewVersionWithoutWrites() {
+        var current = publishedReference();
+        assertThrows(EditorialService.Rejected.class,
+                () -> service.repairReference(SLOT, current.revision(), 1, UUID.randomUUID(), "employee", PUBLIC.id(), 1, 2));
+        hiddenVersions.add(PUBLIC.id() + ":1");
+        hiddenVersions.add(PUBLIC.id() + ":2");
+        assertThrows(EditorialService.Rejected.class,
+                () -> service.repairReference(SLOT, current.revision(), 1, UUID.randomUUID(), "employee", PUBLIC.id(), 1, 2));
+        assertThrows(EditorialService.Rejected.class,
+                () -> service.repairReference(SLOT, current.revision(), 1, UUID.randomUUID(), "employee", "different-song", 1, 2));
+        assertEquals(current, service.placements().stream().filter(row -> row.key().equals(SLOT)).findFirst().orElseThrow());
+        assertEquals(2, service.history(SLOT, 0).size());
+    }
+
+    @Test void repairRejectsConcurrentEditorialChangesAndNeverAutomaticallyAdvancesOtherVersions() {
+        var current = publishedReference();
+        hiddenVersions.add(PUBLIC.id() + ":1");
+        var next = service.save(SLOT, current.revision(), 1, new EditorialService.Layout(true, List.of(SONG)));
+        var error = assertThrows(EditorialService.Rejected.class,
+                () -> service.repairReference(SLOT, current.revision(), 1, UUID.randomUUID(), "employee", PUBLIC.id(), 1, 2));
+        assertTrue(error.conflict());
+        assertEquals(next, service.placements().stream().filter(row -> row.key().equals(SLOT)).findFirst().orElseThrow());
+        var repaired = service.repairReference(SLOT, next.revision(), 1, UUID.randomUUID(), "employee", PUBLIC.id(), 1, 2);
+        assertEquals(List.of(SONG), service.placements().stream().filter(row -> row.key().equals(SLOT)).findFirst().orElseThrow().draft().items());
+        hiddenVersions.add(PUBLIC.id() + ":2");
+        assertEquals(List.of(SONG), service.published("discover", true).get(SLOT).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertEquals(2, repaired.layout().items().get(0).version());
+    }
+
     @Test void newlyPublicColumnsExposeOnlyTheirExplicitlyPublishedVersionIncludingItsCoverAndAudio() {
         for (String key : List.of("discover.vocal", "discover.featured", "discover.genre.jazz-soul", "home.trending.mandopop",
+                "discover.genre.electronic", "discover.genre.global-pop", "discover.genre.folk", "discover.genre.rock",
+                "discover.playlist.mandopop", "discover.playlist.electronic", "discover.playlist.global-pop",
+                "discover.playlist.hip-hop-rnb", "discover.playlist.christmas",
                 "home.trending.electronic", "home.trending.global-pop", "home.trending.hip-hop-rnb")) {
             String surface=key.startsWith("home.")?"home":"discover";
             UUID cover=service.uploadBanner("employee",new byte[]{1,2,3});
@@ -104,11 +168,14 @@ class EditorialPersistenceTest {
         assertTrue(service.published("discover",true).get(key).tracks().isEmpty());
         service.publish(key,disabled.revision()+1,2,UUID.randomUUID(),"employee",1L,false);
         assertTrue(service.uploadedTrackVisible(UUID.fromString(UPLOAD.id()),true));
-        service.importBaseline("discover.genre.rock",0,new EditorialService.Layout(true,List.of(SONG)),"employee");
-        var privateDraft=service.save("discover.genre.rock",1,0,new EditorialService.Layout(true,List.of(SONG)));
-        service.publish("discover.genre.rock",privateDraft.revision(),0,UUID.randomUUID(),"employee",null,false);
-        assertFalse(service.published("discover",true).containsKey("discover.genre.rock"));
-        assertTrue(service.published("discover",false).containsKey("discover.genre.rock"));
+        // A future/private placement must not become public merely by sharing a prefix.
+        String privateKey="discover.private-preview";
+        db.update("INSERT INTO ops_placement(placement_key,draft_payload) VALUES (?,?)",privateKey,"{\"enabled\":true,\"items\":[]}");
+        service.importBaseline(privateKey,0,new EditorialService.Layout(true,List.of(SONG)),"employee");
+        var privateDraft=service.save(privateKey,1,0,new EditorialService.Layout(true,List.of(SONG)));
+        service.publish(privateKey,privateDraft.revision(),0,UUID.randomUUID(),"employee",null,false);
+        assertFalse(service.published("discover",true).containsKey(privateKey));
+        assertTrue(service.published("discover",false).containsKey(privateKey));
     }
 
     @Test void bannerAvailabilityIsBoundToThePublishedVersionAndItsTimeWindow() {

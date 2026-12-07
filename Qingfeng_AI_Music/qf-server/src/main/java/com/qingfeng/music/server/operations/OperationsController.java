@@ -68,6 +68,9 @@ public class OperationsController {
     record ImportBaseline(long expectedDraftRevision, @NotNull EditorialService.Layout layout) {}
     record Publish(long expectedDraftRevision, long expectedPublishedVersion, @NotNull UUID requestId,
                    Long targetVersion, Boolean confirmEmpty) {}
+    record RepairReference(@Min(0) long expectedDraftRevision, @Min(1) long expectedPublishedVersion,
+                           @NotNull UUID requestId, @NotNull @Pattern(regexp = "[a-zA-Z0-9-]{1,64}") String songId,
+                           @Min(1) long fromVersion, @Min(1) long toVersion) {}
     record Problem(String message) {}
 
     @GetMapping("/session") Session session(Authentication authentication, CsrfToken csrf) {
@@ -231,6 +234,15 @@ public class OperationsController {
         var review = editorial.checkPublication(key, expectedDraftRevision, expectedPublishedVersion, targetVersion);
         return new EditorialService.PublicationReview(review.publishedVersion(), review.targetVersion(), review.enabled(),
                 review.checkedAt(), adminReview(review.invited()), adminReview(review.guest()), review.error());
+    }
+
+    @PostMapping("/placements/{key}/repair-reference")
+    Object repairReference(Authentication authentication, @PathVariable String key,
+                           @Valid @RequestBody RepairReference request) {
+        var employee = staff.require(authentication);
+        if (!employee.canEdit() || !employee.canPublish()) throw forbidden();
+        return editorial.repairReference(key, request.expectedDraftRevision(), request.expectedPublishedVersion(),
+                request.requestId(), employee.id(), request.songId(), request.fromVersion(), request.toVersion());
     }
 
     private static EditorialService.AudienceReview adminReview(EditorialService.AudienceReview audience) {

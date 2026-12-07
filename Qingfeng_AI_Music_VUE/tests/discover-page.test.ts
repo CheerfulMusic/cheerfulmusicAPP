@@ -88,13 +88,22 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('browses published tracks without exposing the invited editorial catalog', async () => {
+it('restores all five curated playlists and genre recordings on the public web entry', async () => {
   setLocale('zh-CN')
   const wrapper = await open(true)
   expect(wrapper.text()).toContain('歌曲featured')
-  expect(wrapper.text()).not.toContain('CHRISTMAS FEELS LIKE HOME')
-  expect(wrapper.text()).not.toContain('走了那么远')
-  expect(wrapper.findAll('#discover-playlists li')).toHaveLength(1)
+  expect(wrapper.get('.discover-hero').text()).not.toContain('CHRISTMAS FEELS LIKE HOME')
+  expect(wrapper.findAll('#discover-playlists li')).toHaveLength(6)
+  expect(wrapper.findAll('#discover-playlists button strong').map(title => title.text()).sort())
+    .toEqual(['华语流行', '电子', '欧美流行', 'Hip-Hop&R&B', '圣诞'].sort())
+  for (const title of ['AFTER MIDNIGHT', 'if you wanna feel me', 'Where the Wind Goes', 'Midnight Call', 'Summer on Repeat']) {
+    expect(wrapper.get('#discover-global-pop').text()).toContain(title)
+  }
+  expect(wrapper.get('#discover-rock').text()).toContain('Cardboard Corners')
+  expect(wrapper.get('#discover-rock').text()).toContain('NOTHING LEFT TO LOSE')
+  await wrapper.findAll('#discover-playlists button').find(button => button.get('strong').text() === '欧美流行')!.trigger('click')
+  expect(wrapper.get('.test-playlist').text()).toContain('AFTER MIDNIGHT')
+  expect(wrapper.get('.test-playlist').text()).toContain('Summer on Repeat')
   const summitPlaylist = wrapper.get('#discover-playlists .discover-event-playlist')
   expect(summitPlaylist.attributes('href')).toBe('/newyork#event-playlist')
   expect(summitPlaylist.get('strong').text()).toBe('纽约 AI 峰会')
@@ -102,6 +111,38 @@ it('browses published tracks without exposing the invited editorial catalog', as
   expect(wrapper.get('#discover-latest').element.previousElementSibling?.id).toBe('discover-summit')
   expect(wrapper.get('#discover-summit').text()).toContain('还没有公开发布的峰会作品。')
   expect(mocks.invite).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('uses published genre and playlist selections instead of presets (public entry: %s)', async publicEntry => {
+  const track = (id: string) => ({ ref: { source: 'SAMPLE', id, version: 0 },
+    title: '运营已发布-' + id, artist: '', audio: '/media/' + id + '.mp3', cover: '/media/' + id + '.jpg' })
+  mocks.editorial.mockResolvedValue({
+    'discover.genre.rock': { enabled: true, version: 1, tracks: [track('only-rock')] },
+    'discover.genre.global-pop': { enabled: true, version: 2, tracks: [track('only-pop')] },
+    'discover.playlist.global-pop': { enabled: true, version: 3, tracks: [track('only-playlist')] },
+  })
+  const wrapper = await open(publicEntry)
+  expect(wrapper.get('#discover-rock').text()).toContain('运营已发布-only-rock')
+  expect(wrapper.get('#discover-rock').text()).not.toContain('Cardboard Corners')
+  expect(wrapper.get('#discover-global-pop').text()).toContain('运营已发布-only-pop')
+  expect(wrapper.get('#discover-global-pop').text()).not.toContain('AFTER MIDNIGHT')
+  await wrapper.get('#discover-rock .shelf-track-play').trigger('click')
+  expect(mocks.queue.mock.lastCall?.[0].map((row: PlayableTrack) => row.id)).toEqual(['only-rock'])
+  await wrapper.findAll('#discover-playlists button').find(button => button.get('strong').text() === '欧美流行')!.trigger('click')
+  expect(wrapper.get('.test-playlist').text()).toContain('运营已发布-only-playlist')
+  expect(wrapper.get('.test-playlist').text()).not.toContain('AFTER MIDNIGHT')
+})
+
+it.each([true, false])('respects empty and disabled published genres and playlists on the web (enabled: %s)', async enabled => {
+  mocks.editorial.mockResolvedValue({
+    'discover.genre.rock': { enabled, version: 1, tracks: [] },
+    'discover.genre.global-pop': { enabled, version: 2, tracks: [] },
+    'discover.playlist.global-pop': { enabled, version: 3, tracks: [] },
+  })
+  const wrapper = await open(true)
+  expect(wrapper.get('#discover-rock').text()).not.toContain('Cardboard Corners')
+  expect(wrapper.get('#discover-global-pop').text()).not.toContain('AFTER MIDNIGHT')
+  expect(wrapper.findAll('#discover-playlists button strong').map(title => title.text())).not.toContain('欧美流行')
 })
 
 it.each(['prayer-beneath-the-stars', 'body-language'])('renders published featured and jazz tracks for guests with the configured cover of %s', async id => {

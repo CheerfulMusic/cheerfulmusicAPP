@@ -21,6 +21,9 @@ public final class EditorialService {
     public static final String SUMMIT_PLAYLIST = "summit.new-york";
     private static final Set<String> SHARED_PUBLIC_PLACEMENTS = Set.of(
             SUMMIT_PLAYLIST, "discover.featured", "discover.vocal", "discover.genre.jazz-soul",
+            "discover.genre.electronic", "discover.genre.global-pop", "discover.genre.folk", "discover.genre.rock",
+            "discover.playlist.mandopop", "discover.playlist.electronic", "discover.playlist.global-pop",
+            "discover.playlist.hip-hop-rnb", "discover.playlist.christmas",
             "home.trending.mandopop", "home.trending.electronic",
             "home.trending.global-pop", "home.trending.hip-hop-rnb");
     public record Layout(boolean enabled, List<TrackRef> items, List<TrackRef> publicItems) {
@@ -273,6 +276,57 @@ public final class EditorialService {
             store.save(new Placement(key, revision + 1, release.version(), current.draft()));
             return release;
         });
+    }
+
+    /** Explicitly repair one unavailable recording reference; never follow later versions during public reads. */
+    public Release repairReference(String key, long revision, long published, UUID requestId, String actor,
+                                   String songId, long fromVersion, long toVersion) {
+        if (!isPublicPlacement(key) || published < 1 || requestId == null || songId == null
+                || fromVersion < 1 || toVersion <= fromVersion)
+            throw invalid("请指定已发布栏目及同一歌曲的旧版和有效新版");
+        return store.edit(key, current -> {
+            var original = store.release(key, published).orElseThrow(() -> invalid("原发布版本不存在"));
+            boolean matches = bannerItems(original.layout(), false).anyMatch(ref -> matchesReference(ref, songId, fromVersion));
+            if (!matches) throw invalid("原发布版本未引用指定歌曲旧版");
+            var repaired = replaceReference(original.layout(), songId, fromVersion, toVersion);
+            var previous = store.request(key, requestId);
+            if (previous.isPresent()) {
+                var saved = previous.get();
+                if (!saved.actor().equals(actor) || saved.restoredFrom() != null || saved.expectedRevision() != revision
+                        || saved.expectedVersion() != published || !saved.layout().equals(repaired))
+                    throw conflict("修复请求已被使用");
+                return saved;
+            }
+            checkVersion(current, revision, published);
+            if (bannerItems(original.layout(), false).filter(ref -> matchesReference(ref, songId, fromVersion))
+                    .anyMatch(ref -> catalog.find(ref).isPresent()))
+                throw invalid("原歌曲版本仍可推荐，请通过普通发布流程更换录音");
+            var checked = validate(key, repaired);
+            var now = clock.instant();
+            if (reviewLayout(key, published, null, checked, now).requiresEmptyConfirmation())
+                throw invalid("修复后栏目无展示内容，请通过普通发布流程确认");
+            var release = new Release(key, published + 1, actor, now, checked, null, requestId, revision, published);
+            store.insert(release);
+            // Keep all unrelated, unpublished edits while replacing this exact stale reference, if present.
+            var draft = replaceReference(current.draft(), songId, fromVersion, toVersion);
+            store.save(new Placement(key, revision + 1, release.version(), draft));
+            return release;
+        });
+    }
+
+    private static boolean matchesReference(TrackRef ref, String songId, long version) {
+        return isPublicRelease(ref) && ref.id().equals(songId) && ref.version() == version;
+    }
+
+    private static Layout replaceReference(Layout layout, String songId, long fromVersion, long toVersion) {
+        return new Layout(layout.enabled(), replaceReference(layout.items(), songId, fromVersion, toVersion),
+                layout.publicItems() == null ? null : replaceReference(layout.publicItems(), songId, fromVersion, toVersion));
+    }
+
+    private static List<TrackRef> replaceReference(List<TrackRef> refs, String songId, long fromVersion, long toVersion) {
+        return refs.stream().map(ref -> matchesReference(ref, songId, fromVersion)
+                ? new TrackRef(ref.source(), ref.id(), toVersion, ref.group(), ref.artwork(), ref.banner(),
+                        ref.displayTitle(), ref.coverImage()) : ref).toList();
     }
 
     private Slot resolve(Layout layout, long version, Instant now) {
