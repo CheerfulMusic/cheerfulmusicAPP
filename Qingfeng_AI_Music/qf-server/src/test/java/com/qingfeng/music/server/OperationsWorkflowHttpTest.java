@@ -115,6 +115,62 @@ class OperationsWorkflowHttpTest {
         assertEquals(404, get(staff, "/api/admin/catalog/samples/not-a-song/audio").statusCode());
     }
 
+    @Test
+    @Sql(scripts="classpath:db/operations/V12__song_management.sql")
+    void songManagementDetailWorksThroughAuthenticatedHttpWithTheMigratedSchema() throws Exception {
+        var staff=loginStaff();
+        String staffId=ok(get(staff,"/api/admin/session")).path("employee").path("id").asText();
+        boolean managed=jdbc.queryForObject("SELECT COUNT(*) FROM ops_access_employee WHERE staff_id=?",Integer.class,staffId)>0;
+        if(!managed)jdbc.update("INSERT INTO ops_access_employee(staff_id,revision) VALUES (?,0)",staffId);
+        jdbc.update("INSERT INTO ops_access_employee_permission(staff_id,permission) VALUES (?,'SONGS_VIEW')",staffId);
+        try {
+            var creator=browser();String csrf=ok(get(creator,"/api/public/csrf")).path("token").asText();
+            String owner=ok(send(creator,"POST","/api/public/session",Map.of(),"X-XSRF-TOKEN",csrf)).path("creatorId").asText();
+            var work=works.create(owner,new WorkApi.Draft("","","","","","详情流程回归"));
+            String detail="/api/admin/songs/WORK/"+work.id();
+            assertEquals(401,get(browser(),detail).statusCode());
+            var empty=ok(get(staff,detail));
+            assertEquals(work.id(),empty.path("song").path("id").asText());assertTrue(empty.path("recordings").isEmpty());
+            assertTrue(empty.path("usage").isEmpty());assertTrue(empty.path("distributions").isEmpty());
+            assertTrue(ok(get(staff,detail+"/tasks")).isEmpty());assertTrue(ok(get(staff,detail+"/audit")).isEmpty());
+            var first=media.importAudio(owner,work.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+            var second=media.importAudio(owner,work.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
+            jdbc.update("UPDATE media_asset SET duration_s=2.0 WHERE id=?",second.id());
+            String release=UUID.randomUUID().toString();
+            jdbc.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES (?,?,?,'',TRUE)",owner,UUID.randomUUID().toString(),"详情艺人");
+            jdbc.update("INSERT INTO artist_song_release(id,creator_id,work_id,asset_id,title,version,show_on_profile,published_at,discover_published_at) VALUES (?,?,?,?,?,1,TRUE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",release,owner,work.id(),first.id(),"详情流程回归");
+            String placement="detail-http-"+UUID.randomUUID();
+            var layout=Map.of("enabled",true,"items",List.of(Map.of("source","PUBLIC_RELEASE","id",release,"version",0)));
+            jdbc.update("INSERT INTO ops_placement(placement_key,published_version,draft_payload) VALUES (?,1,?)",placement,json.writeValueAsString(layout));
+            jdbc.update("INSERT INTO ops_placement_release(placement_key,version,published_by,published_at,payload,request_id,expected_revision,expected_version) VALUES (?,1,?,CURRENT_TIMESTAMP,?,?,0,0)",placement,staffId,json.writeValueAsString(layout),UUID.randomUUID().toString());
+            var result=ok(get(staff,detail));
+            assertEquals(2,result.path("recordings").size());assertEquals("PUBLIC",result.path("song").path("status").asText());
+            for(var recording:result.path("recordings")) {
+                if(recording.path("id").asText().equals(first.id()))assertTrue(recording.path("duration").isNull());
+                else assertEquals(2.0,recording.path("duration").asDouble());
+            }
+            assertEquals(placement,result.path("usage").get(0).path("placement").asText());
+            assertTrue(result.path("usage").get(0).path("draft").asBoolean());assertTrue(result.path("usage").get(0).path("published").asBoolean());
+            for(var recording:result.path("recordings")) {
+                String path=detail+"/recordings/"+recording.path("id").asText();
+                assertEquals(64,recording.path("fingerprint").asText().length());
+                assertTrue(ok(get(staff,path+"/lyrics")).path("lines").isArray());
+                assertEquals("AVAILABLE",ok(get(staff,path+"/storage")).path("audio").asText());
+                var audio=staff.send(HttpRequest.newBuilder(uri(recording.path("audio").asText())).header("Range","bytes=0-43").GET().build(),HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(206,audio.statusCode());assertEquals("RIFF",new String(audio.body(),0,4,StandardCharsets.US_ASCII));
+            }
+            assertEquals(403,get(staff,detail+"/recordings/"+second.id()+"/audio?download=true").statusCode());
+            assertEquals(404,get(staff,"/api/admin/songs/WORK/"+UUID.randomUUID()).statusCode());
+            var sample=ok(get(staff,"/api/admin/songs/SAMPLE/after-midnight"));assertEquals(1,sample.path("recordings").size());
+            assertTrue(ok(get(staff,"/api/admin/songs/SAMPLE/after-midnight/tasks")).isArray());
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_name='ops_release'",Integer.class));
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM ops_song_audio_job",Integer.class));
+        } finally {
+            jdbc.update("DELETE FROM ops_access_employee_permission WHERE staff_id=? AND permission='SONGS_VIEW'",staffId);
+            if(!managed)jdbc.update("DELETE FROM ops_access_employee WHERE staff_id=?",staffId);
+        }
+    }
+
     @Test void employeeSampleCoversUseTheSignedMediaPath() throws Exception {
         var staff = loginStaff();
         var csrf = ok(get(staff, "/api/admin/session")).path("csrfToken").asText();
