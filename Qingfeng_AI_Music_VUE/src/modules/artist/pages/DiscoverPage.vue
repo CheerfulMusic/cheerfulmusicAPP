@@ -25,6 +25,7 @@ import { loadHouseRecommendations } from '../../home/model/published-recommendat
 import { captureRef, editorialCapture, editorialPublicationReporter } from '../../../shared/http/editorial-capture'
 import { apiUrl } from '../../../shared/http/api-client'
 import { loadEditorialPage, type EditorialPage, type EditorialTrack } from '../../../shared/http/editorial'
+import { useEditorialReturnRefresh } from '../../../shared/http/editorial-refresh'
 import { usePreviewTracks, type PreviewTrack } from '../../home/model/tracks'
 import {
   getDiscoverShelves, getPublicArtist, listDiscoverSongs, publicAvatarUrl, publicTrack,
@@ -132,14 +133,19 @@ const latestRecommendations = computed(() => {
   })
 })
 const placed = ref<EditorialPage>({})
+const editorialStale = ref(false)
+let placementRequest = 0
 const carouselTime = ref(0)
 let lastEditorialResponse: EditorialPage | undefined
 let carouselSchedule: ReturnType<typeof setTimeout> | undefined
 
 async function refreshEditorial(publicAudience = false) {
+  const request = ++placementRequest
   clearTimeout(carouselSchedule)
-  const result = await (publicAudience ? loadEditorialPage('discover', true) : loadEditorialPage('discover'))
-  if (disposed) return
+  let failed = false
+  const result = await loadEditorialPage('discover', publicAudience, () => { failed = true })
+  if (disposed || request !== placementRequest) return
+  editorialStale.value = failed
   const changed = result !== lastEditorialResponse
   lastEditorialResponse = result
   placed.value = result
@@ -155,6 +161,7 @@ async function refreshEditorial(publicAudience = false) {
     void refreshEditorial(publicAudience)
   }, delay)
 }
+useEditorialReturnRefresh(() => refreshEditorial(props.publicEntry))
 function editorialRow(item: EditorialTrack): DiscoverShelfTrack {
   if (item.ref.source === 'SAMPLE') {
     const curated = [...vocalPerformanceRows, ...discoverJazzRows, ...discoverRockRows].find(row => row.track.id === item.ref.id)
@@ -635,6 +642,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="discover">
     <div class="discover-width discover-body">
+      <p v-if="editorialStale" class="editorial-refresh-notice" role="status">{{ t('推荐内容暂未更新，正在保留上次内容。') }}
+        <button type="button" @click="refreshEditorial(publicEntry)">{{ t('重试') }}</button>
+      </p>
       <div class="discover-tools">
         <div class="discover-section-links">
           <a href="#discover-artists">{{ t('歌手') }}</a>

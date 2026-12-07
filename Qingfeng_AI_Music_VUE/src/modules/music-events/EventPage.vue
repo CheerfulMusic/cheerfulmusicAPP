@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { discoverHref, locale, t } from '../../shared/i18n'
 import { homePaths } from '../../shared/i18n/home-seo'
 import { loadEditorialPage } from '../../shared/http/editorial'
+import { useEditorialReturnRefresh } from '../../shared/http/editorial-refresh'
 import { editorialCapture, editorialPublicationReporter } from '../../shared/http/editorial-capture'
 import LanguageSwitcher from '../../shared/i18n/LanguageSwitcher.vue'
 import { usePlayer } from '../../shared/player/store'
@@ -28,6 +29,17 @@ const playlist = ref<EventTrack[]>([])
 const guests = ref<EventTrack[]>([])
 const loading = ref(false)
 const unavailable = ref(false)
+const editorialStale = ref(false)
+let curatedPlaylist: EventTrack[] = []
+async function refreshPublishedPlaylist() {
+  if (loading.value || !props.event.editorialPlacement || showSamples) return
+  let failed = false
+  const page = await loadEditorialPage('summit', false, () => { failed = true })
+  editorialStale.value = failed
+  const slot = page[props.event.editorialPlacement]
+  if (slot) playlist.value = publishedEventPlaylist(slot, curatedPlaylist)
+}
+useEditorialReturnRefresh(refreshPublishedPlaylist)
 const expanded = ref(false)
 const expandGuests = ref(false)
 const preview = import.meta.env.DEV && import.meta.env.VITE_NEW_YORK_PREVIEW === 'true'
@@ -48,6 +60,7 @@ const highlights = [
 ]
 async function loadCollections() {
   loading.value = true
+  editorialStale.value = false
   const live = getDiscoverShelves().catch(() => null)
   const placement = props.event.editorialPlacement
   const capture = placement ? editorialCapture('summit') : undefined
@@ -62,8 +75,9 @@ async function loadCollections() {
     } else {
       const [curated, published] = await Promise.all([
         loadEventPlaylist(props.event.recordings, props.event.pinnedRecordingIds),
-        placement ? loadEditorialPage('summit').then(page => page[placement]) : undefined,
+        placement ? loadEditorialPage('summit', false, () => { editorialStale.value = true }).then(page => page[placement]) : undefined,
       ])
+      curatedPlaylist = curated.tracks
       playlist.value = published ? publishedEventPlaylist(published, curated.tracks) : curated.tracks
       unavailable.value = !published && curated.unavailable
       if (capture && capture.key === placement) capture.send(curated.unavailable
@@ -167,6 +181,7 @@ const shareUrl = computed(() => eventPublicUrl(props.event))
         </li>
       </ul>
       <p v-if="showSamples" class="event-notice">{{ t('本地预览包含试听曲目与音乐人示例。') }}</p>
+      <p v-if="editorialStale" class="event-notice" role="status">{{ t('推荐内容暂未更新，正在保留上次内容。') }} <button type="button" class="event-retry" @click="refreshPublishedPlaylist">{{ t('重试') }}</button></p>
       <div v-if="unavailable" class="event-notice" role="status">
         {{ t('部分峰会歌曲暂时无法加载。') }}
         <button type="button" class="event-retry" :disabled="loading" @click="loadCollections">{{ t('重试') }}</button>

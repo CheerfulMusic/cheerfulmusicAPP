@@ -88,6 +88,32 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('refreshes published covers on return without interrupting the current player and reports stale data', async () => {
+  const track = { ref: { source: 'UPLOADED', id: 'managed', version: 0, coverImage: 'old-cover' },
+    title: '旧推荐', artist: '', audio: '/managed.mp3', cover: '/old.jpg' }
+  const old = { 'discover.featured': { enabled: true, version: 2, tracks: [track] } }
+  mocks.editorial.mockResolvedValue(old)
+  const wrapper = await open(true)
+  const now = Date.now()
+  vi.spyOn(Date, 'now').mockReturnValue(now + 2000)
+  mocks.player.current = { id: 'playing', title: '正在播放', audio: '/playing.mp3', cover: '/playing.jpg' } as PlayableTrack
+  mocks.player.playing = true
+  mocks.editorial.mockImplementationOnce(async (_surface, _audience, failure) => { failure(); return old })
+  window.dispatchEvent(new Event('focus')); await flushPromises()
+  expect(wrapper.text()).toContain('推荐内容暂未更新')
+  expect(wrapper.get('#discover-featured').text()).toContain('旧推荐')
+  mocks.editorial.mockResolvedValue({ 'discover.featured': { enabled: true, version: 3, tracks: [{ ...track,
+    title: '新推荐', ref: { ...track.ref, coverImage: 'new-cover' } }] } })
+  await wrapper.findAll('button').find(button => button.text() === '重试')!.trigger('click'); await flushPromises()
+  expect(wrapper.text()).not.toContain('推荐内容暂未更新')
+  expect(wrapper.get('#discover-featured').text()).toContain('新推荐')
+  expect(wrapper.get('#discover-featured img').attributes('src')).toContain('new-cover')
+  expect(mocks.player.current?.audio).toBe('/playing.mp3')
+  expect(mocks.player.playing).toBe(true)
+  expect(mocks.queue).not.toHaveBeenCalled()
+  expect(mocks.toggle).not.toHaveBeenCalled()
+})
+
 it('restores all five curated playlists and genre recordings on the public web entry', async () => {
   setLocale('zh-CN')
   const wrapper = await open(true)
@@ -156,7 +182,7 @@ it.each(['prayer-beneath-the-stars', 'body-language'])('renders published featur
     'discover.genre.jazz-soul': { enabled: true, version: 3, tracks: [jazz] },
   })
   const wrapper=await open(true)
-  expect(mocks.editorial).toHaveBeenCalledWith('discover',true)
+  expect(mocks.editorial).toHaveBeenCalledWith('discover',true,expect.any(Function))
   expect(wrapper.get('#discover-featured').text()).toContain(featured.title)
   const shelf=wrapper.get('#discover-jazz-soul')
   expect(shelf.text()).toContain('正式发布的爵士歌名')
@@ -223,7 +249,7 @@ describe('Discover editorial layout with real content', () => {
       .mockResolvedValueOnce(pageAt(start, end, [track])).mockResolvedValue(pageAt(end, null, []))
     const wrapper = await open(true)
     await vi.advanceTimersByTimeAsync(0)
-    expect(mocks.editorial.mock.calls).toEqual([['discover', true]])
+    expect(mocks.editorial.mock.calls.map(call => call.slice(0, 2))).toEqual([['discover', true]])
     expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
     expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
     await vi.advanceTimersByTimeAsync(1100)
@@ -261,7 +287,7 @@ describe('Discover editorial layout with real content', () => {
       'discover.carousel': { enabled: false, version: 1, tracks: [] },
     })
     const wrapper = await open()
-    expect(mocks.editorial).toHaveBeenCalledWith('discover')
+    expect(mocks.editorial).toHaveBeenCalledWith('discover',false,expect.any(Function))
     expect(wrapper.find('section.discover-hero').exists()).toBe(false)
     expect(wrapper.get('#discover-featured').text()).not.toContain('歌曲featured')
     expect(wrapper.get('#discover-today').text()).toContain('歌曲popular')

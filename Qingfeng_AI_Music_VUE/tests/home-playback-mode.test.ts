@@ -87,7 +87,7 @@ it('loads public recommendations without requesting beta admission', async () =>
   try {
     await flushPromises()
     expect(wrapper.find('.explore-music').exists()).toBe(true)
-    expect(loadEditorialPage).toHaveBeenCalledWith('discover', true)
+    expect(loadEditorialPage).toHaveBeenCalledWith('discover', true, expect.any(Function))
     expect(readInviteStatus).not.toHaveBeenCalled()
   } finally {
     wrapper.unmount()

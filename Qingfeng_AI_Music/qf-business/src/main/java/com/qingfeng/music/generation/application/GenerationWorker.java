@@ -316,7 +316,8 @@ public final class GenerationWorker implements AutoCloseable {
                 :error instanceof DomainException domain?domain.code()
                 :"ARCHIVE_INTERNAL";
             LOG.warning("music_task task="+task.id()+" phase=ARCHIVE code=AUDIO_ARCHIVE_FAILED exception="
-                +error.getClass().getSimpleName()+" candidate="+candidate+" reason="+reason);
+                +error.getClass().getSimpleName()+" candidate="+candidate+" reason="+reason
+                +" causes="+AudioDownloadRecovery.causeClasses(error));
         } finally {
             var pending=prefetched.get();
             if (pending!=null) pending.close();
@@ -349,8 +350,18 @@ public final class GenerationWorker implements AutoCloseable {
     private InputStream download(String task,String candidate,String url,boolean retry,Runnable onComplete)throws IOException{
         long started=System.nanoTime();
         InputStream input;
-        try{downloader.restoreApproval(task,candidate,url);input=retry ? downloader.openForRetry(url) : downloader.open(url);}
-        catch(IOException|RuntimeException failure){logDownload(task,candidate,System.nanoTime()-started);throw failure;}
+        try{
+            input=AudioDownloadRecovery.open(()->{
+                downloader.restoreApproval(task,candidate,url);
+                return retry ? downloader.openForRetry(url) : downloader.open(url);
+            },(attempt,delay,failure)->LOG.warning("music_download_retry task="+task+" candidate="+candidate
+                    +" stage=OPEN_OR_FIRST_BYTE host="+downloadHost(url)+" attempt="+attempt+" delayMs="+delay
+                    +" causes="+AudioDownloadRecovery.causeClasses(failure)));
+        }
+        catch(IOException|RuntimeException failure){
+            logDownloadFailure(task,candidate,url,"OPEN_OR_FIRST_BYTE",failure);
+            logDownload(task,candidate,System.nanoTime()-started);throw failure;
+        }
         return new FilterInputStream(input){
             private long nanos=System.nanoTime()-started;
             private boolean closed;
@@ -359,6 +370,7 @@ public final class GenerationWorker implements AutoCloseable {
                 long readStarted=System.nanoTime();
                 int result;
                 try{result=super.read();}
+                catch(IOException failure){logDownloadFailure(task,candidate,url,"READ_BODY",failure);throw failure;}
                 finally{nanos+=System.nanoTime()-readStarted;}
                 return readResult(result);
             }
@@ -366,6 +378,7 @@ public final class GenerationWorker implements AutoCloseable {
                 long readStarted=System.nanoTime();
                 int result;
                 try{result=super.read(bytes,offset,length);}
+                catch(IOException failure){logDownloadFailure(task,candidate,url,"READ_BODY",failure);throw failure;}
                 finally{nanos+=System.nanoTime()-readStarted;}
                 return readResult(result);
             }
@@ -386,6 +399,14 @@ public final class GenerationWorker implements AutoCloseable {
     }
     private void logDownload(String task,String candidate,long nanos){
         LOG.info("music_archive_step task="+task+" candidate="+candidate+" stage=DOWNLOAD elapsedMs="+TimeUnit.NANOSECONDS.toMillis(nanos));
+    }
+    private static String downloadHost(String url){
+        try{var host=java.net.URI.create(url).getHost();return host==null?"invalid":host;}
+        catch(RuntimeException invalid){return "invalid";}
+    }
+    private static void logDownloadFailure(String task,String candidate,String url,String stage,Throwable failure){
+        LOG.warning("music_download_failed task="+task+" candidate="+candidate+" stage="+stage
+                +" host="+downloadHost(url)+" causes="+AudioDownloadRecovery.causeClasses(failure));
     }
     private void log(String task,String phase,String code,Throwable error){LOG.warning("music_task task="+task+" phase="+phase+" code="+code+" exception="+error.getClass().getSimpleName());}
 }

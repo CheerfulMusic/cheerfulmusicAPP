@@ -1,6 +1,7 @@
 import { requestEditorialPage } from './editorial'
 import type { EditorialTrack } from './editorial'
 import { readInviteStatus } from '../../modules/beta-access/api'
+import { checkEditorialImages } from './editorial-images'
 
 type Ref = EditorialTrack['ref']
 type SourceTrack = { id: string; publication?: { song: { id: string; version: number } } }
@@ -63,7 +64,8 @@ export function editorialPublicationReporter(surface: 'home' | 'discover' | 'sum
       if (!slot) {
         send({ status: 'fallback' })
       } else if (Number.isSafeInteger(slot.version) && typeof slot.enabled === 'boolean' && Array.isArray(slot.tracks)) {
-        send({ status: 'loaded', version: slot.version, count: slot.tracks.length, enabled: slot.enabled })
+        const images = await checkEditorialImages(slot)
+        send({ status: 'loaded', version: slot.version, count: slot.tracks.length, enabled: slot.enabled, images })
       } else {
         send({ status: 'unavailable' })
       }
