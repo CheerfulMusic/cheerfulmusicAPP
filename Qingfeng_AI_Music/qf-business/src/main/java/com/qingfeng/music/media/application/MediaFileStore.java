@@ -20,6 +20,8 @@ public interface MediaFileStore {
     default boolean readable(String key)throws IOException{try(var input=open(key)){return input.read()!=-1;}}
     default InputStream open(String key,long offset)throws IOException{var input=open(key);try{input.skipNBytes(offset);return input;}catch(IOException e){input.close();throw e;}}
     boolean exists(String key);
+    /** Metadata only; used for authorized range downloads of imported audio. */
+    default long size(String key)throws IOException { throw new IOException("音频存储未提供大小信息"); }
     default Saved stageRepair(String key, InputStream bytes) throws IOException { return save(bytes); }
     /** Replace a registered object's bytes atomically with a staged and verified recording. */
     default void restore(String key, Saved staged) throws IOException {

@@ -5,7 +5,7 @@ import EditorialSongUpload from './EditorialSongUpload.vue'
 import { slotLabel } from './model'
 import type { AssetStatus, Employee, LibraryPage, LibrarySong, OperationsClient, SongStorage, Track } from './model'
 
-const props = defineProps<{ employee: Employee; client: OperationsClient }>()
+const props = defineProps<{ employee: Employee; client: OperationsClient; initialSongId?: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const query = ref('')
 const applied = ref('')
@@ -164,7 +164,7 @@ async function save() {
   finally { saving.value = false }
 }
 
-onMounted(() => void load(0))
+onMounted(() => { void load(0); if (props.initialSongId && /^[A-Za-z0-9-]{1,80}$/.test(props.initialSongId)) void open(props.initialSongId) })
 onBeforeUnmount(() => {
   searchRequest++
   detailRequest++

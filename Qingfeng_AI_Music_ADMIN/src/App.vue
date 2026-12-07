@@ -5,6 +5,7 @@ import { distributionTodoLabels, paymentIssueLabels, type DistributionTodoStage,
 import EditorialView from './EditorialView.vue'
 import EmployeeAccessView from './EmployeeAccessView.vue'
 import SongLibraryView from './SongLibraryView.vue'
+import SongManagementView from './SongManagementView.vue'
 import PaymentView from './PaymentView.vue'
 import DistributionView from './DistributionView.vue'
 import ChannelView from './ChannelView.vue'
@@ -60,6 +61,7 @@ const groups = [
     { key: 'trending', name: '首页热歌', icon: '♬' },
     { key: 'summit', name: '峰会歌单', icon: '♫' },
     { key: 'summit-rewards', name: '峰会礼品核销', icon: '✓' },
+    { key: 'song-management', name: '歌曲管理', icon: '♫' },
     { key: 'song-library', name: '歌曲素材库', icon: '♫' },
     { key: 'song-metrics', name: '歌曲数据', icon: '▥' },
     { key: 'image-reviews', name: '图片审核', icon: '▣' },
@@ -91,7 +93,7 @@ const accessSections = new Map<string, 'employees' | 'roles' | 'audit'>([
 const accessSection = computed(() => accessSections.get(active.value.key))
 const canManageAccess = computed(() => !!(employee.value?.canManageStaff && client.value.access))
 const pageTitle = computed(() => active.value.key === 'staff' && !canManageAccess.value ? '我的权限' : active.value.name)
-const isEditorial = computed(() => !['song-library', 'song-metrics', 'image-reviews', 'text-reviews', 'summit-rewards'].includes(active.value.key)
+const isEditorial = computed(() => !['song-management', 'song-library', 'song-metrics', 'image-reviews', 'text-reviews', 'summit-rewards'].includes(active.value.key)
   && groups[1]!.links.some(link => link.key === active.value.key))
 const canAdjustMetrics = computed(() => !!(client.value.songMetrics && (employee.value?.canAdjustSongMetrics
   ?? (employee.value?.canEdit && employee.value.canPublish))))
@@ -187,6 +189,7 @@ onUnmounted(() => {
               && (link.key !== 'summit-rewards' || employee.canRedeemSummitRewards)
               && (!['user-credits', 'user-memberships'].includes(link.key) || employee.canViewUserEntitlements)
               && (link.key !== 'song-library' || client.songLibrary)
+              && (link.key !== 'song-management' || employee.canViewSongs && client.songManagement)
               && (!['roles', 'access-audit'].includes(link.key) || canManageAccess)
               && (link.key !== 'channels' || !employee.rbacManaged || employee.canManageChannels)
               && (group.label !== '内容运营' || ['song-metrics', 'image-reviews', 'text-reviews', 'summit-rewards'].includes(link.key) || employee.canViewContent !== false)
@@ -211,8 +214,9 @@ onUnmounted(() => {
       <SummitRewardView v-if="active.key === 'summit-rewards' && employee.canRedeemSummitRewards && client.summitRewards"
         :api="client.summitRewards" @expired="sessionExpired" />
       <EditorialView v-else-if="isEditorial && employee.canViewContent !== false" :key="active.key" :area="active.key" :title="active.name" :employee="employee" :client="client" @expired="sessionExpired" />
+      <SongManagementView v-else-if="active.key === 'song-management' && client.songManagement && employee.canViewSongs" :api="client.songManagement" @expired="sessionExpired" />
       <SongLibraryView v-else-if="active.key === 'song-library' && client.songLibrary && employee.canViewContent !== false"
-        :employee="employee" :client="client" @expired="sessionExpired" />
+        :employee="employee" :client="client" :initial-song-id="query.get('song') ?? undefined" @expired="sessionExpired" />
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
       <ImageReviewView v-else-if="active.key === 'image-reviews' && canReviewImages" :client="client" @expired="sessionExpired" />
       <TextReviewView v-else-if="active.key === 'text-reviews' && canReviewTexts" :client="client" @expired="sessionExpired" />
@@ -236,6 +240,7 @@ onUnmounted(() => {
             <template v-for="link in groups[1]!.links" :key="link.key">
               <a v-if="(link.key !== 'song-metrics' || canAdjustMetrics) && (link.key !== 'image-reviews' || canReviewImages) && (link.key !== 'text-reviews' || canReviewTexts)
                 && (link.key !== 'song-library' || client.songLibrary)
+                && (link.key !== 'song-management' || employee.canViewSongs && client.songManagement)
                 && (['song-metrics', 'image-reviews', 'text-reviews'].includes(link.key) || employee.canViewContent !== false)"
                 :href="'#' + link.key">{{ link.name }} <span>→</span></a>
             </template>

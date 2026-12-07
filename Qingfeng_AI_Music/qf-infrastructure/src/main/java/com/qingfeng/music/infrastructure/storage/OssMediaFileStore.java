@@ -170,6 +170,7 @@ public final class OssMediaFileStore implements MediaFileStore {
         catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
     public boolean exists(String value){try{return client.doesObjectExist(bucket,key(value));}catch(RuntimeException e){throw new DomainException("MEDIA_STORAGE_UNAVAILABLE","云端音频暂不可用");}}
+    @Override public long size(String value)throws IOException{try{return client.getObjectMetadata(bucket,key(value)).getContentLength();}catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}}
     public java.util.Optional<String> temporaryReadUrl(String value,java.time.Instant expires){
         if(expires==null||expires.isBefore(java.time.Instant.now().plusSeconds(60))||expires.isAfter(java.time.Instant.now().plusSeconds(21600)))throw new IllegalArgumentException("临时链接有效期不合法");
         try {

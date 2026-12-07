@@ -1,5 +1,6 @@
 import { publicSongMediaUrl } from './model'
 import { sessionExpiredEvent } from './session-activity'
+import { managedSongPath, managedRecordingPath } from './song-management'
 import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
 import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
 import type { MembershipFinancePage, MembershipFinanceReview, MembershipRecoveryCase } from './model'
@@ -103,6 +104,19 @@ export function serverClient(): OperationsClient {
     session: () => readSession(),
     renewSession: () => readSession(true),
     logout: () => call<void>('/auth/logout', 'POST'),
+    songManagement: {
+      capabilities: () => call('/songs/capabilities'),
+      list: (filters, page) => call('/songs?' + new URLSearchParams({ q: filters.q, source: filters.source, status: filters.status, page: String(page), ...(filters.after ? { after: filters.after } : {}), ...(filters.before ? { before: filters.before } : {}) })),
+      detail: song => call(managedSongPath(song)),
+      tasks: song => call(managedSongPath(song) + '/tasks'),
+      audit: song => call(managedSongPath(song) + '/audit'),
+      lyrics: (song, recording, job) => call(managedRecordingPath(song, recording) + '/lyrics' + (job ? '?job=' + encodeURIComponent(job) : '')),
+      storage: (song, recording) => call(managedRecordingPath(song, recording) + '/storage'),
+      prepare: (song, recording, kind) => call(managedRecordingPath(song, recording) + '/tasks', 'POST', { kind, fingerprint: recording.fingerprint }),
+      retry: (song, recording, job) => call(managedRecordingPath(song, recording) + '/tasks/' + encodeURIComponent(job) + '/retry', 'POST'),
+      approve: (song, recording, job) => call(managedRecordingPath(song, recording) + '/tasks/' + encodeURIComponent(job) + '/approve', 'POST'),
+      reconcile: (song, recording, job) => call(managedRecordingPath(song, recording) + '/tasks/' + encodeURIComponent(job) + '/reconcile', 'POST'),
+    },
     userEntitlements: {
       search: (q, page) => call('/user-entitlements/users?' + new URLSearchParams({ q, page: String(page) })),
       detail: owner => call('/user-entitlements/users/' + encodeURIComponent(owner)),
