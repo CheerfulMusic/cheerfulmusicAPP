@@ -133,6 +133,7 @@
   .song-detail-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 17px; }
   .song-detail-actions .song-detail-primary { min-width: 0; }
   .song-detail-actions .song-detail-action, .song-detail-actions :deep(.discover-share-trigger) { border-color: var(--song-line); border-radius: 999px; width: 100%; }
+  .song-detail-actions :deep(.discover-share-trigger svg) { flex: none; width: 20px; height: 20px; }
   .song-detail-reading, .song-detail-comments { margin-top: 25px; }
   .song-detail-comment-form { gap: 8px; }
   .song-detail-comment-form button { min-width: 0; }

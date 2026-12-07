@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { t } from '../../../shared/i18n'
+import { locale, t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { isWechatBrowser, wechatShareEntry, type WechatCardState, type WechatDestination } from '../../works/model/song-sharing'
-import { copyInternationalShareLink, internationalShareClient, shareInternationalSong } from '../../works/model/international-song-sharing'
+import { copyInternationalShareLink, internationalShareChannels, internationalShareClient, internationalShareHref, shareInternationalSong } from '../../works/model/international-song-sharing'
 
 const props = defineProps<{ url: string; name: string; artist: string; description?: string; cover: string; thumbnail: string }>()
 const dialog = ref<HTMLDialogElement>()
@@ -11,20 +11,37 @@ const trigger = ref<HTMLButtonElement>(), linkInput = ref<HTMLInputElement>()
 const open = ref(false)
 const menuGuide = ref(false), closeMenu = ref<HTMLButtonElement>()
 const destination = ref<WechatDestination | 'menu'>()
+const menuSteps = {
+  menu: '② 选择「发送给朋友」或「分享到朋友圈」',
+  friend: '② 选择「发送给朋友」',
+  timeline: '② 选择「分享到朋友圈」',
+}
 const qr = ref(''), qrError = ref(false)
 const sdkState = ref<WechatCardState>('loading')
 const inWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = internationalShareClient(navigator.userAgent,
   navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-const desktopQr = !inWechat && shareClient === 'desktop'
-const mobileWechat = inWechat && shareClient !== 'desktop'
+const mobileBrowser = shareClient !== 'desktop'
+const desktopQr = !inWechat && !mobileBrowser
+const mobileWechat = inWechat && mobileBrowser
+const iosBrowser = !inWechat && shareClient === 'ios'
+const showShareLinks = desktopQr || mobileWechat || iosBrowser
 const hasSystemShare = !inWechat && typeof navigator.share === 'function'
+const instagramDirect = 'https://www.instagram.com/direct/new/'
+const manualCopy = '请选中链接手动复制。'
 const status = ref(''), sharing = ref(false)
 let qrRequest = 0, shareRequest = 0
 let stopPreparing: (() => void) | undefined
 
 const link = new URL(props.url)
 const friendTitle = computed(() => [props.name, props.artist].filter(Boolean).join(' · '))
+const shareLinks = computed(() => {
+  if (!showShareLinks) return []
+  const payload = { title: friendTitle.value, text: '', url: link.href, usePagePreview: true }
+  return internationalShareChannels
+    .filter(({ id }) => id === 'whatsapp' || id === 'facebook' || id === 'telegram' || id === 'x')
+    .map(channel => ({ ...channel, href: internationalShareHref(channel.id, payload) }))
+})
 const description = computed(() => props.description?.trim() || t('在青风音乐广场收听这首歌。'))
 const brandCover = '/brand/share-default-cover.png'
 const cover = ref(props.cover)
@@ -92,7 +109,9 @@ function close() {
 
 async function copyLink(current = () => open.value) {
   const copied = await copyInternationalShareLink(link.href, linkInput.value, current)
-  if (current()) status.value = copied ? '复制成功' : '请选中链接手动复制。'
+  if (!current()) return false
+  status.value = copied ? '复制成功' : manualCopy
+  return copied
 }
 
 async function share(useSystem: boolean) {
@@ -103,10 +122,17 @@ async function share(useSystem: boolean) {
   status.value = ''
   try {
     if (useSystem && await shareInternationalSong({ title: friendTitle.value, text: description.value, url: link.href }) !== 'unavailable') return
-    if (current()) await copyLink(current)
+    if (current()) return await copyLink(current)
   } finally {
     if (current()) sharing.value = false
   }
+}
+
+async function openInstagram(event: MouseEvent) {
+  if (sharing.value || mobileBrowser) event.preventDefault()
+  if (sharing.value) return
+  const copied = await share(false)
+  if (mobileBrowser && copied) location.assign(instagramDirect)
 }
 
 async function choose(target?: WechatDestination) {
@@ -115,7 +141,7 @@ async function choose(target?: WechatDestination) {
   qrError.value = false
   const request = ++qrRequest
   if (inWechat) {
-    if (target && !isSongEntry()) {
+    if ((target || mobileWechat) && !isSongEntry()) {
       // A full page load makes this song the URL WeChat uses for JS-SDK validation.
       const entry = new URL(wechatShareEntry(link.href, target))
       if (entry.href.split('#')[0] === location.href.split('#')[0]) {
@@ -124,7 +150,7 @@ async function choose(target?: WechatDestination) {
       } else location.assign(entry.href)
       return
     }
-    if (mobileWechat && target) {
+    if (mobileWechat) {
       menuGuide.value = true
       await nextTick()
       if (open.value && menuGuide.value) closeMenu.value?.focus({ preventScroll: true })
@@ -171,7 +197,7 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
           <path d="M115 24L147 13L154 47" stroke="#ff8976" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <h2 id="discover-wechat-menu-title">{{ t('① 点微信右上角 ···') }}</h2>
-        <p class="wechat-menu-step">{{ t(destination === 'friend' ? '② 选择「发送给朋友」' : '② 选择「分享到朋友圈」') }}</p>
+        <p class="wechat-menu-step">{{ t(menuSteps[destination ?? 'menu']) }}</p>
         <p class="wechat-menu-hint">{{ t('无需关闭提示，直接点右上角菜单。') }}</p>
         <p class="wechat-menu-feedback" role="status" aria-live="polite">
           <template v-if="sdkState === 'loading'">{{ t('正在准备歌曲卡片…') }}</template>
@@ -188,8 +214,11 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
         <img :src="cover || brandCover" alt="" @error="cover = brandCover">
         <div><strong>{{ name }}</strong><span>{{ artist }}</span></div>
       </div>
-      <div class="share-destinations" role="group" :aria-label="t('分享到')">
-        <button v-if="desktopQr" type="button" :aria-pressed="destination === 'menu'" @click="choose()">
+      <div class="share-destinations" :class="{ 'share-destinations-with-links': showShareLinks }" role="group" :aria-label="t('分享到')">
+        <button v-if="desktopQr || mobileWechat" type="button" :aria-pressed="destination === 'menu'" @click="choose()">
+          <span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信') }}
+        </button>
+        <button v-else-if="iosBrowser" type="button" :disabled="sharing" @click="share(true)">
           <span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信') }}
         </button>
         <template v-else>
@@ -200,6 +229,10 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
             <span class="destination-icon for-timeline" aria-hidden="true"><i></i></span>{{ t('朋友圈') }}
           </button>
         </template>
+        <a v-for="channel in shareLinks" :key="channel.id" :href="channel.href" :target="mobileWechat ? undefined : '_blank'" rel="noopener noreferrer">
+          <span class="destination-icon"><img :src="channel.icon" alt=""></span>
+          {{ locale === 'en' ? channel.label : channel.chineseLabel }}
+        </a>
       </div>
       <div v-if="destination" class="destination-guide" :class="{ 'wechat-scan-guide': desktopQr }" role="status" aria-live="polite">
         <img v-if="qr" :src="qr" :alt="t('用微信扫码')">
@@ -217,6 +250,9 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
           @focus="($event.target as HTMLInputElement).select()">
         <div>
           <button type="button" :disabled="sharing" @click="share(false)">{{ t('复制本曲链接') }}</button>
+          <a v-if="desktopQr || mobileBrowser" :href="instagramDirect" :target="mobileBrowser ? undefined : '_blank'" rel="noopener noreferrer"
+            :aria-disabled="sharing || undefined" @click="openInstagram">{{ t('复制链接并打开 IG 私信') }}</a>
+          <a v-if="mobileBrowser && status === manualCopy" :href="instagramDirect" rel="noreferrer">{{ t('打开 IG 私信') }}</a>
           <button v-if="hasSystemShare" type="button" :disabled="sharing" @click="share(true)">{{ t('更多选项') }}</button>
         </div>
         <p v-if="status" role="status">{{ t(status) }}</p>
@@ -265,9 +301,12 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
 .discover-share-song img { width: 52px; height: 52px; border-radius: 6px; object-fit: cover; }
 .discover-share-song span { display: block; color: #626467; font-size: .85rem; }
 .discover-share-dialog .share-destinations { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.discover-share-dialog .share-destinations-with-links { grid-template-columns: repeat(auto-fit, minmax(4rem, 1fr)); }
+.share-destinations-with-links .destination-icon img { width: 74%; height: 74%; object-fit: contain; }
 .discover-share-link { display: grid; gap: 8px; margin-top: 16px; }
 .discover-share-link input { min-width: 0; min-height: 44px; padding: 8px; border: 1px solid #dedfe0; border-radius: 8px; background: white; color: inherit; font: inherit; text-overflow: ellipsis; }
 .discover-share-link > div { display: flex; flex-wrap: wrap; gap: 8px; }
-.discover-share-link button { min-height: 44px; padding: 6px 10px; border: 1px solid #dedfe0; border-radius: 8px; background: white; color: inherit; font: inherit; cursor: pointer; }
+.discover-share-link :is(button, a) { min-height: 44px; padding: 6px 10px; border: 1px solid #dedfe0; border-radius: 8px; background: white; color: inherit; font: inherit; cursor: pointer; }
+.discover-share-link a { display: inline-flex; align-items: center; text-decoration: none; }
 .discover-share-link p { margin: 0; }
 </style>
