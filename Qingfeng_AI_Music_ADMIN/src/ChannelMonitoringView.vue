@@ -20,7 +20,7 @@ const channelNames: Record<string, string> = {
   gpt: 'GPT 歌词', dola: '豆包 Seed 歌词', gemini: '谷歌 Gemini', ark: '火山方舟', qwen: '通义千问',
   stripe: 'Stripe 支付', paypal: 'PayPal 支付', airwallex: '空中云汇',
   'aliyun-review': '阿里云内容审核', oss: '阿里云对象存储', cdn: '内容分发 CDN', esa: '阿里云 ESA',
-  youtube: 'YouTube 发布', wechat: '微信公众号', redis: 'Redis 缓存', mysql: 'MySQL 数据库',
+  youtube: 'YouTube 发布', wechat: '微信公众号', redis: '应用 Redis', mysql: 'MySQL 数据库',
   alb: '负载均衡', rabbitmq: '消息队列', qdrant: '向量数据库',
   'api-a': '服务器 A · 网站接口', 'api-b': '服务器 B · 网站接口', 'worker-b': '服务器 B · 音乐生成任务',
 }
@@ -47,7 +47,15 @@ const unitNames: Record<string, string> = {
 const sources = { manual: '后台核对', vendor: '供应商接口', prometheus: '服务器监控' }
 const balanceMetrics = new Set(['credit_balance', 'prepaid_balance', 'quota_remaining', 'package_remaining', 'traffic_remaining'])
 const settlementMetrics = new Set(['available', 'available_minor'])
-const allRows = computed(() => snapshot.value?.metrics ?? [])
+const allRows = computed(() => snapshot.value?.metrics.filter(row => row.onlineState === 'enabled') ?? [])
+const parked = computed(() => {
+  const unique = new Map<string, Row>()
+  for (const row of snapshot.value?.metrics ?? []) {
+    if (row.onlineState !== 'enabled' && !unique.has(row.channel)) unique.set(row.channel, row)
+  }
+  return [...unique.values()].sort((first, second) =>
+    Number(second.onlineState === 'disabled') - Number(first.onlineState === 'disabled'))
+})
 const serverRows = computed(() => allRows.value.filter(row => row.metric === 'service_health'))
 const channels = computed(() => [...new Set(allRows.value.filter(row => row.metric !== 'service_health').map(row => row.channel))])
 const platformRows = computed(() => channels.value.filter(channel => !filter.value || channel === filter.value).map(channel => {
@@ -142,7 +150,8 @@ onUnmounted(() => clearInterval(timer))
     <section class="panel monitor-section">
       <h2>各平台还剩多少</h2>
       <label>筛选平台 <select v-model="filter"><option value="">全部平台</option><option v-for="channel in channels" :key="channel" :value="channel">{{ channelName(channel) }}</option></select></label>
-      <div class="table-wrap">
+      <p v-if="!platformRows.length">暂无已确认开启的供应商指标。</p>
+      <div v-else class="table-wrap">
         <table>
           <thead><tr><th>平台</th><th>可用余量</th><th>充值判断</th><th>额度上限与用量</th></tr></thead>
           <tbody>
@@ -176,6 +185,17 @@ onUnmounted(() => clearInterval(timer))
           </tbody>
         </table>
       </div>
+    </section>
+    <section v-if="parked.length" class="panel monitor-section">
+      <h2>未开启或待核对的渠道</h2>
+      <ul class="status-list">
+        <li v-for="row in parked" :key="row.channel">
+          <strong>{{ channelName(row.channel) }}</strong>
+          <span>{{ row.onlineState === 'disabled' ? '线上未开启' : '启用状态待核对' }}</span>
+          <small v-if="row.onlineCheckedAt">上次核对：{{ formatTime(row.onlineCheckedAt) }}</small>
+          <small v-if="row.channel === 'redis' && row.onlineState === 'disabled'">历史核验中 Redis 服务在运行，应用集成关闭。</small>
+        </li>
+      </ul>
     </section>
   </template>
 </template>

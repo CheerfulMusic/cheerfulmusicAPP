@@ -7,7 +7,8 @@ import collect
 class ChannelCollectionTests(unittest.TestCase):
     def setUp(self):
         self.spec = {"adapter": "kie", "keyEnv": "TEST_KEY"}
-        self.config = {"collectors": {"kie": self.spec}, "metrics": [
+        self.config = {"collectors": {"kie": self.spec},
+            "onlineChannels": {"kie-b": {"state": "enabled", "checkedAt": "2026-12-04T14:51:52Z"}}, "metrics": [
             {"channel": "kie-b", "metric": "credit_balance", "unit": "credits", "collector": "kie"}
         ]}
 
@@ -52,6 +53,16 @@ class ChannelCollectionTests(unittest.TestCase):
         self.config["metrics"][0]["channel"] = "ace"
         with self.assertRaises(ValueError):
             collect.collect(self.config, {}, plan=True)
+
+    def test_disabled_and_unverified_channels_do_not_call_out(self):
+        for status in ("disabled", "unverified"):
+            with self.subTest(status=status):
+                self.config["onlineChannels"]["kie-b"]["state"] = status
+                with patch.object(collect, "get", side_effect=AssertionError("unexpected network call")):
+                    row, = collect.collect(self.config, {})["metrics"]
+                self.assertEqual(status, row["onlineState"])
+                self.assertIsNone(row["value"])
+                self.assertFalse(row["collectionFailed"])
 
     def test_recharge_threshold_is_projected_only_for_rechargeable_metrics(self):
         entry = self.config["metrics"][0]

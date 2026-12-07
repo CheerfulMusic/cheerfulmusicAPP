@@ -264,10 +264,16 @@ def collect(config, previous, plan=False):
     rows = []
     keys = set()
     specs = config.get("collectors", {})
+    online_channels = config.get("onlineChannels", {})
     if len(config["metrics"]) > 500:
         raise ValueError("too many metrics")
     for entry in config["metrics"]:
         channel, metric, unit = [identifier(entry[key]) for key in ("channel", "metric", "unit")]
+        status = online_channels.get(channel, {})
+        online_state = status.get("state", "unverified")
+        if online_state not in {"enabled", "disabled", "unverified"}:
+            raise ValueError("invalid online channel state")
+        checked_at = timestamp(status["checkedAt"]) if online_state != "unverified" else None
         key = channel, metric
         if key in keys:
             raise ValueError("duplicate metric")
@@ -290,9 +296,9 @@ def collect(config, previous, plan=False):
                 raise ValueError("invalid recharge threshold")
         value = observed = None
         failed = False
-        if not mode and entry.get("value") is not None:
+        if online_state == "enabled" and not mode and entry.get("value") is not None:
             value, observed = number(entry["value"]), timestamp(entry["observedAt"])
-        if mode and not plan:
+        if online_state == "enabled" and mode and not plan:
             fresh = None
             if collector not in cache:
                 try:
@@ -317,7 +323,7 @@ def collect(config, previous, plan=False):
                         pass
         row = {"channel": channel, "metric": metric, "unit": unit, "source": source,
                "maxAgeSeconds": age, "value": value, "observedAt": observed, "collectionFailed": failed,
-               "rechargeBelow": remaining_floor}
+               "rechargeBelow": remaining_floor, "onlineState": online_state, "onlineCheckedAt": checked_at}
         if mode:
             # Binding digest prevents stale reuse after account, query or adapter configuration changes.
             row["binding"] = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()

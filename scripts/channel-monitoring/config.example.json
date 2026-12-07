@@ -1,4 +1,38 @@
 {
+  "onlineChannels": {
+    "api-a": {
+      "state": "enabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    },
+    "api-b": {
+      "state": "enabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    },
+    "worker-b": {
+      "state": "enabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    },
+    "mysql": {
+      "state": "enabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    },
+    "redis": {
+      "state": "disabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    },
+    "rabbitmq": {
+      "state": "disabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    },
+    "qdrant": {
+      "state": "disabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    },
+    "youtube": {
+      "state": "disabled",
+      "checkedAt": "2026-12-04T14:51:52Z"
+    }
+  },
   "collectors": {
     "kie-primary": {
       "adapter": "kie",

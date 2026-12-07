@@ -25,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 @ConditionalOnProperty(name = "qingfeng.operations.enabled", havingValue = "true")
 class ChannelMonitoringController {
     private static final Set<String> SOURCES = Set.of("manual", "vendor", "prometheus");
+    private static final Set<String> ONLINE_STATES = Set.of("enabled", "disabled", "unverified");
     private static final int MAX_BYTES = 128 * 1024;
     private final OpsStaff staff;
     private final ObjectMapper mapper;
@@ -38,7 +39,8 @@ class ChannelMonitoringController {
     }
 
     record Metric(String channel, String metric, String unit, String source,
-            Integer maxAgeSeconds, Double value, String observedAt, boolean collectionFailed, Double rechargeBelow) {}
+            Integer maxAgeSeconds, Double value, String observedAt, boolean collectionFailed, Double rechargeBelow,
+            String onlineState, String onlineCheckedAt) {}
     record Snapshot(String status, List<Metric> metrics) {}
 
     @GetMapping("/api/admin/channel-monitoring")
@@ -65,6 +67,10 @@ class ChannelMonitoringController {
                 int age = row.path("maxAgeSeconds").asInt();
                 var number = row.path("value");
                 Double value = number.isNumber() ? number.asDouble() : null;
+                var onlineState = row.path("onlineState").asText("unverified");
+                if (!ONLINE_STATES.contains(onlineState)) throw new IllegalArgumentException("online state");
+                String onlineCheckedAt = "unverified".equals(onlineState)
+                        ? null : Instant.parse(row.path("onlineCheckedAt").asText()).toString();
                 var threshold = row.path("rechargeBelow");
                 Double rechargeBelow = threshold.isNumber() ? threshold.asDouble() : null;
                 if (!SOURCES.contains(source) || age < 30 || age > 366 * 86400
@@ -72,8 +78,10 @@ class ChannelMonitoringController {
                         || (rechargeBelow != null && (!Double.isFinite(rechargeBelow) || rechargeBelow <= 0)))
                     throw new IllegalArgumentException("snapshot metric");
                 String observed = value == null ? null : Instant.parse(row.path("observedAt").asText()).toString();
-                metrics.add(new Metric(channel, metric, unit, source, age, value, observed,
-                        row.path("collectionFailed").asBoolean(), rechargeBelow));
+                boolean enabled = "enabled".equals(onlineState);
+                metrics.add(new Metric(channel, metric, unit, source, age, enabled ? value : null,
+                        enabled ? observed : null, enabled && row.path("collectionFailed").asBoolean(),
+                        enabled ? rechargeBelow : null, onlineState, onlineCheckedAt));
             }
             return new Snapshot("available", metrics);
         } catch (IOException | RuntimeException error) {

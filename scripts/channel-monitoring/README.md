@@ -42,6 +42,8 @@ qingfeng.operations.channel-monitoring.snapshot=/var/lib/qingfeng-monitor/channe
 
 ## 对照后台的三块内容
 
+`onlineChannels` 记录生产启用状态。只有 `enabled` 的渠道才采集、进入主表或参与告警。已核对关闭的渠道填写 `disabled`，页面附「线上未开启」和最后核对时间。缺少配置或 `unverified` 会显示「启用状态待核对」。模板对 API A/B、Worker、MySQL、应用 Redis、RabbitMQ、Qdrant、YouTube 发布采用 2026-12-04 生产核验快照，部署前按现网复核。Redis 服务进程在运行与应用启用 Redis 是两回事。模板未把 KIE 各账户、短信等待复核配置当作已开启。
+
 - **服务器是否正常**从监控系统读取每个服务的健康结果。模板查询 `qingfeng-service-health` 任务的 `probe_success`，使用 `service` 标签区分 `api-a`、`api-b`、`worker-b`、`mysql`、`redis`。在 Prometheus 中对接已有探针，或把模板查询换成现有的等价聚合。查询须返回单个 1（正常）或 0（异常）。探针采集失败、没有序列、或数据过期时待核对。两台 API 应检查各自的实际就绪接口，Worker 查独立进程健康，数据库和 Redis 查各自可用性，单独的采集器或 TCP 可达不足以证明整个业务正常。
 - **需要充值或续包**只比较有效的剩余积分、预付余额、套餐条数或剩余流量和运营设定的提醒线。对相应指标配置同单位的 `rechargeBelow`，例如在积分余额行设置 `"rechargeBelow": 300`。默认提醒线为空，过期、查询失败时待核对。可结算货款余额与每分钟请求限额不参与判断。
 - **各平台还剩多少**显示供应商提供或后台核对过的余量。每日额度、每分钟上限和今日费用展开查看，不能用当日费用代替预付余额，也不能把总额度填进剩余额度字段。
