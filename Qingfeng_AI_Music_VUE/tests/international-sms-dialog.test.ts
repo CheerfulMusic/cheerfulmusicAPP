@@ -5,7 +5,7 @@ import { ApiError } from '../src/shared/http/api-client'
 import { setLocale } from '../src/shared/i18n'
 import { hideLoginDialog, showLoginDialog } from '../src/shared/identity/login-dialog'
 
-const auth = vi.hoisted(() => ({ status: vi.fn(), google: vi.fn(), send: vi.fn(), signIn: vi.fn() }))
+const auth = vi.hoisted(() => ({ status: vi.fn(), google: vi.fn(), send: vi.fn(), signIn: vi.fn(), register: vi.fn() }))
 vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ fullPath: '/' }) }))
 vi.mock('../src/shared/identity/account-state', () => ({ refreshAccountState: auth.google }))
@@ -15,6 +15,7 @@ vi.mock('../src/modules/identity/api/native-login', () => ({
   readNativeLoginStatus: auth.status,
   sendLoginCode: auth.send,
   signInWithPhone: auth.signIn,
+  registerWithEmail: auth.register,
 }))
 
 vi.mock('../src/shared/http/api-client', async importOriginal => ({
@@ -29,6 +30,7 @@ beforeEach(() => {
   setLocale('zh-CN')
   auth.google.mockResolvedValue({ enabled: false, authenticated: false })
   auth.signIn.mockResolvedValue({ authenticated: true })
+  auth.register.mockResolvedValue({ authenticated: true })
   auth.status.mockResolvedValue({
     emailPasswordEnabled: true, passwordResetEnabled: true, emailCodeEnabled: true,
     phoneEnabled: true, phoneInternationalEnabled: true, phoneAllowedRegions: ['CN', 'GB', 'JE'], authenticated: false,
@@ -37,7 +39,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.open = true } })
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } })
 })
-afterEach(() => { hideLoginDialog(); wrapper?.unmount(); wrapper = undefined; vi.clearAllMocks() })
+afterEach(() => { hideLoginDialog(); wrapper?.unmount(); wrapper = undefined; vi.useRealTimers(); vi.clearAllMocks() })
 
 async function phoneDialog() {
   wrapper = mount(LoginModal)
@@ -188,5 +190,106 @@ describe('international SMS sign-in', () => {
     await dialog.find('.send-code').trigger('click')
     await flushPromises()
     expect(auth.send).toHaveBeenCalledWith('phone', '+447797123456', 'sign-in')
+  })
+})
+
+describe('directory queue', () => {
+  const directoryBusy = (retryAfter = 2) => new ApiError('busy', 429, 'LOGIN_DIRECTORY_BUSY', retryAfter)
+
+  it('waits for the advertised interval and retries the same code request', async () => {
+    setLocale('en')
+    auth.send.mockRejectedValueOnce(directoryBusy(3))
+    const dialog = await phoneDialog()
+    await dialog.get('#login-phone').setValue('13800123456')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await dialog.get('.send-code').trigger('click')
+    await flushPromises()
+    expect(dialog.get('#login-feedback').text()).toContain('Your request is waiting.')
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(auth.send).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(301)
+    expect(auth.send.mock.calls).toEqual([
+      ['phone', '+8613800123456', 'sign-in'],
+      ['phone', '+8613800123456', 'sign-in'],
+    ])
+    expect(dialog.get('#login-feedback').text()).toContain('Code sent.')
+  })
+
+  it('keeps the original registration password and verification code while waiting', async () => {
+    auth.register.mockRejectedValueOnce(directoryBusy())
+    wrapper = mount(LoginModal)
+    showLoginDialog()
+    await flushPromises()
+    await wrapper.get('.register-option button').trigger('click')
+    await wrapper.get('#login-email').setValue('singer@example.com')
+    await wrapper.get('.send-code').trigger('click')
+    await flushPromises()
+    await wrapper.get('#login-code').setValue('654321')
+    await wrapper.get('#login-password').setValue('  Password 9  ')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('#login-feedback').text()).toContain('正在排队')
+    await vi.advanceTimersByTimeAsync(2300)
+    expect(auth.register.mock.calls).toEqual([
+      ['singer@example.com', '  Password 9  ', '654321'],
+      ['singer@example.com', '  Password 9  ', '654321'],
+    ])
+    expect(auth.send).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['recipient cooldown', new ApiError('limited', 429, 'LOGIN_RATE_LIMITED', 2)],
+    ['unavailable directory', new ApiError('unavailable', 503, 'LOGIN_UNAVAILABLE')],
+    ['network error', new TypeError('network')],
+    ['longer wait than the dialog budget', directoryBusy(30)],
+  ])('does not replay a request after %s', async (_kind, failure) => {
+    auth.send.mockRejectedValueOnce(failure)
+    const dialog = await phoneDialog()
+    await dialog.get('#login-phone').setValue('13800123456')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await dialog.get('.send-code').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(auth.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops waiting once a user closes the dialog', async () => {
+    auth.send.mockRejectedValueOnce(directoryBusy())
+    const dialog = await phoneDialog()
+    await dialog.get('#login-phone').setValue('13800123456')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await dialog.get('.send-code').trigger('click')
+    await flushPromises()
+    await dialog.get('.close-button').trigger('click')
+    await vi.advanceTimersByTimeAsync(2300)
+    expect(auth.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a queued request when the recipient changes', async () => {
+    auth.send.mockRejectedValueOnce(directoryBusy())
+    const dialog = await phoneDialog()
+    const input = dialog.get<HTMLInputElement>('#login-phone')
+    await input.setValue('13800123456')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await dialog.get('.send-code').trigger('click')
+    await flushPromises()
+    input.element.value = '13800123457'
+    input.element.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(2300)
+    expect(auth.send).toHaveBeenCalledTimes(1)
+    expect(dialog.get('#login-feedback').text()).not.toContain('正在排队')
+  })
+
+  it('returns control after at most six additional tries', async () => {
+    auth.send.mockRejectedValue(directoryBusy())
+    const dialog = await phoneDialog()
+    await dialog.get('#login-phone').setValue('13800123456')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await dialog.get('.send-code').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(auth.send).toHaveBeenCalledTimes(7)
+    expect(dialog.get('#login-feedback').text()).toBe('登录请求较多，请稍后重试。')
   })
 })
