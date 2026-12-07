@@ -195,8 +195,19 @@ export type PendingImageReview = {
   status?: 'PENDING' | 'PROCESSING'
   kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
 }
+export type ChannelSnapshot = {
+  status: 'available' | 'not_configured' | 'unavailable'
+  metrics: {
+    channel: string; metric: string; unit: string; source: 'manual' | 'vendor' | 'prometheus'
+    maxAgeSeconds: number; value: number | null; observedAt: string | null; collectionFailed: boolean
+    rechargeBelow?: number | null
+    onlineState?: 'enabled' | 'disabled' | 'unverified'
+    onlineCheckedAt?: string | null
+  }[]
+}
 export interface OperationsClient {
   songManagement?: SongManagementClient
+  channelMonitoring?(): Promise<ChannelSnapshot>
   userEntitlements?: UserEntitlementsClient
   access?: AccessClient
   summitRewards?: {

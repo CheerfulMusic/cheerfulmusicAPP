@@ -489,15 +489,37 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertTrue(text(legacyWhatsappCard).contains("property=\"og:url\" content=\"https://cheerfulmusic.com/song/"
           + id + "?card=whatsapp\""));
   assertEquals(200, call(null, "HEAD", "/song/" + id, null).statusCode());
-  assertEquals(404, call(null, "GET", "/s/" + "A".repeat(22), null).statusCode());
+  var unknown = call(null, "GET", "/s/" + "A".repeat(22), null);
+  assertEquals(404, unknown.statusCode());
+  assertFalse(text(unknown).contains("歌曲分享链接已过期"));
 
   jdbc.update("UPDATE share_link SET expires_at=? WHERE public_song_id=?",
     java.sql.Timestamp.from(Instant.now().minusSeconds(5)), id);
-  assertEquals(404, call(null, "GET", path, null).statusCode());
+  var expired = call(null, "GET", path + "?wechatShare=1", null);
+  assertEquals(404, expired.statusCode());
+  assertEquals("no-store", expired.headers().firstValue("Cache-Control").orElseThrow());
+  assertTrue(text(expired).contains("歌曲分享链接已过期"));
+  assertTrue(text(expired).contains("请联系这首歌的发布者，请对方重新启用公开试听"));
+  assertTrue(text(expired).contains("如果链接是朋友转发的，可以请朋友代为转告"));
+  assertTrue(text(expired).contains(">刷新页面</a>"));
+  assertFalse(text(expired).contains("property=\"og:"));
+  assertFalse(text(expired).contains("/api/songs/"));
+
+  var expiredFullUrl = call(null, "GET", "/song/" + id + "?lang=en", null);
+  assertEquals(404, expiredFullUrl.statusCode());
+  assertTrue(text(expiredFullUrl).contains("This song link has expired"));
+  assertTrue(text(expiredFullUrl).contains("Ask the person who published this song to enable public listening again"));
+  assertTrue(text(expiredFullUrl).contains("If a friend forwarded the link, ask them to pass the request along"));
+  assertEquals(404, call(null, "GET", "/api/songs/" + id + "/audio", null).statusCode());
+
   assertEquals(id, json(call(owner, "POST", api + "/shares", consent), 200).path("songId").asString());
-  assertEquals(200, call(null, "HEAD", path, null).statusCode());
+  var restored = call(null, "GET", path + "?wechatShare=1", null);
+  assertEquals(200, restored.statusCode());
+  assertFalse(text(restored).contains("歌曲分享链接已过期"));
   assertEquals(200, call(owner, "DELETE", status, null).statusCode());
-  assertEquals(404, call(null, "GET", path, null).statusCode());
+  var revoked = call(null, "GET", path, null);
+  assertEquals(404, revoked.statusCode());
+  assertFalse(text(revoked).contains("歌曲分享链接已过期"));
  }
 
  @Test void ambiguityAcrossHistoricSharesDisablesTheShortLink() throws Exception {

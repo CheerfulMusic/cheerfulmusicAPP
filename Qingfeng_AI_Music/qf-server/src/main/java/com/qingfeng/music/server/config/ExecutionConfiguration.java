@@ -42,7 +42,8 @@ public class ExecutionConfiguration {
         return repository;
     }
     @Bean io.micrometer.core.instrument.binder.MeterBinder generationCapacityMetrics(
-            ExecutionMapper mapper, MusicProvider provider) {
+            ExecutionMapper mapper, MusicProvider provider,
+            @Value("${qingfeng.providers.kie.music.extra-accounts:}") String extraAccounts) {
         var accounts = MusicAccounts.of(provider);
         var queues = new ArrayList<>(accounts.queues());
         boolean firstDispatch = accounts.firstDispatch() != null;
@@ -52,6 +53,14 @@ public class ExecutionConfiguration {
             queues.add(MusicAccounts.UNASSIGNED);
         }
         return registry -> {
+            queues.stream().filter(queue -> MusicAccounts.isSuno(queue) && queue.equals(MusicAccounts.musicQueue(queue)))
+                    .forEach(queue -> io.micrometer.core.instrument.Gauge.<ExecutionMapper>builder(
+                            "qingfeng.generation.kie.account.occupied", mapper, value -> {
+                                var now = Instant.now();
+                                if (!firstDispatch && extraAccounts.isBlank()) return value.inFlight(queue, now);
+                                return value.accountLoad(List.of(queue, MusicAccounts.vocalQueue(queue)), now)
+                                        .stream().mapToInt(ExecutionMapper.AccountLoad::occupied).sum();
+                            }).tag("account", queue).register(registry));
             io.micrometer.core.instrument.Gauge.<ExecutionMapper>builder("qingfeng.generation.inflight", mapper,
                     value -> {
                         var now=Instant.now();

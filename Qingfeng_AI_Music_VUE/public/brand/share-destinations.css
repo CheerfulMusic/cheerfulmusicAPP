@@ -186,9 +186,9 @@ dialog[open].wechat-menu-guiding::backdrop { background: transparent; }
   pointer-events: none;
   animation: wechat-menu-nudge .85s ease-in-out 2;
 }
-dialog.wechat-menu-guiding .wechat-menu-guide h2 { margin: 0; color: #fff; font-size: 1.4rem; line-height: 1.5; }
-dialog.wechat-menu-guiding .wechat-menu-step { margin: 14px 0 0; color: #fff; font-size: 1.15rem; line-height: 1.6; }
-dialog.wechat-menu-guiding .wechat-menu-hint,
+.wechat-menu-guiding .wechat-menu-guide h2 { margin: 0; color: #fff; font-size: 1.4rem; line-height: 1.5; }
+.wechat-menu-guiding .wechat-menu-step { margin: 14px 0 0; color: #fff; font-size: 1.15rem; line-height: 1.6; }
+.wechat-menu-guiding .wechat-menu-hint,
 dialog.wechat-menu-guiding .wechat-menu-feedback { margin: 14px 0 0; max-width: 30em; color: #dddde6; font-size: .9rem; line-height: 1.6; }
 .wechat-menu-feedback:empty { display: none; }
 dialog.wechat-menu-guiding .wechat-menu-close {

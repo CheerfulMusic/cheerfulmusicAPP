@@ -12,6 +12,7 @@ import ChannelView from './ChannelView.vue'
 import WorkbenchTodos from './WorkbenchTodos.vue'
 import FailedDeliveryView from './FailedDeliveryView.vue'
 import SongMetricsView from './SongMetricsView.vue'
+import ChannelMonitoringView from './ChannelMonitoringView.vue'
 import ImageReviewView from './ImageReviewView.vue'
 import TextReviewView from './TextReviewView.vue'
 import SummitRewardView from './SummitRewardView.vue'
@@ -79,6 +80,7 @@ const groups = [
     { key: 'user-memberships', name: '会员管理', icon: '♧' },
   ] },
   { label: '系统', links: [
+    { key: 'channel-monitoring', name: '外部渠道监控', icon: '▥' },
     { key: 'staff', name: '员工管理', icon: '◎' },
     { key: 'roles', name: '角色管理', icon: '◇' },
     { key: 'access-audit', name: '授权记录', icon: '▤' },
@@ -191,6 +193,7 @@ onUnmounted(() => {
               && (link.key !== 'song-library' || client.songLibrary)
               && (link.key !== 'song-management' || employee.canViewSongs && client.songManagement)
               && (!['roles', 'access-audit'].includes(link.key) || canManageAccess)
+              && (link.key !== 'channel-monitoring' || (employee.canManageStaff && client.channelMonitoring))
               && (link.key !== 'channels' || !employee.rbacManaged || employee.canManageChannels)
               && (group.label !== '内容运营' || ['song-metrics', 'image-reviews', 'text-reviews', 'summit-rewards'].includes(link.key) || employee.canViewContent !== false)
               && (link.key !== 'image-reviews' || canReviewImages) && (link.key !== 'text-reviews' || canReviewTexts) && (!['distribution', 'delivery-failures'].includes(link.key) || employee.canReviewDistribution)" :href="'#' + link.key"
@@ -218,6 +221,8 @@ onUnmounted(() => {
       <SongLibraryView v-else-if="active.key === 'song-library' && client.songLibrary && employee.canViewContent !== false"
         :employee="employee" :client="client" :initial-song-id="query.get('song') ?? undefined" @expired="sessionExpired" />
       <SongMetricsView v-else-if="active.key === 'song-metrics' && canAdjustMetrics" :client="client" @expired="sessionExpired" />
+      <ChannelMonitoringView v-else-if="active.key === 'channel-monitoring' && employee.canManageStaff && client.channelMonitoring"
+        :read="client.channelMonitoring" @expired="sessionExpired" />
       <ImageReviewView v-else-if="active.key === 'image-reviews' && canReviewImages" :client="client" @expired="sessionExpired" />
       <TextReviewView v-else-if="active.key === 'text-reviews' && canReviewTexts" :client="client" @expired="sessionExpired" />
       <UserEntitlementView v-else-if="['user-credits', 'user-memberships'].includes(active.key) && employee.canViewUserEntitlements && client.userEntitlements"

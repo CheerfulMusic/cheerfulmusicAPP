@@ -33,20 +33,24 @@ public final class WechatSongSharePage {
             case FRIEND -> english ? "Send to WeChat friends" : "发给微信好友";
             case TIMELINE -> english ? "Share to WeChat Moments" : "分享到朋友圈";
         };
-        String instruction = switch (destination) {
-            case MENU -> english ? "Tap … in WeChat, then choose Send to Chat or Share to Moments."
-                    : "点微信右上角「…」，选择「发送给朋友」或「分享到朋友圈」。";
-            case FRIEND -> english ? "Tap … in WeChat, then choose Send to Chat." : "点微信右上角「…」，选择「发送给朋友」。";
-            case TIMELINE -> english ? "Tap … in WeChat, then choose Share to Moments." : "点微信右上角「…」，选择「分享到朋友圈」。";
+        String menuItem = switch (destination) {
+            case MENU -> english ? "Send to Chat or Share to Moments" : "「发送给朋友」或「分享到朋友圈」";
+            case FRIEND -> english ? "Send to Chat" : "「发送给朋友」";
+            case TIMELINE -> english ? "Share to Moments" : "「分享到朋友圈」";
         };
+        String instruction = (english ? "Tap … in WeChat, then choose " : "点微信右上角「…」，选择")
+                + menuItem + (english ? "." : "。");
+        String menuStep = (english ? "② Choose " : "② 选择") + menuItem;
+        String menuHeading = english ? "① Tap ··· at the top right of WeChat" : "① 点微信右上角 ···";
+        String menuHint = english ? "Tap the menu directly; keep this guide open." : "无需关闭提示，直接点右上角菜单。";
         String credit = creator == null ? "" : creator.strip();
         String friendTitle = credit.isEmpty() ? title : title + " · " + credit;
         String summary = description == null || description.isBlank()
                 ? (english ? "Listen to this song on Cheerful Music." : "在青风音乐收听这首歌。") : description;
         return TEMPLATE.getContentAsString(StandardCharsets.UTF_8).formatted(
                 english ? "en" : "zh-CN", heading, escape(url), escape(friendTitle), escape(cover), escape(summary),
-                escape(url), escape(SongShareTitle.forTimeline(title, credit)), heading, escape(cover), escape(title),
-                escape(credit), instruction);
+                escape(url), menuHeading, menuStep, menuHint, escape(SongShareTitle.forTimeline(title, credit)),
+                heading, escape(cover), escape(title), escape(credit), instruction);
     }
 
     public static ResponseEntity<String> response(String html) {
