@@ -46,6 +46,20 @@ class StripePaymentServiceTest {
         when(db.queryForList("SELECT * FROM payment_order WHERE provider=? AND provider_capture_id=?","STRIPE_SANDBOX","pi_offline12345678")).thenReturn(List.of(row));
         return ReflectionTestUtils.invokeMethod(service,"reconcileDispute","charge.dispute.updated","dp_offline12345678");
     }
+    @Test void onlyVerifiedWebhookReachesTheAdmissionGate() {
+        byte[] body = "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var admission = mock(Runnable.class);
+        when(gateway.verifyWebhook(body,"invalid")).thenThrow(new IllegalArgumentException("invalid signature"));
+        assertThrows(IllegalArgumentException.class, () -> service.webhook("invalid",body,admission));
+        verifyNoInteractions(admission);
+        when(gateway.verifyWebhook(body,"valid")).thenReturn(node("{}"));
+        doThrow(new IllegalStateException("admission blocked")).when(admission).run();
+        assertThrows(IllegalStateException.class, () -> service.webhook("valid",body,admission));
+        var ordered = inOrder(gateway,admission);
+        ordered.verify(gateway).verifyWebhook(body,"valid");
+        ordered.verify(admission).run();
+        verifyNoInteractions(db,ledger);
+    }
     @Test void successfulRefundUsesAuthoritativeMinorUnitsAndBoundOrderIdentity() {
         var result=refund("198","usd","succeeded");assertTrue(result.verified());result.apply().run();
         verify(ledger).paymentRefund("STRIPE","acct_offline12345678","sandbox","re_offline12345678","owner-fixture","order-fixture","pi_offline12345678",198L,"USD");

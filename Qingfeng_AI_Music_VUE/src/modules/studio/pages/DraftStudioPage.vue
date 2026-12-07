@@ -25,7 +25,8 @@ import { t, locale } from '../../../shared/i18n'
 import { nextTick, onMounted, onBeforeUnmount, reactive, ref, computed, watch } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { getSystemInfo, getPhotoLyricsAvailable, usesLocalPhotoCapability } from '../../../shared/http/system'
-import { ApiError, ensureCreator, currentCreatorId, lastKnownCreatorId, associatedGuestCreatorId } from '../../../shared/http/api-client'
+import { ApiError, ensureCreator, currentCreatorId, lastKnownCreatorId, associatedGuestCreatorId, resetCreatorSession } from '../../../shared/http/api-client'
+import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import { readRecovery, writeRecovery, recoveryKey,checkpointRecovery } from '../../../shared/drafts/recovery'
 import { loadWork, saveWork, rewriteInspiration, type Work, type DraftInput } from '../api/works'
 import { getSongPublication } from '../../artist/api/artist'
@@ -93,6 +94,9 @@ const rewriteKey=ref('')
 const rewriteBackup=ref<{source:string;result:string}>()
 const inspirationPlaceholder=computed(()=>t('写下你的故事、情绪、场景或主题……'))
 const continuationFailed=ref(false)
+const saveSessionOwner=ref<string>()
+const checkingSaveSession=ref(false)
+const saveSessionMessage='登录已失效，请使用原账号重新登录后重试保存。'
 type LyricAttempt = { workId: string; key: string; language: string; structure: LyricsStructure }
 const pendingLyrics = ref<LyricAttempt & { unknown: boolean }>()
 const resetting=ref(false)
@@ -196,6 +200,7 @@ async function initialize() {
   if(inflight)try{await inflight}catch{/* 旧作品的本机副本仍保留。 */}
   if(turn!==initSequence)return
   localPending=false;localSaved.value=true;initialized.value=false; error.value=''; notice.value=''; conflict.value=false; ready.value=false;saving.value=false
+  saveSessionOwner.value=undefined;checkingSaveSession.value=false
   musicIssue.value='';musicFailureDetail.value='';musicLoading.value=false;retryMusicLoad=async()=>{}
   mode.value=referenceId?'custom':creationMode(query.mode);musicCatalog.value=undefined;preferences.value=undefined;musicBaseline.value='';musicPersisted.value=false;customTouched.value=false
   songReference.value=undefined;referenceIssue.value=false
@@ -313,7 +318,7 @@ async function initialize() {
   }
 }
 async function identityChanged() {
-  if(!initialized.value)return
+  if(!initialized.value||saveSessionOwner.value!==undefined)return
   try{await ensureCreator()}catch(e){ready.value=false;error.value=e instanceof Error?e.message:'身份核对失败，请保留当前编辑后重试。';return}
   const owner=currentCreatorId();if(!owner)return
   const next=recoveryKey(owner,'story',String(route.query.work||route.query.draft||draftKey))
@@ -337,11 +342,13 @@ watch([()=>contextOf(route.query),()=>route.query.mode],([context,routeMode],[pr
   if(context!==previousContext||routeMode==='custom'&&mode.value!=='custom')void initialize()
 })
 function persist():Promise<Work|undefined> {
+  if(saveSessionOwner.value!==undefined)return Promise.reject(new ApiError(saveSessionMessage,401))
   if(quickWorkId.value)return Promise.resolve(existing.value)
   if (inflight) return inflight
   if (!ready.value || !hasInspiration.value || conflict.value) return Promise.resolve(existing.value)
   if (existing.value && !dirty.value) return Promise.resolve(existing.value)
   const submitted=snapshot(),targetWork=existing.value,requestDraftKey=draftKey,turn=initSequence
+  const owner=currentCreatorId()||lastKnownCreatorId()
   const referenceTrackId=songReference.value?songReferenceId(route.query.reference):undefined
   saving.value=true
   inflight=(async()=>{
@@ -355,7 +362,10 @@ function persist():Promise<Work|undefined> {
     } catch(e) {
       if(!alive||turn!==initSequence)throw e
       conflict.value=e instanceof ApiError && e.code==='WORK_VERSION_CONFLICT'
-      error.value=conflict.value?'另一页面已更新故事。本机内容已保留，请先核对再选择保存或载入。':e instanceof Error?e.message:'保存失败，请重试'
+      if(e instanceof ApiError&&e.status===401){
+        saveSessionOwner.value=owner
+        error.value=saveSessionMessage
+      }else error.value=conflict.value?'另一页面已更新故事。本机内容已保留，请先核对再选择保存或载入。':e instanceof Error?e.message:'保存失败，请重试'
       remember(true);throw e
     } finally {inflight=undefined;if(alive&&turn===initSequence)saving.value=false}
   })()
@@ -381,7 +391,23 @@ async function applyChosenMusic(work:Work,turn:number){
   return saved.work
 }
 async function retry(){
+  if(checkingSaveSession.value)return
   try {
+    const owner=saveSessionOwner.value
+    if(owner!==undefined){
+      const turn=initSequence
+      checkingSaveSession.value=true
+      try{
+        resetCreatorSession()
+        await ensureCreator()
+        if(!alive||turn!==initSequence)return
+        if(!owner||currentCreatorId()!==owner){error.value=saveSessionMessage;return}
+        saveSessionOwner.value=undefined
+      }catch{
+        if(alive&&turn===initSequence)error.value=saveSessionMessage
+        return
+      }finally{if(turn===initSequence)checkingSaveSession.value=false}
+    }
     if(!ready.value){
       remember()
       if(!localPending)await initialize()
@@ -389,6 +415,11 @@ async function retry(){
     }
     await flush()
   }catch{/* 错误或旧页面的副本均保留。 */}
+}
+function signInToSave(){
+  remember(true)
+  resetCreatorSession()
+  showLoginDialog()
 }
 async function resolveConflict(useLocal:boolean){
   if(!existing.value)return
@@ -501,6 +532,7 @@ async function checkOriginalLyrics() {
   }finally{if(turn===initSequence)composing.value=false}
 }
 async function continueMaking(startNew=false) {
+  if(saveSessionOwner.value!==undefined){error.value=saveSessionMessage;return}
   if(composing.value || rewriting.value || quickLocked.value || !ready.value || referenceIssue.value)return
   if(pendingLyrics.value&&!startNew){await checkOriginalLyrics();return}
   if(mode.value==='custom'&&(!musicCatalog.value||!preferences.value||musicLoading.value||musicIssue.value))return
@@ -592,7 +624,8 @@ async function continueMaking(startNew=false) {
         error.value=lyricOutcomeUnknownMessage
       }else{
         continuationFailed.value=writing
-        error.value=(e instanceof ApiError?lyricFailureMessage(e.code):undefined)??(e instanceof Error?e.message:'歌词生成失败，请稍后再试')
+        error.value=saveSessionOwner.value!==undefined?saveSessionMessage:
+          (e instanceof ApiError?lyricFailureMessage(e.code):undefined)??(e instanceof Error?e.message:'歌词生成失败，请稍后再试')
       }
     }
   }
@@ -670,6 +703,10 @@ onBeforeUnmount(()=>{
         <template v-else-if="pendingLyrics">
           <button class="button secondary" type="button" :disabled="composing" @click="checkOriginalLyrics">{{ t('核对歌词进度') }}</button>
           <button v-if="pendingLyrics.unknown && (mode==='custom'||hasSongReference)" class="text-button" type="button" :disabled="composing" @click="continueMaking(true)">{{ t('另起一次编写') }}</button>
+        </template>
+        <template v-else-if="saveSessionOwner!==undefined">
+          <button class="button secondary" type="button" :disabled="checkingSaveSession" @click="signInToSave">{{ t('重新登录') }}</button>
+          <button class="button secondary" type="button" :disabled="checkingSaveSession||saving" @click="retry">{{ t('重试保存') }}</button>
         </template>
         <button v-else-if="!quickLocked" class="button secondary" type="button" :disabled="saving||composing" @click="continuationFailed?continueMaking():retry()">{{ t(continuationFailed?'重新编写歌词':'重试保存') }}</button>
       </div></div>

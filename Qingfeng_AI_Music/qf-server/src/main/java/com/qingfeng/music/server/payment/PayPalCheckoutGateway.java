@@ -210,6 +210,7 @@ public final class PayPalCheckoutGateway {
         private final Clock clock;
         private final Exchange exchange;
         private final java.util.concurrent.Semaphore permits=new java.util.concurrent.Semaphore(32);
+        private final java.util.concurrent.Semaphore webhookVerificationPermits = new java.util.concurrent.Semaphore(8);
         private volatile Token token;
         HttpTransport(Environment environment,String clientId,String secret){
             this(environment,clientId,secret,Clock.systemUTC(),null);
@@ -222,8 +223,15 @@ public final class PayPalCheckoutGateway {
         }
         public JsonNode send(String method,String path,Map<String,String> headers,String body){
             // Bound waiting for both OAuth single-flight and provider HTTP; reject before any remote call.
-            if(!permits.tryAcquire())throw new ProviderBusy();
-            try{return sendAdmitted(method,path,headers,body);}finally{permits.release();}
+            boolean verification = "/v1/notifications/verify-webhook-signature".equals(path);
+            if (verification && !webhookVerificationPermits.tryAcquire()) throw new ProviderBusy();
+            try {
+                if (!permits.tryAcquire()) throw new ProviderBusy();
+                try { return sendAdmitted(method,path,headers,body); }
+                finally { permits.release(); }
+            } finally {
+                if (verification) webhookVerificationPermits.release();
+            }
         }
         private JsonNode sendAdmitted(String method,String path,Map<String,String> headers,String body){
             for(int attempt=0;attempt<2;attempt++){

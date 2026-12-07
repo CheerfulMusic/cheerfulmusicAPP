@@ -1,0 +1,28 @@
+# Load ONLY in approved gray API processes. Keep overall production health and traffic unchanged.
+qingfeng.redis.enabled=false
+qingfeng.redis.api-rate-limit-enabled=false
+qingfeng.auth.shared-state-enabled=false
+qingfeng.agent.admission.mode=db
+management.health.redis.enabled=false
+qingfeng.auth.logto.routing.enabled=false
+qingfeng.auth.logto.routing.canary-mode=true
+qingfeng.auth.logto.routing.canary-active=false
+qingfeng.auth.logto.routing.registration-enabled=false
+spring.data.redis.host=172.30.192.184
+spring.data.redis.port=16379
+spring.data.redis.database=0
+spring.data.redis.username=${QF_GRAY_REDIS_USER}
+spring.data.redis.password=${QF_GRAY_REDIS_PASSWORD}
+spring.data.redis.connect-timeout=800ms
+spring.data.redis.timeout=800ms
+spring.data.redis.ssl.enabled=true
+spring.data.redis.ssl.bundle=qf-gray-redis
+spring.ssl.bundle.pem.qf-gray-redis.truststore.certificate=file:/etc/qf-singer-login-gray-redis-client/ca.crt
+spring.ssl.bundle.pem.qf-gray-redis.keystore.certificate=file:/etc/qf-singer-login-gray-redis-client/api.crt
+spring.ssl.bundle.pem.qf-gray-redis.keystore.private-key=file:/etc/qf-singer-login-gray-redis-client/api.key
+# Keep separate named state and lease identities. The app must support an independent lease connection.
+qingfeng.auth.logto.routing.canary-lease-id=${LOGTO_ROUTING_CANARY_LEASE_ID}
+qingfeng.auth.logto.routing.canary-lease-redis-username=${LOGTO_ROUTING_CANARY_LEASE_REDIS_USERNAME}
+qingfeng.auth.logto.routing.canary-lease-redis-password=${LOGTO_ROUTING_CANARY_LEASE_REDIS_PASSWORD}
+qingfeng.auth.logto.routing.cloud-management-shared=true
+qingfeng.auth.logto.routing.cloud-management-state-key=${LOGTO_ROUTING_CLOUD_MANAGEMENT_STATE_KEY}

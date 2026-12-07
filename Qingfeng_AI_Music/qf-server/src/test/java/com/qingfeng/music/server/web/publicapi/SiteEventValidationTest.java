@@ -78,7 +78,7 @@ class SiteEventValidationTest {
     @Test void referrerKeepsOriginOnly() {
         var clean = SiteEventController.sanitize(new SiteEventController.EventRequest(
                 "pageview", "/", "https://www.google.com/search?q=secret&code=x", "v", "s", null));
-        assertEquals("https://www.google.com/search", clean.referrer());
+        assertEquals("https://www.google.com", clean.referrer());
         assertEquals("", SiteEventController.sanitize(new SiteEventController.EventRequest(
                 "pageview", "/", "javascript:alert(1)", "v", "s", null)).referrer());
     }
@@ -88,6 +88,8 @@ class SiteEventValidationTest {
                 "pageview", "/", "", "'; DROP TABLE creator; --", "ok_id-1", null));
         assertEquals("", clean.visitorId());
         assertEquals("ok_id-1", clean.sessionId());
+        assertEquals("", SiteEventController.sanitize(new SiteEventController.EventRequest(
+                "pageview", "/", "", "anonymized", "ANONYMIZED", null)).sessionId());
     }
 
     @Test void giftPerformancePayloadCannotCarryShareContent() {
@@ -112,6 +114,8 @@ class SiteEventValidationTest {
         assertNull(SiteEventController.durationMs(Map.of("durationMs", -1)));
         assertNull(SiteEventController.durationMs(Map.of("durationMs", 99_999_999L)));
         assertNull(SiteEventController.durationMs(Map.of("durationMs", "not-a-number")));
+        assertNull(SiteEventController.durationMs(Map.of("durationMs", new java.math.BigInteger("18446744073709551617"))));
+        assertNull(SiteEventController.durationMs(Map.of("durationMs", 1.25)));
         assertNull(SiteEventController.durationMs(null));
     }
 
@@ -172,7 +176,7 @@ class SiteEventValidationTest {
         assertEquals("session-1", row[2]);
         assertEquals("page_leave", row[3]);
         assertEquals("/gift/:token", row[4]);
-        assertEquals("https://ref.example/x", row[5]);
+        assertEquals("https://ref.example", row[5]);
         assertNotNull(row[7]);
         assertEquals("creator-9", row[8]);
         assertEquals(1500L, row[9]);
@@ -182,6 +186,19 @@ class SiteEventValidationTest {
     @Test void payloadDropsUnknownKeys() {
         assertNull(SiteEventController.payloadJson(Map.of("story", "SECRET", "email", "a@b.c")));
         assertEquals("{\"route\":\"gift\"}", SiteEventController.payloadJson(Map.of("route", "gift", "token", "SECRET")));
+        assertNull(SiteEventController.payloadJson(Map.of("route", "private@example.test", "status", "private", "mode", "private")));
+        assertEquals("{\"mode\":\"inline\",\"durationMs\":120}",
+                SiteEventController.payloadJson(Map.of("mode", "inline", "durationMs", 120)));
+    }
+
+    @Test void pathStoresOnlyKnownPagesAndPublicRouteTemplates() {
+        var clean = SiteEventController.sanitize(new SiteEventController.EventRequest(
+                "pageview", "/artist/private-detail/albums/private-album", "", "a".repeat(65), "valid-session", null));
+        assertEquals("/artist/:id/albums/:album", clean.pagePath());
+        assertEquals("", clean.visitorId());
+        assertEquals("valid-session", clean.sessionId());
+        assertEquals("", SiteEventController.sanitize(new SiteEventController.EventRequest(
+                "pageview", "/unknown/private@example.test", "", "", "", null)).pagePath());
     }
 
     @SuppressWarnings("unchecked")

@@ -1,5 +1,8 @@
 package com.qingfeng.music.server.payment;
 
+import com.qingfeng.music.server.security.ApiRateLimitFilter;
+import jakarta.servlet.http.HttpServletRequest;
+
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
@@ -31,7 +34,7 @@ public class PaymentController {
     public Map<String,Object> orders(CreatorPrincipal creator) { return payments.orders(creator); }
     @PostMapping("/api/public/payments/airwallex/webhook")
     public void webhook(@RequestHeader(value="x-timestamp",required=false) String timestamp,
-                        @RequestHeader(value="x-signature",required=false) String signature, @RequestBody byte[] body) {
-        payments.webhook(timestamp, signature, body);
+                        @RequestHeader(value="x-signature",required=false) String signature, @RequestBody byte[] body, HttpServletRequest request) {
+        payments.webhook(timestamp,signature,body,()->ApiRateLimitFilter.admitVerifiedWebhook(request));
     }
 }

@@ -17,6 +17,10 @@ public class SmsBridgeConfiguration {
         boolean mainland = env.getProperty(prefix + "cn.enabled", Boolean.class, false);
         boolean international = env.getProperty(prefix + "international.enabled", Boolean.class, false);
         String regions = value(env, prefix + "international.allowed-regions");
+        if (env.getProperty("qingfeng.auth.logto.routing.enabled", Boolean.class, false)) {
+            regions = java.util.Arrays.stream(regions.split(",")).map(String::trim)
+                .filter("GB"::equals).findFirst().orElse("");
+        }
         SmsDestinationPolicy policy = new SmsDestinationPolicy(phone, internationalLogin, bridge, mainland, international, regions, mainlandMas);
         if (phone && policy.availableRegions(phone, internationalLogin).isEmpty()) {
             org.slf4j.LoggerFactory.getLogger(SmsBridgeConfiguration.class).warn(

@@ -20,8 +20,25 @@ spec.loader.exec_module(singer)
 
 class ReleaseStepsTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.sha = 'a' * 40
+
+    def test_profile_distinguishes_ui_business_and_auth_schema(self):
+        classify = singer.profile.__globals__['classify_path']
+        self.assertEqual(classify('Qingfeng_AI_Music_VUE/src/views/Share.vue', '<template>Share</template>'), 'fast')
+        self.assertEqual(classify('Qingfeng_AI_Music_VUE/src/views/Share.vue', '<script setup>'), 'standard')
+        self.assertEqual(classify('Qingfeng_AI_Music/deploy/logto/login-routing-schema.mysql.sql', ''), 'strict')
+        self.assertEqual(classify('Qingfeng_AI_Music/src/main/java/NativeAuthController.java', ''), 'strict')
+        self.assertEqual(classify('Qingfeng_AI_Music/src/main/java/LogtoNativeClient.java', ''), 'strict')
+
+    def test_fast_phases_preserve_rollback_backup_and_schema_check(self):
+        plan = {'releaseMode': 'fast', 'writerGuardMode': 'registered-v87', 'requiresExclusiveDdl': False}
+        phases = singer.window_phases('deploy', plan)
+        for required in ('backup-and-restore-drill', 'migration-and-replica', 'verify-public-a', 'accept'):
+            self.assertIn(required, phases)
+        self.assertNotIn('quiesce-writers', phases)
+        with self.assertRaises(ValueError):
+            singer.window_phases('deploy', {**plan, 'requiresExclusiveDdl': True})
 
     def packaged_migrations(self, last):
         source = Path(__file__).resolve().parents[1] / 'Qingfeng_AI_Music/qf-infrastructure/src/main/resources/db/migration'

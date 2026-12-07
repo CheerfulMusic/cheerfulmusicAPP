@@ -1,6 +1,16 @@
-# Private overlay for both API nodes. Include summit-login-ha.properties and the event limits separately.
+# Private overlay for both API nodes. Apply summit-login-ha and event limits only during a separately approved full rollout.
 qingfeng.auth.logto.routing.enabled=${LOGTO_ROUTING_ENABLED:false}
 qingfeng.auth.logto.routing.registration-enabled=${LOGTO_ROUTING_REGISTRATION_ENABLED:false}
+# Keep full routing disabled when this scope is present. Leave mode and emails set when pausing.
+qingfeng.auth.logto.routing.canary-mode=${LOGTO_ROUTING_CANARY_MODE:false}
+qingfeng.auth.logto.routing.canary-active=${LOGTO_ROUTING_CANARY_ACTIVE:false}
+qingfeng.auth.logto.routing.canary-emails=${LOGTO_ROUTING_CANARY_EMAILS:}
+# Fresh 32 lowercase hex digits per rollout. No matching expiring Redis marker means paused.
+qingfeng.auth.logto.routing.canary-lease-id=${LOGTO_ROUTING_CANARY_LEASE_ID:}
+qingfeng.auth.logto.routing.canary-lease-redis-username=${LOGTO_ROUTING_CANARY_LEASE_REDIS_USERNAME:}
+qingfeng.auth.logto.routing.canary-lease-redis-password=${LOGTO_ROUTING_CANARY_LEASE_REDIS_PASSWORD:}
+# Both APIs use the same private Redis and 32-byte Base64 key, without enabling legacy shared state.
+qingfeng.auth.logto.routing.canary-state-key=${LOGTO_ROUTING_CANARY_STATE_KEY:}
 qingfeng.auth.logto.routing.local-issuer=${LOGTO_ROUTING_LOCAL_ISSUER:}
 qingfeng.auth.logto.routing.local-client-id=${LOGTO_ROUTING_LOCAL_CLIENT_ID:}
 qingfeng.auth.logto.routing.local-client-secret=${LOGTO_ROUTING_LOCAL_CLIENT_SECRET:}
@@ -8,6 +18,15 @@ qingfeng.auth.logto.routing.local-management-client-id=${LOGTO_ROUTING_LOCAL_MAN
 qingfeng.auth.logto.routing.local-management-client-secret=${LOGTO_ROUTING_LOCAL_MANAGEMENT_CLIENT_SECRET:}
 qingfeng.auth.logto.routing.cloud-management-client-id=${LOGTO_ROUTING_CLOUD_MANAGEMENT_CLIENT_ID:}
 qingfeng.auth.logto.routing.cloud-management-client-secret=${LOGTO_ROUTING_CLOUD_MANAGEMENT_CLIENT_SECRET:}
+# Shared Cloud budget is required by the active canary, optional for an existing full-routing deployment.
+# Use another 32-byte Base64 key dedicated to encryption of the short-lived Management token cache.
+qingfeng.auth.logto.routing.cloud-management-shared=${LOGTO_ROUTING_CLOUD_MANAGEMENT_SHARED:false}
+qingfeng.auth.logto.routing.cloud-management-state-key=${LOGTO_ROUTING_CLOUD_MANAGEMENT_STATE_KEY:}
+qingfeng.auth.logto.routing.cloud-management-requests-per-second=${LOGTO_ROUTING_CLOUD_MANAGEMENT_REQUESTS_PER_SECOND:12}
+qingfeng.auth.logto.routing.cloud-management-burst=${LOGTO_ROUTING_CLOUD_MANAGEMENT_BURST:80}
+qingfeng.auth.logto.routing.cloud-management-max-wait-ms=${LOGTO_ROUTING_CLOUD_MANAGEMENT_MAX_WAIT_MS:750}
 qingfeng.auth.logto.routing.contact-hmac-key=${LOGTO_ROUTING_CONTACT_HMAC_KEY:}
+# Instance ID of the self-hosted Google connector. Use the same OAuth client ID as the site's Google entry.
+qingfeng.auth.logto.routing.local-google-connector-id=${LOGTO_ROUTING_LOCAL_GOOGLE_CONNECTOR_ID:}
 # Enable this only after reconciling historical full phone coverage in both directories.
 qingfeng.auth.logto.routing.historical-phone-coverage-confirmed=${LOGTO_ROUTING_PHONE_COVERAGE_CONFIRMED:false}

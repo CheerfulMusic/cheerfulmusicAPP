@@ -24,8 +24,9 @@ class LogtoDirectoryTest {
         server.createContext("/api/users",request->{
             reads.incrementAndGet();
             String query=request.getRequestURI().getRawQuery();
-            if(!"Bearer local-fixture".equals(request.getRequestHeaders().getFirst("Authorization"))
-                ||!query.contains("search.primaryEmail=someone%40example.test")||!query.contains("mode.primaryEmail=exact")){
+            boolean email=query.contains("search.primaryEmail=someone%40example.test")&&query.contains("mode.primaryEmail=exact");
+            boolean social=query.contains("identityType=social&identityProvider=google&identityId=google-fixture-id");
+            if(!"Bearer local-fixture".equals(request.getRequestHeaders().getFirst("Authorization"))||!(email||social)){
                 reply(request,new Result(400,null,"{}"));
                 return;
             }
@@ -41,6 +42,11 @@ class LogtoDirectoryTest {
                 [{"id":"old-subject","primaryEmail":"Someone@example.test"}]
                 """));
             assertEquals(LogtoAccountRouter.Lookup.complete(Set.of("old-subject")),directory.lookup(contact));
+            assertEquals(LogtoAccountRouter.Lookup.unknown(),directory.google("google-fixture-id"));
+            result.set(new Result(200,"1","""
+                [{"id":"old-social-subject","primaryEmail":null,"identities":{"google":{"userId":"google-fixture-id"}}}]
+                """));
+            assertEquals(LogtoAccountRouter.Lookup.complete(Set.of("old-social-subject")),directory.google("google-fixture-id"));
             result.set(new Result(200,"2","[]"));
             assertEquals(LogtoAccountRouter.Lookup.unknown(),directory.lookup(contact));
             result.set(new Result(200,null,"[]"));

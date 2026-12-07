@@ -1,0 +1,7 @@
+table inet qf_login_gray_16379 {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        ip daddr 172.30.192.184 tcp dport 16379 ip saddr { 172.30.192.184, 172.23.40.163 } accept
+        ip daddr 172.30.192.184 tcp dport 16379 drop
+    }
+}
