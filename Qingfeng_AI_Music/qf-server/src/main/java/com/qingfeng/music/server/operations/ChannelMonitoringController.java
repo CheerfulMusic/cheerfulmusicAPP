@@ -38,7 +38,7 @@ class ChannelMonitoringController {
     }
 
     record Metric(String channel, String metric, String unit, String source,
-            Integer maxAgeSeconds, Double value, String observedAt, boolean collectionFailed) {}
+            Integer maxAgeSeconds, Double value, String observedAt, boolean collectionFailed, Double rechargeBelow) {}
     record Snapshot(String status, List<Metric> metrics) {}
 
     @GetMapping("/api/admin/channel-monitoring")
@@ -65,12 +65,15 @@ class ChannelMonitoringController {
                 int age = row.path("maxAgeSeconds").asInt();
                 var number = row.path("value");
                 Double value = number.isNumber() ? number.asDouble() : null;
+                var threshold = row.path("rechargeBelow");
+                Double rechargeBelow = threshold.isNumber() ? threshold.asDouble() : null;
                 if (!SOURCES.contains(source) || age < 30 || age > 366 * 86400
-                        || (value != null && !Double.isFinite(value)))
+                        || (value != null && !Double.isFinite(value))
+                        || (rechargeBelow != null && (!Double.isFinite(rechargeBelow) || rechargeBelow <= 0)))
                     throw new IllegalArgumentException("snapshot metric");
                 String observed = value == null ? null : Instant.parse(row.path("observedAt").asText()).toString();
                 metrics.add(new Metric(channel, metric, unit, source, age, value, observed,
-                        row.path("collectionFailed").asBoolean()));
+                        row.path("collectionFailed").asBoolean(), rechargeBelow));
             }
             return new Snapshot("available", metrics);
         } catch (IOException | RuntimeException error) {

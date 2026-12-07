@@ -52,3 +52,12 @@ class ChannelCollectionTests(unittest.TestCase):
         self.config["metrics"][0]["channel"] = "ace"
         with self.assertRaises(ValueError):
             collect.collect(self.config, {}, plan=True)
+
+    def test_recharge_threshold_is_projected_only_for_rechargeable_metrics(self):
+        entry = self.config["metrics"][0]
+        entry["rechargeBelow"] = 300
+        row, = collect.collect(self.config, {}, plan=True)["metrics"]
+        self.assertEqual(row["rechargeBelow"], 300)
+        entry["metric"] = "daily_quota"
+        with self.assertRaises(ValueError):
+            collect.collect(self.config, {}, plan=True)

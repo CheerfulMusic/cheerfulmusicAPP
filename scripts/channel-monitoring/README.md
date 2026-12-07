@@ -39,3 +39,9 @@ qingfeng.operations.channel-monitoring.snapshot=/var/lib/qingfeng-monitor/channe
 可用 systemd timer 配置 `OnBootSec=2min` 和 `OnUnitInactiveSec=15min`。对应 oneshot service 设为专用采集用户，使用受限权限的 `EnvironmentFile`，`ExecStart` 使用上述命令，`TimeoutStartSec=5min`。测试环境可手动运行一次后检查快照，再启用定时器。
 
 首次启用用实际账户的只读接口逐项核对返回值、权限和账户归属。各提供商的实际额度、API 返回及生产监控端口需在部署环境验收。邮件送达日志、英国专属发送数据、上游每个 KIE 账号的创建/查询速率和 429、以及未暴露到现有 Prometheus 的指标仍须接入对应来源。所有配置只保存聚合数据，不存收件人、交易详情或密钥。
+
+## 对照后台的三块内容
+
+- **服务器是否正常**从监控系统读取每个服务的健康结果。模板查询 `qingfeng-service-health` 任务的 `probe_success`，使用 `service` 标签区分 `api-a`、`api-b`、`worker-b`、`mysql`、`redis`。在 Prometheus 中对接已有探针，或把模板查询换成现有的等价聚合。查询须返回单个 1（正常）或 0（异常）。探针采集失败、没有序列、或数据过期时待核对。两台 API 应检查各自的实际就绪接口，Worker 查独立进程健康，数据库和 Redis 查各自可用性，单独的采集器或 TCP 可达不足以证明整个业务正常。
+- **需要充值或续包**只比较有效的剩余积分、预付余额、套餐条数或剩余流量和运营设定的提醒线。对相应指标配置同单位的 `rechargeBelow`，例如在积分余额行设置 `"rechargeBelow": 300`。默认提醒线为空，过期、查询失败时待核对。可结算货款余额与每分钟请求限额不参与判断。
+- **各平台还剩多少**显示供应商提供或后台核对过的余量。每日额度、每分钟上限和今日费用展开查看，不能用当日费用代替预付余额，也不能把总额度填进剩余额度字段。

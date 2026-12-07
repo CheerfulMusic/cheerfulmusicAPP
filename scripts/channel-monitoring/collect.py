@@ -283,6 +283,11 @@ def collect(config, previous, plan=False):
         age = entry.get("maxAgeSeconds", 1800 if mode else MANUAL_MAX_AGE)
         if type(age) is not int or not 30 <= age <= 366 * 86400:
             raise ValueError("invalid maximum age")
+        remaining_floor = entry.get("rechargeBelow")
+        if remaining_floor is not None:
+            remaining_floor = number(remaining_floor)
+            if remaining_floor <= 0 or metric not in {"credit_balance", "package_remaining", "traffic_remaining", "prepaid_balance"}:
+                raise ValueError("invalid recharge threshold")
         value = observed = None
         failed = False
         if not mode and entry.get("value") is not None:
@@ -311,7 +316,8 @@ def collect(config, previous, plan=False):
                     except (ValueError, KeyError, TypeError):
                         pass
         row = {"channel": channel, "metric": metric, "unit": unit, "source": source,
-               "maxAgeSeconds": age, "value": value, "observedAt": observed, "collectionFailed": failed}
+               "maxAgeSeconds": age, "value": value, "observedAt": observed, "collectionFailed": failed,
+               "rechargeBelow": remaining_floor}
         if mode:
             # Binding digest prevents stale reuse after account, query or adapter configuration changes.
             row["binding"] = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()

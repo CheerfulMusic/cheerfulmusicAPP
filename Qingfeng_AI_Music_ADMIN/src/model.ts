@@ -199,6 +199,7 @@ export type ChannelSnapshot = {
   metrics: {
     channel: string; metric: string; unit: string; source: 'manual' | 'vendor' | 'prometheus'
     maxAgeSeconds: number; value: number | null; observedAt: string | null; collectionFailed: boolean
+    rechargeBelow?: number | null
   }[]
 }
 export interface OperationsClient {

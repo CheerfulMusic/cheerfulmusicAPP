@@ -127,6 +127,31 @@
       "adapter": "openai_usage",
       "keyEnv": "QF_MONITOR_OPENAI_ADMIN_KEY",
       "project": "proj_REPLACE"
+    },
+    "health-api-a": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "min(probe_success{job=\"qingfeng-service-health\",service=\"api-a\"}) and on() (min(up{job=\"qingfeng-service-health\",service=\"api-a\"}) == 1)"
+    },
+    "health-api-b": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "min(probe_success{job=\"qingfeng-service-health\",service=\"api-b\"}) and on() (min(up{job=\"qingfeng-service-health\",service=\"api-b\"}) == 1)"
+    },
+    "health-worker-b": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "min(probe_success{job=\"qingfeng-service-health\",service=\"worker-b\"}) and on() (min(up{job=\"qingfeng-service-health\",service=\"worker-b\"}) == 1)"
+    },
+    "health-mysql": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "min(probe_success{job=\"qingfeng-service-health\",service=\"mysql\"}) and on() (min(up{job=\"qingfeng-service-health\",service=\"mysql\"}) == 1)"
+    },
+    "health-redis": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "min(probe_success{job=\"qingfeng-service-health\",service=\"redis\"}) and on() (min(up{job=\"qingfeng-service-health\",service=\"redis\"}) == 1)"
     }
   },
   "metrics": [
@@ -566,6 +591,76 @@
       "metric": "num_model_requests_today_utc",
       "unit": "requests",
       "collector": "gpt-usage"
+    },
+    {
+      "channel": "api-a",
+      "metric": "service_health",
+      "unit": "status",
+      "collector": "health-api-a",
+      "field": "value",
+      "maxAgeSeconds": 1800
+    },
+    {
+      "channel": "api-b",
+      "metric": "service_health",
+      "unit": "status",
+      "collector": "health-api-b",
+      "field": "value",
+      "maxAgeSeconds": 1800
+    },
+    {
+      "channel": "worker-b",
+      "metric": "service_health",
+      "unit": "status",
+      "collector": "health-worker-b",
+      "field": "value",
+      "maxAgeSeconds": 1800
+    },
+    {
+      "channel": "mysql",
+      "metric": "service_health",
+      "unit": "status",
+      "collector": "health-mysql",
+      "field": "value",
+      "maxAgeSeconds": 1800
+    },
+    {
+      "channel": "redis",
+      "metric": "service_health",
+      "unit": "status",
+      "collector": "health-redis",
+      "field": "value",
+      "maxAgeSeconds": 1800
+    },
+    {
+      "channel": "gpt",
+      "metric": "prepaid_balance",
+      "unit": "usd",
+      "value": null
+    },
+    {
+      "channel": "dola",
+      "metric": "prepaid_balance",
+      "unit": "usd",
+      "value": null
+    },
+    {
+      "channel": "email",
+      "metric": "quota_remaining",
+      "unit": "messages",
+      "value": null
+    },
+    {
+      "channel": "youtube",
+      "metric": "quota_remaining",
+      "unit": "uploads",
+      "value": null
+    },
+    {
+      "channel": "wechat",
+      "metric": "quota_remaining",
+      "unit": "calls",
+      "value": null
     }
   ]
 }
