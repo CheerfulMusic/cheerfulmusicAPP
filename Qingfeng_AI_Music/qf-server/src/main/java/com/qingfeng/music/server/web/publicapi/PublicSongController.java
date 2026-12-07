@@ -26,10 +26,12 @@ import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.HtmlUtils;
 
 @RestController
@@ -50,6 +52,7 @@ public class PublicSongController {
     private static final String X_CARD_IMAGE_QUERY = "?card=x";
     private static final String RICH_CARD_IMAGE_QUERY = "?card=rich";
     private static final Pattern TEMPLATE_SLOT = Pattern.compile("\\{\\{(\\w+)}}");
+    private static final Resource EXPIRED_TEMPLATE = new ClassPathResource("song-share-expired.html");
     private final PublicSongAccess access;
     private final SharedMediaAccess media;
     private final SharedCoverAccess covers;
@@ -106,8 +109,14 @@ public class PublicSongController {
     }
 
     private ResponseEntity<String> renderSongPage(String id, String publicUrl, HttpServletRequest request) throws IOException {
-        Grant gift = access.require(id);
         boolean englishShare = "en".equals(request.getParameter("lang"));
+        Grant gift;
+        try {
+            gift = access.require(id);
+        } catch (ResponseStatusException failure) {
+            if (failure.getStatusCode().value() != 404 || !access.isExpired(id)) throw failure;
+            return expiredSharePage(englishShare);
+        }
         String languageQuery = englishShare ? "?lang=en" : "";
         String shareUrl = publicUrl + languageQuery;
         var destination = WechatSongSharePage.destination(request);
@@ -187,6 +196,20 @@ public class PublicSongController {
                 entry("errorLabel", english ? "Preview unavailable. Open the song page to try again." : "暂时无法试听，打开歌曲页后重试。"));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("Referrer-Policy", "no-referrer")
                 .body(render(xPlayerTemplate, fields, Map.of()));
+    }
+
+    private static ResponseEntity<String> expiredSharePage(boolean english) throws IOException {
+        var fields = Map.of(
+                "lang", english ? "en" : "zh-CN",
+                "title", english ? "This song link has expired" : "歌曲分享链接已过期",
+                "guidance", english
+                        ? "Ask the person who sent you this link to enable public listening again. Then refresh this page to listen."
+                        : "请联系发给你链接的人，让对方重新启用公开试听。启用后，刷新本页即可继续收听。",
+                "refresh", english ? "Refresh page" : "刷新页面");
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
+                .cacheControl(CacheControl.noStore())
+                .body(render(EXPIRED_TEMPLATE, fields, Map.of()));
     }
 
     private static String render(Resource template, Map<String, String> fields, Map<String, String> markup) throws IOException {

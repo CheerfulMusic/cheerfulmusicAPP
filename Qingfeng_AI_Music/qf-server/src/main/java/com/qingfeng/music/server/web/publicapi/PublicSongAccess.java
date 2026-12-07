@@ -39,5 +39,17 @@ class PublicSongAccess {
                 .stream().findFirst().orElseThrow(PublicSongAccess::missing);
     }
 
+    boolean isExpired(String publicId) {
+        if (!publicId.matches("[A-Za-z0-9_-]{43}")) return false;
+        return db.query("""
+                SELECT s.public_song_id, CASE WHEN s.active=TRUE AND s.expires_at<=CURRENT_TIMESTAMP
+                    THEN TRUE ELSE FALSE END
+                FROM share_link s JOIN music_work w ON w.id=s.work_id
+                LEFT JOIN media_asset_annotation v ON v.asset_id=s.asset_id
+                WHERE s.public_song_id=? AND w.deleted_at IS NULL AND v.deleted_at IS NULL
+                ORDER BY s.created_at DESC,s.id DESC LIMIT 1
+                """, rows -> rows.next() && publicId.equals(rows.getString(1)) && rows.getBoolean(2), publicId);
+    }
+
     static ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
 }
