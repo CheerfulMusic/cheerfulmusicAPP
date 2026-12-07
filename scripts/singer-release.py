@@ -10,11 +10,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 from release_gate import HEX64, inspect_artifact, json_bytes, us_history_digest, us_release_history, verify_contract
 from release_mutex import git, owner, release, window
 from entry_cache import verify as verify_entry_cache
 import singer_readonly_canary as readonly_canary
+from release_profile import LEVELS, profile
 
 
 # A/B route changes use the existing guarded US ALB controller. Node packets are
@@ -165,6 +167,10 @@ def verify_registered_guard(directory, plan, guard, history, previous_jar):
 
 def window_phases(action, plan):
     phases = PHASES[action]
+    if action == 'deploy' and plan.get('releaseMode') in ('fast', 'standard'):
+        if plan.get('writerGuardMode') not in ('registered-v86', 'registered-v87') or plan.get('requiresExclusiveDdl') is not False:
+            raise ValueError('Fast and standard releases require a registered, unchanged database')
+        phases = tuple(phase for phase in phases if phase not in ('quiesce-writers', 'verify-post-migration-guards'))
     if action == 'deploy' and plan.get('workerBeforePublicA') is True:
         worker = ('drain-worker', 'switch-worker-b', 'verify-worker-b')
         remaining = tuple(phase for phase in phases if phase not in worker)
@@ -447,14 +453,17 @@ def public_canary(folder, plan, token):
                     for key in ('startedAt', 'completedAt'))
     if not start - dt.timedelta(seconds=5) <= began <= ended <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5):
         raise RuntimeError('Public A canary receipt is outside the active window')
-    readonly = readonly_canary.mode(plan) == readonly_canary.MODE
-    for key in (('requestId',) if readonly else ('requestId', 'creationId')):
+    mode = readonly_canary.mode(plan)
+    for key in (('requestId', 'creationId') if mode == 'full' else ('requestId',)):
         if not isinstance(receipt.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', receipt[key]):
             raise ValueError('Invalid A canary identifier: ' + key)
     payment_step = 'ordersOpen' if plan.get('paymentNewOrders') is True else 'ordersClosed'
     if receipt.get('paymentNewOrders', False) is not plan.get('paymentNewOrders', False):
         raise RuntimeError('Public A canary purchase policy differs from the release plan')
-    if readonly:
+    if mode == readonly_canary.SMOKE:
+        readonly_canary.verify_smoke(plan, receipt)
+        return receipt
+    if mode == readonly_canary.MODE:
         readonly_canary.verify_receipt(plan, receipt, ended)
         return receipt
     if receipt.get('mode', 'live') != 'live':
@@ -511,7 +520,7 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         # Only validated identifiers are interpolated. Credentials are resolved by Workbench.
         if canary:
             mode = readonly_canary.mode(plan)
-            create = '' if mode == readonly_canary.MODE else ' QF_CANARY_CREATION_ID=' + canary['creationId']
+            create = ' QF_CANARY_CREATION_ID=' + canary['creationId'] if mode == 'full' else ''
             body = f'export QF_CANARY_REQUEST_ID={canary["requestId"]} QF_CANARY_MODE={mode}{create}\n' + body
         if watermark:
             body = 'export A_GTID_WATERMARK=' + watermark + '\n' + body
@@ -535,6 +544,11 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         observations = receipt.get('observations')
         if not isinstance(observations, dict) or not observations:
             raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        if phase == 'backup-and-restore-drill' and plan.get('releaseMode') in ('fast', 'standard'):
+            if observations.get('appSha256') != plan['rollback'][node]['api']['previousJarSha256'] or not observations.get('runtimeBackup'):
+                raise RuntimeError(f'{node}: missing backup of the observed runtime')
+            if node == 'A' and observations.get('databaseRestore') != plan['verifiedDatabaseBackup']:
+                raise RuntimeError('A: verified database snapshot evidence differs')
         if isolated_worker and phase == 'drain-worker' and (
                 observations.get('newWorkIntakePaused') is not True or observations.get('drained') is not True):
             raise RuntimeError('B worker is still accepting or owns unfinished work')
@@ -547,6 +561,10 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
             raise RuntimeError('Official request was not witnessed by the candidate on A')
         if canary and readonly_canary.mode(plan) == readonly_canary.MODE:
             readonly_canary.verify_node(observations, canary)
+        if canary and readonly_canary.mode(plan) == readonly_canary.SMOKE:
+            readonly_canary.check_no_writes(observations)
+            if observations.get('witnessedPhases') != ['begin', 'end']:
+                raise RuntimeError('Candidate A did not witness the public smoke requests')
         if guard is not None:
             primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid,
                                                         action=action, payment_new_orders=plan.get('paymentNewOrders', False))
@@ -626,7 +644,7 @@ def run(args):
     if git(repo, 'rev-parse', commit + '^{commit}') != commit:
         raise ValueError('Candidate unavailable in operator repository')
     for name in ('singer-release.py', 'release_mutex.py', 'release_gate.py', 'singer_rollback_node.py', 'entry_cache.py',
-                 'singer_readonly_canary.py'):
+                 'singer_readonly_canary.py', 'release_profile.py'):
         script = Path(__file__).with_name(name)
         expected = git(repo, 'rev-parse', commit + ':scripts/' + name)
         if git(repo, 'hash-object', '--path=scripts/' + name, str(script)) != expected:
@@ -635,6 +653,29 @@ def run(args):
         git(repo, 'fetch', '--all')
         if git(repo, 'rev-parse', 'refs/remotes/origin/main') != commit:
             raise ValueError('Fetched origin/main differs from verified candidate')
+        if 'productionCommit' in plan or 'releaseMode' in plan:
+            requested = plan['releaseMode']
+            classification = profile(repo, plan['productionCommit'], commit)
+            if requested not in LEVELS or LEVELS.index(requested) < LEVELS.index(classification['mode']):
+                raise ValueError('Approved release mode is below the calculated minimum')
+            previous = inspect_artifact(pkg / 'rollback-app.jar')
+            if previous['sourceCommit'] != classification['productionCommit'] or any(
+                role.get('previousJarSha256') != previous['jarSha256']
+                for pinned in plan['rollback'].values() for role in pinned.values()
+            ):
+                raise ValueError('Calculated risk does not match the pinned rollback baseline')
+            if requested in ('fast', 'standard') and args.action == 'deploy':
+                snapshot = plan['verifiedDatabaseBackup']
+                completed = dt.datetime.fromisoformat(snapshot['completedAt'].replace('Z', '+00:00'))
+                earliest = dt.datetime.fromisoformat(plan['acceptedBackupSince'].replace('Z', '+00:00'))
+                if (classification['databaseChanges'] or guard['windowStartVersion'] != guard['targetVersion']
+                        or not earliest <= completed <= dt.datetime.now(dt.timezone.utc)
+                        or snapshot.get('stage') != 'ISOLATED_RESTORE_PASS'
+                        or snapshot.get('allRowValuesExact') is not True
+                        or snapshot.get('productionSocketAccess') is not False
+                        or not all(HEX64.fullmatch(snapshot.get(k, '')) for k in ('manifestSha256', 'cipherSha256'))):
+                    raise ValueError('Fast and standard releases require a current verified database backup and no schema changes')
+            print(json.dumps({'releaseProfile': classification, 'approvedMode': requested}), flush=True)
     with window(repo, commit, args.action) as token:
         for phase in window_phases(args.action, plan):
             if owner(repo) != token:
@@ -644,14 +685,21 @@ def run(args):
             if digest(args.plan) != args.plan_sha256:
                 raise RuntimeError('Release inputs changed during execution')
             print(args.action, phase, flush=True)
+            started = time.monotonic()
+            passed = False
             try:
                 execute_phase(args.action, phase, plan, folder, token, guard)
+                passed = True
             except (RuntimeError, ValueError, LookupError, TypeError, OSError, subprocess.SubprocessError) as error:
                 if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
                     revert_failed_a(plan, folder, repo, token, guard,
                                     phase == 'verify-public-a' and plan.get('workerBeforePublicA') is True)
                     raise RuntimeError('A acceptance stopped. Compatible A restored, new requests remain paused.') from error
                 raise
+            finally:
+                print(json.dumps({'phaseTiming': phase, 'status': 'PASS' if passed else 'FAIL',
+                                  'seconds': round(time.monotonic() - started, 3),
+                                  'owner': token, 'sourceCommit': commit}), flush=True)
 
 
 if __name__ == '__main__':

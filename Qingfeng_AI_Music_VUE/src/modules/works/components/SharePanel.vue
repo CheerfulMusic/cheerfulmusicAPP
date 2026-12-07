@@ -949,10 +949,10 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           <PublicSongStory :key="'story-' + song.songId" :song-id="song.songId" />
         </template>
         <p>{{ t('撤销后未购买者无法继续访问；已付费解锁者仍可下载已购买音频。') }}</p>
-        <button v-if="!busy && canCreate && summary && !song" class="text-button" type="button" @click="create">{{ t('启用公开试听') }}</button>
+        <button v-if="!busy && canCreate && summary && !song" class="text-button share-management-action" type="button" @click="create">{{ t('启用公开试听') }}</button>
         <button v-if="song" class="text-button" type="button" :disabled="busy || !canCreate" @click="create">{{ t('更新分享卡片') }}</button>
         <button v-if="song" class="text-button" type="button" :disabled="busy" @click="revoke(false)">{{ t('撤销此版本分享') }}</button>
-        <button class="text-button" type="button" :disabled="busy" @click="revoke(true)">{{ t('撤销本作品全部分享') }}</button>
+        <button class="text-button share-management-action" type="button" :disabled="busy" @click="revoke(true)">{{ t('撤销本作品全部分享') }}</button>
       </details>
     </section>
   </dialog>
@@ -972,6 +972,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 .song-share-manage { font-size: 12px; color: #8c7268; }
 .song-share-manage summary { cursor: pointer; min-height: 44px; align-content: center; }
 .song-share-manage .text-button { min-height: 44px; }
+.share-management-action { display: block; }
+.share-management-action + .share-management-action { margin-block-start: 16px; }
 .destination-guide .wechat-open { display: inline-flex; align-items: center; min-height: 44px; }
 .wechat-qr-dialog { position: fixed; inset: 0; width: min(24rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); margin: auto; padding: 1.25rem; border: 1px solid #d9e8df; border-radius: 1rem; background: #fff; color: #192820; }
 .wechat-qr-dialog::backdrop { background: #182c24aa; }

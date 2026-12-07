@@ -10,6 +10,40 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PayPalTransportConcurrencyTest {
     final ObjectMapper json=new ObjectMapper();
+    @Test void webhookVerificationLeavesTransportCapacityForCheckout() throws Exception {
+        var entered = new CountDownLatch(8);
+        var release = new CountDownLatch(1);
+        String verification = "/v1/notifications/verify-webhook-signature";
+        var json = new tools.jackson.databind.ObjectMapper();
+        var transport = new PayPalCheckoutGateway.HttpTransport(PayPalCheckoutGateway.Environment.SANDBOX,
+                "fake","fake",Clock.systemUTC(),(method,path,headers,body)->{
+            if (path.equals("/v1/oauth2/token")) return json.readTree("{\"access_token\":\"synthetic\",\"expires_in\":300}");
+            if (path.equals(verification)) {
+                entered.countDown();
+                try {
+                    if (!release.await(5,TimeUnit.SECONDS)) throw new IllegalStateException("fixture timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+            }
+            return json.createObjectNode();
+        });
+        var pool = Executors.newFixedThreadPool(8);
+        try {
+            var requests = new java.util.ArrayList<Future<?>>();
+            for (int i = 0; i < 8; i++) requests.add(pool.submit(() -> transport.send("POST",verification,Map.of(),"{}")));
+            assertTrue(entered.await(4,TimeUnit.SECONDS));
+            assertThrows(PayPalCheckoutGateway.ProviderBusy.class, () -> transport.send("POST",verification,Map.of(),"{}"));
+            assertNotNull(transport.send("GET","/v2/checkout/orders/FIXTURE",Map.of(),null));
+            release.countDown();
+            for (var request : requests) assertNotNull(request.get(4,TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
     @Test void concurrentRequestsShareOneTokenAndExpiredTokenRefreshesOnce() throws Exception {
         var now=new AtomicLong(0);var tokenCalls=new AtomicInteger();var requests=new AtomicInteger();
         Clock clock=new Clock(){public ZoneId getZone(){return ZoneOffset.UTC;}public Clock withZone(ZoneId zone){return this;}public Instant instant(){return Instant.ofEpochMilli(now.get());}};

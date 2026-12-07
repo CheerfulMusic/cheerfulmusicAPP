@@ -116,8 +116,13 @@ public class PaymentService {
         return PaymentOrderPages.view(orders);
     }
     public void webhook(String timestamp,String signature,byte[] body) {
+        webhook(timestamp,signature,body,()->{});
+    }
+
+    public void webhook(String timestamp,String signature,byte[] body,Runnable verifiedAdmission) {
         PaymentGateway.Notification notification=gateway.notification(timestamp,signature,body);
         if(notification==null) return;
+        verifiedAdmission.run();
         if(legacyOrdersReadOnly){
             var rows=db.queryForList("SELECT * FROM payment_order WHERE id=? AND provider='AIRWALLEX'",notification.reference());
             boolean review=rows.size()!=1;
