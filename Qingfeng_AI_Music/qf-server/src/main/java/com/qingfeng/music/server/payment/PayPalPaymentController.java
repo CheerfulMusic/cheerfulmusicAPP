@@ -1,5 +1,8 @@
 package com.qingfeng.music.server.payment;
 
+import com.qingfeng.music.server.security.ApiRateLimitFilter;
+import jakarta.servlet.http.HttpServletRequest;
+
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
@@ -27,5 +30,5 @@ public class PayPalPaymentController {
     @PostMapping("/api/app/paypal/orders/{id}/resume") public Map<String,Object> resume(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id){return service.resume(principal.id(),id);}
     @PostMapping("/api/app/paypal/orders/{id}/recover") public Map<String,Object> recover(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id,@RequestBody RecoveryRequest request){return service.recover(principal.id(),id,request.paypalOrderId());}
     @PostMapping("/api/app/paypal/orders/{id}/capture") public Map<String,Object> capture(@AuthenticationPrincipal CreatorPrincipal principal,@PathVariable String id){return service.capture(principal.id(),id);}
-    @PostMapping("/api/public/paypal/webhook") public void webhook(@RequestHeader(value="PAYPAL-AUTH-ALGO",required=false) String algo,@RequestHeader(value="PAYPAL-CERT-URL",required=false) String cert,@RequestHeader(value="PAYPAL-TRANSMISSION-ID",required=false) String transmission,@RequestHeader(value="PAYPAL-TRANSMISSION-SIG",required=false) String signature,@RequestHeader(value="PAYPAL-TRANSMISSION-TIME",required=false) String time,@RequestBody byte[] body){service.webhook(new PayPalCheckoutGateway.WebhookHeaders(algo,cert,transmission,signature,time),body);}
+    @PostMapping("/api/public/paypal/webhook") public void webhook(@RequestHeader(value="PAYPAL-AUTH-ALGO",required=false) String algo,@RequestHeader(value="PAYPAL-CERT-URL",required=false) String cert,@RequestHeader(value="PAYPAL-TRANSMISSION-ID",required=false) String transmission,@RequestHeader(value="PAYPAL-TRANSMISSION-SIG",required=false) String signature,@RequestHeader(value="PAYPAL-TRANSMISSION-TIME",required=false) String time,@RequestBody byte[] body,HttpServletRequest request){service.webhook(new PayPalCheckoutGateway.WebhookHeaders(algo,cert,transmission,signature,time),body,()->ApiRateLimitFilter.admitVerifiedWebhook(request));}
 }
