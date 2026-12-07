@@ -21,11 +21,14 @@ const sdkState = ref<WechatCardState>('loading')
 const inWechat = isWechatBrowser(navigator.userAgent)
 const shareClient = internationalShareClient(navigator.userAgent,
   navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-const desktopQr = !inWechat && shareClient === 'desktop'
-const mobileWechat = inWechat && shareClient !== 'desktop'
+const mobileBrowser = shareClient !== 'desktop'
+const desktopQr = !inWechat && !mobileBrowser
+const mobileWechat = inWechat && mobileBrowser
 const iosBrowser = !inWechat && shareClient === 'ios'
 const showShareLinks = desktopQr || mobileWechat || iosBrowser
 const hasSystemShare = !inWechat && typeof navigator.share === 'function'
+const instagramDirect = 'https://www.instagram.com/direct/new/'
+const manualCopy = '请选中链接手动复制。'
 const status = ref(''), sharing = ref(false)
 let qrRequest = 0, shareRequest = 0
 let stopPreparing: (() => void) | undefined
@@ -106,7 +109,9 @@ function close() {
 
 async function copyLink(current = () => open.value) {
   const copied = await copyInternationalShareLink(link.href, linkInput.value, current)
-  if (current()) status.value = copied ? '复制成功' : '请选中链接手动复制。'
+  if (!current()) return false
+  status.value = copied ? '复制成功' : manualCopy
+  return copied
 }
 
 async function share(useSystem: boolean) {
@@ -117,10 +122,17 @@ async function share(useSystem: boolean) {
   status.value = ''
   try {
     if (useSystem && await shareInternationalSong({ title: friendTitle.value, text: description.value, url: link.href }) !== 'unavailable') return
-    if (current()) await copyLink(current)
+    if (current()) return await copyLink(current)
   } finally {
     if (current()) sharing.value = false
   }
+}
+
+async function openInstagram(event: MouseEvent) {
+  if (sharing.value || mobileBrowser) event.preventDefault()
+  if (sharing.value) return
+  const copied = await share(false)
+  if (mobileBrowser && copied) location.assign(instagramDirect)
 }
 
 async function choose(target?: WechatDestination) {
@@ -238,8 +250,9 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
           @focus="($event.target as HTMLInputElement).select()">
         <div>
           <button type="button" :disabled="sharing" @click="share(false)">{{ t('复制本曲链接') }}</button>
-          <a v-if="desktopQr" href="https://www.instagram.com/direct/new/" target="_blank" rel="noopener noreferrer"
-            :aria-disabled="sharing || undefined" @click="sharing ? $event.preventDefault() : share(false)">{{ t('复制链接并打开 IG 私信') }}</a>
+          <a v-if="desktopQr || mobileBrowser" :href="instagramDirect" :target="mobileBrowser ? undefined : '_blank'" rel="noopener noreferrer"
+            :aria-disabled="sharing || undefined" @click="openInstagram">{{ t('复制链接并打开 IG 私信') }}</a>
+          <a v-if="mobileBrowser && status === manualCopy" :href="instagramDirect" rel="noreferrer">{{ t('打开 IG 私信') }}</a>
           <button v-if="hasSystemShare" type="button" :disabled="sharing" @click="share(true)">{{ t('更多选项') }}</button>
         </div>
         <p v-if="status" role="status">{{ t(status) }}</p>

@@ -153,7 +153,7 @@ describe('Discover song detail', () => {
       return [link.getAttribute('target'), href.protocol, href.searchParams.get('url') ?? href.searchParams.get('u') ?? href.searchParams.get('text')]
     })).toEqual(Array.from({ length: 4 }, () => [target, 'https:', url]))
     expect(document.querySelector('.discover-share-link button')?.textContent).toBe('复制本曲链接')
-    expect(document.querySelector('.discover-share-link a')).toBeNull()
+    expect(document.querySelectorAll('.discover-share-link a')).toHaveLength(1)
   })
 
   it.each([true, false])('opens iOS system sharing from WeChat or copies the song link when unavailable (%s)', async available => {
@@ -175,6 +175,47 @@ describe('Discover song detail', () => {
       expect(panel.querySelector('.discover-share-link [role="status"]')?.textContent).toBe('复制成功')
     }
     expect(mocks.qr).not.toHaveBeenCalled()
+  })
+
+  it.each(['iPhone Mobile Safari', 'iPhone Mobile MicroMessenger', 'Android Mobile MicroMessenger'])(
+    'copies the canonical song link before opening Instagram Direct on %s', async agent => {
+      let finishCopy!: () => void
+      const writeText = vi.fn(() => new Promise<void>(resolve => { finishCopy = resolve }))
+      vi.stubGlobal('navigator', { userAgent: agent, clipboard: { writeText } })
+      const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+      const view = await open()
+      await view.get('[aria-haspopup="dialog"]').trigger('click')
+      const instagram = document.querySelector<HTMLAnchorElement>('.discover-share-link a')!
+      expect(instagram.href).toBe('https://www.instagram.com/direct/new/')
+      expect(instagram.textContent).toBe('复制链接并打开 IG 私信')
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+      expect(instagram.dispatchEvent(click)).toBe(false)
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
+      expect(assign).not.toHaveBeenCalled()
+      finishCopy()
+      await flushPromises()
+      expect(assign).toHaveBeenCalledExactlyOnceWith(instagram.href)
+    },
+  )
+
+  it('keeps the song link selected and offers Instagram Direct when mobile copying fails', async () => {
+    vi.stubGlobal('navigator', {
+      userAgent: 'iPhone Mobile MicroMessenger',
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('Clipboard denied')) },
+    })
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+    const view = await open()
+    await view.get('[aria-haspopup="dialog"]').trigger('click')
+    const panel = document.querySelector<HTMLDialogElement>('.discover-share-dialog')!
+    panel.querySelector<HTMLAnchorElement>('.discover-share-link a')!.click()
+    await flushPromises()
+    const input = panel.querySelector<HTMLInputElement>('.discover-share-link input')!
+    expect(document.activeElement).toBe(input)
+    expect(input.selectionEnd! - input.selectionStart!).toBe(url.length)
+    expect(assign).not.toHaveBeenCalled()
+    const fallback = panel.querySelector<HTMLAnchorElement>('.discover-share-link a:last-child')!
+    expect(fallback.textContent).toBe('打开 IG 私信')
+    expect(fallback.href).toBe('https://www.instagram.com/direct/new/')
   })
 
   it('prepares the public card and opens the chosen guide when reached from a WeChat QR code', async () => {
