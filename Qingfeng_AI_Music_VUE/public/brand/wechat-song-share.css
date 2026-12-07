@@ -7,3 +7,7 @@ h1 { margin: 0 0 1.25rem; font-size: 1.65rem; }
 .song-card div { min-width: 0; overflow-wrap: anywhere; }
 .song-card span { display: block; color: #415749; }
 #wechat-card-status { color: #415749; font-size: .875rem; }
+body.wechat-menu-guiding { min-height: 100vh; background: #252638; color: #fff; }
+.wechat-menu-guiding main { padding-top: 0; }
+.wechat-menu-guiding .song-card { color: #192820; }
+.wechat-menu-guiding #wechat-card-status { color: #dddde6; }

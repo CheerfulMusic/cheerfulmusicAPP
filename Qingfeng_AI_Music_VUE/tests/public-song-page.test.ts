@@ -9,6 +9,8 @@ const community = readFileSync('public/brand/song-community.js', 'utf8')
 const wechatCard = readFileSync('public/brand/wechat-card.js', 'utf8')
 const handoff = readFileSync('public/brand/wechat-handoff.js', 'utf8')
 const template = readFileSync('../Qingfeng_AI_Music/qf-server/src/main/resources/song.html', 'utf8')
+const wechatGuideTemplate = readFileSync('../Qingfeng_AI_Music/qf-server/src/main/resources/wechat-song-share.html', 'utf8')
+const wechatGuideScript = readFileSync('public/brand/wechat-song-share.js', 'utf8')
 const description = '我在 Cheerful Music 创作了一首歌曲，邀请你来听听'
 
 function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = true, englishShare = false,
@@ -71,6 +73,24 @@ function openSong(id: string, inWechat = false, agent = 'WebTest', canShare = tr
 }
 
 const button = (id: string) => document.getElementById(id) as HTMLButtonElement
+
+describe('WeChat song sharing handoff', () => {
+  it.each([
+    ['iPhone MicroMessenger/8.0', true, true],
+    ['Android Mobile MicroMessenger/8.0', true, true],
+    ['Windows NT 10.0 MicroMessenger/8.0', false, true],
+    ['iPhone Safari/18.0', false, false],
+  ])('sets the correct guide on %s while preserving card preparation', (userAgent, mobileWechat, inWechat) => {
+    const page = new DOMParser().parseFromString(wechatGuideTemplate, 'text/html')
+    const prepare = vi.fn()
+    runInNewContext(wechatGuideScript, { document: page, navigator: { userAgent }, window: { cheerfulWechatCard: { prepare } } })
+
+    expect(page.querySelector('.wechat-menu-arrow')).toBeTruthy()
+    expect(page.getElementById('wechat-menu-guide')?.hidden).toBe(!mobileWechat)
+    expect(page.getElementById('wechat-share-instruction')?.hidden).toBe(mobileWechat)
+    expect(prepare).toHaveBeenCalledTimes(inWechat ? 1 : 0)
+  })
+})
 
 describe('public song listener page', () => {
   function clickDestination(id: string) {
