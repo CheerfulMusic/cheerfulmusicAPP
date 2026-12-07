@@ -67,7 +67,7 @@ public class LogtoConfiguration {
         + "(${qingfeng.auth.logto.routing.canary-mode:false} && ${qingfeng.auth.logto.routing.canary-active:false})")
     LogtoAccountRouter logtoAccountRouter(Environment env,JdbcTemplate db,TransactionTemplate tx,
             LogtoIdentityService identities,LogtoSubjectBridge bridge,JwtDecoderFactory<ClientRegistration> decoders,
-            ObjectProvider<StringRedisTemplate> redis) {
+            ObjectProvider<StringRedisTemplate> redis,ObjectProvider<LogtoCanary> canary) {
         String cloud=env.getRequiredProperty("qingfeng.auth.logto.issuer");
         String local=env.getRequiredProperty(ROUTING+"local-issuer");
         if(cloud.equals(local))throw new IllegalStateException("Logto routing requires distinct issuers");
@@ -79,7 +79,8 @@ public class LogtoConfiguration {
             db,tx,identities,bridge,localClient,
             env.getRequiredProperty(ROUTING+"contact-hmac-key"),
             env.getProperty(ROUTING+"historical-phone-coverage-confirmed",Boolean.class,false),
-            env.getProperty(ROUTING+"registration-enabled",Boolean.class,false));
+            env.getProperty(ROUTING+"registration-enabled",Boolean.class,false),
+            env.getProperty(ROUTING+"canary-recovery-pin",""),canary.getIfAvailable());
     }
 
     private static LogtoDirectory.CloudPolicy cloudPolicy(Environment env,ObjectProvider<StringRedisTemplate> redis) {

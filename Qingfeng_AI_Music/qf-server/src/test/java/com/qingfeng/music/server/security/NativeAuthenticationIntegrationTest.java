@@ -26,9 +26,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.*;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.oauth2.client.oidc.authentication.OidcIdTokenDecoderFactory;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
@@ -65,6 +63,8 @@ class NativeAuthenticationIntegrationTest {
     private static final AtomicInteger SENT=new AtomicInteger();
     private static final String CANARY_LEASE_ID="0123456789abcdef0123456789abcdef";
     private static final String CANARY_LEASE_KEY="qingfeng:login:canary:lease:"+CANARY_LEASE_ID;
+    private static final String RECOVERY_EMAIL="canary-orphan@example.test";
+    private static volatile boolean wrongRecoverySubject;
     private static final AtomicInteger PROVIDER_REQUESTS=new AtomicInteger(), SMS_DELIVERIES=new AtomicInteger();
     private static volatile boolean EXPERIENCE_UNAVAILABLE;
     private static volatile int BRIDGE_PORT;
@@ -153,7 +153,7 @@ class NativeAuthenticationIntegrationTest {
         LogtoCanary venueCanary(org.springframework.data.redis.core.StringRedisTemplate redis) {
             SharedLoginState state=Boolean.getBoolean("qf.auth.venue.canary.paused")?null
                 :new SharedLoginState(redis,Base64.getEncoder().encodeToString(new byte[32]));
-            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test ",state,
+            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test "+(Boolean.getBoolean("qf.auth.venue.orphan-recovery")?","+RECOVERY_EMAIL:""),state,
                 state==null?null:new LogtoCanaryLease(redis,CANARY_LEASE_ID));
         }
         @Bean @Primary @ConditionalOnProperty(prefix="qf.auth.venue",name="migration-fixture",havingValue="true")
@@ -175,10 +175,17 @@ class NativeAuthenticationIntegrationTest {
             return bridge;
         }
         @Bean @ConditionalOnProperty(prefix="qf.auth.venue",name="enabled",havingValue="true")
-        LogtoAccountRouter venueRouter(JdbcTemplate db,TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge){
+        LogtoAccountRouter venueRouter(JdbcTemplate db,TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,
+                                       org.springframework.beans.factory.ObjectProvider<LogtoCanary> canary)throws Exception{
             String local=issuerAt(VENUE_LOCAL.getAddress().getPort());
-            new ResourceDatabasePopulator(new FileSystemResource(Path.of("../deploy/logto/login-routing-schema.mysql.sql")))
-                .execute(Objects.requireNonNull(db.getDataSource()));
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS logto_login_route (
+                    locator_hash CHAR(64) PRIMARY KEY, issuer VARCHAR(128) NOT NULL,
+                    subject_hash CHAR(64) NOT NULL, canonical_hash CHAR(64) NOT NULL,
+                    creator_id VARCHAR(36) NOT NULL REFERENCES creator(id),
+                    migrated_from_hash CHAR(64), verified_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
             var cloud=new LogtoAccountRouter.Directory(){
                 public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator contact){
                     trackVenueRequest(VENUE_CLOUD_LOOKUPS);
@@ -192,8 +199,15 @@ class NativeAuthenticationIntegrationTest {
                     };
                 }
             };
+            String recoveryPin="";
+            if(Boolean.getBoolean("qf.auth.venue.orphan-recovery")){
+                var mac=javax.crypto.Mac.getInstance("HmacSHA256");
+                mac.init(new javax.crypto.spec.SecretKeySpec(new byte[32],"HmacSHA256"));
+                String locator=HexFormat.of().formatHex(mac.doFinal(("logto-route\0email\0"+RECOVERY_EMAIL).getBytes(StandardCharsets.UTF_8)));
+                recoveryPin=local+" "+locator+" "+LogtoAccountRouter.subjectHash(local,subject(RECOVERY_EMAIL));
+            }
             return new LogtoAccountRouter(issuer(),local,cloud,contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
-                Base64.getEncoder().encodeToString(new byte[32]),true,true);
+                Base64.getEncoder().encodeToString(new byte[32]),true,true,recoveryPin,canary.getIfAvailable());
         }
         private static LogtoAccountRouter.Lookup directoryLookup(LogtoAccountRouter.Locator contact,Set<String> users){
             try{Thread.sleep(50);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return LogtoAccountRouter.Lookup.unknown();}
@@ -215,6 +229,7 @@ class NativeAuthenticationIntegrationTest {
     @Autowired IdentityApi identity;
     @Autowired org.springframework.data.redis.core.StringRedisTemplate fixtureRedis;
     @Autowired org.springframework.beans.factory.ObjectProvider<LogtoAccountRouter> routers;
+    @Autowired JdbcTemplate db;
     @Autowired CreditsLedger credits;
     @Autowired com.qingfeng.music.work.api.WorkApi works;
     private record Browser(HttpClient client,CookieManager cookies,String csrf,String creator){}
@@ -625,6 +640,78 @@ class NativeAuthenticationIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.orphan-recovery",matches="true")
+    void quarantinedLocalIdentityRecoversOnlyWithPinnedSignedOtpAndGrantsOnce() throws Exception {
+        var router=routers.getObject();
+        var locator=LogtoAccountRouter.Locator.of("email",RECOVERY_EMAIL);
+        var client=HttpClient.newHttpClient();
+        int countBefore=SENT.get();
+        assertEquals(LogtoAccountRouter.Kind.REVIEW,router.resolveEmailOtp(locator).kind(),"Missing provider identity cannot be replaced");
+        VENUE_LOCAL_USERS.add(RECOVERY_EMAIL);
+        try {
+            assertEquals(LogtoAccountRouter.Kind.REVIEW,router.resolveEmailOtp(locator).kind(),"Closed lease cannot recover");
+            fixtureRedis.opsForValue().set(CANARY_LEASE_KEY,"open",java.time.Duration.ofMinutes(4));
+            assertEquals(LogtoAccountRouter.Kind.REVIEW,router.resolve(locator).kind(),"Other entry points cannot recover");
+            USERS.add(RECOVERY_EMAIL);
+            assertEquals(LogtoAccountRouter.Kind.REVIEW,router.resolveEmailOtp(locator).kind(),"Cloud collision blocks recovery");
+            USERS.remove(RECOVERY_EMAIL);
+            unavailableVenueContact=RECOVERY_EMAIL;
+            assertEquals(LogtoAccountRouter.Kind.UNKNOWN,router.resolveEmailOtp(locator).kind(),"Incomplete Cloud directory blocks recovery");
+            unavailableVenueContact="";
+            var pending=router.resolveEmailOtp(locator);
+            assertEquals(LogtoAccountRouter.Kind.RECOVERY,pending.kind());
+            var boundBrowser=venueBrowser(client,RECOVERY_EMAIL);
+            db.update("INSERT INTO creator_phone_binding(subject_hash,creator_id,phone_masked) VALUES(?,?,'****1234')",
+                LogtoAccountRouter.subjectHash(issuer(),"fixture-phone"),boundBrowser.creator);
+            String boundSession=boundBrowser.cookies.getCookieStore().getCookies().stream().filter(c->c.getName().equals("QF_SESSION"))
+                .findFirst().orElseThrow().getValue();
+            var conflict=assertThrows(com.qingfeng.music.common.exception.DomainException.class,()->router.complete(
+                locator,pending,boundSession,boundBrowser.creator,subject(RECOVERY_EMAIL),RECOVERY_EMAIL,null,"fixture"));
+            assertEquals("LOGIN_ACCOUNT_REVIEW",conflict.code());
+            assertEquals(0,credits.balance(boundBrowser.creator));
+            assertEquals(countBefore,SENT.get());
+
+            var wrong=venueBrowser(client,RECOVERY_EMAIL);
+            venueCode(client,wrong,200);
+            wrongRecoverySubject=true;
+            try {
+                var rejected=capacitySend(client,wrong,"POST","/api/public/auth/native/email/sign-in",
+                    Map.of("email",RECOVERY_EMAIL,"code","123456"),null);
+                venueHttp("different signed subject",rejected,409);
+                assertEquals("LOGIN_ACCOUNT_REVIEW",JSON.readTree(rejected.body()).path("code").asText());
+                assertEquals(0,credits.balance(wrong.creator));
+                assertEquals(LogtoAccountRouter.Kind.RECOVERY,router.resolveEmailOtp(locator).kind());
+            }finally{wrongRecoverySubject=false;}
+
+            try(var peer=venuePeer()){
+                assertNotNull(peer,"Recovery requires a separate Redis-backed API node");
+                int peerPort=((WebServerApplicationContext)peer).getWebServer().getPort();
+                var guest=venueBrowser(client,RECOVERY_EMAIL);
+                venueHttp("fresh recovery code",capacitySend(peerPort,client,guest,"POST","/api/public/auth/native/code",
+                    Map.of("channel","email","identifier",RECOVERY_EMAIL,"purpose","sign-in"),null),200);
+                venueSignIn(client,guest,RECOVERY_EMAIL);
+                venueProfile(client,guest,RECOVERY_EMAIL,guest.creator,19);
+                var replay=capacitySend(peerPort,client,guest,"POST","/api/public/auth/native/email/sign-in",
+                    Map.of("email",RECOVERY_EMAIL,"code","123456"),null);
+                venueHttp("recovery replay",replay,409);
+                assertEquals(19,credits.balance(guest.creator));
+                var bound=router.resolveEmailOtp(locator);
+                assertEquals(LogtoAccountRouter.Kind.LOCAL,bound.kind());
+                assertEquals(guest.creator,bound.owner());
+            }
+            assertFalse(USERS.contains(RECOVERY_EMAIL));
+            assertTrue(VENUE_LOCAL_USERS.contains(RECOVERY_EMAIL));
+            assertEquals(countBefore+2,SENT.get());
+            assertEquals(2,FLOWS.values().stream().filter(flow->RECOVERY_EMAIL.equals(flow.value)&&"SignIn".equals(flow.event)).count());
+        }finally{
+            fixtureRedis.delete(CANARY_LEASE_KEY);
+            USERS.remove(RECOVERY_EMAIL);
+            VENUE_LOCAL_USERS.remove(RECOVERY_EMAIL);
+            unavailableVenueContact="";
+        }
+    }
+
+    @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.failover",matches="true")
     void emailVerificationSurvivesSendingNodeShutdown() throws Exception {
         var client=HttpClient.newHttpClient();
@@ -947,7 +1034,7 @@ class NativeAuthenticationIntegrationTest {
         }
         return null;
     }
-    private static String subject(Flow f){return subject(f.value);}
+    private static String subject(Flow f){return wrongRecoverySubject&&RECOVERY_EMAIL.equals(f.value)?"wrong-recovery-subject":subject(f.value);}
     private static String subject(String value){return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)).toString();}
     private static String challenge(String verifier)throws Exception{return Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));}
     private static Map<String,String> query(String raw){Map<String,String> result=new HashMap<>();for(String pair:raw.split("&")){String[] p=pair.split("=",2);result.put(URLDecoder.decode(p[0],StandardCharsets.UTF_8),URLDecoder.decode(p.length==2?p[1]:"",StandardCharsets.UTF_8));}return result;}

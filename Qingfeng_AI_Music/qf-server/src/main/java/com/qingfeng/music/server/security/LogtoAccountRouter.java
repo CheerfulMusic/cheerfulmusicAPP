@@ -17,7 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /** Resolve by contact, authenticate by issuer and subject, then bind to the existing business identity. */
 public final class LogtoAccountRouter {
-    public enum Kind { CLOUD, LOCAL, NEW, MIGRATION, UNKNOWN, REVIEW }
+    public enum Kind { CLOUD, LOCAL, NEW, RECOVERY, MIGRATION, UNKNOWN, REVIEW }
     public record Locator(String channel,String value) {
         public static Locator of(String channel,String value) {
             if ("email".equals(channel) && value != null && !value.isBlank()) {
@@ -42,9 +42,20 @@ public final class LogtoAccountRouter {
     public record Choice(Kind kind,String issuer,String subjectHash,String owner,String canonicalHash) {
         public boolean allowed(){return issuer!=null;}
         public boolean newAccount(){return kind==Kind.NEW;}
+        public boolean recovery(){return kind==Kind.RECOVERY;}
         @Override public String toString(){return kind.name();}
     }
     private record Binding(String issuer,String subjectHash,String canonicalHash,String creator,String migratedFrom) {}
+    private record RecoveryPin(String locatorHash,String subjectHash) {
+        static RecoveryPin parse(String setting,String localIssuer) {
+            if(setting.isBlank())return null;
+            String[] values=setting.strip().split("\\s+");
+            if(values.length!=3 || !localIssuer.equals(values[0]) || !values[1].matches("[0-9a-f]{64}")
+                || !values[2].matches("[0-9a-f]{64}"))
+                throw new IllegalArgumentException("Invalid Logto canary recovery pin");
+            return new RecoveryPin(values[1],values[2]);
+        }
+    }
     private record Owner(String id,boolean conflict) {
         boolean matches(String creator){return !conflict && Objects.equals(id,creator);}
     }
@@ -59,10 +70,13 @@ public final class LogtoAccountRouter {
     private final byte[] contactKey;
     private final boolean historicalPhoneCoverage;
     private final boolean registrationEnabled;
+    private final RecoveryPin recoveryPin;
+    private final LogtoCanary recoveryCanary;
 
     public LogtoAccountRouter(String cloudIssuer,String localIssuer,Directory cloud,Directory local,JdbcTemplate db,
             TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,LogtoNativeClient localClient,
-            String contactKey,boolean historicalPhoneCoverage,boolean registrationEnabled) {
+            String contactKey,boolean historicalPhoneCoverage,boolean registrationEnabled,
+            String recoverySetting,LogtoCanary recoveryCanary) {
         if(cloudIssuer.equals(localIssuer) || !bridge.compatibleWithRouting(cloudIssuer,localIssuer))
             throw new IllegalStateException("Inconsistent Logto routing issuers");
         this.cloudIssuer=cloudIssuer;this.localIssuer=localIssuer;this.cloud=cloud;this.local=local;this.db=db;
@@ -71,6 +85,8 @@ public final class LogtoAccountRouter {
         if(this.contactKey.length!=32)throw new IllegalStateException("Logto routing requires a 256-bit contact key");
         this.historicalPhoneCoverage=historicalPhoneCoverage;
         this.registrationEnabled=registrationEnabled;
+        this.recoveryCanary=recoveryCanary;
+        recoveryPin=recoveryCanary==null?null:RecoveryPin.parse(recoverySetting,localIssuer);
         db.query("SELECT locator_hash,issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash,verified_at "+
             "FROM logto_login_route WHERE 1=0",(row,n)->row.getString(1));
     }
@@ -116,6 +132,14 @@ public final class LogtoAccountRouter {
     }
 
     public Choice resolve(Locator contact) {
+        return resolve(contact,false);
+    }
+
+    public Choice resolveEmailOtp(Locator contact) {
+        return resolve(contact,true);
+    }
+
+    private Choice resolve(Locator contact,boolean emailOtp) {
         Binding binding=binding(contact,false);
         if(binding!=null && !valid(binding))return stopped(Kind.REVIEW);
         if(binding!=null && binding.migratedFrom()!=null)return verified(binding);
@@ -123,6 +147,13 @@ public final class LogtoAccountRouter {
         Lookup old=probe(cloud,contact), next=probe(local,contact);
         if(old.subjects().size()>1 || next.subjects().size()>1)return stopped(Kind.REVIEW);
         String oldHash=one(old,cloudIssuer),nextHash=one(next,localIssuer);
+        if(binding==null && recoveryContact(contact)) {
+            if(!old.complete() || !next.complete())return stopped(Kind.UNKNOWN);
+            if(emailOtp && oldHash==null && nextHash!=null && recoveryAllowed(contact,nextHash)
+                && owner(nextHash).matches(null) && !historical(contact) && !recordedSubject(nextHash))
+                return new Choice(Kind.RECOVERY,localIssuer,nextHash,null,nextHash);
+            return stopped(Kind.REVIEW);
+        }
         if(oldHash!=null && nextHash!=null) {
             var migration=bridge.migration(cloudIssuer,localIssuer,nextHash);
             if(migration==null || !migration.oldHash().equals(oldHash) || !owner(oldHash).matches(migration.creator())
@@ -215,6 +246,11 @@ public final class LogtoAccountRouter {
         String actual=subjectHash(choice.issuer(),subject);
         if(!choice.newAccount() && !actual.equals(choice.subjectHash()))throw failure(Kind.REVIEW);
         if(choice.kind()==Kind.MIGRATION && !browser.equals(choice.owner()))throw failure(Kind.REVIEW);
+        if(choice.recovery()){
+            var current=resolveEmailOtp(locator);
+            if(current.kind()==Kind.UNKNOWN)throw failure(Kind.UNKNOWN);
+            if(!current.recovery() || !current.subjectHash().equals(actual))throw failure(Kind.REVIEW);
+        }
         try {
             return completeOnce(locator,choice,token,browser,subject,email,phone,name,actual);
         } catch (org.springframework.dao.DuplicateKeyException | org.springframework.dao.PessimisticLockingFailureException conflict) {
@@ -229,7 +265,11 @@ public final class LogtoAccountRouter {
             if(prior!=null && (!valid(prior) || !compatible(prior,choice,actual)))throw failure(Kind.REVIEW);
             if(choice.newAccount() && historical(locator) && (prior==null || !prior.subjectHash().equals(actual)))
                 throw failure(Kind.REVIEW);
-            var signed=identities.signInRouted(token,browser,choice.issuer(),subject,email,phone,name,
+            if(choice.recovery() && (prior!=null || historical(locator) || recordedSubject(actual)))
+                throw failure(Kind.REVIEW);
+            var signed=choice.recovery()?identities.recoverRoutedEmail(token,browser,choice.issuer(),subject,email,name,
+                    ()->recoveryAllowed(locator,actual))
+                :identities.signInRouted(token,browser,choice.issuer(),subject,email,phone,name,
                 choice.kind()==Kind.MIGRATION || !actual.equals(choice.canonicalHash()) && !choice.newAccount(),
                 choice.newAccount());
             if(choice.owner()!=null && !choice.owner().equals(signed.creatorId()))throw failure(Kind.REVIEW);
@@ -251,6 +291,22 @@ public final class LogtoAccountRouter {
         if(owner.conflict())return stopped(Kind.REVIEW);
         if(kind==Kind.LOCAL && owner.id()==null)return stopped(Kind.REVIEW);
         return new Choice(kind,issuer,subject,owner.id(),subject);
+    }
+
+    private boolean recoveryContact(Locator locator) {
+        return recoveryPin!=null && "email".equals(locator.channel())
+            && recoveryPin.locatorHash().equals(locatorHash(locator)) && recoveryCanary.includes(locator.value());
+    }
+
+    private boolean recoveryAllowed(Locator locator,String subject) {
+        return recoveryContact(locator) && registrationEnabled
+            && recoveryPin.subjectHash().equals(subject) && recoveryCanary.active();
+    }
+
+    private boolean recordedSubject(String hash) {
+        return !db.query("""
+            SELECT creator_id FROM logto_login_route WHERE subject_hash=? OR canonical_hash=? OR migrated_from_hash=? LIMIT 1
+            """,(row,n)->row.getString(1),hash,hash,hash).isEmpty();
     }
     private Choice verified(Binding row) {
         return new Choice(cloudIssuer.equals(row.issuer())?Kind.CLOUD:Kind.LOCAL,row.issuer(),

@@ -47,17 +47,25 @@ public class LogtoIdentityService {
     @Transactional
     public IdentityApi.Session signIn(String currentToken, String expectedCreator, String issuer,
                                       String subject, String verifiedEmail, String verifiedPhone, String name) {
-        return signInVerified(currentToken,expectedCreator,issuer,subject,verifiedEmail,verifiedPhone,name,true,true);
+        return signInVerified(currentToken,expectedCreator,issuer,subject,verifiedEmail,verifiedPhone,name,true,true,null);
     }
 
     @Transactional
     IdentityApi.Session signInRouted(String currentToken,String expectedCreator,String issuer,String subject,
                                      String verifiedEmail,String verifiedPhone,String name,boolean migrated,boolean registered) {
-        return signInVerified(currentToken,expectedCreator,issuer,subject,verifiedEmail,verifiedPhone,name,migrated,registered);
+        return signInVerified(currentToken,expectedCreator,issuer,subject,verifiedEmail,verifiedPhone,name,migrated,registered,null);
+    }
+
+    @Transactional
+    IdentityApi.Session recoverRoutedEmail(String currentToken,String expectedCreator,String issuer,String subject,
+                                           String verifiedEmail,String name,java.util.function.BooleanSupplier recoveryOpen) {
+        return signInVerified(currentToken,expectedCreator,issuer,subject,verifiedEmail,null,name,false,true,
+            java.util.Objects.requireNonNull(recoveryOpen));
     }
 
     private IdentityApi.Session signInVerified(String currentToken,String expectedCreator,String issuer,String subject,
-                                               String verifiedEmail,String verifiedPhone,String name,boolean bridge,boolean registered) {
+                                               String verifiedEmail,String verifiedPhone,String name,boolean bridge,
+                                               boolean registered,java.util.function.BooleanSupplier recoveryOpen) {
         if (issuer == null || issuer.isBlank() || subject == null || subject.isBlank() || subject.length() > 255)
             throw failure("LOGTO_LOGIN_FAILED");
         String key=hash(issuer + "\0" + subject);
@@ -72,6 +80,9 @@ public class LogtoIdentityService {
         if (owner.isEmpty()) owner = db.query("SELECT creator_id FROM creator_oidc_identity WHERE subject_hash=?",
             (rs, n) -> rs.getString(1), subjectHash).stream().findFirst();
         if(owner.isEmpty()) owner=db.query("SELECT creator_id FROM creator_phone_binding WHERE subject_hash=?",(rs,n)->rs.getString(1),keys.phone()).stream().findFirst();
+        if(recoveryOpen!=null && (!recoveryOpen.getAsBoolean() || owner.isPresent() || hasAnyIdentity(expectedCreator) || !db.query(
+            "SELECT creator_id FROM creator_phone_binding WHERE creator_id=?",(rs,n)->rs.getString(1),expectedCreator).isEmpty()))
+            throw LogtoAccountRouter.failure(LogtoAccountRouter.Kind.REVIEW);
         String target = owner.orElse(expectedCreator);
         if (owner.isPresent() && !target.equals(expectedCreator)) {
             if (!identity.claimGuestWorks(currentToken,expectedCreator,target)) throw failure("LOGTO_ACCOUNT_CONFLICT");

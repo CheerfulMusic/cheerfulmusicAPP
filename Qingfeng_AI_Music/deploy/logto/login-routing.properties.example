@@ -5,6 +5,9 @@ qingfeng.auth.logto.routing.registration-enabled=${LOGTO_ROUTING_REGISTRATION_EN
 qingfeng.auth.logto.routing.canary-mode=${LOGTO_ROUTING_CANARY_MODE:false}
 qingfeng.auth.logto.routing.canary-active=${LOGTO_ROUTING_CANARY_ACTIVE:false}
 qingfeng.auth.logto.routing.canary-emails=${LOGTO_ROUTING_CANARY_EMAILS:}
+# Optional operator-audited singleton recovery, only by a fresh email sign-in code under the active canary.
+# Format: local issuer, locator HMAC, and issuer/subject SHA-256, separated by spaces.
+qingfeng.auth.logto.routing.canary-recovery-pin=${LOGTO_ROUTING_CANARY_RECOVERY_PIN:}
 # Fresh 32 lowercase hex digits per rollout. No matching expiring Redis marker means paused.
 qingfeng.auth.logto.routing.canary-lease-id=${LOGTO_ROUTING_CANARY_LEASE_ID:}
 qingfeng.auth.logto.routing.canary-lease-redis-username=${LOGTO_ROUTING_CANARY_LEASE_REDIS_USERNAME:}
