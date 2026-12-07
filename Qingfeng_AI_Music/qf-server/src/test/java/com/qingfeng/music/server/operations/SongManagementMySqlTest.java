@@ -11,15 +11,15 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-@EnabledIfEnvironmentVariable(named="P0_INTEGRATED_CREDITS_MYSQL_URL", matches="jdbc:mysql://127\\.0\\.0\\.1:23316/.*")
+@EnabledIfEnvironmentVariable(named="P0_SONG_MANAGEMENT_MYSQL_URL", matches="jdbc:mysql://127\\.0\\.0\\.1:23316/.*")
 class SongManagementMySqlTest {
     @Test void listsMixedHistoricalCollationsWithoutChangingStoredTables() {
         var env=System.getenv();
-        var source=new DriverManagerDataSource(env.get("P0_INTEGRATED_CREDITS_MYSQL_URL"),
-                env.get("P0_INTEGRATED_CREDITS_MYSQL_USER"),env.get("P0_INTEGRATED_CREDITS_MYSQL_PASSWORD"));
+        var source=new DriverManagerDataSource(env.get("P0_SONG_MANAGEMENT_MYSQL_URL"),
+                env.get("P0_SONG_MANAGEMENT_MYSQL_USER"),env.get("P0_SONG_MANAGEMENT_MYSQL_PASSWORD"));
         var db=new JdbcTemplate(source);
         db.queryForObject("SELECT @@server_uuid,@@datadir",(r,n)->LocalFinancialCohort.assertServer(
-                env.get("P0_INTEGRATED_CREDITS_MYSQL_UUID"),r.getString(1),r.getString(2)));
+                env.get("P0_SONG_MANAGEMENT_MYSQL_UUID"),r.getString(1),r.getString(2)));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()",Integer.class));
         for(String ddl:List.of(
                 "CREATE TABLE music_work(id VARCHAR(80) PRIMARY KEY,owner_id VARCHAR(36),title VARCHAR(100),created_at TIMESTAMP,deleted_at TIMESTAMP)",

@@ -664,6 +664,7 @@ def load_isolated_backend_cohort(cache_root, manifest_path):
     definitions = (
         ("migration", "payment-main-integration-20261112", "p0_integration_migration_20261112", "P0_INTEGRATION_MIGRATION_MYSQL_", revision),
         ("credits", "payment-main-integration-20261112", "p0_integrated_credits_20261112", "P0_INTEGRATED_CREDITS_MYSQL_", revision),
+        ("songs", "payment-main-integration-20261112", "p0_song_management_20261112", "P0_SONG_MANAGEMENT_MYSQL_", revision),
         ("application", "payment-main-integration-20261112", "p0_integration_application_20261112", "P0_INTEGRATION_APPLICATION_MYSQL_", revision),
         ("legacy40", "payment-main-integration-20261112", "p0_integration_legacy40_20261112", "P0_INTEGRATION_LEGACY40_MYSQL_", revision),
         ("core40", "payment-main-integration-20261112", "p0_core40_application_20261112", "P0_CORE40_APPLICATION_MYSQL_", revision),
