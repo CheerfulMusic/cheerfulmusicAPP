@@ -1396,6 +1396,33 @@
         "read-only verified listening session without invitation-dependent identity checks",
         "allowlisted sample playback routes preserving HttpOnly /api cookies and issuing bounded guest or authenticated full CDN URLs"
       ]
+    },
+    {
+      "controller": "SongManagementController",
+      "source": "com/qingfeng/music/server/operations/SongManagementController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/admin/songs\")",
+        "@GetMapping(\"/capabilities\")",
+        "@GetMapping",
+        "@GetMapping(\"/{source}/{song}\")",
+        "@GetMapping(\"/{source}/{song}/tasks\")",
+        "@GetMapping(\"/{source}/{song}/audit\")",
+        "@GetMapping(\"/{source}/{song}/cover\")",
+        "@GetMapping(\"/{source}/{song}/recordings/{recording}/audio\")",
+        "@GetMapping(\"/{source}/{song}/recordings/{recording}/storage\")",
+        "@GetMapping(\"/{source}/{song}/recordings/{recording}/lyrics\")",
+        "@PostMapping(\"/{source}/{song}/recordings/{recording}/tasks\")",
+        "@PostMapping(\"/{source}/{song}/recordings/{recording}/tasks/{job}/retry\")",
+        "@PostMapping(\"/{source}/{song}/recordings/{recording}/tasks/{job}/approve\")",
+        "@PostMapping(\"/{source}/{song}/recordings/{recording}/tasks/{job}/reconcile\")",
+        "@GetMapping(\"/{source}/{song}/recordings/{recording}/tasks/{job}/download\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Dedicated staff permission-gated cross-platform song search, version details, lyrics and audit viewing",
+        "Recording fingerprint-bound audio and timeline downloads with server-side permission checks",
+        "Durable deduplicated conversion, stem separation and reviewed timing tasks; explicit retry and provider reconciliation"
+      ]
     }
   ]
 }
