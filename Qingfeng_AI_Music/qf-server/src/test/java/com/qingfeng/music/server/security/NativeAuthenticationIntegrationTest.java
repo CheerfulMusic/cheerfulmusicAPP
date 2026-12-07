@@ -63,6 +63,8 @@ class NativeAuthenticationIntegrationTest {
     private record VenueMigration(String cloudHash,String localHash,String owner) {}
     private static volatile VenueMigration venueMigration;
     private static final AtomicInteger SENT=new AtomicInteger();
+    private static final String CANARY_LEASE_ID="0123456789abcdef0123456789abcdef";
+    private static final String CANARY_LEASE_KEY="qingfeng:login:canary:lease:"+CANARY_LEASE_ID;
     private static final AtomicInteger PROVIDER_REQUESTS=new AtomicInteger(), SMS_DELIVERIES=new AtomicInteger();
     private static volatile boolean EXPERIENCE_UNAVAILABLE;
     private static volatile int BRIDGE_PORT;
@@ -101,6 +103,14 @@ class NativeAuthenticationIntegrationTest {
             registry.add("qingfeng.auth.sms-bridge.ip-hourly-limit",()->"3000");
             registry.add("qingfeng.auth.sms-bridge.international.allowed-regions",()->"GB,US");
             registry.add("qingfeng.auth.sms-bridge.international.sender-id-us",()->"12025550199");
+            if(Boolean.getBoolean("qf.auth.venue.cn-gb")){
+                registry.add("qingfeng.auth.logto.routing.enabled",()->"true");
+                registry.add("qingfeng.auth.sms-bridge.cn.enabled",()->"true");
+                registry.add("qingfeng.auth.sms-bridge.cn.access-key-id",()->"fixture-cn-id");
+                registry.add("qingfeng.auth.sms-bridge.cn.access-key-secret",()->"fixture-cn-secret");
+                registry.add("qingfeng.auth.sms-bridge.cn.sign-name",()->"Fixture");
+                registry.add("qingfeng.auth.sms-bridge.cn.template-code",()->"fixture-template");
+            }
         }
     }
     private static Properties venueSettings() {
@@ -115,9 +125,9 @@ class NativeAuthenticationIntegrationTest {
             settings.setProperty("spring.data.redis.host","127.0.0.1");
             settings.setProperty("spring.data.redis.port",redisPort);
             settings.setProperty("spring.data.redis.database","13");
-            settings.setProperty("qingfeng.redis.enabled","true");
+            settings.setProperty("qingfeng.redis.enabled",Boolean.toString(!Boolean.getBoolean("qf.auth.venue.canary")));
             settings.setProperty("qingfeng.redis.api-rate-limit-enabled","false");
-            settings.setProperty("qingfeng.auth.shared-state-enabled","true");
+            settings.setProperty("qingfeng.auth.shared-state-enabled",Boolean.toString(!Boolean.getBoolean("qf.auth.venue.canary")));
             settings.setProperty("qingfeng.auth.state-encryption-key",Base64.getEncoder().encodeToString(new byte[32]));
         }
         return settings;
@@ -139,6 +149,13 @@ class NativeAuthenticationIntegrationTest {
     @TestConfiguration(proxyBeanMethods=false) static class Fixture {
         @Bean @Primary SmsOtpSender fixtureSmsSender(){return (phone,code)->SMS_DELIVERIES.incrementAndGet();}
         @Bean LogtoNativeClient nativeClient(){return clientFor(issuer());}
+        @Bean @ConditionalOnProperty(prefix="qf.auth.venue",name="canary",havingValue="true")
+        LogtoCanary venueCanary(org.springframework.data.redis.core.StringRedisTemplate redis) {
+            SharedLoginState state=Boolean.getBoolean("qf.auth.venue.canary.paused")?null
+                :new SharedLoginState(redis,Base64.getEncoder().encodeToString(new byte[32]));
+            return new LogtoCanary(" CANARY-NEW@example.test , canary-old@example.test ",state,
+                state==null?null:new LogtoCanaryLease(redis,CANARY_LEASE_ID));
+        }
         @Bean @Primary @ConditionalOnProperty(prefix="qf.auth.venue",name="migration-fixture",havingValue="true")
         LogtoSubjectBridge venueMigrationBridge(){
             var bridge=mock(LogtoSubjectBridge.class);
@@ -162,17 +179,28 @@ class NativeAuthenticationIntegrationTest {
             String local=issuerAt(VENUE_LOCAL.getAddress().getPort());
             new ResourceDatabasePopulator(new FileSystemResource(Path.of("../deploy/logto/login-routing-schema.mysql.sql")))
                 .execute(Objects.requireNonNull(db.getDataSource()));
-            return new LogtoAccountRouter(issuer(),local,contact->{
-                trackVenueRequest(VENUE_CLOUD_LOOKUPS);
-                return directoryLookup(contact,USERS);
-            },contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
+            var cloud=new LogtoAccountRouter.Directory(){
+                public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator contact){
+                    trackVenueRequest(VENUE_CLOUD_LOOKUPS);
+                    return directoryLookup(contact,USERS);
+                }
+                public LogtoAccountRouter.Lookup google(String subject){
+                    return switch(subject){
+                        case "cloud-google" -> LogtoAccountRouter.Lookup.complete(Set.of("old-cloud-id"));
+                        case "unknown-google" -> LogtoAccountRouter.Lookup.unknown();
+                        default -> LogtoAccountRouter.Lookup.complete(Set.of());
+                    };
+                }
+            };
+            return new LogtoAccountRouter(issuer(),local,cloud,contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
                 Base64.getEncoder().encodeToString(new byte[32]),true,true);
         }
         private static LogtoAccountRouter.Lookup directoryLookup(LogtoAccountRouter.Locator contact,Set<String> users){
             try{Thread.sleep(50);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return LogtoAccountRouter.Lookup.unknown();}
             if(users==USERS && (contact.value().startsWith("unknown-venue-") || unavailableVenueContact.equals(contact.value())))
                 return LogtoAccountRouter.Lookup.unknown();
-            return LogtoAccountRouter.Lookup.complete(users.contains(contact.value())?Set.of(subject(contact.value())):Set.of());
+            String value="phone".equals(contact.channel())?contact.value().substring(1):contact.value();
+            return LogtoAccountRouter.Lookup.complete(users.contains(value)?Set.of(subject(value)):Set.of());
         }
         private LogtoNativeClient clientFor(String issuer){
             var registration=ClientRegistration.withRegistrationId("logto").clientId("native-client").clientSecret("fixture-secret")
@@ -185,6 +213,8 @@ class NativeAuthenticationIntegrationTest {
     }
     @Value("${local.server.port}") int port;
     @Autowired IdentityApi identity;
+    @Autowired org.springframework.data.redis.core.StringRedisTemplate fixtureRedis;
+    @Autowired org.springframework.beans.factory.ObjectProvider<LogtoAccountRouter> routers;
     @Autowired CreditsLedger credits;
     @Autowired com.qingfeng.music.work.api.WorkApi works;
     private record Browser(HttpClient client,CookieManager cookies,String csrf,String creator){}
@@ -435,6 +465,53 @@ class NativeAuthenticationIntegrationTest {
 
     @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    void googleRegistrationUsesLocalOidcAndPreservesTheSameOwnerOnReturn(){
+        var router=routers.getObject();
+        var guest=identity.create();
+        String address="new-google@gmail.com";
+        assertEquals("LOGIN_ACCOUNT_REVIEW",assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"cloud-google",address,address,"fixture-google")).code());
+        assertEquals("LOGIN_UNAVAILABLE",assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"unknown-google",address,address,"fixture-google")).code());
+        assertFalse(VENUE_LOCAL_USERS.contains(address));
+        var signed=router.signInWithGoogle(guest.token(),guest.creatorId(),"new-google",address,address,"fixture-google");
+        assertEquals(guest.creatorId(),signed.creatorId());
+        assertTrue(VENUE_LOCAL_USERS.contains(address));
+        assertFalse(USERS.contains(address));
+        var returning=identity.create();
+        assertEquals(signed.creatorId(),router.signInWithGoogle(returning.token(),returning.creatorId(),
+            "new-google",address,address,"fixture-google").creatorId());
+        assertEquals(19,credits.balance(signed.creatorId()));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.cn-gb",matches="true")
+    void chinaAndGreatBritainCanRegisterOnLocalWhileUsIsRejectedBeforeSending()throws Exception{
+        BRIDGE_PORT=port;
+        try{
+            var client=HttpClient.newHttpClient();
+            for(String number:List.of("+8613800138000","+447400123456")){
+                var browser=venueBrowser(client,number);
+                venueHttp("send regional SMS",capacitySend(client,browser,"POST","/api/public/auth/native/code",
+                    Map.of("channel","phone","identifier",number,"purpose","sign-in"),null),200);
+                venueHttp("verify regional SMS",capacitySend(client,browser,"POST","/api/public/auth/native/phone/sign-in",
+                    Map.of("phone",number,"code","123456"),null),200);
+                assertTrue(VENUE_LOCAL_USERS.contains(number.substring(1)));
+                assertFalse(USERS.contains(number.substring(1)));
+                assertEquals(19,credits.balance(browser.creator));
+            }
+            var visitor=venueBrowser(client,"+12025550123");
+            int sent=SENT.get();
+            var blocked=capacitySend(client,visitor,"POST","/api/public/auth/native/code",
+                Map.of("channel","phone","identifier","+12025550123","purpose","sign-in"),null);
+            venueHttp("unsupported region",blocked,400);
+            assertEquals("LOGIN_REGION_UNAVAILABLE",JSON.readTree(blocked.body()).path("code").asText());
+            assertEquals(sent,SENT.get());
+        }finally{BRIDGE_PORT=0;}
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
     void venueRegistrationCanResumeAfterCloudLookupRecovers()throws Exception {
         var client=HttpClient.newHttpClient();
         String address="pending-new-venue@example.test";
@@ -491,10 +568,96 @@ class NativeAuthenticationIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.canary",matches="true")
+    void canaryUsesSharedStateOnlyForApprovedEmailsAndRetainsTheLegacyPath() throws Exception {
+        var client=HttpClient.newHttpClient();
+        String outside="legacy-outside-canary@example.test";
+        var ordinary=venueBrowser(client,outside);
+        venueCode(client,ordinary,200);
+        venueCheck(client,ordinary,outside,ordinary.creator,19);
+        assertTrue(USERS.contains(outside));
+        assertFalse(VENUE_LOCAL_USERS.contains(outside));
+
+        String approved="canary-new@example.test";
+        var browser=venueBrowser(client,approved);
+        if(Boolean.getBoolean("qf.auth.venue.canary.paused")){
+            int sends=SENT.get();
+            venueCode(client,browser,503);
+            assertEquals(sends,SENT.get());
+            assertFalse(USERS.contains(approved));
+            assertFalse(VENUE_LOCAL_USERS.contains(approved));
+            return;
+        }
+
+        fixtureRedis.opsForValue().set(CANARY_LEASE_KEY,"open");
+        venueCode(client,browser,503);
+        fixtureRedis.opsForValue().set(CANARY_LEASE_KEY,"open",java.time.Duration.ofMinutes(2));
+        String old="canary-old@example.test";
+        USERS.add(old);
+        var former=venueBrowser(client,old);
+        venueCode(client,former,200);
+        venueCheck(client,former,old,former.creator,0);
+        assertFalse(VENUE_LOCAL_USERS.contains(old));
+
+        venueCode(client,browser,200);
+        try(var peer=venuePeer()){
+            assertNotNull(peer,"The canary fixture requires an isolated shared Redis");
+            int peerPort=((WebServerApplicationContext)peer).getWebServer().getPort();
+            venueSignIn(peerPort,client,browser,approved);
+            venueProfile(client,browser,approved,browser.creator,19);
+            venueHttp("reject a used canary code",capacitySend(client,browser,"POST",
+                "/api/public/auth/native/email/sign-in",Map.of("email",approved,"code","123456"),null),409);
+
+            int sends=SENT.get();
+            assertTrue(fixtureRedis.delete(CANARY_LEASE_KEY));
+            var retry=venueBrowser(client,approved);
+            venueCode(client,retry,503);
+            venueHttp("pause observed by the second node",capacitySend(peerPort,client,retry,"POST",
+                "/api/public/auth/native/code",Map.of("channel","email","identifier",approved,"purpose","sign-in"),null),503);
+            var unaffected=venueBrowser(client,"legacy-after-pause@example.test");
+            venueCode(client,unaffected,200);
+            venueCheck(client,unaffected,unaffected.identifier,unaffected.creator,19);
+            assertEquals(sends+1,SENT.get());
+        }
+        assertFalse(USERS.contains(approved));
+        assertTrue(VENUE_LOCAL_USERS.contains(approved));
+        assertEquals(19,credits.balance(browser.creator));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.failover",matches="true")
+    void emailVerificationSurvivesSendingNodeShutdown() throws Exception {
+        var client=HttpClient.newHttpClient();
+        String address="node-loss-venue@example.test";
+        var browser=venueBrowser(client,address);
+        int codesBefore=SENT.get();
+        int sendingPort;
+        try(var sender=venuePeer()){
+            assertNotNull(sender,"The failover fixture requires an isolated shared Redis");
+            sendingPort=((WebServerApplicationContext)sender).getWebServer().getPort();
+            venueHttp("send on the departing node",capacitySend(sendingPort,client,browser,"POST",
+                "/api/public/auth/native/code",Map.of("channel","email","identifier",address,"purpose","sign-in"),null),200);
+        }
+
+        var departedNode=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+sendingPort+"/api/public/auth/native/status"))
+            .timeout(java.time.Duration.ofSeconds(2)).GET().build();
+        assertThrows(java.net.ConnectException.class,()->HttpClient.newHttpClient()
+            .send(departedNode,HttpResponse.BodyHandlers.discarding()));
+        venueCheck(client,browser,address,browser.creator,19);
+        venueHttp("reject replay on the surviving node",capacitySend(client,browser,"POST",
+            "/api/public/auth/native/email/sign-in",Map.of("email",address,"code","123456"),null),409);
+        assertEquals(codesBefore+1,SENT.get());
+        assertEquals(19,credits.balance(browser.creator));
+    }
+
+    @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
     @org.junit.jupiter.api.Timeout(value=8,unit=TimeUnit.MINUTES)
     void summitVenueEmailArrivalSchedule()throws Exception {
-        try(var peer=venuePeer()){
+        boolean singleNode=Boolean.getBoolean("qf.auth.venue.single-node");
+        if(singleNode)assertTrue(venueSettings().containsKey("spring.data.redis.port"),
+            "Single-node capacity requires an isolated Redis");
+        try(var peer=singleNode?null:venuePeer()){
             int verificationPort=peer==null?port:((WebServerApplicationContext)peer).getWebServer().getPort();
             runVenueSchedule(verificationPort);
         }
@@ -649,7 +812,7 @@ class NativeAuthenticationIntegrationTest {
         int firstTen=Arrays.stream(startsBySecond,0,10).sum();
         int cloudNew=USERS.size()-2,localNew=VENUE_LOCAL_USERS.size()-1;
         counters.put("environment",crossNode?"Two API nodes on one host, one H2 and one loopback Redis; code sent on A and verified on B"
-            :"Single API node with H2");
+            :Boolean.getBoolean("qf.auth.venue.single-node")?"Single API node with H2 and loopback Redis":"Single API node with H2");
         counters.put("providers","Two loopback OIDC protocol fixtures with 50ms processing delays; synthetic directories; no external email");
         counters.put("arrivalsIn300Seconds",starts);
         counters.put("firstTenSecondArrivals",firstTen);
@@ -729,6 +892,14 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/oidc/resume")) {redirect(x,REDIRECT+"?state="+(f.value.startsWith("state-")?"wrong":f.state)+"&code="+f.id);return;}
         JsonNode body=x.getRequestMethod().equals("GET")?JSON.createObjectNode():JSON.readTree(x.getRequestBody().readAllBytes());
         if(path.equals("/api/experience")){f.event=body.path("interactionEvent").asText();reply(x,204,null);return;}
+        if(path.equals("/api/experience/verification/social/fixture-google/verify")){
+            f.channel="email";
+            f.value=body.path("connectorData").path("credential").asText();
+            if(!"new-google@gmail.com".equals(f.value)){reply(x,400,Map.of("code","fixture.invalid_credential"));return;}
+            f.verified=true;
+            f.verification="v-"+f.id;
+            reply(x,200,Map.of("verificationId",f.verification));return;
+        }
         if(path.equals("/api/experience/verification/password")){
             f.channel="email";f.value=body.path("identifier").path("value").asText();
             if(!users.contains(f.value)||!body.path("password").asText().equals("correct-password")){reply(x,422,Map.of("code","session.invalid_credentials"));return;}

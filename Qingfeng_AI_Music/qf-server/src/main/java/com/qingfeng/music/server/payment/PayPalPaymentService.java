@@ -493,9 +493,18 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<DistributionFinancialEvents> releaseFunds;
     public void webhook(PayPalCheckoutGateway.WebhookHeaders headers,byte[] body){
+        webhook(headers,body,()->{});
+    }
+
+    public void webhook(PayPalCheckoutGateway.WebhookHeaders headers,byte[] body,Runnable verifiedAdmission){
         if(!ready() || webhookId.isBlank()||!inboxEnabled||inbox==null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         var gateway=gateway();
-        if(!gateway.verifyWebhook(headers,body)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        try {
+            if(!gateway.verifyWebhook(headers,body)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        } catch (PayPalCheckoutGateway.ProviderBusy busy) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal webhook verification busy");
+        }
+        verifiedAdmission.run();
         var event=new tools.jackson.databind.ObjectMapper().readTree(body);
         String eventId=event.path("id").asString(),type=event.path("event_type").asString();
         var resource=event.path("resource");

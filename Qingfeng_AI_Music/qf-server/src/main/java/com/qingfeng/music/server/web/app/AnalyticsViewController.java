@@ -51,7 +51,7 @@ public class AnalyticsViewController {
     private static final String REAL_VISITOR_PREDICATE = AnalyticsDetailService.REAL_VISITOR_PREDICATE;
 
     // Only verified accounts are portable across devices. Guest IDs are scoped to a browser.
-    // A browser linked to multiple accounts in the window cannot safely attribute its guest events.
+    // Client-supplied browser IDs cannot link anonymous events to accounts.
     private static final String UV_EVENTS = """
             WITH visitor_events AS (
                 SELECT s.visitor_id, s.session_id, s.created_at, s.event, s.duration_ms,
@@ -63,19 +63,12 @@ public class AnalyticsViewController {
                 LEFT JOIN creator_authing_identity a ON a.creator_id=s.creator_id
                 WHERE s.created_at >= ? AND %s
             ),
-            browser_accounts AS (
-                SELECT visitor_id, MIN(account_id) account_id
-                FROM visitor_events
-                WHERE visitor_id <> '' AND account_id IS NOT NULL
-                GROUP BY visitor_id HAVING COUNT(DISTINCT account_id)=1
-            ),
             unique_visitor_events AS (
                 SELECT e.session_id, e.created_at, e.event, e.duration_ms,
-                       CASE WHEN COALESCE(e.account_id, b.account_id) IS NOT NULL
-                            THEN CONCAT('account:', COALESCE(e.account_id, b.account_id))
+                       CASE WHEN e.account_id IS NOT NULL THEN CONCAT('account:', e.account_id)
                             WHEN e.visitor_id <> '' THEN CONCAT('browser:', e.visitor_id)
                        END visitor_key
-                FROM visitor_events e LEFT JOIN browser_accounts b ON b.visitor_id=e.visitor_id
+                FROM visitor_events e
             )
             """.formatted(REAL_VISITOR_PREDICATE);
 

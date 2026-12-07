@@ -47,4 +47,21 @@ class ProductionSmsConfigTest {
         assertThatThrownBy(() -> runner.run(context -> context.getBeanFactory()))
             .hasStackTraceContaining("missing.properties");
     }
+
+    @Test void routedLoginRestrictsBothAdvertisingAndDeliveryToMainlandAndGreatBritain() {
+        var env=new org.springframework.mock.env.MockEnvironment()
+            .withProperty("qingfeng.auth.logto.routing.enabled","true")
+            .withProperty("qingfeng.auth.logto.phone-enabled","true")
+            .withProperty("qingfeng.auth.logto.phone-international-enabled","true")
+            .withProperty("qingfeng.auth.sms-bridge.enabled","true")
+            .withProperty("qingfeng.auth.sms-bridge.cn.enabled","true")
+            .withProperty("qingfeng.auth.sms-bridge.international.enabled","true")
+            .withProperty("qingfeng.auth.sms-bridge.international.allowed-regions","US, GB, JE");
+        var policy=new SmsBridgeConfiguration().smsDestinationPolicy(env);
+        assertThat(policy.availableRegions(true,true)).containsExactly("CN","GB");
+        assertThat(policy.allows("8613800138000")).isTrue();
+        assertThat(policy.allows("447797712345")).isFalse(); // Jersey allocation
+        assertThat(policy.allows("447400123456")).isTrue();
+        assertThat(policy.allows("12025550123")).isFalse();
+    }
 }

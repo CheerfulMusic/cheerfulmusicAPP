@@ -35,7 +35,10 @@ public final class LogtoAccountRouter {
         public static Lookup unknown(){return new Lookup(false,Set.of());}
         public static Lookup complete(Set<String> subjects){return new Lookup(true,subjects);}
     }
-    @FunctionalInterface public interface Directory { Lookup lookup(Locator locator); }
+    @FunctionalInterface public interface Directory {
+        Lookup lookup(Locator locator);
+        default Lookup google(String subject){return Lookup.unknown();}
+    }
     public record Choice(Kind kind,String issuer,String subjectHash,String owner,String canonicalHash) {
         public boolean allowed(){return issuer!=null;}
         public boolean newAccount(){return kind==Kind.NEW;}
@@ -74,6 +77,37 @@ public final class LogtoAccountRouter {
 
     public LogtoNativeClient localClient(){return localClient;}
     public String stateNamespace(){return cloudIssuer+"|native-routed|"+localIssuer;}
+
+    IdentityApi.Session signInWithGoogle(String token,String browser,String subject,String verifiedEmail,
+                                       String credential,String connectorId) {
+        var locator=Locator.of("email",verifiedEmail);
+        var choice=resolve(locator);
+        if(!choice.allowed()||!localIssuer.equals(choice.issuer()))throw failure(choice.kind());
+        var historicGoogle=cloud.google(subject);
+        if(!historicGoogle.complete()&&choice.newAccount())throw failure(Kind.UNKNOWN);
+        if(!historicGoogle.subjects().isEmpty()){
+            String oldHash=one(historicGoogle,cloudIssuer);
+            boolean verifiedMigration=choice.kind()==Kind.LOCAL&&oldHash!=null&&oldHash.equals(choice.canonicalHash())
+                &&!oldHash.equals(choice.subjectHash());
+            if(!verifiedMigration)throw failure(Kind.REVIEW);
+        }
+        var flow=localClient.begin("SignIn");
+        String verification=localClient.verifyGoogle(flow,connectorId,credential);
+        try {
+            localClient.identify(flow,verification);
+            if(choice.newAccount())throw failure(Kind.REVIEW);
+        } catch(LogtoNativeClient.ProviderFailure error) {
+            if(!choice.newAccount()||!"user.user_not_exist".equals(error.code()))throw error;
+            confirmNew(locator,choice);
+            var latest=cloud.google(subject);
+            if(!latest.complete())throw failure(Kind.UNKNOWN);
+            if(!latest.subjects().isEmpty())throw failure(Kind.REVIEW);
+            localClient.switchToRegister(flow);
+            localClient.identify(flow,verification);
+        }
+        var user=localClient.complete(flow);
+        return complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name());
+    }
     public LogtoNativeClient client(Choice choice,LogtoNativeClient cloudClient) {
         if(!choice.allowed())throw failure(choice.kind());
         if(localIssuer.equals(choice.issuer()))return localClient;

@@ -122,6 +122,11 @@ public final class LogtoNativeClient {
     public void identify(Interaction flow,String verification) {
         api(flow.cookies,"POST","/api/experience/identification",Map.of("verificationId",verification));
     }
+    String verifyGoogle(Interaction flow,String connectorId,String idToken) {
+        if(!connectorId.matches("[A-Za-z0-9_-]{1,128}"))throw unavailable();
+        return required(api(flow.cookies,"POST","/api/experience/verification/social/"+connectorId+"/verify",
+            Map.of("connectorData",Map.of("credential",idToken))),"verificationId");
+    }
     public void switchToRegister(Interaction flow) {
         api(flow.cookies,"PUT","/api/experience/interaction-event",Map.of("interactionEvent","Register"));
     }

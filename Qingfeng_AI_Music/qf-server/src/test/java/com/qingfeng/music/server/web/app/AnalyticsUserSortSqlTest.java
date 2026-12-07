@@ -162,7 +162,7 @@ class AnalyticsUserSortSqlTest {
     }
 
     @Test @SuppressWarnings("unchecked")
-    void uniqueVisitorsDeduplicateAccountsAcrossDevicesWithoutMergingSharedAccounts() {
+    void uniqueVisitorsKeepGuestBrowsersSeparateFromVerifiedAccounts() {
         var today = LocalDate.now();
         var yesterday = today.minusDays(1);
         jdbc.update("INSERT INTO creator_google_identity VALUES ('alice','alice@example.com','Alice',?)", Timestamp.from(earlier));
@@ -183,7 +183,7 @@ class AnalyticsUserSortSqlTest {
         assertNotNull(body);
         assertFalse(body.containsKey("error"));
         var totals = (Map<String, Object>) body.get("totals");
-        assertEquals(4L, totals.get("uv"), "Alice, Bob, the ambiguous shared browser, and one guest browser");
+        assertEquals(5L, totals.get("uv"), "Alice, Bob, and three anonymous browser IDs");
         assertEquals(9L, totals.get("pageviews"));
         var daily = (List<Map<String, Object>>) body.get("daily");
         assertEquals(List.of(yesterday.toString(), today.toString()), daily.stream().map(row -> row.get("d")).toList());

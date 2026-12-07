@@ -8,6 +8,7 @@ import uuid
 
 
 MODE = 'read-only-production'
+SMOKE = 'release-smoke'
 CATALOG_STEPS = ('normalBusiness', 'privateCatalog', 'ordinaryCatalog')
 METHODS = {'card', 'apple_pay', 'wechat_pay', 'paypal'}
 
@@ -27,7 +28,7 @@ def is_count(value, expected):
 
 def mode(plan):
     value = plan.get('publicCanaryMode', 'full')
-    require(value in ('full', MODE), 'unknown production mode')
+    require(value in ('full', MODE, SMOKE), 'unknown production mode')
     return value
 
 
@@ -45,6 +46,11 @@ def read_proof(folder, plan, name):
 
 
 def verify_plan(folder, plan):
+    if mode(plan) == SMOKE:
+        require(plan.get('releaseMode') in ('fast', 'standard') and is_count(plan.get('canaryMaxCredits'), 0),
+                'smoke requires a fast or standard release with zero credits')
+        require(str(uuid.UUID(plan['canaryRequestId'])) == plan['canaryRequestId'], 'invalid request ID')
+        return
     if mode(plan) != MODE:
         return
     require(plan.get('paymentNewOrders') is True and is_count(plan.get('canaryMaxCredits'), 0),
@@ -97,6 +103,15 @@ def verify_plan(folder, plan):
 def check_no_writes(data):
     require(data.get('productionGeneration') is False and is_count(data.get('paymentOrderWrites'), 0)
             and is_count(data.get('creditDebits'), 0), 'unexpected or unmeasured production writes')
+
+
+def verify_smoke(plan, receipt):
+    require(receipt.get('mode') == SMOKE and receipt.get('requestId') == plan['canaryRequestId'],
+            'wrong smoke request')
+    check_no_writes(receipt)
+    require(not {'creationId', 'workId'}.intersection(receipt), 'smoke must be read-only')
+    require(receipt.get('publicStatus') == 200 and receipt.get('candidateAssetsVerified') is True,
+            'public entry or candidate assets failed')
 
 
 def verify_receipt(plan, receipt, ended):

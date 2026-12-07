@@ -45,6 +45,7 @@ class AnalyticsSummarySqlTest {
             statement.execute("INSERT INTO site_event VALUES ('3','v2','s2','pageview','/create','',NULL,CURRENT_TIMESTAMP,NULL,NULL,'美国')");
             statement.execute("INSERT INTO site_event VALUES ('4','v2','s2','page_leave','/create','',NULL,CURRENT_TIMESTAMP,NULL,12000,'美国')");
             statement.execute("INSERT INTO site_event VALUES ('5','v3','s3','page_leave','/create','',NULL,CURRENT_TIMESTAMP,NULL,20000,'日本')");
+            statement.execute("INSERT INTO site_event VALUES ('6','v1','s4','audio_play','/','',NULL,CURRENT_TIMESTAMP,NULL,NULL,NULL)");
             statement.execute("INSERT INTO creator_google_identity VALUES ('creator-1','jiang@example.com','Jiang')");
             statement.execute("INSERT INTO music_work VALUES ('w1','creator-1','r','o','s','m','style','Title',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
             statement.execute("INSERT INTO payment_order VALUES ('o1','creator-1','starter-CNY',99.00,'CNY',1000,NULL,'PAID',CURRENT_TIMESTAMP)");
@@ -142,9 +143,10 @@ class AnalyticsSummarySqlTest {
         assertEquals(1L, recharges.stream().filter(row -> "PROCESSING".equals(row.get("status"))).count());
         assertEquals(1L, recharges.stream().filter(row -> "REFUNDED".equals(row.get("status"))).count());
         assertTrue(recharges.stream().anyMatch(row -> "PAYPAL_MEMBERSHIP".equals(row.get("source"))));
-        assertEquals(5L, ((Map<String, Object>) body.get("totals")).get("pv"));
+        assertEquals(6L, ((Map<String, Object>) body.get("totals")).get("pv"));
         assertEquals(2L, ((Map<String, Object>) body.get("totals")).get("pageviews"), "真实 PV 只数 pageview，不把离开事件算进去");
-        assertEquals(3L, ((Map<String, Object>) body.get("totals")).get("uv"));
+        assertEquals(4L, ((Map<String, Object>) body.get("totals")).get("uv"),
+                "An anonymous event may reuse a browser ID without inheriting a verified identity");
         assertFalse(((List<?>) body.get("daily")).isEmpty());
         assertFalse(((List<?>) body.get("pages")).isEmpty());
         var userRow = (Map<String, Object>) ((List<?>) body.get("users")).get(0);

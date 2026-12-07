@@ -1,5 +1,8 @@
 package com.qingfeng.music.server.payment;
 
+import com.qingfeng.music.server.security.ApiRateLimitFilter;
+import jakarta.servlet.http.HttpServletRequest;
+
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
@@ -162,7 +165,7 @@ public class StripePaymentController {
     public Map<String,Object> cancel(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String id) { return payments.cancel(creator,id); }
 
     @PostMapping("/api/public/stripe/webhook")
-    public Map<String,Object> webhook(@RequestHeader(value="Stripe-Signature",required=false) String signature,@RequestBody byte[] rawBody) {
-        return payments.webhook(signature,rawBody);
+    public Map<String,Object> webhook(@RequestHeader(value="Stripe-Signature",required=false) String signature,@RequestBody byte[] rawBody, HttpServletRequest request) {
+        return payments.webhook(signature,rawBody,()->ApiRateLimitFilter.admitVerifiedWebhook(request));
     }
 }

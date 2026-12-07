@@ -8,11 +8,14 @@ import { loadWork, saveWork } from '../src/modules/studio/api/works'
 import { generateLyrics, getLyricsRequest, getUsage, submitTask } from '../src/modules/works/api/detail'
 import { loadMusicCatalog, loadMusicSettings, saveMusicSettings } from '../src/modules/works/api/music-settings'
 import { ApiError } from '../src/shared/http/api-client'
+import { loginDialogOpen, hideLoginDialog } from '../src/shared/identity/login-dialog'
+
+let activeCreator = 'hot-song-reference-test'
 
 vi.mock('../src/shared/http/api-client', async importOriginal => ({
   ...await importOriginal<typeof import('../src/shared/http/api-client')>(),
   ensureCreator: async () => {},
-  currentCreatorId: () => 'hot-song-reference-test',
+  currentCreatorId: () => activeCreator,
 }))
 vi.mock('../src/shared/http/system', () => ({
   getSystemInfo: async () => ({ capabilities: { workPersistence: true, lyricsGeneration: true, quickCreation: true } }),
@@ -40,6 +43,7 @@ const genres = [
 const saved = { id: 'new-work', version: 0, createdAt: '', updatedAt: '' }
 
 beforeEach(() => {
+  activeCreator = 'hot-song-reference-test'
   Object.defineProperty(HTMLDialogElement.prototype, 'close', {
     configurable: true,
     value() { this.removeAttribute('open') },
@@ -74,6 +78,33 @@ async function open(route: RouteLocationRaw = '/create?mode=quick') {
   await flushPromises()
   return { router, page, mountPage }
 }
+
+it('preserves a draft after a save 401 and only retries it under the original creator', async () => {
+  vi.mocked(saveWork).mockRejectedValueOnce(new ApiError('请求失败（401），请检查服务状态',401))
+  const {page}=await open('/create?mode=custom')
+  const story='登录过期前写下的故事'
+  const button=(label:string)=>page.findAll('button').find(b=>b.text()===label)!
+  try {
+    await page.get('#inspiration-input').setValue(story)
+    await page.get('form').trigger('submit');await flushPromises()
+    expect(page.text()).toContain('请使用原账号重新登录后重试保存')
+    expect(generateLyrics).not.toHaveBeenCalled()
+    await button('重新登录').trigger('click')
+    expect(loginDialogOpen.value).toBe(true)
+    hideLoginDialog()
+    activeCreator='different-creator'
+    window.dispatchEvent(new Event('qingfeng:identity-changed'))
+    await button('重试保存').trigger('click');await flushPromises()
+    expect(vi.mocked(saveWork)).toHaveBeenCalledTimes(1)
+    expect(page.get<HTMLTextAreaElement>('#inspiration-input').element.value).toBe(story)
+    activeCreator='hot-song-reference-test'
+    await button('重试保存').trigger('click');await flushPromises()
+    expect(vi.mocked(saveWork)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(saveWork).mock.calls[1]?.[0].story).toBe(story)
+    expect(vi.mocked(saveWork).mock.calls[1]?.[2]).toBe(vi.mocked(saveWork).mock.calls[0]?.[2])
+    expect(page.text()).not.toContain('请使用原账号重新登录后重试保存')
+  } finally { hideLoginDialog();page.unmount() }
+})
 
 it.each(['catalog', 'settings'] as const)('retries failed %s without discarding successful reads or edited story', async failed => {
   const work = { ...saved, recipient: '', occasion: '', story: '原来的故事', message: '', style: '自动推荐', title: '', vocalGender: 'AUTO' as const }
