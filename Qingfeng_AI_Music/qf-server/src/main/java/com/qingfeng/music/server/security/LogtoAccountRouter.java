@@ -288,7 +288,7 @@ public final class LogtoAccountRouter {
     }
 
     public static DomainException failure(Kind kind) {
-        if(kind==Kind.BUSY)return new DomainException("LOGIN_RATE_LIMITED","登录请求较多，请稍后重试");
+        if(kind==Kind.BUSY)return new DomainException("LOGIN_DIRECTORY_BUSY","登录请求较多，请稍后重试");
         if(kind==Kind.UNKNOWN)return new DomainException("LOGIN_UNAVAILABLE","暂时无法核实账号，请稍后重试");
         return new DomainException("LOGIN_ACCOUNT_REVIEW","无法确认账号归属，请使用原登录方式或联系支持");
     }

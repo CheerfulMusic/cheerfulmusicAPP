@@ -529,6 +529,30 @@ class NativeAuthenticationIntegrationTest {
 
     @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    void busyDirectoryDoesNotStartTheRecipientSendCooldown() throws Exception {
+        var client=HttpClient.newHttpClient();
+        String address="busy-before-code@example.test";
+        var browser=venueBrowser(client,address);
+        int sent=SENT.get();
+        busyVenueContact=address;
+        try {
+            var response=capacitySend(client,browser,"POST","/api/public/auth/native/code",
+                Map.of("channel","email","identifier",address,"purpose","sign-in"),null);
+            venueHttp("defer sending while the directory is busy",response,429);
+            assertEquals("LOGIN_DIRECTORY_BUSY",JSON.readTree(response.body()).path("code").asText());
+            assertEquals("2",response.headers().firstValue("Retry-After").orElseThrow());
+            assertEquals(sent,SENT.get());
+        } finally {
+            busyVenueContact=null;
+        }
+        venueCode(client,browser,200);
+        venueCode(client,browser,429);
+        assertEquals(sent+1,SENT.get());
+        venueCheck(client,browser,address,browser.creator,19);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
     void busyDirectoryKeepsVerifiedCodeAndDoesNotCreateAUser() throws Exception {
         var client=HttpClient.newHttpClient();
         String address="busy-directory@example.test";
@@ -541,6 +565,7 @@ class NativeAuthenticationIntegrationTest {
                 var response=capacitySend(client,browser,"POST","/api/public/auth/native/email/sign-in",
                     Map.of("email",address,"code","123456"),null);
                 venueHttp("defer verified registration while the directory is busy",response,429);
+                assertEquals("LOGIN_DIRECTORY_BUSY",JSON.readTree(response.body()).path("code").asText());
                 assertEquals("2",response.headers().firstValue("Retry-After").orElseThrow());
             }
             assertFalse(VENUE_LOCAL_USERS.contains(address));
