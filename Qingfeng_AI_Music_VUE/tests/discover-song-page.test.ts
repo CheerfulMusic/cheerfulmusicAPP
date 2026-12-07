@@ -86,10 +86,12 @@ describe('Discover song detail', () => {
     expect(view.get('.song-detail-meta').text()).not.toContain('播放量')
   })
 
-  it.each(['zh-CN', 'en'] as const)('lets desktop guests use one WeChat QR in %s', async language => {
+  it.each(['zh-CN', 'en'] as const)('shares the published song from the desktop dialog in %s', async language => {
     setLocale(language)
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0')
-    mocks.detail.mockResolvedValue(detail(false))
+    const title = '晚风车站 & Day'
+    const response = detail(false)
+    mocks.detail.mockResolvedValue({ ...response, release: { ...response.release, song: { ...song, title } } })
     mocks.qr.mockResolvedValue('data:image/png;base64,dGVzdA==')
     const view = await open()
     await view.get('[aria-haspopup="dialog"]').trigger('click')
@@ -99,14 +101,40 @@ describe('Discover song detail', () => {
     const buttons = panel.querySelectorAll<HTMLButtonElement>('.share-destinations button')
     expect(buttons).toHaveLength(1)
     expect(buttons[0].textContent).toContain(language === 'en' ? 'WeChat' : '微信')
+    const sharedUrl = language === 'en' ? url.replace('/discover/', '/en/discover/') : url
+    const links = [...panel.querySelectorAll<HTMLAnchorElement>('.share-destinations a')]
+    expect(links.map(link => link.textContent?.trim())).toEqual(language === 'en'
+      ? ['WhatsApp', 'Facebook', 'Telegram', 'X'] : ['WhatsApp', '脸书', '电报', 'X'])
+    expect(links.every(link => link.target === '_blank' && link.rel.includes('noopener'))).toBe(true)
+    expect(links.map(link => {
+      const target = new URL(link.href)
+      return [target.origin + target.pathname, Object.fromEntries(target.searchParams)]
+    })).toEqual([
+      ['https://wa.me/', { text: sharedUrl }],
+      ['https://www.facebook.com/sharer/sharer.php', { u: sharedUrl }],
+      ['https://t.me/share/url', { url: sharedUrl, text: title + ' · 青风音乐' }],
+      ['https://twitter.com/intent/tweet', { url: sharedUrl, text: title + ' · 青风音乐' }],
+    ])
     buttons[0].click()
     await flushPromises()
-    expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(language === 'en' ? url.replace('/discover/', '/en/discover/') : url, undefined)
+    expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(sharedUrl, undefined)
     expect(panel.querySelector('[role="status"]')?.textContent).toContain(language === 'en'
       ? 'Send to Chat or Share to Moments' : '「发送给朋友」或「分享到朋友圈」')
     expect(panel.querySelector('[role="status"] img')?.getAttribute('src')).toBe('data:image/png;base64,dGVzdA==')
     expect(mocks.login).not.toHaveBeenCalled()
   })
+
+  it.each(['iPhone Mobile Safari', 'Android Mobile Chrome', 'iPhone Mobile MicroMessenger'])(
+    'keeps the native desktop link entries out of the share dialog on %s', async agent => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+      const view = await open()
+      await view.get('[aria-haspopup="dialog"]').trigger('click')
+      const destinations = document.querySelector('.discover-share-dialog .share-destinations')!
+      expect(destinations.querySelectorAll('a')).toHaveLength(0)
+      expect([...destinations.querySelectorAll('button')].map(button => button.textContent?.trim()))
+        .toEqual(['微信好友', '朋友圈'])
+    },
+  )
 
   it('prepares the public card and opens the chosen guide when reached from a WeChat QR code', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Mobile MicroMessenger')

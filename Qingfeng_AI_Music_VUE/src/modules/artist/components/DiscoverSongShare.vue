@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { t } from '../../../shared/i18n'
+import { locale, t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { isWechatBrowser, wechatShareEntry, type WechatCardState, type WechatDestination } from '../../works/model/song-sharing'
-import { copyInternationalShareLink, internationalShareClient, shareInternationalSong } from '../../works/model/international-song-sharing'
+import { copyInternationalShareLink, internationalShareChannels, internationalShareClient, internationalShareHref, shareInternationalSong } from '../../works/model/international-song-sharing'
 
 const props = defineProps<{ url: string; name: string; artist: string; description?: string; cover: string; thumbnail: string }>()
 const dialog = ref<HTMLDialogElement>()
@@ -25,6 +25,13 @@ let stopPreparing: (() => void) | undefined
 
 const link = new URL(props.url)
 const friendTitle = computed(() => [props.name, props.artist].filter(Boolean).join(' · '))
+const desktopChannels = computed(() => {
+  if (!desktopQr) return []
+  const payload = { title: friendTitle.value, text: '', url: link.href, usePagePreview: true }
+  return internationalShareChannels
+    .filter(({ id }) => id === 'whatsapp' || id === 'facebook' || id === 'telegram' || id === 'x')
+    .map(channel => ({ ...channel, href: internationalShareHref(channel.id, payload) }))
+})
 const description = computed(() => props.description?.trim() || t('在青风音乐广场收听这首歌。'))
 const brandCover = '/brand/share-default-cover.png'
 const cover = ref(props.cover)
@@ -188,7 +195,7 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
         <img :src="cover || brandCover" alt="" @error="cover = brandCover">
         <div><strong>{{ name }}</strong><span>{{ artist }}</span></div>
       </div>
-      <div class="share-destinations" role="group" :aria-label="t('分享到')">
+      <div class="share-destinations" :class="{ 'desktop-share-destinations': desktopQr }" role="group" :aria-label="t('分享到')">
         <button v-if="desktopQr" type="button" :aria-pressed="destination === 'menu'" @click="choose()">
           <span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信') }}
         </button>
@@ -200,6 +207,10 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
             <span class="destination-icon for-timeline" aria-hidden="true"><i></i></span>{{ t('朋友圈') }}
           </button>
         </template>
+        <a v-for="channel in desktopChannels" :key="channel.id" :href="channel.href" target="_blank" rel="noopener noreferrer">
+          <span class="destination-icon"><img :src="channel.icon" alt=""></span>
+          {{ locale === 'en' ? channel.label : channel.chineseLabel }}
+        </a>
       </div>
       <div v-if="destination" class="destination-guide" :class="{ 'wechat-scan-guide': desktopQr }" role="status" aria-live="polite">
         <img v-if="qr" :src="qr" :alt="t('用微信扫码')">
@@ -265,6 +276,8 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
 .discover-share-song img { width: 52px; height: 52px; border-radius: 6px; object-fit: cover; }
 .discover-share-song span { display: block; color: #626467; font-size: .85rem; }
 .discover-share-dialog .share-destinations { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.discover-share-dialog .desktop-share-destinations { grid-template-columns: repeat(auto-fit, minmax(4rem, 1fr)); }
+.desktop-share-destinations .destination-icon img { width: 74%; height: 74%; object-fit: contain; }
 .discover-share-link { display: grid; gap: 8px; margin-top: 16px; }
 .discover-share-link input { min-width: 0; min-height: 44px; padding: 8px; border: 1px solid #dedfe0; border-radius: 8px; background: white; color: inherit; font: inherit; text-overflow: ellipsis; }
 .discover-share-link > div { display: flex; flex-wrap: wrap; gap: 8px; }
