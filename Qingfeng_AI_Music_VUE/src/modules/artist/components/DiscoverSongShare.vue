@@ -11,6 +11,11 @@ const trigger = ref<HTMLButtonElement>(), linkInput = ref<HTMLInputElement>()
 const open = ref(false)
 const menuGuide = ref(false), closeMenu = ref<HTMLButtonElement>()
 const destination = ref<WechatDestination | 'menu'>()
+const menuSteps = {
+  menu: '② 选择「发送给朋友」或「分享到朋友圈」',
+  friend: '② 选择「发送给朋友」',
+  timeline: '② 选择「分享到朋友圈」',
+}
 const qr = ref(''), qrError = ref(false)
 const sdkState = ref<WechatCardState>('loading')
 const inWechat = isWechatBrowser(navigator.userAgent)
@@ -124,7 +129,7 @@ async function choose(target?: WechatDestination) {
   qrError.value = false
   const request = ++qrRequest
   if (inWechat) {
-    if (target && !isSongEntry()) {
+    if ((target || mobileWechat) && !isSongEntry()) {
       // A full page load makes this song the URL WeChat uses for JS-SDK validation.
       const entry = new URL(wechatShareEntry(link.href, target))
       if (entry.href.split('#')[0] === location.href.split('#')[0]) {
@@ -133,7 +138,7 @@ async function choose(target?: WechatDestination) {
       } else location.assign(entry.href)
       return
     }
-    if (mobileWechat && target) {
+    if (mobileWechat) {
       menuGuide.value = true
       await nextTick()
       if (open.value && menuGuide.value) closeMenu.value?.focus({ preventScroll: true })
@@ -180,7 +185,7 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
           <path d="M115 24L147 13L154 47" stroke="#ff8976" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <h2 id="discover-wechat-menu-title">{{ t('① 点微信右上角 ···') }}</h2>
-        <p class="wechat-menu-step">{{ t(destination === 'friend' ? '② 选择「发送给朋友」' : '② 选择「分享到朋友圈」') }}</p>
+        <p class="wechat-menu-step">{{ t(menuSteps[destination ?? 'menu']) }}</p>
         <p class="wechat-menu-hint">{{ t('无需关闭提示，直接点右上角菜单。') }}</p>
         <p class="wechat-menu-feedback" role="status" aria-live="polite">
           <template v-if="sdkState === 'loading'">{{ t('正在准备歌曲卡片…') }}</template>
@@ -198,7 +203,7 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
         <div><strong>{{ name }}</strong><span>{{ artist }}</span></div>
       </div>
       <div class="share-destinations" :class="{ 'share-destinations-with-links': showShareLinks }" role="group" :aria-label="t('分享到')">
-        <button v-if="desktopQr" type="button" :aria-pressed="destination === 'menu'" @click="choose()">
+        <button v-if="desktopQr || mobileWechat" type="button" :aria-pressed="destination === 'menu'" @click="choose()">
           <span class="destination-icon for-friend" aria-hidden="true"></span>{{ t('微信') }}
         </button>
         <button v-else-if="iosBrowser" type="button" :disabled="sharing" @click="share(true)">
