@@ -28,6 +28,8 @@ qingfeng.auth.logto.routing.cloud-management-state-key=${LOGTO_ROUTING_CLOUD_MAN
 qingfeng.auth.logto.routing.cloud-management-requests-per-second=${LOGTO_ROUTING_CLOUD_MANAGEMENT_REQUESTS_PER_SECOND:12}
 qingfeng.auth.logto.routing.cloud-management-burst=${LOGTO_ROUTING_CLOUD_MANAGEMENT_BURST:80}
 qingfeng.auth.logto.routing.cloud-management-max-wait-ms=${LOGTO_ROUTING_CLOUD_MANAGEMENT_MAX_WAIT_MS:750}
+# Enable after the Cloud tenant returns both known matches in one repeated exact-email query.
+qingfeng.auth.logto.routing.cloud-management-batch-email-lookups=${LOGTO_ROUTING_CLOUD_MANAGEMENT_BATCH_EMAIL_LOOKUPS:false}
 qingfeng.auth.logto.routing.contact-hmac-key=${LOGTO_ROUTING_CONTACT_HMAC_KEY:}
 # Instance ID of the self-hosted Google connector. Use the same OAuth client ID as the site's Google entry.
 qingfeng.auth.logto.routing.local-google-connector-id=${LOGTO_ROUTING_LOCAL_GOOGLE_CONNECTOR_ID:}
