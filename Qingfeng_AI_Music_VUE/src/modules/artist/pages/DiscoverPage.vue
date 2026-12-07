@@ -36,8 +36,6 @@ import { newYorkSummit } from '../../music-events/event'
 
 const props = defineProps<{ publicEntry?: boolean }>()
 const showSummit = computed(() => !!props.publicEntry)
-// Keep the web catalogue on the public editorial audience.
-const editorialAccess = computed(() => !props.publicEntry)
 
 const tabs = [
   { id: 'latest', label: '最新发布' },
@@ -182,13 +180,14 @@ const rankingRows = computed(() => withTracks(rankedSongs.value))
 const vocalRows = computed(() => {
   const slot = placed.value['discover.vocal']
   if (slot) return slot.enabled ? slot.tracks.map(editorialRow) : []
-  return [...(editorialAccess.value ? vocalPerformanceRows : []), ...withTracks(shelves.value?.vocal ?? [])]
+  return [...(!props.publicEntry ? vocalPerformanceRows : []), ...withTracks(shelves.value?.vocal ?? [])]
 })
 const ranking = computed(() => rankingRows.value.slice(0, 5))
 const genreShelves = computed(() => discoverGenres.map(section => {
   const slot = placed.value['discover.genre.' + section.id]
   const useEditorialCover = section.id === 'electronic' || section.id === 'rock' || section.id === 'jazz-soul'
   if (slot) {
+    if (!slot.enabled) return { ...section, square: [], wide: [] }
     const tracks = slot.tracks.map(item => {
       const row = editorialRow(item)
       return { ...row, track: useEditorialCover && !item.ref.coverImage && !row.song && previewTracks.value.some(track => track.id === row.track.id)
@@ -202,7 +201,7 @@ const genreShelves = computed(() => discoverGenres.map(section => {
   }
   const publicRows = withTracks(shelves.value?.genres[section.id] ?? [])
   const publishedIds = new Set(publicRows.map(row => row.song.id))
-  const examples = (editorialAccess.value ? previewTracks.value : [])
+  const examples = previewTracks.value
     .filter(track => section.samples.some(genre => track.filters.includes(genre))
       && (!track.publication || !publishedIds.has(track.publication.song.id)))
     .map((preview): DiscoverShelfTrack => {
@@ -219,7 +218,7 @@ const genreShelves = computed(() => discoverGenres.map(section => {
   const jazzRelease = section.id === 'jazz-soul'
     ? publicRows.find(row => row.song.id === velvetHoursSongId) ?? velvetHours.value
     : undefined
-  const editorial = editorialAccess.value ? (section.id === 'jazz-soul' ? discoverJazzRows : section.id === 'rock' ? discoverRockRows : []) : []
+  const editorial = section.id === 'jazz-soul' ? discoverJazzRows : section.id === 'rock' ? discoverRockRows : []
   const curated = jazzRelease ? [jazzRelease, ...editorial] : editorial
   const tracks = [...publicRows.filter(row => row.song.id !== jazzRelease?.song.id), ...examples]
   const square = [...curated, ...tracks.slice(0, 7)]
@@ -283,7 +282,7 @@ const songSlides = computed<HeroSlide[]>(() => {
   if (slot && !slot.enabled) return []
   if (slot) return slot.tracks.filter(item => !item.ref.banner?.endsAt
     || Date.parse(item.ref.banner.endsAt) > carouselTime.value).map(managedHero)
-  return originalHeroSlides(editorialAccess.value)
+  return originalHeroSlides(!props.publicEntry)
 })
 const heroSlides = computed(() => {
   const slides: { id: string; title: string; artwork: HeroArtwork; row?: DiscoverShelfTrack; target?: string }[] =
@@ -323,7 +322,8 @@ const visibleArtists = computed(() => {
   }])).values())
   return showAllArtists.value ? found : found.slice(0, 3)
 })
-const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? ([
+// The curated catalogue is public. A published slot takes precedence, including an explicit empty/disabled slot.
+const playlists = computed<PreviewPlaylist[]>(() => ([
   ...previewPlaylists.value.map(playlist => ({
     ...playlist, tracks: playlist.tracks.map(track => withDiscoverPreviewCover(track)),
   })),
@@ -336,7 +336,7 @@ const playlists = computed<PreviewPlaylist[]>(() => editorialAccess.value ? ([
   if (!slot) return [playlist]
   return slot.enabled && slot.tracks.length
     ? [{ ...playlist, tracks: slot.tracks.map(track => editorialPreviewTrack(track, playlist.tracks)) }] : []
-}) : [])
+}))
 const playlistOrder = ['global-pop', 'hip-hop-rnb', 'christmas', 'mandopop', 'electronic']
 const visiblePlaylists = computed(() => {
   const keyword = query.value.toLocaleLowerCase()
@@ -590,7 +590,6 @@ watch(() => player.discoverPlay, publication => {
 function loadEditorialPlacements(editorial: ReturnType<typeof loadEditorial>) {
   const overrides = refreshEditorial(props.publicEntry)
   const capture = editorialCapture('discover')
-  if (!editorialAccess.value && !capture) return
   const christmas = loadChristmasPlaylist()
   if (capture) void Promise.all([editorial, christmas, overrides,
     capture.key.endsWith('.electronic') ? loadHouseRecommendations() : Promise.resolve(true)])
@@ -639,7 +638,7 @@ onBeforeUnmount(() => {
       <div class="discover-tools">
         <div class="discover-section-links">
           <a href="#discover-artists">{{ t('歌手') }}</a>
-          <a v-if="editorialAccess" href="#discover-playlists">{{ t('歌单') }}</a>
+          <a href="#discover-playlists">{{ t('歌单') }}</a>
         </div>
         <form class="discover-search" role="search" @submit.prevent="submitSearch">
           <button type="submit" class="discover-search-submit" :aria-label="t('搜索')"><NavIcon name="search" /></button>
@@ -709,7 +708,7 @@ onBeforeUnmount(() => {
 
     <div class="discover-width discover-content">
       <section class="discover-main" :class="{ 'is-browsing': browseOpen }" :aria-label="t('音乐广场')">
-        <section v-if="editorialAccess || showSummitPlaylist" id="discover-playlists" class="discover-playlists" aria-labelledby="discover-playlists-title">
+        <section id="discover-playlists" class="discover-playlists" aria-labelledby="discover-playlists-title">
           <header class="discover-section-heading">
             <h2 id="discover-playlists-title">{{ t('推荐歌单') }}</h2>
           </header>

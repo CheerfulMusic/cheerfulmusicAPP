@@ -255,6 +255,7 @@
         "@PutMapping(\"/placements/{key}/draft\")",
         "@PostMapping(\"/placements/{key}/import\")",
         "@GetMapping(\"/placements/{key}/publication-check\")",
+        "@PostMapping(\"/placements/{key}/repair-reference\")",
         "@PostMapping({\"/placements/{key}/publish\", \"/placements/{key}/restore\"})",
         "@GetMapping(\"/payments\")",
         "@GetMapping(\"/distribution/payments\")",
@@ -267,7 +268,8 @@
       "mode": "native",
       "flows": [
         "Employee-only editorial and payment views with staff permissions, including private media preview, library updates and publication review",
-        "Authenticated employee activity renews the admin session with CSRF protection"
+        "Authenticated employee activity renews the admin session with CSRF protection",
+        "Explicit stale recording reference repair requires both edit and publish permissions, current revisions and a public replacement; retains publication history and unrelated draft edits"
       ]
     },
     {

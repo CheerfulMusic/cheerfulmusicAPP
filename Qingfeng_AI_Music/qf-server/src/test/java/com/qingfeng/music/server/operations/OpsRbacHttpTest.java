@@ -69,6 +69,13 @@ class OpsRbacHttpTest {
         assertEquals(200, request(restricted, "PUT", DRAFT+"/draft", Map.of("expectedDraftRevision",0,
                 "expectedPublishedVersion",0,"layout",layout), restrictedCsrf).statusCode());
         assertEquals(403, get(restricted, DRAFT+"/publication-check?expectedDraftRevision=1&expectedPublishedVersion=0").statusCode());
+        var repair = Map.of("expectedDraftRevision",1,"expectedPublishedVersion",1,"requestId",java.util.UUID.randomUUID().toString(),
+                "songId","song-id","fromVersion",3,"toVersion",4);
+        assertEquals(403, request(restricted,"POST",DRAFT+"/repair-reference",repair,restrictedCsrf).statusCode());
+        assertEquals(403, request(admin,"POST",DRAFT+"/repair-reference",repair,null).statusCode());
+        var invalidRepair = new java.util.HashMap<String,Object>(repair);
+        invalidRepair.put("fromVersion",-1);
+        assertEquals(400, request(admin,"POST",DRAFT+"/repair-reference",invalidRepair,csrf).statusCode());
 
         var editRole = Map.of("name", "Draft editor", "revision", 0, "permissions", List.of());
         ok(request(admin, "PUT", ACCESS + "/roles/" + roleId, editRole, csrf));
