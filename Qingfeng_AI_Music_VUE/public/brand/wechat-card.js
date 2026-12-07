@@ -6,51 +6,80 @@
     const sdk = document.createElement('script')
     sdk.src = 'https://res.wx.qq.com/open/js/jweixin-1.6.0.js'
     let active = true
-    let sdkLoaded = false
-    let failed = false
+    let fatal = false
+    let stage = 'SDK_LOAD'
+    let timer
     const reported = new Set()
-    const timer = setTimeout(() => report(sdkLoaded ? 'CONFIG_FAILED' : 'SDK_LOAD'), 12000)
-    const report = reason => {
-      if (!active || reported.has(reason)) return
-      reported.add(reason)
-      failed = true
+    const report = (reason, at, detail = 'UNKNOWN', status, terminal = true) => {
+      const key = [reason, at, detail, status].join(':')
+      if (!active || reported.has(key)) return
+      reported.add(key)
+      if (terminal) fatal = true
       clearTimeout(timer)
       update('failed')
-      fetch('/api/wechat/jssdk-error?reason=' + reason, { method: 'POST', keepalive: true }).catch(() => {})
+      // Report only bounded categories; SDK messages can contain private URLs.
+      const query = 'reason=' + reason + '&stage=' + at + '&detail=' + detail
+        + (Number.isInteger(status) && status >= 400 && status <= 599 ? '&status=' + status : '')
+      fetch('/api/wechat/jssdk-error?' + query, { method: 'POST', keepalive: true }).catch(() => {})
     }
-    const failure = error => {
-      const message = String(error?.errMsg || '')
-      report(/invalid signature/i.test(message) ? 'INVALID_SIGNATURE' :
-        /permission|denied/i.test(message) ? 'PERMISSION_DENIED' : 'CONFIG_FAILED')
+    const deadline = (next, milliseconds) => {
+      stage = next
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (!active || fatal || stage !== next) return
+        // A slow bridge can still finish; a timeout must not discard its success.
+        report(next === 'SDK_LOAD' ? 'SDK_LOAD' : 'CONFIG_FAILED', next, 'TIMEOUT', undefined, false)
+      }, milliseconds)
     }
-    sdk.onerror = () => report('SDK_LOAD')
+    const failure = (error, at) => {
+      const message = String(error?.errMsg || error?.message || '').replace(/[_-]/g, ' ')
+      if (/invalid signature/i.test(message)) report('INVALID_SIGNATURE', at, 'INVALID_SIGNATURE')
+      else if (/invalid (?:url )?domain/i.test(message)) report('CONFIG_FAILED', at, 'INVALID_DOMAIN')
+      else if (/permission|denied/i.test(message)) report('PERMISSION_DENIED', at, 'PERMISSION_DENIED')
+      else report('CONFIG_FAILED', at)
+    }
+    sdk.onerror = () => report('SDK_LOAD', 'SDK_LOAD', 'NETWORK')
     sdk.onload = async () => {
-      sdkLoaded = true
-      if (!active || failed) return
+      if (!active || fatal) return
+      deadline('SIGNATURE', 15000)
       try {
         const response = await fetch('/api/wechat/jssdk-config?url=' + encodeURIComponent(entryUrl))
-        if (!response.ok) throw new Error('HTTP ' + response.status)
-        const config = await response.json()
-        if (!active || failed) return
+        if (!active || fatal) return
+        if (!response.ok) { report('CONFIG_FAILED', 'SIGNATURE', 'HTTP_ERROR', response.status); return }
+        let config
+        try { config = await response.json() }
+        catch { report('CONFIG_FAILED', 'SIGNATURE', 'INVALID_RESPONSE'); return }
+        if (!active || fatal) return
         const wx = window.wx
+        if (!wx || ['config', 'ready', 'error', 'updateAppMessageShareData', 'updateTimelineShareData']
+          .some(method => typeof wx[method] !== 'function')) {
+          report('SDK_LOAD', 'SDK_LOAD', 'SDK_UNAVAILABLE'); return
+        }
+        deadline('SDK_CONFIG', 12000)
         wx.ready(() => {
-          if (!active || failed) return
-          const card = { link, imgUrl, fail: failure }
+          if (!active || fatal) return
+          deadline('SHARE_DATA', 12000)
+          const card = { link, imgUrl, fail: error => failure(error, 'SHARE_DATA') }
           const pending = new Set(['friend', 'timeline'])
           const ready = destination => {
-            if (!active || failed || !pending.delete(destination) || pending.size) return
+            if (!active || fatal || !pending.delete(destination) || pending.size) return
+            stage = 'READY'
             clearTimeout(timer)
             update('ready')
           }
           try {
             wx.updateAppMessageShareData({ ...card, title: friendTitle, desc: description, success: () => ready('friend') })
             wx.updateTimelineShareData({ ...card, title: timelineTitle, success: () => ready('timeline') })
-          } catch (error) { failure(error) }
+          } catch (error) { failure(error, 'SHARE_DATA') }
         })
-        wx.error(failure)
+        wx.error(error => failure(error, 'SDK_CONFIG'))
         wx.config({ ...config, debug: false, jsApiList: ['updateAppMessageShareData', 'updateTimelineShareData'] })
-      } catch (error) { failure(error) }
+      } catch (error) {
+        if (stage === 'SIGNATURE') report('CONFIG_FAILED', stage, 'NETWORK')
+        else failure(error, 'SDK_CONFIG')
+      }
     }
+    deadline('SDK_LOAD', 12000)
     document.head.appendChild(sdk)
     return () => { active = false; clearTimeout(timer); sdk.remove() }
   }
