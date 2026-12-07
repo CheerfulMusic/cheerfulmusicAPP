@@ -90,6 +90,7 @@ async function confirmedResponse<T>(path: string, method: string, timeoutMs: num
   const music = entries.some(([item]) => item === 'MUSIC')
   let accepted: boolean
   try { accepted = await confirmCreation({
+    kind: music ? 'music' : entries.some(([item]) => item === 'LYRICS') ? 'lyrics' : undefined,
     title: t(music ? '确认生成音乐' : entries.some(([item]) => item === 'LYRICS') ? '确认生成歌词' : '确认创作'),
     message: t(quote.total === 0 ? '本次免费，确认后开始创作。' : '确认后将按以下费用开始创作。'),
     confirmLabel: t(music ? '开始生成音乐' : entries.some(([item]) => item === 'LYRICS') ? '开始生成歌词' : '开始创作'),

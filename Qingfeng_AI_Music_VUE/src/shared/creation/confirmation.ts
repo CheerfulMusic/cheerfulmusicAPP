@@ -2,6 +2,7 @@ import { readonly, shallowRef } from 'vue'
 import { t } from '../i18n'
 
 export interface CreationConfirmation {
+  kind?: 'lyrics' | 'music'
   title: string
   message: string
   confirmLabel: string

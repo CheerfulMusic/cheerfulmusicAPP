@@ -23,7 +23,7 @@ beforeEach(() => {
   host=mount(CreationConfirmationDialog,{attachTo:document.body})
 })
 afterEach(() => { host.unmount(); document.body.innerHTML=''; vi.unstubAllGlobals(); vi.restoreAllMocks() })
-const buttons=()=>Array.from(document.querySelectorAll<HTMLButtonElement>('.creation-confirm-actions button'))
+const buttons=()=>[document.querySelector<HTMLButtonElement>('.creation-confirm-secondary')!,document.querySelector<HTMLButtonElement>('.creation-confirm-primary')!]
 async function answer(yes=true){await flushPromises();buttons()[yes?1:0]!.click();await flushPromises()}
 
 it.each([
@@ -142,10 +142,14 @@ it('keeps the focus inside the English dialog and restores focus after closing',
   const pending=confirmCreation({title:'Confirm creation',message:'Free',confirmLabel:'Generate'})
   await flushPromises()
   expect(buttons()[0]!.textContent).toBe('Not now')
+  const dialog=document.querySelector('dialog')!
+  expect(document.activeElement).toBe(dialog)
+  dialog.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}))
+  const close=document.querySelector<HTMLButtonElement>('.creation-confirm-close')!
+  expect(document.activeElement).toBe(close)
+  close.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}))
   expect(document.activeElement).toBe(buttons()[0])
-  buttons()[0]!.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}))
-  expect(document.activeElement).toBe(buttons()[1])
-  buttons()[1]!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+  buttons()[0]!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
   expect(await pending).toBe(false);await flushPromises();expect(document.activeElement).toBe(trigger)
 })
 
@@ -157,4 +161,42 @@ it('shows a page overlay even without the HTML dialog API, without calling nativ
   expect(document.querySelector('dialog')!.hasAttribute('open')).toBe(true)
   await answer();expect(await pending).toBe(true)
   expect(window.confirm).not.toHaveBeenCalled()
+})
+
+it.each([0,2])('shows the quoted lyrics price %s without calling a paid request free',async cost=>{
+  const send=vi.fn<typeof fetch>().mockResolvedValue(required({LYRICS:cost}))
+  vi.stubGlobal('fetch',send)
+  const pending=requestJson('app/works/work/lyrics/generate','POST',body)
+  const cancelled=expect(pending).rejects.toMatchObject({code:'CREATION_CANCELLED'})
+  await flushPromises()
+  expect(document.querySelector('h2')?.textContent).toBe('准备好写成歌词了吗？')
+  expect(document.querySelector('.creation-confirm-amount strong')?.textContent).toBe(String(cost))
+  expect(document.querySelector('.creation-confirm-items')).toBeNull()
+  expect(buttons()[1]!.textContent).toBe(cost===0?'免费生成歌词':'确认并生成歌词')
+  if(cost===0)expect(document.body.textContent).toContain('本次免费')
+  else expect(document.body.textContent).not.toContain('本次免费')
+  await answer(false);await cancelled
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('keeps every quick creation line item while showing a single total',async()=>{
+  const pending=confirmCreation({kind:'music',title:'确认生成音乐',message:'报价',confirmLabel:'开始生成音乐',items:[{label:'歌词生成',cost:2},{label:'歌曲生成',cost:5}],total:7})
+  await flushPromises()
+  expect(document.querySelector('h2')?.textContent).toBe('让这首歌，有自己的旋律')
+  expect(document.querySelector('.creation-confirm-amount strong')?.textContent).toBe('7')
+  expect(document.querySelector('.creation-confirm-items')?.textContent).toContain('歌词生成2 积分')
+  expect(document.querySelector('.creation-confirm-items')?.textContent).toContain('歌曲生成5 积分')
+  expect(buttons()[0]!.textContent).toBe('返回修改')
+  expect(buttons()[1]!.textContent).toBe('确认并生成音乐')
+  await answer();expect(await pending).toBe(true)
+})
+
+it('closes without approving when the close icon is clicked and preserves warning text',async()=>{
+  const pending=confirmCreation({title:'确认生成歌词',message:'原请求结果仍未确认。',confirmLabel:'继续生成歌词'})
+  await flushPromises()
+  expect(document.querySelector('h2')?.textContent).toBe('确认生成歌词')
+  expect(document.body.textContent).toContain('原请求结果仍未确认。')
+  expect(document.querySelector('.creation-confirm-cost')).toBeNull()
+  document.querySelector<HTMLButtonElement>('.creation-confirm-close')!.click()
+  expect(await pending).toBe(false)
 })
