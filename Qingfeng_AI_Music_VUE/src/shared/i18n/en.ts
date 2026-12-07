@@ -222,6 +222,7 @@ export const english: Record<string, string> = {
   "统计查询失败，指标暂时无法计算，请重试。": "The metrics could not be calculated. Please try again.",
   "访问量 PV": "Page views",
   "独立访客 UV": "Unique visitors",
+  "访问量、访客和停留时长来自浏览器上报，仅供趋势参考。充值统计来自订单记录。": "Visits, visitor counts and time spent are reported by browsers and show trends. Payment totals come from order records.",
   "平均访问时长": "Average visit duration",
   "累计停留时长": "Total time spent",
   "创作次数": "Creations",

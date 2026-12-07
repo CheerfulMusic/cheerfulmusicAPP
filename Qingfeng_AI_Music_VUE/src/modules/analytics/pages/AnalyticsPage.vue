@@ -247,6 +247,7 @@ const detailRowsForUser = computed(() => userPages.value[pageUsersKey(days.value
 
       <section class="block" aria-labelledby="sec-kpi">
         <div class="section-title"><h2 id="sec-kpi">{{ t('核心指标') }}</h2></div>
+        <p v-if="!unavailable" class="block-hint">{{ t('访问量、访客和停留时长来自浏览器上报，仅供趋势参考。充值统计来自订单记录。') }}</p>
         <div v-if="unavailable" class="analytics-unavailable" role="alert">
           <strong>{{ t('数据不可用') }}</strong>
           <span>{{ t('统计查询失败，指标暂时无法计算，请重试。') }}</span>

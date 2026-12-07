@@ -39,11 +39,26 @@ public class SiteEventController {
             "pageview", "page_leave", "gift_view", "creation_start", "lyrics_generated", "song_generated",
             "checkout_start", "purchase", "audio_play", "gift_download", "gift_card_ready", "gift_play_result");
     private static final Set<String> GIFT_PERFORMANCE_EVENTS = Set.of("gift_card_ready", "gift_play_result");
-    private static final Set<String> ALLOWED_PAYLOAD_KEYS = Set.of(
-            "route", "durationMs", "audioOrigin", "provenance", "provider", "result", "plan", "status", "mode");
-    private static final Pattern GIFT_TOKEN = Pattern.compile("/gift/[A-Za-z0-9_-]{20,}");
-    private static final Pattern WORK_ID = Pattern.compile("/works/[A-Za-z0-9_-]{8,}");
-    private static final int MAX_PAYLOAD = 2048;
+    private static final Set<String> ROUTE_NAMES = Set.of(
+            "help", "native-listen", "home", "music-event", "summit-artists", "studio", "photo-studio",
+            "agent", "works", "work-detail", "distribution", "distribution-list", "distribution-detail",
+            "distribution-apply", "gift", "identity", "account-orders", "artist-profile", "artist-home",
+            "artist-album", "discover", "discover-song", "recharge", "analytics", "not-found", "unknown");
+    private static final Set<String> STATIC_PAGES = Set.of(
+            "/", "/en", "/zh", "/zh-CN", "/home", "/help", "/newyork", "/newyork/artists",
+            "/create", "/create/photo", "/agent", "/works", "/distribution", "/distribution/mine",
+            "/account", "/account/orders", "/profile", "/discover", "/en/discover",
+            "/legal/terms", "/legal/privacy", "/recharge", "/analytics", "/listen");
+    private static final Map<Pattern, String> DYNAMIC_PAGES = Map.of(
+            Pattern.compile("/gift/[^/]+"), "/gift/:token",
+            Pattern.compile("/works/[^/]+"), "/works/:id",
+            Pattern.compile("/(?:s|song|listen)/[^/]+"), "/listen/:token",
+            Pattern.compile("/artist/[^/]+"), "/artist/:id",
+            Pattern.compile("/artist/[^/]+/albums/[^/]+"), "/artist/:id/albums/:album",
+            Pattern.compile("/(?:en/)?discover/songs/[^/]+/[^/]+"), "/discover/songs/:id/:version",
+            Pattern.compile("/distribution/orders/[^/]+"), "/distribution/orders/:id",
+            Pattern.compile("/distribution/orders/[^/]+/apply"), "/distribution/orders/:id/apply",
+            Pattern.compile("/(?:en/)?guide/[^/]+"), "/guide/:topic");
     private static final long MAX_DURATION_MS = 86_400_000L;
     static final String INSERT_SQL = "INSERT INTO site_event(id,visitor_id,session_id,event,page_path,referrer,payload,created_at,creator_id,duration_ms,country) VALUES(?,?,?,?,?,?,?,?,?,?,?)";
 
@@ -81,7 +96,7 @@ public class SiteEventController {
         try {
             template.update(INSERT_SQL, row(clean, payloadJson(clean.payload()),
                     GIFT_PERFORMANCE_EVENTS.contains(clean.event()) ? "" : creatorId(servletRequest),
-                    durationMs(clean.payload()), country));
+                    "page_leave".equals(clean.event()) ? durationMs(clean.payload()) : null, country));
         } catch (RuntimeException ignored) {
             // 埋点失败不影响业务，也不向前端抛错。
         }
@@ -115,7 +130,8 @@ public class SiteEventController {
         var raw = payload.get("durationMs");
         if (raw == null) return null;
         try {
-            long value = raw instanceof Number number ? number.longValue() : Long.parseLong(String.valueOf(raw));
+            long value = raw instanceof Number number ? new java.math.BigDecimal(number.toString()).longValueExact()
+                    : Long.parseLong(String.valueOf(raw));
             return value >= 0 && value <= MAX_DURATION_MS ? value : null;
         } catch (RuntimeException e) {
             return null;
@@ -146,9 +162,12 @@ public class SiteEventController {
         if (query >= 0) cut = Math.min(cut, query);
         if (hash >= 0) cut = Math.min(cut, hash);
         path = path.substring(0, cut);
-        if (!path.startsWith("/")) return "";
-        path = GIFT_TOKEN.matcher(path).replaceAll("/gift/:token");
-        return WORK_ID.matcher(path).replaceAll("/works/:id");
+        if (path.length() > 1 && path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        if (STATIC_PAGES.contains(path)) return path;
+        for (var entry : DYNAMIC_PAGES.entrySet()) {
+            if (entry.getKey().matcher(path).matches()) return entry.getValue();
+        }
+        return "";
     }
 
     private static String cleanReferrer(String raw) {
@@ -158,7 +177,7 @@ public class SiteEventController {
             if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme())) return "";
             if (uri.getHost() == null) return "";
             var port = uri.getPort() > 0 ? ":" + uri.getPort() : "";
-            var text = uri.getScheme() + "://" + uri.getHost() + port + cleanPath(uri.getPath());
+            var text = uri.getScheme() + "://" + uri.getHost() + port;
             return text.length() > 512 ? text.substring(0, 512) : text;
         } catch (IllegalArgumentException e) {
             return "";
@@ -167,25 +186,17 @@ public class SiteEventController {
 
     private static String cleanId(String raw) {
         if (raw == null) return "";
-        var value = raw.length() > 64 ? raw.substring(0, 64) : raw;
-        return value.matches("[A-Za-z0-9_-]{1,64}") ? value : "";
+        return raw.length() <= 64 && raw.matches("[A-Za-z0-9_-]{1,64}") ? raw : "";
     }
 
     static String payloadJson(Map<String, ?> payload) {
         if (payload == null || payload.isEmpty()) return null;
-        var clean = new LinkedHashMap<String, String>();
-        for (var entry : payload.entrySet()) {
-            if (!ALLOWED_PAYLOAD_KEYS.contains(entry.getKey()) || entry.getValue() == null) continue;
-            var value = String.valueOf(entry.getValue());
-            clean.put(entry.getKey(), value.substring(0, Math.min(value.length(), 128)));
-            if (clean.size() >= 12) break;
-        }
-        if (clean.isEmpty()) return null;
-        try {
-            var text = JSON.writeValueAsString(clean);
-            return text.length() > MAX_PAYLOAD ? null : text;
-        } catch (RuntimeException e) {
-            return null;
-        }
+        var clean = new LinkedHashMap<String, Object>();
+        if (payload.get("route") instanceof String route && ROUTE_NAMES.contains(route)) clean.put("route", route);
+        if (payload.get("mode") instanceof String mode && Set.of("inline", "fetch").contains(mode)) clean.put("mode", mode);
+        if (payload.get("result") instanceof String result && Set.of("playing", "error").contains(result)) clean.put("result", result);
+        Long duration = durationMs(payload);
+        if (duration != null) clean.put("durationMs", duration);
+        return clean.isEmpty() ? null : JSON.writeValueAsString(clean);
     }
 }
