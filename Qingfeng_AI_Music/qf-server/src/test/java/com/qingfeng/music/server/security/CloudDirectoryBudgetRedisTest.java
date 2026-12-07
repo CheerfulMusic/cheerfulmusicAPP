@@ -215,6 +215,19 @@ class CloudDirectoryBudgetRedisTest {
         assertEquals(1,tokenPosts.get());
     }
 
+    @Test void longEncodedEmailUsesItsOwnQuery() throws Exception {
+        var redis=connect(6);
+        var directory=new LogtoDirectory(endpoint,"https://dummy.example/api","fixture",secret,
+            new LogtoDirectory.CloudPolicy(redis,new SharedLoginState(redis,encryptionKey),12,80,750,true));
+        var longEmail=LogtoAccountRouter.Locator.of("email","例".repeat(100)+"@example.test");
+
+        assertEquals(List.of(EMPTY,EMPTY),parallelLookups(directory,true,CONTACT,longEmail));
+        assertEquals(2,directoryReads.get());
+        assertTrue(directoryQueries.stream().anyMatch(query -> query.contains("%E4%BE%8B")&&!query.contains("joint=or")));
+        assertTrue(directoryQueries.stream().anyMatch(query -> query.contains("search.primaryEmail=someone%40example.test")
+            &&query.contains("joint=or")&&!query.contains("%E4%BE%8B")));
+    }
+
     private static List<LogtoAccountRouter.Lookup> parallelLookups(LogtoDirectory directory,boolean startingCode,
             LogtoAccountRouter.Locator... contacts) throws Exception {
         var ready=new CountDownLatch(contacts.length);

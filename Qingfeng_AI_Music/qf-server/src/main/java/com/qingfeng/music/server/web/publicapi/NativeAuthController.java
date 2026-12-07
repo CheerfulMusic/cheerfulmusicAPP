@@ -155,8 +155,7 @@ public class NativeAuthController {
         }
         if("migration".equals(purpose)&&canary!=null)throw invalid();
         var routing=routingFor(channel,value);
-        if(routing==null)rate(request,value,true);
-        else rateDirectoryProbe(request);
+        rateRoutedCodeRequest(request,value,true,routing);
         var route=resolve(routing,channel,value,purpose,creator);
         var client=client(routing,route);var caps=client.capabilities();
         if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();
@@ -175,9 +174,11 @@ public class NativeAuthController {
     }
 
     @PostMapping("/register") public ResponseEntity<Map<String,Object>> register(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
-        String value=email(input.email);password(input.password,true);code(input.code);rate(request,value,false);
-        return withFlow(request,false,routingFor("email",value),slot -> {
-            Pending pending=pending(request,slot,"email",value,"register");var client=client(slot.router,pending.route);
+        String value=email(input.email);password(input.password,true);code(input.code);
+        var routing=routingFor("email",value);
+        rateRoutedCodeRequest(request,value,false,routing);
+        return withFlow(request,false,routing,slot -> {
+            Pending pending=verificationPending(request,slot,"email",value,"register");var client=client(slot.router,pending.route);
             try{
                 if (!pending.codeVerified) {
                     client.verifyCode(pending.flow,"email",value,pending.verification,input.code);
@@ -262,9 +263,11 @@ public class NativeAuthController {
 
     private ResponseEntity<Map<String,Object>> finishCode(String channel,String value,String code,String purpose,
                                                            HttpServletRequest request,HttpServletResponse response){
-        code(code);rate(request,value,false);
-        return withFlow(request,false,routingFor(channel,value),slot -> {
-            Pending pending=pending(request,slot,channel,value,purpose);var client=client(slot.router,pending.route);
+        code(code);
+        var routing=routingFor(channel,value);
+        rateRoutedCodeRequest(request,value,false,routing);
+        return withFlow(request,false,routing,slot -> {
+            Pending pending=verificationPending(request,slot,channel,value,purpose);var client=client(slot.router,pending.route);
             try{
                 if(!pending.codeVerified){
                     client.verifyCode(pending.flow,channel,value,pending.verification,code);
@@ -306,6 +309,14 @@ public class NativeAuthController {
         if(p==null||(p.route==null)!=(slot.router==null)||System.currentTimeMillis()-p.started>600000||!p.creator.equals(creator)||!p.tokenHash.equals(hash(CreatorSessionFilter.token(request)))
             ||!p.channel.equals(channel)||!p.value.equals(value)||!p.purpose.equals(purpose)||p.attempts++>=5){slot.pending=null;throw expired();}
         return p;
+    }
+    private Pending verificationPending(HttpServletRequest request,Slot slot,String channel,String value,String purpose){
+        var pending=pending(request,slot,channel,value,purpose);
+        if(slot.router!=null&&!pending.codeVerified){
+            try { rate(request,value,false); }
+            catch(Failure limited) { pending.attempts--; throw limited; }
+        }
+        return pending;
     }
     private <T> T withFlow(HttpServletRequest request,boolean create,LogtoAccountRouter routing,java.util.function.Function<Slot,T> operation){
         Slot slot=new Slot(routing);
@@ -404,8 +415,12 @@ public class NativeAuthController {
         try { rateLimiter.acquire(request.getRemoteAddr(),identifier,sending); }
         catch (NativeLoginRateLimiter.Limited limit) { throw limited(limit.retryAfter()); }
     }
-    private void rateDirectoryProbe(HttpServletRequest request){
-        try { rateLimiter.acquireDirectoryProbe(request.getRemoteAddr()); }
+    private void rateRoutedCodeRequest(HttpServletRequest request,String value,boolean sending,LogtoAccountRouter routing){
+        if(routing==null){
+            rate(request,value,sending);
+            return;
+        }
+        try { rateLimiter.acquireRoutedCodeRequest(request.getRemoteAddr(),sending); }
         catch (NativeLoginRateLimiter.Limited limit) { throw limited(limit.retryAfter()); }
     }
     private static String email(String value){if(value==null||value.length()>254||!EMAIL.matcher(value.trim()).matches())throw invalid();return value.trim();}

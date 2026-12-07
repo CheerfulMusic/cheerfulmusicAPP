@@ -31,6 +31,8 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
         .followRedirects(HttpClient.Redirect.NEVER).build();
     private static final int PAGE_SIZE = 20;
     private static final int EMAIL_BATCH_LIMIT = 8;
+    // Keep even a full batch below 6 KiB after percent-encoding and adding query fields.
+    private static final int EMAIL_BATCH_ENCODED_VALUE_LIMIT = 700;
     private static final long EMAIL_BATCH_WINDOW_MS = 125;
     private static final long EMAIL_BATCH_WAIT_MS = 8_000;
     private static final LogtoAccountRouter.Lookup UNKNOWN = LogtoAccountRouter.Lookup.unknown();
@@ -106,10 +108,12 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
 
     @Override
     public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator key,boolean startingCode) {
-        if(emailBatches!=null&&"email".equals(key.channel()))return lookupEmailBatch(key,startingCode);
-        String field = key.channel().equals("phone") ? "primaryPhone" : "primaryEmail";
-        String value = key.channel().equals("phone") ? key.value().substring(1) : key.value();
-        return users("search."+field+"="+encode(value)+"&mode."+field+"=exact&isCaseSensitive=false",row->{
+        boolean phone=key.channel().equals("phone");
+        String field=phone?"primaryPhone":"primaryEmail";
+        String value=encode(phone?key.value().substring(1):key.value());
+        if(emailBatches!=null&&"email".equals(key.channel())&&value.length()<=EMAIL_BATCH_ENCODED_VALUE_LIMIT)
+            return lookupEmailBatch(key,startingCode);
+        return users("search."+field+"="+value+"&mode."+field+"=exact&isCaseSensitive=false",row->{
             var contact=row.path(field);
             return contact.isString()&&LogtoAccountRouter.Locator.of(key.channel(),contact.asText()).equals(key);
         },startingCode);

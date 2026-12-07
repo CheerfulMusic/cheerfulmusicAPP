@@ -47,9 +47,10 @@ public final class NativeLoginRateLimiter {
         reserve(rules);
     }
 
-    /** Bound directory work independently of the quota for sending an actual code. */
-    public void acquireDirectoryProbe(String ip) {
-        reserve(List.of(new Rule("directory-probe-ip:" + hash(ip), policy.sendIpPerMinute(), 60_000)));
+    /** Bound routed requests independently of actual code delivery and verification attempts. */
+    public void acquireRoutedCodeRequest(String ip,boolean sending) {
+        String key = (sending ? "directory-probe-ip:" : "directory-resume-ip:") + hash(ip);
+        reserve(List.of(new Rule(key, sending ? policy.sendIpPerMinute() : policy.verifyIpPerMinute(), 60_000)));
     }
 
     private void reserve(List<Rule> rules) {

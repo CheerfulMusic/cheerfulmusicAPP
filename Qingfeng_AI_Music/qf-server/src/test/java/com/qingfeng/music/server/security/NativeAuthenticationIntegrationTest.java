@@ -561,7 +561,7 @@ class NativeAuthenticationIntegrationTest {
         int sent=SENT.get();
         busyVenueContact=address;
         try {
-            for(int i=0;i<5;i++){
+            for(int i=0;i<15;i++){
                 var response=capacitySend(client,browser,"POST","/api/public/auth/native/email/sign-in",
                     Map.of("email",address,"code","123456"),null);
                 venueHttp("defer verified registration while the directory is busy",response,429);

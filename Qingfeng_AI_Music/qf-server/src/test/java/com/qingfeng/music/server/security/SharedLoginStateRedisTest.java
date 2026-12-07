@@ -115,9 +115,9 @@ class SharedLoginStateRedisTest {
         var b=NativeLoginRateLimiter.shared(policy,connect());
         String ip=UUID.randomUUID().toString(),recipient=UUID.randomUUID()+"@example.org";
 
-        a.acquireDirectoryProbe(ip);
-        b.acquireDirectoryProbe(ip);
-        assertThrows(NativeLoginRateLimiter.Limited.class,()->b.acquireDirectoryProbe(ip));
+        a.acquireRoutedCodeRequest(ip,true);
+        b.acquireRoutedCodeRequest(ip,true);
+        assertThrows(NativeLoginRateLimiter.Limited.class,()->b.acquireRoutedCodeRequest(ip,true));
         b.acquire(ip,recipient,true);
         assertThrows(NativeLoginRateLimiter.Limited.class,()->a.acquire(ip,recipient,true));
     }
