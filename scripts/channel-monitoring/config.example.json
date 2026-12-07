@@ -1,0 +1,571 @@
+{
+  "collectors": {
+    "kie-primary": {
+      "adapter": "kie",
+      "keyEnv": "QF_MONITOR_KIE_PRIMARY_KEY"
+    },
+    "kie-primary-occupied": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "max(qingfeng_generation_kie_account_occupied{account=\"kie-suno\"})"
+    },
+    "kie-b": {
+      "adapter": "kie",
+      "keyEnv": "QF_MONITOR_KIE_B_KEY"
+    },
+    "kie-b-occupied": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "max(qingfeng_generation_kie_account_occupied{account=\"kie-suno:b\"})"
+    },
+    "kie-c": {
+      "adapter": "kie",
+      "keyEnv": "QF_MONITOR_KIE_C_KEY"
+    },
+    "kie-c-occupied": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "max(qingfeng_generation_kie_account_occupied{account=\"kie-suno:c\"})"
+    },
+    "google-login-http_attempts_5m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(increase(qingfeng_api_completed_total{route=\"/api/public/auth/google/start\"}[5m]))"
+    },
+    "google-login-http_429_5m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(increase(qingfeng_api_completed_total{route=\"/api/public/auth/google/start\",status=\"429\"}[5m]))"
+    },
+    "logto-http_attempts_5m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(increase(qingfeng_api_completed_total{route=\"/api/public/auth/logto/start\"}[5m]))"
+    },
+    "logto-http_429_5m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(increase(qingfeng_api_completed_total{route=\"/api/public/auth/logto/start\",status=\"429\"}[5m]))"
+    },
+    "native-login-http_attempts_5m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(increase(qingfeng_api_completed_total{route=\"/api/public/auth/native/code\"}[5m]))"
+    },
+    "native-login-http_429_5m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(increase(qingfeng_api_completed_total{route=\"/api/public/auth/native/code\",status=\"429\"}[5m]))"
+    },
+    "gpt-limits": {
+      "adapter": "openai_limits",
+      "keyEnv": "QF_MONITOR_OPENAI_ADMIN_KEY",
+      "project": "proj_REPLACE",
+      "model": "gpt-6.2-sol"
+    },
+    "gpt-costs": {
+      "adapter": "openai_costs",
+      "keyEnv": "QF_MONITOR_OPENAI_ADMIN_KEY",
+      "project": "proj_REPLACE"
+    },
+    "gpt-app_provider_calls_1m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(max by (stage,outcome) (qingfeng_summit_provider_calls_last_minute{provider=\"openai\"}))"
+    },
+    "dola-app_provider_calls_1m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(max by (stage,outcome) (qingfeng_summit_provider_calls_last_minute{provider=\"byteplus\"}))"
+    },
+    "gemini-app_provider_calls_1m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(max by (stage,outcome) (qingfeng_summit_provider_calls_last_minute{provider=\"gemini\"}))"
+    },
+    "ark-app_provider_calls_1m": {
+      "adapter": "prometheus",
+      "origin": "http://127.0.0.1:9090",
+      "query": "sum(max by (stage,outcome) (qingfeng_summit_provider_calls_last_minute{provider=\"ark\"}))"
+    },
+    "email-directmail": {
+      "adapter": "direct_mail",
+      "region": "cn-hangzhou",
+      "idEnv": "QF_MONITOR_DM_ACCESS_ID",
+      "secretEnv": "QF_MONITOR_DM_ACCESS_SECRET"
+    },
+    "stripe": {
+      "adapter": "stripe",
+      "keyEnv": "QF_MONITOR_STRIPE_READ_KEY",
+      "currency": "usd"
+    },
+    "paypal": {
+      "adapter": "paypal",
+      "idEnv": "QF_MONITOR_PAYPAL_CLIENT_ID",
+      "secretEnv": "QF_MONITOR_PAYPAL_CLIENT_SECRET",
+      "currency": "USD"
+    },
+    "airwallex": {
+      "adapter": "airwallex",
+      "idEnv": "QF_MONITOR_AIRWALLEX_CLIENT_ID",
+      "keyEnv": "QF_MONITOR_AIRWALLEX_READ_KEY",
+      "currency": "USD"
+    },
+    "sms-domestic": {
+      "adapter": "aliyun_sms",
+      "scope": "domestic",
+      "idEnv": "QF_MONITOR_SMS_ACCESS_ID",
+      "secretEnv": "QF_MONITOR_SMS_ACCESS_SECRET"
+    },
+    "sms-international": {
+      "adapter": "aliyun_sms",
+      "scope": "international",
+      "idEnv": "QF_MONITOR_SMS_ACCESS_ID",
+      "secretEnv": "QF_MONITOR_SMS_ACCESS_SECRET"
+    },
+    "gpt-usage": {
+      "adapter": "openai_usage",
+      "keyEnv": "QF_MONITOR_OPENAI_ADMIN_KEY",
+      "project": "proj_REPLACE"
+    }
+  },
+  "metrics": [
+    {
+      "channel": "kie-primary",
+      "metric": "credit_balance",
+      "unit": "credits",
+      "collector": "kie-primary"
+    },
+    {
+      "channel": "kie-primary",
+      "metric": "concurrency_limit",
+      "unit": "tasks",
+      "value": null
+    },
+    {
+      "channel": "kie-primary",
+      "metric": "create_limit_10s",
+      "unit": "requests",
+      "value": null
+    },
+    {
+      "channel": "kie-primary",
+      "metric": "query_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "kie-primary",
+      "metric": "occupied",
+      "unit": "tasks",
+      "collector": "kie-primary-occupied",
+      "field": "value"
+    },
+    {
+      "channel": "kie-b",
+      "metric": "credit_balance",
+      "unit": "credits",
+      "collector": "kie-b"
+    },
+    {
+      "channel": "kie-b",
+      "metric": "concurrency_limit",
+      "unit": "tasks",
+      "value": null
+    },
+    {
+      "channel": "kie-b",
+      "metric": "create_limit_10s",
+      "unit": "requests",
+      "value": null
+    },
+    {
+      "channel": "kie-b",
+      "metric": "query_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "kie-b",
+      "metric": "occupied",
+      "unit": "tasks",
+      "collector": "kie-b-occupied",
+      "field": "value"
+    },
+    {
+      "channel": "kie-c",
+      "metric": "credit_balance",
+      "unit": "credits",
+      "collector": "kie-c"
+    },
+    {
+      "channel": "kie-c",
+      "metric": "concurrency_limit",
+      "unit": "tasks",
+      "value": null
+    },
+    {
+      "channel": "kie-c",
+      "metric": "create_limit_10s",
+      "unit": "requests",
+      "value": null
+    },
+    {
+      "channel": "kie-c",
+      "metric": "query_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "kie-c",
+      "metric": "occupied",
+      "unit": "tasks",
+      "collector": "kie-c-occupied",
+      "field": "value"
+    },
+    {
+      "channel": "google-login",
+      "metric": "http_attempts_5m",
+      "unit": "requests",
+      "collector": "google-login-http_attempts_5m",
+      "field": "value"
+    },
+    {
+      "channel": "google-login",
+      "metric": "http_429_5m",
+      "unit": "requests",
+      "collector": "google-login-http_429_5m",
+      "field": "value"
+    },
+    {
+      "channel": "logto",
+      "metric": "http_attempts_5m",
+      "unit": "requests",
+      "collector": "logto-http_attempts_5m",
+      "field": "value"
+    },
+    {
+      "channel": "logto",
+      "metric": "http_429_5m",
+      "unit": "requests",
+      "collector": "logto-http_429_5m",
+      "field": "value"
+    },
+    {
+      "channel": "native-login",
+      "metric": "http_attempts_5m",
+      "unit": "requests",
+      "collector": "native-login-http_attempts_5m",
+      "field": "value"
+    },
+    {
+      "channel": "native-login",
+      "metric": "http_429_5m",
+      "unit": "requests",
+      "collector": "native-login-http_429_5m",
+      "field": "value"
+    },
+    {
+      "channel": "logto",
+      "metric": "tenant_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "logto",
+      "metric": "tenant_burst",
+      "unit": "requests",
+      "value": null
+    },
+    {
+      "channel": "gpt",
+      "metric": "app_provider_calls_1m",
+      "unit": "requests",
+      "collector": "gpt-app_provider_calls_1m",
+      "field": "value"
+    },
+    {
+      "channel": "gpt",
+      "metric": "rpm",
+      "unit": "requests_per_minute",
+      "collector": "gpt-limits"
+    },
+    {
+      "channel": "gpt",
+      "metric": "tpm",
+      "unit": "tokens_per_minute",
+      "collector": "gpt-limits"
+    },
+    {
+      "channel": "dola",
+      "metric": "app_provider_calls_1m",
+      "unit": "requests",
+      "collector": "dola-app_provider_calls_1m",
+      "field": "value"
+    },
+    {
+      "channel": "dola",
+      "metric": "rpm",
+      "unit": "requests_per_minute",
+      "value": null
+    },
+    {
+      "channel": "dola",
+      "metric": "tpm",
+      "unit": "tokens_per_minute",
+      "value": null
+    },
+    {
+      "channel": "gemini",
+      "metric": "app_provider_calls_1m",
+      "unit": "requests",
+      "collector": "gemini-app_provider_calls_1m",
+      "field": "value"
+    },
+    {
+      "channel": "gemini",
+      "metric": "rpm",
+      "unit": "requests_per_minute",
+      "value": null
+    },
+    {
+      "channel": "gemini",
+      "metric": "tpm",
+      "unit": "tokens_per_minute",
+      "value": null
+    },
+    {
+      "channel": "ark",
+      "metric": "app_provider_calls_1m",
+      "unit": "requests",
+      "collector": "ark-app_provider_calls_1m",
+      "field": "value"
+    },
+    {
+      "channel": "ark",
+      "metric": "rpm",
+      "unit": "requests_per_minute",
+      "value": null
+    },
+    {
+      "channel": "ark",
+      "metric": "tpm",
+      "unit": "tokens_per_minute",
+      "value": null
+    },
+    {
+      "channel": "gpt",
+      "metric": "cost_today_utc",
+      "unit": "usd",
+      "collector": "gpt-costs"
+    },
+    {
+      "channel": "email",
+      "metric": "daily_quota",
+      "unit": "messages",
+      "collector": "email-directmail"
+    },
+    {
+      "channel": "email",
+      "metric": "monthly_quota",
+      "unit": "messages",
+      "collector": "email-directmail"
+    },
+    {
+      "channel": "email",
+      "metric": "send_limit_rps",
+      "unit": "messages_per_second",
+      "value": null
+    },
+    {
+      "channel": "sms-cn",
+      "metric": "daily_limit",
+      "unit": "messages",
+      "value": null
+    },
+    {
+      "channel": "sms-cn",
+      "metric": "send_limit_rps",
+      "unit": "messages_per_second",
+      "value": null
+    },
+    {
+      "channel": "sms-cn",
+      "metric": "package_remaining",
+      "unit": "messages",
+      "value": null
+    },
+    {
+      "channel": "sms-gb",
+      "metric": "daily_limit",
+      "unit": "messages",
+      "value": null
+    },
+    {
+      "channel": "sms-gb",
+      "metric": "send_limit_rps",
+      "unit": "messages_per_second",
+      "value": null
+    },
+    {
+      "channel": "sms-gb",
+      "metric": "package_remaining",
+      "unit": "messages",
+      "value": null
+    },
+    {
+      "channel": "stripe",
+      "metric": "available_minor",
+      "unit": "usd_cents",
+      "collector": "stripe"
+    },
+    {
+      "channel": "paypal",
+      "metric": "available",
+      "unit": "usd",
+      "collector": "paypal"
+    },
+    {
+      "channel": "airwallex",
+      "metric": "available",
+      "unit": "usd",
+      "collector": "airwallex"
+    },
+    {
+      "channel": "stripe",
+      "metric": "api_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "paypal",
+      "metric": "api_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "airwallex",
+      "metric": "api_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "qwen",
+      "metric": "tpm",
+      "unit": "tokens_per_minute",
+      "value": null
+    },
+    {
+      "channel": "aliyun-review",
+      "metric": "request_limit_rps",
+      "unit": "requests_per_second",
+      "value": null
+    },
+    {
+      "channel": "oss",
+      "metric": "traffic_remaining",
+      "unit": "bytes",
+      "value": null
+    },
+    {
+      "channel": "cdn",
+      "metric": "traffic_remaining",
+      "unit": "bytes",
+      "value": null
+    },
+    {
+      "channel": "esa",
+      "metric": "traffic_remaining",
+      "unit": "bytes",
+      "value": null
+    },
+    {
+      "channel": "youtube",
+      "metric": "daily_upload_quota",
+      "unit": "uploads",
+      "value": null
+    },
+    {
+      "channel": "wechat",
+      "metric": "daily_api_quota",
+      "unit": "requests",
+      "value": null
+    },
+    {
+      "channel": "redis",
+      "metric": "memory_limit",
+      "unit": "bytes",
+      "value": null
+    },
+    {
+      "channel": "mysql",
+      "metric": "connection_limit",
+      "unit": "connections",
+      "value": null
+    },
+    {
+      "channel": "alb",
+      "metric": "connection_limit",
+      "unit": "connections",
+      "value": null
+    },
+    {
+      "channel": "rabbitmq",
+      "metric": "connection_limit",
+      "unit": "connections",
+      "value": null
+    },
+    {
+      "channel": "qdrant",
+      "metric": "storage_limit",
+      "unit": "bytes",
+      "value": null
+    },
+    {
+      "channel": "sms-cn",
+      "metric": "billed_yesterday_cn",
+      "unit": "messages",
+      "collector": "sms-domestic",
+      "maxAgeSeconds": 86400
+    },
+    {
+      "channel": "sms-cn",
+      "metric": "delivered_yesterday_cn",
+      "unit": "messages",
+      "collector": "sms-domestic",
+      "maxAgeSeconds": 86400
+    },
+    {
+      "channel": "sms-international",
+      "metric": "billed_yesterday_cn",
+      "unit": "messages",
+      "collector": "sms-international",
+      "maxAgeSeconds": 86400
+    },
+    {
+      "channel": "sms-international",
+      "metric": "delivered_yesterday_cn",
+      "unit": "messages",
+      "collector": "sms-international",
+      "maxAgeSeconds": 86400
+    },
+    {
+      "channel": "gpt",
+      "metric": "input_tokens_today_utc",
+      "unit": "tokens",
+      "collector": "gpt-usage"
+    },
+    {
+      "channel": "gpt",
+      "metric": "output_tokens_today_utc",
+      "unit": "tokens",
+      "collector": "gpt-usage"
+    },
+    {
+      "channel": "gpt",
+      "metric": "num_model_requests_today_utc",
+      "unit": "requests",
+      "collector": "gpt-usage"
+    }
+  ]
+}
