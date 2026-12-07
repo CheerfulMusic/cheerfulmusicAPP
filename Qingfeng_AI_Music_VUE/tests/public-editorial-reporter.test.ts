@@ -29,7 +29,7 @@ it.each([
   await report!()
   expect(requestEditorialPage).toHaveBeenCalledWith(surface,true)
   expect(readInviteStatus).not.toHaveBeenCalled()
-  expect(send).toHaveBeenCalledWith({kind:'qingfeng-editorial-verification',token,key,status:'loaded',version:3,count:0,enabled:true},replyTo)
+  expect(send).toHaveBeenCalledWith({kind:'qingfeng-editorial-verification',token,key,status:'loaded',version:3,count:0,enabled:true,images:{checked:0,failed:0}},replyTo)
 })
 
 it('reports fallback for a column that has never been formally published',async()=>{
@@ -37,6 +37,22 @@ it('reports fallback for a column that has never been formally published',async(
   vi.mocked(requestEditorialPage).mockResolvedValue({})
   await editorialPublicationReporter('home')!()
   expect(send).toHaveBeenCalledWith(expect.objectContaining({status:'fallback'}),replyTo)
+})
+
+it('reports failed image loading even when the public version has loaded successfully', async () => {
+  const send = channel('discover.featured')
+  let fail!: () => void
+  vi.stubGlobal('Image', class { complete = false; naturalWidth = 0; src = ''; onload = null
+    set onerror(value: (() => void) | null) { if (value) fail = value }
+    removeAttribute() {}
+  })
+  vi.mocked(requestEditorialPage).mockResolvedValue({ 'discover.featured': { enabled: true, version: 3, tracks: [
+    { ref: { source: 'SAMPLE', id: 'song', version: 0 }, title: 'Song', artist: '', audio: '/a.mp3', cover: '/broken.jpg' },
+  ] } })
+  const checked = editorialPublicationReporter('discover')!()
+  await vi.waitFor(() => expect(fail).toBeTypeOf('function'))
+  fail(); await checked
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ status: 'loaded', version: 3, images: { checked: 1, failed: 1 } }), replyTo)
 })
 
 it('keeps unrelated invited columns out of the public verification flow',()=>{

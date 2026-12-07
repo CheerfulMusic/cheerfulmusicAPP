@@ -3205,4 +3205,5 @@ export const english: Record<string, string> = {
   '证书保存失败，请重试。': 'Could not save your certificate. Please try again.',
   '将自动填写歌曲信息，上传为私密视频后打开 YouTube Studio 编辑页。': 'Song details will be filled in automatically. The video will be uploaded privately, then opened in YouTube Studio for editing.',
   '请先选择儿童受众设置，之后将继续上传。': 'Choose whether this video is made for kids to continue uploading.',
+  '推荐内容暂未更新，正在保留上次内容。': 'Recommendations could not be refreshed. Showing the last available content.',
 }

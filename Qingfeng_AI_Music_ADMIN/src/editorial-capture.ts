@@ -32,14 +32,18 @@ export function verifyEditorialPublication(key: string, audience: EditorialAudie
           || value.token !== token || value.key !== key) return
       if (value.status === 'loaded' && Number.isSafeInteger(value.version) && value.version > 0
           && Number.isSafeInteger(value.count) && value.count >= 0 && typeof value.enabled === 'boolean') {
-        finish({ status: 'loaded', version: value.version, enabled: value.enabled, count: value.count })
+        const images = value.images
+        const checked = images && Number.isSafeInteger(images.checked) && images.checked >= 0 && images.checked <= 192
+          && Number.isSafeInteger(images.failed) && images.failed >= 0 && images.failed <= images.checked
+          ? { checked: images.checked, failed: images.failed } : undefined
+        finish({ status: 'loaded', version: value.version, enabled: value.enabled, count: value.count, images: checked })
       } else if (['fallback', 'invite-required', 'unavailable'].includes(value.status)) {
         finish({ status: value.status })
       } else {
         finish({ status: 'unavailable' })
       }
     }
-    const deadline = Date.now() + 20_000
+    const deadline = Date.now() + 35_000
     const timer = window.setInterval(() => {
       if (popup.closed) finish(undefined, '前台窗口已关闭，请重试。')
       else if (Date.now() >= deadline) finish(undefined, '前台未回复，请检查前台地址及当前前台版本。')

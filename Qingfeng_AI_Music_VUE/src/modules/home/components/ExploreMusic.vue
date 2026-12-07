@@ -5,6 +5,7 @@ import {previewFilters} from '../model/tracks'
 import {usePreviewPlaylists,filterPlaylists} from '../model/playlists'
 import {hotFailure,hotLoginHint,loadHotSongs,loadMyReactions,signedIn,sortByHeat} from '../model/hot-songs'
 import { loadEditorialPage, type EditorialPage } from '../../../shared/http/editorial'
+import { useEditorialReturnRefresh } from '../../../shared/http/editorial-refresh'
 import { editorialPreviewTrack } from '../model/editorial-tracks'
 import { loadHouseRecommendations } from '../model/published-recommendations'
 import { discoverInspirationPlaylists, inspirationGenres } from '../model/inspiration-genres'
@@ -23,6 +24,17 @@ const featuredPlaylistOrder = new Map([
 const playlistsExpanded = ref(false)
 const placements=ref<EditorialPage>({})
 const discoverPlacements=ref<EditorialPage>({})
+const editorialStale=ref(false)
+let placementRequest=0
+async function refreshPlacements() {
+  const request=++placementRequest
+  let failed=false
+  const failure=()=>{failed=true}
+  const [discover,home]=await Promise.all([loadEditorialPage('discover',true,failure),loadEditorialPage('home',false,failure)])
+  if(request===placementRequest){placements.value=home;discoverPlacements.value=discover;editorialStale.value=failed}
+  return home
+}
+useEditorialReturnRefresh(refreshPlacements)
 const discoverShelves=ref<DiscoverShelves>()
 const playlists=computed(() => originalPlaylists.value.flatMap(playlist => {
   const slot = placements.value['home.trending.' + playlist.id]
@@ -66,12 +78,10 @@ async function choose(id:string){filter.value=id;more.value=false;playlistsExpan
 onMounted(async()=>{
   const report=editorialPublicationReporter('home')
   if(report){await report();return}
-  void loadEditorialPage('discover', true).then(value=>{discoverPlacements.value=value})
   void getDiscoverShelves().then(value=>{discoverShelves.value=value}).catch(()=>{})
   const capture = editorialCapture('home')
-  const [available, , houseReady] = await Promise.all([loadEditorialPage('home'), loadHotSongs(),
+  const [available, , houseReady] = await Promise.all([refreshPlacements(), loadHotSongs(),
     capture?.key === 'home.trending.electronic' ? loadHouseRecommendations() : Promise.resolve(true)])
-  placements.value = available
   freezeRanking()
   if (capture) {
     const source = rankedPlaylists.value.find(playlist => capture.key === 'home.trending.' + playlist.id)
@@ -83,6 +93,7 @@ onMounted(async()=>{
 watch(()=>signedIn(),()=>{void loadMyReactions()})
 </script>
 <template><section id="inspiration" class="p-width explore-music playlist-explore">
+  <p v-if="editorialStale" role="status">{{t('推荐内容暂未更新，正在保留上次内容。')}} <button type="button" @click="refreshPlacements">{{t('重试')}}</button></p>
   <header class="explore-heading">
     <div>
       <h2>{{ locale === 'en' ? englishHeading : '创作灵感' }}</h2>
