@@ -461,9 +461,14 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
     }
 
     public Map<String,Object> webhook(String signature,byte[] rawBody) {
+        return webhook(signature,rawBody,()->{});
+    }
+
+    public Map<String,Object> webhook(String signature,byte[] rawBody,Runnable verifiedAdmission) {
         // Authenticate the raw body before interpreting any pointer. Invalid supported input
         // stays a client error even when the durable settlement schema is unavailable.
         JsonNode event=gateway.verifyWebhook(rawBody,signature);
+        verifiedAdmission.run();
         String type=text(event.path("type"));
         JsonNode object=event.path("data").path("object");
         String resource=text(object.path("id"));

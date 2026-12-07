@@ -189,10 +189,18 @@ class LoginRedisIsolationConfigurationTest {
             assertEquals(503, existing.getStatus());
             assertEquals("no-store", existing.getHeader("Cache-Control"));
             assertTrue(existing.getContentAsString().contains("RATE_LIMIT_UNAVAILABLE"));
-            var callback = mvc.perform(post(WEBHOOK).servletPath(WEBHOOK).header("Stripe-Signature", "fixture")
-                    .contentType("application/json").content("{}")).andReturn().getResponse();
-            assertEquals(503, callback.getStatus());
-            verify(context.getBean(StripeCheckoutGateway.class), never()).verifyWebhook(any(), any());
+            byte[] body = "{\"id\":\"evt_HAFixture123\",\"object\":\"event\",\"type\":\"charge.refunded\",\"livemode\":false,\"data\":{\"object\":{\"id\":\"ch_HAFixture123\"}}}".getBytes(StandardCharsets.UTF_8);
+            var invalid = mvc.perform(post(WEBHOOK).servletPath(WEBHOOK).header("Stripe-Signature", "fixture")
+                    .contentType("application/json").content(body)).andReturn().getResponse();
+            assertEquals(401, invalid.getStatus(), "Invalid callbacks are rejected before Redis admission");
+            String signed = signature(body);
+            var verified = mvc.perform(post(WEBHOOK).servletPath(WEBHOOK).header("Stripe-Signature", signed)
+                    .contentType("application/json").content(body)).andReturn().getResponse();
+            assertEquals(503, verified.getStatus());
+            assertEquals("30", verified.getHeader("Retry-After"));
+            assertEquals("no-store", verified.getHeader("Cache-Control"));
+            assertEquals("Payment callback admission unavailable", verified.getErrorMessage());
+            verify(context.getBean(StripeCheckoutGateway.class)).verifyWebhook(body, signed);
         }
     }
 }

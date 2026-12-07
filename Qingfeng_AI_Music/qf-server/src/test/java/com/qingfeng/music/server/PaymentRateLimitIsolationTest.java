@@ -17,20 +17,35 @@ class PaymentRateLimitIsolationTest {
         return response.getStatus();
     }
 
-    @Test void paymentIngressIsBoundedIndependentlyByProviderAndSource() throws Exception {
+    @Test void locallyVerifiedChannelsSpendQuotaOnlyAfterVerification() throws Exception {
         var filter = new ApiRateLimitFilter(Clock.systemUTC(), null, 1);
         String stripe = "/api/public/stripe/webhook";
-        String paypal = "/api/public/paypal/webhook";
         String airwallex = "/api/public/payments/airwallex/webhook";
         assertEquals(204, admit(filter, stripe, "192.0.2.10"));
-        assertEquals(429, admit(filter, stripe, "192.0.2.10"));
-        assertEquals(204, admit(filter, stripe, "192.0.2.11"));
+        assertEquals(204, admit(filter, airwallex, "192.0.2.10"));
+        assertEquals(204, admitVerified(filter, stripe));
+        assertEquals(429, assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> admitVerified(filter, stripe)).getStatusCode().value());
+        assertEquals(204, admitVerified(filter, airwallex));
+    }
+
+    private static int admitVerified(ApiRateLimitFilter filter, String path) throws Exception {
+        var request = new MockHttpServletRequest("POST", path);
+        request.setRemoteAddr("192.0.2.10");
+        var response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (q, s) -> {
+            ApiRateLimitFilter.admitVerifiedWebhook((jakarta.servlet.http.HttpServletRequest) q);
+            ((jakarta.servlet.http.HttpServletResponse) s).setStatus(204);
+        });
+        return response.getStatus();
+    }
+
+    @Test void paypalLimitsUnverifiedRemoteCallsBySource() throws Exception {
+        var filter = new ApiRateLimitFilter(Clock.systemUTC(), null, 1);
+        String paypal = "/api/public/paypal/webhook";
         assertEquals(204, admit(filter, paypal, "192.0.2.10"));
         assertEquals(429, admit(filter, paypal, "192.0.2.10"));
         assertEquals(204, admit(filter, paypal, "192.0.2.11"));
-        assertEquals(204, admit(filter, airwallex, "192.0.2.10"));
-        assertEquals(429, admit(filter, airwallex, "192.0.2.10"));
-        assertEquals(204, admit(filter, airwallex, "192.0.2.11"));
     }
 
     @Test void ordinaryWritesDoNotUseThePaymentBucket() throws Exception {

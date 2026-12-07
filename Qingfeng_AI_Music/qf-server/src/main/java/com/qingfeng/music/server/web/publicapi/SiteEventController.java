@@ -2,6 +2,7 @@ package com.qingfeng.music.server.web.publicapi;
 
 import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.infrastructure.geo.GeoIpResolver;
+import com.qingfeng.music.server.analytics.AnalyticsDataErasureService;
 import com.qingfeng.music.server.security.CreatorSessionFilter;
 import com.qingfeng.music.server.web.util.ClientIp;
 import jakarta.servlet.http.HttpServletRequest;
@@ -186,7 +187,8 @@ public class SiteEventController {
 
     private static String cleanId(String raw) {
         if (raw == null) return "";
-        return raw.length() <= 64 && raw.matches("[A-Za-z0-9_-]{1,64}") ? raw : "";
+        return raw.length() <= 64 && !AnalyticsDataErasureService.ANONYMIZED.equalsIgnoreCase(raw)
+                && raw.matches("[A-Za-z0-9_-]{1,64}") ? raw : "";
     }
 
     static String payloadJson(Map<String, ?> payload) {

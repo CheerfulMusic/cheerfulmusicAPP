@@ -14,6 +14,7 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
     private static final int MAX_LOCAL_BUCKETS = 32_768;
     private final Map<String,Integer> buckets=new HashMap<>();
     private long localWindow=Long.MIN_VALUE;
+    private static final String VERIFIED_WEBHOOK_GATE = ApiRateLimitFilter.class.getName() + ".verifiedWebhook";
     private final Clock clock;
     private final SharedGate shared;
     private final int webhookLimit;
@@ -53,19 +54,54 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
         buckets.put(key, used + 1);
         return true;
     }
+    public static void admitVerifiedWebhook(HttpServletRequest request) {
+        if (request.getAttribute(VERIFIED_WEBHOOK_GATE) instanceof Runnable gate) gate.run();
+    }
+
+    private void checkVerifiedWebhook(String path, HttpServletResponse response) {
+        boolean admitted;
+        try {
+            admitted = allow("verified-payment-webhook:" + path, webhookLimit);
+        } catch (RuntimeException unavailable) {
+            response.setHeader("Retry-After", "30");
+            response.setHeader("Cache-Control", "no-store");
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "Payment callback admission unavailable");
+        }
+        if (!admitted) {
+            response.setHeader("Retry-After", "60");
+            response.setHeader("Cache-Control", "no-store");
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "Payment callback rate limit");
+        }
+    }
+
     protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain)throws ServletException,IOException{
         String path=request.getRequestURI();
         if(!path.startsWith("/api/")||path.equals("/api/public/system/info")||path.equals("/api/public/csrf")){chain.doFilter(request,response);return;}
         boolean write=!Set.of("GET","HEAD","OPTIONS").contains(request.getMethod());
         boolean analytics="POST".equals(request.getMethod())&&path.equals("/api/public/events");
         boolean webhook="POST".equals(request.getMethod())&&Set.of("/api/public/payments/airwallex/webhook","/api/public/paypal/webhook","/api/public/stripe/webhook").contains(path);
+        if (webhook) {
+            long maxBody = path.equals("/api/public/paypal/webhook") ? 262_144 : 1_000_000;
+            if (request.getContentLengthLong() > maxBody) {
+                response.setStatus(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE);
+                return;
+            }
+            request.setAttribute(VERIFIED_WEBHOOK_GATE, (Runnable) () -> checkVerifiedWebhook(path,response));
+            // Stripe and Airwallex verify the request locally before spending any admission quota.
+            if (!path.equals("/api/public/paypal/webhook")) {
+                chain.doFilter(request,response);
+                return;
+            }
+        }
         boolean coverNotice = "POST".equals(request.getMethod())
             && path.startsWith(com.qingfeng.music.server.ai.CoverCapacityCallbacks.PREFIX);
         var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
         String sourceIp=request.getRemoteAddr();
         String actor=auth!=null&&auth.getPrincipal() instanceof CreatorPrincipal creator?creator.id():sourceIp;
-        // This limit runs before signature verification. Isolate ingress by transport source and provider.
-        String key=coverNotice?"cover-provider-notice:"+actor:webhook?"payment-webhook:"+path+":"+sourceIp
+        // Bound remote PayPal verification per transport source before contacting the provider.
+        String key=coverNotice?"cover-provider-notice:"+actor:webhook?"paypal-verification:"+sourceIp
                 :analytics?"analytics:"+sourceIp:(write?"write:":"read:")+actor;
         int limit=coverNotice?3000:webhook?webhookLimit:analytics?300:write?60:180;
         if ("POST".equals(request.getMethod()) && path.equals("/api/public/auth/sms/deliver")) {

@@ -56,7 +56,7 @@ public final class AirwallexSandboxGateway implements PaymentGateway {
                 remote.path("latest_successful_payment_intent_id").asString());
     }
     public Notification notification(String timestamp, String signature, byte[] body) {
-        if (!configured() || !verify(timestamp,signature,body)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (!configured() || body == null || body.length > 1_000_000 || !verify(timestamp,signature,body)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         JsonNode event=json.readTree(body);
         if (!accountId.equals(event.path("account_id").asString())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         if (!"payment_link.paid".equals(event.path("name").asString())) return null;

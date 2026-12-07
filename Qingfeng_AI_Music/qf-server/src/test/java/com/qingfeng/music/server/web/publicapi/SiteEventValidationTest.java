@@ -88,6 +88,8 @@ class SiteEventValidationTest {
                 "pageview", "/", "", "'; DROP TABLE creator; --", "ok_id-1", null));
         assertEquals("", clean.visitorId());
         assertEquals("ok_id-1", clean.sessionId());
+        assertEquals("", SiteEventController.sanitize(new SiteEventController.EventRequest(
+                "pageview", "/", "", "anonymized", "ANONYMIZED", null)).sessionId());
     }
 
     @Test void giftPerformancePayloadCannotCarryShareContent() {
