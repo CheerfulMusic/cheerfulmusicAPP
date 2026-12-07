@@ -238,6 +238,8 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
           @focus="($event.target as HTMLInputElement).select()">
         <div>
           <button type="button" :disabled="sharing" @click="share(false)">{{ t('复制本曲链接') }}</button>
+          <a v-if="desktopQr" href="https://www.instagram.com/direct/new/" target="_blank" rel="noopener noreferrer"
+            :aria-disabled="sharing || undefined" @click="sharing ? $event.preventDefault() : share(false)">{{ t('复制链接并打开 IG 私信') }}</a>
           <button v-if="hasSystemShare" type="button" :disabled="sharing" @click="share(true)">{{ t('更多选项') }}</button>
         </div>
         <p v-if="status" role="status">{{ t(status) }}</p>
@@ -291,6 +293,7 @@ onBeforeUnmount(() => { reset(false); stopPreparing?.() })
 .discover-share-link { display: grid; gap: 8px; margin-top: 16px; }
 .discover-share-link input { min-width: 0; min-height: 44px; padding: 8px; border: 1px solid #dedfe0; border-radius: 8px; background: white; color: inherit; font: inherit; text-overflow: ellipsis; }
 .discover-share-link > div { display: flex; flex-wrap: wrap; gap: 8px; }
-.discover-share-link button { min-height: 44px; padding: 6px 10px; border: 1px solid #dedfe0; border-radius: 8px; background: white; color: inherit; font: inherit; cursor: pointer; }
+.discover-share-link :is(button, a) { min-height: 44px; padding: 6px 10px; border: 1px solid #dedfe0; border-radius: 8px; background: white; color: inherit; font: inherit; cursor: pointer; }
+.discover-share-link a { display: inline-flex; align-items: center; text-decoration: none; }
 .discover-share-link p { margin: 0; }
 </style>

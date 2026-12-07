@@ -88,7 +88,8 @@ describe('Discover song detail', () => {
 
   it.each(['zh-CN', 'en'] as const)('shares the published song from the desktop dialog in %s', async language => {
     setLocale(language)
-    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0', clipboard: { writeText } })
     const title = '晚风车站 & Day'
     const response = detail(false)
     mocks.detail.mockResolvedValue({ ...response, release: { ...response.release, song: { ...song, title } } })
@@ -115,6 +116,17 @@ describe('Discover song detail', () => {
       ['https://t.me/share/url', { url: sharedUrl, text: title + ' · 青风音乐' }],
       ['https://twitter.com/intent/tweet', { url: sharedUrl, text: title + ' · 青风音乐' }],
     ])
+    const instagram = panel.querySelector<HTMLAnchorElement>('.discover-share-link a')!
+    expect(instagram.href).toBe('https://www.instagram.com/direct/new/')
+    expect(instagram.target).toBe('_blank')
+    expect(instagram.textContent?.trim()).toBe(language === 'en' ? 'Copy link and open Instagram Direct' : '复制链接并打开 IG 私信')
+    instagram.addEventListener('click', event => {
+      expect(event.defaultPrevented).toBe(false)
+      event.preventDefault()
+    }, { once: true })
+    instagram.click()
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(sharedUrl)
+    await flushPromises()
     buttons[0].click()
     await flushPromises()
     expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(sharedUrl, undefined)
@@ -141,6 +153,7 @@ describe('Discover song detail', () => {
       return [link.getAttribute('target'), href.protocol, href.searchParams.get('url') ?? href.searchParams.get('u') ?? href.searchParams.get('text')]
     })).toEqual(Array.from({ length: 4 }, () => [target, 'https:', url]))
     expect(document.querySelector('.discover-share-link button')?.textContent).toBe('复制本曲链接')
+    expect(document.querySelector('.discover-share-link a')).toBeNull()
   })
 
   it.each([true, false])('opens iOS system sharing from WeChat or copies the song link when unavailable (%s)', async available => {
