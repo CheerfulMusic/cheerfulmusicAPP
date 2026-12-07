@@ -5,7 +5,7 @@
 ## 接入预发
 
 1. 准备两个 API 实例、独立业务 MySQL、私有 Redis、自建 Logto 与 PostgreSQL、独立邮件连接器和受控收件箱。沿用业务 Cloud issuer 的历史值。生产自建 issuer 通过已审核的 HTTPS 域名提供，预发用独立 HTTPS issuer。管理员端口走私网。
-2. 在已备份并确认归属的业务库执行 [登录分流建表脚本](login-routing-schema.mysql.sql)，检查建表语句、外键和索引。它是单独审批的增量操作，使用 V87 的库也可接入。先在预发确认旧版应用仍能读写同一套业务数据。
+2. 在已备份并确认归属的业务库执行 [登录分流建表脚本](login-routing-schema.mysql.sql)，检查建表语句、外键和索引。脚本从 `creator.id` 读取字符集和排序规则，供外键列使用；不要用数据库默认排序规则代替，也不要为建表修改存量用户表。它是单独审批的增量操作，使用 V87 的库也可接入。先在预发确认旧版应用仍能读写同一套业务数据。
 3. 自建 Logto 开启邮箱验证码登录与注册。峰会注册选择邮箱验证流程，密码设为可选项。配置隔离的邮件接收端。核对两端 Traditional Web App 的回调地址与业务入口一致，分别为两端配置 Management API 应用。生产 Cloud 自定义域 `auth.cheerfulmusic.com` 对应管理租户 `hslzwz.logto.app`，预发 Cloud 使用自己的 `<tenant>.logto.app` issuer。服务端只用管理凭据换取访问令牌并执行精确目录读取。 [Logto 注册配置](https://docs.logto.io/end-user-flows/sign-up-and-sign-in/sign-up) · [Logto Management API](https://docs.logto.io/integrate-logto/interact-with-management-api)
 4. 两台 API 使用相同的 [分流配置](login-routing.properties.example) 与 [共享登录配置](../summit-login-ha.properties.example)。分别生成 32 字节随机值作为 Base64 格式的联系标识 HMAC 密钥和 Redis 登录状态密钥，经私有配置注入。需要现场预算时加载 [峰会预算](../summit-login.properties.example)。两节点的应用版本、Redis、签名密钥和限流配置一致后，再切流。
 5. 先启用分流并保持 `LOGTO_ROUTING_REGISTRATION_ENABLED=false`。使用授权样本核对 Cloud 老用户的邮箱、手机号和社交绑定覆盖范围，确认只存在 Cloud 的账号被识别。完成目录覆盖和自建邮件验证后，才启用首次注册。已导入的账号需要经过已核验的 subject bridge 和原业务账号下的迁移验证，才切到自建。
