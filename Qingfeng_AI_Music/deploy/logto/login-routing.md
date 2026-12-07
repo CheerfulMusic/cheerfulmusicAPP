@@ -14,12 +14,12 @@
 
 ## 正式环境单邮箱灰度
 
-邮件和 Google 连接器分开配置和启用。使用 [本地配置生成器](render-canary-connector.py) 生成 Logto 1.45.0 控制台所需的配置。使用 `qq-smtp --identity <发件账号>` 或 `google --identity <站点现用 OAuth Client ID>`，两种模式均需传入仓库外的 `--secret-file` 和私有目录中的 `--output`。生成器只创建权限为 `0600` 的新文件。QQ SMTP 配置使用 465 端口及 TLS，包含此版本要求的 Register、SignIn、ForgotPassword 和 Generic 四种模板；邮箱灰度只对获准收件人发送。Google 复用站点客户端，先确认连接器实例 ID 和实际采用的回调流程。 [SMTP 连接器规范](https://docs.logto.io/integrations/smtp) · [Google 连接器规范](https://docs.logto.io/integrations/google)
+邮件和 Google 连接器分开配置和启用。使用 [本地配置生成器](render-canary-connector.py) 生成 Logto 1.45.0 控制台所需的配置。使用 `directmail-smtp --identity <杭州已验证的 login.cheerfulmusic.com 发件地址>` 或 `google --identity <站点现用 OAuth Client ID>`，均需传入仓库外的 `--secret-file` 和私有目录中的 `--output`。生成器只创建权限为 `0600` 的新文件。DirectMail 使用杭州端点的 465 端口及 TLS，包含此版本要求的 Register、SignIn、ForgotPassword 和 Generic 四种模板；邮箱灰度只对获准收件人发送。Google 复用站点客户端，先确认连接器实例 ID 和实际采用的回调流程。 [SMTP 连接器规范](https://docs.logto.io/integrations/smtp) · [Google 连接器规范](https://docs.logto.io/integrations/google)
 
 | 材料 | 交接方式 |
 | --- | --- |
 | 发布账号 | 用有项目仓库写权限的账号完成 GitHub CLI 设备授权。发布员实测可取得唯一发布锁后再变更。 |
-| QQ SMTP | 发件地址已确认。提供现有 SMTP 授权码的私有引用，或由邮箱管理员在 QQ 邮箱第三方服务设置生成授权码并私下保存。 |
+| 阿里云 DirectMail | 在杭州区域核对已验证的事务发件地址、实际额度和现有 SMTP 凭据的安全引用。控制台仅配置密码。若需创建新发信身份或修改凭据，单独完成授权后由管理员操作。QQ 收件箱用于确认投递。 |
 | Cloud Management API | 现有机器应用已有管理角色。发布员需要 App ID 与 Secret 的私有注入位置，用于精确查验账号归属。 |
 | 自建 Logto 应用 | 发布员通过私有管理入口核对现有 OIDC APP、M2M APP、回调和邮件连接器。在安全配置里引用凭据。 |
 | 真实验收账号 | 邮箱老账号和新账号已分别指定，启用前核对自建目录和业务映射。若验证 Google 首次注册，另用受控且从未注册本站的 Gmail 或 Google Workspace。用户本人输入验证码及完成 Google 授权。 |

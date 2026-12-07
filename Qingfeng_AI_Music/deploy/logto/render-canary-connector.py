@@ -8,9 +8,7 @@ from pathlib import Path
 import re
 
 
-def qq_smtp(sender, secret):
-    if not re.fullmatch(r"[A-Za-z0-9._+-]+@qq\.com", sender, re.IGNORECASE):
-        raise ValueError("Enter the approved QQ sender address")
+def smtp(host, sender, secret):
     subjects = {
         "Register": "Cheerful Music 注册验证码",
         "SignIn": "Cheerful Music 登录验证码",
@@ -18,7 +16,7 @@ def qq_smtp(sender, secret):
         "Generic": "Cheerful Music 验证码",
     }
     return {
-        "host": "smtp.qq.com",
+        "host": host,
         "port": 465,
         "secure": True,
         "tls": {"rejectUnauthorized": True},
@@ -43,6 +41,17 @@ def qq_smtp(sender, secret):
     }
 
 
+def qq_smtp(sender, secret):
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+@qq\.com", sender, re.IGNORECASE):
+        raise ValueError("Enter the approved QQ sender address")
+    return smtp("smtp.qq.com", sender, secret)
+
+
+def directmail_smtp(sender, secret):
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+@login\.cheerfulmusic\.com", sender, re.IGNORECASE):
+        raise ValueError("Use the verified DirectMail login sender address")
+    return smtp("smtpdm.aliyun.com", sender, secret)
+
 def google(client_id, secret):
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client_id):
         raise ValueError("Use the site's existing Google OAuth client ID")
@@ -51,8 +60,9 @@ def google(client_id, secret):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("connector", choices=("qq-smtp", "google"))
-    parser.add_argument("--identity", required=True, help="QQ sender address or current Google OAuth client ID")
+    connectors = {"directmail-smtp": directmail_smtp, "qq-smtp": qq_smtp, "google": google}
+    parser.add_argument("connector", choices=connectors)
+    parser.add_argument("--identity", required=True, help="Verified sender address or current Google OAuth client ID")
     parser.add_argument("--secret-file", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -66,7 +76,7 @@ def main():
         secret = source.read_text(encoding="utf-8").strip()
         if not secret or any(char.isspace() for char in secret):
             raise ValueError("The secret file must contain one nonempty credential")
-        config = (qq_smtp if args.connector == "qq-smtp" else google)(args.identity, secret)
+        config = connectors[args.connector](args.identity, secret)
         output = directory / args.output.name
         with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
             json.dump(config, file, ensure_ascii=False, indent=2)
