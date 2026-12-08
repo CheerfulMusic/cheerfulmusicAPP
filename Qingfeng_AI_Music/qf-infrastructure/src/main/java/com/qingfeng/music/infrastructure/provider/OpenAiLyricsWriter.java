@@ -181,6 +181,14 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
         return LyricsSectionRepair.post(client, endpoint, key, body, request, this::outputText, reportCapacityForFallback);
     }
 
+    @Override public String correctMixedLanguage(SectionRepair request) {
+        String body = json.writeValueAsString(Map.of("model", model, "instructions", LyricsLanguageRepair.instructions(),
+            "input", List.of(Map.of("role", "user", "content", json.writeValueAsString(LyricsLanguageRepair.material(request)))),
+            "text", Map.of("format", Map.of("type", "text")), "reasoning", Map.of("effort", "low"),
+            "max_output_tokens", 8000, "store", false, "stream", false));
+        return LyricsLanguageRepair.post(client, endpoint, key, body, request, this::outputText);
+    }
+
     private String outputText(String body) {
         var response = json.readTree(body);
         String reason = response.path("incomplete_details").path("reason").asText("");

@@ -53,6 +53,7 @@ export const router = createRouter({
     { path: '/gift/:token', name: 'gift', component: () => import('../../modules/gift/pages/PublicGiftPage.vue') },
     { path: '/account', name: 'identity', component: () => import('../../modules/identity/pages/IdentityPage.vue') },
     { path: '/account/orders', name: 'account-orders', component: () => import('../../modules/identity/components/CreditsPanel.vue'), props: { mode: 'orders' } },
+    { path: '/account/credits', name: 'credit-history', component: () => import('../../modules/identity/pages/CreditHistoryPage.vue') },
     { path: '/profile', name: 'artist-profile', component: () => import('../../modules/artist/pages/MyArtistProfilePage.vue') },
     { path: '/artist/:id', name: 'artist-home', component: () => import('../../modules/artist/pages/PublicArtistPage.vue') },
     { path: '/artist/:id/albums/:album', name: 'artist-album', component: () => import('../../modules/artist/pages/PublicAlbumPage.vue') },

@@ -244,15 +244,17 @@ public final class LyricsCompositionService {
             var writingDirection=new LyricsWriter.Direction(direction==null?snapshot.style():direction.style(),direction==null?"":direction.negativeTags(),snapshot.vocalGender());
             String context=photoPlan==null?"":"\n【照片画面素材，仅用于创作】\n"+photoPlan.photoSummary();
             String writingRequirements=(rewriteSource==null?"":REWRITE_ALL_INSTRUCTION)+requirements+context+structureInstruction;
+            boolean[] languageCorrection = {false};
             var draft = photoRequest
                 ? photoWriter.writeValidated(snapshot, language, photos, writingDirection, structure, (provider, candidate) -> {
                     var validated = validateDraft(owner, snapshot, language, writingRequirements, previous,
-                        structure, candidate, provider::repairSections);
+                        structure, candidate, provider::repairSections, provider::correctMixedLanguage, languageCorrection);
                     if (CantonesePhotoLyrics.requested(language)) CantonesePhotoLyrics.requireColloquialBody(validated.lyrics());
                     return validated;
                 })
                 : selectedWriter.writeValidated(snapshot, language, writingRequirements, previous, writingDirection, (provider, candidate) ->
-                    validateDraft(owner, snapshot, language, writingRequirements, previous, structure, candidate, provider::repairSections));
+                    validateDraft(owner, snapshot, language, writingRequirements, previous, structure, candidate,
+                        provider::repairSections, provider::correctMixedLanguage, languageCorrection));
             String completed = draft.lyrics();
             if(rewriteSource!=null){
                 String rewritten=comparableLyrics(completed);
@@ -299,13 +301,38 @@ public final class LyricsCompositionService {
 
     private LyricsWriter.Draft validateDraft(String owner, WorkApi.Work work, String language, String instructions,
                                             String previous, LyricsStructure structure, LyricsWriter.Draft draft,
+                                            Function<LyricsWriter.SectionRepair, Map<Integer, String>> repair,
+                                            Function<LyricsWriter.SectionRepair, String> correct, boolean[] attempted) {
+        if (!"mixed".equals(language)) return validateDraft(owner, work, language, instructions, previous, structure, draft, repair);
+        requireVersion(owner, work.id(), work.version());
+        String normalized = normalizeDraft(draft);
+        boolean structured = true;
+        try { structure.validate(normalized); }
+        catch (DomainException mismatch) { structured = false; }
+        var validated = new LyricsWriter.Draft(draft.title(), normalized, draft.plan(), draft.source());
+        if (structured && MixedLyrics.matches(normalized)) return validated;
+        if (attempted[0]) throw MixedLyrics.invalid();
+        attempted[0] = true;
+        // No new request, quota reservation or debit. A failed correction is terminal, never provider fallback.
+        try {
+            String body = correct.apply(new LyricsWriter.SectionRepair(work, language, instructions + structure.instruction(),
+                previous, validated, Map.of()));
+            var fixed = validateDraft(owner, work, language, instructions, previous, structure,
+                new LyricsWriter.Draft(validated.title(), body, validated.plan(), validated.source()),
+                request -> { throw MixedLyrics.invalid(); });
+            if (!MixedLyrics.matches(fixed.lyrics())) throw MixedLyrics.invalid();
+            return fixed;
+        } catch (DomainException failure) {
+            if ("WORK_VERSION_CONFLICT".equals(failure.code())) throw failure;
+            throw MixedLyrics.invalid();
+        }
+    }
+
+    private LyricsWriter.Draft validateDraft(String owner, WorkApi.Work work, String language, String instructions,
+                                            String previous, LyricsStructure structure, LyricsWriter.Draft draft,
                                             Function<LyricsWriter.SectionRepair, Map<Integer, String>> repair) {
         requireVersion(owner, work.id(), work.version());
-        if (draft == null || draft.title() == null || draft.title().isBlank() || draft.title().length() > 80 || draft.lyrics() == null)
-            throw invalidDraft();
-        String normalized = LyricsStructure.normalizeHeaders(LyricsFormatting.unwrap(draft.lyrics()));
-        if (normalized.length() > 5000 || normalized.startsWith("{") || LyricsFormatting.hasFence(normalized)
-                || comparableLyrics(normalized).isEmpty()) throw invalidDraft();
+        String normalized = normalizeDraft(draft);
         var prepared = structure.prepare(normalized);
         Map<Integer, String> replacements = Map.of();
         if (!prepared.missing().isEmpty()) {
@@ -317,6 +344,15 @@ public final class LyricsCompositionService {
         if (completed.length() > 5000) throw invalidDraft();
         structure.validate(completed);
         return new LyricsWriter.Draft(draft.title(), completed, draft.plan(), draft.source());
+    }
+
+    private static String normalizeDraft(LyricsWriter.Draft draft) {
+        if (draft == null || draft.title() == null || draft.title().isBlank() || draft.title().length() > 80 || draft.lyrics() == null)
+            throw invalidDraft();
+        String normalized = LyricsStructure.normalizeHeaders(LyricsFormatting.unwrap(draft.lyrics()));
+        if (normalized.length() > 5000 || normalized.startsWith("{") || LyricsFormatting.hasFence(normalized)
+                || comparableLyrics(normalized).isEmpty()) throw invalidDraft();
+        return normalized;
     }
 
     private void requireVersion(String owner,String work,long expectedVersion){

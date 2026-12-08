@@ -241,6 +241,15 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  }
  if(path==='app/stripe/membership/pricing/check')return method==='POST'&&obj(value)&&typeof value.available==='boolean'
  if(/^app\/stripe\/membership\/upgrade\/[^/]+\/cancel$/.test(path))return method==='POST'&&obj(value)&&obj(value.result)&&['CLOSED','PAID','CANCEL_REQUESTED','MANUAL'].includes(String(value.result.state))&&obj(value.membership)&&typeof value.membership.available==='boolean'
+ if(path.split('?')[0]==='app/credits/history')return method==='GET'&&obj(value)&&Number.isSafeInteger(value.balance)
+  &&obj(value.summary)&&['charged','returned','spent'].every(k=>Number.isSafeInteger((value.summary as Record<string,unknown>)[k]))
+  &&Number.isSafeInteger(value.total)&&Number(value.total)>=0&&Number.isSafeInteger(value.page)&&Number(value.page)>=0&&value.pageSize===20
+  &&Array.isArray(value.items)&&value.items.length<=20&&value.items.every(v=>obj(v)&&typeof v.id==='string'&&/^[a-f0-9]{64}$/.test(v.id)
+    &&['MUSIC','LYRICS','REWRITE','DOWNLOAD','COVER','TIMING','VIDEO','AVATAR','ASSISTANT','OTHER','INCOME','ADJUSTMENT','TOPUP','GIFT','MEMBERSHIP','REFUND'].includes(String(v.kind))
+    &&['COMPLETED','PROCESSING','REFUNDED','REFUND_PENDING','RECORDED'].includes(String(v.status))
+    &&['amount','charged','returned'].every(k=>Number.isSafeInteger(v[k]))&&Number(v.charged)>=0&&Number(v.returned)>=0
+    &&typeof v.createdAt==='string'&&Number.isFinite(Date.parse(v.createdAt))&&(v.returnedAt===null||typeof v.returnedAt==='string'&&Number.isFinite(Date.parse(v.returnedAt)))
+    &&(v.workId===null||typeof v.workId==='string'&&/^[a-f0-9-]{36}$/i.test(v.workId))&&(v.workTitle===null||typeof v.workTitle==='string')&&typeof v.workDeleted==='boolean')
  if(path==='app/credits')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&num(value.balance)&&num(value.musicCost)
  if(path==='app/referrals')return method==='GET'&&obj(value)&&text(value.code)
  if(path==='app/referrals/accept')return method==='POST'&&obj(value)&&value.accepted===true

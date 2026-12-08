@@ -31,4 +31,5 @@ public interface PhotoLyricsWriter {
     default Map<Integer, String> repairSections(LyricsWriter.SectionRepair request) {
         throw LyricsStructure.mismatch();
     }
+    default String correctMixedLanguage(LyricsWriter.SectionRepair request) { throw MixedLyrics.invalid(); }
 }
