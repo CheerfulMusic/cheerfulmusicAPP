@@ -2,6 +2,7 @@
 import PlaybackIcon from '../ui/PlaybackIcon.vue'
 import NavIcon from '../ui/NavIcon.vue'
 import PlaybackModeButton from './PlaybackModeButton.vue'
+import PlayerLyrics from './PlayerLyrics.vue'
 import { t, localizedCover } from '../i18n/index'
 import { usePlayer } from './store'
 import { usePlaybackLyrics } from './current-lyrics'
@@ -9,7 +10,7 @@ import { guestPreviewSeconds } from './listening-access'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 defineProps<{ showSubtitle?: boolean }>()
 const player = usePlayer()
-const { line, fullLyrics, transcribed, canRefresh, retryRead } = usePlaybackLyrics(() => player.current)
+const { line, fullLyrics, timedLines, transcribed, canRefresh, retryRead } = usePlaybackLyrics(() => player.current)
 const screen = window.matchMedia?.('(max-width: 700px)')
 const mobile = ref(screen?.matches ?? false)
 const mobileSheet = ref<HTMLDialogElement>()
@@ -21,10 +22,9 @@ const seekLimit = computed(() => player.guestPreview
 const progress = computed(() => player.duration ? Math.max(0, Math.min(100, player.time / seekLimit.value * 100)) + '%' : '0%')
 const lyricsOpen = ref(false)
 const lyricsButton = ref<HTMLButtonElement>()
-const lyricsBody = ref<HTMLElement>()
+const lyricsBody = ref<InstanceType<typeof PlayerLyrics>>()
 watch([() => player.current?.audio, fullLyrics], () => {
   if (!fullLyrics.value) lyricsOpen.value = false
-  if (lyricsBody.value) lyricsBody.value.scrollTop = 0
 }, { flush: 'post' })
 function closeLyrics() {
   lyricsOpen.value = false
@@ -34,7 +34,7 @@ async function toggleLyrics() {
   if (lyricsOpen.value) { closeLyrics(); return }
   lyricsOpen.value = true
   await nextTick()
-  lyricsBody.value?.focus({ preventScroll: true })
+  lyricsBody.value?.focus()
 }
 
 function resetMobileSheet() {
@@ -110,7 +110,7 @@ function status(){
         <h2 id="q-player-lyrics-title">{{ trackTitle }}</h2>
         <button type="button" :aria-label="t('关闭')" @click="closeLyrics">×</button>
       </header>
-      <div ref="lyricsBody" class="q-player-lyrics-body" tabindex="0">{{ fullLyrics }}</div>
+      <PlayerLyrics ref="lyricsBody" :key="player.current.audio" :lines="timedLines" :text="fullLyrics"/>
     </section>
     <button class="q-player-toggle" :aria-label="(player.playing || player.starting) ? t('暂停') : t('播放')" @click="player.toggle(player.current)"><PlaybackIcon :playing="player.playing||player.starting"/></button>
     <div class="q-player-navigation">
@@ -140,7 +140,7 @@ function status(){
     </button>
     <button v-if="player.hasQueue" type="button" class="q-mobile-control" :aria-label="t('下一首')" @click="player.next()"><NavIcon name="next"/></button>
 
-    <dialog ref="mobileSheet" class="q-mobile-sheet" aria-labelledby="q-mobile-sheet-title"
+    <dialog ref="mobileSheet" class="q-mobile-sheet" :class="{ 'q-mobile-lyrics-open': lyricsOpen }" aria-labelledby="q-mobile-sheet-title"
       @cancel.prevent="closeMobileSheet" @close="resetMobileSheet" @click="dismissMobileBackdrop">
       <header class="q-mobile-sheet-header">
         <h2 id="q-mobile-sheet-title">{{ t('正在播放') }}</h2>
@@ -178,7 +178,7 @@ function status(){
         <button type="button" @click="closeMobilePlayer"><NavIcon name="close"/>{{ t('关闭播放器') }}</button>
       </div>
       <section v-if="lyricsOpen && fullLyrics" id="q-mobile-lyrics" :aria-label="t('歌词')">
-        <div ref="lyricsBody" class="q-player-lyrics-body" tabindex="0">{{ fullLyrics }}</div>
+        <PlayerLyrics ref="lyricsBody" :key="player.current.audio" :lines="timedLines" :text="fullLyrics"/>
       </section>
       <div v-show="volumeOpen" id="q-mobile-volume" class="q-mobile-volume">
         <button type="button" :aria-pressed="player.muted || player.volume === 0" @click="player.toggleMute">{{ t(player.muted || player.volume === 0 ? '取消静音' : '静音') }}</button>

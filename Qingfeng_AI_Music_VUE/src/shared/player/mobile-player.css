@@ -127,6 +127,8 @@
 .q-mobile-volume { display: flex; align-items: center; gap: 10px; padding: 0 10px; margin-top: 8px; border-radius: 6px; background: var(--q-player-wash); }
 .q-mobile-volume button { min-height: 44px; flex: none; font-size: 12px; }
 #q-mobile-lyrics { margin-top: 8px; border-radius: 6px; background: var(--q-player-wash); }
+.q-mobile-lyrics-open .q-mobile-release img { display: none; }
+.q-mobile-lyrics-open :deep(.q-player-lyrics-body) { max-height: min(28dvh, 220px); }
 @media (max-width: 350px) {
   .q-mobile-player { padding-inline: max(9px, env(safe-area-inset-left, 0px)) max(4px, env(safe-area-inset-right, 0px)); }
   .q-mobile-sheet { padding-inline: 16px; }

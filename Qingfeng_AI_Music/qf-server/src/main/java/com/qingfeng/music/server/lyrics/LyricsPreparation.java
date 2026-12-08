@@ -272,17 +272,24 @@ public final class LyricsPreparation {
             if(db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_job WHERE state IN ('SUBMITTING','READING')",Integer.class)>0)return Optional.empty();
             boolean canTranscribe=transcription.isConfigured();
             boolean anyTranscription=canTranscribe||candidates&&!fallbackProviders.isEmpty();
+            // Native timestamps are result reads, not paid transcription submissions.
+            // Keep their existing account limiter and single-worker lease; only fallback spends this budget.
+            var today=Timestamp.from(LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant());
+            int used=candidates?db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_candidate WHERE created_at>=? AND provider<>'native'",Integer.class,today)
+                    :db.queryForObject("SELECT COALESCE(SUM(attempts),0) FROM lyrics_preparation_job WHERE last_submit_at>=? AND mode<>'ORIGINAL'",Integer.class,today);
+            double spent=candidates?db.queryForObject("SELECT COALESCE(SUM(audio_seconds),0) FROM lyrics_preparation_candidate WHERE created_at>=? AND provider<>'native'",Double.class,today):0;
             String fields=candidates?"frozen_lyrics,alignment_text,fallback_provider,duration_s,alignment_attempts,recognition_attempts"
                     :"NULL,NULL,'kie',0,0,0";
             var rows=db.query("""
                     SELECT source_key,asset_id,work_id,sample_id,audio_url,original_task_id,mode,state,request_key,external_task_id,attempts,%s
                     FROM lyrics_preparation_job WHERE next_attempt_at<=CURRENT_TIMESTAMP AND
                         ((state='POLLING' AND ?=TRUE)
-                         OR (state='PENDING' AND ((mode='ORIGINAL' AND ?=TRUE) OR (mode IN ('TRANSCRIBE','ALIGN','ALIGN_REPAIR') AND ?=TRUE))))
+                         OR (state='PENDING' AND ((mode='ORIGINAL' AND ?=TRUE)
+                             OR (mode IN ('TRANSCRIBE','ALIGN','ALIGN_REPAIR') AND ?=TRUE AND ?=TRUE AND %s<=?))))
                     ORDER BY CASE WHEN state='POLLING' THEN 0 ELSE 1 END,created_at,source_key LIMIT 1 FOR UPDATE
-                    """.formatted(fields),(r,n)->new Job(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getInt(11),UUID.randomUUID().toString(),
+                    """.formatted(fields,candidates?"COALESCE(duration_s,0)":"0"),(r,n)->new Job(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getInt(11),UUID.randomUUID().toString(),
                     r.getString(12),r.getString(13),r.getString(14),r.getDouble(15),r.getInt(16),r.getInt(17)),
-                    anyTranscription,original.isConfigured()||(candidates&&transcriptionFallback&&canTranscribe),anyTranscription);
+                    anyTranscription,original.isConfigured()||(candidates&&transcriptionFallback&&canTranscribe),anyTranscription,used<dailyLimit,dailySeconds-spent);
             if(rows.isEmpty())return Optional.empty();var job=rows.get(0);
             if(job.asset()!=null&&(!visible(job.work(),job.asset())||!timelines.find(job.asset()).map(s->job.request().equals(s.requestKey())).orElse(false))) {
                 db.update("UPDATE lyrics_preparation_job SET state='CANCELLED',error_code='AUDIO_UNAVAILABLE' WHERE source_key=?",job.source());return Optional.empty();
@@ -292,16 +299,6 @@ public final class LyricsPreparation {
             if(!job.mode().equals("ORIGINAL")&&(provider==null||!provider.isConfigured())) {
                 rescheduleUnclaimed(job,"UNKNOWN","FALLBACK_PROVIDER_CHANGED");
                 return Optional.empty();
-            }
-            if(!poll) {
-                var today=Timestamp.from(LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant());
-                int used=candidates?db.queryForObject("SELECT COUNT(*) FROM lyrics_preparation_candidate WHERE created_at>=?",Integer.class,today)
-                        :db.queryForObject("SELECT COALESCE(SUM(attempts),0) FROM lyrics_preparation_job WHERE last_submit_at>=?",Integer.class,today);
-                if(used>=dailyLimit)return Optional.empty();
-                if(candidates&&!job.mode().equals("ORIGINAL")) {
-                    double spent=db.queryForObject("SELECT COALESCE(SUM(audio_seconds),0) FROM lyrics_preparation_candidate WHERE created_at>=?",Double.class,today);
-                    if(spent+job.duration()>dailySeconds)return Optional.empty();
-                }
             }
             db.update("""
                     UPDATE lyrics_preparation_job SET state=?,lease_token=?,lease_until=?,updated_at=CURRENT_TIMESTAMP,

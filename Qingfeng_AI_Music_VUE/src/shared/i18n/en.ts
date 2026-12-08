@@ -2185,6 +2185,8 @@ export const english: Record<string, string> = {
   "滚动查看歌词": "Scroll through the lyrics",
   "从这句开始播放：{line}": "Play from this line: {line}",
   "回到正在唱的歌词": "Back to the current line",
+  '歌词仍在准备，可刷新查看进度。': 'Lyrics are still being prepared. Refresh to check progress.',
+  '歌词时间轴正在准备，完成后会自动跟随播放。': 'Synced lyrics are being prepared and will follow playback when ready.',
   "点一句歌词，从这里开始听": "Tap a line to play from there",
   "同步歌词": "Sync lyrics",
   "重试同步歌词": "Try syncing again",

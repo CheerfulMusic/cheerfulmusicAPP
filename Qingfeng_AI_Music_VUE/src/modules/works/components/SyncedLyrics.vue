@@ -5,6 +5,7 @@ import { usePlayer } from '../../../shared/player/store'
 import { ApiError } from '../../../shared/http/api-client'
 import { allowMusicAdjustment, memberMusicLocked, promptIfMusicLocked } from '../../../shared/identity/music-membership'
 import { lyricPosition, plainLyricLines, playbackLyricStatus } from '../../../shared/player/lyric-timeline'
+import { useLyricFollow } from '../../../shared/player/lyric-follow'
 import { getPlaybackLyrics, rewriteLyricLine, syncPlaybackLyrics, type LyricRewriteAction, type PlaybackLyrics } from '../api/detail'
 import { comparableLyric, hintedLine, lyricSlices, type EditHint } from '../model/section-edit'
 import { rhymeSectionAt, type LyricRhymeSection } from '../model/lyric-rhyme'
@@ -12,7 +13,7 @@ import { isLyricLine } from '../model/lyric-line-edit'
 import LyricRhymeEditor from './LyricRhymeEditor.vue'
 const props=withDefaults(defineProps<{workId:string;assetId:string;lyrics?:string;showTimes?:boolean;language?:string|null;editable?:boolean;editInNewDraft?:boolean;sectionOpen?:boolean;playerTrackId?:string;autoSyncEnabled?:boolean;followEnabled?:boolean;refreshKey?:number}>(),{autoSyncEnabled:true,followEnabled:true})
 const emit=defineEmits<{seek:[time:number];edit:[hint?:EditHint];unsaved:[dirty:boolean]}>()
-const player=usePlayer(),data=ref<PlaybackLyrics>(),loading=ref(false),syncing=ref(false),error=ref(''),following=ref(true),viewport=ref<HTMLElement>()
+const player=usePlayer(),data=ref<PlaybackLyrics>(),loading=ref(false),syncing=ref(false),error=ref(''),viewport=ref<HTMLElement>(),pollingStopped=ref(false)
 const rows=computed(()=>data.value?.lines||[])
 const plain=computed(()=>data.value?.status==='INSTRUMENTAL'?[]:plainLyricLines(data.value?.text||props.lyrics||''))
 const isCurrent=computed(()=>player.current?.id===(props.playerTrackId||props.assetId))
@@ -67,7 +68,6 @@ async function editLine(index:number){
   const occurrence=rows.value.slice(0,index).filter(row=>comparableLyric(row.text)===text).length
   const context=rows.value.slice(Math.max(0,index-2),index+3).filter(row=>row!==line).map(row=>row.text).join('\n').slice(0,360)
   lineDraft.value={index,text:line.text,context,hint:{text:line.text,start:line.start,end:line.end,occurrence}}
-  clearTimeout(followTimer)
   await nextTick()
   lineInput.value?.focus()
 }
@@ -105,7 +105,10 @@ function confirmLine(){
     void requestEdit({...draft.hint,replacement:draft.text.trim()})
   }
 }
-let sequence=0,disposed=false,followTimer:ReturnType<typeof setTimeout>|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined,pendingKey=''
+const { following, center, manualScroll, resume } = useLyricFollow(viewport, () => position.value.anchor,
+  () => timed.value && isCurrent.value && !lyricFrozen.value && props.followEnabled !== false)
+const preparing=computed(()=>data.value?.status==='PREPARING'||data.value?.status==='FETCHING'||data.value?.status==='UNKNOWN')
+let sequence=0,disposed=false,pollTimer:ReturnType<typeof setTimeout>|undefined,pendingKey=''
 let automaticAttempted=false,pollUntil=0,pollFailures=0
 function storageName(){return `qingfeng.lyrics.timing:${props.assetId}`}
 function rememberKey(){try{sessionStorage.setItem(storageName(),pendingKey)}catch{/* 本次挂载仍复用同一个请求键。 */}}
@@ -116,7 +119,7 @@ function autoSync(){
 }
 async function load(){
   const turn=++sequence,work=props.workId,asset=props.assetId
-  clearTimeout(pollTimer);clearTimeout(followTimer);clearLine();data.value=undefined;error.value='';loading.value=true;syncing.value=false;following.value=true;pendingKey='';pollFailures=0;pollUntil=Date.now()+180000
+  clearTimeout(pollTimer);clearLine();data.value=undefined;error.value='';loading.value=true;syncing.value=false;resume(false);pendingKey='';pollFailures=0;pollingStopped.value=false;pollUntil=Date.now()+180000
   try{const saved=sessionStorage.getItem(storageName())||'';if(/^[a-f0-9-]{36}$/i.test(saved))pendingKey=saved}catch{/* 浏览器存储被禁用。 */}
   automaticAttempted=!!pendingKey
   try{const result=await getPlaybackLyrics(work,asset);if(turn!==sequence||disposed)return;data.value=result;await center(false)}
@@ -126,7 +129,9 @@ async function load(){
 function pollIfNeeded(){
   clearTimeout(pollTimer)
   // 查询可重试，提交不可盲重试；网络波动最多连续重查五次，总等待不超过三分钟。
-  if(disposed||syncing.value||Date.now()>=pollUntil||pollFailures>=5||!(data.value?.status==='PREPARING'||data.value?.status==='FETCHING'||data.value?.status==='UNKNOWN'||!data.value&&error.value))return
+  if(disposed||syncing.value)return
+  if(Date.now()>=pollUntil||pollFailures>=5){pollingStopped.value=preparing.value;return}
+  if(!(preparing.value||!data.value&&error.value))return
   const turn=sequence,work=props.workId,asset=props.assetId
   pollTimer=setTimeout(async()=>{
     if(disposed||turn!==sequence)return
@@ -149,29 +154,17 @@ async function sync(){
   }
   finally{if(turn===sequence&&!disposed){syncing.value=false;pollFailures=0;pollUntil=Date.now()+180000;pollIfNeeded()}}
 }
-async function center(smooth=true){
-  const turn=sequence;await nextTick()
-  if(turn!==sequence||disposed||lyricFrozen.value||props.followEnabled===false||!following.value||!timed.value||!isCurrent.value||!viewport.value)return
-  const row=viewport.value.querySelector<HTMLElement>(`[data-line="${position.value.anchor}"]`)
-  if(!row)return
-  // 只滚动歌词容器，不改变整个页面的位置。
-  const top=viewport.value.scrollTop+row.getBoundingClientRect().top-viewport.value.getBoundingClientRect().top-viewport.value.clientHeight/2+row.offsetHeight/2
-  viewport.value.scrollTo({top:Math.max(0,top),behavior:smooth&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches?'smooth':'instant'})
-}
-function manualScroll(){if(!timed.value)return;following.value=false;clearTimeout(followTimer);followTimer=setTimeout(()=>resume(),6000)}
-function resume(smooth=true){clearTimeout(followTimer);following.value=props.followEnabled!==false;if(following.value)void center(smooth)}
 function jump(time:number){resume(false);emit('seek',time)}
-function visible(){if(document.visibilityState==='visible'&&isCurrent.value){resume(false);if(data.value?.status==='PREPARING'||data.value?.status==='FETCHING'||data.value?.status==='UNKNOWN'||!data.value){pollUntil=Date.now()+180000;pollFailures=0;pollIfNeeded()}autoSync()}}
+function visible(){if(document.visibilityState==='visible'&&isCurrent.value){resume(false);if(preparing.value||!data.value){pollUntil=Date.now()+180000;pollFailures=0;pollingStopped.value=false;pollIfNeeded()}autoSync()}}
 watch(()=>props.followEnabled,()=>resume(false))
 watch(()=>[props.workId,props.assetId,props.refreshKey],()=>{void load()},{immediate:true})
 watch(()=>[player.playing,isCurrent.value,loading.value,data.value?.status],()=>{autoSync();if(isCurrent.value&&player.playing)resume(false)})
-watch(()=>[position.value.anchor,isCurrent.value,timed.value],()=>{if(following.value)void center()})
 watch(()=>player.seekVersion,()=>{if(isCurrent.value)resume(false)})
 watch(()=>props.sectionOpen,(open,wasOpen)=>{if(!open&&wasOpen)clearLine()})
 watch(rhymeContext,()=>{rhymeOpen.value=false})
 watch(lyricFrozen,value=>{if(!value)resume(false)})
 onMounted(()=>document.addEventListener('visibilitychange',visible))
-onBeforeUnmount(()=>{disposed=true;sequence++;rewriteTurn++;clearTimeout(followTimer);clearTimeout(pollTimer);document.removeEventListener('visibilitychange',visible)})
+onBeforeUnmount(()=>{disposed=true;sequence++;rewriteTurn++;clearTimeout(pollTimer);document.removeEventListener('visibilitychange',visible)})
 </script>
 <template><section class="synced-lyrics" :aria-label="t('歌曲歌词')" :aria-busy="loading||syncing"><div class="synced-lyrics-heading"><h3>{{ t('歌词') }}</h3><span v-if="timed" class="lyric-sync-badge">{{ t('歌词已同步') }}</span><span v-else-if="syncing||data?.status==='FETCHING'" class="lyric-sync-badge">{{ t('正在同步歌词…') }}</span><button v-if="(editable || editInNewDraft) && (timed || plain.length)" type="button" class="lyric-edit-entry" @click="requestEdit()">{{ t(editInNewDraft ? '在新版草稿中调整歌词' : '调整歌词') }}</button></div>
   <p v-if="timed" class="lyric-phase">{{ t(phase) }}</p><p v-else-if="plain.length" class="lyric-phase">{{ t('歌词全文') }}</p>
@@ -194,6 +187,6 @@ onBeforeUnmount(()=>{disposed=true;sequence++;rewriteTurn++;clearTimeout(followT
       <button type="submit" class="button" :disabled="!validDraft||lineDraft.text.trim()===lineDraft.hint.text.trim()">{{ t('确认重唱范围') }}</button>
     </div>
   </form>
-  <div class="lyric-controls"><button v-if="timed&&!following&&isCurrent" class="lyric-follow" @click="resume()">{{ t('回到正在唱的歌词') }}</button><span v-else-if="timed" class="lyric-help">{{ t('点一句歌词，从这里开始听') }}</span><template v-else><button v-if="canSync&&(error||data?.status==='FAILED'||automaticAttempted&&!syncing)" class="lyric-fetch" :disabled="syncing||loading" @click="sync">{{ t('重试同步歌词') }}</button><button v-else-if="data?.status==='UNKNOWN'||error" class="lyric-fetch" :disabled="syncing||loading" @click="load">{{ t('刷新歌词') }}</button></template></div>
-  <p v-if="error" class="lyric-feedback" role="status">{{ t(error) }}</p><p v-else-if="data?.status==='UNKNOWN'" class="lyric-feedback">{{ t('同步结果仍待确认，暂不重复请求。') }}</p><p v-else-if="data?.status==='FAILED' && plain.length" class="lyric-feedback">{{ t('同步服务暂未返回时间轴，仍可查看歌词全文。') }}</p><p v-else-if="data?.status==='EMPTY' && plain.length" class="lyric-feedback">{{ t('这首音频未返回可用的歌词时间轴。') }}</p><p v-else-if="data?.status==='NOT_REQUESTED' && canSync && plain.length" class="lyric-feedback">{{ t('播放歌曲，歌词会随歌声滚动。') }}</p>
+  <div class="lyric-controls"><button v-if="timed&&!following&&isCurrent" class="lyric-follow" @click="resume()">{{ t('回到正在唱的歌词') }}</button><span v-else-if="timed" class="lyric-help">{{ t('点一句歌词，从这里开始听') }}</span><template v-else><button v-if="canSync&&(error||data?.status==='FAILED'||automaticAttempted&&!syncing)" class="lyric-fetch" :disabled="syncing||loading" @click="sync">{{ t('重试同步歌词') }}</button><button v-else-if="pollingStopped||data?.status==='UNKNOWN'||error" class="lyric-fetch" :disabled="syncing||loading" @click="load">{{ t('刷新歌词') }}</button></template></div>
+  <p v-if="error" class="lyric-feedback" role="status">{{ t(error) }}</p><p v-else-if="pollingStopped" class="lyric-feedback" role="status">{{ t('歌词仍在准备，可刷新查看进度。') }}</p><p v-else-if="data?.status==='UNKNOWN'" class="lyric-feedback">{{ t('同步结果仍待确认，暂不重复请求。') }}</p><p v-else-if="data?.status==='PREPARING'||data?.status==='FETCHING'" class="lyric-feedback" role="status">{{ t('歌词时间轴正在准备，完成后会自动跟随播放。') }}</p><p v-else-if="data?.status==='FAILED' && plain.length" class="lyric-feedback">{{ t('同步服务暂未返回时间轴，仍可查看歌词全文。') }}</p><p v-else-if="data?.status==='EMPTY' && plain.length" class="lyric-feedback">{{ t('这首音频未返回可用的歌词时间轴。') }}</p><p v-else-if="data?.status==='NOT_REQUESTED' && canSync && plain.length" class="lyric-feedback">{{ t('播放歌曲，歌词会随歌声滚动。') }}</p>
 </section></template>

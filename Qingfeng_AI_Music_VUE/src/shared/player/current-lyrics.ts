@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { apiUrl, requestJson } from '../http/api-client'
 import { memberMusicLocked } from '../identity/music-membership'
 import { getPlaybackLyrics, syncPlaybackLyrics, type PlaybackLyrics } from '../../modules/works/api/detail'
@@ -51,6 +51,7 @@ export function usePlaybackLyrics(getTrack: () => PlayableTrack | undefined | nu
   const recording = computed(() => currentSource.value?.kind === 'recording' ? currentSource.value.recording : undefined)
   const inlineText = computed(() => track.value?.lyrics?.trim() || '')
   const pollingStopped = ref(false)
+  const pending = computed(() => data.value?.status === 'PREPARING' || data.value?.status === 'FETCHING' || data.value?.status === 'UNKNOWN')
   let generation = 0, timer: ReturnType<typeof setTimeout> | undefined, disposed = false
   let attempted = false, deadline = 0, failures = 0
   function clear() { clearTimeout(timer); timer = undefined }
@@ -87,13 +88,12 @@ export function usePlaybackLyrics(getTrack: () => PlayableTrack | undefined | nu
   function follow(turn: number) {
     clear()
     if (disposed || turn !== generation) return
-    const pending = data.value?.status === 'PREPARING' || data.value?.status === 'FETCHING' || data.value?.status === 'UNKNOWN'
-    if (Date.now() >= deadline || failures >= 3) { pollingStopped.value = pending; return }
+    if (Date.now() >= deadline || failures >= 3) { pollingStopped.value = pending.value; return }
     const source = currentSource.value
     if (source?.kind === 'owner' && !memberMusicLocked.value && track.value?.audio === player.current?.audio && !inlineText.value && data.value?.status === 'NOT_REQUESTED' && data.value.canSync && player.playing && !attempted) {
       attempted = true; void load(turn, true); return
     }
-    if (pending || !data.value && failures)
+    if (pending.value || !data.value && failures)
       timer = setTimeout(() => { void load(turn) }, Math.min(15000, 3000 * 2 ** failures))
   }
   watch([() => track.value?.id, () => track.value?.audio, () => track.value?.lyricLines], () => {
@@ -107,8 +107,16 @@ export function usePlaybackLyrics(getTrack: () => PlayableTrack | undefined | nu
     }
     void load(turn)
   }, { immediate: true })
-  watch(() => player.playing, () => { if (!loading.value) follow(generation) })
-  onBeforeUnmount(() => { disposed = true; generation++; clear() })
+  watch(() => player.playing, playing => {
+    if (loading.value) return
+    if (playing && pollingStopped.value && pending.value) retryRead()
+    else follow(generation)
+  })
+  function visible() {
+    if (document.visibilityState === 'visible' && pollingStopped.value && pending.value) retryRead()
+  }
+  onMounted(() => document.addEventListener('visibilitychange', visible))
+  onBeforeUnmount(() => { disposed = true; generation++; clear(); document.removeEventListener('visibilitychange', visible) })
   const instrumental = computed(() => data.value?.status === 'INSTRUMENTAL' || !!(recording.value && 'instrumental' in recording.value))
   const timedLines = computed(() => !instrumental.value && data.value?.status === 'READY' ? data.value.lines : [])
   const transcribed = computed(() => !inlineText.value && !timedLines.value.length
@@ -126,6 +134,7 @@ export function usePlaybackLyrics(getTrack: () => PlayableTrack | undefined | nu
     const position = lyricPosition(lines, player.time)
     if (position.active >= 0) return { text: lines[position.active]!.text, literal: true }
     if (lines.length) return { text: player.time < lines[0]!.start ? '前奏…' : player.time >= lines[lines.length - 1]!.end ? '尾奏…' : '间奏…', literal: false }
+    if (pending.value) return { text: pollingStopped.value ? '歌词仍在准备，可刷新查看进度。' : playbackLyricStatus(data.value?.status), literal: false }
     if (preview.value) return { text: preview.value, literal: true }
     if (instrumental.value) return { text: playbackLyricStatus('INSTRUMENTAL'), literal: false }
     if (readFailed.value && !loading.value) return { text: '歌词暂时加载失败', literal: false }

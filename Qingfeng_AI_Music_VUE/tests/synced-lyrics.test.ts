@@ -64,6 +64,19 @@ it('automatically syncs once when this song starts and follows exact time bounda
  mount();await flush();player.current={id:'audio-a'};player.playing=true;await flush();expect(api.sync).toHaveBeenCalledTimes(1);expect(api.sync.mock.calls[0]!.slice(0,2)).toEqual(['work-a','audio-a']);expect(api.sync.mock.calls[0]![2]).toMatch(/^[a-f0-9-]{36}$/)
  player.time=19;await flush();expect(document.querySelector('.lyric-lines .active')?.textContent).toBe('第二句');expect(scroll).toHaveBeenCalled();player.time=26;await flush();expect(document.querySelector('.active')).toBeNull();expect(document.body.textContent).toContain('间奏');player.playing=false;player.playing=true;await flush();expect(api.sync).toHaveBeenCalledTimes(1)
 })
+it('explains a queued timeline and offers a read-only refresh after three minutes',async()=>{
+ api.get.mockResolvedValue(snapshot('PREPARING',false));player.current={id:'audio-a'};player.playing=true
+ mount();await flush()
+ expect(document.querySelector('.lyric-feedback')?.textContent).toContain('歌词时间轴正在准备')
+ expect(document.querySelector('.lyric-lines')).toBeNull()
+ await vi.advanceTimersByTimeAsync(184000);await flush()
+ expect(document.querySelector('.lyric-feedback')?.textContent).toContain('歌词仍在准备，可刷新查看进度。')
+ const refresh=document.querySelector<HTMLButtonElement>('.lyric-fetch')!
+ expect(refresh.textContent).toBe('刷新歌词')
+ api.get.mockResolvedValue(snapshot('READY',false));refresh.click();await flush();player.time=19;await flush()
+ expect(document.querySelector('.lyric-lines .active')?.textContent).toContain('第二句')
+ expect(api.sync).not.toHaveBeenCalled()
+})
 it('waits for the initial GET before submitting even when playback is already active',async()=>{
  const pending=deferred<PlaybackLyrics>();api.get.mockReturnValueOnce(pending.promise);player.current={id:'audio-a'};player.playing=true;mount();await flush();expect(api.sync).not.toHaveBeenCalled();pending.resolve(snapshot());await flush();expect(api.sync).toHaveBeenCalledTimes(1)
 })
