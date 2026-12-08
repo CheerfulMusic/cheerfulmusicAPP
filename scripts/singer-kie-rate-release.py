@@ -14,9 +14,9 @@ transport=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(transport)
 need=transport.need
 checked=transport.checked
-BASE='f9a4154ca717e986a91f952bc13991b5f1b9bbde'
-CANDIDATE='52449a7c43f0e367da6c2a3ad3380d8e929e1425'
-API='8bd296182cc3ee3ba24cd7c8d49bf1553aa54e90'
+BASE='5f6902a9d450c704a74a8c830d00e0ef48b9635f'
+CANDIDATE='10c033ee1c021f7b9d226520c19fb742e3d3fec5'
+API=BASE
 CHANGES={
  'Qingfeng_AI_Music/deploy/music-provider-capacity.md',
  'Qingfeng_AI_Music/deploy/summit-creation.properties.example',
@@ -41,7 +41,7 @@ class Release(transport.Release):
         self.base=p['productionCommit'];self.commit=p['commit'];self.operator=p['operatorCommit'];self.nodes=p['nodes']
         self.worker_rollout=True;self.worker_attempted=False;self.started=time.monotonic();self.refs_lock=Lock()
         self.transfer_owner=None;self.mutex=transport.mutex;self.log=path.with_name('live-events.jsonl')
-        need(p['windowScope']=='us-kie38-worker-b-no-schema' and p['schemaVersion']==89
+        need(p['windowScope']=='us-kie38-worker-b-no-schema' and p['schemaVersion']==91
              and p['requiresExclusiveDdl'] is False and self.base==BASE and self.commit==CANDIDATE,'Unapproved KIE worker scope')
         need(list(self.nodes)==['A','B'] and len({n['instance'] for n in self.nodes.values()})==2,'Unexpected node topology')
         need(all(re.fullmatch(r'i-[a-z0-9]+',n['instance']) and transport.ipaddress.ip_address(n['privateIp']).is_private
@@ -67,7 +67,7 @@ class Release(transport.Release):
             need(self.git('hash-object','--no-filters',str(source))==self.git('rev-parse',self.operator+':scripts/'+source.name),
                  'Tracked operator differs')
         before=migrations(checked(p['previousWorkerJar']),BASE)
-        need(len(before)==87 and before==migrations(checked(p['jar']),CANDIDATE),'Worker migration resources changed')
+        need(len(before)==91 and before==migrations(checked(p['jar']),CANDIDATE),'Worker migration resources changed')
         self.art=dict(jarSha=p['jar']['sha256'],siteSha=p['web']['sha256'],indexSha=p['frontendIndexSha'],brandSha=p['staticFiles'])
 
     def preview(self):
@@ -77,7 +77,7 @@ class Release(transport.Release):
 
     def publish(self):
         self.preview()
-        with self.mutex.window(self.repo,self.commit,'kie38-worker-only-v89') as token:
+        with self.mutex.window(self.repo,self.commit,'kie38-worker-only-v91') as token:
             self.owner=token;held=[];self.worker_attempted=False
             try:
                 self.safe();need(self.position()==(100,100),'ALB changed while acquiring lock')
