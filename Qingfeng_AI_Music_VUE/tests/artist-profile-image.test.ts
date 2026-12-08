@@ -15,7 +15,7 @@ vi.mock('../src/shared/media/image-upload', async importOriginal => ({
 vi.mock('../src/platform', () => ({ platform: { kind: 'web' } }))
 vi.mock('../src/shared/i18n', () => ({ t: (message: string) => message }))
 vi.mock('../src/modules/music-events/SummitRewardCard.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('../src/shared/http/api-client', () => ({ ApiError: class ApiError extends Error {}, currentCreatorId: () => '11111111-1111-4111-8111-111111111111' }))
+vi.mock('../src/shared/http/api-client', () => ({ ApiError: class ApiError extends Error {}, currentCreatorId: () => '11111111-1111-4111-8111-111111111111', getJson: async () => [] }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
 vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 vi.mock('../src/modules/artist/api/artist', () => ({

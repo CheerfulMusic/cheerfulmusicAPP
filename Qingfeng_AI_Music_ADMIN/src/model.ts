@@ -188,12 +188,12 @@ export type Distribution = {
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
 export type PendingTextReview = {
   id: string; owner: string; target: string; version: number; text: string; createdAt: string; labels?: string
-  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION'
+  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION' | 'ALBUM_TITLE' | 'ALBUM_DESCRIPTION' | 'SONG_STORY'
 }
 export type PendingImageReview = {
   id: string; owner: string; target: string; createdAt: string; labels?: string
   status?: 'PENDING' | 'PROCESSING'
-  kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
+  kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER' | 'ALBUM_COVER'
 }
 export type ChannelSnapshot = {
   status: 'available' | 'not_configured' | 'unavailable'

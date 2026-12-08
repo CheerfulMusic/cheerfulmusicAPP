@@ -129,6 +129,22 @@
       ]
     },
     {
+      "controller": "TextModerationController",
+      "source": "com/qingfeng/music/server/web/app/TextModerationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/text-reviews\")",
+        "@GetMapping",
+        "@PostMapping(\"/{id}/retry\")",
+        "@PostMapping(\"/{id}/appeal\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Read only the signed-in creator's text review metadata; never expose private candidate bodies to visitors",
+        "Retry the saved text candidate within the bounded attempt budget after explicit user action",
+        "Request one human appeal for an automatically rejected candidate; never approve content automatically"
+      ]
+    },
+    {
       "controller": "FinalizedSongPublicationController",
       "source": "com/qingfeng/music/server/web/app/FinalizedSongPublicationController.java",
       "mappingDeclarations": [

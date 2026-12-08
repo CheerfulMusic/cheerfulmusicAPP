@@ -1,6 +1,6 @@
 import { ApiError, getJson, requestJson } from './api-client'
 
-export type ImageReviewKind = 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
+export type ImageReviewKind = 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER' | 'ALBUM_COVER'
 export type ImageReviewStatus = 'APPROVED' | 'PENDING' | 'REJECTED' | 'PROCESSING'
 export type ImageReview = {
   id?: string; kind: ImageReviewKind; status: ImageReviewStatus; reasonCode?: string; message?: string;

@@ -89,7 +89,7 @@ public class ImageModerationWorkflow {
             boolean canRetry, boolean canAppeal, String reviewNote, Instant reviewedAt, Instant retryAt, String coverId, boolean generated) {}
     public record Review(String id, String owner, String target, Kind kind, Status status, Instant createdAt, String labels) {}
     public record Picture(byte[] bytes, String mediaType) {}
-    private record Checked(Picture image, Result result) {
+    public record Checked(Picture image, Result result) {
         byte[] approved() { return result.status() == Status.APPROVED ? image.bytes() : null; }
     }
     private record Candidate(Review review, Long targetVersion, Picture image, String coverId) {}
@@ -160,6 +160,23 @@ public class ImageModerationWorkflow {
         try (var stream = file.getInputStream()) {
             return CoverImageStore.prepareUpload(stream);
         }
+    }
+
+    public Checked prepareAlbumCover(byte[] jpeg) {
+        return !enabled || jpeg == null ? null : check(Kind.ALBUM_COVER, new Picture(jpeg, JPEG));
+    }
+
+    /** The album caller holds the creator lock; candidate recording and the public update commit together. */
+    public byte[] acceptAlbumCover(String owner, String album, long version, byte[] jpeg, Checked checked, boolean removed) {
+        if (!enabled) return jpeg;
+        if (checked != null) {
+            String id = record(owner, album, Kind.ALBUM_COVER, version, checked);
+            var current = db.queryForList("SELECT cover_key FROM listening_album WHERE id=? AND creator_id=?", String.class, album, owner);
+            db.update("UPDATE image_moderation SET source_cover_id=? WHERE id=?", current.isEmpty() ? null : current.get(0), id);
+            return checked.approved();
+        }
+        if (removed) supersede(owner, album, Kind.ALBUM_COVER);
+        return null;
     }
 
     public DistributionOrder uploadDistributionCover(DistributionService service, String owner, String order, long revision,
@@ -337,6 +354,11 @@ public class ImageModerationWorkflow {
             case PROFILE_AVATAR, PROFILE_COVER -> profiles.applyReviewedImage(review.owner(), review.kind() == Kind.PROFILE_AVATAR,
                     candidate.image().bytes());
             case SONG_COVER -> throw new IllegalStateException("Song cover review requires publication coordination");
+            case ALBUM_COVER -> {
+                int changed = db.update("UPDATE listening_album SET cover_key=?,cover_jpeg=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND creator_id=? AND (cover_key=? OR (cover_key IS NULL AND ? IS NULL))",
+                        UUID.randomUUID().toString(), candidate.image().bytes(), review.target(), review.owner(), candidate.coverId(), candidate.coverId());
+                if (changed != 1) return Status.SUPERSEDED;
+            }
             case DISTRIBUTION_COVER -> {
                 // New asynchronous candidates have already been saved; approval must not rewrite a later draft or submission.
                 if (candidate.targetVersion() != null) break;
@@ -405,7 +427,7 @@ public class ImageModerationWorkflow {
     private Candidate candidate(String id) {
         if (!enabled && !generatedEnabled) throw missing();
         return db.query("SELECT " + SUMMARY + ",target_version,media_type,image_bytes,source_cover_id FROM image_moderation "
-                + "WHERE id=? AND status IN ('PENDING','PROCESSING')", (rs, index) -> candidate(rs),
+                + "WHERE id=? AND status IN ('PENDING','PROCESSING') AND image_bytes IS NOT NULL AND (retained_until IS NULL OR retained_until>CURRENT_TIMESTAMP)", (rs, index) -> candidate(rs),
                 id).stream().findFirst().orElseThrow(ImageModerationWorkflow::missing);
     }
 
@@ -438,9 +460,14 @@ public class ImageModerationWorkflow {
             case REJECTED -> human ? "人工复核未通过，请更换图片。" : description(code) + "，未通过自动审核。";
             default -> "这次图片已被更新的选择替换。";
         };
+        Kind kind = Kind.valueOf(rs.getString("kind"));
+        if (kind == Kind.PROFILE_AVATAR || kind == Kind.PROFILE_COVER) message = message.replace("封面疑似", "图片疑似");
+        if (kind == Kind.DISTRIBUTION_COVER && (state == Status.PROCESSING || state == Status.PENDING))
+            message = state == Status.PROCESSING ? "封面已保存，正在后台审核。你可以继续填写并提交资料。"
+                    : "封面已保存，将由工作人员复核。你可以继续填写并提交资料。";
         if (!retained && (state == Status.PENDING || state == Status.PROCESSING))
             message = "图片复核保留期已结束，请重新上传图片。当前图片继续显示。";
-        return new OwnerReview(rs.getString("id"), Kind.valueOf(rs.getString("kind")), state, code, message,
+        return new OwnerReview(rs.getString("id"), kind, state, code, message,
                 state == Status.PROCESSING && retained && rs.getInt("attempts") < MAX_ATTEMPTS && rs.getString("error_code") != null,
                 state == Status.REJECTED && !human && !appealed && retained, rs.getString("review_note"),
                 instant(rs, "reviewed_at"), instant(rs, "next_attempt_at"), rs.getString("source_cover_id"),rs.getBoolean("generated_candidate"));
@@ -498,7 +525,7 @@ public class ImageModerationWorkflow {
                  FROM image_moderation r WHERE r.id=? AND r.creator_id=? AND r.status<>'SUPERSEDED'
                   AND NOT EXISTS (SELECT 1 FROM image_moderation newer WHERE newer.creator_id=r.creator_id
                     AND newer.target_id=r.target_id AND newer.kind=r.kind AND newer.queue_position>r.queue_position
-                    AND (r.source_cover_id IS NULL OR newer.source_cover_id=r.source_cover_id))
+                    AND (r.generated_candidate=FALSE OR newer.source_cover_id=r.source_cover_id))
                 """, (rs, index) -> ownerReview(rs), id, owner).stream().findFirst().orElseThrow(ImageModerationWorkflow::missing);
     }
 
@@ -564,19 +591,23 @@ public class ImageModerationWorkflow {
             var result = checked.result();
             boolean retry = result.status() == Status.PROCESSING && result.retryable() && attempts.get(0) < MAX_ATTEMPTS;
             Status state = result.status() == Status.PROCESSING && !retry ? Status.PENDING : result.status();
-            db.update("""
+            if (db.update("""
                     UPDATE image_moderation SET status=?,provider_labels=?,provider_request_id=?,error_code=?,
                         next_attempt_at=?,lease_token=NULL,lease_until=NULL,reviewed_at=CURRENT_TIMESTAMP
-                    WHERE id=? AND status='PROCESSING' AND lease_token=?
+                    WHERE id=? AND status='PROCESSING' AND lease_token=? AND lease_until>CURRENT_TIMESTAMP
+                      AND (retained_until IS NULL OR retained_until>CURRENT_TIMESTAMP)
                     """, state.name(), state == Status.PENDING && result.errorCode() != null ? MANUAL_REVIEW : limit(result.labels(), 1000),
-                    limit(result.requestId(), 128), result.errorCode(), retry ? Timestamp.from(Instant.now().plusSeconds(30)) : null, id, token);
+                    limit(result.requestId(), 128), result.errorCode(), retry ? Timestamp.from(Instant.now().plusSeconds(30)) : null, id, token) != 1) return null;
             if (state == Status.APPROVED) {
                 if (candidate.review().kind() == Kind.SONG_COVER && candidate.coverId() == null) {
                     String cover = covers.uploadReviewed(candidate.review().owner(), candidate.review().target(), candidate.image().bytes()).id();
                     db.update("UPDATE image_moderation SET source_cover_id=? WHERE id=?", cover, id);
                     event = publications.resolveCover(candidate.review().owner(), candidate.review().target(), id, cover).orElse(null);
                     if (event == null) selectSongCover(candidate, cover);
-                } else if (candidate.review().kind() != Kind.SONG_COVER) apply(candidate);
+                } else if (candidate.review().kind() != Kind.SONG_COVER) {
+                    Status applied = apply(candidate);
+                    if (applied != Status.APPROVED) db.update("UPDATE image_moderation SET status=? WHERE id=?", applied.name(), id);
+                }
                 db.update("UPDATE image_moderation SET image_bytes=NULL WHERE id=?", id);
             } else if (state == Status.REJECTED && candidate.review().kind() == Kind.SONG_COVER) {
                 publications.resolveCover(candidate.review().owner(), candidate.review().target(), id, null);

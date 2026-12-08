@@ -211,6 +211,21 @@ class ImageModerationIntegrationTest {
 
     private void due(String id) { jdbc.update("UPDATE image_moderation SET next_attempt_at=TIMESTAMP '2000-01-01 00:00:00' WHERE id=?",id); }
 
+    @Test void aLostLeaseCannotInstallAnApprovedImageEvenWhenItsProviderReturnsSuccess() throws Exception {
+        var track=track();
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenReturn(new Result(Status.PROCESSING,null,"temporary","TIMEOUT",true));
+        assertCode("IMAGE_REVIEW_PROCESSING",()->images.uploadSongCover(track.owner(),track.work(),picture(Color.RED)));
+        var review=images.status(track.owner(),track.work()).get(0); images.retry(track.owner(),review.id());
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenAnswer(call->{
+            jdbc.update("UPDATE image_moderation SET lease_token='second-node' WHERE id=?",review.id());
+            return result(Status.APPROVED);
+        });
+        images.processOnce();
+        assertEquals(Status.PROCESSING,images.status(track.owner(),track.work()).get(0).status());
+        assertNull(covers.state(track.owner(),track.work()).currentCoverId());
+        assertTrue(covers.state(track.owner(),track.work()).assets().isEmpty());
+    }
+
     @Test void publishedProfileKeepsOldImagesAndAppliesOnlyTheApprovedReplacement() throws Exception {
         String owner = identity.create().creatorId();
         var original = images.saveProfile(owner, "艺人", "", picture(Color.BLUE), false, picture(Color.WHITE), false, null);

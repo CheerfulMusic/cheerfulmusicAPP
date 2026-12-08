@@ -2,6 +2,8 @@ package com.qingfeng.music.server.web.publicapi;
 
 import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.moderation.TextReviewWorkflow;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.qingfeng.music.server.operations.SongMetricAdjustments;
 import com.qingfeng.music.server.operations.SongMetricAdjustments.Source;
 import com.qingfeng.music.server.security.CreatorPrincipal;
@@ -33,22 +35,28 @@ public class SongCommunityController {
     private final ArtistProfileService artists;
     private final IdentityApi identity;
     private final SongMetricAdjustments metrics;
+    private final TextReviewWorkflow texts;
+    private final TransactionTemplate transactions;
     private static final int PAGE_SIZE = 20;
 
     public SongCommunityController(JdbcTemplate db, PublicSongAccess access, ArtistProfileService artists, IdentityApi identity,
-                                   SongMetricAdjustments metrics) {
+                                   SongMetricAdjustments metrics, TextReviewWorkflow texts, TransactionTemplate transactions) {
         this.db = db;
         this.access = access;
         this.artists = artists;
         this.identity = identity;
         this.metrics = metrics;
+        this.texts = texts;
+        this.transactions = transactions;
     }
 
     public record Comment(String id, String author, String text, Instant createdAt, long likes, boolean liked, boolean removable) {}
     public record Community(String story, long plays, long likes, long favorites, long followers, long commentCount,
                             boolean liked, boolean favorited, boolean following, List<Comment> comments, boolean hasMore) {}
     public record CommentText(@NotNull @Size(min=1,max=400) String text) {}
-    public record StoryText(@NotNull @Size(max=1500) String text) {}
+    public record StoryText(@NotNull @Size(max=1500) String text, String reviewTarget, TextReviewWorkflow.OwnerReview review) {
+        public StoryText(String text) { this(text,null,null); }
+    }
     public record Selection(boolean active) {}
 
     @GetMapping("/api/songs/{id}/community")
@@ -98,18 +106,29 @@ public class SongCommunityController {
     public ResponseEntity<StoryText> ownerStory(@PathVariable String id, @AuthenticationPrincipal CreatorPrincipal viewer) {
         Grant g = access.require(id);
         if (!g.owner().equals(viewer.id())) throw PublicSongAccess.missing();
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new StoryText(storyBody(g.id())));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(storyResult(g));
     }
 
     @PutMapping("/api/app/song-listening/{id}/story")
-    @Transactional
     public StoryText story(@PathVariable String id, @AuthenticationPrincipal CreatorPrincipal viewer, @Valid @RequestBody StoryText story) {
         Grant g = access.require(id);
         if (!g.owner().equals(viewer.id())) throw PublicSongAccess.missing();
         String text = story.text().strip();
-        if (text.isEmpty()) db.update("DELETE FROM listening_story WHERE share_id=?",g.id());
-        else db.update("INSERT INTO listening_story(share_id,body) VALUES (?,?) ON DUPLICATE KEY UPDATE body=?",g.id(),text,text);
-        return new StoryText(text);
+        var submission = texts.prepare(viewer.id(),g.id(),0,TextReviewWorkflow.Kind.SONG_STORY,storyBody(g.id()),text);
+        return transactions.execute(transaction -> {
+            texts.lockOwner(viewer.id());
+            db.queryForObject("SELECT id FROM share_link WHERE id=? FOR UPDATE",String.class,g.id());
+            Grant current = access.require(id);
+            if (!current.owner().equals(viewer.id()) || !current.id().equals(g.id())) throw PublicSongAccess.missing();
+            String active = storyBody(g.id());
+            String approved = texts.enabled() ? texts.accept(submission,active) : text;
+            if (!approved.equals(active)) texts.publishStory(g.id(),approved);
+            return storyResult(g);
+        });
+    }
+
+    private StoryText storyResult(Grant grant) {
+        return new StoryText(storyBody(grant.id()),grant.id(),texts.ownerStatus(grant.owner(),grant.id(),0,TextReviewWorkflow.Kind.SONG_STORY));
     }
 
     @PutMapping("/api/app/song-listening/{id}/reactions/{kind}")

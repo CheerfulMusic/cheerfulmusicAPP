@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { textReviewMessage } from '../../../shared/http/text-reviews'
+import type { TextReview } from '../../../shared/http/text-reviews'
+import TextReviewNotice from '../../../shared/media/TextReviewNotice.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { platform } from '../../../platform'
@@ -27,6 +28,7 @@ const expanded = ref(false), commentText = ref(''), descriptionText = ref(''), e
 const pending = ref(''), loadingMore = ref(false), feedback = ref('')
 const feedbackArea = ref<'hero' | 'comments' | 'description'>('hero')
 let epoch = 0
+const reviewRefresh = ref(0)
 let commentRequest: { id: string; text: string } | undefined
 
 const track = computed(() => detail.value ? { ...publicDiscoverTrack(detail.value.release), lyrics: detail.value.lyrics } : undefined)
@@ -208,9 +210,23 @@ function saveDescription() {
     if (request !== epoch) return
     value.description = result.text
     value.descriptionReview = result.review
+    reviewRefresh.value++
     updateShareMetadata(value)
     editingDescription.value = false
   })
+}
+async function reviewChanged(review: TextReview) {
+  const value = detail.value, request = epoch
+  if (!value || review.status !== 'APPROVED') return
+  try {
+    const latest = await getDiscoverSong(value.release.song.id, value.release.song.version)
+    if (request !== epoch) return
+    value.description = latest.description
+    value.descriptionReview = latest.descriptionReview
+    updateShareMetadata(value)
+  } catch {
+    if (request === epoch) { feedbackArea.value = 'description'; feedback.value = '审核结果已更新，简介暂时读取失败，请刷新核对。' }
+  }
 }
 </script>
 
@@ -275,9 +291,7 @@ function saveDescription() {
             </form>
             <p v-else-if="detail.description" class="song-detail-words">{{ detail.description }}</p>
             <p v-else class="song-detail-muted">{{ t('暂无歌曲简介。') }}</p>
-            <p v-if="detail.canEditDescription && textReviewMessage(detail.descriptionReview)" class="song-detail-muted" role="status">
-              {{ t(textReviewMessage(detail.descriptionReview)) }}
-            </p>
+            <TextReviewNotice v-if="detail.canEditDescription" kind="SONG_DESCRIPTION" :target="detail.release.song.id" :version="detail.release.song.version" :initial-review="detail.descriptionReview" :refresh-key="reviewRefresh" @changed="reviewChanged" />
             <p v-if="feedback && feedbackArea === 'description'" class="song-detail-feedback" role="alert">{{ t(feedback) }}</p>
           </section>
         </div>

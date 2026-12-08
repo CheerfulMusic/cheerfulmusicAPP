@@ -8,6 +8,7 @@ import com.qingfeng.music.identity.api.IdentityApi;
 import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.artist.ArtistProfileService;
+import com.qingfeng.music.server.artist.ArtistAlbumService;
 import com.qingfeng.music.server.artist.DiscoverSongService;
 import com.qingfeng.music.server.moderation.TextReviewWorkflow.Kind;
 import com.qingfeng.music.server.moderation.TextReviewWorkflow.Status;
@@ -20,6 +21,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -30,14 +33,16 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ActiveProfiles("test")
-@Sql(scripts = {"/db/migration/V56__discover_song_community.sql", "/db/migration/V65__text_moderation.sql"},
+@Sql(scripts = {"/db/migration/V56__discover_song_community.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V88__image_review_recovery.sql",
+        "/db/migration/V65__text_moderation.sql", "/db/migration/V89__text_review_recovery.sql", "/db/optional/public_song_listening.sql"},
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:text_moderation;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "qingfeng.text-review.enabled=true"
+        "qingfeng.text-review.enabled=true", "qingfeng.image-review.enabled=true"
 })
 class TextReviewIntegrationTest {
     @MockitoBean AliyunTextModeration gateway;
+    @MockitoBean ImageModerationGateway imageGateway;
     @Autowired TextReviewWorkflow texts;
     @Autowired ImageModerationWorkflow profileEditors;
     @Autowired ArtistProfileService profiles;
@@ -47,9 +52,139 @@ class TextReviewIntegrationTest {
     @Autowired LyricsApi lyrics;
     @Autowired MediaApi media;
     @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate db;
+    @Autowired ArtistAlbumService albums;
+    @Autowired com.qingfeng.music.sharing.api.SharingApi sharing;
+    @Autowired com.qingfeng.music.server.web.publicapi.SongCommunityController community;
 
     @BeforeEach void approveByDefault() {
         when(gateway.check(any(), anyString())).thenReturn(decision(Status.APPROVED, "normal"));
+        when(imageGateway.check(any(),any(),anyString())).thenReturn(new ImageModerationGateway.Result(ImageModerationGateway.Status.APPROVED,"fixture",""));
+        db.update("UPDATE text_moderation SET next_attempt_at=? WHERE status='PROCESSING'",java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(86400)));
+        db.update("UPDATE image_moderation SET next_attempt_at=? WHERE status='PROCESSING'",java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(86400)));
+    }
+
+    @Test void transientServiceFailureSavesPrivateTextAndRetryDoesNotSubmitOrChargeTwice() {
+        String owner=owner(); save(owner,"艺人","已公开简介");
+        when(gateway.check(Kind.ARTIST_BIO,"新简介")).thenReturn(new AliyunTextModeration.Decision(Status.PROCESSING,null,null,"PROVIDER_500",true));
+        assertEquals("已公开简介",save(owner,"艺人","新简介").tagline());
+        var review=texts.ownerStatus(owner,owner,0,Kind.ARTIST_BIO);
+        assertEquals(Status.PROCESSING,review.status()); assertTrue(review.canRetry());
+        save(owner,"艺人","新简介");
+        texts.retry(owner,review.id()); texts.retry(owner,review.id());
+        when(gateway.check(Kind.ARTIST_BIO,"新简介")).thenReturn(decision(Status.APPROVED,"normal"));
+        texts.processOnce(); texts.processOnce();
+        assertEquals("新简介",profiles.mine(owner).tagline());
+        assertEquals(2,db.queryForObject("SELECT attempts FROM text_moderation WHERE id=?",Integer.class,review.id()));
+        verify(gateway,times(2)).check(Kind.ARTIST_BIO,"新简介");
+    }
+
+    @Test void exhaustedOrUnauthorizedServiceMovesToHumanReviewWithoutPublishingOrResettingAttempts() {
+        String owner=owner(); save(owner,"艺人","已公开简介");
+        when(gateway.check(Kind.ARTIST_BIO,"新简介")).thenReturn(new AliyunTextModeration.Decision(Status.PROCESSING,null,null,"PROVIDER_500",true));
+        save(owner,"艺人","新简介");
+        var review=texts.ownerStatus(owner,owner,0,Kind.ARTIST_BIO);
+        for(int i=0;i<2;i++){ due(review.id()); texts.processOnce(); }
+        var pending=texts.ownerStatus(owner,owner,0,Kind.ARTIST_BIO);
+        assertEquals(Status.PENDING,pending.status()); assertFalse(pending.canRetry());
+        assertTrue(pending.message().contains("人工复核"));
+        save(owner,"艺人","新简介"); texts.retry(owner,review.id()); texts.processOnce();
+        verify(gateway,times(3)).check(Kind.ARTIST_BIO,"新简介");
+        texts.decide(review.id(),true,"operator","已复核，可以使用。");
+        assertEquals("新简介",profiles.mine(owner).tagline());
+        when(gateway.check(Kind.ARTIST_BIO,"另一个简介")).thenReturn(new AliyunTextModeration.Decision(Status.PROCESSING,null,null,"PROVIDER_408",false));
+        save(owner,"艺人","另一个简介");
+        assertEquals(Status.PENDING,texts.ownerStatus(owner,owner,0,Kind.ARTIST_BIO).status());
+        assertEquals("新简介",profiles.mine(owner).tagline());
+    }
+
+    @Test void automaticRejectionHasCategoryAndOneOwnerOnlyHumanAppeal() {
+        String owner=owner(); save(owner,"艺人","原简介");
+        when(gateway.check(Kind.ARTIST_BIO,"待复核")).thenReturn(decision(Status.REJECTED,"political_content"));
+        save(owner,"艺人","待复核");
+        var review=texts.ownerStatus(owner,owner,0,Kind.ARTIST_BIO);
+        assertTrue(review.message().contains("政治敏感")); assertTrue(review.canAppeal());
+        assertThrows(DomainException.class,()->texts.appeal(owner(),review.id()));
+        texts.appeal(owner,review.id()); texts.appeal(owner,review.id());
+        texts.decide(review.id(),false,"operator","请移除不适宜的内容。");
+        assertEquals("原简介",profiles.mine(owner).tagline());
+        assertFalse(texts.ownerStatus(owner,owner,0,Kind.ARTIST_BIO).canAppeal());
+        assertThrows(DomainException.class,()->texts.appeal(owner,review.id()));
+    }
+
+    @Test void lateCloudResponseCannotOverwriteNewerTextOrLostWorkerLease() {
+        String owner=owner(); save(owner,"艺人","原简介");
+        when(gateway.check(Kind.ARTIST_BIO,"待处理")).thenReturn(new AliyunTextModeration.Decision(Status.PROCESSING,null,null,"TIMEOUT",true));
+        save(owner,"艺人","待处理"); var review=texts.ownerStatus(owner,owner,0,Kind.ARTIST_BIO);
+        texts.retry(owner,review.id());
+        when(gateway.check(Kind.ARTIST_BIO,"待处理")).thenAnswer(call->{
+            db.update("UPDATE text_moderation SET lease_token='new-node' WHERE id=?",review.id());
+            return decision(Status.APPROVED,"normal");
+        });
+        texts.processOnce();
+        assertEquals("原简介",profiles.mine(owner).tagline());
+        db.update("UPDATE text_moderation SET lease_until=NULL,next_attempt_at=CURRENT_TIMESTAMP WHERE id=?",review.id());
+        when(gateway.check(Kind.ARTIST_BIO,"待处理")).thenAnswer(call->{ save(owner,"艺人","最新简介"); return decision(Status.APPROVED,"normal"); });
+        texts.processOnce(); assertEquals("最新简介",profiles.mine(owner).tagline());
+        assertEquals("SUPERSEDED",db.queryForObject("SELECT status FROM text_moderation WHERE id=?",String.class,review.id()));
+    }
+
+    @Test void albumCoverAndDescriptionRetainApprovedValuesWhileTheCandidateIsPrivatelyReviewed() throws Exception {
+        String owner=owner(); String id=UUID.randomUUID().toString();
+        var old=albums.save(owner,id,new ArtistAlbumService.Edit(0,"旧专辑","旧简介",false,java.util.List.of(),java.util.List.of(),false,picture()));
+        when(gateway.check(Kind.ALBUM_DESCRIPTION,"待审简介")).thenReturn(decision(Status.PENDING,"ad"));
+        when(imageGateway.check(eq(ImageModerationGateway.Kind.ALBUM_COVER),any(),anyString())).thenReturn(new ImageModerationGateway.Result(ImageModerationGateway.Status.REJECTED,"fixture","politics"));
+        var updated=albums.save(owner,id,new ArtistAlbumService.Edit(old.version(),"旧专辑","待审简介",false,java.util.List.of(),java.util.List.of(),false,picture()));
+        assertEquals("旧简介",updated.description()); assertEquals(old.coverKey(),updated.coverKey());
+        var image=profileEditors.status(owner,id).get(0);
+        assertTrue(image.canAppeal()); profileEditors.appeal(owner,image.id());
+        texts.decide(pending(owner,Kind.ALBUM_DESCRIPTION).id(),true,"operator","简介已核对。");
+        // Approving the description changes album version, but does not replace the user's cover choice.
+        profileEditors.decide(image.id(),true,"operator","封面可使用。");
+        var approved=albums.mine(owner).get(0);
+        assertEquals("待审简介",approved.description()); assertNotEquals(old.coverKey(),approved.coverKey());
+    }
+
+    @Test void newAlbumHasNoUnreviewedPublicNameAndDeletionSupersedesAllPendingDecisions() {
+        String owner=owner(), id=UUID.randomUUID().toString();
+        when(gateway.check(Kind.ALBUM_TITLE,"待审名称")).thenReturn(decision(Status.PENDING,"ad"));
+        var album=albums.save(owner,id,new ArtistAlbumService.Edit(0,"待审名称","",false,java.util.List.of(),java.util.List.of(),false,null));
+        assertEquals("",album.title()); assertFalse(album.published());
+        var pending=pending(owner,Kind.ALBUM_TITLE); albums.delete(owner,id,album.version());
+        assertThrows(DomainException.class,()->texts.decide(pending.id(),true,"operator",""));
+        assertTrue(albums.mine(owner).isEmpty());
+    }
+
+    private void due(String id) { db.update("UPDATE text_moderation SET next_attempt_at=CURRENT_TIMESTAMP WHERE id=?",id); }
+
+    @Test void publicStoryUsesOnlyApprovedTextAndARevokedShareCannotReceiveALateApproval() {
+        String owner=owner();
+        var work=works.create(owner,new WorkApi.Draft("","","故事","","","歌曲"));
+        var revision=lyrics.save(owner,work.id(),0,"歌曲","这是一首歌曲"); lyrics.confirm(owner,work.id(),revision.id());
+        var audio=media.importAudio(owner,work.id(),new ByteArrayInputStream(wav()));
+        var share=sharing.create(owner,work.id(),revision.id(),audio.id()); String publicId=sharing.enablePublicSong(share,audio.id());
+        var principal=new com.qingfeng.music.server.security.CreatorPrincipal(owner);
+        community.story(publicId,principal,new com.qingfeng.music.server.web.publicapi.SongCommunityController.StoryText("原故事"));
+        when(gateway.check(Kind.SONG_STORY,"待审故事")).thenReturn(new AliyunTextModeration.Decision(Status.PROCESSING,null,null,"TIMEOUT",true));
+        var result=community.story(publicId,principal,new com.qingfeng.music.server.web.publicapi.SongCommunityController.StoryText("待审故事"));
+        assertEquals("原故事",result.text()); assertEquals(Status.PROCESSING,result.review().status());
+        assertEquals(share.id(),result.reviewTarget()); assertFalse(json.writeValueAsString(result.review()).contains("待审故事"));
+        assertTrue(texts.status(owner(),share.id(),0).isEmpty());
+        texts.retry(owner,result.review().id()); when(gateway.check(Kind.SONG_STORY,"待审故事")).thenReturn(decision(Status.APPROVED,"normal"));
+        texts.processOnce(); assertEquals("待审故事",community.ownerStory(publicId,principal).getBody().text());
+        when(gateway.check(Kind.SONG_STORY,"撤回后的故事")).thenReturn(new AliyunTextModeration.Decision(Status.PROCESSING,null,null,"TIMEOUT",true));
+        var late=community.story(publicId,principal,new com.qingfeng.music.server.web.publicapi.SongCommunityController.StoryText("撤回后的故事"));
+        sharing.revokeAll(owner,work.id()); texts.retry(owner,late.review().id());
+        when(gateway.check(Kind.SONG_STORY,"撤回后的故事")).thenReturn(decision(Status.APPROVED,"normal"));
+        texts.processOnce();
+        assertEquals("SUPERSEDED",db.queryForObject("SELECT status FROM text_moderation WHERE id=?",String.class,late.review().id()));
+        assertEquals("待审故事",texts.storyText(share.id()));
+    }
+
+    private static MockMultipartFile picture() throws Exception {
+        var image=new java.awt.image.BufferedImage(96,96,java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var output=new java.io.ByteArrayOutputStream(); javax.imageio.ImageIO.write(image,"png",output);
+        return new MockMultipartFile("cover","cover.png","image/png",output.toByteArray());
     }
 
     @Test void publishOnlyTheApprovedProfileFieldAndKeepOldBioUntilManualApproval() {

@@ -51,7 +51,7 @@ it('retries the existing review without uploading the picture or manufacturing a
 it('reports a failed status read and offers a working refresh', async () => {
   api.read.mockRejectedValueOnce(new Error('offline'))
   await show()
-  expect(wrapper.get('[role=alert]').text()).toContain('原封面仍保留')
+  expect(wrapper.get('[role=alert]').text()).toContain('原图片仍保留')
   await wrapper.get('button').trigger('click'); await flushPromises()
   expect(wrapper.find('[role=alert]').exists()).toBe(false)
   expect(wrapper.text()).toContain('政治敏感元素')

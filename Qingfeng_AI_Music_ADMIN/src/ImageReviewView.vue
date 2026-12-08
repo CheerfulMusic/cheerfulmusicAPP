@@ -16,6 +16,7 @@ const names: Record<PendingImageReview['kind'], string> = {
   PROFILE_COVER: '主页封面',
   SONG_COVER: '歌曲封面',
   DISTRIBUTION_COVER: '发行封面',
+  ALBUM_COVER: '专辑封面',
 }
 
 function report(cause: unknown) {

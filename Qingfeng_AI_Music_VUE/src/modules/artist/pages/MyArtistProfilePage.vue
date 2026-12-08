@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { getProfileTextReviews, textReviewMessage, type TextReview, type TextReviewKind } from '../../../shared/http/text-reviews'
+import { getProfileTextReviews, type TextReview, type TextReviewKind } from '../../../shared/http/text-reviews'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError, currentCreatorId } from '../../../shared/http/api-client'
-import { getImageReviews, imageReviewMessage, type ImageReviewKind, type ImageReviewStatus } from '../../../shared/http/image-reviews'
+import { getImageReviews, type ImageReview, type ImageReviewKind, type ImageReviewStatus } from '../../../shared/http/image-reviews'
+import ImageReviewNotice from '../../../shared/media/ImageReviewNotice.vue'
+import TextReviewNotice from '../../../shared/media/TextReviewNotice.vue'
 import { t } from '../../../shared/i18n'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import SummitRewardCard from '../../music-events/SummitRewardCard.vue'
@@ -24,7 +26,8 @@ interface ImageDraft { file: File; url: string; source: File | string; position:
 
 const profile = ref<ArtistProfile>()
 const imageReviews = ref<Partial<Record<ImageReviewKind, ImageReviewStatus>>>({})
-const hasPendingImage = computed(() => Object.values(imageReviews.value).includes('PENDING'))
+let active = true
+const reviewRefresh = ref(0)
 const profileImageReviews = [
   { kind: 'PROFILE_AVATAR', name: '头像' },
   { kind: 'PROFILE_COVER', name: '主页封面' },
@@ -194,6 +197,17 @@ async function refreshImageReviews() {
   const reviews = await getImageReviews()
   if (reviews) imageReviews.value = Object.fromEntries(reviews.map(({ kind, status }) => [kind, status]))
 }
+async function reviewChanged(review: ImageReview | TextReview) {
+  if (review.status !== 'APPROVED' || !profile.value || saving.value) return
+  const owner = currentCreatorId()
+  try {
+    const value = await getArtistProfile()
+    if (!active || owner !== currentCreatorId()) return
+    // A background decision must not discard unsaved text, crops or featured-song choices.
+    if (editing.value) updateProfile(value)
+    else apply(value)
+  } catch { if (active && owner === currentCreatorId()) error.value = '审核结果已更新，资料暂时读取失败，请刷新核对。' }
+}
 async function save() {
   if (busy.value || !dirty.value) return
   notice.value = ''
@@ -206,7 +220,9 @@ async function save() {
       featuredReleaseId: featuredChanged.value ? featuredReleaseId.value : undefined,
     }))
     await Promise.all([refreshImageReviews(), refreshTextReviews()])
+    reviewRefresh.value++
     notice.value = Object.values(textReviews.value).some(review => review.status !== 'APPROVED')
+      || Object.values(imageReviews.value).some(status => status !== 'APPROVED')
       ? '资料已处理，请查看各项审核状态。' : '资料已保存。'
   } catch (cause) {
     report(cause, '资料保存失败，请重试。')
@@ -274,21 +290,18 @@ async function showPreview(value: boolean) {
   else editHeading.value?.focus()
 }
 onMounted(load)
-onBeforeUnmount(clearImageDrafts)
+onBeforeUnmount(() => { active = false; clearImageDrafts() })
 </script>
 
 <template>
   <div class="my-artist" :class="{ 'showing-home-preview': preview }">
     <p v-if="notice" class="notice" role="status">{{ t(notice) }}</p>
     <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
-    <template v-for="item in profileImageReviews" :key="item.kind">
-      <p v-if="imageReviewMessage(imageReviews[item.kind])" class="notice" role="status">
-        <strong>{{ t(item.name) }}</strong> {{ t(imageReviewMessage(imageReviews[item.kind])) }}
-      </p>
+    <template v-if="profile">
+      <ImageReviewNotice v-for="item in profileImageReviews" :key="item.kind" :kind="item.kind" :refresh-key="reviewRefresh" @changed="reviewChanged" />
+      <TextReviewNotice kind="ARTIST_NAME" :initial-review="textReviews.ARTIST_NAME" :refresh-key="reviewRefresh" @changed="reviewChanged" />
+      <TextReviewNotice kind="ARTIST_BIO" :initial-review="textReviews.ARTIST_BIO" :refresh-key="reviewRefresh" @changed="reviewChanged" />
     </template>
-    <button v-if="hasPendingImage && !editing" class="profile-pill" type="button" :disabled="loading" @click="load">
-      {{ t('刷新审核状态') }}
-    </button>
     <p v-if="loading" class="notice" role="status">{{ t('正在读取资料…') }}</p>
     <button v-else-if="!profile" type="button" class="button secondary" @click="load">{{ t('重试') }}</button>
     <template v-else-if="preview">
@@ -393,7 +406,6 @@ onBeforeUnmount(clearImageDrafts)
               <div class="profile-form-row">
                 <dt>{{ t('艺名') }}</dt>
                 <dd :class="{ empty: !profile.stageName }">{{ profile.stageName || '—' }}
-                  <small v-if="textReviewMessage(textReviews.ARTIST_NAME)" class="profile-field-hint" role="status">{{ t(textReviewMessage(textReviews.ARTIST_NAME)) }}</small>
                 </dd>
               </div>
               <div class="profile-form-row profile-user-id">
@@ -403,7 +415,6 @@ onBeforeUnmount(clearImageDrafts)
               <div class="profile-form-row">
                 <dt>{{ t('个人简介') }}</dt>
                 <dd :class="{ empty: !profile.tagline }">{{ profile.tagline || '—' }}
-                  <small v-if="textReviewMessage(textReviews.ARTIST_BIO)" class="profile-field-hint" role="status">{{ t(textReviewMessage(textReviews.ARTIST_BIO)) }}</small>
                 </dd>
               </div>
               <div class="profile-form-row">

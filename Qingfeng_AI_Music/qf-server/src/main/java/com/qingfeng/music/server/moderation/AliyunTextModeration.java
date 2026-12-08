@@ -20,6 +20,7 @@ class AliyunTextModeration {
     private final Client client;
     private final ObjectMapper json;
 
+    @org.springframework.beans.factory.annotation.Autowired
     AliyunTextModeration(Environment env, ObjectMapper json) {
         this.json = json;
         if (!env.getProperty("qingfeng.text-review.enabled", Boolean.class, false)) {
@@ -42,17 +43,47 @@ class AliyunTextModeration {
         }
     }
 
+    AliyunTextModeration(Client client, ObjectMapper json) { this.client = client; this.json = json; }
+
     Decision check(TextReviewWorkflow.Kind kind, String text) {
-        if (client == null) throw unavailable();
+        // The API accepts at most 600 characters. Albums keep their existing 1,200-character limit.
+        // Overlap catches risk phrases that straddle chunks; never approve a partially checked candidate.
+        if (text.length() <= 600) return checkPart(kind, text);
+        var labels = new java.util.LinkedHashSet<String>();
+        Decision combined = null;
+        for (int start = 0; start < text.length();) {
+            int end = Math.min(text.length(), start + 500);
+            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            var result = checkPart(kind, text.substring(start, end));
+            if (result.status() == TextReviewWorkflow.Status.REJECTED || result.status() == TextReviewWorkflow.Status.PROCESSING) return result;
+            if (result.labels() != null && !result.labels().isBlank()) labels.add(result.labels());
+            if (combined == null || result.status() == TextReviewWorkflow.Status.PENDING) combined = result;
+            if (end == text.length()) break;
+            start = end - 100;
+            if (Character.isLowSurrogate(text.charAt(start))) start--;
+        }
+        return new Decision(combined.status(), combined.requestId(), String.join(",", labels));
+    }
+
+    private Decision checkPart(TextReviewWorkflow.Kind kind, String text) {
+        if (client == null) return failed("CONFIGURATION", false);
         try {
             var request = new TextModerationRequest()
                     .setService(kind == TextReviewWorkflow.Kind.ARTIST_NAME ? "nickname_detection" : "comment_detection")
                     .setServiceParameters(json.writeValueAsString(Map.of("content", text)));
-            return classify(client.textModerationWithOptions(request, new RuntimeOptions()), json);
+            var response = client.textModerationWithOptions(request,
+                    new RuntimeOptions().setAutoretry(false).setMaxAttempts(1).setConnectTimeout(2500).setReadTimeout(5500));
+            if (response != null && response.getBody() != null && !Objects.equals(response.getBody().getCode(), 200)) {
+                Integer code = response.getBody().getCode();
+                return failed(code == null ? "EMPTY_RESPONSE" : "PROVIDER_" + code,
+                        code == null || code == 403 || code == 429 || code >= 500);
+            }
+            return classify(response, json);
         } catch (Exception failure) {
             LoggerFactory.getLogger(getClass()).warn("Alibaba text moderation unavailable ({})",
                     failure.getClass().getSimpleName());
-            throw unavailable();
+            String code = failure instanceof com.aliyun.tea.TeaException tea ? tea.getCode() : "UNAVAILABLE";
+            return failed(code, true);
         }
     }
 
@@ -71,7 +102,16 @@ class AliyunTextModeration {
                 && (data.getExt() == null || data.getExt().getLlmContent() == null)) {
             return new Decision(TextReviewWorkflow.Status.APPROVED, body.getRequestId(), labels);
         }
-        String risk = reason == null || reason.isBlank() ? "" : json.readTree(reason).path("riskLevel").asText("");
+        if (!Objects.toString(data.getManualTaskId(), "").isBlank()
+                || !Objects.toString(data.getDescriptions(), "").isBlank())
+            return new Decision(TextReviewWorkflow.Status.PENDING, body.getRequestId(), labels);
+        String risk;
+        try {
+            var details = reason == null || reason.isBlank() ? null : json.readTree(reason);
+            if (details != null && !details.isObject()) return new Decision(TextReviewWorkflow.Status.PENDING, body.getRequestId(), labels);
+            risk = details == null ? "" : details.path("riskLevel").asText("");
+        }
+        catch (RuntimeException malformed) { return new Decision(TextReviewWorkflow.Status.PENDING, body.getRequestId(), labels); }
         var status = switch (risk) {
             case "high" -> TextReviewWorkflow.Status.REJECTED;
             case "medium", "low" -> TextReviewWorkflow.Status.PENDING;
@@ -82,7 +122,15 @@ class AliyunTextModeration {
         return new Decision(status, body.getRequestId(), labels);
     }
 
-    record Decision(TextReviewWorkflow.Status status, String requestId, String labels) {}
+    static Decision failed(String code, boolean retryable) {
+        String safe = code != null && code.matches("[A-Za-z0-9_.-]{1,80}") ? code : "UNAVAILABLE";
+        boolean permanent = safe.matches("(?i).*(AccessDenied|InvalidAccessKey|SignatureDoesNotMatch|Forbidden|InvalidSecurityToken).*");
+        return new Decision(TextReviewWorkflow.Status.PROCESSING, null, null, safe, retryable && !permanent);
+    }
+
+    record Decision(TextReviewWorkflow.Status status, String requestId, String labels, String errorCode, boolean retryable) {
+        Decision(TextReviewWorkflow.Status status, String requestId, String labels) { this(status, requestId, labels, null, false); }
+    }
 
     static DomainException unavailable() {
         return new DomainException("TEXT_REVIEW_UNAVAILABLE", "内容审核暂不可用，请稍后重试。");

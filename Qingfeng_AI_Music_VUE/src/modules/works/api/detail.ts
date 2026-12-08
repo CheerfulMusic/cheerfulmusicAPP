@@ -155,8 +155,9 @@ export const songShareVideoFile = (work: string, asset: string, id: string) =>
   apiUrl(versionSharesPath(work, asset) + '/video/' + encodeURIComponent(id) + '/file')
 
 const publicStoryPath = (id: string) => 'app/song-listening/' + encodeURIComponent(id) + '/story'
-export const getPublicStory = (id: string) => call<{text: string}>(publicStoryPath(id))
-export const savePublicStory = (id: string, text: string) => call<{text: string}>(publicStoryPath(id), 'PUT', { text })
+export interface PublicStory { text: string; reviewTarget?: string; review?: import('../../../shared/http/text-reviews').TextReview | null }
+export const getPublicStory = (id: string) => call<PublicStory>(publicStoryPath(id))
+export const savePublicStory = (id: string, text: string) => call<PublicStory>(publicStoryPath(id), 'PUT', { text })
 export const revokeSongShare = (work: string, asset: string) => call<void>(versionSharesPath(work, asset), 'DELETE')
 export const revokeShares = (work: string) => call<void>(`app/works/${work}/shares`, 'DELETE')
 

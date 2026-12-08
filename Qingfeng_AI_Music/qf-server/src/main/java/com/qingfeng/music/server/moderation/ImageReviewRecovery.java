@@ -13,15 +13,22 @@ import org.springframework.stereotype.Component;
 @Profile({"mysql", "test"})
 final class ImageReviewRecovery implements SmartLifecycle {
     private final ImageModerationWorkflow images;
+    private final TextReviewWorkflow texts;
     private final boolean enabled;
+    private final boolean imageEnabled;
+    private final boolean textEnabled;
     private ScheduledExecutorService executor;
     private volatile boolean running;
 
-    ImageReviewRecovery(ImageModerationWorkflow images, Environment env) {
+    ImageReviewRecovery(ImageModerationWorkflow images, TextReviewWorkflow texts, Environment env) {
         this.images = images;
-        enabled = env.getProperty("qingfeng.image-review.enabled", Boolean.class, false)
+        this.texts = texts;
+        imageEnabled = env.getProperty("qingfeng.image-review.enabled", Boolean.class, false)
                 && env.getProperty("qingfeng.image-review.worker-enabled", Boolean.class,
                     !env.acceptsProfiles(org.springframework.core.env.Profiles.of("test", "sg-reader")));
+        textEnabled = texts.enabled() && env.getProperty("qingfeng.text-review.worker-enabled", Boolean.class,
+                    !env.acceptsProfiles(org.springframework.core.env.Profiles.of("test", "sg-reader")));
+        enabled = imageEnabled || textEnabled;
     }
 
     public synchronized void start() {
@@ -33,11 +40,17 @@ final class ImageReviewRecovery implements SmartLifecycle {
         var nextCleanup = new java.util.concurrent.atomic.AtomicLong();
         executor.scheduleWithFixedDelay(() -> {
             try {
-                if (System.currentTimeMillis() >= nextCleanup.get()) { images.expireCandidates(); nextCleanup.set(System.currentTimeMillis()+60000); }
-                images.processOnce();
+                if (imageEnabled) {
+                    if (System.currentTimeMillis() >= nextCleanup.get()) { images.expireCandidates(); nextCleanup.set(System.currentTimeMillis()+60000); }
+                    images.processOnce();
+                }
             }
             catch (RuntimeException error) {
                 org.slf4j.LoggerFactory.getLogger(getClass()).warn("Image review recovery deferred ({})", error.getClass().getSimpleName());
+            }
+            try { if (textEnabled) texts.processOnce(); }
+            catch (RuntimeException error) {
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("Text review recovery deferred ({})", error.getClass().getSimpleName());
             }
         }, 15, 5, TimeUnit.SECONDS);
     }
