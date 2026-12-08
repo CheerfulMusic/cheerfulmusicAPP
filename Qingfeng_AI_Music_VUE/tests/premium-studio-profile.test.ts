@@ -154,3 +154,50 @@ it('reveals the body for manual copying when the existing copy-brief shortcut ha
     expect(wrapper.get('[role="status"]').text()).toContain('Could not copy automatically')
   } finally { wrapper.unmount() }
 })
+
+it('does not claim the new plan body was copied when an earlier plan copy settles late', async () => {
+  setLocale('zh-CN')
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockReturnValue(pending)
+  const wrapper = mount(PremiumStudioDialog, {
+    props: { open: true, title: '审查样例' }, global: { plugins: [createPinia()] }, attachTo: document.body,
+  })
+  try {
+    await wrapper.findAll('.premium-plan input')[0]!.setValue(true)
+    await wrapper.get('.premium-summary button').trigger('click')
+    await wrapper.findAll('.premium-email-field')[2]!.get('button').trigger('click')
+    expect(copy).toHaveBeenCalledTimes(1)
+    expect(copy.mock.calls[0]![0]).toContain('US$999')
+    await wrapper.get('.premium-email .premium-back').trigger('click')
+    await wrapper.findAll('.premium-plan input')[1]!.setValue(true)
+    await wrapper.get('.premium-summary button').trigger('click')
+    expect((wrapper.get('#premium-email-body').element as HTMLTextAreaElement).value).toContain('US$4,000')
+    finish(); await flushPromises()
+    expect(wrapper.find('[role="status"]').exists(), 'A late US$999 copy must not confirm the US$4,000 body.').toBe(false)
+    copy.mockResolvedValueOnce(undefined)
+    await wrapper.findAll('.premium-email-field')[2]!.get('button').trigger('click')
+    await flushPromises()
+    expect(copy.mock.lastCall?.[0]).toContain('US$4,000')
+    expect(wrapper.get('[role="status"]').text()).toContain('邮件正文已复制')
+  } finally { finish(); await flushPromises(); wrapper.unmount() }
+})
+
+it('does not leave the new gallery page when an earlier copy-brief request later fails', async () => {
+  setLocale('zh-CN')
+  let fail!: (cause: Error) => void
+  const pending = new Promise<void>((_resolve, reject) => { fail = reject })
+  vi.spyOn(navigator.clipboard, 'writeText').mockReturnValue(pending)
+  const wrapper = mount(PremiumStudioDialog, {
+    props: { open: true }, global: { plugins: [createPinia()] }, attachTo: document.body,
+  })
+  try {
+    await wrapper.get('.premium-plan input').setValue(true)
+    await wrapper.get('.premium-contact button').trigger('click')
+    await wrapper.get('.premium-gallery button').trigger('click')
+    expect(wrapper.find('.premium-full-image').exists()).toBe(true)
+    fail(new Error('Clipboard denied after delay')); await flushPromises()
+    expect(wrapper.find('.premium-full-image').exists(), 'Stale clipboard failure must not replace the selected gallery view.').toBe(true)
+    expect(wrapper.find('.premium-email').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})

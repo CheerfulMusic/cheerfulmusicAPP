@@ -12,6 +12,7 @@ const selected = ref(''), notice = ref(''), copied = ref(false)
 const emailPreview = ref(false), emailBack = ref<HTMLButtonElement>(), consultationButton = ref<HTMLButtonElement>()
 const recipientField = ref<HTMLInputElement>(), subjectField = ref<HTMLInputElement>(), bodyField = ref<HTMLTextAreaElement>()
 let consultationScroll = 0
+let copyRequest = 0
 const player = usePlayer()
 const plans = [
   { id: 'basic', title: '基础版定制', price: 'US$999', suffix: '', features: ['提供录音棚', '专业修音', 'AI伴奏'] },
@@ -71,6 +72,8 @@ const brief = computed(() => {
   if (!plan) return ''
   return [t('专属音乐制作咨询'), ...(props.title ? [`${t('歌曲名称')} ${props.title}`] : []), `${t('制作方案')} ${t(plan.title)}`, `${t('参考预算')} ${plan.price}${t(plan.suffix)}`, `${t('制作内容')} ${plan.features.map(feature => t(feature)).join(' / ')}`, '', t('希望进一步沟通演唱录音 编曲 混音及制作安排')].join('\n').replace(/\r\n|\r/g, '\n')
 })
+// Clipboard promises cannot be cancelled; discard results after their context changes.
+watch([() => props.open, selected, preview, emailPreview, mailSubject, brief], () => { copyRequest++ }, { flush: 'sync' })
 // RFC 6068 requires CRLF in mailto bodies; keep the preview and clipboard as plain text.
 const mailto = computed(() => `mailto:${consultationEmail}?subject=${encodeURIComponent(mailSubject.value)}&body=${encodeURIComponent(brief.value.replace(/\r\n|\r|\n/g, '\r\n'))}`)
 async function showEmail() {
@@ -90,11 +93,14 @@ async function closeEmail() {
   consultationButton.value?.focus({ preventScroll: true })
 }
 async function copyMailPart(part: 'recipient' | 'subject' | 'body') {
+  const request = ++copyRequest
   const value = part === 'recipient' ? consultationEmail : part === 'subject' ? mailSubject.value : brief.value
   try {
     await navigator.clipboard.writeText(value)
+    if (request !== copyRequest) return
     notice.value = part === 'recipient' ? '邮箱地址已复制' : part === 'subject' ? '邮件主题已复制' : '邮件正文已复制'
   } catch {
+    if (request !== copyRequest) return
     selectForCopy(part === 'recipient' ? recipientField.value : part === 'subject' ? subjectField.value : bodyField.value)
   }
 }
@@ -105,15 +111,27 @@ function selectForCopy(field?: HTMLInputElement | HTMLTextAreaElement) {
 }
 async function copyBrief() {
   if (!chosen.value) return
-  try { await navigator.clipboard.writeText(brief.value); copied.value = true; notice.value = '定制需求已复制 可发送邮件与制作团队沟通' }
-  catch { copied.value = false; await showEmail(); selectForCopy(bodyField.value) }
+  const request = ++copyRequest
+  try {
+    await navigator.clipboard.writeText(brief.value)
+    if (request !== copyRequest) return
+    copied.value = true
+    notice.value = '定制需求已复制 可发送邮件与制作团队沟通'
+  } catch {
+    if (request !== copyRequest) return
+    copied.value = false
+    const opening = showEmail()
+    const fallbackRequest = copyRequest
+    await opening
+    if (fallbackRequest === copyRequest) selectForCopy(bodyField.value)
+  }
 }
 watch(() => props.open, async value => {
   await nextTick()
   if (value) { preview.value = undefined; emailPreview.value = false; notice.value = ''; if (!dialog.value?.open) dialog.value?.showModal(); if (content.value) content.value.scrollTop = 0 }
   else dialog.value?.close()
 }, { immediate: true })
-onBeforeUnmount(() => dialog.value?.close())
+onBeforeUnmount(() => { copyRequest++; dialog.value?.close() })
 </script>
 
 <template>
