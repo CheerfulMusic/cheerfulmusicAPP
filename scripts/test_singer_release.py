@@ -41,51 +41,46 @@ class IndependentReleaseTest(unittest.TestCase):
         self.git(self.repo, 'add', 'scripts')
         self.git(self.repo, 'commit', '--quiet', '-m', 'Integrated application')
         self.candidate = self.git(self.repo, 'rev-parse', 'HEAD')
-        self.tag = 'singer-production-' + self.candidate
-        self.ref = 'refs/tags/' + self.tag
-        self.git(self.repo, 'tag', self.tag, self.candidate)
         (scripts / 'singer-release.py').write_bytes(Path(singer.__file__).read_bytes())
         self.git(self.repo, 'add', 'scripts')
         self.git(self.repo, 'commit', '--quiet', '-m', 'Reviewed coordinator')
         self.operator = self.git(self.repo, 'rev-parse', 'HEAD')
-        self.git(self.repo, 'push', '--quiet', 'origin', 'main', self.ref)
-        self.plan = dict(candidateRef=self.ref, operatorCommit=self.operator,
+        self.git(self.repo, 'push', '--quiet', 'origin', 'main')
+        self.plan = dict(operatorCommit=self.operator,
                          productionCommit=self.candidate, releaseMode='strict')
 
     def test_normal_release_still_requires_current_main_and_its_own_tools(self):
-        self.assertEqual(singer.verify_operator(self.repo, self.operator, {}, 'prestage'), singer.MAIN_RELEASE_REF)
-        with self.assertRaisesRegex(ValueError, 'Operator code differs'):
+        self.assertEqual(singer.verify_operator(self.repo, self.operator, {}, 'prestage'), self.operator)
+        with self.assertRaisesRegex(RuntimeError, 'Remote main differs'):
             singer.verify_operator(self.repo, self.candidate, {}, 'prestage')
 
-    def test_prior_integrated_release_can_use_approved_tag_and_reviewed_operator(self):
-        self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'prestage'), self.ref)
+    def test_prior_integrated_commit_uses_reviewed_operator_without_a_tag(self):
+        self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'prestage'), self.operator)
         with self.assertRaisesRegex(ValueError, 'Operator code differs'):
             singer.verify_operator(self.repo, self.candidate, {**self.plan, 'operatorCommit': self.candidate}, 'prestage')
 
-    def test_independent_release_rejects_half_configured_and_arbitrary_references(self):
-        for override in ({'candidateRef': singer.MAIN_RELEASE_REF}, {'candidateRef': 'refs/heads/f9a'},
-                         {'candidateRef': self.ref+'*'}, {'candidateRef': None}, {'operatorCommit': None},
+    def test_independent_release_rejects_missing_or_invalid_identity_fields(self):
+        for override in ({'operatorCommit': 'main'}, {'operatorCommit': None},
                          {'productionCommit': None}, {'releaseMode': None}):
             with self.subTest(override=override), self.assertRaises(ValueError):
-                singer.release_identity({**self.plan, **override}, self.candidate)
+                singer.approved_operator({**self.plan, **override}, self.candidate)
 
-    def test_unpublished_operator_cannot_be_selected(self):
+    def test_unpublished_commit_cannot_be_selected_as_candidate_or_operator(self):
         self.git(self.repo, 'commit', '--quiet', '--allow-empty', '-m', 'Not integrated')
         untrusted = self.git(self.repo, 'rev-parse', 'HEAD')
         with self.assertRaisesRegex(ValueError, 'integrated into origin/main'):
             singer.verify_operator(self.repo, self.candidate, {**self.plan, 'operatorCommit': untrusted}, 'deploy')
+        with self.assertRaisesRegex(ValueError, 'integrated into origin/main'):
+            singer.verify_operator(self.repo, untrusted, self.plan, 'deploy')
 
-    def test_annotated_or_moved_reference_fails_even_when_commit_can_be_peeled(self):
-        self.git(self.repo, 'tag', '-f', '-a', self.tag, self.candidate, '-m', 'annotated')
-        self.git(self.repo, 'push', '--quiet', '--force', 'origin', self.ref)
-        with self.assertRaisesRegex(RuntimeError, 'reference moved'):
-            singer.verify_remote_candidate(self.repo, self.ref, self.candidate)
-        self.git(self.repo, 'tag', '-f', self.tag, self.operator)
-        self.git(self.repo, 'push', '--quiet', '--force', 'origin', self.ref)
-        with self.assertRaisesRegex(RuntimeError, 'reference moved'):
-            singer.verify_remote_candidate(self.repo, self.ref, self.candidate)
+    def test_advancing_main_preserves_independent_pins_and_rejects_old_normal_tip(self):
+        self.git(self.repo, 'commit', '--quiet', '--allow-empty', '-m', 'Concurrent work integrated')
+        self.git(self.repo, 'push', '--quiet', 'origin', 'main')
+        self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'deploy'), self.operator)
+        with self.assertRaisesRegex(RuntimeError, 'Remote main differs'):
+            singer.verify_operator(self.repo, self.operator, {}, 'deploy')
 
-    def test_window_stops_before_next_phase_and_retains_lock_if_tag_moves(self):
+    def test_window_stops_before_next_phase_and_retains_lock_if_main_loses_approved_commit(self):
         package = self.repo / 'package'
         package.mkdir()
         (package / 'source-commit.txt').write_text(self.candidate)
@@ -102,26 +97,24 @@ class IndependentReleaseTest(unittest.TestCase):
 
         def move_ref(action, phase, *_):
             self.assertEqual((action, phase), ('prestage', 'baseline'))
-            self.git(self.repo, 'tag', '-f', self.tag, self.operator)
-            self.git(self.repo, 'push', '--quiet', '--force', 'origin', self.ref)
+            self.git(self.repo, 'push', '--quiet', '--force', 'origin', self.candidate + ':refs/heads/main')
 
         with (patch.object(singer, 'verify_contract', return_value=contract),
               patch.object(singer, 'inspect_artifact', return_value=previous),
               patch.object(singer, 'checked_file'), patch.object(singer, 'packets', return_value=[]),
               patch.object(singer, 'execute_phase', side_effect=move_ref) as execute,
-              self.assertRaisesRegex(RuntimeError, 'reference moved')):
+              self.assertRaisesRegex(ValueError, 'integrated into origin/main')):
             singer.run(args)
         self.assertEqual(execute.call_count, 1)
         self.assertRegex(singer.owner(self.repo), '^[0-9a-f]{40}$')
 
-    def test_tag_deletion_stops_deploy_but_retains_reviewed_rollback_path(self):
-        self.git(self.repo, 'push', '--quiet', 'origin', ':' + self.ref)
-        with self.assertRaisesRegex(RuntimeError, 'Cannot verify the approved remote release reference'):
-            singer.verify_operator(self.repo, self.candidate, self.plan, 'deploy')
+    def test_remote_main_loss_stops_deploy_but_retains_reviewed_rollback_path(self):
         origin = Path(self.git(self.repo, 'config', '--get', 'remote.origin.url'))
         self.git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/unused-fixture')
         self.git(self.repo, 'push', '--quiet', 'origin', ':refs/heads/main')
-        self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'rollback'), self.ref)
+        with self.assertRaisesRegex(RuntimeError, 'Cannot verify remote main'):
+            singer.verify_operator(self.repo, self.candidate, self.plan, 'deploy')
+        self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'rollback'), self.operator)
 
 
 class ReleaseStepsTest(unittest.TestCase):
@@ -427,6 +420,35 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertLess(early_worker.index('verify-worker-b'), early_worker.index('verify-public-a'))
         self.assertLess(early_worker.index('verify-public-a'), early_worker.index('switch-api-b'))
         self.assertEqual(set(early_worker), set(order))
+
+    def test_login_only_phases_preserve_paid_intake_and_leave_worker_untouched(self):
+        plan = {'publicCanaryMode': 'read-only-login', 'releaseMode': 'strict'}
+        phases = singer.window_phases('deploy', plan)
+        self.assertEqual(phases, tuple(phase for phase in singer.PHASES['deploy'] if phase not in
+                         ('hold-new-requests', 'quiesce-writers', 'drain-worker', 'switch-worker-b', 'verify-worker-b')))
+        rollback = singer.window_phases('rollback', plan)
+        self.assertEqual(rollback, tuple(phase for phase in singer.PHASES['rollback'] if phase not in
+                         ('pause-new-requests', 'drain-worker', 'restore-worker-b', 'verify-old-worker-b')))
+        for phase in ('backup-and-restore-drill', 'verify-writer-guards', 'migration-and-replica',
+                      'verify-post-migration-guards', 'verify-public-a', 'verify-b', 'accept'):
+            self.assertIn(phase, phases)
+        with self.assertRaisesRegex(ValueError, 'cannot pause'):
+            singer.window_phases('pause', plan)
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            singer.execute_phase('deploy', 'hold-new-requests', plan, self.root, 'token')
+
+    def test_login_only_failed_a_verifies_peer_before_restoring_only_a(self):
+        alb = self.root / 'alb'
+        alb.write_text('# tested controller')
+        plan = {'publicCanaryMode':'read-only-login', 'albController':str(alb), 'albSha256':singer.digest(alb)}
+        with patch.object(singer, 'owner', return_value='token'), patch.object(singer, 'execute_phase') as execute, \
+                patch.object(singer, 'require_drained', side_effect=[RuntimeError('still warm'), None]), \
+                patch.object(singer.subprocess, 'run') as run:
+            singer.revert_failed_a(plan, self.root, self.root, 'token', None, False)
+            self.assertEqual([c.args[1] for c in execute.call_args_list], [
+                'drain-a', 'verify-rollback-compatibility', 'restore-api-and-web-a', 'verify-old-a'])
+            self.assertTrue(execute.call_args_list[1].kwargs['recovery_peer_only'])
+            self.assertEqual([c.args[0][-2:] for c in run.call_args_list], [['dry-restore', 'A'], ['restore', 'A']])
 
     def test_canary_requires_all_business_results_from_this_window(self):
         runner = self.root / 'public-canary.py'
