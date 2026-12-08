@@ -34,6 +34,15 @@
     guide.classList.add('wechat-scan-guide')
   }
   const instruction = byId('channel-instruction'), feedback = byId('wechat-feedback')
+  const desktopWechatGuide = wechat && !mobileWechat ? byId('desktop-wechat-guide') : null
+  if (desktopWechatGuide) {
+    shareSheet.classList.add('desktop-wechat-share')
+    if (englishShare) {
+      byId('desktop-wechat-heading').textContent = 'Share in WeChat for desktop'
+      byId('desktop-wechat-location').textContent = 'Start at the top right of the WeChat window.'
+      byId('desktop-wechat-open-menu').textContent = 'Click'
+    }
+  }
   const launch = byId('open-desktop-wechat'), handoffStatus = byId('handoff-status'), handoffLink = byId('handoff-link')
   const desktopDraft = byId('desktop-draft'), copyDraft = byId('copy-draft'), format = byId('friend-format')
   const handoffLabel = desktopDraft?.querySelector('label[for="handoff-link"]')
@@ -97,6 +106,7 @@
     shareSheet.setAttribute('aria-labelledby', 'share-heading')
     menuFeedback.textContent = ''
     guide.hidden = true
+    if (desktopWechatGuide) desktopWechatGuide.hidden = true
     qr.hidden = true
     qr.removeAttribute('src')
     byId('friend').setAttribute('aria-pressed', 'false')
@@ -137,13 +147,21 @@
     manual.hidden = true
     status.textContent = ''
     guide.hidden = false
-    const menuItem = destination === 'friend' ? '发送给朋友' : '分享到朋友圈'
+    const friend = destination === 'friend'
+    const menuItem = friend ? '发送给朋友' : '分享到朋友圈'
     if (wechat) {
-      const desktopMenuItem = destination === 'friend' ? '转发…' : menuItem
-      instruction.textContent = windowsWechat
-        ? '在微信浏览器的「…」菜单选择「' + desktopMenuItem + '」，即可发送网页卡片。'
-        : '点微信右上角「…」，选择「' + menuItem + '」。'
-      if (mobileWechat) {
+      const desktopMenuItem = friend && windowsWechat ? '转发…' : menuItem
+      if (desktopWechatGuide) {
+        const englishMenuItem = friend ? (windowsWechat ? 'Forward…' : 'Send to Chat') : 'Share to Moments'
+        byId('desktop-wechat-menu-item').textContent = englishShare
+          ? 'Choose “' + englishMenuItem + '”'
+          : '选「' + desktopMenuItem + '」'
+        byId('desktop-wechat-confirm').textContent = englishShare
+          ? (friend ? 'Choose a chat or group' : 'Confirm and post')
+          : (friend ? '选好友或群聊' : '确认发表')
+        desktopWechatGuide.hidden = false
+        desktopWechatGuide.focus()
+      } else if (mobileWechat) {
         byId('wechat-menu-destination').textContent = englishShare
           ? '② Choose “' + (destination === 'friend' ? 'Send to Chat' : 'Share to Moments') + '”'
           : '② 选择「' + menuItem + '」'
@@ -152,6 +170,10 @@
         shareSheet.classList.add('wechat-menu-guiding')
         shareSheet.setAttribute('aria-labelledby', 'wechat-menu-heading')
         closeMenu.focus({ preventScroll: true })
+      } else {
+        instruction.textContent = windowsWechat
+          ? '在微信浏览器的「…」菜单选择「' + desktopMenuItem + '」，即可发送网页卡片。'
+          : '点微信右上角「…」，选择「' + menuItem + '」。'
       }
       sdkFeedback()
       return
