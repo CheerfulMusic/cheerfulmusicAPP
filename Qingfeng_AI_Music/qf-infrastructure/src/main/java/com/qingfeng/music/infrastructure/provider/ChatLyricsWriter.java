@@ -135,6 +135,12 @@ class ChatLyricsWriter implements LyricsWriter {
         return LyricsSectionRepair.repair(request, (deadline, timeout) -> outputText(complete(body, deadline, timeout, null).body()));
     }
 
+    @Override public String correctMixedLanguage(SectionRepair request) {
+        var body = chatRequest(LyricsLanguageRepair.instructions(),
+            json.writeValueAsString(LyricsLanguageRepair.material(request)), 4000, false);
+        return LyricsLanguageRepair.post(client, endpoint, key, json.writeValueAsString(body), request, this::outputText);
+    }
+
     private Map<String, Object> chatRequest(String system, String context, int maxTokens, boolean structured) {
         var body = new LinkedHashMap<String, Object>(Map.of("model", model, "messages", List.of(
             Map.of("role", "system", "content", system), Map.of("role", "user", "content", context)),

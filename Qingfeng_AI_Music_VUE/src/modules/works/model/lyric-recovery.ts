@@ -5,6 +5,7 @@ export const lyricNewRequestConfirmation = '原请求结果仍未确认。另起
 
 export function lyricFailureMessage(code?: string | null) {
   switch (code) {
+    case 'LYRICS_MIXED_LANGUAGE_MISMATCH': return '中英混合歌词自动纠正后仍未达标，已有内容已保留，本次扣除的积分会退回。'
     case 'LYRICS_RESULT_UNAVAILABLE': return '上次未生成歌词，已退回本次预扣积分，可以重新编写。'
     case 'LYRICS_RESPONSE_FORMAT': return '歌词服务返回的格式异常，可以重新编写。'
     case 'LYRICS_RESPONSE_TRUNCATED': return '歌词服务未返回完整内容，可以重新编写。'

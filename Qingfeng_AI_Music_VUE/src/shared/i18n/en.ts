@@ -1,5 +1,6 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '中英混合歌词自动纠正后仍未达标，已有内容已保留，本次扣除的积分会退回。': 'The bilingual lyrics still did not meet the requirements after correction. Your existing work is preserved, and credits charged for this attempt will be refunded.',
   '此版本已发布到广场，请先设为私密再修改歌名。': 'Make this version private before renaming it.',
   '让这首歌，有自己的旋律': 'Give your song a melody',
   '准备好写成歌词了吗？': 'Ready to turn your idea into lyrics?',

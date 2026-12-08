@@ -17,6 +17,7 @@ public interface LyricsWriter {
     record SectionRepair(WorkApi.Work work, String language, String instructions, String previousLyrics,
                          Draft draft, Map<Integer, String> missing) {}
     default Map<Integer, String> repairSections(SectionRepair request) { throw LyricsStructure.mismatch(); }
+    default String correctMixedLanguage(SectionRepair request) { throw MixedLyrics.invalid(); }
     record Draft(String title,String lyrics,com.qingfeng.music.settings.CreativePlan plan,String source) {
         public Draft(String title,String lyrics,com.qingfeng.music.settings.CreativePlan plan){this(title,lyrics,plan,null);}
         public Draft(String title,String lyrics){this(title,lyrics,null);}
