@@ -38,6 +38,12 @@ test('routes published replacement covers to the public host while private previ
   assert.equal(publicSongMediaUrl(preview, 'admin.cheerfulmusic.com'), preview)
 })
 
+test('routes the managed event artwork to the public site on the hosted admin', () => {
+  const cover = '/brand/events/new-york-2026/skyline.webp'
+  assert.equal(publicSongMediaUrl(cover, 'admin.cheerfulmusic.com'), 'https://cheerfulmusic.com' + cover)
+  assert.equal(publicSongMediaUrl(cover, 'localhost'), cover)
+})
+
 test('moves a row without changing the original and ignores invalid moves', () => {
   const items = ['a', 'b', 'c']
   assert.deepEqual(move(items, 0, 2), ['b', 'c', 'a'])

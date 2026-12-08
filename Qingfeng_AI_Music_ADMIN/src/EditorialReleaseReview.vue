@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { inheritedHeroArtwork } from '../../Qingfeng_AI_Music_VUE/src/modules/artist/model/discover-hero-artwork'
 import { layoutDiff, placementRefKey } from './model'
 import type { Layout, PublicationReview, ReleaseEntry } from './model'
 
@@ -15,16 +14,15 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; confirm: [confirmEmpty: boolean] }>()
 const dialog = ref<HTMLDialogElement>()
 const mobile = ref(false)
-const guest = ref(false)
 const confirmEmpty = ref(false)
 const failedImages = ref<string[]>([])
 const loadedImages = ref<string[]>([])
 const listening = ref<ReleaseEntry>()
-const selected = computed(() => guest.value ? props.review.guest : props.review.invited)
+const selected = computed(() => props.review.guest ?? props.review.invited)
 const pendingImages = computed(() => (selected.value?.entries ?? []).filter(entry => image(entry)
   && !loadedImages.value.includes(image(entry)!) && !failedImages.value.includes(placementRefKey(entry.ref))).length)
 const requiresConfirmation = computed(() => !!(props.review.invited?.empty || props.review.guest?.empty))
-const baseItems = computed(() => guest.value ? props.before?.publicItems : props.before?.items)
+const baseItems = computed(() => props.before?.items)
 const changes = computed(() => props.before && baseItems.value && selected.value && !selected.value.fallback
   ? layoutDiff({ enabled: props.before.enabled, items: baseItems.value },
     { enabled: props.review.enabled, items: selected.value.entries.map(entry => entry.ref) })
@@ -38,20 +36,13 @@ function image(entry: ReleaseEntry) {
   const id = mobile.value ? banner?.mobileImage ?? banner?.desktopImage : banner?.desktopImage
   if (id) return props.imageUrl(id)
   if (entry.ref.coverImage) return props.imageUrl(entry.ref.coverImage)
-  const artwork = inheritedHeroArtwork[entry.ref.artwork ?? '']
-  // Use the bundled copy so preview does not depend on the public media route.
-  if (artwork?.fallback) return artwork.fallback
-  return (mobile.value ? artwork?.compact : artwork?.desktop) || entry.cover
+  return entry.cover
 }
 
 function audioSource(entry: ReleaseEntry) {
   return entry.ref.source === 'UPLOADED' ? '/api/admin/catalog/uploads/' + encodeURIComponent(entry.ref.id) + '/audio' : entry.audio
 }
 
-function choosePublic(value: boolean) {
-  guest.value = value
-  listening.value = undefined
-}
 let imageDeadline: ReturnType<typeof setTimeout> | undefined
 watch([selected, mobile], () => {
   clearTimeout(imageDeadline)
@@ -89,16 +80,13 @@ onMounted(() => dialog.value?.showModal())
       <p v-else-if="pendingImages" class="quiet" role="status">正在检查 {{ pendingImages }} 张封面…</p>
       <template v-if="selected">
         <div v-if="carousel" class="release-review-tools">
-          <div class="segments" aria-label="访客类型">
-            <button :class="{ on: !guest }" :aria-pressed="!guest" @click="choosePublic(false)">有邀请码</button>
-            <button :class="{ on: guest }" :aria-pressed="guest" @click="choosePublic(true)">无邀请码</button>
-          </div>
+          <span class="quiet">所有访客展示一致</span>
           <div class="segments" aria-label="图片尺寸">
             <button :class="{ on: !mobile }" :aria-pressed="!mobile" @click="mobile = false">桌面</button>
             <button :class="{ on: mobile }" :aria-pressed="mobile" @click="mobile = true">手机</button>
           </div>
         </div>
-        <p v-if="selected.fallback" class="notice">这个版本没有公开轮播快照，无邀请码访客继续显示原始轮播。</p>
+        <p v-if="selected.fallback" class="notice">当前版本尚无正式发布的轮播内容。</p>
         <template v-else>
           <p v-if="selected.empty" class="notice">此访问方式在当前时段没有可展示内容。</p>
           <p v-if="changes" class="quiet">
@@ -107,7 +95,7 @@ onMounted(() => dialog.value?.showModal())
           </p>
           <ol v-if="selected.entries.length" class="release-review-entries">
             <li v-for="entry in selected.entries" :key="placementRefKey(entry.ref)">
-              <img v-if="image(entry)" :key="`${guest}:${mobile}:${image(entry)}`" :src="image(entry)" alt="" :class="{ wide: carousel }" @load="imageLoaded(entry, $event)" @error="imageFailed(entry)">
+              <img v-if="image(entry)" :key="`${mobile}:${image(entry)}`" :src="image(entry)" alt="" :class="{ wide: carousel }" @load="imageLoaded(entry, $event)" @error="imageFailed(entry)">
               <div>
                 <strong>{{ entry.title }}</strong>
                 <small>{{ failedImages.includes(placementRefKey(entry.ref)) ? '封面加载失败'
@@ -125,7 +113,7 @@ onMounted(() => dialog.value?.showModal())
         </template>
       </template>
       <label v-if="requiresConfirmation" class="quiet">
-        <input v-model="confirmEmpty" type="checkbox" :disabled="busy"> 确认至少一种访问方式当前无曲目展示
+        <input v-model="confirmEmpty" type="checkbox" :disabled="busy"> 确认当前时段无轮播内容展示
       </label>
     </div>
     <div class="actions release-review-footer">

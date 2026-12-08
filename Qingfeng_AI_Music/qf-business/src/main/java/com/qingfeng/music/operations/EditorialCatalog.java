@@ -6,7 +6,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface EditorialCatalog {
-    enum Source { SAMPLE, PUBLIC_RELEASE, UPLOADED }
+    enum Source { SAMPLE, PUBLIC_RELEASE, UPLOADED, EVENT }
 
     enum Jump { SONG, URL }
 

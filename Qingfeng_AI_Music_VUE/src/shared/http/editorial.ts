@@ -10,7 +10,7 @@ export interface CarouselBanner {
 }
 
 export interface EditorialTrack {
-  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null; displayTitle?: string | null; coverImage?: string | null }
+  ref: { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED' | 'EVENT'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null; displayTitle?: string | null; coverImage?: string | null }
   title: string
   artist: string
   audio: string

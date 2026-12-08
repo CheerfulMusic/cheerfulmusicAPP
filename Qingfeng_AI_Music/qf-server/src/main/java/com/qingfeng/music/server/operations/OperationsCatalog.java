@@ -12,6 +12,10 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 final class OperationsCatalog implements EditorialCatalog {
+    private static final Track NEW_YORK_EVENT = new Track(
+            new TrackRef(Source.EVENT, "new-york-summit", 0, null, null,
+                    new Banner(null, null, Jump.URL, "/newyork", null, null)),
+            "Sounds of New York", "纽约 AI 峰会", "", "/brand/events/new-york-2026/skyline.webp", null, null, null);
     private static final String DEFAULT_COVER = "/media/brand-cover-light.svg";
     private static final Map<String, String> ORIGINAL_SAMPLE_COVERS = Map.of(
             "love", "/media/explore-love-v1.webp",
@@ -80,10 +84,16 @@ final class OperationsCatalog implements EditorialCatalog {
             return Stream.concat(vocals, Stream.concat(uploaded, releases)).limit(60).toList();
         var samples = samples().filter(song -> song.title().toLowerCase(Locale.ROOT).contains(keyword)
                 || song.id().contains(keyword)).map(OperationsCatalog::sample);
-        return Stream.concat(uploaded, Stream.concat(releases, samples)).limit(60).toList();
+        var events = "discover.carousel".equals(placement) && (keyword.isEmpty()
+                || NEW_YORK_EVENT.title().toLowerCase(Locale.ROOT).contains(keyword)
+                || NEW_YORK_EVENT.artist().contains(keyword) || NEW_YORK_EVENT.ref().id().contains(keyword))
+                ? Stream.of(NEW_YORK_EVENT) : Stream.<Track>empty();
+        return Stream.concat(events, Stream.concat(uploaded, Stream.concat(releases, samples))).limit(60).toList();
     }
 
     @Override public Optional<Track> find(TrackRef ref) {
+        if (ref.source() == Source.EVENT)
+            return ref.version() == 0 && NEW_YORK_EVENT.ref().id().equals(ref.id()) ? Optional.of(NEW_YORK_EVENT) : Optional.empty();
         if (ref.source() == Source.UPLOADED)
             return ref.version() == 0 ? uploads.flatMap(store -> store.find(ref.id())).map(EditorialUploads.Song::track) : Optional.empty();
         if (ref.source() == Source.SAMPLE) return VOCAL_TRACKS.stream().filter(track -> track.ref().id().equals(ref.id())).findFirst().or(() -> samples()
@@ -114,7 +124,7 @@ final class OperationsCatalog implements EditorialCatalog {
     }
 
     private static Track sample(RecommendationSamples.Song song) {
-        var cover = RecommendationSamples.coverPath(song.id()).orElse(DEFAULT_COVER);
+        var cover = RecommendationSamples.coverPath(song.id()).orElse(ORIGINAL_SAMPLE_COVERS.getOrDefault(song.id(), DEFAULT_COVER));
         return new Track(new TrackRef(Source.SAMPLE, song.id(), 0), song.title(), "Cheerful Music",
                 song.audio(), cover, null, null, song.genre());
     }
