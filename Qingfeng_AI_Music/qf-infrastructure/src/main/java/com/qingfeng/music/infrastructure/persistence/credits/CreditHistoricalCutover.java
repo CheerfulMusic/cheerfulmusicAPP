@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 87, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 88, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -724,6 +724,12 @@ public final class CreditHistoricalCutover {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
                     require("V87__wechat_h5_payments.sql".equals(name) && (int) crc.getValue() == -214470926
                             && "8be6edbda5e3531173b28b11352d079c515d546d1dbe3ba4db4963196832228e".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 88) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V88__song_share_video_jobs.sql".equals(name) && (int) crc.getValue() == -816573993
+                            && "ffdec75f81e01b2ef32a99efccc4bde77226d390553521a54ce2db7a421c6899".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 require(expected.put(version, new History(version, name, (int) crc.getValue())) == null, "DUPLICATE_CLASSPATH_MIGRATION");

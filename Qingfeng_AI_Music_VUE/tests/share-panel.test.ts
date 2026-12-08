@@ -11,7 +11,7 @@ import type { Revision, AudioAsset } from '../src/modules/works/api/detail'
 const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), shareCard: vi.fn(), qr: vi.fn(), lyrics: vi.fn(), createVideo: vi.fn(), youtubeAccount: vi.fn() }))
 vi.mock('../src/modules/works/api/detail', () => ({ createShare: mocks.create, getSongShareStatus: mocks.get,
   revokeShares: mocks.revoke, revokeSongShare: mocks.revokeVersion, getPlaybackLyrics: mocks.lyrics,
-  createSongShareVideo: mocks.createVideo, songShareVideoFile: () => '/fake-video.mp4' }))
+  createSongShareVideo: mocks.createVideo, songShareVideoSource: () => '/same-origin-render-audio', songShareVideoFile: () => '/fake-video.mp4' }))
 vi.mock('../src/modules/works/api/youtube', () => ({ youtubeAccount: mocks.youtubeAccount }))
 vi.mock('../src/shared/http/api-client', () => ({ currentCreatorId: () => 'owner-a', apiUrl: (s: string) => '/api/' + s }))
 const player = reactive({

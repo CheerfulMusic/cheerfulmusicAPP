@@ -3196,6 +3196,8 @@ export const english: Record<string, string> = {
   "取消自动上传": "Cancel automatic upload",
   "请先重试生成视频，再确认上传。": "Retry video generation, then confirm the upload.",
   "继续分享到 YouTube": "Continue sharing to YouTube",
+  "正在保存有声封面…": "Saving your music video…",
+  "正在准备歌曲音频…": "Preparing song audio…",
   "正在生成有声封面…": "Creating the music video…",
   "在本机生成": "Create on this device",
   "查看进度": "Check progress",

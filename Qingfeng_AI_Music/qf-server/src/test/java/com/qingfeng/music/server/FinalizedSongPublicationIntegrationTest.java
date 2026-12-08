@@ -225,6 +225,13 @@ class FinalizedSongPublicationIntegrationTest {
         publications.finalizePrivately(song.owner(), work, asset.id(), asset.versionNumber(), song.work().version(), "Test title");
         assertNotNull(shares.create(owner, work, new ShareController.Request(song.revision(), asset.id(), null, true)).songId());
 
+        var source = shares.videoSource(owner,work,asset.id());
+        assertEquals(HttpStatus.OK,source.getStatusCode());
+        assertNull(source.getHeaders().getLocation());
+        try(var input=source.getBody().getInputStream()) { assertArrayEquals(wave.toByteArray(),input.readAllBytes()); }
+        assertThrows(DomainException.class,()->shares.videoSource(
+                new CreatorPrincipal(identity.create().creatorId()),work,asset.id()));
+
         var cardImage = new BufferedImage(1080, 1920, BufferedImage.TYPE_INT_RGB);
         var png = new ByteArrayOutputStream();
         assertTrue(ImageIO.write(cardImage, "png", png));

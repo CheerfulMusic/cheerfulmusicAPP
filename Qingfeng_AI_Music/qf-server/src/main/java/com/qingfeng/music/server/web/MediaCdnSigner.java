@@ -84,6 +84,11 @@ public final class MediaCdnSigner {
                 ? sign("/" + GuestAudioPreviews.PREFIX + digest + ".mp3", primaryKey) : Optional.empty();
     }
 
+    public Optional<URI> shareVideo(String key) {
+        if (!enabled || key == null || !key.matches("[a-f0-9]{64}/[a-f0-9]{64}")) return Optional.empty();
+        return sign("/"+audioPrefix+"share-videos/v1/"+key+".mp4",primaryKey);
+    }
+
     /** 主/备 KEY 轮换：用备 KEY 重新签发同一 URI，供轮换期与单测使用。 */
     public Optional<URI> signWithBackup(String uri){
         if(backupKey.isEmpty()||uri==null||!uri.startsWith("/"))return Optional.empty();

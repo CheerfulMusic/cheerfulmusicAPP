@@ -137,7 +137,7 @@ export const audioUrl = (work: string, asset: string, download = false, download
 export const createShare = (work: string, assetId: string, revisionId?: string, workTitle?: string) => call<{ id: string; token: string; songId: string; expiresAt: string }>(`app/works/${work}/shares`, 'POST', { assetId, revisionId, workTitle, publicSong: true })
 const versionSharesPath = (work: string, asset: string) => `app/works/${encodeURIComponent(work)}/shares/${encodeURIComponent(asset)}`
 export const getSongShareStatus = (work: string, asset: string) => call<SongShareStatus>(versionSharesPath(work, asset))
-export interface SongShareVideoStatus { id: string; state: 'PENDING' | 'READY' | 'FAILED' | 'MISSING' }
+export interface SongShareVideoStatus { id: string; state: 'PENDING' | 'READY' | 'FAILED' | 'MISSING'; phase?: string }
 export async function createSongShareVideo(work: string, asset: string, startMillis: number, full = false, card?: Blob) {
   const path = versionSharesPath(work, asset) + '/video'
   if (!card || full) return call<SongShareVideoStatus>(path, 'POST', { startMillis, ...(full ? { full } : {}) })
@@ -159,3 +159,6 @@ export const revokeSongShare = (work: string, asset: string) => call<void>(versi
 export const revokeShares = (work: string) => call<void>(`app/works/${work}/shares`, 'DELETE')
 
 export const cancelTask=(work:string,task:string)=>call<GenerationTask>(`app/works/${work}/generations/${task}/cancel`,'POST',{})
+
+export const songShareVideoSource = (work: string, asset: string) =>
+  apiUrl(versionSharesPath(work, asset) + '/video/source')

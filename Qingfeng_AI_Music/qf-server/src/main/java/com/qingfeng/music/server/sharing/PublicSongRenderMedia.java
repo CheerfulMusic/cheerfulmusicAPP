@@ -80,6 +80,9 @@ public final class PublicSongRenderMedia {
             if (allowRedirect && info.statusCode() == 302) return HttpResponse.BodySubscribers.replacing(null);
             // A fixed-length HTTP/1.1 body keeps the file subscriber bounded even as the response streams.
             long length = length(info.headers());
+            org.slf4j.LoggerFactory.getLogger(getClass()).info(
+                    "share_video_material host={} status={} bytes={} contentType={}",
+                    source.getHost(),info.statusCode(),length,type(info.headers()));
             if (info.statusCode() != 200 || length <= 0 || length > maxBytes
                     || info.headers().firstValue("Transfer-Encoding").isPresent()
                     || info.headers().firstValue("Content-Encoding").isPresent()
@@ -98,7 +101,7 @@ public final class PublicSongRenderMedia {
             pending.cancel(true);
             throw new IOException("Public song media download timed out", timeout);
         } catch (ExecutionException failure) {
-            throw new IOException("Public song media download failed", failure.getCause());
+            throw new IOException("Public song media download failed", ShareVideoDiagnostics.safe(failure.getCause()));
         }
     }
 

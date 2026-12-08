@@ -108,6 +108,13 @@ public class ShareController {
      }
  }
 
+ @GetMapping("/{asset}/video/source")
+ public ResponseEntity<Resource> videoSource(@AuthenticationPrincipal CreatorPrincipal creator,
+         @PathVariable String work, @PathVariable String asset) {
+     requireVideoAccess(creator.id(), work, asset);
+     return AudioResponse.from(media.open(creator.id(), work, asset), false);
+ }
+
  @GetMapping("/{asset}/video/{video}")
  public ResponseEntity<SongShareVideos.Status> videoStatus(@AuthenticationPrincipal CreatorPrincipal creator,
          @PathVariable String work, @PathVariable String asset, @PathVariable String video) {
@@ -118,10 +125,20 @@ public class ShareController {
  @GetMapping("/{asset}/video/{video}/file")
  public ResponseEntity<Resource> videoFile(@AuthenticationPrincipal CreatorPrincipal creator, @PathVariable String work,
          @PathVariable String asset, @PathVariable String video, @RequestParam(defaultValue = "false") boolean audio,
-         @RequestParam(defaultValue = "false") boolean download, @RequestHeader(value = "Range", required = false) String range)
+         @RequestParam(defaultValue = "false") boolean download, @RequestParam(defaultValue = "false") boolean transfer,
+         @RequestHeader(value = "Range", required = false) String range)
          throws IOException {
      requireVideoAccess(creator.id(), work, asset);
+     if (!download && !audio && !transfer) {
+         var url=videos.cdnUrl(creator.id(),work,asset,video);
+         if (url.isPresent()) return AudioResponse.redirect(url.get());
+     }
      return AudioResponse.from(videos.open(creator.id(), work, asset, video, audio), download, range);
+ }
+
+ public ResponseEntity<Resource> videoFile(CreatorPrincipal creator,String work,String asset,String video,
+         boolean audio,boolean download,String range) throws IOException {
+     return videoFile(creator,work,asset,video,audio,download,true,range);
  }
 
  public record YoutubeRequest(@NotBlank @Size(max=200) String title, @jakarta.validation.constraints.NotNull

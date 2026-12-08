@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { locale, t } from '../../../shared/i18n/index'
 import type { PlayableTrack } from '../../../shared/player/store'
 import { platform } from '../../../platform'
-import { createSongShareVideo, getPlaybackLyrics, getSongShareVideo, songShareVideoFile } from '../api/detail'
+import { createSongShareVideo, getPlaybackLyrics, getSongShareVideo, songShareVideoFile, songShareVideoSource } from '../api/detail'
 import { copyInternationalShareLink, internationalShareChannels, shareInternationalCard } from '../model/international-song-sharing'
 import { chorusStart, preferredShareExcerpt, shareVideoFilename, videoShareData } from '../model/song-share-video'
 import { browserSongVideoType, recordBrowserSongVideo } from '../model/browser-song-share-video'
@@ -86,9 +86,10 @@ async function awaitRender(start: number, current: () => boolean) {
       ? await createSongShareVideo(props.work, props.asset, 0, true)
       : await createSongShareVideo(props.work, props.asset, start, false, props.card)
   const full = youtubeIntegrated.value
-  const deadline = Date.now() + (full ? 120_000 : 25_000)
+  const deadline = Date.now() + (full ? 240_000 : 120_000)
   while (current() && (job.state === 'PENDING' || (full && job.state === 'MISSING')) && Date.now() < deadline) {
     pendingJob = job.id
+    status.value = job.phase === 'upload' ? '正在保存有声封面…' : job.phase === 'download' ? '正在准备歌曲音频…' : '正在生成有声封面…'
     await new Promise(resolve => setTimeout(resolve, 1300))
     if (current()) job = await getSongShareVideo(props.work, props.asset, job.id)
   }
@@ -131,7 +132,7 @@ async function generate() {
     preparingFile.value = true
     const timeout = setTimeout(() => controller.abort(), 20_000)
     try {
-      const response = await fetch(fileUrl, {
+      const response = await fetch(fileUrl + '?transfer=true', {
         credentials: platform.kind === 'web' ? 'same-origin' : 'include', signal: controller.signal,
       })
       if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'video/mp4') return
@@ -166,7 +167,7 @@ async function generateLocally() {
   generationFailed.value = false
   const timeout = setTimeout(() => controller.abort(), 60_000)
   try {
-    const result = await recordBrowserSongVideo(props.card, props.track.audio, startMillis / 1000, controller.signal)
+    const result = await recordBrowserSongVideo(props.card, songShareVideoSource(props.work, props.asset), startMillis / 1000, controller.signal)
     if (!alive || task !== turn) return
     if (result.start === 0) hasChorus.value = false
     video.value = new File([result.blob], filename.value, { type: 'video/mp4' })
@@ -260,7 +261,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <p v-if="(readingLyrics || busy) && youtubeIntegrated" role="status">{{ t('正在生成完整歌曲视频…') }}</p>
-    <p v-else-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : '正在生成有声封面…') }}</p>
+    <p v-else-if="readingLyrics || busy" role="status">{{ t(localRecording ? '正在本机生成 15 秒有声封面…' : status || '正在生成有声封面…') }}</p>
     <p v-else-if="(mobileVideoShare || target === 'instagram') && preparingFile" role="status">{{ t('正在准备分享用的视频文件…') }}</p>
     <div class="share-video-actions">
       <button v-if="localAvailable && !localRecording" type="button" class="primary" @click="generateLocally">{{ t('在本机生成') }}</button>

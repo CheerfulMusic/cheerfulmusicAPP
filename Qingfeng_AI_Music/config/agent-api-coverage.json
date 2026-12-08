@@ -872,6 +872,7 @@
         "@PostMapping",
         "@PostMapping(\"/{asset}/video\")",
         "@PostMapping(\"/{asset}/video/card\")",
+        "@GetMapping(\"/{asset}/video/source\")",
         "@GetMapping(\"/{asset}/video/{video}\")",
         "@GetMapping(\"/{asset}/video/{video}/file\")",
         "@PostMapping(\"/{asset}/video/{video}/youtube\")",

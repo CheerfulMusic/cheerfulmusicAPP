@@ -34,6 +34,7 @@ final class SongShareVideoRenderer {
     private static final int ART_X = 106, ART_Y = 334, ART_SIZE = 868;
     private static final long MAX_AUDIO_BYTES = 128L * 1024 * 1024;
     private final String ffmpeg;
+    private volatile String encoder;
 
     SongShareVideoRenderer(String ffmpeg) {
         this.ffmpeg = ffmpeg;
@@ -82,15 +83,24 @@ final class SongShareVideoRenderer {
         }
     }
 
+    static Content materialize(Path directory, Content audio) throws IOException {
+        copyAudio(directory,audio);
+        Path source=directory.resolve("source-audio");
+        return new Content(audio.size(),audio.contentType(),"source-audio",()->Files.newInputStream(source));
+    }
+
     private static void copyAudio(Path directory, Content audio) throws IOException {
         if (audio.size() <= 0 || audio.size() > MAX_AUDIO_BYTES) throw new IOException("Audio exceeds share rendering limits");
         Path source = directory.resolve("source-audio");
+        if ("source-audio".equals(audio.filename()) && Files.size(source)==audio.size()) return;
         try (var input = audio.source().open(); var output = Files.newOutputStream(source)) {
             var buffer = new byte[64 * 1024];
             long remaining = audio.size();
+            long deadline = System.nanoTime()+java.time.Duration.ofSeconds(60).toNanos();
             while (remaining > 0) {
-                int size = input.readNBytes(buffer, 0, (int) Math.min(buffer.length, remaining));
-                if (size == 0) throw new IOException("Audio ended early during rendering");
+                if (System.nanoTime()>deadline) throw new IOException("Audio download deadline exceeded");
+                int size = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (size < 0) throw new IOException("Audio ended early during rendering: expected=" + audio.size() + " received=" + (audio.size()-remaining));
                 output.write(buffer, 0, size);
                 remaining -= size;
             }
@@ -98,10 +108,29 @@ final class SongShareVideoRenderer {
         }
     }
 
+    private synchronized String encoder(Path directory) throws IOException, InterruptedException {
+        if (encoder != null) return encoder;
+        Path report = directory.resolve("encoders.txt");
+        var process = new ProcessBuilder(ffmpeg, "-hide_banner", "-encoders")
+                .redirectErrorStream(true).redirectOutput(report.toFile()).start();
+        try {
+            if (!process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() != 0)
+                throw new IOException("Video encoder capability check failed");
+            String available = Files.readString(report);
+            if (available.contains(" libx264 ")) encoder = "libx264";
+            else if (available.contains(" libopenh264 ")) encoder = "libopenh264";
+            else throw new IOException("No supported H.264 encoder is installed");
+            return encoder;
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+            Files.deleteIfExists(report);
+        }
+    }
+
     private void renderFull(Path directory) throws IOException, InterruptedException {
         run(directory, 90, "-loop", "1", "-framerate", "2", "-protocol_whitelist", "file", "-i", "cover.png",
                     "-protocol_whitelist", "file", "-i", "source-audio", "-map", "0:v:0", "-map", "1:a:0",
-                    "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage,zerolatency",
+                    "-c:v", encoder(directory), "-threads", "2", "-b:v", "4000k",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
                     "-shortest", "-movflags", "+faststart", "video.mp4");
         exportAudio(directory);
@@ -116,8 +145,8 @@ final class SongShareVideoRenderer {
         run(directory, "-loop", "1", "-framerate", "30", "-protocol_whitelist", "file", "-i", "cover.png",
                 "-protocol_whitelist", "file", "-i", "excerpt.wav",
                 "-map", "0:v:0", "-map", "1:a:0", "-t", Integer.toString(SECONDS), "-af", "apad",
-                "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                "-c:v", encoder(directory), "-threads", "2", "-b:v", "4000k", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k", "-movflags", "+faststart",
                 "-metadata", "title=" + title, "-metadata", "artist=" + artist, "video.mp4");
         exportAudio(directory);
     }
@@ -133,14 +162,28 @@ final class SongShareVideoRenderer {
     private void run(Path directory, int timeout, String... arguments) throws IOException, InterruptedException {
         var command = new java.util.ArrayList<>(List.of(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"));
         command.addAll(Arrays.asList(arguments));
+        Path errors = directory.resolve("ffmpeg-stderr.txt");
+        long started = System.nanoTime();
         var process = new ProcessBuilder(command).directory(directory.toFile())
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(errors.toFile()).start();
+        boolean completed = false;
         try {
-            if (!process.waitFor(timeout, TimeUnit.SECONDS) || process.exitValue() != 0)
-                throw new IOException("FFmpeg could not render the share video");
+            completed = process.waitFor(timeout, TimeUnit.SECONDS);
+            if (!completed) process.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+            int exit = process.isAlive() ? -1 : process.exitValue();
+            String stderr;
+            try (var input = Files.newInputStream(errors)) {
+                stderr = ShareVideoDiagnostics.safe(new String(input.readNBytes(16384), java.nio.charset.StandardCharsets.UTF_8));
+            }
+            org.slf4j.LoggerFactory.getLogger(getClass()).info(
+                    "share_video_ffmpeg output={} elapsedMs={} exit={} timeout={}",
+                    arguments[arguments.length - 1], (System.nanoTime()-started)/1_000_000, exit, !completed);
+            if (!completed || exit != 0)
+                throw new IOException("FFmpeg output=" + arguments[arguments.length - 1] + " exit=" + exit
+                        + " timeout=" + !completed + " stderr=" + stderr);
         } finally {
             if (process.isAlive()) process.destroyForcibly();
+            Files.deleteIfExists(errors);
         }
     }
 
