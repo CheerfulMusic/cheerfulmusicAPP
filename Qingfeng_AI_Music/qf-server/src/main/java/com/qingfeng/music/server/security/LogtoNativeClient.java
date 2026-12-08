@@ -152,6 +152,11 @@ public final class LogtoNativeClient {
     public void identify(Interaction flow,String verification) {
         api(flow.cookies,"POST","/api/experience/identification",Map.of("verificationId",verification));
     }
+    /** Stage the verified social identity on Logto's related user. The caller must pin the resulting subject before submit. */
+    void identifyRelatedGoogle(Interaction flow,String verification) {
+        api(flow.cookies,"POST","/api/experience/identification",
+            Map.of("verificationId",verification,"linkSocialIdentity",true),204);
+    }
     String verifyGoogle(Interaction flow,String connectorId,String idToken) {
         if(!connectorId.matches("[A-Za-z0-9_-]{1,128}"))throw unavailable();
         return required(api(flow.cookies,"POST","/api/experience/verification/social/"+connectorId+"/verify",

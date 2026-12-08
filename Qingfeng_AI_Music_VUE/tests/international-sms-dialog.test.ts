@@ -5,7 +5,7 @@ import { ApiError } from '../src/shared/http/api-client'
 import { setLocale } from '../src/shared/i18n'
 import { hideLoginDialog, showGoogleLinkDialog, showLoginDialog } from '../src/shared/identity/login-dialog'
 
-const auth = vi.hoisted(() => ({ status: vi.fn(), google: vi.fn(), send: vi.fn(), signIn: vi.fn(), emailCode: vi.fn(), register: vi.fn(), linkGoogle: vi.fn() }))
+const auth = vi.hoisted(() => ({ status: vi.fn(), google: vi.fn(), send: vi.fn(), signIn: vi.fn(), emailCode: vi.fn(), register: vi.fn(), linkGoogle: vi.fn(), pendingGoogleLink: vi.fn() }))
 vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ fullPath: '/' }) }))
 vi.mock('../src/shared/identity/account-state', () => ({ refreshAccountState: auth.google }))
@@ -17,6 +17,7 @@ vi.mock('../src/modules/identity/api/native-login', () => ({
   signInWithPhone: auth.signIn,
   signInWithEmailCode: auth.emailCode,
   linkGoogleWithEmailCode: auth.linkGoogle,
+  readPendingGoogleLink: auth.pendingGoogleLink,
   registerWithEmail: auth.register,
 }))
 
@@ -34,6 +35,7 @@ beforeEach(() => {
   auth.signIn.mockResolvedValue({ authenticated: true })
   auth.register.mockResolvedValue({ authenticated: true })
   auth.linkGoogle.mockResolvedValue({ authenticated: true })
+  auth.pendingGoogleLink.mockResolvedValue({ email: 'singer@example.com' })
   auth.status.mockResolvedValue({
     emailPasswordEnabled: true, passwordResetEnabled: true, emailCodeEnabled: true,
     phoneEnabled: true, phoneInternationalEnabled: true, phoneAllowedRegions: ['CN', 'GB', 'JE'], authenticated: false,
@@ -301,6 +303,8 @@ describe('directory queue', () => {
 describe('explicit Google binding', () => {
   it('uses only the binding challenge and action, with no signup or phone controls', async () => {
     setLocale('en')
+    let resolvePending!: (value: { email: string }) => void
+    auth.pendingGoogleLink.mockReturnValueOnce(new Promise(resolve => { resolvePending = resolve }))
     showGoogleLinkDialog()
     wrapper = mount(LoginModal)
     await flushPromises()
@@ -312,17 +316,21 @@ describe('explicit Google binding', () => {
     expect(wrapper.text()).not.toContain('sign up')
     expect(wrapper.get('dialog').attributes('aria-describedby')).toBe('login-description')
 
-    await wrapper.get('#login-email').setValue('Singer@example.com')
+    const address = wrapper.get<HTMLInputElement>('#login-email')
+    expect(address.element.readOnly).toBe(true)
+    expect(address.element.value).toBe('')
+    expect(wrapper.get('#login-code').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.send-code').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    resolvePending({ email: 'Singer@example.com' })
+    await flushPromises()
+    expect(address.element.value).toBe('singer@example.com')
+
+    await address.setValue('other@example.com')
     await wrapper.get('.send-code').trigger('click')
     await flushPromises()
     expect(auth.send.mock.calls).toEqual([['email', 'singer@example.com', 'google-link']])
     expect(auth.linkGoogle).not.toHaveBeenCalled()
-
-    await wrapper.get('#login-email').setValue('other@example.com')
-    await wrapper.get('#login-code').setValue('654321')
-    await wrapper.get('form').trigger('submit')
-    expect(auth.linkGoogle).not.toHaveBeenCalled()
-    await wrapper.get('#login-email').setValue('singer@example.com')
     await wrapper.get('#login-code').setValue('654321')
     expect(wrapper.get('button[type="submit"]').text()).toBe('Link Google account')
     await wrapper.get('form').trigger('submit')
@@ -336,10 +344,26 @@ describe('explicit Google binding', () => {
     await flushPromises()
     expect(wrapper.get('#login-title').text()).not.toBe('Link Google account')
     expect(wrapper.find('.social-options').exists()).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('#login-email').element.readOnly).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('#login-email').element.value).toBe('')
+    expect(auth.pendingGoogleLink).toHaveBeenCalledOnce()
     await wrapper.get('.alternate-mode').trigger('click')
     await wrapper.get('#login-email').setValue('singer@example.com')
     await wrapper.get('.send-code').trigger('click')
     await flushPromises()
     expect(auth.send).toHaveBeenLastCalledWith('email', 'singer@example.com', 'sign-in')
+  })
+
+  it('keeps binding unavailable when the Google authorization has expired', async () => {
+    auth.pendingGoogleLink.mockRejectedValueOnce(new ApiError('expired', 409, 'LOGIN_FLOW_EXPIRED'))
+    showGoogleLinkDialog()
+    wrapper = mount(LoginModal)
+    await flushPromises()
+    expect(wrapper.get('#login-feedback').text()).toContain('重新使用 Google 登录')
+    expect(wrapper.get('.send-code').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    expect(auth.send).not.toHaveBeenCalled()
+    expect(auth.linkGoogle).not.toHaveBeenCalled()
   })
 })

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setAnalyticsEnabled, trackPageView } from '../src/shared/analytics/track'
 import { ApiError, resetCreatorSession, retryAfterSeconds } from '../src/shared/http/api-client'
-import { linkGoogleWithEmailCode, readNativeLoginStatus, registerWithEmail, resetEmailPassword, sendLoginCode, signInWithEmail, signInWithEmailCode, signInWithPhone } from '../src/modules/identity/api/native-login'
+import { linkGoogleWithEmailCode, readNativeLoginStatus, readPendingGoogleLink, registerWithEmail, resetEmailPassword, sendLoginCode, signInWithEmail, signInWithEmailCode, signInWithPhone } from '../src/modules/identity/api/native-login'
 import { validNewPassword, loginCodeKey, nativeLoginError, resendSeconds } from '../src/modules/identity/model/native-login'
 import { callingCode, countryOptions, internationalPhone, internationalSmsPhone, phoneCountries, smsRegionAvailable } from '../src/modules/identity/model/international-phone'
 
@@ -72,6 +72,14 @@ describe('same-site sign-in', () => {
     await expect(linkGoogleWithEmailCode('singer@example.com', '123456')).rejects.toMatchObject({code:'INVALID_RESPONSE'})
     mockServer({sent:true})
     await expect(sendLoginCode('phone','+8613800123456','sign-in')).rejects.toMatchObject({code:'INVALID_RESPONSE'})
+  })
+  it('reads just the OAuth-bound email through the same-origin session', async () => {
+    const fetch = mockServer({ email: 'singer@example.com' })
+    await expect(readPendingGoogleLink()).resolves.toEqual({email:'singer@example.com'})
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/public/auth/native/google/link'])
+    expect(fetch).toHaveBeenCalledWith('/api/public/auth/native/google/link', expect.objectContaining({method:'GET',credentials:'same-origin'}))
+    mockServer({ email: 'singer@example.com', unexpected: true })
+    await expect(readPendingGoogleLink()).rejects.toMatchObject({code:'INVALID_RESPONSE'})
   })
   it('requires explicit capabilities, including reset and international SMS support', async () => {
     const status = {emailPasswordEnabled:false,emailCodeEnabled:true,passwordResetEnabled:false,phoneEnabled:true,phoneInternationalEnabled:true,phoneAllowedRegions:['CN','GB','JE'],authenticated:false}

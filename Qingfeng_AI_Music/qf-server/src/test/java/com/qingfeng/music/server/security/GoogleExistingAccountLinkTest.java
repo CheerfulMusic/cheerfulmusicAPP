@@ -2,6 +2,10 @@ package com.qingfeng.music.server.security;
 
 import com.qingfeng.music.common.exception.DomainException;
 import com.qingfeng.music.identity.api.IdentityApi;
+import java.security.MessageDigest;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
@@ -130,6 +134,61 @@ class GoogleExistingAccountLinkTest {
         assertEquals("LOGIN_REGISTRATION_CLOSED",denied.code());
         verify(client).identify(flow,"google-verification");
         verify(client,never()).complete(any());
+    }
+
+    @Test void aRecentOriginalOwnerCanLinkWithGoogleWithoutAnotherEmailCode() {
+        when(identities.hasRecentOwnerSession(SESSION,OWNER,OWNER)).thenReturn(true);
+        when(identities.mayLinkGoogle(SESSION,OWNER,OWNER)).thenReturn(true);
+        var committed=new AtomicBoolean();
+        when(local.googleLinkStatus(locator,NATIVE,GOOGLE)).thenAnswer(call->committed.get()
+            ?LogtoAccountRouter.GoogleLinkStatus.LINKED:LogtoAccountRouter.GoogleLinkStatus.EMPTY);
+        when(local.google(GOOGLE)).thenAnswer(call->LogtoAccountRouter.Lookup.complete(committed.get()?Set.of(NATIVE):Set.of()));
+        when(client.complete(flow)).thenAnswer(call->{
+            committed.set(true);
+            return new LogtoNativeClient.VerifiedUser(NATIVE,EMAIL,null,null);
+        });
+        when(identities.signInRouted(SESSION,OWNER,LOCAL,NATIVE,EMAIL,null,null,false,false))
+            .thenReturn(new IdentityApi.Session("owner-session",OWNER));
+        var signed=router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",true);
+        assertEquals(OWNER,signed.creatorId());
+        verify(client).identifyRelatedGoogle(flow,"google-verification");
+        verify(client,never()).sendCode(any(),anyString(),anyString(),anyString());
+        verify(client,never()).stageGoogleLink(any(),anyString());
+        verify(client,never()).switchToRegister(any());
+        verify(identities).signInRouted(SESSION,OWNER,LOCAL,NATIVE,EMAIL,null,null,false,false);
+    }
+
+    @Test void matchingEmailWithAnAnonymousSessionStillRequiresIndependentVerification() {
+        assertThrows(LogtoAccountRouter.GoogleLinkRequired.class,()->signIn(true));
+        verify(client,never()).identifyRelatedGoogle(any(),anyString());
+        verify(client,never()).complete(any());
+    }
+
+    @Test void mismatchedRelatedSubjectCannotBeSubmittedEvenWithRecentOwnerSession() {
+        when(identities.hasRecentOwnerSession(SESSION,OWNER,OWNER)).thenReturn(true);
+        when(identities.mayLinkGoogle(SESSION,OWNER,OWNER)).thenReturn(true);
+        when(client.identifiedSignInSubject(flow)).thenReturn("different-local-subject");
+        assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",true));
+        verify(client,never()).complete(any());
+        verify(client,never()).stageGoogleLink(any(),anyString());
+    }
+
+    @Test void independentOwnerSessionMustAlsoBeRecentAndUnrevoked() throws Exception {
+        var source=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        var db=new JdbcTemplate(source);
+        db.execute("CREATE TABLE creator_session(token_hash VARCHAR(64) PRIMARY KEY,creator_id VARCHAR(36),expires_at TIMESTAMP)");
+        var sessions=mock(IdentityApi.class);
+        when(sessions.resolve(SESSION)).thenReturn(java.util.Optional.of(OWNER));
+        var service=new LogtoIdentityService(db,sessions,null,null);
+        String hash=java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(SESSION.getBytes(UTF_8)));
+        Instant standardExpiry=Instant.now().plus(30,ChronoUnit.DAYS);
+        db.update("INSERT INTO creator_session VALUES(?,?,?)",hash,OWNER,Timestamp.from(standardExpiry.minusSeconds(30)));
+        assertTrue(service.hasRecentOwnerSession(SESSION,OWNER,OWNER));
+        assertFalse(service.hasRecentOwnerSession(SESSION,BROWSER,OWNER));
+        db.update("UPDATE creator_session SET expires_at=?",Timestamp.from(standardExpiry.minus(11,ChronoUnit.MINUTES)));
+        assertFalse(service.hasRecentOwnerSession(SESSION,OWNER,OWNER));
+        when(sessions.resolve(SESSION)).thenReturn(java.util.Optional.empty());
+        assertFalse(service.hasRecentOwnerSession(SESSION,OWNER,OWNER));
     }
 
     private IdentityApi.Session signIn(boolean link) {
