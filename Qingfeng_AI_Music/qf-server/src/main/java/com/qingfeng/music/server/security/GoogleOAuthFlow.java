@@ -130,25 +130,12 @@ public final class GoogleOAuthFlow {
             GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);
             var cookie=ResponseCookie.from("QF_SESSION",session.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build();
             response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome=signed.selfHosted()?"local_success":"success";
-        }catch(LogtoAccountRouter.GoogleLinkRequired required){
-            if(saveGoogleLink(request,required.proof()))outcome="link_required";
         }catch(DomainException error){
             if("GOOGLE_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";
             if(Set.of("GOOGLE_VERIFICATION_REQUIRED","LOGIN_ACCOUNT_REVIEW").contains(error.code()))outcome="verification_required";
         }
         catch(RuntimeException error){/* Never expose provider tokens, credentials or database errors. */}
         finish(request,response,outcome);
-    }
-
-    private boolean saveGoogleLink(HttpServletRequest request,LogtoAccountRouter.GoogleLinkProof proof) {
-        String token=CreatorSessionFilter.token(request);
-        try {
-            var state=googleLinkState(proof.locator().value());
-            if(token==null || state==null)return false;
-            byte[] payload=JSON.writeValueAsBytes(proof);
-            state.take(linkBinding(token)).finish(payload,proof.createdAt()+LINK_TTL_MS);
-            return true;
-        }catch(RuntimeException unavailable){return false;}
     }
 
     /** The proof stays on the server and is only usable by the browser that completed OAuth. */
@@ -204,11 +191,27 @@ public final class GoogleOAuthFlow {
             if(!googleControlsEmail(email,proof.getEmailVerified(),proof.getClaimAsString("hd")))throw error;
             var routing=logtoRouting.get();
             if(routing==null)throw error;
-            var signed=googleLinkState(email)!=null
-                ?routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId,true)
-                :routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId);
-            return new GoogleSignIn(signed,true);
+            var linkState=googleLinkState(email);
+            if(linkState==null)
+                return new GoogleSignIn(routing.signInWithGoogle(token,browser,proof.getSubject(),
+                    email,proof.getTokenValue(),localConnectorId),true);
+            var linking=verifiedPersonalGmail(user)
+                ?LogtoAccountRouter.GoogleLinkMethod.VERIFIED_GMAIL:LogtoAccountRouter.GoogleLinkMethod.OWNER_SESSION;
+            return new GoogleSignIn(routing.signInWithGoogle(token,browser,proof.getSubject(),
+                email,proof.getTokenValue(),localConnectorId,linking,()->googleLinkState(email)==linkState),true);
         }
+    }
+
+    // The OAuth client has already verified the signed ID token and bound it to this browser.
+    // Only a consumer Gmail primary address can independently prove ownership of that mailbox.
+    static boolean verifiedPersonalGmail(OidcUser user){
+        var token=user.getIdToken();
+        var info=user.getUserInfo();
+        String email=token.getEmail(), hostedDomain=token.getClaimAsString("hd");
+        return email!=null && email.matches("[A-Za-z0-9]+(?:[.][A-Za-z0-9]+)*@(?i:gmail)[.](?i:com)")
+            && (hostedDomain==null || hostedDomain.isBlank()) && Boolean.TRUE.equals(token.getEmailVerified())
+            && info!=null && token.getSubject()!=null && token.getSubject().equals(info.getSubject())
+            && email.equalsIgnoreCase(info.getEmail()) && Boolean.TRUE.equals(info.getEmailVerified());
     }
 
     static boolean googleControlsEmail(String email,Boolean verified,String hostedDomain){

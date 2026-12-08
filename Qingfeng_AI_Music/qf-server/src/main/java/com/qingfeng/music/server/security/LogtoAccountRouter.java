@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.crypto.Mac;
@@ -59,11 +60,7 @@ public final class LogtoAccountRouter {
                                   LogtoNativeClient.Interaction.Snapshot flow,long createdAt) {
         @Override public String toString(){return "Pending Google link";}
     }
-    static final class GoogleLinkRequired extends RuntimeException {
-        private final GoogleLinkProof proof;
-        GoogleLinkRequired(GoogleLinkProof proof){super("Google linking requires a verified existing account");this.proof=proof;}
-        public GoogleLinkProof proof(){return proof;}
-    }
+    enum GoogleLinkMethod { DISABLED, OWNER_SESSION, VERIFIED_GMAIL, LEGACY_EMAIL_CODE }
     private record Binding(String issuer,String subjectHash,String canonicalHash,String creator,String migratedFrom) {}
     private record RecoveryPin(String locatorHash,String subjectHash) {
         static RecoveryPin parse(String setting,String localIssuer) {
@@ -154,11 +151,11 @@ public final class LogtoAccountRouter {
 
     IdentityApi.Session signInWithGoogle(String token,String browser,String subject,String verifiedEmail,
                                        String credential,String connectorId) {
-        return signInWithGoogle(token,browser,subject,verifiedEmail,credential,connectorId,false);
+        return signInWithGoogle(token,browser,subject,verifiedEmail,credential,connectorId,GoogleLinkMethod.DISABLED,()->false);
     }
 
     IdentityApi.Session signInWithGoogle(String token,String browser,String subject,String verifiedEmail,
-                                       String credential,String connectorId,boolean allowExistingLink) {
+                                       String credential,String connectorId,GoogleLinkMethod linking,BooleanSupplier linkAllowed) {
         var locator=Locator.of("email",verifiedEmail);
         var choice=resolve(locator);
         if(!choice.allowed()||!localIssuer.equals(choice.issuer()))throw failure(choice.kind());
@@ -181,14 +178,11 @@ public final class LogtoAccountRouter {
         } catch(LogtoNativeClient.ProviderFailure error) {
             if(!"user.identity_not_exist".equals(error.code()))throw error;
             if(!choice.newAccount()) {
-                if(error.status()!=404 || !allowExistingLink || sharedGoogleLinks==null
-                    || !historicalGoogleEmpty(historicGoogle))throw error;
-                requireGoogleLinkOwner(locator,choice,false);
-                requireNoLegacyGoogle(choice.owner(),subject);
+                if(error.status()!=404)throw error;
+                if(linking==GoogleLinkMethod.DISABLED || linking==GoogleLinkMethod.LEGACY_EMAIL_CODE
+                    || sharedGoogleLinks==null || !historicalGoogleEmpty(historicGoogle))throw failure(Kind.REVIEW);
                 var proof=new GoogleLinkProof(locator,choice,subject,verification,flow.snapshot(),System.currentTimeMillis());
-                if(identities.hasRecentOwnerSession(token,browser,choice.owner()))
-                    return finishGoogleLink(proof,flow,token,browser,true);
-                throw new GoogleLinkRequired(proof);
+                return finishGoogleLink(proof,flow,token,browser,linking,linkAllowed);
             }
             return withGoogleSubjectLock(subject,claim->{
                 if(!historicalGoogleEmpty(cloud.google(subject)))throw failure(Kind.REVIEW);
@@ -212,11 +206,11 @@ public final class LogtoAccountRouter {
     }
 
     public IdentityApi.Session finishGoogleLink(GoogleLinkProof proof,LogtoNativeClient.Interaction flow,String token,String browser) {
-        return finishGoogleLink(proof,flow,token,browser,false);
+        return finishGoogleLink(proof,flow,token,browser,GoogleLinkMethod.LEGACY_EMAIL_CODE,()->true);
     }
 
     private IdentityApi.Session finishGoogleLink(GoogleLinkProof proof,LogtoNativeClient.Interaction flow,String token,String browser,
-                                                  boolean authenticatedOwner) {
+                                                  GoogleLinkMethod method,BooleanSupplier linkAllowed) {
         validateGoogleLink(proof);
         String owner=proof.choice().owner();
         if(browser==null || !proof.flow().state().equals(flow.snapshot().state()) || !identities.mayLinkGoogle(token,browser,owner))
@@ -225,19 +219,23 @@ public final class LogtoAccountRouter {
             requireGoogleLinkOwner(proof.locator(),proof.choice(),true);
             requireNoLegacyGoogle(proof.choice().owner(),proof.googleSubject());
             if(!historicalGoogleEmpty(cloud.google(proof.googleSubject())))throw failure(Kind.REVIEW);
-            if(authenticatedOwner) {
-                if(!identities.hasRecentOwnerSession(token,browser,owner))throw failure(Kind.REVIEW);
-                localClient.identifyRelatedGoogle(flow,proof.socialVerification());
-            }
+            if(method==GoogleLinkMethod.OWNER_SESSION && !identities.hasRecentOwnerSession(token,browser,owner))
+                throw failure(Kind.REVIEW);
+            if(method==GoogleLinkMethod.VERIFIED_GMAIL)requireVerifiedGmailOwner(proof);
+            boolean alreadyVerified=method!=GoogleLinkMethod.LEGACY_EMAIL_CODE;
+            if(!linkAllowed.getAsBoolean())throw failure(Kind.REVIEW);
+            if(alreadyVerified)localClient.identifyRelatedGoogle(flow,proof.socialVerification());
             String identified=localClient.identifiedSignInSubject(flow);
             if(!proof.choice().subjectHash().equals(subjectHash(localIssuer,identified)))throw failure(Kind.REVIEW);
             GoogleLinkStatus link=googleLinkStatus(proof,identified);
             if(!identities.mayLinkGoogle(token,browser,owner)
-                || (authenticatedOwner && !identities.hasRecentOwnerSession(token,browser,owner)))throw failure(Kind.REVIEW);
-            if(link==GoogleLinkStatus.EMPTY && !authenticatedOwner) {
+                || (method==GoogleLinkMethod.OWNER_SESSION && !identities.hasRecentOwnerSession(token,browser,owner)))
+                throw failure(Kind.REVIEW);
+            if(link==GoogleLinkStatus.EMPTY && !alreadyVerified) {
                 localClient.stageGoogleLink(flow,proof.socialVerification());
                 if(googleLinkStatus(proof,identified)!=GoogleLinkStatus.EMPTY)throw failure(Kind.REVIEW);
             }
+            if(!linkAllowed.getAsBoolean())throw failure(Kind.REVIEW);
             claim.ensureOwned();
             var signed=localClient.complete(flow);
             if(!identified.equals(signed.subject()) || signed.email()==null
@@ -260,6 +258,18 @@ public final class LogtoAccountRouter {
         var row=binding(locator,lock);
         if(row==null || row.migratedFrom()!=null || choice.kind()!=Kind.LOCAL || !localIssuer.equals(row.issuer())
             || !valid(row) || !choice.equals(verified(row)))throw failure(Kind.REVIEW);
+    }
+
+    private void requireVerifiedGmailOwner(GoogleLinkProof proof) {
+        var old=cloud.lookup(proof.locator(),false);
+        if(old==null || !old.complete())throw failure(old!=null && old.capacityLimited()?Kind.BUSY:Kind.UNKNOWN);
+        if(!old.subjects().isEmpty())throw failure(Kind.REVIEW);
+        var choice=proof.choice();
+        // The existing route and native subject must already have a verified primary email on record.
+        var previous=db.queryForList("SELECT LOWER(email) FROM creator_oidc_identity WHERE subject_hash=? AND creator_id=?",
+            String.class,choice.subjectHash(),choice.owner());
+        if(!previous.equals(List.of(proof.locator().value()))
+            || !historicalEmailOwners(proof.locator()).equals(List.of(choice.owner())))throw failure(Kind.REVIEW);
     }
 
     private void requireNoLegacyGoogle(String creator,String subject) {
@@ -579,12 +589,16 @@ public final class LogtoAccountRouter {
         Owner owner=owner(hash);
         return owner.conflict() || (owner.id()!=null && !owner.id().equals(creator));
     }
-    private boolean historical(Locator key) {
-        if(key.channel().equals("email"))return !db.queryForList("""
+    private List<String> historicalEmailOwners(Locator email) {
+        return db.queryForList("""
             SELECT creator_id FROM creator_oidc_identity WHERE LOWER(email)=?
             UNION SELECT creator_id FROM creator_google_identity WHERE LOWER(email)=?
             UNION SELECT creator_id FROM creator_authing_identity WHERE LOWER(email)=?
-            """,String.class,key.value(),key.value(),key.value()).isEmpty();
+            """,String.class,email.value(),email.value(),email.value());
+    }
+
+    private boolean historical(Locator key) {
+        if(key.channel().equals("email"))return !historicalEmailOwners(key).isEmpty();
         if(historicalPhoneCoverage)return false;
         String suffix=key.value().substring(key.value().length()-4);
         return !db.queryForList("""

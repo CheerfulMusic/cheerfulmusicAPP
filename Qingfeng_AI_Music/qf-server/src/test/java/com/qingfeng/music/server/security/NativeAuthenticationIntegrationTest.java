@@ -499,7 +499,7 @@ class NativeAuthenticationIntegrationTest {
 
     @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
-    void googleRegistrationUsesLocalOidcAndPreservesTheSameOwnerOnReturn(){
+    void googleRegistrationUsesLocalOidcAndPreservesTheSameOwnerOnReturn()throws Exception{
         var router=routers.getObject();
         var guest=identity.create();
         String address="new-google@gmail.com";
@@ -518,10 +518,30 @@ class NativeAuthenticationIntegrationTest {
         try {
             assertEquals(signed.creatorId(),router.signInWithGoogle(returning.token(),returning.creatorId(),
                 "new-google",address,credential,"fixture-google").creatorId());
+
+            var emailBrowser=browser();
+            assertNotEquals(signed.creatorId(),emailBrowser.creator());
+            venueHttp("send email OTP after Google registration",code(emailBrowser,"email",address,"sign-in"),200);
+            venueHttp("verify email OTP after Google registration",post(emailBrowser,"/email/sign-in",
+                Map.of("email",address,"code","123456")),200);
+            assertEquals(signed.creatorId(),identity.resolve(cookie(emailBrowser)).orElseThrow());
+            assertEquals(0,credits.balance(emailBrowser.creator()),"OTP must not reward the separate browser's guest");
         } finally {
             venueRegistrationOpen=true;
         }
-        assertEquals(19,credits.balance(signed.creatorId()));
+        String localIssuer=issuerAt(VENUE_LOCAL.getAddress().getPort());
+        String localSubject=LogtoAccountRouter.subjectHash(localIssuer,subject(address));
+        String owner=signed.creatorId();
+        assertEquals(List.of(List.of(localIssuer,localSubject,localSubject)),db.query(
+            "SELECT issuer,subject_hash,canonical_hash FROM logto_login_route WHERE creator_id=?",
+            (row,n)->List.of(row.getString(1),row.getString(2),row.getString(3)),owner));
+        assertEquals(List.of(List.of(localSubject,owner)),db.query(
+            "SELECT subject_hash,creator_id FROM creator_oidc_identity WHERE LOWER(email)=LOWER(?)",
+            (row,n)->List.of(row.getString(1),row.getString(2)),address));
+        assertFalse(USERS.contains(address));
+        assertEquals(List.of(19L),db.queryForList(
+            "SELECT amount FROM credit_ledger WHERE owner_id=? AND reference_id=?",Long.class,owner,"first-login:"+owner));
+        assertEquals(19,credits.balance(owner));
     }
 
     @Test

@@ -41,7 +41,14 @@ class GoogleOAuthSecurityIntegrationTest {
     private static final String REDIRECT="http://127.0.0.1:8081/api/public/auth/google/callback";
     private static final LogtoAccountRouter LOCAL_ROUTER=org.mockito.Mockito.mock(LogtoAccountRouter.class);
     private record Grant(String subject,String nonce,String challenge,String invalidClaim){
-        String email(){return "outside-canary".equals(invalidClaim)?"outside-canary@example.test":"user@example.test";}
+        String email(){
+            return switch(invalidClaim){
+                case "outside-canary" -> "outside-canary@example.test";
+                case "personal-gmail", "gmail-info-mismatch", "gmail-info-unverified" -> "consumer.user@gmail.com";
+                default -> "user@example.test";
+            };
+        }
+        String userInfoEmail(){return "gmail-info-mismatch".equals(invalidClaim)?"another.user@gmail.com":email();}
     }
     static{
         try{
@@ -67,7 +74,7 @@ class GoogleOAuthSecurityIntegrationTest {
             });
             PROVIDER.createContext("/userinfo",exchange->{
                 String authorization=exchange.getRequestHeaders().getFirst("Authorization");Grant grant=authorization==null?null:GRANTS.get(authorization.replace("Bearer ",""));
-                if(grant==null){exchange.sendResponseHeaders(401,-1);}else{byte[] body=("{\"sub\":\""+grant.subject()+"\",\"email\":\""+grant.email()+"\",\"email_verified\":true,\"name\":\"Google测试用户\"}").getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);}exchange.close();
+                if(grant==null){exchange.sendResponseHeaders(401,-1);}else{byte[] body=("{\"sub\":\""+grant.subject()+"\",\"email\":\""+grant.userInfoEmail()+"\",\"email_verified\":"+!"gmail-info-unverified".equals(grant.invalidClaim())+",\"name\":\"Google测试用户\"}").getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);}exchange.close();
             });
             PROVIDER.start();
         }catch(Exception error){throw new ExceptionInInitializerError(error);}
@@ -90,7 +97,7 @@ class GoogleOAuthSecurityIntegrationTest {
             var state=org.mockito.Mockito.mock(SharedLoginState.class);
             var lease=org.mockito.Mockito.mock(LogtoCanaryLease.class);
             org.mockito.Mockito.when(lease.active()).thenReturn(true);
-            return new LogtoCanary("user@example.test",state,lease);
+            return new LogtoCanary("user@example.test,consumer.user@gmail.com",state,lease);
         }
     }
     @Value("${local.server.port}")int port;
@@ -136,6 +143,14 @@ class GoogleOAuthSecurityIntegrationTest {
         org.mockito.Mockito.when(LOCAL_ROUTER.explicitlyAllowsGoogleLink(enrollment,"user@example.test")).thenReturn(true);
         assertSame(shared,configured.googleLinkState("user@example.test"));
         assertNull(configured.googleLinkState("another@example.test"));
+    }
+
+    @BeforeEach void emptyCanaryState() {
+        if(canary==null)return;
+        var state=canary.state();
+        org.mockito.Mockito.reset(state);
+        org.mockito.Mockito.when(state.take(org.mockito.ArgumentMatchers.anyString()))
+            .thenAnswer(call->org.mockito.Mockito.mock(SharedLoginState.Claim.class));
     }
 
     @Test void googleLinkNeedsCsrfAndBothProofsInTheCurrentBrowser()throws Exception {
@@ -184,7 +199,9 @@ class GoogleOAuthSecurityIntegrationTest {
         else org.mockito.Mockito.when(LOCAL_ROUTER.signInWithGoogle(org.mockito.ArgumentMatchers.eq(browserToken),
             org.mockito.ArgumentMatchers.eq(browser.creator()),org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.eq("user@example.test"),org.mockito.ArgumentMatchers.anyString(),
-            org.mockito.ArgumentMatchers.eq("fixture-google"),org.mockito.ArgumentMatchers.eq(true))).thenReturn(localSession);
+            org.mockito.ArgumentMatchers.eq("fixture-google"),
+            org.mockito.ArgumentMatchers.eq(LogtoAccountRouter.GoogleLinkMethod.OWNER_SESSION),
+            org.mockito.ArgumentMatchers.any(java.util.function.BooleanSupplier.class))).thenReturn(localSession);
         var auth=start(browser);
         String issued=code(auth,"workspace");
         var ok=callback(browser,auth.get("state"),issued);
@@ -193,7 +210,7 @@ class GoogleOAuthSecurityIntegrationTest {
         assertTrue(identity.googleIdentity(localSession.creatorId()).isEmpty());
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.canary",matches="true")
-    void callbackProofStaysWithItsBrowserAndIsConsumedOnce() throws Exception {
+    void legacyCallbackProofStaysWithItsBrowserAndIsConsumedOnce() throws Exception {
         org.mockito.Mockito.reset(LOCAL_ROUTER,canary.state());
         Map<String,byte[]> pending=new ConcurrentHashMap<>();
         org.mockito.Mockito.when(canary.state().take(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call->{
@@ -212,13 +229,9 @@ class GoogleOAuthSecurityIntegrationTest {
             new LogtoAccountRouter.Choice(LogtoAccountRouter.Kind.LOCAL,"https://local.example.test/oidc","h","owner","h"),
             "google-subject","social-proof",new LogtoNativeClient.Interaction.Snapshot("https://local.example.test/",
             "native-state","native-nonce","native-verifier",List.of()),System.currentTimeMillis());
-        org.mockito.Mockito.when(LOCAL_ROUTER.signInWithGoogle(org.mockito.ArgumentMatchers.anyString(),
-            org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.eq("user@example.test"),
-            org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.eq("fixture-google"),
-            org.mockito.ArgumentMatchers.eq(true))).thenThrow(new LogtoAccountRouter.GoogleLinkRequired(proof));
-        var auth=start(browser);
-        var response=callback(browser,auth.get("state"),code(auth,"workspace"));
-        assertEquals("/account?google=link_required",response.headers().firstValue("location").orElseThrow());
+        String key=java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+            .digest(("self-host-google-link|"+cookie(browser)).getBytes(StandardCharsets.UTF_8)));
+        pending.put(key,new tools.jackson.databind.ObjectMapper().writeValueAsBytes(proof));
         var own=new org.springframework.mock.web.MockHttpServletRequest();
         own.setCookies(new jakarta.servlet.http.Cookie("QF_SESSION",cookie(browser)));
         var other=new org.springframework.mock.web.MockHttpServletRequest();
@@ -230,6 +243,45 @@ class GoogleOAuthSecurityIntegrationTest {
         assertEquals(proof,flow.googleLink(own,"user@example.test",null));
         assertEquals(proof,flow.googleLink(own,"user@example.test","native-state"));
         assertNull(flow.googleLink(own,"user@example.test",null));
+    }
+
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.canary",matches="true")
+    void verifiedPersonalGmailCanRestoreExistingOwnerWithoutAnEmailChallenge() throws Exception {
+        org.mockito.Mockito.reset(LOCAL_ROUTER,canary.state());
+        var browser=browser();
+        var owner=identity.create();
+        org.mockito.Mockito.when(LOCAL_ROUTER.signInWithGoogle(org.mockito.ArgumentMatchers.eq(cookie(browser)),
+            org.mockito.ArgumentMatchers.eq(browser.creator()),org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq("consumer.user@gmail.com"),org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq("fixture-google"),
+            org.mockito.ArgumentMatchers.eq(LogtoAccountRouter.GoogleLinkMethod.VERIFIED_GMAIL),
+            org.mockito.ArgumentMatchers.any(java.util.function.BooleanSupplier.class))).thenReturn(owner);
+        var auth=start(browser);
+        var response=callback(browser,auth.get("state"),code(auth,"personal-gmail"));
+        assertEquals("/account?logto=success",response.headers().firstValue("location").orElseThrow());
+        assertEquals(owner.creatorId(),identity.resolve(cookie(browser)).orElseThrow());
+        org.mockito.Mockito.verifyNoInteractions(canary.state());
+    }
+
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.canary",matches="true")
+    void googleCannotOpenAnEmailChallengeWhenOwnershipNeedsReview() throws Exception {
+        org.mockito.Mockito.reset(LOCAL_ROUTER,canary.state());
+        for(String issue:List.of("workspace","gmail-info-mismatch","gmail-info-unverified")){
+            var browser=browser();
+            String token=cookie(browser);
+            org.mockito.Mockito.when(LOCAL_ROUTER.signInWithGoogle(org.mockito.ArgumentMatchers.eq(token),
+                org.mockito.ArgumentMatchers.eq(browser.creator()),org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq("fixture-google"),
+                org.mockito.ArgumentMatchers.eq(LogtoAccountRouter.GoogleLinkMethod.OWNER_SESSION),
+            org.mockito.ArgumentMatchers.any(java.util.function.BooleanSupplier.class)))
+                .thenThrow(new com.qingfeng.music.common.exception.DomainException("LOGIN_ACCOUNT_REVIEW","Review required"));
+            var auth=start(browser);
+            var response=callback(browser,auth.get("state"),code(auth,issue));
+            assertEquals("/account?google=verification_required",response.headers().firstValue("location").orElseThrow(),issue);
+            assertEquals(token,cookie(browser));
+            org.mockito.Mockito.verifyNoInteractions(canary.state());
+        }
     }
 
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.canary",matches="true")

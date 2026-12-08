@@ -20,12 +20,13 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static com.qingfeng.music.server.security.LogtoAccountRouter.GoogleLinkMethod.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class GoogleExistingAccountLinkTest {
     private static final String CLOUD="https://cloud.example.test/oidc", LOCAL="https://local.example.test/oidc";
-    private static final String EMAIL="verified@example.test", NATIVE="native-user", GOOGLE="new-google-sub";
+    private static final String EMAIL="verified.user@gmail.com", NATIVE="native-user", GOOGLE="new-google-sub";
     private static final String OWNER="existing-creator", BROWSER="anonymous-browser", SESSION="browser-session";
     private final LogtoAccountRouter.Locator locator=LogtoAccountRouter.Locator.of("email",EMAIL);
     private final String nativeHash=LogtoAccountRouter.subjectHash(LOCAL,NATIVE);
@@ -35,10 +36,11 @@ class GoogleExistingAccountLinkTest {
     private final LogtoNativeClient.Interaction flow=mock(LogtoNativeClient.Interaction.class);
     private final LogtoIdentityService identities=mock(LogtoIdentityService.class);
     private LogtoAccountRouter router;
+    private JdbcTemplate db;
 
     @BeforeEach void setup() throws Exception {
         var source=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1");
-        var db=new JdbcTemplate(source);
+        db=new JdbcTemplate(source);
         db.execute("CREATE TABLE logto_login_route(locator_hash VARCHAR(64) PRIMARY KEY, issuer VARCHAR(200), "+
             "subject_hash VARCHAR(64),canonical_hash VARCHAR(64),creator_id VARCHAR(36),migrated_from_hash VARCHAR(64),verified_at TIMESTAMP)");
         for(String table:List.of("creator_oidc_identity","creator_phone_binding","creator_google_identity","creator_authing_identity")) {
@@ -70,9 +72,9 @@ class GoogleExistingAccountLinkTest {
         when(client.identifiedSignInSubject(flow)).thenReturn(NATIVE);
     }
 
-    @Test void onlyExplicitScopeOffersLinkAndConflictingOrWrongOtpOwnerNeverMutates() {
-        assertThrows(LogtoNativeClient.ProviderFailure.class,()->signIn(false));
-        var proof=assertThrows(LogtoAccountRouter.GoogleLinkRequired.class,()->signIn(true)).proof();
+    @Test void legacyProofCannotMutateAConflictingOrWrongOwner() {
+        assertThrows(DomainException.class,()->signIn(DISABLED));
+        var proof=legacyProof();
         assertEquals(OWNER,proof.choice().owner());
         when(client.identifiedSignInSubject(flow)).thenReturn("different-user");
         assertThrows(DomainException.class,()->router.finishGoogleLink(proof,flow,SESSION,BROWSER));
@@ -89,7 +91,7 @@ class GoogleExistingAccountLinkTest {
     }
 
     @Test void confirmedVendorLinkSignsIntoOnlyThePinnedExistingOwnerWithoutRegistration() {
-        var proof=assertThrows(LogtoAccountRouter.GoogleLinkRequired.class,()->signIn(true)).proof();
+        var proof=legacyProof();
         var committed=new AtomicBoolean();
         when(local.googleLinkStatus(locator,NATIVE,GOOGLE)).thenAnswer(call->committed.get()
             ?LogtoAccountRouter.GoogleLinkStatus.LINKED:LogtoAccountRouter.GoogleLinkStatus.EMPTY);
@@ -119,7 +121,7 @@ class GoogleExistingAccountLinkTest {
             fresh.value(),"proof","google-connector"));
         assertEquals("LOGIN_REGISTRATION_CLOSED",denied.code());
         verify(client,never()).beginGoogle(anyString());
-        assertThrows(LogtoAccountRouter.GoogleLinkRequired.class,()->signIn(true));
+        assertEquals("LOGIN_ACCOUNT_REVIEW",assertThrows(DomainException.class,()->signIn(OWNER_SESSION)).code());
     }
 
     @Test void withdrawingGoogleAllowlistAfterProviderLoginCannotCreateAnAccount() {
@@ -149,7 +151,7 @@ class GoogleExistingAccountLinkTest {
         });
         when(identities.signInRouted(SESSION,OWNER,LOCAL,NATIVE,EMAIL,null,null,false,false))
             .thenReturn(new IdentityApi.Session("owner-session",OWNER));
-        var signed=router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",true);
+        var signed=router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",OWNER_SESSION,()->true);
         assertEquals(OWNER,signed.creatorId());
         verify(client).identifyRelatedGoogle(flow,"google-verification");
         verify(client,never()).sendCode(any(),anyString(),anyString(),anyString());
@@ -159,7 +161,7 @@ class GoogleExistingAccountLinkTest {
     }
 
     @Test void matchingEmailWithAnAnonymousSessionStillRequiresIndependentVerification() {
-        assertThrows(LogtoAccountRouter.GoogleLinkRequired.class,()->signIn(true));
+        assertEquals("LOGIN_ACCOUNT_REVIEW",assertThrows(DomainException.class,()->signIn(OWNER_SESSION)).code());
         verify(client,never()).identifyRelatedGoogle(any(),anyString());
         verify(client,never()).complete(any());
     }
@@ -168,7 +170,7 @@ class GoogleExistingAccountLinkTest {
         when(identities.hasRecentOwnerSession(SESSION,OWNER,OWNER)).thenReturn(true);
         when(identities.mayLinkGoogle(SESSION,OWNER,OWNER)).thenReturn(true);
         when(client.identifiedSignInSubject(flow)).thenReturn("different-local-subject");
-        assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",true));
+        assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",OWNER_SESSION,()->true));
         verify(client,never()).complete(any());
         verify(client,never()).stageGoogleLink(any(),anyString());
     }
@@ -191,7 +193,61 @@ class GoogleExistingAccountLinkTest {
         assertFalse(service.hasRecentOwnerSession(SESSION,OWNER,OWNER));
     }
 
-    private IdentityApi.Session signIn(boolean link) {
-        return router.signInWithGoogle(SESSION,BROWSER,GOOGLE,EMAIL,"proof","google-connector",link);
+    @Test void verifiedPersonalGmailRestoresTheExistingOwnerWithoutSendingAnEmail() {
+        var committed=new AtomicBoolean();
+        when(local.googleLinkStatus(locator,NATIVE,GOOGLE)).thenAnswer(call->committed.get()
+            ?LogtoAccountRouter.GoogleLinkStatus.LINKED:LogtoAccountRouter.GoogleLinkStatus.EMPTY);
+        when(local.google(GOOGLE)).thenAnswer(call->LogtoAccountRouter.Lookup.complete(committed.get()?Set.of(NATIVE):Set.of()));
+        when(client.complete(flow)).thenAnswer(call->{
+            committed.set(true);
+            return new LogtoNativeClient.VerifiedUser(NATIVE,EMAIL,null,null);
+        });
+        when(identities.signInRouted(SESSION,BROWSER,LOCAL,NATIVE,EMAIL,null,null,false,false))
+            .thenReturn(new IdentityApi.Session("owner-session",OWNER));
+        assertEquals(OWNER,signIn(VERIFIED_GMAIL).creatorId());
+        verify(client).identifyRelatedGoogle(flow,"google-verification");
+        verify(client,never()).sendCode(any(),anyString(),anyString(),anyString());
+        verify(client,never()).switchToRegister(any());
+        verify(client,never()).stageGoogleLink(any(),anyString());
+        verify(identities,never()).hasRecentOwnerSession(anyString(),anyString(),anyString());
+        verify(identities).signInRouted(SESSION,BROWSER,LOCAL,NATIVE,EMAIL,null,null,false,false);
+    }
+
+    @Test void verifiedGmailCannotMutateWhenCloudOwnerLookupIsIncompleteOrFindsAnAccount() {
+        var noCloudOwner=LogtoAccountRouter.Lookup.complete(Set.of());
+        when(cloud.lookup(locator,false)).thenReturn(noCloudOwner,LogtoAccountRouter.Lookup.unknown(),
+            noCloudOwner,LogtoAccountRouter.Lookup.complete(Set.of("cloud-owner")));
+        assertEquals("LOGIN_UNAVAILABLE",assertThrows(DomainException.class,()->signIn(VERIFIED_GMAIL)).code());
+        assertEquals("LOGIN_ACCOUNT_REVIEW",assertThrows(DomainException.class,()->signIn(VERIFIED_GMAIL)).code());
+        verify(client,never()).identifyRelatedGoogle(any(),anyString());
+        verify(client,never()).complete(any());
+    }
+
+    @Test void withdrawalOfExplicitScopeStopsTheGoogleBindingBeforeSubmission() {
+        when(local.googleLinkStatus(locator,NATIVE,GOOGLE)).thenReturn(LogtoAccountRouter.GoogleLinkStatus.EMPTY);
+        when(local.google(GOOGLE)).thenReturn(LogtoAccountRouter.Lookup.complete(Set.of()));
+        var admitted=new AtomicBoolean(true);
+        var denied=assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,BROWSER,GOOGLE,
+            EMAIL,"proof","google-connector",VERIFIED_GMAIL,()->admitted.getAndSet(false)));
+        assertEquals("LOGIN_ACCOUNT_REVIEW",denied.code());
+        verify(client).identifyRelatedGoogle(flow,"google-verification");
+        verify(client,never()).complete(any());
+    }
+
+    @Test void verifiedGmailCannotMutateWhenAnIndependentHistoricalOwnerHasTheSameEmail() {
+        db.update("INSERT INTO creator_authing_identity(subject_hash,creator_id,email) VALUES(?,?,?)",
+            "historic-subject","different-creator",EMAIL);
+        assertEquals("LOGIN_ACCOUNT_REVIEW",assertThrows(DomainException.class,()->signIn(VERIFIED_GMAIL)).code());
+        verify(client,never()).identifyRelatedGoogle(any(),anyString());
+        verify(client,never()).complete(any());
+    }
+
+    private LogtoAccountRouter.GoogleLinkProof legacyProof() {
+        return new LogtoAccountRouter.GoogleLinkProof(locator,router.resolve(locator),GOOGLE,
+            "google-verification",flow.snapshot(),System.currentTimeMillis());
+    }
+
+    private IdentityApi.Session signIn(LogtoAccountRouter.GoogleLinkMethod link) {
+        return router.signInWithGoogle(SESSION,BROWSER,GOOGLE,EMAIL,"proof","google-connector",link,()->true);
     }
 }

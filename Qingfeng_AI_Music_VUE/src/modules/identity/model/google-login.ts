@@ -11,7 +11,7 @@ export function googleLoginFeedback(result: unknown, authenticated: boolean): { 
     case 'link_required':
       return { kind: 'info', message: '请验证 Google 账号使用的邮箱，确认绑定到你的已有账号。' }
     case 'verification_required':
-      return { kind: 'info', message: '请先使用站内邮箱验证码核验账号。' }
+      return { kind: 'info', message: '暂时无法确认 Google 与原账号的归属。请使用该账号原来的登录方式完成验证。' }
     case 'failed':
       return { kind: 'error', message: 'Google 登录未完成，请重试。' }
     default:
