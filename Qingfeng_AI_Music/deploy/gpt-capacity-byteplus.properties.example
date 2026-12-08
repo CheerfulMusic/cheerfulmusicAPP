@@ -10,20 +10,24 @@ qingfeng.lyrics.gemini-fallback-enabled=false
 qingfeng.lyrics.qwen-fallback-enabled=false
 qingfeng.ai.capacity.enabled=true
 qingfeng.ai.capacity.text.staged-enabled=true
+# Only the official endpoint may rely on upstream input-TPM enforcement.
+# Local RPM, output-cap reservation, and conservative daily spend remain bounded.
+qingfeng.ai.capacity.text.openai.provider-enforced-tpm=true
 qingfeng.ai.capacity.text.openai.rpm=15000
 qingfeng.ai.capacity.text.openai.tpm=40000000
 qingfeng.ai.capacity.text.openai.daily-tokens=15000000000
 qingfeng.ai.capacity.lyrics.running=10000
 qingfeng.ai.capacity.lyrics.backlog=1000
 qingfeng.ai.capacity.lyrics.queue-timeout-seconds=600
-# Two dedicated lyric workers, one per node. Keep other business schedulers disabled.
+# Per active lyric worker; qualify host resources before selecting these values.
 qingfeng.ai.capacity.lyrics.start-threads=2048
 qingfeng.ai.capacity.lyrics.poll-threads=2048
 qingfeng.ai.capacity.lyrics.variant-threads=64
 qingfeng.providers.byteplus.api-key=${BYTEPLUS_API_KEY}
 qingfeng.providers.byteplus.model=seed-2-0-pro-260328
 qingfeng.ai.capacity.text.byteplus.account=byteplus-international-main
-# Conservative fallback quotas until the actual BytePlus project quotas are confirmed.
-qingfeng.ai.capacity.text.byteplus.rpm=60
-qingfeng.ai.capacity.text.byteplus.tpm=1000000
+# International BytePlus RPM/TPM confirmed by the project console screenshot.
+# Keep the existing internal daily spend guard; this is not a provider daily quota.
+qingfeng.ai.capacity.text.byteplus.rpm=30000
+qingfeng.ai.capacity.text.byteplus.tpm=1500000
 qingfeng.ai.capacity.text.byteplus.daily-tokens=100000000
