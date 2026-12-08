@@ -32,7 +32,10 @@ async function open() {
 it('opens pickup from the first-song dialog and hides its code after staff redemption while preserving the certificate', async () => {
   const page=await open()
   expect(page.get('.reward-celebration').attributes('open')).toBeDefined()
+  expect(page.get('.reward-celebration .gift-location').text()).toContain('Booth 517')
+  expect(page.get('.reward-gift-section .gift-location').text()).toContain('Booth 517')
   await page.get('.reward-celebration .gift-action button').trigger('click'); await flushPromises()
+  expect(page.get('.reward-code-dialog .gift-location').text()).toContain('Booth 517')
   expect(page.get('.reward-code').text()).toBe('123 456')
   api.state='CLAIMED'
   await vi.advanceTimersByTimeAsync(5100); await flushPromises()
