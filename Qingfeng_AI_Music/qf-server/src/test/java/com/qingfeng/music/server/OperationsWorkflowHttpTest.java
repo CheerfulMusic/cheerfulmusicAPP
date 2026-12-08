@@ -116,7 +116,8 @@ class OperationsWorkflowHttpTest {
     }
 
     @Test
-    @Sql(scripts="classpath:db/operations/V12__song_management.sql")
+    @Sql(scripts={"classpath:db/operations/V12__song_management.sql", "classpath:db/migration/V60__song_finalization.sql"},
+            statements="ALTER TABLE media_asset ALTER COLUMN finalization_required SET DEFAULT FALSE")
     void songManagementDetailWorksThroughAuthenticatedHttpWithTheMigratedSchema() throws Exception {
         var staff=loginStaff();
         String staffId=ok(get(staff,"/api/admin/session")).path("employee").path("id").asText();
@@ -128,6 +129,7 @@ class OperationsWorkflowHttpTest {
             String owner=ok(send(creator,"POST","/api/public/session",Map.of(),"X-XSRF-TOKEN",csrf)).path("creatorId").asText();
             var work=works.create(owner,new WorkApi.Draft("","","","","","详情流程回归"));
             String detail="/api/admin/songs/WORK/"+work.id();
+            assertTrue(ok(get(staff,"/api/admin/songs?source=WORK&user="+owner)).path("items").isEmpty());
             assertEquals(401,get(browser(),detail).statusCode());
             var empty=ok(get(staff,detail));
             assertEquals(work.id(),empty.path("song").path("id").asText());assertTrue(empty.path("recordings").isEmpty());
@@ -136,6 +138,9 @@ class OperationsWorkflowHttpTest {
             var first=media.importAudio(owner,work.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
             var second=media.importAudio(owner,work.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
             jdbc.update("UPDATE media_asset SET duration_s=2.0 WHERE id=?",second.id());
+            jdbc.update("UPDATE media_asset SET finalized_title=? WHERE id=?","第一版确认歌名",first.id());
+            jdbc.update("UPDATE media_asset SET finalized_title=? WHERE id=?","第二版确认歌名",second.id());
+            assertEquals(1,jdbc.update("UPDATE work_audio_selection SET asset_id=? WHERE work_id=?",first.id(),work.id()));
             String release=UUID.randomUUID().toString();
             jdbc.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES (?,?,?,'',TRUE)",owner,UUID.randomUUID().toString(),"详情艺人");
             jdbc.update("INSERT INTO artist_song_release(id,creator_id,work_id,asset_id,title,version,show_on_profile,published_at,discover_published_at) VALUES (?,?,?,?,?,1,TRUE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",release,owner,work.id(),first.id(),"详情流程回归");
@@ -145,6 +150,14 @@ class OperationsWorkflowHttpTest {
             jdbc.update("INSERT INTO ops_placement_release(placement_key,version,published_by,published_at,payload,request_id,expected_revision,expected_version) VALUES (?,1,?,CURRENT_TIMESTAMP,?,?,0,0)",placement,staffId,json.writeValueAsString(layout),UUID.randomUUID().toString());
             var result=ok(get(staff,detail));
             assertEquals(2,result.path("recordings").size());assertEquals("PUBLIC",result.path("song").path("status").asText());
+            assertEquals("第一版确认歌名",result.path("song").path("title").asText());
+            assertEquals(first.id(),result.path("song").path("selectedRecordingId").asText());
+            assertEquals("第一版确认歌名",result.path("recordings").get(0).path("title").asText());
+            var byUser=ok(get(staff,"/api/admin/songs?source=WORK&user="+URLEncoder.encode("详情艺人",StandardCharsets.UTF_8)
+                    +"&q="+URLEncoder.encode("第二版确认歌名",StandardCharsets.UTF_8))).path("items");
+            assertEquals(1,byUser.size());assertEquals(work.id(),byUser.get(0).path("id").asText());
+            assertEquals("第一版确认歌名",byUser.get(0).path("title").asText());
+            assertTrue(ok(get(staff,"/api/admin/songs?source=WORK&user=missing-user")).path("items").isEmpty());
             for(var recording:result.path("recordings")) {
                 if(recording.path("id").asText().equals(first.id()))assertTrue(recording.path("duration").isNull());
                 else assertEquals(2.0,recording.path("duration").asDouble());
