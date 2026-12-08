@@ -28,6 +28,7 @@ def main():
     parser.add_argument("lease_id", help="fresh 32-character lowercase hexadecimal rollout ID")
     parser.add_argument("directory", type=Path, help="private directory containing credential files")
     parser.add_argument("output", type=Path, help="new private ACL file")
+    parser.add_argument("--new-registration", action="store_true", help="Include scoped registration policy identities")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9-]+\.logto\.app", args.tenant):
         parser.error("tenant must be the canonical lower-case Logto Management API host")
@@ -42,15 +43,21 @@ def main():
         "CREDENTIAL_HASH": fingerprint(basic),
         "LEASE_ID": args.lease_id,
     }
+    names = ["a", "b", "lease-a", "lease-b", "lease-operator"]
+    template_path = Path(__file__).with_name("users.acl.template")
+    template = template_path.read_text()
+    if args.new_registration:
+        names.extend(("registration-read-a", "registration-read-b", "registration-operator"))
+        registration = template_path.with_name("users.registration.acl.template").read_text()
+        template = template.rstrip("\n") + "\n" + registration
     used = set()
-    for name in ("a", "b", "lease-a", "lease-b", "lease-operator"):
+    for name in names:
         value = single_line(args.directory / f"{name}.password")
         if not re.fullmatch(rb"[0-9a-f]{64}", value) or value in used:
             parser.error("each ACL user requires its own 64-character random lowercase hexadecimal password")
         used.add(value)
         values[name.upper().replace("-", "_") + "_SHA256"] = fingerprint(value)
 
-    template = Path(__file__).with_name("users.acl.template").read_text()
     placeholder = r"\b(?:" + "|".join(map(re.escape, values)) + r")\b"
     with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
         output.write(re.sub(placeholder, lambda match: values[match.group()], template))

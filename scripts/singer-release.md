@@ -18,12 +18,9 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 ## 独立发布已验收的候选
 
-主分支继续推进时，用户可以单独批准现有候选制品的独立窗口。此路径保留候选 JAR、该制品的验收回执和回退证据。窗口计划额外固定 `candidateRef`、`operatorCommit`、`productionCommit` 和 `releaseMode`。操作者使用独立、干净的控制器工作树执行；开始预布置或部署时，`operatorCommit` 和候选提交都必须已合入可信的远端 `main`。控制器按批准的操作者提交核对自身及协作模块的原始文件摘要，候选仍由包内源码提交和制品合同摘要校验。
+主分支继续推进时，可按本次上线授权发布固定的已验收候选。窗口计划记录完整的 `sourceCommit`、`operatorCommit`、`productionCommit` 和 `releaseMode`，并固定制品与回退证据。控制器核对发布代码的原始文件摘要、包内的源码提交和制品合同摘要。
 
-- 仓库管理员先启用标签规则集，保护 `singer-production-*`，限制谁可创建，并对更新、删除设置独立的保护规则。更新和删除保护不给日常发布账号绕过权限。创建标签前，从 GitHub 核验两类规则均已生效。
-- 只创建轻量标签 `refs/tags/singer-production-<候选完整 SHA>`，直接指向该候选提交。签发后的计划需绑定这个完整引用和精确的操作者提交。照常使用获批的计划摘要运行协调器。
-- 预布置和部署先核对远端标签，持有原生产锁后在每阶段前再次核对。审批过的上传钩子使用 `QF_RELEASE_REF` 做同一检查。标签异常时停止推进，保留锁及现场回执。回退使用原窗口固定的操作者身份、回退证据和互斥锁。
-- 默认窗口沿用 `origin/main` 精确校验。标签保护和独立窗口批准由项目发布流程确认，配置完成后再创建正式标签。
+默认窗口固定当前远端 `main` 的分支头。单独固定的候选和发布器提交可以是远端 `main` 的祖先。取得全局生产锁后，控制器在每个预布置和部署阶段前重新核对。窗口上传钩子取用 `QF_RELEASE_REF`（`refs/heads/main`）、`QF_RELEASE_MAIN_MODE`（`tip` 或 `ancestor`）、`QF_RELEASE_COMMIT`、`QF_RELEASE_OPERATOR_COMMIT` 和 `QF_LOCK_OWNER`，执行对应的提交及锁核验。回退沿用原窗口固定的发布器、回退制品和互斥锁。
 
 ## 窗口交接
 
@@ -118,3 +115,19 @@ python3 scripts/release_profile.py --live "$LIVE_SHA" --candidate "$CANDIDATE_SH
 快速及标准窗口可选用 `publicCanaryMode: release-smoke`。官网探针须验证公开页面和候选静态资源，节点须见证同一次请求并报告零业务写入。标准窗口在隔离环境覆盖受影响功能。严格窗口按涉及模块验收，并保留对应的生产前置与回退要求。
 
 各阶段输出 `phaseTiming`，含提交、锁、耗时和状态。构建日志单独记录耗时。复用时用制品合同校验提交和 JAR 摘要，同一候选的同一个包分发给 A/B。测试结果只有在测试环境、工具链和测试输入均一致时才可复用。
+
+## 认证专用严格窗口
+
+仅在候选差异属于登录代码和配套文件、数据库结构不变时，使用 `publicCanaryMode: read-only-login`。保留 `strict` 备份、还原证明、发布锁、受保护候选标签、发布前置检查及逐台切换。
+
+窗口计划固定 `canaryMaxCredits: 0`、独立发布标签和操作者提交，并明确 `localGoogleEnabled`。将同一候选源码和 JAR 的隔离登录验收报告放入发布目录的 `evidence/`，在计划固定 `loginAcceptanceEvidencePath` 及 `loginAcceptanceEvidenceSha256`。验收报告为 `environment: isolated`，以 `testLogPath` 和 `testLogSha256` 固定同在 `evidence/` 的真实测试日志，并登记校验器要求的九项结果。只登记实际执行并通过的场景。将官方首页实际引用的候选构建资源路径及 SHA-256 写入 `loginCanaryAsset`。
+
+窗口的 `public-canary.py` 通过协调器提供的 `QF_LOGIN_CANARY_RUNNER` 调用已核对版本的脚本，传入 `WINDOW AFFINITY_FILE`。使用窗口内选定的 A 节点匿名 `SERVERID` 文件，权限需为 0600。探针只访问 HTTPS 和 GET，无真实验证码或 Google 授权写入。A 节点验收报文须核对实际打开的候选 JAR、见证同一请求 ID 的 `begin`、`google`、`hosted`、`protected`、`end`，分别核对官网原生邮箱状态、Google 状态、Cloud 托管状态、受保护积分入口和原生邮箱状态。见证以官方请求及其上游状态为依据。A 和 B 的版本验收报文分别核对共享登录状态、Cloud 分流、自建邮件能力、Google 配置以及 Redis 实际注册比例为 0。
+
+A/B 上线后按授权的测试账号手工完成真实验证码及 Google 授权，独立核对身份归属和幂等后再改变注册比例。首次向新用户开放后，暂停注册须保留支持自建用户继续登录的版本；旧制品回退需要具备同等能力的兼容路径。
+
+本模式只接受双方均已登记 V87、迁移史一致、守卫保持现役且无需 DDL 的窗口。计划固定两端现网的 `paymentNewOrders` 和 `generationNewRequests` 状态。只滚动 API；B Worker 保持原 PID、systemd invocation ID 和原 JAR，不排空或切换。窗口提前固定 `unchangedWorker` 的 `mainPid`、`invocationId` 和 `jarSha256`，同时固定已绑定自建业务身份集合的 `selfHostedOwnerBaselineSha256`。
+
+评审并生成新窗口报文。报文实测 `paymentPaused` 和 `newWorkIntakePaused`，B 同时实测原 Worker 进程、JAR 开启句柄、提交、健康和取单状态。保留 A 的真实隔离数据库恢复、已安装守卫、完整迁移史和两库水位检查，迁移计划为空。A/B 验收确认 Redis 注册比例仍为 0。复用业务回执时重新核对当前窗口和制品，应用切换后的报文禁止替换为旧窗口脚本。
+
+A 验收失败时，只在 B 健康、支付和生成接单保持基线、已绑定自建身份集合未变且注册比例为 0 时恢复 A。已经向新用户开放后，关闭注册比例并保留兼容自建用户的应用。旧版回退报文需实测 Redis 注册比例为 0，且自建身份集合与批准的原快照一致。

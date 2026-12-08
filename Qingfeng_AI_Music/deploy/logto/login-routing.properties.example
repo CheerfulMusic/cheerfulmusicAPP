@@ -1,6 +1,10 @@
 # Private overlay for both API nodes. Apply summit-login-ha and event limits only during a separately approved full rollout.
 qingfeng.auth.logto.routing.enabled=${LOGTO_ROUTING_ENABLED:false}
 qingfeng.auth.logto.routing.registration-enabled=${LOGTO_ROUTING_REGISTRATION_ENABLED:false}
+# Full routing and shared login state must be enabled. Use a dedicated read-only Redis identity for rollout.
+qingfeng.auth.logto.routing.registration-rollout-enabled=${LOGTO_REGISTRATION_ROLLOUT_ENABLED:false}
+qingfeng.auth.logto.routing.registration-rollout-redis-username=${LOGTO_REGISTRATION_ROLLOUT_REDIS_USERNAME:}
+qingfeng.auth.logto.routing.registration-rollout-redis-password=${LOGTO_REGISTRATION_ROLLOUT_REDIS_PASSWORD:}
 # Keep full routing disabled when this scope is present. Leave mode and emails set when pausing.
 qingfeng.auth.logto.routing.canary-mode=${LOGTO_ROUTING_CANARY_MODE:false}
 qingfeng.auth.logto.routing.canary-active=${LOGTO_ROUTING_CANARY_ACTIVE:false}
