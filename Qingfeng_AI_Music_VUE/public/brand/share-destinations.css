@@ -143,6 +143,67 @@
 .more-share { margin-top: 1rem; border-top: 1px solid var(--channel-line,#e8dcd5); }
 .more-share > summary { width: fit-content; padding: .8rem .15rem; font-size: .85rem; cursor: pointer; }
 
+@media (min-width: 701px) {
+  #share-sheet.desktop-wechat-share { width: min(34rem, calc(100% - 2rem)); }
+}
+#share-sheet.desktop-wechat-share #wechat-actions > button:not([hidden]) {
+  min-height: 5.4rem;
+  justify-content: center;
+  border: 1px solid #514d70;
+  background: #2f2c50;
+}
+#share-sheet.desktop-wechat-share #wechat-actions > button[aria-pressed="true"] {
+  border-color: var(--channel-accent);
+  background: #3d325f;
+  box-shadow: inset 0 0 0 1px var(--channel-accent);
+  font-weight: 650;
+}
+#share-sheet.desktop-wechat-share #wechat-actions small { display: none; }
+#share-sheet.desktop-wechat-share #wechat-guide {
+  border: 1px solid #af8de8;
+  background: #382d58;
+}
+#desktop-wechat-guide h3 { margin: 0 0 .3rem; font-size: 1.12rem; line-height: 1.4; }
+#desktop-wechat-guide #desktop-wechat-location { color: #eaddff; }
+#desktop-wechat-guide ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.1rem;
+  margin: .7rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+#desktop-wechat-guide li {
+  position: relative;
+  align-content: center;
+  min-height: 2.5rem;
+  padding: .35rem .25rem;
+  border-radius: .5rem;
+  background: #4b3b71;
+  color: #fff;
+  font-size: .85rem;
+  font-weight: 650;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#desktop-wechat-guide li:first-child { background: #ddcaff; color: #281c46; }
+#desktop-wechat-guide li + li::before {
+  content: '→' / '';
+  position: absolute;
+  inset-inline-end: 100%;
+  top: 50%;
+  width: 1.1rem;
+  transform: translateY(-50%);
+  color: #d1b8ff;
+}
+.desktop-wechat-dots {
+  display: inline-block;
+  padding: 0 .3rem;
+  border-radius: .25rem;
+  background: #f0e3ff;
+  letter-spacing: .12em;
+}
+
 /* Keep the native WeChat menu above the web viewport available while guiding. */
 #share-sheet.wechat-menu-guiding,
 dialog[open].wechat-menu-guiding {
