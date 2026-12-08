@@ -468,7 +468,7 @@ public final class CreditHistoricalCutover {
             for (var resource : resources) {
                 String name = Objects.requireNonNull(resource.getFilename());
                 int version = Integer.parseInt(name.substring(1, name.indexOf("__")));
-                require(version >= 1 && version <= 88, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                require(version >= 1 && version <= 89, "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 CRC32 crc = new CRC32();
                 String text;
                 try (var input = resource.getInputStream()) { text = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
@@ -728,7 +728,13 @@ public final class CreditHistoricalCutover {
                 }
                 if (version == 88) {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-                    require("V88__song_share_video_jobs.sql".equals(name) && (int) crc.getValue() == -816573993
+                    require("V88__discover_song_title_lock.sql".equals(name) && (int) crc.getValue() == -805826270
+                            && "75c6e3395d35ef2c33965493914eea4213e3fbc3ffad4a17d504f55547cf4b81".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                            "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
+                }
+                if (version == 89) {
+                    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+                    require("V89__song_share_video_jobs.sql".equals(name) && (int) crc.getValue() == -816573993
                             && "ffdec75f81e01b2ef32a99efccc4bde77226d390553521a54ce2db7a421c6899".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }

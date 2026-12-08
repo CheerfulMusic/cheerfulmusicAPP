@@ -16,7 +16,7 @@ class SongShareVideoJobsTest {
     @BeforeEach void setup() throws Exception {
         db=new JdbcTemplate(new DriverManagerDataSource(
                 "jdbc:h2:mem:share_"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa",""));
-        String schema=new String(getClass().getResourceAsStream("/db/migration/V88__song_share_video_jobs.sql").readAllBytes());
+        String schema=new String(getClass().getResourceAsStream("/db/migration/V89__song_share_video_jobs.sql").readAllBytes());
         db.execute(schema);
         nodeA=new SongShareVideoJobs(db); nodeB=new SongShareVideoJobs(db);
     }
