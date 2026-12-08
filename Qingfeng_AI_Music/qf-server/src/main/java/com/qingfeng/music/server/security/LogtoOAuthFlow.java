@@ -49,6 +49,14 @@ public final class LogtoOAuthFlow {
     private final String issuer;
     private final String appleIdpName;
     private final boolean nativeRouting;
+    private final HostedCloudSignIn hostedCloudSignIn;
+
+    /** Full routing may preserve hosted OAuth through the router's existing-Cloud-only transaction. */
+    @FunctionalInterface
+    public interface HostedCloudSignIn {
+        IdentityApi.Session signIn(String token,String browserCreator,String issuer,String subject,
+                                   String verifiedEmail,String verifiedPhone,String name);
+    }
 
     public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,String redirectUri,String appleIdpName){
         this(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,null);
@@ -58,7 +66,13 @@ public final class LogtoOAuthFlow {
     }
     public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,
                           String redirectUri,String appleIdpName,LogtoSubjectBridge bridge,boolean nativeRouting){
-        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri,bridge,"logto",nativeRouting),appleIdpName,nativeRouting);
+        this(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,bridge,nativeRouting,null);
+    }
+    public LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,String clientId,String clientSecret,
+                          String redirectUri,String appleIdpName,LogtoSubjectBridge bridge,boolean nativeRouting,
+                          HostedCloudSignIn hostedCloudSignIn){
+        this(identity,identities,issuer,registration(issuer,clientId,clientSecret,redirectUri,bridge,"logto",nativeRouting),
+            appleIdpName,nativeRouting,hostedCloudSignIn);
     }
     static ClientRegistration registration(String issuer,String clientId,String clientSecret,String redirectUri,
                                            LogtoSubjectBridge bridge,String registrationId,boolean routing){
@@ -87,12 +101,13 @@ public final class LogtoOAuthFlow {
         this(identity,identities,issuer,registration,"");
     }
     LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,ClientRegistration registration,String appleIdpName){
-        this(identity,identities,issuer,registration,appleIdpName,false);
+        this(identity,identities,issuer,registration,appleIdpName,false,null);
     }
-    private LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,ClientRegistration registration,
-                           String appleIdpName,boolean nativeRouting){
+    LogtoOAuthFlow(IdentityApi identity,LogtoIdentityService identities,String issuer,ClientRegistration registration,
+                   String appleIdpName,boolean nativeRouting,HostedCloudSignIn hostedCloudSignIn){
         this.identity=identity;this.identities=identities;this.issuer=issuer;
         this.nativeRouting=nativeRouting;
+        this.hostedCloudSignIn=hostedCloudSignIn;
         if(appleIdpName!=null&&!appleIdpName.isBlank()&&!SOCIAL_IDP.matcher(appleIdpName).matches())
             throw new IllegalStateException("Invalid Logto Apple identity provider name");
         this.appleIdpName=appleIdpName==null||appleIdpName.isBlank()?null:appleIdpName;
@@ -108,7 +123,7 @@ public final class LogtoOAuthFlow {
         return start(request,response,null,null);
     }
     public String start(HttpServletRequest request,HttpServletResponse response,String method,String loginHint){
-        if(nativeRouting)throw new DomainException("LOGTO_USE_SITE_LOGIN","请使用站内邮箱或手机号验证码登录");
+        if(!hostedLoginEnabled())throw new DomainException("LOGTO_USE_SITE_LOGIN","请使用站内邮箱或手机号验证码登录");
         var target=LoginTarget.parse(method,loginHint,appleIdpName);
         if(canary!=null&&target!=null&&"email".equals(target.method())&&canary.includes(target.hint()))
             throw new DomainException("LOGTO_USE_SITE_LOGIN","请使用站内邮箱验证码登录");
@@ -143,7 +158,8 @@ public final class LogtoOAuthFlow {
         requests.saveAuthorizationRequest(authorization,request,response);
         return authorization.getAuthorizationRequestUri();
     }
-    public boolean supportsApple(){return !nativeRouting&&appleIdpName!=null;}
+    private boolean hostedLoginEnabled(){return !nativeRouting||hostedCloudSignIn!=null;}
+    public boolean supportsApple(){return hostedLoginEnabled()&&appleIdpName!=null;}
     public boolean supportsAccountCenter(){return !nativeRouting;}
     ClientRegistration clientRegistration(){return clients.findByRegistrationId("logto");}
     /** Only configured, validated origins contribute to the Account Center redirect. */
@@ -187,7 +203,7 @@ public final class LogtoOAuthFlow {
             }));
     }
     private void success(HttpServletRequest request,HttpServletResponse response,Authentication authentication)throws IOException{
-        if(nativeRouting){finish(request,response,"verification_required");return;}
+        if(!hostedLoginEnabled()){finish(request,response,"verification_required");return;}
         String outcome="failed";
         try{
             var saved=(OAuth2AuthorizationRequest)request.getAttribute(CONTEXT);
@@ -197,11 +213,18 @@ public final class LogtoOAuthFlow {
             String email=Boolean.TRUE.equals(user.getClaim("email_verified"))?user.getEmail():null;
             if(canary!=null&&canary.includes(user.getEmail())){finish(request,response,"verification_required");return;}
             String phone=Boolean.TRUE.equals(user.getClaim("phone_number_verified"))?user.getClaimAsString("phone_number"):null;
-            var session=identities.signIn(token,saved.getAttribute(CREATOR),issuer,user.getSubject(),email,phone,user.getFullName());
+            var session=nativeRouting
+                ?hostedCloudSignIn.signIn(token,saved.getAttribute(CREATOR),issuer,user.getSubject(),email,phone,user.getFullName())
+                :identities.signIn(token,saved.getAttribute(CREATOR),issuer,user.getSubject(),email,phone,user.getFullName());
             GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);
             var cookie=ResponseCookie.from("QF_SESSION",session.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build();
             response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome="success";
-        }catch(com.qingfeng.music.common.exception.DomainException error){log.warn("Logto identity binding rejected: {}",error.code());if("LOGTO_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";}
+        }catch(DomainException error){
+            log.warn("Logto identity binding rejected: {}",error.code());
+            if("LOGTO_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";
+            if(nativeRouting&&Set.of("LOGIN_ACCOUNT_REVIEW","LOGTO_USE_SITE_LOGIN").contains(error.code()))
+                outcome="verification_required";
+        }
         catch(RuntimeException error){log.warn("Logto identity binding failed: {}",error.getClass().getSimpleName());}
         finish(request,response,outcome);
     }
