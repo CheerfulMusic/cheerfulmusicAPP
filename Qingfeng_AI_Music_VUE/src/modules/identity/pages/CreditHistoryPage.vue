@@ -21,7 +21,9 @@ onBeforeUnmount(()=>window.removeEventListener('qingfeng:identity-changed',ident
 const identity=computed(()=>JSON.stringify([accountState.value.authenticated,accountState.value.email,logtoState.value.authenticated,logtoState.value.email,logtoState.value.phoneMasked]))
 const kinds:Record<string,string>={ALL:'全部类型',MUSIC:'生成音乐',LYRICS:'生成歌词',REWRITE:'歌词与灵感改写',DOWNLOAD:'下载歌曲',COVER:'制作封面',TIMING:'同步歌词',VIDEO:'制作音乐视频',AVATAR:'生成头像',ASSISTANT:'智能助手',OTHER:'历史积分消费',INCOME:'积分入账',ADJUSTMENT:'积分调整',TOPUP:'充值到账',GIFT:'赠送积分',MEMBERSHIP:'会员积分发放',REFUND:'退分入账'}
 const states:Record<string,string>={ALL:'全部状态',COMPLETED:'已完成',PROCESSING:'处理中',REFUNDED:'已退回',REFUND_PENDING:'退款处理中',RECORDED:'已记账',SCHEDULED:'待生效',ACTIVE:'已生效',EXPIRED:'已过期',UNAVAILABLE:'暂不可用',ACTION_REQUIRED:'需要处理'}
-const availableKinds=computed(()=>Object.entries(kinds).filter(([key])=>scope.value==='ALL'||!['INCOME','ADJUSTMENT','TOPUP','GIFT','MEMBERSHIP','REFUND'].includes(key)))
+const availableKinds=computed(()=>Object.entries(kinds).filter(([key])=>
+  ['ALL','MUSIC','LYRICS','REWRITE','DOWNLOAD'].includes(key)
+  || (scope.value==='ALL'&&['INCOME','ADJUSTMENT','TOPUP','GIFT','MEMBERSHIP','REFUND'].includes(key))))
 watch(range,value=>{if(value!=='custom'){const now=new Date();start.value=dateValue(new Date(now.getFullYear(),now.getMonth(),now.getDate()-Number(value)+1));end.value=dateValue(now)}})
 watch([scope,kind,state,start,end,identity,refresh],()=>{resetPages();copied.value=''}, {flush:'sync'})
 watch(scope,()=>{kind.value='ALL';state.value='ALL'})
