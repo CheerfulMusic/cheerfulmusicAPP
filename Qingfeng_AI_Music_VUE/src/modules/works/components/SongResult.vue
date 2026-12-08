@@ -13,11 +13,17 @@ import type { EditHint } from '../model/section-edit'
 import { songVersionTitle } from '../model/song-title'
 import { awaitingFinalization } from '../model/song-finalization'
 import { distributionFormal, distributionPublicEntry, distributionServerPreview } from '../../distribution/api'
-const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;canRename?:boolean;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
+const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;canRename?:boolean;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;publicationBlocked?:boolean;publicationNotice?:string;publicationFailure?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
 const emit=defineEmits<{gift:[];premium:[];publish:[];replacePublication:[];regenerate:[];cover:[];edit:[hint?:EditHint];finalize:[];unsaved:[dirty:boolean]}>()
 const player=usePlayer()
 const downloadPath=computed(()=>`app/works/${encodeURIComponent(props.work.id)}/audio/${encodeURIComponent(props.asset.id)}/download`)
 const moreActions = ref<HTMLDetailsElement>()
+const publicationFeedback = ref<HTMLParagraphElement>()
+watch(() => props.publicationNotice, async message => {
+  if (!message) return
+  await nextTick()
+  publicationFeedback.value?.scrollIntoView?.({ block: 'nearest' })
+})
 function closeMore(restoreFocus = false) {
   if (!moreActions.value?.open) return
   moreActions.value.open = false
@@ -157,11 +163,12 @@ async function saveTitle() {
           <details v-if="!draft" ref="moreActions" class="song-more-actions" @focusout="leaveActions" @keydown.esc.stop.prevent="closeMore(true)">
             <summary class="button secondary">{{ t('更多') }} <span aria-hidden="true">⌄</span></summary>
             <div class="song-more-panel" @click="closeMore(true)">
-              <button type="button" :disabled="publicationBusy" @click="$emit('publish')">{{ t(publicationAction) }}</button>
-              <button v-if="canReplacePublication" type="button" :disabled="publicationBusy" @click="$emit('replacePublication')">{{ t('发布当前版本') }}</button>
+              <button type="button" :disabled="publicationBusy || (publicationAction !== '设为私密' && publicationBlocked)" :aria-busy="publicationBusy" @click="$emit('publish')">{{ t(publicationBusy ? '正在处理…' : publicationAction) }}</button>
+              <button v-if="canReplacePublication" type="button" :disabled="publicationBusy || publicationBlocked" @click="$emit('replacePublication')">{{ t('发布当前版本') }}</button>
             </div>
           </details>
         </div>
+        <p v-if="publicationNotice" ref="publicationFeedback" class="publication-feedback" :class="{ 'is-error': publicationFailure }" :role="publicationFailure ? 'alert' : 'status'">{{ t(publicationNotice) }}</p>
         <p v-if="publicationLabel" class="publication-status" role="status">{{ t(publicationLabel) }}</p>
       </div>
       <p v-if="draft" class="save-info">{{ t('可以先改歌词或生成新版。定稿后即可分享、发布或发行。') }}</p>
@@ -215,6 +222,8 @@ async function saveTitle() {
   font-size: 12px;
   line-height: 1.6;
 }
+.publication-feedback { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.6; }
+.publication-feedback.is-error { color: var(--danger); }
 .song-title-row {
   display: flex;
   align-items: baseline;

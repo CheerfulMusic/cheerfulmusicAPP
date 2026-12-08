@@ -3174,6 +3174,8 @@ export const english: Record<string, string> = {
   "旧版本已公开": "An earlier version is public",
   "已公开 · 广场和歌手主页": "Public · Discover and artist page",
   "设为私密": "Make private",
+  "正在设为私密…": "Making private…",
+  "已从广场和歌手主页撤下。已有分享链接需在「分享歌曲」中单独撤销。": "Removed from Discover and your artist page. Revoke existing share links separately in Share song.",
   "发布当前版本": "Publish current version",
   "请试听后手动发布新版本。": "Listen to the new version before publishing it.",
   "暂时无法更新歌曲发布状态，请重试。": "Unable to update visibility. Please try again.",

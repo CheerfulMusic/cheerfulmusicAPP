@@ -92,3 +92,37 @@ it('uses translated compact copy and hides distribution for imported audio', asy
     expect(view.find('.song-distribution-entry').exists()).toBe(false)
   } finally { view.unmount() }
 })
+
+it('allows making private while publication prerequisites are blocked, keeping replacement disabled', async () => {
+  const {view}=await result()
+  try {
+    await view.setProps({publicationAction:'设为私密',publicationBlocked:true,canReplacePublication:true})
+    const actions=view.findAll<HTMLButtonElement>('.song-more-panel button')
+    expect(actions[0]!.element.disabled).toBe(false)
+    expect(actions[1]!.element.disabled).toBe(true)
+    actions[0]!.element.click()
+    expect(view.emitted('publish')).toHaveLength(1)
+    await view.setProps({publicationBusy:true,publicationNotice:'正在设为私密…'})
+    expect(actions[0]!.element.disabled).toBe(true)
+    expect(actions[0]!.attributes('aria-busy')).toBe('true')
+    expect(view.get('.song-actions .publication-feedback[role="status"]').text()).toBe('正在设为私密…')
+    actions[0]!.element.click()
+    expect(view.emitted('publish')).toHaveLength(1)
+    await view.setProps({publicationBusy:false,publicationFailure:true,publicationNotice:'暂时无法更新歌曲发布状态，请重试。'})
+    expect(view.get('.song-actions .publication-feedback[role="alert"]').text()).toContain('请重试')
+  } finally {view.unmount()}
+})
+
+it('still blocks a new publication until its prerequisites are ready', async () => {
+  const {view}=await result()
+  try {
+    await view.setProps({publicationAction:'发布到广场',publicationBlocked:true})
+    const action=view.get<HTMLButtonElement>('.song-more-panel button')
+    expect(action.element.disabled).toBe(true)
+    action.element.click()
+    expect(view.emitted('publish')).toBeUndefined()
+    await view.setProps({publicationBlocked:false})
+    action.element.click()
+    expect(view.emitted('publish')).toHaveLength(1)
+  } finally {view.unmount()}
+})

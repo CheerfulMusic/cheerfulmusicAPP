@@ -236,8 +236,11 @@ const publicationDialog = ref<HTMLDialogElement>()
 const publicationState = ref<Awaited<ReturnType<typeof getSongPublication>>>()
 const publicationBusy = ref(false)
 const publicationError = ref('')
+const publicationNotice = ref('')
+const publicationFailure = ref(false)
 const stageName = ref('')
 let publicationStateRequest = 0
+let privacyRevision = 0
 const resumePublication = computed(() => route.query.show === 'publication' || route.query.show === 'discover')
 const visibleRelease = computed(() => publicationState.value?.published ? publicationState.value.song : null)
 const canRenameSong = computed(() => asset.value?.origin === 'GENERATED' && !!publicationState.value
@@ -258,7 +261,7 @@ const publicationLabel = computed(() => {
   }
   return visibleRelease.value.onDiscover ? '已公开 · 广场和歌手主页' : '已在主页展示'
 })
-const publicationAction = computed(() => visibleRelease.value || publicationState.value?.publicationPending
+const publicationAction = computed(() => visibleRelease.value || publicationState.value?.publicationPending || finalizationPending.value
   ? '设为私密' : publicationState.value?.summitWork ? '发布到峰会广场' : '发布到广场')
 const canReplacePublication = computed(() => !!visibleRelease.value && (!visibleRelease.value.onDiscover || !publicationMatches.value))
 const finalizationNotice = computed(() => {
@@ -288,8 +291,11 @@ async function openSongPublication(intent: 'private' | 'publish', target = asset
   const currentWork = work.value?.id
   if (!currentWork || !target || target.workId !== currentWork || publicationBusy.value) return
   if (intent === 'publish' && (awaitingFinalization(target) || finalizationPending.value)) return
-  const current=()=>work.value?.id===currentWork && (intent === 'publish' || asset.value?.id===target.id)
+  const turn=sequence, owner=currentCreatorId()
+  const current=()=>turn===sequence && work.value?.id===currentWork && owner===currentCreatorId()
   publicationError.value=''
+  publicationFailure.value=false
+  publicationNotice.value=''
   publicationBusy.value=true
   try {
     if (!accountState.value.authenticated && !logtoState.value.authenticated) {
@@ -300,16 +306,19 @@ async function openSongPublication(intent: 'private' | 'publish', target = asset
         return
       }
     }
-    const state=await getSongPublication(currentWork)
-    if (!current()) return
     if (intent==='private') {
+      publicationNotice.value='正在设为私密…'
       const updated=await makeSongPrivate(currentWork)
       if (current()) {
+        privacyRevision++
         updatePublicationState(updated)
         finalizationIntent.value=null
+        publicationNotice.value='已从广场和歌手主页撤下。已有分享链接需在「分享歌曲」中单独撤销。'
       }
       return
     }
+    const state=await getSongPublication(currentWork)
+    if (!current()) return
     updatePublicationState(state)
     const title = versionTitle(target)
     const coverId = covers.value?.currentCoverId || null
@@ -326,8 +335,14 @@ async function openSongPublication(intent: 'private' | 'publish', target = asset
     await nextTick()
     if (current()) publicationDialog.value?.showModal()
   } catch (cause) {
-    if (current()) error.value=cause instanceof Error?cause.message:'暂时无法更新歌曲发布状态，请重试。'
-  } finally { publicationBusy.value=false }
+    if (current()) {
+      const message=cause instanceof Error?cause.message:'暂时无法更新歌曲发布状态，请重试。'
+      if (intent==='private') {
+        publicationFailure.value=true
+        publicationNotice.value=message
+      } else error.value=message
+    }
+  } finally { if(turn===sequence)publicationBusy.value=false }
 }
 
 async function confirmPublication() {
@@ -377,11 +392,12 @@ watch([() => work.value?.id, () => !!asset.value, () => accountState.value.authe
     if(!id)return
     try {
       const previous=finalizationIntent.value
+      const privacy=privacyRevision
       const intent=await getFinalizationPublication(id)
-      if(!active || previous!==finalizationIntent.value)return
+      if(!active || privacy!==privacyRevision || previous!==finalizationIntent.value)return
       if(previous && !intent) {
         const [state, cover]=await Promise.all([getSongPublication(id),loadCovers(id).catch(()=>null)])
-        if(!active || previous!==finalizationIntent.value)return
+        if(!active || privacy!==privacyRevision || previous!==finalizationIntent.value)return
         updatePublicationState(state)
         if(cover)updateCover(cover)
       }
@@ -597,6 +613,7 @@ async function closeChecking(task:GenerationTask){
 async function load() {
  finalizationDialog.value?.close()
  finalization.value=undefined;finalizing.value=false;finalizedAsset.value=undefined;finalizationIntent.value=null
+ publicationBusy.value=false;publicationNotice.value='';publicationFailure.value=false;privacyRevision++
  publicationCoverReady.value=false;publicationDialog.value?.close()
  quickBusy.value=false;quickRevision.value='';mediaState.value='loading';tasksReady.value=false;taskReadIssue.value=false;quickChecked.value=false;quickReadIssue.value=false;modelReady.value=false;draftOpened.value=false;listenAfterLoad.value=false;quickFlow.value=null;dismissedDirection.value=false;lyricBase.value=null;lyricsReady.value=false
  const turn=++sequence;polling=false;premiumOpen.value=false;giftStage.value=false;shared.value=false;coverOpen.value=false;covers.value=undefined;publication.value=undefined
@@ -747,7 +764,7 @@ async function backToStory(){
     <p v-if="pendingTask&&!generationOpen&&!quickBusy&&(!quickJourney||asset)" class="notice" role="status">{{ t(audioArchiveMessage(pendingTask.status,pendingTask.errorCode,!!pendingTask.previewAssetId)||generationProblem(pendingTask.errorCode)||'音乐正在后台制作，可以继续浏览，稍后回来查看。') }} <button class="text-button" @click="showProgress">{{ t('查看生成进度') }}</button></p>
     <section v-if="latestFailure&&!pendingTask" class="notice" role="status"><p>{{ t(audioArchiveMessage(latestFailure.status,latestFailure.errorCode,!!latestFailure.previewAssetId)||generationProblem(latestFailure.errorCode)||'音乐服务未完成这次创作，歌词和设置已保留。') }}</p><button v-if="latestFailure.errorCode==='AUDIO_ARCHIVE_FAILED'" class="button secondary" :disabled="submitting" @click="retryArchive(latestFailure)">{{ t('仅重试保存音频') }}</button></section>
     <GenerationRecovery v-if="pendingTask?.status==='SUBMISSION_UNKNOWN'" :task="pendingTask" :busy="submitting" @refresh="refreshTasks" @close="closeChecking(pendingTask)"/>
-    <SongResult v-if="asset" :work="work" :asset="asset" :title="songTitle" :version="songVersion" :rename-song="renameSong" :can-rename="canRenameSong" :cover="artwork" :pending="!!pendingTask" :checking="submissionUnknown" :busy="submitting||quickBusy||!tasksReady||taskReadIssue||!quickChecked||quickReadIssue||(!pendingTask&&!submissionUnknown&&(!modelReady||!generationLyricsReady))" :lyrics="giftRevision?.lyrics||''" :language="giftRevision?.language" :section-open="sectionOpen" :publication-label="awaitingFinalization(asset) ? undefined : publicationLabel" :publication-action="publicationAction" :publication-busy="publicationBusy || !publicationCoverReady || finalizationPending" :can-replace-publication="canReplacePublication"
+    <SongResult v-if="asset" :work="work" :asset="asset" :title="songTitle" :version="songVersion" :rename-song="renameSong" :can-rename="canRenameSong" :cover="artwork" :pending="!!pendingTask" :checking="submissionUnknown" :busy="submitting||quickBusy||!tasksReady||taskReadIssue||!quickChecked||quickReadIssue||(!pendingTask&&!submissionUnknown&&(!modelReady||!generationLyricsReady))" :lyrics="giftRevision?.lyrics||''" :language="giftRevision?.language" :section-open="sectionOpen" :publication-label="awaitingFinalization(asset) ? undefined : publicationLabel" :publication-action="publicationAction" :publication-busy="publicationBusy" :publication-blocked="!publicationCoverReady || finalizationPending" :publication-notice="publicationNotice" :publication-failure="publicationFailure" :can-replace-publication="canReplacePublication"
       :finalize-ready="canFinalize(asset)" :has-continuation="!!continuation" @finalize="openFinalization()" @unsaved="unsavedLine=$event"
       @gift="sendGift" @premium="premiumOpen=true" @publish="openSongPublication(publicationAction === '设为私密' ? 'private' : 'publish')" @replace-publication="openSongPublication('publish')" @regenerate="openMusicAdjustment" @cover="openCover" @edit="openSection"/>
     <p v-if="asset && awaitingFinalization(asset) && unsavedLine" class="notice" role="status">{{ t('请先用改后的歌词生成新版，或取消歌词修改，再确认定稿。') }}</p>
