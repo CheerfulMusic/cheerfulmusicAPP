@@ -56,7 +56,9 @@ public class TextReviewWorkflow {
             return new Submission(owner, target, version, kind, before, proposed, latest.candidate().id(),
                     latest.status(), null, null, latest.error());
 
+        // Multiple provider requests can exceed the web request deadline. Persist long candidates first.
         var decision = proposed.isEmpty() ? new AliyunTextModeration.Decision(Status.APPROVED, null, null)
+                : proposed.length() > 600 ? new AliyunTextModeration.Decision(Status.PROCESSING, null, null)
                 : check(kind, proposed);
         return new Submission(owner, target, version, kind, before, proposed,
                 latest == null ? null : latest.candidate().id(), decision.status(), decision.requestId(), decision.labels(), decision.errorCode());
@@ -92,7 +94,7 @@ public class TextReviewWorkflow {
                 """, UUID.randomUUID().toString(), submission.owner(), submission.target(), submission.version(),
                 submission.kind().name(), submission.status().name(), submission.text(), current,
                 limited(submission.requestId(), 128), limited(submission.labels(), 500), submission.errorCode(),
-                submission.text().isEmpty() ? 0 : 1,
+                submission.text().isEmpty() || submission.status() == Status.PROCESSING && submission.errorCode() == null ? 0 : 1,
                 submission.status() == Status.PROCESSING ? Timestamp.from(Instant.now().plusSeconds(15)) : null);
         return submission.status() == Status.APPROVED ? submission.text() : current;
     }
@@ -122,7 +124,8 @@ public class TextReviewWorkflow {
         if (row.status() == Status.REJECTED && (note == null || note.isBlank())) note = rejection(row.candidate().labels());
         String message = switch (row.status()) {
             case APPROVED -> "内容已通过审核。";
-            case PROCESSING -> "内容已保存，审核服务暂时异常，正在自动重试。原内容继续显示。";
+            case PROCESSING -> row.error() == null ? "内容已保存，正在自动审核。原内容继续显示。"
+                    : "内容已保存，审核服务暂时异常，正在自动重试。原内容继续显示。";
             case PENDING -> row.error() != null ? "自动审核暂不可用，内容已保存并转人工复核。原内容继续显示。"
                     : row.appealed() != null ? "已申请人工复核，处理结果会在这里更新。原内容继续显示。"
                     : "新内容正在审核，原内容继续显示。";

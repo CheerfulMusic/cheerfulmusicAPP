@@ -141,7 +141,7 @@ const sharedWorkTitle = computed(() => work.value?.title === songTitle.value ? s
 async function renameSong(title: string) {
   const current = work.value
   const recording = asset.value
-  if (!current || !recording || !canRenameSong.value) throw new Error(t('此版本已发布到广场，请先设为私密再修改歌名。'))
+  if (!current || !recording || !canRenameSong.value) throw new Error(t('发布到广场后无法更改歌名。'))
   const turn = sequence
   const saved = await renameAudioTitle(current.id,recording.id,current.version,recording.finalizedTitle ?? null,title)
   if (turn === sequence) {
@@ -241,6 +241,7 @@ let publicationStateRequest = 0
 const resumePublication = computed(() => route.query.show === 'publication' || route.query.show === 'discover')
 const visibleRelease = computed(() => publicationState.value?.published ? publicationState.value.song : null)
 const canRenameSong = computed(() => asset.value?.origin === 'GENERATED' && !!publicationState.value
+  && !asset.value.discoverTitleLocked
   && !(publicationState.value.song?.assetId === asset.value.id && publicationState.value.song.onDiscover))
 const publicationMatches = computed(() => {
   const song = visibleRelease.value

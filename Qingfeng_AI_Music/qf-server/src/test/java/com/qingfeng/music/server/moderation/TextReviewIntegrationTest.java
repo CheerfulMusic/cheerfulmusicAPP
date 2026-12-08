@@ -168,6 +168,41 @@ class TextReviewIntegrationTest {
 
     private void due(String id) { db.update("UPDATE text_moderation SET next_attempt_at=CURRENT_TIMESTAMP WHERE id=?",id); }
 
+    @Test void longStoriesReturnADurableReceiptWithoutWaitingForAnyProviderRequest() {
+        String owner=owner();
+        var work=works.create(owner,new WorkApi.Draft("","","故事","","","歌曲"));
+        var revision=lyrics.save(owner,work.id(),0,"歌曲","这是一首歌曲"); lyrics.confirm(owner,work.id(),revision.id());
+        var audio=media.importAudio(owner,work.id(),new ByteArrayInputStream(wav()));
+        var share=sharing.create(owner,work.id(),revision.id(),audio.id()); String publicId=sharing.enablePublicSong(share,audio.id());
+        var principal=new com.qingfeng.music.server.security.CreatorPrincipal(owner);
+        String body="待审故事".repeat(375);
+        var submitted=community.story(publicId,principal,new com.qingfeng.music.server.web.publicapi.SongCommunityController.StoryText(body));
+        assertEquals("",submitted.text()); assertEquals(Status.PROCESSING,submitted.review().status());
+        assertFalse(submitted.review().message().contains("异常"));
+        verify(gateway,never()).check(Kind.SONG_STORY,body);
+        var repeated=community.story(publicId,principal,new com.qingfeng.music.server.web.publicapi.SongCommunityController.StoryText(body));
+        assertEquals(submitted.review().id(),repeated.review().id());
+        assertEquals(0,db.queryForObject("SELECT attempts FROM text_moderation WHERE id=?",Integer.class,submitted.review().id()));
+        assertEquals(body,db.queryForObject("SELECT body FROM text_moderation WHERE id=?",String.class,submitted.review().id()));
+        due(submitted.review().id()); texts.processOnce();
+        verify(gateway,times(1)).check(Kind.SONG_STORY,body);
+        assertEquals(body,community.ownerStory(publicId,principal).getBody().text());
+    }
+
+    @Test void aQueuedLongDescriptionKeepsAllThreeAttemptsBeforeHumanReview() {
+        String owner=owner(), id=UUID.randomUUID().toString(), body="新简介".repeat(400);
+        var album=albums.save(owner,id,new ArtistAlbumService.Edit(0,"专辑",body,false,java.util.List.of(),java.util.List.of(),false,null));
+        assertEquals("",album.description()); var review=pending(owner,Kind.ALBUM_DESCRIPTION);
+        verify(gateway,never()).check(Kind.ALBUM_DESCRIPTION,body);
+        when(gateway.check(Kind.ALBUM_DESCRIPTION,body)).thenReturn(new AliyunTextModeration.Decision(Status.PROCESSING,null,null,"TIMEOUT",true));
+        for(int i=0;i<3;i++){due(review.id());texts.processOnce();}
+        verify(gateway,times(3)).check(Kind.ALBUM_DESCRIPTION,body);
+        assertEquals(Status.PENDING,texts.ownerStatus(owner,id,0,Kind.ALBUM_DESCRIPTION).status());
+        assertEquals(3,db.queryForObject("SELECT attempts FROM text_moderation WHERE id=?",Integer.class,review.id()));
+        texts.decide(review.id(),true,"operator","已复核。");
+        assertEquals(body,albums.mine(owner).get(0).description());
+    }
+
     @Test void publicStoryUsesOnlyApprovedTextAndARevokedShareCannotReceiveALateApproval() {
         String owner=owner();
         var work=works.create(owner,new WorkApi.Draft("","","故事","","","歌曲"));

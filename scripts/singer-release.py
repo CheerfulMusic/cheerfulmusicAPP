@@ -75,6 +75,12 @@ V87_GUARD = {
     'manifestSha256': '94a173eec2aea5f0b5a88703adcab49e577f274e4f79ab4217ce3ed544429e5c',
     'wrapperSha256': V86_REGISTERED['wrapperSha256'],
 }
+# Reproduced from the same V86 template, preserving all three nested classes and both support files.
+V91_GUARD = {
+    'newGuardSha256': '2fd00ff7d9e3b1a769d15aeff0d42fbedc4126fd1032f8646f5badcb4ca28b25',
+    'manifestSha256': 'ee452fe77a0e6f3f97a26e82d1c87564dc81ef8804d3bab2ca0e644cb5ef5f56',
+    'wrapperSha256': V87_GUARD['wrapperSha256'],
+}
 US_V86_ROLLBACK = ('b460c724905692f5ff113ca8d220764d4d2ae50e',
                    'b5175fbcea0ebf6eb8240ed4cd4e24a1284e64a43eb9e70c8a0f5380e3793500')
 US_V87_HISTORY_SHA256 = '20a368d98874e3d6a0f798c1522fe49acfce914cf349cf98bd48563818533738'
@@ -111,7 +117,9 @@ def registered_rollback_requires_h5_proof(plan, previous, previous_history, hist
 
 def verify_registered_guard(directory, plan, guard, history, previous_jar):
     version = history[-1]['version']
-    trusted = V86_REGISTERED if version == '86' else V87_GUARD
+    trusted = {'86':V86_REGISTERED, '87':V87_GUARD, '91':V91_GUARD}.get(version)
+    if trusted is None:
+        raise ValueError('Unsupported registered writer guard')
     checked_file(directory / 'jdbc-artifacts.json', trusted['manifestSha256'])
     registry = json.loads((directory / 'jdbc-artifacts.json').read_text())
     if (any(guard.get(k) != v for k, v in trusted.items())
@@ -177,7 +185,7 @@ def window_phases(action, plan):
             raise ValueError('Login release plan cannot pause unrelated production services')
         return tuple(phase for phase in phases if phase not in excluded[action])
     if action == 'deploy' and plan.get('releaseMode') in ('fast', 'standard'):
-        if plan.get('writerGuardMode') not in ('registered-v86', 'registered-v87') or plan.get('requiresExclusiveDdl') is not False:
+        if plan.get('writerGuardMode') not in ('registered-v86', 'registered-v87', 'registered-v91') or plan.get('requiresExclusiveDdl') is not False:
             raise ValueError('Fast and standard releases require a registered, unchanged database')
         phases = tuple(phase for phase in phases if phase not in ('quiesce-writers', 'verify-post-migration-guards'))
     if action == 'deploy' and plan.get('workerBeforePublicA') is True:
@@ -229,10 +237,10 @@ def verify_writer_transition(folder, plan, contract, jar):
     target = history[-1]['version']
     mode = plan.get('writerGuardMode')
     registered = mode == 'registered-v' + target
-    transition = mode == 'transition-v86-v87' and target == '87'
-    if (target in ('86','87') and not (registered or transition)) or (mode and mode.startswith('registered-') and not registered):
+    transition = (mode, target) in (('transition-v86-v87','87'), ('transition-v87-v91','91'))
+    if (target in ('86','87','91') and not (registered or transition)) or (mode and mode.startswith('registered-') and not registered):
         raise ValueError('Guard mode does not match the packaged migration target')
-    baseline = target if registered else ('86' if transition else '78')
+    baseline = target if registered else ('87' if transition and target == '91' else '86' if transition else '78')
     if (guard.get('sourceCommit') != plan['sourceCommit'] or guard.get('candidateJarSha256') != plan['jarSha256']
             or (guard.get('baselineVersion'), guard.get('targetVersion')) != (baseline, target)
             or guard.get('history') != history[77:]):
@@ -243,32 +251,43 @@ def verify_writer_transition(folder, plan, contract, jar):
     if registry.get('FinalWriterJdbcGate.class') != guard['newGuardSha256']:
         raise ValueError('Writer guard registry differs from the approved class')
     start = plan.get('observedSchemaVersion')
-    if start not in (baseline, target) or (transition and start != '86'):
+    if start not in (baseline, target) or (transition and start != baseline):
         raise ValueError('Window must pin the observed canonical schema baseline')
-    if registered and target in ('86','87'):
+    if registered and target in ('86','87','91'):
         verify_registered_guard(path.parent, plan, guard, history, jar.with_name('rollback-app.jar'))
     if transition:
         prior = path.parent / 'baseline' / 'build.json'
         checked_file(prior, plan['installedWriterGuardBuildSha256'])
         installed = json.loads(prior.read_text())
-        verify_registered_guard(prior.parent, plan, installed, history[:-1], jar.with_name('rollback-app.jar'))
-        expected = {'baselineSourceSha256':'b67bb3aef8a48693a832478b9e6e1f29e9e2555f0aec1a1be0eae62d9790061c',
+        baseline_plan = {**plan, 'writerGuardMode':'registered-v'+baseline, 'observedSchemaVersion':baseline}
+        verify_registered_guard(prior.parent, baseline_plan, installed, history[:int(baseline)], jar.with_name('rollback-app.jar'))
+        trusted = V91_GUARD if target == '91' else V87_GUARD
+        expected = {
                     'baselineHistorySha256':installed['liveFlywaySha256'], 'targetHistorySha256':us_history_digest(history),
-                    'newGuardSha256':V87_GUARD['newGuardSha256'], 'manifestSha256':V87_GUARD['manifestSha256'],
+                    'newGuardSha256':trusted['newGuardSha256'], 'manifestSha256':trusted['manifestSha256'],
                     'reproducedProductionClasses':{k:v for k,v in installed['registeredFiles'].items() if k.endswith('.class')}}
+        if target == '87':
+            expected['baselineSourceSha256'] = guard.get('templateSourceSha256', guard.get('baselineSourceSha256'))
+            if expected['baselineSourceSha256'] not in ('b67bb3aef8a48693a832478b9e6e1f29e9e2555f0aec1a1be0eae62d9790061c',
+                                                      '91e677f4fa359b5fc388343fa509a07c2e73de19a0d541373101a6de79758397'):
+                raise ValueError('Unrecognized V86 writer source')
+        elif (not HEX64.fullmatch(guard.get('baselineSourceSha256',''))
+              or guard.get('templateSourceSha256') not in ('b67bb3aef8a48693a832478b9e6e1f29e9e2555f0aec1a1be0eae62d9790061c',
+                                                         '91e677f4fa359b5fc388343fa509a07c2e73de19a0d541373101a6de79758397')):
+            raise ValueError('Missing reproduced V87 writer source digest')
         if any(guard.get(k) != v for k,v in expected.items()):
-            raise ValueError('Transition guard differs from the reproduced V86 guard or the approved V87 artifact')
-        checked_file(path.with_name('v87-transition.patch'), guard['patchSha256'])
+            raise ValueError('Transition guard differs from the reproduced installed guard or the approved artifact')
+        checked_file(path.with_name(f'v{target}-transition.patch'), guard['patchSha256'])
         checks = path.with_name('transition-checks.json')
         checked_file(checks, plan['writerGuardTransitionChecksSha256'])
         tested = json.loads(checks.read_text())
         required = {'sourceCommit':plan['sourceCommit'],'candidateJarSha256':plan['jarSha256'],
                     'guardSha256':guard['newGuardSha256'],'manifestSha256':guard['manifestSha256'],
-                    'historySha256':{'86':guard['baselineHistorySha256'],'87':guard['targetHistorySha256']},
-                    'verifiedSchemaVersions':['86','87'],'rejectedMissingMigration':True,
+                    'historySha256':{baseline:guard['baselineHistorySha256'],target:guard['targetHistorySha256']},
+                    'verifiedSchemaVersions':[baseline,target],'rejectedMissingMigration':True,
                     'rejectedChecksumMismatch':True,'creditChecksPassed':31}
         if any(tested.get(k) != v for k,v in required.items()):
-            raise ValueError('Missing real V86/V87 isolated transition guard receipts')
+            raise ValueError('Missing real isolated transition guard receipts')
         guard.update(installedBaseline=installed, liveFlywaySha256=guard['targetHistorySha256'],
                      wrapperSha256=installed['wrapperSha256'], observedWithReleaseCommit=installed['observedWithReleaseCommit'],
                      observedWithJarSha256=installed['observedWithJarSha256'])
@@ -296,7 +315,7 @@ def verify_rollback_proof(folder, plan, guard):
             or record['candidateBalance'] != record.get('rollbackBalance')
             or record.get('futureAndExpiredExcluded') is not True):
         raise ValueError('Rollback artifact has not preserved new records and current credit entitlement')
-    if guard['targetVersion'] in ('86','87'):
+    if guard['targetVersion'] in ('86','87','91'):
         version = int(guard['targetVersion'])
         installed = guard.get('installedBaseline', guard)
         rows = record.get('retainedRows', {})
@@ -318,12 +337,16 @@ def verify_rollback_proof(folder, plan, guard):
                 or any(audio.get(k) != 200 for k in ('listStatus','selectionStatus','streamStatus'))
                 or type(audio.get('bytes')) is not int or audio['bytes'] <= 0 or not HEX64.fullmatch(audio.get('sha256',''))):
             raise ValueError('Rollback requires the observed previous JAR and retained order, ledger, balance and playable work receipts')
-        if version == 87:
+        if version >= 87:
             financial = ('stripe_membership_checkout', 'stripe_membership_receipt_check', 'paypal_membership_checkout',
                          'paypal_checkout_lifecycle', 'paypal_checkout_refund', 'wechat_h5_payment')
             if any(type(rows.get(k,{}).get('rows')) is not int or rows[k]['rows'] < 1 or not HEX64.fullmatch(rows[k].get('sha256',''))
                    for k in financial):
-                raise ValueError('V87 rollback lacks retained payment, receipt or refund records')
+                raise ValueError(f'V{version} rollback lacks retained payment, receipt or refund records')
+            if version == 91 and any(type(rows.get(k,{}).get('rows')) is not int or rows[k]['rows'] < 0
+                                    or not HEX64.fullmatch(rows[k].get('sha256',''))
+                                    for k in ('image_moderation','text_moderation','song_share_video_job')):
+                raise ValueError('V91 rollback lacks retained moderation and share-video records')
             if (plan.get('writerGuardMode') == 'registered-v87'
                     and (record['rollbackCommit'], record['rollbackJarSha256']) == US_V86_ROLLBACK):
                 fields = record.get('protectedH5FieldSha256', {})
@@ -340,10 +363,11 @@ def recovery_database(action, phase, guard):
     if action != 'rollback' or phase != 'verify-rollback-compatibility' or not guard or 'recoveryDatabase' not in guard:
         return None
     state = guard['recoveryDatabase']
-    if not isinstance(state, dict) or set(state) != {'version','guardMode'} or guard.get('targetVersion') != '87':
+    if not isinstance(state, dict) or set(state) != {'version','guardMode'} or guard.get('targetVersion') not in ('87','91'):
         raise ValueError('Invalid recovery database binding')
     pair = (state['version'],state['guardMode'])
-    allowed = ((86,'baseline'),(86,'transition'),(87,'transition')) if guard.get('installedBaseline') else ((87,'transition'),)
+    baseline,target = (87,91) if guard['targetVersion'] == '91' else (86,87)
+    allowed = ((baseline,'baseline'),(baseline,'transition'),(target,'transition')) if guard.get('installedBaseline') else ((target,'transition'),)
     if type(pair[0]) is not int or pair not in allowed:
         raise ValueError('Unapproved recovery schema and writer guard pair')
     return pair
@@ -359,7 +383,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
     target = guard.get('targetVersion')
     role_guard = guard
     role_history = initial_history if phase == 'verify-writer-guards' else guard['history']
-    if target in ('86','87'):
+    if target in ('86','87','91'):
         if phase in ('baseline', 'migration-and-replica', 'verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility'):
             before = bool(future_history) and phase in ('baseline','verify-writer-guards')
             expected = guard['installedBaseline'] if before and phase == 'baseline' else guard
@@ -370,7 +394,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
                 role_guard = guard['installedBaseline'] if mode == 'baseline' else guard
                 expected = role_guard
                 role_history = [row for row in guard['history'] if int(row['version']) <= version]
-            if before or (recovered and version == 86):
+            if before or (recovered and version == int(guard.get('baselineVersion','86'))):
                 expected = {**expected, 'liveFlywaySha256': guard['baselineHistorySha256']}
             check_database_observation(node, obs, expected, version)
             if (login_only or guard.get('installedBaseline') or recovered) and phase in ('verify-writer-guards','verify-post-migration-guards','verify-rollback-compatibility'):
@@ -386,7 +410,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
     if phase == 'baseline':
         if obs.get('history') != initial_history:
             raise RuntimeError(f'{node}: actual database baseline differs from the approved window')
-    elif phase == 'quiesce-writers' and start == 86 and target == '87':
+    elif phase == 'quiesce-writers' and (start,target) in ((86,'87'),(87,'91')):
         samples = obs.get('writeTransactionCounts', [])
         if (obs.get('paymentPaused') is not True or obs.get('newWorkIntakePaused') is not True or obs.get('drained') is not True
                 or type(obs.get('inFlightWrites')) is not int or obs['inFlightWrites'] != 0 or not isinstance(samples,list)
@@ -415,10 +439,10 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
         if node == 'A':
             gtid = obs.get('primaryGtidSha256')
             migrated = [r['version'] for r in future_history]
-            if start == 86 and target == '87' and (obs.get('ddlLockHeldDuringMigration') is not True
+            if (start,target) in ((86,'87'),(87,'91')) and (obs.get('ddlLockHeldDuringMigration') is not True
                     or obs.get('ddlLockName') != 'qf_singer_schema_migration'
                     or type(obs.get('ddlLockConnectionId')) is not int or obs['ddlLockConnectionId'] <= 0):
-                raise RuntimeError('Primary V87 migration lacks its exclusive DDL session receipt')
+                raise RuntimeError(f'Primary V{target} migration lacks its exclusive DDL session receipt')
             if (not isinstance(gtid, str) or not re.fullmatch('[0-9a-f]{64}', gtid)
                     or obs.get('readOnly') is not False
                     or obs.get('migratedVersions') != migrated):

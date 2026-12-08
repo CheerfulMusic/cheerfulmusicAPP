@@ -2,6 +2,7 @@ import importlib.util
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,6 +32,7 @@ class IndependentReleaseTest(unittest.TestCase):
         self.git(self.repo, 'init', '--quiet', '--initial-branch=main')
         self.git(self.repo, 'config', 'user.name', 'Release reference fixture')
         self.git(self.repo, 'config', 'user.email', 'release-reference@example.test')
+        self.git(self.repo, 'config', 'core.autocrlf', 'false')
         self.git(self.repo, 'remote', 'add', 'origin', str(root / 'remote.git'))
         scripts = self.repo / 'scripts'
         scripts.mkdir()
@@ -159,6 +161,10 @@ class ReleaseStepsTest(unittest.TestCase):
             versions['paypalCheckoutCancellationVersion'] = '86'
         if last >= 87:
             versions['wechatH5PaymentVersion'] = '87'
+        for number,key in ((88,'discoverSongTitleLockVersion'),(89,'songShareVideoJobsVersion'),
+                           (90,'imageReviewRecoveryVersion'),(91,'textReviewRecoveryVersion')):
+            if last >= number:
+                versions[key] = str(number)
         return jar, {'migrationContract': versions, 'migrations': migrations}
 
     def test_packaged_history_never_truncates_v86_to_the_historical_v84_tail(self):
@@ -184,6 +190,112 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertEqual(extended[:-1], all_rows)
         self.assertEqual((extended[-1]['version'], extended[-1]['checksum']), ('87', -214470926))
         self.assertEqual(release_gate.us_history_digest(extended), '20a368d98874e3d6a0f798c1522fe49acfce914cf349cf98bd48563818533738')
+
+    def test_v91_history_preserves_v87_and_rejects_incomplete_or_damaged_extensions(self):
+        jar, artifact = self.packaged_migrations(91)
+        rows = release_gate.us_release_history(jar, artifact, first_version=1)
+        self.assertEqual(list(map(str, range(1,92))), [r['version'] for r in rows])
+        self.assertEqual(singer.US_V87_HISTORY_SHA256, release_gate.us_history_digest(rows[:87]))
+        self.assertEqual('39e6d52714c4ebb68275e65975ff221e15423c1af40be2bd06b52822a4017e14',release_gate.us_history_digest(rows))
+        for version in range(88,92):
+            name = rows[version-1]['script']
+            missing = {k:v for k,v in artifact['migrations'].items() if k != name}
+            with self.assertRaises(ValueError):
+                release_gate.us_release_history(jar,{**artifact,'migrations':missing})
+            with self.assertRaises(ValueError):
+                release_gate.us_release_history(jar,{**artifact,'migrations':{**artifact['migrations'],name:'0'*64}})
+        with self.assertRaises(ValueError):
+            release_gate.us_release_history(jar,{**artifact,'migrationContract':{'textReviewRecoveryVersion':'91'}})
+        with self.assertRaises(ValueError):
+            release_gate.us_v84_history(jar,artifact)
+
+    def test_v91_transition_requires_exact_guard_baseline_and_both_isolated_receipts(self):
+        jar, artifact = self.packaged_migrations(91)
+        history = release_gate.us_release_history(jar, artifact, first_version=1)
+        registry87 = {'FinalWriterJdbcGate.class':singer.V87_GUARD['newGuardSha256'], 'support.class':'d'*64}
+        baseline = dict(registeredFiles=registry87,liveFlywaySha256=singer.US_V87_HISTORY_SHA256,
+                        wrapperSha256=singer.V87_GUARD['wrapperSha256'],observedWithReleaseCommit='b'*40,observedWithJarSha256='c'*64)
+        folder = self.root/'writer-guard'; folder.mkdir(); (folder/'baseline').mkdir()
+        (folder/'baseline/build.json').write_text(json.dumps(baseline))
+        plan=dict(sourceCommit=self.sha,jarSha256='a'*64,writerGuardMode='transition-v87-v91',observedSchemaVersion='87',
+                  writerGuardBuildSha256='1'*64,installedWriterGuardBuildSha256='2'*64,writerGuardTransitionChecksSha256='3'*64)
+        guard=dict(**singer.V91_GUARD,sourceCommit=self.sha,candidateJarSha256=plan['jarSha256'],baselineVersion='87',targetVersion='91',
+                   history=history[77:],baselineSourceSha256='14022dd8f69295a07dad76520175c4befb6e16227ae0d76a53ed30529fd79708',
+                   templateSourceSha256='91e677f4fa359b5fc388343fa509a07c2e73de19a0d541373101a6de79758397',
+                   baselineHistorySha256=singer.US_V87_HISTORY_SHA256,targetHistorySha256=release_gate.us_history_digest(history),
+                   reproducedProductionClasses=registry87,patchSha256='4'*64)
+        (folder/'build.json').write_text(json.dumps(guard))
+        (folder/'jdbc-artifacts.json').write_text(json.dumps({'FinalWriterJdbcGate.class':guard['newGuardSha256']}))
+        tested=dict(sourceCommit=self.sha,candidateJarSha256=plan['jarSha256'],guardSha256=guard['newGuardSha256'],manifestSha256=guard['manifestSha256'],
+                    historySha256={'87':guard['baselineHistorySha256'],'91':guard['targetHistorySha256']},verifiedSchemaVersions=['87','91'],
+                    rejectedMissingMigration=True,rejectedChecksumMismatch=True,creditChecksPassed=31)
+        (folder/'transition-checks.json').write_text(json.dumps(tested))
+        with patch.object(singer,'checked_file'),patch.object(singer,'verify_registered_guard') as registered:
+            result = singer.verify_writer_transition(self.root,plan,artifact,jar)
+            self.assertEqual('87',result['windowStartVersion']);self.assertEqual(baseline,result['installedBaseline'])
+            self.assertEqual(history[:87],registered.call_args.args[3])
+            self.assertEqual('registered-v87',registered.call_args.args[1]['writerGuardMode'])
+            for change in ({'newGuardSha256':'0'*64},{'baselineVersion':'86'},{'history':history[77:-1]},{'templateSourceSha256':'0'*64}):
+                (folder/'build.json').write_text(json.dumps({**guard,**change}))
+                with self.assertRaises(ValueError):singer.verify_writer_transition(self.root,plan,artifact,jar)
+            (folder/'build.json').write_text(json.dumps(guard))
+            for change in ({'verifiedSchemaVersions':['91']},{'creditChecksPassed':30},{'rejectedChecksumMismatch':False}):
+                (folder/'transition-checks.json').write_text(json.dumps({**tested,**change}))
+                with self.assertRaises(ValueError):singer.verify_writer_transition(self.root,plan,artifact,jar)
+
+    def test_v91_migration_requires_all_roles_exact_baseline_and_exclusive_primary_ddl(self):
+        jar,artifact=self.packaged_migrations(91);full=release_gate.us_release_history(jar,artifact,first_version=1)
+        guard=dict(**singer.V91_GUARD,baselineVersion='87',targetVersion='91',windowStartVersion='87',history=full[77:],
+                   installedBaseline=singer.V87_GUARD,baselineHistorySha256=singer.US_V87_HISTORY_SHA256,liveFlywaySha256=release_gate.us_history_digest(full))
+        for node in ('A','B'):
+            roles=['api'] if node=='A' else ['api','worker'];readonly=node=='B'
+            old=dict(**singer.V87_GUARD,node=node,database='qingfeng_music',serverUuid=singer.US_DATABASES[node],
+                     readOnly=readonly,superReadOnly=readonly,flywayVersion=87,matchedFlywayRows=87,flywaySha256=singer.US_V87_HISTORY_SHA256,
+                     failedMigrations=0,registeredFilesVerified=6,bContainsAWatermark=True,history=full[77:87],
+                     roles={role:{'runningPid':1,'lastExecStartPreExit':[0]} for role in roles},writerWrapperSha256=guard['wrapperSha256'],
+                     writerClassSha256=singer.V87_GUARD['newGuardSha256'],writerManifestSha256=singer.V87_GUARD['manifestSha256'])
+            singer.check_transition_observations('baseline',node,old,guard,None)
+            dual={**old,'writerClassSha256':guard['newGuardSha256'],'writerManifestSha256':guard['manifestSha256'],
+                  'guardSha256':guard['newGuardSha256'],'guardManifestSha256':guard['manifestSha256'],
+                  'verifiedRoles':roles,'executedGuardRoles':roles,'executedGuardSha256':guard['newGuardSha256'],'paymentPaused':True,'lyricsModel':'gpt-6.1-sol'}
+            singer.check_transition_observations('verify-writer-guards',node,dual,guard,None)
+            applied={**dual,'history':full[77:],'flywayVersion':91,'matchedFlywayRows':91,'flywaySha256':guard['liveFlywaySha256'],
+                     'primaryGtidSha256':'a'*64,'migratedVersions':[] if readonly else ['88','89','90','91'], 'gtidCaughtUp':True,
+                     'ddlLockHeldDuringMigration':True,'ddlLockName':'qf_singer_schema_migration','ddlLockConnectionId':42}
+            self.assertEqual('a'*64,singer.check_transition_observations('migration-and-replica',node,applied,guard,'a'*64))
+            singer.check_transition_observations('verify-post-migration-guards',node,applied,guard,None)
+            for change in ({'executedGuardRoles':[]},{'flywayVersion':90},{'serverUuid':'wrong'}):
+                with self.assertRaises((ValueError,RuntimeError)):
+                    singer.check_transition_observations('verify-post-migration-guards',node,{**applied,**change},guard,None)
+            if not readonly:
+                with self.assertRaises(RuntimeError):singer.check_transition_observations('migration-and-replica',node,{**applied,'ddlLockHeldDuringMigration':False},guard,None)
+        for invalid in (88,89,90):
+            with self.assertRaises(ValueError):singer.recovery_database('rollback','verify-rollback-compatibility',{**guard,'recoveryDatabase':{'version':invalid,'guardMode':'transition'}})
+
+    def test_v91_rollback_keeps_moderation_and_video_queues_even_when_empty(self):
+        previous='c'*64
+        plan=dict(sourceCommit='a'*40,jarSha256='b'*64,contractSha256='d'*64,
+                  rollback={'A':{'api':{'previousJarSha256':previous}},'B':{'api':{'previousJarSha256':previous},'worker':{'previousJarSha256':previous}}})
+        guard=dict(**singer.V91_GUARD,targetVersion='91',observedWithReleaseCommit='e'*40,observedWithJarSha256=previous,
+                   installedBaseline={**singer.V87_GUARD,'targetVersion':'87'})
+        keys=('orders','credit_ledger','works','accounts','batches','periods','media_assets','media_selections',
+              'stripe_membership_checkout','stripe_membership_receipt_check','paypal_membership_checkout',
+              'paypal_checkout_lifecycle','paypal_checkout_refund','wechat_h5_payment')
+        rows={k:{'rows':1,'sha256':'1'*64} for k in keys};rows['history']={'rows':91,'sha256':'2'*64}
+        for key in ('image_moderation','text_moderation','song_share_video_job'):rows[key]={'rows':0,'sha256':'3'*64}
+        proof=dict(candidateJarSha256=plan['jarSha256'],candidateCommit=plan['sourceCommit'],contractSha256=plan['contractSha256'],
+                   rollbackJarSha256=previous,rollbackCommit='e'*40,schemaVersion='91',guardSha256=guard['newGuardSha256'],
+                   liveWriterClassSha256=singer.V87_GUARD['newGuardSha256'],fullyMatchedLiveFlywayRows=87,activeGuardCreditChecksPassed=31,
+                   paymentPaused=True,activeWindowCredits=100,candidateBalance=100,rollbackBalance=100,futureAndExpiredExcluded=True,
+                   completedOrderCreditLink={'status':'PAID','batchState':'ACTIVE','orderCredits':100,'ledgerCredit':100,'grantedBatch':100},
+                   savedAudio={'listStatus':200,'selectionStatus':200,'streamStatus':200,'bytes':10,'sha256':'4'*64})
+        def verify(retained):
+            digest=hashlib.sha256(release_gate.json_bytes(retained)).hexdigest()
+            path=self.root/'rollback-proof.json';path.write_text(json.dumps({**proof,'retainedRows':retained,'beforeRecordsSha256':digest,'afterRecordsSha256':digest}))
+            singer.verify_rollback_proof(self.root,{**plan,'rollbackProofSha256':singer.digest(path)},guard)
+        verify(rows)
+        for key in ('image_moderation','text_moderation','song_share_video_job'):
+            with self.assertRaises(ValueError):verify({k:v for k,v in rows.items() if k!=key})
 
     def test_registered_v87_accepts_only_the_known_application_and_exact_v86_prefix(self):
         jar, artifact = self.packaged_migrations(87)
@@ -570,6 +682,7 @@ class ReleaseStepsTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 singer.require_drained(Path('unused'), 'A')
 
+    @unittest.skipIf(os.name == 'nt', 'Requires Linux /proc file-descriptor symlinks')
     def test_rollback_restores_owned_configuration_and_keeps_other_files(self):
         app = self.root / 'apps'
         jar = app / 'old' / 'app.jar'

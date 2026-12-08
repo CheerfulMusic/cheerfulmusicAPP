@@ -379,12 +379,12 @@ it.each(['title','cover','withdrawn'])('still confirms intentional publication c
  expect(api.publish).not.toHaveBeenCalled()
 })
 
-it.each([false,true])('only locks the currently published recording title: onDiscover=%s',async published=>{
+it.each([[false,false],[false,true],[true,false],[true,true]])('keeps a previously published title locked: onDiscover=%s, locked=%s',async (published,locked)=>{
  api.authenticated=true
- const finalized={...audio,finalizationRequired:true,finalizedTitle:'定稿后的名字'}
+ const finalized={...audio,finalizationRequired:true,finalizedTitle:'定稿后的名字',discoverTitleLocked:locked}
  api.audio.mockResolvedValue([finalized]);api.selection.mockResolvedValue({asset:finalized,version:1})
  api.publication.mockResolvedValue(published?{...privateState,published:true,song:{assetId:audio.id,onDiscover:true}}:privateState)
  mount();await flush()
- expect(visible('.rename-result')).toBe(!published)
+ expect(visible('.rename-result')).toBe(!published&&!locked)
  expect(document.querySelector('#song-result h2')?.textContent).toBe('定稿后的名字')
 })

@@ -16,6 +16,7 @@ export const english: Record<string, string> = {
   '发行封面': 'Distribution artwork',
   '审核状态暂时读取失败，原图片仍保留，请刷新核对。': 'Review status could not be loaded. Your existing image is preserved. Please refresh.',
   '审核状态暂时读取失败，原内容仍保留，请刷新核对。': 'Review status could not be loaded. Your published content is preserved. Please refresh.',
+  '内容已保存，正在自动审核。原内容继续显示。': 'Your changes are saved and being reviewed. Your published content remains visible.',
   '内容已保存，审核服务暂时异常，正在自动重试。原内容继续显示。': 'Your changes are saved. The review service is temporarily unavailable and will retry automatically. Your published content remains visible.',
   '自动审核暂不可用，内容已保存并转人工复核。原内容继续显示。': 'Automatic review is unavailable. Your changes are saved for human review. Your published content remains visible.',
   '已申请人工复核，处理结果会在这里更新。原内容继续显示。': 'Human review requested. Results will appear here. Your published content remains visible.',

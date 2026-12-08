@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce the installed writer classes, then build the exact V78/V84 or V86/V87 transition."""
+"""Reproduce the installed writer classes before building an exact, checksum-pinned schema transition."""
 import argparse
 import difflib
 import hashlib
@@ -24,6 +24,8 @@ REGISTERED = {
 }
 BEFORE_78 = '            if ("78".equals(r.getString(1))) {'
 V86_SOURCE = 'b67bb3aef8a48693a832478b9e6e1f29e9e2555f0aec1a1be0eae62d9790061c'
+# The Windows archive reproduces all four registered V86 classes byte-for-byte as well.
+V86_SOURCES = frozenset((V86_SOURCE, '91e677f4fa359b5fc388343fa509a07c2e73de19a0d541373101a6de79758397'))
 V86_REGISTERED = {
     **REGISTERED,
     CORE: '4caa10eb24d35ce6e7ced911ef5508377b385abc0831541562cf5632312b45d5',
@@ -31,6 +33,7 @@ V86_REGISTERED = {
     'FinalWriterJdbcGate$CreditCheck.class': '56733bf17856b5fe5059e65d13a9249a49ba1a05f09bd41b5b39f2f6e07d61c5',
     'FinalWriterJdbcGate$Guard.class': 'ba9ebd250273a1e2ca79e2703be1401210908e3b15261e8a53435229bf833bff',
 }
+V87_REGISTERED = {**V86_REGISTERED, CORE: '6b32ded88195798c9eb68bc6fbefd907af90e7a1892852fc53f663abe5c156f8'}
 
 
 def transition_check(history):
@@ -56,9 +59,11 @@ def compile_classes(javac, source, folder):
     return {p.name: digest(p.read_bytes()) for p in folder.glob("*.class")}
 
 
-def patch_v86_source(text, history):
-    if [r['version'] for r in history] != [str(i) for i in range(1, 88)]:
-        raise ValueError('A V86 to V87 transition requires the complete V87 history')
+def patch_v86_source(text, history, *, baseline=86):
+    target = len(history)
+    if ((baseline, target) not in ((86, 87), (87, 91))
+            or [r['version'] for r in history] != [str(i) for i in range(1, target + 1)]):
+        raise ValueError('A writer transition requires a supported baseline and the complete canonical history')
     original = ('                try(ResultSet r=s.executeQuery("SELECT version,success FROM flyway_schema_history '
                 'WHERE version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1")) {\n\n'
                 '                    require(r.next() && "86".equals(r.getString(1)) && r.getBoolean(2),"UNEXPECTED_FLYWAY_VERSION");\n\n'
@@ -84,25 +89,35 @@ def patch_v86_source(text, history):
         require((count == 86 && actual.equals("BASELINE")) || (count == 87 && actual.equals("TARGET")), "UNEXPECTED_FLYWAY_VERSION");
     }
 '''
-    return patched[:-1] + method.replace('BASELINE', us_history_digest(history[:-1])).replace('TARGET', us_history_digest(history)) + '}\n'
+    method = method.replace('count <= 87', f'count <= {target}').replace('count == 87', f'count == {target}').replace('count == 86', f'count == {baseline}')
+    return patched[:-1] + method.replace('BASELINE', us_history_digest(history[:baseline])).replace('TARGET', us_history_digest(history)) + '}\n'
 
 
 def build(javac, source, jar, out):
     original = source.read_bytes()
     source_hash = digest(original)
-    if source_hash not in (SOURCE_HASH, V86_SOURCE) or source.name != "FinalWriterJdbcGate.java":
+    if source_hash not in V86_SOURCES | {SOURCE_HASH} or source.name != "FinalWriterJdbcGate.java":
         raise ValueError("Expected the verified V78 or V86 guard source")
     if out.exists() and any(out.iterdir()):
         raise ValueError("Use an empty output directory")
     artifact = inspect_artifact(jar)
-    text = original.decode().replace("\r\n", "\n")
-    if source_hash == V86_SOURCE:
-        baseline, target = '86', '87'
+    text = original.decode().replace("\r\n", "\n").replace("\r", "\n")
+    if source_hash in V86_SOURCES:
         rows = us_release_history(jar, artifact, first_version=1)
-        patched = patch_v86_source(text, rows)
+        target = rows[-1]['version']
+        if target == '91':
+            baseline = '87'
+            # Recover the exact registered V87 source from the trusted V86 template, then reproduce its classes.
+            baseline_text = patch_v86_source(text, rows[:87])
+            patched = patch_v86_source(text, rows, baseline=87)
+            registry = V87_REGISTERED
+        else:
+            baseline = '86'
+            baseline_text = text
+            patched = patch_v86_source(text, rows)
+            registry = V86_REGISTERED
         history = rows[77:]
-        extra = {'baselineHistorySha256': us_history_digest(rows[:-1]), 'targetHistorySha256': us_history_digest(rows)}
-        registry = V86_REGISTERED
+        extra = {'baselineHistorySha256': us_history_digest(rows[:int(baseline)]), 'targetHistorySha256': us_history_digest(rows)}
     else:
         baseline, target = '78', '84'
         history = us_v84_history(jar, artifact)
@@ -110,33 +125,44 @@ def build(javac, source, jar, out):
             raise ValueError('Candidate package or source does not match the original V78 guard')
         patched = text.replace(BEFORE_78, transition_check(history) + BEFORE_78)
         extra = {}
+        baseline_text = text
         registry = REGISTERED
     registered_classes = {k:v for k,v in registry.items() if k.endswith(".class")}
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out) as tmpdir:
         tmp = Path(tmpdir)
-        if compile_classes(javac, source, tmp/"original") != registered_classes:
+        template_classes = V86_REGISTERED if source_hash in V86_SOURCES else REGISTERED
+        if compile_classes(javac, source, tmp/"original") != {k:v for k,v in template_classes.items() if k.endswith('.class')}:
             raise ValueError("Compiler failed to reproduce production guard classes byte-for-byte")
+        if baseline_text != text:
+            baseline_source = tmp / 'baseline-source'
+            baseline_source.mkdir()
+            baseline_source = baseline_source / source.name
+            baseline_source.write_bytes(baseline_text.encode())
+            if compile_classes(javac, baseline_source, tmp/'baseline') != registered_classes:
+                raise ValueError('Compiler failed to reproduce the registered V87 guard classes')
         replacement = tmp/source.name
-        replacement.write_bytes((patched if source_hash == V86_SOURCE else patched.replace("\n","\r\n")).encode())
+        replacement.write_bytes((patched if source_hash in V86_SOURCES else patched.replace("\n","\r\n")).encode())
         rebuilt = compile_classes(javac, replacement, tmp/"candidate")
         if set(rebuilt) != set(registered_classes) or {k for k in rebuilt if rebuilt[k] != registered_classes[k]} != {CORE}:
             raise ValueError("Only the main guard class may change")
-        (out/CORE).write_bytes((tmp/"candidate"/CORE).read_bytes())
+        for name in rebuilt:
+            (out/name).write_bytes((tmp/"candidate"/name).read_bytes())
     manifest = dict(registry)
     manifest[CORE] = rebuilt[CORE]
-    (out/"jdbc-artifacts.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
-    patch = difflib.unified_diff(text.splitlines(True), patched.splitlines(True),
+    (out/"jdbc-artifacts.json").write_bytes((json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode('utf-8'))
+    patch = difflib.unified_diff(baseline_text.splitlines(True), patched.splitlines(True),
                                   fromfile="current/FinalWriterJdbcGate.java", tofile="candidate/FinalWriterJdbcGate.java")
     patch_path = out / f'v{target}-transition.patch'
-    patch_path.write_text("".join(patch))
-    record = {"baselineSourceSha256": source_hash, "reproducedProductionClasses": registered_classes,
+    patch_path.write_bytes("".join(patch).encode('utf-8'))
+    record = {"baselineSourceSha256": digest(baseline_text.encode()) if baseline_text != text else source_hash,
+              "templateSourceSha256": source_hash, "reproducedProductionClasses": registered_classes,
               "sourceCommit": artifact['sourceCommit'], "candidateJarSha256": artifact['jarSha256'],
               "baselineVersion": baseline, "targetVersion": target, "history": history, **extra,
               "newGuardSha256": rebuilt[CORE], "manifestSha256": digest((out/"jdbc-artifacts.json").read_bytes()),
               "patchSha256": digest(patch_path.read_bytes()),
               "compiler": subprocess.check_output([str(javac),"-version"],text=True).strip()}
-    (out/"build.json").write_text(json.dumps(record, indent=2) + "\n")
+    (out/"build.json").write_bytes((json.dumps(record, indent=2) + "\n").encode('utf-8'))
 
 
 if __name__ == "__main__":

@@ -69,13 +69,15 @@ public class FinalizedSongPublication {
             recording = media.get(owner, work, asset);
             if (!"GENERATED".equals(recording.origin()))
                 throw new DomainException("INVALID_ARTIST_AUDIO", "此音频不支持修改歌名。");
+            if (recording.discoverTitleLocked())
+                throw new DomainException("SONG_TITLE_LOCKED", "发布到广场后无法更改歌名。");
             if (db.queryForObject("SELECT COUNT(*) FROM artist_song_release WHERE work_id=? AND asset_id=? AND show_on_profile=TRUE AND discover_published_at IS NOT NULL", Long.class, work, asset) > 0)
                 throw new DomainException("AUDIO_VERSION_PUBLISHED", "此版本已发布到广场，请先设为私密再修改歌名。");
             var current = works.get(owner, work);
             if (current.version() != workVersion || !Objects.equals(recording.finalizedTitle(), previousTitle))
                 throw new DomainException("WORK_VERSION_CONFLICT", "歌曲名称已变化，请刷新后重新修改。");
             if (recording.finalizedTitle() != null) {
-                db.update("UPDATE media_asset SET finalized_title=? WHERE id=? AND work_id=?", title.strip(), asset, work);
+                rename(owner, work, asset, previousTitle, title);
             } else {
                 works.update(owner, work, workVersion, new com.qingfeng.music.work.api.WorkApi.Draft(
                     current.recipient(), current.occasion(), current.story(), current.message(), current.style(), title.strip(), current.vocalGender()));

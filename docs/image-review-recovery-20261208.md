@@ -11,7 +11,7 @@
 
 ## 数据库与运行配置
 
-正式使用前先同步 `V88__image_review_recovery.sql`。迁移只增加候选封面关联、错误码、重试租约、复核申请和保留期字段及索引，不删除业务数据。
+正式使用前先同步 `V90__image_review_recovery.sql`。V88、V89 已用于歌名锁定及分享视频任务。迁移只增加候选封面关联、错误码、重试租约、复核申请和保留期字段及索引，不删除业务数据。
 
 API 节点保持 `qingfeng.image-review.enabled=true`，沿用现有审核身份；恢复线程由 `qingfeng.image-review.worker-enabled` 控制，生产默认开启、test 与 sg-reader 默认关闭。API 的恢复线程独立于音乐/支付调度。
 
