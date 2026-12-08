@@ -31,6 +31,8 @@ class LogtoNativeGoogleHandshakeTest {
     private LogtoNativeClient client;
     private String cookieValue=CREDENTIAL;
     private String location="/direct/social/google?fallback=sign-in";
+    private String interaction="{\"interactionEvent\":\"SignIn\",\"userId\":\"existing-logto-user\"}";
+    private int profileStatus=204;
 
     private record Call(String method,String path,String query,String cookie,String contentType,String body) {}
 
@@ -88,6 +90,28 @@ class LogtoNativeGoogleHandshakeTest {
         assertEquals(List.of("/oidc/auth"),calls.stream().map(Call::path).toList());
     }
 
+    @Test void inspectsTheIdentifiedSignInAndStagesOnlyTheVerifiedSocialRecord() {
+        var flow=client.beginGoogle(CREDENTIAL);
+        assertEquals("existing-logto-user",client.identifiedSignInSubject(flow));
+        client.stageGoogleLink(flow,"verified-google-record");
+        var requests=new ArrayList<>(calls);
+        assertEquals("GET",requests.get(2).method());
+        assertEquals("/api/experience/interaction",requests.get(2).path());
+        assertNull(requests.get(2).query());
+        assertEquals("POST",requests.get(3).method());
+        assertEquals("/api/experience/profile",requests.get(3).path());
+        var profile=new tools.jackson.databind.ObjectMapper().readTree(requests.get(3).body());
+        assertEquals("social",profile.path("type").asText());
+        assertEquals("verified-google-record",profile.path("verificationId").asText());
+        assertEquals(2,profile.size());
+        interaction="{\"interactionEvent\":\"Register\",\"userId\":\"existing-logto-user\"}";
+        assertThrows(LogtoNativeClient.ProviderFailure.class,()->client.identifiedSignInSubject(flow));
+        interaction="{\"interactionEvent\":\"SignIn\"}";
+        assertThrows(LogtoNativeClient.ProviderFailure.class,()->client.identifiedSignInSubject(flow));
+        profileStatus=200;
+        assertThrows(LogtoNativeClient.ProviderFailure.class,()->client.stageGoogleLink(flow,"verified-google-record"));
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
             String path=exchange.getRequestURI().getPath();
@@ -103,6 +127,12 @@ class LogtoNativeGoogleHandshakeTest {
                     exchange.sendResponseHeaders(302,-1);
                 }
                 case "/api/experience" -> exchange.sendResponseHeaders(204,-1);
+                case "/api/experience/interaction" -> {
+                    byte[] json=interaction.getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200,json.length);
+                    exchange.getResponseBody().write(json);
+                }
+                case "/api/experience/profile" -> exchange.sendResponseHeaders(profileStatus,-1);
                 case "/api/experience/verification/social/google-connector/verify" -> {
                     byte[] json="{\"verificationId\":\"verification-fixture\"}".getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(200,json.length);

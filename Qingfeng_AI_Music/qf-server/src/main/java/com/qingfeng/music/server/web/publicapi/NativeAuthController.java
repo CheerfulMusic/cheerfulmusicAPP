@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController @Profile({"mysql","test"})
 @RequestMapping("/api/public/auth/native")
 public class NativeAuthController {
+    private static final String GOOGLE_LINK="google-link";
     private static final String PENDING=NativeAuthController.class.getName()+".pending";
     private static final Pattern EMAIL=Pattern.compile("^[^\\s@\\p{Cntrl}]+@[^\\s@\\p{Cntrl}]+\\.[^\\s@\\p{Cntrl}]+$");
     private static final Pattern PHONE=Pattern.compile("\\+[1-9][0-9]{7,14}");
@@ -32,6 +33,10 @@ public class NativeAuthController {
     private SharedLoginState shared;
     private java.util.function.Supplier<LogtoAccountRouter> routers=()->null;
     private LogtoCanary canary;
+    private ObjectProvider<GoogleOAuthFlow> google;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void useGoogleLink(ObjectProvider<GoogleOAuthFlow> google){this.google=google;}
 
     @org.springframework.beans.factory.annotation.Autowired
     void useAccountRouting(ObjectProvider<LogtoAccountRouter> routers,ObjectProvider<LogtoCanary> canary){
@@ -135,7 +140,7 @@ public class NativeAuthController {
 
     @PostMapping("/code") public ResponseEntity<Map<String,Object>> sendCode(@RequestBody CodeRequest input,HttpServletRequest request){
         String channel=input.channel,purpose=input.purpose;
-        if(!Set.of("email","phone").contains(Objects.toString(channel,""))||!Set.of("register","reset","sign-in","bind","migration").contains(Objects.toString(purpose,""))
+        if(!Set.of("email","phone").contains(Objects.toString(channel,""))||!Set.of("register","reset","sign-in","bind","migration",GOOGLE_LINK).contains(Objects.toString(purpose,""))
             ||("phone".equals(channel)&&!Set.of("sign-in","bind","migration").contains(purpose)))throw invalid();
         String value="email".equals(channel)?email(input.identifier):phone(input.identifier);
         if("phone".equals(channel)){
@@ -154,20 +159,24 @@ public class NativeAuthController {
             requireLegacyPhoneBinding(creator);
         }
         if("migration".equals(purpose)&&canary!=null)throw invalid();
+        var proof=GOOGLE_LINK.equals(purpose)?requireGoogleLink(request,value,null):null;
         var routing=routingFor(channel,value);
+        if(proof!=null&&routing==null)throw expired();
         rateRoutedCodeRequest(request,value,true,routing);
-        var route=resolve(routing,channel,value,purpose,creator);
+        var route=proof==null?resolve(routing,channel,value,purpose,creator):proof.choice();
+        if(proof!=null)value=proof.locator().value();
+        String target=value;
         var client=client(routing,route);var caps=client.capabilities();
         if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();
         boolean routedRegistration=route!=null&&route.newAccount()&&!"bind".equals(purpose);
         if(routedRegistration&&!("email".equals(channel)?caps.emailRegistration():caps.phoneRegistration()))throw unavailable();
         return withFlow(request,true,routing,slot -> {
-            if(routing!=null)rate(request,value,true);
+            if(routing!=null)rate(request,target,true);
             String event="register".equals(purpose)||routedRegistration?"Register":"reset".equals(purpose)?"ForgotPassword":"SignIn";
             try{
-                var flow=client.begin(event);
-                String verification=client.sendCode(flow,channel,value,event);
-                slot.pending=new Pending(creator,CreatorSessionFilter.token(request),channel,value,purpose,verification,flow,route);
+                var flow=proof==null?client.begin(event):routing.beginGoogleLink(proof);
+                String verification=client.sendCode(flow,channel,target,event);
+                slot.pending=new Pending(creator,CreatorSessionFilter.token(request),channel,target,purpose,verification,flow,route);
                 return ok(Map.of("sent",true,"resendAfter",60));
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
         });
@@ -257,6 +266,44 @@ public class NativeAuthController {
         String channel=input.email==null?"phone":"email";
         String value=input.email==null?phone(input.phone):email(input.email);
         return finishCode(channel,value,input.code,"migration",request,response);
+    }
+
+    @PostMapping("/google/link") public ResponseEntity<Map<String,Object>> linkGoogle(@RequestBody Credentials input,
+            HttpServletRequest request,HttpServletResponse response){
+        String value=LogtoAccountRouter.Locator.of("email",email(input.email)).value();
+        code(input.code);
+        var proof=requireGoogleLink(request,value,null);
+        var routing=routingFor("email",value);
+        if(routing==null)throw expired();
+        rateRoutedCodeRequest(request,value,false,routing);
+        return withFlow(request,false,routing,slot->{
+            var pending=verificationPending(request,slot,"email",value,GOOGLE_LINK);
+            if(!pending.flow.snapshot().state().equals(proof.flow().state()))throw expired();
+            var local=client(routing,pending.route);
+            try {
+                local.verifyCode(pending.flow,"email",value,pending.verification,input.code);
+                local.identify(pending.flow,pending.verification);
+            }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
+            slot.ensureOwned();
+            var claimed=requireGoogleLink(request,value,pending.flow.snapshot().state());
+            slot.pending=null;
+            String token=CreatorSessionFilter.token(request), creator=boundCreator(request);
+            try {
+                return signedIn(request,response,slot,creator,routing.finishGoogleLink(claimed,pending.flow,token,creator));
+            }catch(DomainException error){throw routeFailure(error);}
+            catch(LogtoNativeClient.ProviderFailure error){throw failure(error,false);}
+        });
+    }
+
+    private LogtoAccountRouter.GoogleLinkProof requireGoogleLink(HttpServletRequest request,String value,String consumeState){
+        var oauth=google==null?null:google.getIfAvailable();
+        if(oauth==null)throw expired();
+        try {
+            var proof=oauth.googleLink(request,value,consumeState);
+            if(proof==null)throw expired();
+            return proof;
+        }catch(SharedLoginState.Busy error){throw limited(2);}
+        catch(SharedLoginState.Unavailable error){throw unavailable();}
     }
 
     private ResponseEntity<Map<String,Object>> codeSignIn(String channel,String value,String code,HttpServletRequest request,HttpServletResponse response){

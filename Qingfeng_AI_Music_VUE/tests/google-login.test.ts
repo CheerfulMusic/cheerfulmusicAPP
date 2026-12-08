@@ -56,12 +56,12 @@ describe('Google sign-in', () => {
   it('shows success only after the server confirms the connected identity', () => {
     expect(googleLoginFeedback('success', true)?.kind).toBe('success')
     expect(googleLoginFeedback('success', false)?.kind).toBe('error')
-    for (const result of ['cancelled', 'conflict', 'failed', 'verification_required']) expect(googleLoginFeedback(result, false)?.kind).not.toBe('success')
+    for (const result of ['cancelled', 'conflict', 'failed', 'verification_required', 'link_required']) expect(googleLoginFeedback(result, false)?.kind).not.toBe('success')
     for (const result of [undefined, 'unexpected', ['success'], '<script>']) expect(googleLoginFeedback(result, true)).toBeUndefined()
   })
 
   it('has English text for every callback outcome, including an unconfirmed success', () => {
-    for (const result of ['success', 'cancelled', 'conflict', 'failed', 'verification_required']) {
+    for (const result of ['success', 'cancelled', 'conflict', 'failed', 'verification_required', 'link_required']) {
       for (const authenticated of [true, false]) expect(english[googleLoginFeedback(result, authenticated)!.message]).toBeTruthy()
     }
   })

@@ -14,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Server-only Experience API adapter. Each browser flow gets an isolated provider cookie jar. */
 public final class LogtoNativeClient {
+    private static final String ONE_TAP_CREDENTIAL_COOKIE="_logto_google_one_tap_credential";
     // Reuse the connection pool and selector threads, never the authentication cookies.
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8))
         .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -47,7 +48,10 @@ public final class LogtoNativeClient {
             @Override public String toString(){return "Native identity interaction";}
         }
         public Snapshot snapshot(){
-            return new Snapshot(cookies.origin().toString(),state,nonce,verifier,cookies.snapshot());
+            // The saved verification record is sufficient once Logto has checked the Google credential.
+            var resumableCookies=cookies.snapshot().stream()
+                .filter(cookie->!ONE_TAP_CREDENTIAL_COOKIE.equals(cookie.name())).toList();
+            return new Snapshot(cookies.origin().toString(),state,nonce,verifier,resumableCookies);
         }
         public static Interaction restore(Snapshot snapshot,String expectedIssuer){
             URI root=URI.create(expectedIssuer).resolve("/");
@@ -126,7 +130,7 @@ public final class LogtoNativeClient {
         checkProvider(next);
         if (!"/direct/social/google".equals(next.getRawPath())) throw unavailable();
         boolean bound=flow.cookies.getCookieStore().get(origin).stream()
-            .anyMatch(cookie -> "_logto_google_one_tap_credential".equals(cookie.getName()) && !cookie.hasExpired()
+            .anyMatch(cookie -> ONE_TAP_CREDENTIAL_COOKIE.equals(cookie.getName()) && !cookie.hasExpired()
                 && MessageDigest.isEqual(idToken.getBytes(StandardCharsets.UTF_8),cookie.getValue().getBytes(StandardCharsets.UTF_8)));
         if (!bound) throw unavailable();
         api(flow.cookies,"PUT","/api/experience",Map.of("interactionEvent","SignIn"));
@@ -152,6 +156,16 @@ public final class LogtoNativeClient {
         if(!connectorId.matches("[A-Za-z0-9_-]{1,128}"))throw unavailable();
         return required(api(flow.cookies,"POST","/api/experience/verification/social/"+connectorId+"/verify",
             Map.of("connectorData",Map.of("credential",idToken))),"verificationId");
+    }
+    String identifiedSignInSubject(Interaction flow) {
+        var interaction=api(flow.cookies,"GET","/api/experience/interaction",null,200);
+        if(!"SignIn".equals(required(interaction,"interactionEvent")))throw unavailable();
+        String user=required(interaction,"userId");
+        if(user.length()>255)throw unavailable();
+        return user;
+    }
+    void stageGoogleLink(Interaction flow,String verification) {
+        api(flow.cookies,"POST","/api/experience/profile",Map.of("type","social","verificationId",verification),204);
     }
     public void switchToRegister(Interaction flow) {
         api(flow.cookies,"PUT","/api/experience/interaction-event",Map.of("interactionEvent","Register"));
@@ -210,12 +224,18 @@ public final class LogtoNativeClient {
         throw unavailable();
     }
     private JsonNode api(NativeFlowCookies http,String method,String path,Object data) {
+        return api(http,method,path,data,0);
+    }
+    private JsonNode api(NativeFlowCookies http,String method,String path,Object data,int expectedStatus) {
         var builder=HttpRequest.newBuilder(origin.resolve(path)).timeout(Duration.ofSeconds(15))
             .header("Accept","application/json").header("Origin",origin.toString().replaceAll("/$",""))
             .header("Referer",origin.resolve("/sign-in").toString());
         if(data==null)builder.method(method,HttpRequest.BodyPublishers.noBody());
         else builder.header("Content-Type","application/json").method(method,HttpRequest.BodyPublishers.ofString(json.writeValueAsString(data)));
-        return parse(send(http,builder.build()));
+        var response=send(http,builder.build());
+        JsonNode parsed=parse(response);
+        if(expectedStatus!=0 && response.statusCode()!=expectedStatus)throw unavailable();
+        return parsed;
     }
     private HttpResponse<String> send(NativeFlowCookies cookies,HttpRequest request) {
         if(!origin.equals(cookies.origin()))throw unavailable();

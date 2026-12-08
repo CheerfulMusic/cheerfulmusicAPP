@@ -36,6 +36,11 @@ public class LogtoIdentityService {
         this.subjectBridge = subjectBridge;
     }
 
+    boolean mayLinkGoogle(String token,String browser,String owner) {
+        return identity.resolve(token).filter(browser::equals).isPresent()
+            && (browser.equals(owner) || identity.mayClaimGuestWorks(browser));
+    }
+
     public record Profile(String email, String phoneMasked, String name) {}
 
     public Optional<Profile> profile(String creator) {

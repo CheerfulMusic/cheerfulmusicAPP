@@ -3,12 +3,12 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { locale, t } from '../../../shared/i18n'
 import { ApiError, ensureCreator, resetCreatorSession } from '../../../shared/http/api-client'
-import { hideLoginDialog, loginDialogOpen } from '../../../shared/identity/login-dialog'
+import { hideLoginDialog, loginDialogGoogleLink as linkingGoogle, loginDialogOpen } from '../../../shared/identity/login-dialog'
 import { rememberDiscoverSongGoogleReturn } from '../../../shared/identity/creation-login-gate'
 import { refreshAccountState } from '../../../shared/identity/account-state'
 import { refreshLogtoState, resetLogtoState } from '../../../shared/identity/logto-state'
 import { beginGoogleLogin } from '../api/google-login'
-import { readNativeLoginStatus, registerWithEmail, resetEmailPassword, sendLoginCode, signInWithEmail, signInWithEmailCode, signInWithPhone, type CodePurpose, type NativeLoginStatus } from '../api/native-login'
+import { linkGoogleWithEmailCode, readNativeLoginStatus, registerWithEmail, resetEmailPassword, sendLoginCode, signInWithEmail, signInWithEmailCode, signInWithPhone, type CodePurpose, type NativeLoginStatus } from '../api/native-login'
 import { callingCode, countryOptions, internationalSmsPhone, smsRegionAvailable, type PhoneCountry } from '../model/international-phone'
 import { validNewPassword, loginCodeKey, nativeLoginError, resendSeconds } from '../model/native-login'
 import { validateLoginIdentifier } from '../model/login-identifier'
@@ -31,8 +31,9 @@ let epoch = 0, returnFocus: HTMLElement | null = null
 const countries = computed(() => countryOptions(locale.value))
 const selectedCallingCode = computed(() => callingCode(country.value))
 const passwordAvailable = computed(() => nativeStatus.value?.emailPasswordEnabled === true)
-const emailUsesCode = computed(() => emailMode.value === 'code' || !passwordAvailable.value)
-const codePurpose = computed<CodePurpose>(() => method.value === 'phone' || emailUsesCode.value ? 'sign-in' : emailMode.value === 'reset' ? 'reset' : 'register')
+const emailUsesCode = computed(() => linkingGoogle.value || emailMode.value === 'code' || !passwordAvailable.value)
+const codePurpose = computed<CodePurpose>(() => linkingGoogle.value ? 'google-link'
+  : method.value === 'phone' || emailUsesCode.value ? 'sign-in' : emailMode.value === 'reset' ? 'reset' : 'register')
 const needsCode = computed(() => method.value === 'phone' || emailUsesCode.value || emailMode.value !== 'sign-in')
 const needsPassword = computed(() => method.value === 'email' && !emailUsesCode.value)
 const parsedPhone = computed(() => internationalSmsPhone(phone.value, country.value))
@@ -52,28 +53,32 @@ const regionMessage = computed(() => nativeStatus.value?.emailPasswordEnabled ||
 const channelReady = computed(() => method.value === 'phone' ? nativeStatus.value?.phoneEnabled === true && !phoneRegionUnavailable.value
   : emailMode.value === 'reset' ? nativeStatus.value?.passwordResetEnabled === true && nativeStatus.value.emailCodeEnabled
   : emailUsesCode.value || emailMode.value !== 'sign-in' ? nativeStatus.value?.emailCodeEnabled === true : passwordAvailable.value)
-const submitLabel = computed(() => method.value === 'phone' || emailUsesCode.value ? '登录 / 注册' : emailMode.value === 'register' ? '注册并开始创作' : emailMode.value === 'reset' ? '重设密码' : '登录')
+const submitLabel = computed(() => linkingGoogle.value ? '绑定 Google 账号'
+  : method.value === 'phone' || emailUsesCode.value ? '登录 / 注册' : emailMode.value === 'register' ? '注册并开始创作' : emailMode.value === 'reset' ? '重设密码' : '登录')
 const summitLogin = computed(() => route.name === 'music-event')
-const title = computed(() => emailMode.value === 'reset' && needsPassword.value ? '重设密码'
+const title = computed(() => linkingGoogle.value ? '绑定 Google 账号'
+  : emailMode.value === 'reset' && needsPassword.value ? '重设密码'
   : summitLogin.value ? '登录纽约 AI 峰会' : '欢迎来到 Cheerful Music')
 
 // Editing or closing the dialog clears the typed code. The server keeps the last issued challenge.
 watch(codeKey, () => { code.value = ''; cancelDirectoryDelay?.() })
 watch([code, password], () => cancelDirectoryDelay?.())
-watch(loginDialogOpen, async open => {
+watch([loginDialogOpen, linkingGoogle], async ([open, binding]) => {
   if (!open) { if (dialog.value?.open) dialog.value.close(); return }
-  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  if (!dialog.value?.open) returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   method.value = 'email'; emailMode.value = summitLogin.value ? 'code' : 'sign-in'
   email.value = ''; phone.value = ''; password.value = ''; code.value = ''; country.value = 'CN'
   showPassword.value = false; error.value = ''; notice.value = ''; fieldError.value = ''
   const version = ++epoch
   await nextTick()
   if (!loginDialogOpen.value || version !== epoch || !dialog.value) return
-  dialog.value.showModal(); closeButton.value?.focus()
+  if (!dialog.value.open) dialog.value.showModal()
+  closeButton.value?.focus()
+  if (ticker) clearInterval(ticker)
   now.value = Date.now()
   ticker = setInterval(() => { now.value = Date.now() }, 1000)
   void loadNativeStatus(version)
-  void loadGoogleStatus(version)
+  if (!binding) void loadGoogleStatus(version)
 }, { immediate: true })
 watch(() => route.fullPath, () => { if (loginDialogOpen.value) hideLoginDialog() })
 onBeforeUnmount(() => { epoch++; cancelDirectoryDelay?.(); if (ticker) clearInterval(ticker) })
@@ -106,7 +111,7 @@ async function loadGoogleStatus(version: number) {
 }
 function retryStatus() {
   if (!nativeLoading.value && (nativeFailed.value || !channelReady.value)) void loadNativeStatus(epoch)
-  if (googleFailed.value && !googleLoading.value) void loadGoogleStatus(epoch)
+  if (!linkingGoogle.value && googleFailed.value && !googleLoading.value) void loadGoogleStatus(epoch)
 }
 function close() { hideLoginDialog() }
 function onClosed() {
@@ -170,7 +175,10 @@ function showFailure(failure: unknown, requestingCode = false) {
   const api = failure instanceof ApiError ? failure : undefined
   notice.value = ''
   error.value = api?.code === 'LOGIN_REGION_UNAVAILABLE' ? regionMessage.value : nativeLoginError(api?.code, api?.status)
-  if (api?.code === 'LOGIN_FLOW_EXPIRED') { code.value = ''; sentCodeKey.value = '' }
+  if (api?.code === 'LOGIN_FLOW_EXPIRED') {
+    code.value = ''; sentCodeKey.value = ''
+    if (linkingGoogle.value) error.value = '请确认邮箱与 Google 账号一致并重新发送验证码。如果仍然失败，请关闭弹窗后重新使用 Google 登录。'
+  }
   if (api?.status === 429 && codeKey.value && (requestingCode || !isDirectoryBusy(api))) {
     now.value = Date.now()
     resendAt.value = { ...resendAt.value, [codeKey.value]: now.value + (api.retryAfter || 60) * 1000 }
@@ -219,7 +227,8 @@ async function submit() {
   let keepPassword = false
   busy.value = true; error.value = ''; notice.value = ''
   try {
-    if (method.value === 'phone') await retryDirectory(() => signInWithPhone(identifier, verificationCode), isCurrent)
+    if (linkingGoogle.value) await linkGoogleWithEmailCode(identifier, verificationCode)
+    else if (method.value === 'phone') await retryDirectory(() => signInWithPhone(identifier, verificationCode), isCurrent)
     else if (emailUsesCode.value) await retryDirectory(() => signInWithEmailCode(identifier, verificationCode), isCurrent)
     else if (emailMode.value === 'reset') {
       await resetEmailPassword(identifier, password.value, code.value.trim())
@@ -261,27 +270,27 @@ async function continueWithGoogle() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="login-modal" aria-modal="true" aria-labelledby="login-title" aria-describedby="login-description login-bonus" @click="onBackdropClick" @close="onClosed">
+  <dialog ref="dialog" class="login-modal" aria-modal="true" aria-labelledby="login-title" :aria-describedby="linkingGoogle ? 'login-description' : 'login-description login-bonus'" @click="onBackdropClick" @close="onClosed">
     <div class="login-card">
       <svg class="corner-wave wave-top" viewBox="0 0 240 110" aria-hidden="true"><path d="M0 60C62-2 105 11 157 63S221 98 240 74V110H0Z" fill="#ff756b" opacity=".1"/><path d="M0 85C57 17 98 31 150 73S213 120 240 91" fill="none" stroke="white" stroke-width="2" opacity=".8"/></svg>
       <svg class="corner-wave wave-bottom" viewBox="0 0 240 170" aria-hidden="true"><path d="M0 0C83 37 42 96 144 117S209 153 240 170H0Z" fill="#ff776e" opacity=".08"/><path d="M0 88C81 39 106 156 240 170H0Z" fill="#ff766c" opacity=".13"/><path d="M0 80C84 30 111 149 240 161" fill="none" stroke="white" stroke-width="2"/></svg>
       <header class="login-brand"><img src="/brand/logo-symbol.svg" alt="" width="35" height="35"><strong>Cheerful Music</strong></header>
-      <button ref="closeButton" class="close-button" type="button" :aria-label="t('关闭登录弹窗')" @click="close"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+      <button ref="closeButton" class="close-button" type="button" :aria-label="t(linkingGoogle ? '关闭' : '关闭登录弹窗')" @click="close"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
       <div class="login-content">
         <h2 id="login-title">{{ t(title) }}</h2>
-        <p id="login-description" class="login-description">{{ t(summitLogin ? '登录后自动签到，解锁峰会创作。' : '登录账号，开启你的音乐之旅') }}</p>
-        <p id="login-bonus" class="login-bonus"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 11h16v10H4zM2 7h20v4H2zM12 7v14M12 7H8.5A2.5 2.5 0 1 1 11 4.5L12 7Zm0 0h3.5A2.5 2.5 0 1 0 13 4.5L12 7Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ t('新用户首次注册赠送19积分，每个账号限领一次。') }}</span></p>
+        <p id="login-description" class="login-description">{{ t(linkingGoogle ? '请验证 Google 账号使用的邮箱，确认绑定到你的已有账号。' : summitLogin ? '登录后自动签到，解锁峰会创作。' : '登录账号，开启你的音乐之旅') }}</p>
+        <p v-if="!linkingGoogle" id="login-bonus" class="login-bonus"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 11h16v10H4zM2 7h20v4H2zM12 7v14M12 7H8.5A2.5 2.5 0 1 1 11 4.5L12 7Zm0 0h3.5A2.5 2.5 0 1 0 13 4.5L12 7Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ t('新用户首次注册赠送19积分，每个账号限领一次。') }}</span></p>
 
-        <div class="social-options" :aria-label="t('社交账号登录')">
+        <div v-if="!linkingGoogle" class="social-options" :aria-label="t('社交账号登录')">
           <button class="social-button" type="button" :disabled="googleLoading || !googleReady || locked" :aria-busy="openingGoogle" @click="continueWithGoogle"><GoogleMark/><span>{{ t(openingGoogle ? '正在前往 Google…' : '使用 Google 继续') }}</span><small v-if="googleLoading">{{ t('检查中…') }}</small><small v-else-if="!googleReady">{{ t('暂不可用') }}</small></button>
         </div>
 
-        <div class="divider"><span>{{ t('或使用邮箱 / 手机号登录') }}</span></div>
-        <div class="method-switch" role="group" :aria-label="t('登录方式')">
+        <div v-if="!linkingGoogle" class="divider"><span>{{ t('或使用邮箱 / 手机号登录') }}</span></div>
+        <div v-if="!linkingGoogle" class="method-switch" role="group" :aria-label="t('登录方式')">
           <button type="button" :aria-pressed="method === 'email'" :disabled="locked" @click="changeMethod('email')">{{ t('邮箱登录') }}</button>
           <button type="button" :aria-pressed="method === 'phone'" :disabled="locked" @click="changeMethod('phone')">{{ t('手机号登录') }}</button>
         </div>
-        <p v-if="method === 'email' && emailMode !== 'sign-in' && emailMode !== 'code'" class="mode-caption">{{ t(emailMode === 'register' ? '验证邮箱，创建你的音乐账号' : '验证邮箱，设置新的登录密码') }}</p>
+        <p v-if="!linkingGoogle && method === 'email' && emailMode !== 'sign-in' && emailMode !== 'code'" class="mode-caption">{{ t(emailMode === 'register' ? '验证邮箱，创建你的音乐账号' : '验证邮箱，设置新的登录密码') }}</p>
         <form ref="form" class="login-form" novalidate :aria-busy="busy" @submit.prevent="submit">
           <template v-if="method === 'email'">
             <label class="field-heading" for="login-email">{{ t('电子邮箱') }}</label>
@@ -302,13 +311,13 @@ async function continueWithGoogle() {
             <div class="pill-input"><input id="login-password" v-model="password" :type="showPassword ? 'text' : 'password'" :autocomplete="emailMode === 'sign-in' ? 'current-password' : 'new-password'" maxlength="128" :disabled="locked" :aria-invalid="fieldError === 'password'" :aria-describedby="emailMode === 'sign-in' ? 'login-feedback' : 'password-hint login-feedback'" :placeholder="t(emailMode === 'sign-in' ? '请输入密码' : '8至128位，可使用纯数字或英文')" @input="clearError"><button class="password-visibility" type="button" :aria-label="t(showPassword ? '隐藏密码' : '显示密码')" :aria-pressed="showPassword" @click="showPassword = !showPassword"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.6"/><path v-if="!showPassword" d="m4 3 16 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
             <p v-if="emailMode !== 'sign-in'" id="password-hint" class="password-hint">{{ t('使用8至128位字符，可使用纯数字、纯英文或混合字符。') }}</p>
           </template>
-          <div id="login-feedback" class="form-feedback" :class="{'has-error':error}" :role="error ? 'alert' : 'status'" aria-live="polite"><p v-if="error">{{ t(error) }}</p><p v-else-if="nativeLoading">{{ t('正在检查登录服务…') }}</p><p v-else-if="nativeFailed">{{ t('登录服务状态加载失败，请重新检查。') }}</p><p v-else-if="method === 'phone' && nativeStatus && !nativeStatus.phoneEnabled">{{ t('短信登录暂未开通，请选择其他登录方式。') }}</p><p v-else-if="phoneRegionUnavailable">{{ t(regionMessage) }}</p><p v-else-if="!channelReady">{{ t('当前登录方式暂不可用，请稍后重试。') }}</p><p v-else-if="notice">{{ t(notice) }}</p><p v-else-if="method === 'phone' || emailUsesCode">{{ t('未注册的账号验证后将自动创建。') }}</p></div>
+          <div id="login-feedback" class="form-feedback" :class="{'has-error':error}" :role="error ? 'alert' : 'status'" aria-live="polite"><p v-if="error">{{ t(error) }}</p><p v-else-if="nativeLoading">{{ t('正在检查登录服务…') }}</p><p v-else-if="nativeFailed">{{ t('登录服务状态加载失败，请重新检查。') }}</p><p v-else-if="method === 'phone' && nativeStatus && !nativeStatus.phoneEnabled">{{ t('短信登录暂未开通，请选择其他登录方式。') }}</p><p v-else-if="phoneRegionUnavailable">{{ t(regionMessage) }}</p><p v-else-if="!channelReady">{{ t('当前登录方式暂不可用，请稍后重试。') }}</p><p v-else-if="notice">{{ t(notice) }}</p><p v-else-if="!linkingGoogle && (method === 'phone' || emailUsesCode)">{{ t('未注册的账号验证后将自动创建。') }}</p></div>
           <button class="continue-button" type="submit" :disabled="locked || nativeLoading || !channelReady">{{ t(busy ? '正在处理…' : submitLabel) }}</button>
         </form>
-        <div v-if="method === 'email'" class="register-option"><template v-if="emailMode === 'sign-in' && passwordAvailable"><span>{{ t('还没有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('register')">{{ t('立即注册') }} <span aria-hidden="true">→</span></button></template><template v-else-if="passwordAvailable"><span>{{ t('已有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('sign-in')">{{ t('返回登录') }} <span aria-hidden="true">→</span></button></template></div>
-        <button v-if="method === 'email' && passwordAvailable && emailMode === 'sign-in' && nativeStatus?.emailCodeEnabled" type="button" class="alternate-mode" :disabled="locked" @click="changeMode('code')">{{ t('使用验证码登录') }}</button>
-        <button v-if="nativeFailed || googleFailed || (nativeStatus && method === 'phone' && !channelReady)" type="button" class="retry-status" :disabled="locked" @click="retryStatus">{{ t('重新检查登录服务') }}</button>
-        <p class="legal-note">{{ locale === 'en' ? 'By continuing, you agree to our' : '继续即表示你同意' }} <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Terms of Service' : '服务条款' }}</a> {{ locale === 'en' ? 'and' : '与' }} <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Privacy Policy' : '隐私政策' }}</a></p>
+        <div v-if="!linkingGoogle && method === 'email'" class="register-option"><template v-if="emailMode === 'sign-in' && passwordAvailable"><span>{{ t('还没有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('register')">{{ t('立即注册') }} <span aria-hidden="true">→</span></button></template><template v-else-if="passwordAvailable"><span>{{ t('已有账号？') }}</span><button type="button" :disabled="locked" @click="changeMode('sign-in')">{{ t('返回登录') }} <span aria-hidden="true">→</span></button></template></div>
+        <button v-if="!linkingGoogle && method === 'email' && passwordAvailable && emailMode === 'sign-in' && nativeStatus?.emailCodeEnabled" type="button" class="alternate-mode" :disabled="locked" @click="changeMode('code')">{{ t('使用验证码登录') }}</button>
+        <button v-if="nativeFailed || (!linkingGoogle && googleFailed) || (nativeStatus && method === 'phone' && !channelReady)" type="button" class="retry-status" :disabled="locked" @click="retryStatus">{{ t('重新检查登录服务') }}</button>
+        <p v-if="!linkingGoogle" class="legal-note">{{ locale === 'en' ? 'By continuing, you agree to our' : '继续即表示你同意' }} <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Terms of Service' : '服务条款' }}</a> {{ locale === 'en' ? 'and' : '与' }} <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">{{ locale === 'en' ? 'Privacy Policy' : '隐私政策' }}</a></p>
       </div>
     </div>
   </dialog>

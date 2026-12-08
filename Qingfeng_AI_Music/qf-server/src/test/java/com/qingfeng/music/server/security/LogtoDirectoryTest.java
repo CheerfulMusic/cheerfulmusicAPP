@@ -42,6 +42,21 @@ class LogtoDirectoryTest {
                 [{"id":"old-subject","primaryEmail":"Someone@example.test"}]
                 """));
             assertEquals(LogtoAccountRouter.Lookup.complete(Set.of("old-subject")),directory.lookup(contact));
+            assertEquals(LogtoAccountRouter.GoogleLinkStatus.UNKNOWN,directory.googleLinkStatus(contact,"old-subject","google-fixture-id"));
+            result.set(new Result(200,"1","""
+                [{"id":"old-subject","primaryEmail":"Someone@example.test","identities":{}}]
+                """));
+            assertEquals(LogtoAccountRouter.GoogleLinkStatus.EMPTY,directory.googleLinkStatus(contact,"old-subject","google-fixture-id"));
+            assertEquals(LogtoAccountRouter.GoogleLinkStatus.CONFLICT,directory.googleLinkStatus(contact,"different-owner","google-fixture-id"));
+            result.set(new Result(200,"1","""
+                [{"id":"old-subject","primaryEmail":"Someone@example.test","identities":{"google":{"userId":"google-fixture-id"}}}]
+                """));
+            assertEquals(LogtoAccountRouter.GoogleLinkStatus.LINKED,directory.googleLinkStatus(contact,"old-subject","google-fixture-id"));
+            assertEquals(LogtoAccountRouter.GoogleLinkStatus.CONFLICT,directory.googleLinkStatus(contact,"old-subject","changed-google"));
+            result.set(new Result(200,"1","""
+                [{"id":"old-subject","primaryEmail":"Someone@example.test","identities":{"Google":{"userId":"google-fixture-id"}}}]
+                """));
+            assertEquals(LogtoAccountRouter.GoogleLinkStatus.CONFLICT,directory.googleLinkStatus(contact,"old-subject","google-fixture-id"));
             assertEquals(LogtoAccountRouter.Lookup.unknown(),directory.google("google-fixture-id"));
             result.set(new Result(200,"1","""
                 [{"id":"old-social-subject","primaryEmail":null,"identities":{"google":{"userId":"google-fixture-id"}}}]
@@ -49,6 +64,7 @@ class LogtoDirectoryTest {
             assertEquals(LogtoAccountRouter.Lookup.complete(Set.of("old-social-subject")),directory.google("google-fixture-id"));
             result.set(new Result(200,"2","[]"));
             assertEquals(LogtoAccountRouter.Lookup.unknown(),directory.lookup(contact));
+            assertEquals(LogtoAccountRouter.GoogleLinkStatus.UNKNOWN,directory.googleLinkStatus(contact,"old-subject","google-fixture-id"));
             result.set(new Result(200,null,"[]"));
             assertEquals(LogtoAccountRouter.Lookup.unknown(),directory.lookup(contact));
             result.set(new Result(403,null,"{}"));

@@ -21,7 +21,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** Resolve by contact, authenticate by issuer and subject, then bind to the existing business identity. */
 public final class LogtoAccountRouter {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(LogtoAccountRouter.class);
+    private static final String GOOGLE_ISSUER="https://accounts.google.com";
+    private static final long GOOGLE_LINK_TTL_MS=600_000;
     public enum Kind { CLOUD, LOCAL, NEW, RECOVERY, MIGRATION, UNKNOWN, REVIEW, BUSY }
+    public enum GoogleLinkStatus { EMPTY, LINKED, CONFLICT, UNKNOWN }
     public record Locator(String channel,String value) {
         public static Locator of(String channel,String value) {
             if ("email".equals(channel) && value != null && !value.isBlank()) {
@@ -44,12 +47,22 @@ public final class LogtoAccountRouter {
         Lookup lookup(Locator locator);
         default Lookup lookup(Locator locator,boolean startingCode){return lookup(locator);}
         default Lookup google(String subject){return Lookup.unknown();}
+        default GoogleLinkStatus googleLinkStatus(Locator locator,String ownerSubject,String googleSubject){return GoogleLinkStatus.UNKNOWN;}
     }
     public record Choice(Kind kind,String issuer,String subjectHash,String owner,String canonicalHash) {
         public boolean allowed(){return issuer!=null;}
         public boolean newAccount(){return kind==Kind.NEW;}
         public boolean recovery(){return kind==Kind.RECOVERY;}
         @Override public String toString(){return kind.name();}
+    }
+    public record GoogleLinkProof(Locator locator,Choice choice,String googleSubject,String socialVerification,
+                                  LogtoNativeClient.Interaction.Snapshot flow,long createdAt) {
+        @Override public String toString(){return "Pending Google link";}
+    }
+    static final class GoogleLinkRequired extends RuntimeException {
+        private final GoogleLinkProof proof;
+        GoogleLinkRequired(GoogleLinkProof proof){super("Google linking requires a verified existing account");this.proof=proof;}
+        public GoogleLinkProof proof(){return proof;}
     }
     private record Binding(String issuer,String subjectHash,String canonicalHash,String creator,String migratedFrom) {}
     private record RecoveryPin(String locatorHash,String subjectHash) {
@@ -79,6 +92,14 @@ public final class LogtoAccountRouter {
     private final Function<String,String> newRegistration;
     private final RecoveryPin recoveryPin;
     private final LogtoCanary recoveryCanary;
+    private SharedLoginState sharedGoogleLinks;
+    private NewRegistrationRollout googleRegistrationRollout;
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useSharedGoogleLinks(SharedLoginState state){if(sharedGoogleLinks==null)this.sharedGoogleLinks=state;}
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useGoogleRegistrationRollout(NewRegistrationRollout rollout) { googleRegistrationRollout=rollout; }
 
     public LogtoAccountRouter(String cloudIssuer,String localIssuer,Directory cloud,Directory local,JdbcTemplate db,
             TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,LogtoNativeClient localClient,
@@ -102,6 +123,7 @@ public final class LogtoAccountRouter {
         this.registrationEnabled=registrationEnabled;
         this.newRegistration=Objects.requireNonNull(newRegistration);
         this.recoveryCanary=recoveryCanary;
+        this.sharedGoogleLinks=recoveryCanary==null?null:recoveryCanary.state();
         recoveryPin=recoveryCanary==null?null:RecoveryPin.parse(recoverySetting,localIssuer);
         db.query("SELECT locator_hash,issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash,verified_at "+
             "FROM logto_login_route WHERE 1=0",(row,n)->row.getString(1));
@@ -132,6 +154,11 @@ public final class LogtoAccountRouter {
 
     IdentityApi.Session signInWithGoogle(String token,String browser,String subject,String verifiedEmail,
                                        String credential,String connectorId) {
+        return signInWithGoogle(token,browser,subject,verifiedEmail,credential,connectorId,false);
+    }
+
+    IdentityApi.Session signInWithGoogle(String token,String browser,String subject,String verifiedEmail,
+                                       String credential,String connectorId,boolean allowExistingLink) {
         var locator=Locator.of("email",verifiedEmail);
         var choice=resolve(locator);
         if(!choice.allowed()||!localIssuer.equals(choice.issuer()))throw failure(choice.kind());
@@ -143,24 +170,112 @@ public final class LogtoAccountRouter {
                 &&!oldHash.equals(choice.subjectHash());
             if(!verifiedMigration)throw failure(Kind.REVIEW);
         }
-        checkRegistrationAdmission(locator,choice);
+        Function<String,String> googleAdmission=googleRegistrationRollout==null
+            ? newRegistration : googleRegistrationRollout::explicitlyAllowedRevision;
+        checkRegistrationAdmission(locator,choice,googleAdmission);
         var flow=localClient.beginGoogle(credential);
         String verification=localClient.verifyGoogle(flow,connectorId,credential);
         try {
             localClient.identify(flow,verification);
             if(choice.newAccount())throw failure(Kind.REVIEW);
         } catch(LogtoNativeClient.ProviderFailure error) {
-            if(!choice.newAccount()||!"user.identity_not_exist".equals(error.code()))throw error;
-            var latest=cloud.google(subject);
-            if(!latest.complete())throw failure(Kind.UNKNOWN);
-            if(!latest.subjects().isEmpty())throw failure(Kind.REVIEW);
-            confirmNew(locator,choice);
-            localClient.switchToRegister(flow);
-            return register(locator,choice,()->localClient.identify(flow,verification),()->localClient.complete(flow),
-                user->complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name()));
+            if(!"user.identity_not_exist".equals(error.code()))throw error;
+            if(!choice.newAccount()) {
+                if(error.status()!=404 || !allowExistingLink || sharedGoogleLinks==null
+                    || !historicalGoogleEmpty(historicGoogle))throw error;
+                requireGoogleLinkOwner(locator,choice,false);
+                requireNoLegacyGoogle(choice.owner(),subject);
+                throw new GoogleLinkRequired(new GoogleLinkProof(locator,choice,subject,verification,flow.snapshot(),System.currentTimeMillis()));
+            }
+            return withGoogleSubjectLock(subject,claim->{
+                if(!historicalGoogleEmpty(cloud.google(subject)))throw failure(Kind.REVIEW);
+                confirmNew(locator,choice,googleAdmission);
+                localClient.switchToRegister(flow);
+                return register(locator,choice,()->{
+                    if(claim!=null)claim.ensureOwned();
+                    localClient.identify(flow,verification);
+                },()->localClient.complete(flow),
+                    user->complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name()),googleAdmission);
+            });
         }
         var user=localClient.complete(flow);
         return complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name());
+    }
+
+    public LogtoNativeClient.Interaction beginGoogleLink(GoogleLinkProof proof) {
+        validateGoogleLink(proof);
+        requireGoogleLinkOwner(proof.locator(),proof.choice(),false);
+        return LogtoNativeClient.Interaction.restore(proof.flow(),localIssuer);
+    }
+
+    public IdentityApi.Session finishGoogleLink(GoogleLinkProof proof,LogtoNativeClient.Interaction flow,String token,String browser) {
+        validateGoogleLink(proof);
+        if(browser==null || !proof.flow().state().equals(flow.snapshot().state())
+            || !identities.mayLinkGoogle(token,browser,proof.choice().owner()))
+            throw failure(Kind.REVIEW);
+        String identified=localClient.identifiedSignInSubject(flow);
+        if(!proof.choice().subjectHash().equals(subjectHash(localIssuer,identified)))throw failure(Kind.REVIEW);
+        return withGoogleSubjectLock(proof.googleSubject(),claim->tx.execute(status->{
+            requireGoogleLinkOwner(proof.locator(),proof.choice(),true);
+            requireNoLegacyGoogle(proof.choice().owner(),proof.googleSubject());
+            if(!historicalGoogleEmpty(cloud.google(proof.googleSubject())))throw failure(Kind.REVIEW);
+            GoogleLinkStatus link=googleLinkStatus(proof,identified);
+            if(!identities.mayLinkGoogle(token,browser,proof.choice().owner()))throw failure(Kind.REVIEW);
+            if(link==GoogleLinkStatus.EMPTY) {
+                localClient.stageGoogleLink(flow,proof.socialVerification());
+                if(googleLinkStatus(proof,identified)!=GoogleLinkStatus.EMPTY)throw failure(Kind.REVIEW);
+            }
+            claim.ensureOwned();
+            var signed=localClient.complete(flow);
+            if(!identified.equals(signed.subject()) || signed.email()==null
+                || !proof.locator().value().equalsIgnoreCase(signed.email())
+                || googleLinkStatus(proof,identified)!=GoogleLinkStatus.LINKED)throw failure(Kind.REVIEW);
+            var session=complete(proof.locator(),proof.choice(),token,browser,signed.subject(),signed.email(),signed.phone(),signed.name());
+            if(!proof.choice().owner().equals(session.creatorId()))throw failure(Kind.REVIEW);
+            return session;
+        }));
+    }
+
+    private void validateGoogleLink(GoogleLinkProof proof) {
+        long age=System.currentTimeMillis()-proof.createdAt();
+        if(sharedGoogleLinks==null || age<0 || age>GOOGLE_LINK_TTL_MS || !"email".equals(proof.locator().channel())
+            || proof.googleSubject()==null || proof.googleSubject().length()>255 || proof.googleSubject().isBlank()
+            || proof.socialVerification()==null || proof.socialVerification().isBlank())throw failure(Kind.REVIEW);
+    }
+
+    private void requireGoogleLinkOwner(Locator locator,Choice choice,boolean lock) {
+        var row=binding(locator,lock);
+        if(row==null || row.migratedFrom()!=null || choice.kind()!=Kind.LOCAL || !localIssuer.equals(row.issuer())
+            || !valid(row) || !choice.equals(verified(row)))throw failure(Kind.REVIEW);
+    }
+
+    private void requireNoLegacyGoogle(String creator,String subject) {
+        if(subject==null || subject.isBlank() || subject.length()>255 || !subject.chars().allMatch(c->c>=33&&c<=126)
+            || !db.query("SELECT creator_id FROM creator_google_identity WHERE subject_hash=? OR creator_id=? LIMIT 1",
+                (row,n)->row.getString(1),subjectHash(GOOGLE_ISSUER,subject),creator).isEmpty())throw failure(Kind.REVIEW);
+    }
+
+    private static boolean historicalGoogleEmpty(Lookup lookup) {
+        if(lookup==null || !lookup.complete())throw failure(lookup!=null&&lookup.capacityLimited()?Kind.BUSY:Kind.UNKNOWN);
+        return lookup.subjects().isEmpty();
+    }
+
+    private GoogleLinkStatus googleLinkStatus(GoogleLinkProof proof,String identified) {
+        var status=local.googleLinkStatus(proof.locator(),identified,proof.googleSubject());
+        var matches=local.google(proof.googleSubject());
+        if(status==GoogleLinkStatus.UNKNOWN || matches==null || !matches.complete())throw failure(Kind.UNKNOWN);
+        if(status==GoogleLinkStatus.EMPTY && matches.subjects().isEmpty())return status;
+        if(status==GoogleLinkStatus.LINKED && Set.of(identified).equals(matches.subjects()))return status;
+        throw failure(Kind.REVIEW);
+    }
+
+    private <T>T withGoogleSubjectLock(String subject,Function<SharedLoginState.Claim,T> action) {
+        if(sharedGoogleLinks==null)return action.apply(null);
+        SharedLoginState.Claim claim;
+        try{claim=sharedGoogleLinks.take(subjectHash("google-social-mutation",subject));}
+        catch(SharedLoginState.Busy busy){throw failure(Kind.BUSY);}
+        try{return action.apply(claim);}
+        finally{claim.finish(null,0);}
     }
     public LogtoNativeClient client(Choice choice,LogtoNativeClient cloudClient) {
         if(!choice.allowed())throw failure(choice.kind());
@@ -276,17 +391,21 @@ public final class LogtoAccountRouter {
     }
 
     public void confirmNew(Locator contact,Choice selected) {
+        confirmNew(contact,selected,newRegistration);
+    }
+
+    private void confirmNew(Locator contact,Choice selected,Function<String,String> admission) {
         if(!selected.newAccount())throw failure(Kind.REVIEW);
         Kind current=resolve(contact).kind();
         if(current!=Kind.NEW)throw failure(current==Kind.UNKNOWN||current==Kind.BUSY?current:Kind.REVIEW);
-        checkRegistrationAdmission(contact,selected);
+        checkRegistrationAdmission(contact,selected,admission);
     }
 
     private boolean isRegistration(Choice choice) { return choice.newAccount() && choice.owner()==null; }
 
-    private String checkRegistrationAdmission(Locator contact,Choice selected) {
+    private String checkRegistrationAdmission(Locator contact,Choice selected,Function<String,String> admission) {
         if(!isRegistration(selected))return "";
-        String revision=newRegistration.apply(locatorHash(contact));
+        String revision=admission.apply(locatorHash(contact));
         if(revision==null)
             throw new DomainException("LOGIN_REGISTRATION_CLOSED","新用户注册暂未开放，请稍后再试");
         return revision;
@@ -295,8 +414,14 @@ public final class LogtoAccountRouter {
     /** Logto 1.45 creates the provider user when it identifies a Register interaction. */
     public IdentityApi.Session register(Locator locator,Choice choice,Runnable identify,
             Supplier<LogtoNativeClient.VerifiedUser> token,Function<LogtoNativeClient.VerifiedUser,IdentityApi.Session> bind) {
+        return register(locator,choice,identify,token,bind,newRegistration);
+    }
+
+    private IdentityApi.Session register(Locator locator,Choice choice,Runnable identify,
+            Supplier<LogtoNativeClient.VerifiedUser> token,Function<LogtoNativeClient.VerifiedUser,IdentityApi.Session> bind,
+            Function<String,String> admission) {
         if(!isRegistration(choice))throw failure(Kind.REVIEW);
-        String revision=checkRegistrationAdmission(locator,choice);
+        String revision=checkRegistrationAdmission(locator,choice,admission);
         String attempt=UUID.randomUUID().toString().replace("-", "");
         enrollment("attempt",revision,attempt);
         try {
@@ -469,6 +594,10 @@ public final class LogtoAccountRouter {
                 next.issuer(),next.subjectHash(),next.canonicalHash(),next.creator(),next.migratedFrom(),hash);
         }
     }
+    boolean explicitlyAllowsGoogleLink(NewRegistrationRollout enrollment,String email) {
+        return enrollment.explicitlyAllows(locatorHash(Locator.of("email",email)));
+    }
+
     private String locatorHash(Locator key) {
         try {
             Mac mac=Mac.getInstance("HmacSHA256");
