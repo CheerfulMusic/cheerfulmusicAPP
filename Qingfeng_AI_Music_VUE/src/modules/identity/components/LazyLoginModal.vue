@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, shallowRef, watch, type Component } from 'vue'
 import { useRoute } from 'vue-router'
 import { t } from '../../../shared/i18n'
-import { hideLoginDialog, loginDialogOpen } from '../../../shared/identity/login-dialog'
+import { hideLoginDialog, loginDialogGoogleLink, loginDialogOpen } from '../../../shared/identity/login-dialog'
 
 const modal = shallowRef<Component>()
 const pendingDialog = ref<HTMLDialogElement>()
@@ -74,7 +74,7 @@ onBeforeUnmount(() => {
   <dialog v-else ref="pendingDialog" class="login-loader" aria-labelledby="login-loader-title"
     @cancel.prevent="closePending" @close="closePending" @click.self="closePending">
     <button ref="closeButton" type="button" class="loader-close" :aria-label="t('关闭')" @click="closePending">×</button>
-    <h2 id="login-loader-title">{{ t('登录/注册') }}</h2>
+    <h2 id="login-loader-title">{{ t(loginDialogGoogleLink ? '绑定 Google 账号' : '登录/注册') }}</h2>
     <p role="status">{{ failed ? t('登录暂时无法加载。请先保存当前内容，再重新加载页面。') : t('正在加载登录…') }}</p>
     <!-- Some browsers retain failed module graphs, so recovery uses an explicit page reload. -->
     <button v-if="failed" type="button" class="loader-reload" @click="reload">{{ t('重新加载') }}</button>

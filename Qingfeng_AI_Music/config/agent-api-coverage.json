@@ -1103,13 +1103,15 @@
         "@PostMapping(\"/phone/sign-in\")",
         "@PostMapping(\"/phone/bind\")",
         "@PostMapping(\"/email/sign-in\")",
-        "@PostMapping(\"/migration\")"
+        "@PostMapping(\"/migration\")",
+        "@PostMapping(\"/google/link\")"
       ],
       "mode": "native",
       "flows": [
         "login",
         "account_settings",
-        "verified_identity_migration"
+        "verified_identity_migration",
+        "verified_google_account_link"
       ]
     },
     {

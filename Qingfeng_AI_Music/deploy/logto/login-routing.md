@@ -49,6 +49,12 @@
 3. 在现有 `/etc/nginx/qf-singer-us-origin-v1/nginx.conf` 的 `http` 段加入 [策略片段](id-canary-origin-policy.conf.example)。只在独立的 `id.cheerfulmusic.com` vhost 以 [转发片段](id-canary-origin-forwarding.conf.example) 替换原有方法检查和各个 location，保留原 ALB 来源门禁、Host 校验、TLS 及转发头。公开侧保留发现、JWKS 和只读登录配置。禁止直达 origin 或容器端口。保持 `auth`、Apple 和业务域名各自原有规则。
 4. 配置先通过 `nginx -t`。实际验收记录外部发现读取成功、外部发码和授权被拒绝、客户伪造 XFF 前缀仍被拒绝、每台 API 经同一 HTTPS issuer 的只读目录可达。两端结果一致后才使用白名单发码。停止灰度时先切断站内新流程，再清空私有来源文件并重载，或恢复已留存的原 `id` vhost。
 
+### 已用邮箱注册的账号绑定 Google
+
+此流程只对活跃灰度名单内已有自建身份映射的邮箱开放。用户在官网选择 Google，回跳后用同一邮箱收取新的验证码，并选择「绑定 Google 账号」。应用确认 Google subject、验证码识别出的自建 Logto subject 和原业务用户归属，再向已识别的用户新增 Google 身份。已有不同 Google 身份、历史身份冲突或目录不可用时终止。
+
+A/B 自建身份入口仅为后端增加精确的 `GET /api/experience/interaction`，使用原有私有来源保护。先验证公网仍拒绝该路径，且两台 API 的私有请求均到达 Logto。低流量验收包括跨节点完成验证码、退出后用 Google 登录，以及前后核对同一业务用户和积分记录。回退时恢复变更前的 A/B 应用和私有路由配置，保留已核验的身份绑定。
+
 ## 验收和回滚
 
 - 从同一客户端出口在 300 秒内发起 1,000 个会话，前 10 秒每秒 20 个。分别记录发起数、实际收件与验证、最终完成数、API/身份源/邮件的 429 与 5xx、MySQL 连接等待、Redis 健康和重复建号。让 A 节点发码、B 节点验证，另测已发码后摘除 A。验证老账号的原业务归属和新账号的一次性积分。

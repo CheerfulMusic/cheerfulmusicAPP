@@ -127,6 +127,27 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
             },false);
     }
 
+    @Override public LogtoAccountRouter.GoogleLinkStatus googleLinkStatus(LogtoAccountRouter.Locator locator,
+                                                                          String ownerSubject,String googleSubject) {
+        if(!"email".equals(locator.channel()))return LogtoAccountRouter.GoogleLinkStatus.UNKNOWN;
+        var page=readUsers("search.primaryEmail="+encode(locator.value())+"&mode.primaryEmail=exact&isCaseSensitive=false",false);
+        if(page.failure()!=null || page.rows().size()!=1)return LogtoAccountRouter.GoogleLinkStatus.UNKNOWN;
+        var row=page.rows().get(0);
+        if(!ownerSubject.equals(row.path("id").asText()) || !row.path("primaryEmail").isString()
+            || !locator.value().equalsIgnoreCase(row.path("primaryEmail").asText()))return LogtoAccountRouter.GoogleLinkStatus.CONFLICT;
+        var identities=row.path("identities");
+        if(!identities.isObject())return LogtoAccountRouter.GoogleLinkStatus.UNKNOWN;
+        for(var entry:identities.properties()) {
+            String key=entry.getKey();
+            if("google".equalsIgnoreCase(key) && !"google".equals(key))return LogtoAccountRouter.GoogleLinkStatus.CONFLICT;
+        }
+        var current=identities.path("google");
+        if(current.isMissingNode())return LogtoAccountRouter.GoogleLinkStatus.EMPTY;
+        var subject=current.path("userId");
+        if(!current.isObject() || !subject.isString() || subject.asText().isBlank())return LogtoAccountRouter.GoogleLinkStatus.UNKNOWN;
+        return googleSubject.equals(subject.asText())?LogtoAccountRouter.GoogleLinkStatus.LINKED:LogtoAccountRouter.GoogleLinkStatus.CONFLICT;
+    }
+
     private LogtoAccountRouter.Lookup lookupEmailBatch(LogtoAccountRouter.Locator key,boolean startingCode) {
         // Code delivery and post-verification confirmation each get a fresh directory read.
         int lane=startingCode?0:1;

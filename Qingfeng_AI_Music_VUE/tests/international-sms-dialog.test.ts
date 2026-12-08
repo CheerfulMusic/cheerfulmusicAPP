@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '../src/shared/http/api-client'
 import { setLocale } from '../src/shared/i18n'
-import { hideLoginDialog, showLoginDialog } from '../src/shared/identity/login-dialog'
+import { hideLoginDialog, showGoogleLinkDialog, showLoginDialog } from '../src/shared/identity/login-dialog'
 
-const auth = vi.hoisted(() => ({ status: vi.fn(), google: vi.fn(), send: vi.fn(), signIn: vi.fn(), register: vi.fn() }))
+const auth = vi.hoisted(() => ({ status: vi.fn(), google: vi.fn(), send: vi.fn(), signIn: vi.fn(), emailCode: vi.fn(), register: vi.fn(), linkGoogle: vi.fn() }))
 vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ fullPath: '/' }) }))
 vi.mock('../src/shared/identity/account-state', () => ({ refreshAccountState: auth.google }))
@@ -15,6 +15,8 @@ vi.mock('../src/modules/identity/api/native-login', () => ({
   readNativeLoginStatus: auth.status,
   sendLoginCode: auth.send,
   signInWithPhone: auth.signIn,
+  signInWithEmailCode: auth.emailCode,
+  linkGoogleWithEmailCode: auth.linkGoogle,
   registerWithEmail: auth.register,
 }))
 
@@ -31,6 +33,7 @@ beforeEach(() => {
   auth.google.mockResolvedValue({ enabled: false, authenticated: false })
   auth.signIn.mockResolvedValue({ authenticated: true })
   auth.register.mockResolvedValue({ authenticated: true })
+  auth.linkGoogle.mockResolvedValue({ authenticated: true })
   auth.status.mockResolvedValue({
     emailPasswordEnabled: true, passwordResetEnabled: true, emailCodeEnabled: true,
     phoneEnabled: true, phoneInternationalEnabled: true, phoneAllowedRegions: ['CN', 'GB', 'JE'], authenticated: false,
@@ -291,5 +294,52 @@ describe('directory queue', () => {
     await vi.advanceTimersByTimeAsync(20000)
     expect(auth.send).toHaveBeenCalledTimes(7)
     expect(dialog.get('#login-feedback').text()).toBe('登录请求较多，请稍后重试。')
+  })
+})
+
+
+describe('explicit Google binding', () => {
+  it('uses only the binding challenge and action, with no signup or phone controls', async () => {
+    setLocale('en')
+    showGoogleLinkDialog()
+    wrapper = mount(LoginModal)
+    await flushPromises()
+    expect(wrapper.get('#login-title').text()).toBe('Link Google account')
+    expect(wrapper.get('#login-description').text()).toContain('your existing account')
+    expect(wrapper.find('.social-options').exists()).toBe(false)
+    expect(wrapper.find('.method-switch').exists()).toBe(false)
+    expect(wrapper.find('#login-password').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('sign up')
+    expect(wrapper.get('dialog').attributes('aria-describedby')).toBe('login-description')
+
+    await wrapper.get('#login-email').setValue('Singer@example.com')
+    await wrapper.get('.send-code').trigger('click')
+    await flushPromises()
+    expect(auth.send.mock.calls).toEqual([['email', 'singer@example.com', 'google-link']])
+    expect(auth.linkGoogle).not.toHaveBeenCalled()
+
+    await wrapper.get('#login-email').setValue('other@example.com')
+    await wrapper.get('#login-code').setValue('654321')
+    await wrapper.get('form').trigger('submit')
+    expect(auth.linkGoogle).not.toHaveBeenCalled()
+    await wrapper.get('#login-email').setValue('singer@example.com')
+    await wrapper.get('#login-code').setValue('654321')
+    expect(wrapper.get('button[type="submit"]').text()).toBe('Link Google account')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(auth.linkGoogle.mock.calls).toEqual([['singer@example.com', '654321']])
+    expect(auth.emailCode).not.toHaveBeenCalled()
+    expect(auth.register).not.toHaveBeenCalled()
+    expect(wrapper.get('dialog').element.open).toBe(false)
+
+    showLoginDialog()
+    await flushPromises()
+    expect(wrapper.get('#login-title').text()).not.toBe('Link Google account')
+    expect(wrapper.find('.social-options').exists()).toBe(true)
+    await wrapper.get('.alternate-mode').trigger('click')
+    await wrapper.get('#login-email').setValue('singer@example.com')
+    await wrapper.get('.send-code').trigger('click')
+    await flushPromises()
+    expect(auth.send).toHaveBeenLastCalledWith('email', 'singer@example.com', 'sign-in')
   })
 })
