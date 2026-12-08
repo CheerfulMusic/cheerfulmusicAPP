@@ -49,6 +49,8 @@ class Release:
         self.path=path;self.sha=sha;self.plan=json.loads(path.read_bytes())
         p=self.plan;self.commit=p['commit'];self.repo=Path(p['repo']).resolve(strict=True);self.owner=None
         self.base=p['productionCommit'];self.operator=p['operatorCommit'];self.nodes=p['nodes']
+        self.worker_rollout=p.get('windowScope')=='us-api-a-b-worker-unchanged-v89'
+        self.worker_attempted=False
         self.started=time.monotonic()
         self.transfer_owner=p.get('reuseVerifiedTransferOwner')
         need(self.transfer_owner is None or re.fullmatch(ID,self.transfer_owner),'Invalid prior transfer owner')
@@ -58,11 +60,18 @@ class Release:
              and all(re.fullmatch(r'i-[a-z0-9]+',row['instance']) and ipaddress.ip_address(row['privateIp']).is_private
                      for row in self.nodes.values()),'Unexpected release topology')
         need(all(re.fullmatch(ID,sha) for sha in (self.commit,self.base,self.operator)) and self.commit!=self.base
-             and p['windowScope']=='us-api-a-b-unchanged-v89' and p['schemaVersion']==89
+             and p['windowScope'] in ('us-api-a-b-unchanged-v89','us-api-a-b-worker-unchanged-v89') and p['schemaVersion']==89
              and p['requiresExclusiveDdl'] is False,'Incompatible approved release scope')
         self.pins={row['node']:row for row in json.loads(checked(p['baseline']).read_bytes())['nodes']}
         need(set(self.pins)==set(self.nodes) and all(row['api']['source']==self.base and row['health']=='UP' for row in self.pins.values()),
              'Previous A/B API baseline unknown')
+        if self.worker_rollout:
+            worker=self.pins['B'].get('worker',{})
+            need(re.fullmatch(ID,str(worker.get('source',''))) and re.fullmatch(DIGEST,str(worker.get('jarSha','')))
+                 and type(worker.get('pid')) is int and worker['pid']>1
+                 and re.fullmatch(r'[a-f0-9]{32}',str(worker.get('invocation',''))),'Previous B worker baseline unknown')
+            checked(p['previousWorkerJar'])
+            need(worker['jarSha']==p['previousWorkerJar']['sha256'],'Previous B worker JAR digest differs')
         for key in ('jar','previousJar','web','nodeProgram','siteProgram','workbench','alb',
                     'verificationReceipt','policyReadProgram','policyLibrary','verifiedDatabaseBackup'):
             checked(p[key])
@@ -94,6 +103,9 @@ class Release:
                     return {name:infra.read(name) for name in infra.namelist() if re.fullmatch(r'db/migration/[^/]+\.sql',name)}
         before=migrations(previous,self.base)
         need(len(before)==89 and before==migrations(checked(p['jar']),self.commit),'Production V89 migrations differ')
+        if self.worker_rollout:
+            need(before==migrations(checked(p['previousWorkerJar']),self.pins['B']['worker']['source']),
+                 'Previous worker V89 migrations differ')
         with tarfile.open(checked(p['web'])) as archive:
             for name,wanted in {'index.html':self.art['indexSha'],**p['staticFiles']}.items():
                 need(hashlib.sha256(archive.extractfile(name).read()).hexdigest()==wanted,'Approved frontend asset differs')
@@ -162,11 +174,15 @@ class Release:
     def node(self,node,action):
         self.safe()
         params=dict(NODE=node,NODE_ADDRESS=self.nodes[node]['privateIp'],CANDIDATE=self.commit,OWNER=self.owner or '0'*40,
-                    ACTION=action,ART=self.art,PIN=self.pins[node])
+                    ACTION=action,ART=self.art,PIN=self.pins[node],WORKER_ROLLOUT=self.worker_rollout,
+                    CAPACITY=self.plan.get('lyricsCapacity',{}),BYTEPLUS_CIPHER=self.plan.get('encryptedBytePlus',{}).get(node,''),
+                    PRIMARY_WATERMARK=getattr(self,'primary_watermark',''),
+                    PRIMARY_DRAIN=getattr(self,'primary_drain',{}),INTAKE_CLOSED_AT=getattr(self,'intake_closed_at',0))
         source='\n'.join(k+'='+repr(v) for k,v in params.items())+'\n'
         source+='import re\n'+checked(self.plan['siteProgram']).read_text()+'\n'+checked(self.plan['nodeProgram']).read_text()
         try:
-            receipt=self.run_node(node,source,250 if action in ('api','rollback','prepare') else 110)
+            receipt=self.run_node(node,source,600 if action in ('prepare_worker','drain_watermark','drain_worker','worker','rollback_worker')
+                                  else 250 if action in ('api','rollback','prepare') else 110)
         except (RuntimeError,subprocess.TimeoutExpired) as failure:
             raw=str(failure)
             unconfirmed=isinstance(failure,subprocess.TimeoutExpired) or raw.startswith(('No signed-transport receipt','Command failed: workbench')) or raw.endswith(' operation failed')
@@ -340,12 +356,23 @@ print(json.dumps({'verified':target.exists()}))
         need(self.position()==(100,100),'Rollback did not recover the full healthy ALB baseline')
         self.note('rollback-and-health-confirmed',[100,100])
 
+    def drain_watermark(self):
+        receipt=self.node('A','drain_watermark')
+        value=receipt.get('primaryGtid','')
+        need(isinstance(value,str) and re.fullmatch(r'[0-9a-fA-F:,-]{36,16000}',value),
+             'Primary drain watermark unavailable')
+        self.primary_watermark=value
+        self.primary_drain=receipt
+        return receipt
+
     def publish(self):
         self.preview()
         with self.mutex.window(self.repo,self.commit,'same-schema-us-ab-v89') as token:
             self.owner=token
             self.note('lock acquired',{})
             attempted=[]
+            held=[]
+            self.worker_attempted=False
             try:
                 self.safe()
                 need(self.position()==(100,100),'ALB changed while acquiring lock')
@@ -355,6 +382,18 @@ print(json.dumps({'verified':target.exists()}))
                     self.upload(node,initialized['stage'])
                     self.note('runtime snapshot '+node,self.node(node,'prepare'))
                 self.policy()
+                if self.worker_rollout:
+                    self.note('worker snapshot',self.node('B','prepare_worker'))
+                    for node in self.nodes:
+                        # Record before mutation, including failures after a committed hold.
+                        held.append(node)
+                        self.note('hold paid intake '+node,self.node(node,'hold_intake'))
+                    self.intake_closed_at=time.time()
+                    self.note('primary drain watermark',self.drain_watermark())
+                    self.note('worker drained',self.node('B','drain_worker'))
+                    self.worker_attempted=True
+                    self.note('worker candidate',self.node('B','worker'))
+                    self.note('worker candidate verified',self.node('B','prove_worker'))
                 self.route('drain','A',(0,100))
                 attempted.append('A')
                 self.note('API A',self.node('A','api'))
@@ -368,13 +407,32 @@ print(json.dumps({'verified':target.exists()}))
                 self.note('physical A/B candidate',{node:self.node(node,'prove') for node in self.nodes})
                 self.policy()
                 self.public()
+                if self.worker_rollout:
+                    self.note('worker final proof',self.node('B','prove_worker'))
+                    for node in held:
+                        self.note('resume paid intake '+node,self.node(node,'resume_intake'))
+                    held=[]
                 self.note('candidate-live',list(self.position()))
             except Exception as problem:
                 self.note('release interrupted',dict(kind=type(problem).__name__,safeSummary=str(problem)[:180]))
                 # If a remote call timed out, the lock remains until the remote job is reconciled.
                 if isinstance(problem,(subprocess.TimeoutExpired,UncertainOperation)):
                     raise
+                # If resume partially succeeded, restore the hold before any rollback.
+                if self.worker_rollout and self.worker_attempted:
+                    for node in self.nodes:
+                        if node not in held:held.append(node)
+                        self.node(node,'hold_intake')
+                    self.intake_closed_at=time.time()
+                if self.worker_rollout and self.worker_attempted:
+                    self.note('rollback drain watermark',self.drain_watermark())
+                    self.note('worker rollback drain',self.node('B','drain_worker'))
+                    self.note('worker rollback',self.node('B','rollback_worker'))
+                    self.note('worker baseline verified',self.node('B','prove_worker'))
+                # API baseline checks also inspect the worker; restore it first.
                 self.recover(attempted)
+                for node in held:
+                    self.note('resume baseline intake '+node,self.node(node,'resume_intake'))
                 self.note('release reverted',type(problem).__name__)
                 return False
         self.owner=None
