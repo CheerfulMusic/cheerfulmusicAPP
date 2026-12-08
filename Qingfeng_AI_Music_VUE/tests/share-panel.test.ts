@@ -102,6 +102,45 @@ beforeEach(() => {
 })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 describe('share panel state and poster lifecycle', () => {
+  it.each(['iPhone MicroMessenger/8.0', 'Android Chrome/130.0 MicroMessenger/8.0'])(
+    'opens the HTTPS share entries on the first tap in %s', async userAgent => {
+      vi.stubGlobal('navigator', { userAgent })
+      mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+      mount(); await flush()
+
+      const songUrl = new URL('/s/' + shortCode, location.origin).href
+      const whatsapp = new URL(channel('whatsapp').href)
+      const telegram = new URL(channel('telegram').href)
+      expect(whatsapp.origin + whatsapp.pathname).toBe('https://wa.me/')
+      expect(whatsapp.searchParams.get('text')).toBe(songUrl + '?card=whatsapp')
+      expect(telegram.origin + telegram.pathname).toBe('https://t.me/share/url')
+      expect(telegram.searchParams.get('url')).toBe(songUrl)
+      expect(telegram.searchParams.get('text')).toContain('我的歌 · 公开艺名')
+      for (const name of ['whatsapp', 'telegram']) {
+        expect(channel(name).target).toBe('_blank')
+        expect(clickChannel(name)).toBe(true)
+        await nextTick()
+        expect(document.body.textContent).not.toContain('应用未打开？')
+      }
+    },
+  )
+
+  it('uses app links and keeps the HTTPS fallback available in iPhone Safari', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'iPhone Version/18.7 Safari/604.1' })
+    mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
+    mount(); await flush()
+
+    expect(channel('whatsapp').href).toMatch(/^whatsapp:\/\/send\?text=/)
+    expect(channel('telegram').href).toMatch(/^tg:\/\/msg_url\?url=/)
+    for (const [name, origin] of [['whatsapp', 'https://wa.me'], ['telegram', 'https://t.me']]) {
+      expect(clickChannel(name)).toBe(true)
+      await nextTick()
+      const fallback = document.querySelector<HTMLAnchorElement>(`.international-story-guide a[href^="${origin}"]`)
+      expect(fallback?.textContent).toContain('应用未打开？')
+      expect(fallback?.target).toBe('_blank')
+    }
+  })
+
   it('prepares the first version automatically and keeps other versions private until enabled', async () => {
     mocks.get.mockResolvedValueOnce(privateState).mockResolvedValueOnce(active())
     const props = mount(); await flush()
