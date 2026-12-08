@@ -63,6 +63,12 @@ public final class AiTextQuota implements AiModelUsage.Gate {
         return Objects.requireNonNull(db.queryForObject("SELECT CURRENT_TIMESTAMP(6)", Timestamp.class)).toInstant();
     }
 
+    boolean providerEnforcedTpm(String provider, URI endpoint) {
+        return "openai".equals(provider)
+            && URI.create("https://api.openai.com/v1/responses").equals(endpoint)
+            && environment.getProperty("qingfeng.ai.capacity.text.openai.provider-enforced-tpm",Boolean.class,false);
+    }
+
     Limits limits(String provider, URI endpoint) {
         String host = Objects.requireNonNull(endpoint.getHost()).toLowerCase(Locale.ROOT).replace('.', '-');
         if (!"byteplus".equals(provider)) {

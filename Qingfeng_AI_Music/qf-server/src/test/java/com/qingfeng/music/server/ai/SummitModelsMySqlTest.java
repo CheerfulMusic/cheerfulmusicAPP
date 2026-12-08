@@ -192,6 +192,36 @@ class SummitModelsMySqlTest {
             java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));
     }
 
+    @Test void openAiDailySpendAndRateBudgetsSettleIndependently() {
+        for (int input : new int[]{20,25}) {
+            String accounts=id(), scope=accounts+"openai";
+            var node=node(accounts,500,500);
+            var job=leased();
+            var session=node.open(job);
+            var call=session.reserveCall(0,"a".repeat(64),40,20);
+            assertEquals(40,sum("SELECT reserved_tokens FROM summit_lyric_call WHERE attempt_key=?",call.key()));
+            session.saveReceipt(0,call,"{\"usage\":{\"input_tokens\":"+input+",\"total_tokens\":30}}","receipt");
+            node.guarded(job,()->node.closeHold(job));
+            assertEquals(30,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+            for(String kind:new String[]{"MINUTE","DRAFT","SEC","DSEC"})
+                assertEquals(Math.max(20,input),sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind=?",scope,kind));
+        }
+    }
+
+    @Test void provenUnsentDraftReleasesBothRateWindowsWithoutReleasingOtherDailyHolds() {
+        String accounts=id(),scope=accounts+"openai";
+        var node=node(accounts,500,500);
+        var job=leased();
+        var session=node.open(job);
+        var call=session.reserveCall(0,"a".repeat(64),40,20);
+        session.rejected(call,"",0,null);
+        assertEquals(60,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+        for(String kind:new String[]{"MINUTE","DRAFT","SEC","DSEC"})
+            assertEquals(0,sum("SELECT SUM(tokens) FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind=?",scope,kind));
+        node.guarded(job,()->node.closeHold(job));
+        assertEquals(0,sum("SELECT tokens FROM ai_capacity_model_usage WHERE account_scope=? AND period_kind='DAY'",scope));
+    }
+
     @Test void savedDraftReplaysAfterLeaseTransferAndOldWorkerCannotWrite() {
         String accounts=id(), draftHash="a".repeat(64), reviewHash="b".repeat(64);
         var a=node(accounts,500,500);

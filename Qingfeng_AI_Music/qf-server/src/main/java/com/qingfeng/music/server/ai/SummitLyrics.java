@@ -46,7 +46,12 @@ public final class SummitLyrics {
     }
     private record Hold(String provider,String model,String scope,Timestamp day,long tokens,int requests) {}
     private record Attempt(String state,String hash,String body,String receipt) {}
-    record Dispatch(String key,ReplyCache cache,Timestamp day,Timestamp minute,Timestamp second,long estimate,String scope) {}
+    record Dispatch(String key,ReplyCache cache,Timestamp day,Timestamp minute,Timestamp second,long estimate,String scope,
+                    long rateEstimate,boolean draft,boolean openAiRate) {
+        Dispatch(String key,ReplyCache cache,Timestamp day,Timestamp minute,Timestamp second,long estimate,String scope) {
+            this(key,cache,day,minute,second,estimate,scope,estimate,false,false);
+        }
+    }
     record ReplyCache(String body,String receipt) {}
     private record Budget(long requestDeadline, long providerDeadline) {
         Duration remainingRequest() { return remaining(requestDeadline); }
@@ -288,7 +293,15 @@ public final class SummitLyrics {
             try {
                 String hash=hashRequest(json);
                 long estimate=AiModelUsage.estimate(request);
-                dispatch=reserveCall(phase,hash,estimate);
+                long rateEstimate="openai".equals(route.name()) ? AiModelUsage.rateEstimate(request) : estimate;
+                if (quota.providerEnforcedTpm(route.name(),endpoint)) {
+                    long outputCap=json.path("max_output_tokens").asLong(-1);
+                    if (outputCap<1) throw new DomainException("LYRICS_PROVIDER_REJECTED","歌词服务暂不可用，请稍后重试。");
+                    // The official provider enforces unknown input TPM. Its confirmed 429 moves
+                    // overflow to the backup; successful input receipts can only increase debt.
+                    rateEstimate=outputCap;
+                }
+                dispatch=reserveCall(phase,hash,estimate,rateEstimate);
             } catch (DomainException limited) {
                 boolean clockExpired=PRIMARY_BUDGET_EXPIRED.equals(limited.code());
                 if (clockExpired || "AI_PROVIDER_RATE_LIMITED".equals(limited.code())) {
@@ -367,6 +380,9 @@ public final class SummitLyrics {
         Dispatch reserveCall(int phase,String hash,long estimate) {
             return tx.execute(status->begin(phase,hash,estimate));
         }
+        Dispatch reserveCall(int phase,String hash,long estimate,long rateEstimate) {
+            return tx.execute(status->begin(phase,hash,estimate,rateEstimate,"openai".equals(route.name())));
+        }
         void saveReceipt(int phase,Dispatch dispatch,String body,String receiptId) {
             long actual=reported(body);
             recordProviderOutcome(()->{
@@ -378,8 +394,13 @@ public final class SummitLyrics {
                     if (actual>=0) {
                         long delta=actual-dispatch.estimate();
                         quota.adjust(dispatch.scope(),"DAY",dispatch.day(),delta);
-                        if (delta>0) {
-                            quota.adjustMinute(dispatch.scope(),dispatch.minute(),dispatch.second(),delta,phase==0,true);
+                        // OpenAI bills total tokens but rate-limits the input/output-cap estimate.
+                        // Never refund that rolling estimate from a shorter billed completion.
+                        long rateDelta=dispatch.openAiRate()
+                            ? Math.max(0,JSON.readTree(body).path("usage").path("input_tokens").asLong(-1)-dispatch.rateEstimate())
+                            : Math.max(0,delta);
+                        if (rateDelta>0) {
+                            quota.adjustMinute(dispatch.scope(),dispatch.minute(),dispatch.second(),rateDelta,phase==0,true);
                         }
                     }
                     return null;
@@ -421,6 +442,9 @@ public final class SummitLyrics {
             throw signal(Reason.UNKNOWN,0);
         }
         private Dispatch begin(int phase,String hash,long estimate) {
+            return begin(phase,hash,estimate,estimate,false);
+        }
+        private Dispatch begin(int phase,String hash,long estimate,long rateEstimate,boolean openAiRate) {
             fence(job);
             Hold plan=activeHold();
             Attempt last=db.query("""
@@ -457,7 +481,7 @@ public final class SummitLyrics {
             long held=Math.min(estimate,Math.max(0,plan.tokens()-(phase==0?route.reviewTokens():0)));
             int reserved=plan.requests()>(phase==0?1:0)?1:0;
             if (held<estimate || reserved==0) quota.holdDay(limits,day,estimate-held,1-reserved);
-            Timestamp second=quota.takeLyricMinute(limits,minute,estimate,phase);
+            Timestamp second=quota.takeLyricMinute(limits,minute,rateEstimate,phase);
             db.update("UPDATE summit_lyric_run SET held_tokens=held_tokens-?,held_requests=held_requests-?,updated_at=CURRENT_TIMESTAMP(6) WHERE job_id=?",
                 held,reserved,job.id());
             String key=UUID.randomUUID().toString();
@@ -465,7 +489,7 @@ public final class SummitLyrics {
                 INSERT INTO summit_lyric_call(job_id,step_no,attempt,provider,model_name,attempt_key,state,input_hash,reserved_tokens,sent_at)
                 VALUES(?,?,?,?,?,?,'SENDING',?,?,CURRENT_TIMESTAMP(6))
                 """,job.id(),phase,attempt,route.name(),route.model(),key,hash,estimate);
-            return new Dispatch(key,null,day,minute,second,estimate,plan.scope());
+            return new Dispatch(key,null,day,minute,second,estimate,plan.scope(),rateEstimate,phase==0,openAiRate);
         }
         void rejected(Dispatch dispatch,String id,int code,Duration cooldown) {
             rejected(dispatch,id,code,cooldown,false);
@@ -480,7 +504,7 @@ public final class SummitLyrics {
                 if (changed!=1) throw signal(Reason.STALE,0);
                 if (code==0) {
                     quota.releaseHold(dispatch.scope(),dispatch.day(),dispatch.estimate(),1);
-                    quota.adjustMinute(dispatch.scope(),dispatch.minute(),dispatch.second(),-dispatch.estimate(),false,false);
+                    quota.adjustMinute(dispatch.scope(),dispatch.minute(),dispatch.second(),-dispatch.rateEstimate(),dispatch.draft(),false);
                 }
                 if (cooldown!=null) {
                     long seconds=Math.min(30L*86400,Math.max(1,cooldown.toSeconds()+ (cooldown.getNano()==0?0:1)));

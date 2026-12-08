@@ -45,16 +45,19 @@ class LyricsUnknownOutcomeTest {
         String[] codes={"LYRICS_PROVIDER_TIMEOUT","LYRICS_PROVIDER_NETWORK_ERROR",
             "LYRICS_REQUEST_INTERRUPTED","LYRICS_PROVIDER_EXECUTION_UNKNOWN"};
         for(int i=0;i<failures.length;i++) {
-            var outer=mock(SummitLyrics.class,CALLS_REAL_METHODS);
             var job=new Job("job",Lane.LYRICS,"work","request","owner","hash",null,
                 State.RUNNING,Stage.POLL,null,"lease",Instant.now().plusSeconds(120));
             var endpoint=URI.create("https://api.openai.com/v1/responses");
             var route=new SummitLyrics.Route("openai","gpt-6.1-sol",endpoint,mock(LyricsWriter.class),48000,20000);
+            var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+            var manager=mock(org.springframework.transaction.PlatformTransactionManager.class);
+            var quota=new AiTextQuota(jdbc,new org.springframework.transaction.support.TransactionTemplate(manager),new org.springframework.mock.env.MockEnvironment());
+            var outer=new SummitLyrics(jdbc,manager,quota,route,null,0,3,true);
             var session=spy(outer.new Session(job,route,null));
             var dispatch=new SummitLyrics.Dispatch("attempt",null,null,null,null,100,"scope");
             var cached=new SummitLyrics.Dispatch(null,new SummitLyrics.ReplyCache("saved draft","draft-receipt"),
                 null,null,null,0,"scope");
-            doReturn(cached,dispatch).when(session).reserveCall(anyInt(),anyString(),anyLong());
+            doReturn(cached,dispatch).when(session).reserveCall(anyInt(),anyString(),anyLong(),anyLong());
             var replay=session.exchange(endpoint,"{\"model\":\"gpt-6.1-sol\",\"max_output_tokens\":8000}",
                 ()->{ throw new AssertionError("Saved draft must never be sent again"); });
             assertEquals("saved draft",replay.body());
@@ -73,7 +76,7 @@ class LyricsUnknownOutcomeTest {
                 assertFalse(result.getMessage().contains("private"));
                 assertEquals(1,sends.get());
                 assertEquals(failure instanceof InterruptedException,Thread.currentThread().isInterrupted());
-                verify(session,times(2)).reserveCall(anyInt(),anyString(),anyLong());
+                verify(session,times(2)).reserveCall(anyInt(),anyString(),anyLong(),anyLong());
                 verify(session,never()).saveReceipt(anyInt(),any(),anyString(),anyString());
             } finally { Thread.interrupted(); }
         }

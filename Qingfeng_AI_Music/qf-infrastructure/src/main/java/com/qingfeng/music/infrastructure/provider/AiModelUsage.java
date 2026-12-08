@@ -56,6 +56,13 @@ public final class AiModelUsage implements AutoCloseable {
         return Math.addExact(estimatedInput, output);
     }
 
+    /** OpenAI rate admission is distinct from the conservative daily spend reservation. */
+    public static long rateEstimate(String body) {
+        JsonNode request = JSON.readTree(body);
+        long output = request.path("max_tokens").asLong(request.path("max_output_tokens").asLong(4000));
+        return Math.max(withoutEncodedImages(request), output);
+    }
+
     private static long withoutEncodedImages(JsonNode value) {
         if (value.isString()) {
             String text = value.asText();
