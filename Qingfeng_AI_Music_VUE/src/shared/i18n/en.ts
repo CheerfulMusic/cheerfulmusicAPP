@@ -2455,6 +2455,8 @@ export const english: Record<string, string> = {
   '密码不符合要求，请使用至少8位字符并包含字母和数字。': 'Use at least 8 characters, including letters and numbers.',
   '该账号已有登录记录，请使用原有方式登录。': 'This account already exists. Please use your original sign-in method.',
   '操作过于频繁，请稍后重试。': 'Too many attempts. Please try again later.',
+  '登录请求较多，正在排队，请稍候。': 'Sign-in is busy. Your request is waiting.',
+  '登录请求较多，请稍后重试。': 'Sign-in is busy. Please try again shortly.',
   '请检查邮箱、手机号及填写的信息。': 'Please check your email, phone number and the details you entered.',
   '当前登录方式暂不可用，请稍后重试。': 'This sign-in method is temporarily unavailable. Please try again later.',
   '该地区短信暂未开通，请使用邮箱登录。': 'SMS is not available in this region yet. Please sign in with email.',

@@ -10,9 +10,17 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -22,16 +30,36 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
         .followRedirects(HttpClient.Redirect.NEVER).build();
     private static final int PAGE_SIZE = 20;
+    private static final int EMAIL_BATCH_LIMIT = 8;
+    // Keep even a full batch below 6 KiB after percent-encoding and adding query fields.
+    private static final int EMAIL_BATCH_ENCODED_VALUE_LIMIT = 700;
+    private static final long EMAIL_BATCH_WINDOW_MS = 125;
+    private static final long EMAIL_BATCH_WAIT_MS = 8_000;
+    private static final LogtoAccountRouter.Lookup UNKNOWN = LogtoAccountRouter.Lookup.unknown();
+    private static final LogtoAccountRouter.Lookup BUSY = LogtoAccountRouter.Lookup.busy();
     private final URI endpoint;
     private final String resource;
     private final String credentials;
     private final RedisCloudDirectoryBudget budget;
+    private final EmailBatch[] emailBatches;
     private final ObjectMapper json = new ObjectMapper();
     private String token;
     private Instant refreshAt = Instant.EPOCH;
     private Instant unavailableUntil = Instant.EPOCH;
 
-    public record CloudPolicy(StringRedisTemplate redis,SharedLoginState encryption,int requestsPerSecond,int burst,int maxWaitMillis) {}
+    public record CloudPolicy(StringRedisTemplate redis,SharedLoginState encryption,int requestsPerSecond,int burst,int maxWaitMillis,
+                              boolean batchEmailLookups) {
+        public CloudPolicy(StringRedisTemplate redis,SharedLoginState encryption,int requestsPerSecond,int burst,int maxWaitMillis) {
+            this(redis,encryption,requestsPerSecond,burst,maxWaitMillis,false);
+        }
+    }
+
+    private static final class EmailBatch {
+        final Set<LogtoAccountRouter.Locator> contacts = new LinkedHashSet<>();
+        final CompletableFuture<Map<LogtoAccountRouter.Locator,LogtoAccountRouter.Lookup>> result = new CompletableFuture<>();
+    }
+
+    private record DirectoryPage(JsonNode rows,LogtoAccountRouter.Lookup failure) {}
 
     record AccessToken(String value,long cacheSeconds) {
         @Override public String toString(){return "Cloud Management token";}
@@ -70,16 +98,25 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
         this.credentials = Base64.getEncoder().encodeToString((clientId+":"+secret).getBytes(StandardCharsets.UTF_8));
         this.budget=policy==null?null:new RedisCloudDirectoryBudget(endpoint.getHost(),credentials,policy.redis(),
             policy.encryption(),policy.requestsPerSecond(),policy.burst(),policy.maxWaitMillis());
+        this.emailBatches=policy!=null&&policy.batchEmailLookups()?new EmailBatch[2]:null;
     }
 
     @Override
     public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator key) {
-        String field = key.channel().equals("phone") ? "primaryPhone" : "primaryEmail";
-        String value = key.channel().equals("phone") ? key.value().substring(1) : key.value();
-        return users("search."+field+"="+encode(value)+"&mode."+field+"=exact&isCaseSensitive=false",row->{
+        return lookup(key,false);
+    }
+
+    @Override
+    public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator key,boolean startingCode) {
+        boolean phone=key.channel().equals("phone");
+        String field=phone?"primaryPhone":"primaryEmail";
+        String value=encode(phone?key.value().substring(1):key.value());
+        if(emailBatches!=null&&"email".equals(key.channel())&&value.length()<=EMAIL_BATCH_ENCODED_VALUE_LIMIT)
+            return lookupEmailBatch(key,startingCode);
+        return users("search."+field+"="+value+"&mode."+field+"=exact&isCaseSensitive=false",row->{
             var contact=row.path(field);
             return contact.isString()&&LogtoAccountRouter.Locator.of(key.channel(),contact.asText()).equals(key);
-        });
+        },startingCode);
     }
 
     @Override public LogtoAccountRouter.Lookup google(String subject) {
@@ -87,15 +124,97 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
             row->{
                 var id=row.path("identities").path("google").path("userId");
                 return id.isString()&&subject.equals(id.asText());
-            });
+            },false);
     }
 
-    private LogtoAccountRouter.Lookup users(String filter,Predicate<JsonNode> matchesIdentity) {
-        if(budget!=null&&!budget.tryEnter())return LogtoAccountRouter.Lookup.unknown();
+    private LogtoAccountRouter.Lookup lookupEmailBatch(LogtoAccountRouter.Locator key,boolean startingCode) {
+        // Code delivery and post-verification confirmation each get a fresh directory read.
+        int lane=startingCode?0:1;
+        EmailBatch batch;
+        boolean leading;
+        synchronized(emailBatches) {
+            batch=emailBatches[lane];
+            leading=batch==null || batch.contacts.size()>=EMAIL_BATCH_LIMIT;
+            if(leading) {
+                batch=new EmailBatch();
+                emailBatches[lane]=batch;
+            }
+            batch.contacts.add(key);
+        }
+        if(leading) dispatchEmailBatch(batch,lane,startingCode);
+        try {
+            return batch.result.get(EMAIL_BATCH_WAIT_MS,TimeUnit.MILLISECONDS).getOrDefault(key,UNKNOWN);
+        } catch(InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return UNKNOWN;
+        } catch(ExecutionException | TimeoutException error) {
+            return UNKNOWN;
+        }
+    }
+
+    private void dispatchEmailBatch(EmailBatch batch,int lane,boolean startingCode) {
+        try {
+            Thread.sleep(EMAIL_BATCH_WINDOW_MS);
+            detachEmailBatch(batch,lane);
+            batch.result.complete(readEmailBatch(batch.contacts,startingCode));
+        } catch(InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } finally {
+            detachEmailBatch(batch,lane);
+            batch.result.complete(Map.of());
+        }
+    }
+
+    private void detachEmailBatch(EmailBatch batch,int lane) {
+        synchronized(emailBatches) {
+            if(emailBatches[lane]==batch)emailBatches[lane]=null;
+        }
+    }
+
+    private Map<LogtoAccountRouter.Locator,LogtoAccountRouter.Lookup> readEmailBatch(
+            Set<LogtoAccountRouter.Locator> contacts,boolean startingCode) {
+        String filter=contacts.stream().map(key->"search.primaryEmail="+encode(key.value()))
+            .collect(Collectors.joining("&"))+"&mode.primaryEmail=exact&joint=or&isCaseSensitive=false";
+        var page=readUsers(filter,startingCode);
+        var results=new HashMap<LogtoAccountRouter.Locator,LogtoAccountRouter.Lookup>();
+        if(page.failure()!=null) {
+            contacts.forEach(key->results.put(key,page.failure()));
+            return results;
+        }
+        var matches=new HashMap<LogtoAccountRouter.Locator,Set<String>>();
+        contacts.forEach(key->matches.put(key,new HashSet<>()));
+        for(var row:page.rows()) {
+            var email=row.path("primaryEmail");
+            if(!email.isString()||email.asText().isBlank())return Map.of();
+            var candidates=matches.get(LogtoAccountRouter.Locator.of("email",email.asText()));
+            if(candidates==null)return Map.of();
+            candidates.add(row.path("id").asText());
+        }
+        matches.forEach((key,subjects)->results.put(key,LogtoAccountRouter.Lookup.complete(subjects)));
+        return results;
+    }
+
+    private LogtoAccountRouter.Lookup users(String filter,Predicate<JsonNode> matchesIdentity,boolean startingCode) {
+        var page=readUsers(filter,startingCode);
+        if(page.failure()!=null)return page.failure();
+        var matches=new HashSet<String>();
+        try {
+            for(var row:page.rows()) {
+                if(!matchesIdentity.test(row))return UNKNOWN;
+                matches.add(row.path("id").asText());
+            }
+            return LogtoAccountRouter.Lookup.complete(matches);
+        } catch(RuntimeException invalidRow) {
+            return UNKNOWN;
+        }
+    }
+
+    private DirectoryPage readUsers(String filter,boolean startingCode) {
+        if(budget!=null&&!budget.tryEnter())return new DirectoryPage(null,BUSY);
         try {
             long deadline=budget==null?0:budget.deadline();
             var cached=budget==null?null:budget.token(deadline,this::fetchToken);
-            if(budget!=null)budget.reserve(deadline);
+            if(budget!=null)budget.reserve(deadline,startingCode);
             URI uri = endpoint.resolve("/api/users?page=1&page_size="+PAGE_SIZE+"&"+filter);
             var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(3))
                 .header("Authorization","Bearer "+(cached==null?accessToken():cached.value())).header("Accept","application/json").GET().build();
@@ -105,26 +224,28 @@ public final class LogtoDirectory implements LogtoAccountRouter.Directory {
                     if(cached==null)invalidate();else budget.invalidate(cached);
                 }
                 pauseOnError(response);
-                return LogtoAccountRouter.Lookup.unknown();
+                return new DirectoryPage(null,UNKNOWN);
             }
-            int total = response.headers().firstValue("Total-Number").filter(count -> count.matches("[0-9]{1,9}"))
-                .map(Integer::parseInt).orElse(-1);
-            JsonNode rows = json.readTree(response.body());
-            if (total < 0 || total > PAGE_SIZE || rows == null || !rows.isArray() || rows.size() != total)
-                return LogtoAccountRouter.Lookup.unknown();
-            var matches = new HashSet<String>();
-            for (var row : rows) {
-                String id = row.path("id").asText("");
-                if (!row.isObject() || !row.path("id").isString() || id.isBlank() || id.length() > 128
-                    || !matchesIdentity.test(row)
-                    || !matches.add(id)) return LogtoAccountRouter.Lookup.unknown();
+            var totals=response.headers().allValues("Total-Number");
+            int total=totals.size()==1&&totals.get(0).matches("[0-9]{1,9}")?Integer.parseInt(totals.get(0)):-1;
+            boolean capped=response.headers().allValues("Total-Number-Is-Capped").stream().anyMatch(value->!"false".equalsIgnoreCase(value));
+            JsonNode rows=json.readTree(response.body());
+            if(capped || total < 0 || total > PAGE_SIZE || rows == null || !rows.isArray() || rows.size() != total)
+                return new DirectoryPage(null,UNKNOWN);
+            var subjects=new HashSet<String>();
+            for(var row:rows) {
+                String id=row.path("id").asText("");
+                if(!row.isObject() || !row.path("id").isString() || id.isBlank() || id.length()>128 || !subjects.add(id))
+                    return new DirectoryPage(null,UNKNOWN);
             }
-            return LogtoAccountRouter.Lookup.complete(matches);
-        } catch (InterruptedException error) {
+            return new DirectoryPage(rows,null);
+        } catch(RedisCloudDirectoryBudget.CapacityExceeded error) {
+            return new DirectoryPage(null,BUSY);
+        } catch(InterruptedException error) {
             Thread.currentThread().interrupt();
-            return LogtoAccountRouter.Lookup.unknown();
-        } catch (IOException | RuntimeException error) {
-            return LogtoAccountRouter.Lookup.unknown();
+            return new DirectoryPage(null,UNKNOWN);
+        } catch(IOException | RuntimeException error) {
+            return new DirectoryPage(null,UNKNOWN);
         } finally {
             if(budget!=null)budget.leave();
         }
