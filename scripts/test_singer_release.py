@@ -18,6 +18,109 @@ singer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(singer)
 
 
+class IndependentReleaseTest(unittest.TestCase):
+    @staticmethod
+    def git(repo, *args):
+        return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.repo = root / 'operator'
+        self.repo.mkdir()
+        self.git(root, 'init', '--bare', '--quiet', 'remote.git')
+        self.git(self.repo, 'init', '--quiet', '--initial-branch=main')
+        self.git(self.repo, 'config', 'user.name', 'Release reference fixture')
+        self.git(self.repo, 'config', 'user.email', 'release-reference@example.test')
+        self.git(self.repo, 'remote', 'add', 'origin', str(root / 'remote.git'))
+        scripts = self.repo / 'scripts'
+        scripts.mkdir()
+        for file in singer.OPERATOR_FILES:
+            (scripts / file).write_bytes(Path(singer.__file__).with_name(file).read_bytes())
+        # The tested artifact has an older coordinator. Publish the reviewed tool in a later commit.
+        (scripts / 'singer-release.py').write_text('# previous release coordinator\n')
+        self.git(self.repo, 'add', 'scripts')
+        self.git(self.repo, 'commit', '--quiet', '-m', 'Integrated application')
+        self.candidate = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.tag = 'singer-production-' + self.candidate
+        self.ref = 'refs/tags/' + self.tag
+        self.git(self.repo, 'tag', self.tag, self.candidate)
+        (scripts / 'singer-release.py').write_bytes(Path(singer.__file__).read_bytes())
+        self.git(self.repo, 'add', 'scripts')
+        self.git(self.repo, 'commit', '--quiet', '-m', 'Reviewed coordinator')
+        self.operator = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.git(self.repo, 'push', '--quiet', 'origin', 'main', self.ref)
+        self.plan = dict(candidateRef=self.ref, operatorCommit=self.operator,
+                         productionCommit=self.candidate, releaseMode='strict')
+
+    def test_normal_release_still_requires_current_main_and_its_own_tools(self):
+        self.assertEqual(singer.verify_operator(self.repo, self.operator, {}, 'prestage'), singer.MAIN_RELEASE_REF)
+        with self.assertRaisesRegex(ValueError, 'Operator code differs'):
+            singer.verify_operator(self.repo, self.candidate, {}, 'prestage')
+
+    def test_prior_integrated_release_can_use_approved_tag_and_reviewed_operator(self):
+        self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'prestage'), self.ref)
+        with self.assertRaisesRegex(ValueError, 'Operator code differs'):
+            singer.verify_operator(self.repo, self.candidate, {**self.plan, 'operatorCommit': self.candidate}, 'prestage')
+
+    def test_independent_release_rejects_half_configured_and_arbitrary_references(self):
+        for override in ({'candidateRef': singer.MAIN_RELEASE_REF}, {'candidateRef': 'refs/heads/f9a'},
+                         {'candidateRef': self.ref+'*'}, {'candidateRef': None}, {'operatorCommit': None},
+                         {'productionCommit': None}, {'releaseMode': None}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                singer.release_identity({**self.plan, **override}, self.candidate)
+
+    def test_unpublished_operator_cannot_be_selected(self):
+        self.git(self.repo, 'commit', '--quiet', '--allow-empty', '-m', 'Not integrated')
+        untrusted = self.git(self.repo, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'integrated into origin/main'):
+            singer.verify_operator(self.repo, self.candidate, {**self.plan, 'operatorCommit': untrusted}, 'deploy')
+
+    def test_annotated_or_moved_reference_fails_even_when_commit_can_be_peeled(self):
+        self.git(self.repo, 'tag', '-f', '-a', self.tag, self.candidate, '-m', 'annotated')
+        self.git(self.repo, 'push', '--quiet', '--force', 'origin', self.ref)
+        with self.assertRaisesRegex(RuntimeError, 'reference moved'):
+            singer.verify_remote_candidate(self.repo, self.ref, self.candidate)
+        self.git(self.repo, 'tag', '-f', self.tag, self.operator)
+        self.git(self.repo, 'push', '--quiet', '--force', 'origin', self.ref)
+        with self.assertRaisesRegex(RuntimeError, 'reference moved'):
+            singer.verify_remote_candidate(self.repo, self.ref, self.candidate)
+
+    def test_window_stops_before_next_phase_and_retains_lock_if_tag_moves(self):
+        package = self.repo / 'package'
+        package.mkdir()
+        (package / 'source-commit.txt').write_text(self.candidate)
+        plan = {**self.plan, 'sourceCommit': self.candidate, 'contractSha256': 'd' * 64,
+                'topology': 'us-api-a-b-worker-b', 'approvedActions': ['prestage'], 'blockers': [],
+                'jarSha256': 'e' * 64, 'stageUploadSha256': '0' * 64, 'workbench': '/fixture/workbench',
+                'workbenchSha256': '0' * 64, 'rollback': {'A': {'api': {'previousJarSha256': 'f' * 64}}}}
+        path = self.repo / 'plan.json'
+        path.write_text(json.dumps(plan))
+        args = types.SimpleNamespace(action='prestage', package=package, repo=self.repo, plan=path,
+                                     plan_sha256=singer.digest(path), contract_sha256='d' * 64)
+        contract = {'jarSha256': plan['jarSha256'], 'migrationContract': {}}
+        previous = {'sourceCommit': self.candidate, 'jarSha256': 'f' * 64}
+
+        def move_ref(action, phase, *_):
+            self.assertEqual((action, phase), ('prestage', 'baseline'))
+            self.git(self.repo, 'tag', '-f', self.tag, self.operator)
+            self.git(self.repo, 'push', '--quiet', '--force', 'origin', self.ref)
+
+        with (patch.object(singer, 'verify_contract', return_value=contract),
+              patch.object(singer, 'inspect_artifact', return_value=previous),
+              patch.object(singer, 'checked_file'), patch.object(singer, 'packets', return_value=[]),
+              patch.object(singer, 'execute_phase', side_effect=move_ref) as execute,
+              self.assertRaisesRegex(RuntimeError, 'reference moved')):
+            singer.run(args)
+        self.assertEqual(execute.call_count, 1)
+        self.assertRegex(singer.owner(self.repo), '^[0-9a-f]{40}$')
+
+    def test_tag_deletion_stops_deploy_but_retains_reviewed_rollback_path(self):
+        self.git(self.repo, 'push', '--quiet', 'origin', ':' + self.ref)
+        with self.assertRaisesRegex(RuntimeError, 'Cannot verify the approved remote release reference'):
+            singer.verify_operator(self.repo, self.candidate, self.plan, 'deploy')
+        self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'rollback'), self.ref)
+
+
 class ReleaseStepsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

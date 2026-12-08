@@ -16,6 +16,15 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 生产发布、暂停、回退和已更新的深圳定时入口共用 origin 上的 refs/heads/ops/singer-production-lock。Git 服务端比较并交换引用，窗口由唯一提交标识。不同控制机发布同一个版本也会争用同一把锁。须在上线前确认两个操作者和 Windows 任务均使用带此锁的入口、账号可创建和按持有者删除该引用，旧执行副本已停用。独立的原生运维命令仍可被有权限的人执行。限制这些命令的日常调用权限，并保留单独的应急权限。
 
+## 独立发布已验收的候选
+
+主分支继续推进时，用户可以单独批准现有候选制品的独立窗口。此路径保留候选 JAR、该制品的验收回执和回退证据。窗口计划额外固定 `candidateRef`、`operatorCommit`、`productionCommit` 和 `releaseMode`。操作者使用独立、干净的控制器工作树执行；其中 `operatorCommit` 和候选提交都必须已合入可信的远端 `main`。控制器按批准的操作者提交核对自身及协作模块的原始文件摘要，候选仍由包内源码提交和制品合同摘要校验。
+
+- 仓库管理员先启用标签规则集，保护 `singer-production-*`，限制谁可创建，并对更新、删除设置独立的保护规则。更新和删除保护不给日常发布账号绕过权限。创建标签前，从 GitHub 核验两类规则均已生效。
+- 只创建轻量标签 `refs/tags/singer-production-<候选完整 SHA>`，直接指向该候选提交。签发后的计划需绑定这个完整引用和精确的操作者提交。照常使用获批的计划摘要运行协调器。
+- 预布置和部署先核对远端标签，持有原生产锁后在每阶段前再次核对。审批过的上传钩子使用 `QF_RELEASE_REF` 做同一检查。标签异常时停止推进，保留锁及现场回执。回退使用原窗口的回退证据、操作者身份和互斥锁。
+- 默认窗口沿用 `origin/main` 精确校验。标签保护和独立窗口批准由项目发布流程确认，配置完成后再创建正式标签。
+
 ## 窗口交接
 
 交接文件包含 sourceCommit、jarSha256、contractSha256、topology（us-api-a-b-worker-b）、approvedActions 数组、blockers 数组、profile、timeoutSeconds、workbench 及其 workbenchSha256、albController 及其 albSha256。albController 使用当前 ALB 运维工具 alb-weight.py 的 status、dry-drain、drain、dry-warm、warm、dry-swap、swap、dry-restore、restore 接口。配置中的程序及其依赖放在经校验、仅发布管理员可写的目录。inspect 打印当前版本的有序阶段列表。
