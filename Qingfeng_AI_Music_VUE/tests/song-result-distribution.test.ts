@@ -17,13 +17,14 @@ const work = { id: 'work-a', title: '晚风', recipient: '', occasion: '', story
 const recording = { id: 'audio-a', workId: work.id, origin: 'GENERATED' as const,
   contentType: 'audio/mpeg', byteSize: 100, createdAt: '', finalizationRequired: true }
 
-async function result(finalized = true) {
+async function result(finalized = true, attachTo?: HTMLElement) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { name: 'work', path: '/works/:id', component: { template: '<main />' } },
     { name: 'distribution', path: '/distribution', component: { template: '<main />' } },
   ] })
   await router.push('/works/work-a')
   const view = mount(SongResult, {
+    attachTo,
     props: { work, asset: finalized ? { ...recording, finalizedTitle: work.title } : recording,
       title: work.title, renameSong: vi.fn(), canRename:true, publicationAction: '发布到广场' },
     global: { plugins: [createPinia(), router], stubs: { SyncedLyrics: true, AudioPreparation: true } },
@@ -125,4 +126,26 @@ it('still blocks a new publication until its prerequisites are ready', async () 
     action.element.click()
     expect(view.emitted('publish')).toHaveLength(1)
   } finally {view.unmount()}
+})
+
+it.each(['设为私密', '发布到广场'])('keeps the menu open through a WebKit tap on %s', async publicationAction => {
+  const { view } = await result(true, document.body)
+  try {
+    await view.setProps({ publicationAction })
+    const menu = view.get<HTMLDetailsElement>('.song-more-actions').element
+    const summary = view.get<HTMLElement>('summary').element
+    const action = view.get<HTMLButtonElement>('.song-more-panel button').element
+    menu.open = true
+    summary.focus()
+
+    // WebKit can move focus to the surrounding card before delivering the click.
+    const shouldMoveFocus = action.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    if (shouldMoveFocus) view.get<HTMLElement>('#song-result').element.focus()
+
+    expect(menu.open).toBe(true)
+    action.click()
+    expect(view.emitted('publish')).toHaveLength(1)
+    expect(menu.open).toBe(false)
+    expect(document.activeElement).toBe(summary)
+  } finally { view.unmount() }
 })

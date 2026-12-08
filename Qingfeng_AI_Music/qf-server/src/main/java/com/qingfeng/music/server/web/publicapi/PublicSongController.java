@@ -52,7 +52,7 @@ public class PublicSongController {
     private static final String X_CARD_IMAGE_QUERY = "?card=x";
     private static final String RICH_CARD_IMAGE_QUERY = "?card=rich";
     private static final Pattern TEMPLATE_SLOT = Pattern.compile("\\{\\{(\\w+)}}");
-    private static final Resource EXPIRED_TEMPLATE = new ClassPathResource("song-share-expired.html");
+    private static final Resource UNAVAILABLE_TEMPLATE = new ClassPathResource("song-share-unavailable.html");
     private final PublicSongAccess access;
     private final SharedMediaAccess media;
     private final SharedCoverAccess covers;
@@ -114,8 +114,19 @@ public class PublicSongController {
         try {
             gift = access.require(id);
         } catch (ResponseStatusException failure) {
-            if (failure.getStatusCode().value() != 404 || !access.isExpired(id)) throw failure;
-            return expiredSharePage(englishShare);
+            if (failure.getStatusCode().value() != 404) throw failure;
+            return switch (access.unavailableReason(id)) {
+                case REVOKED -> unavailableSharePage(englishShare,
+                        englishShare ? "Song sharing has been revoked" : "歌曲分享已撤销",
+                        englishShare ? "Sharing for this song has been revoked. You can't listen to it right now."
+                                : "这首歌的分享已被撤销，暂时无法试听");
+                case EXPIRED -> unavailableSharePage(englishShare,
+                        englishShare ? "This song link has expired" : "歌曲分享链接已过期",
+                        englishShare
+                                ? "Ask the person who published this song to enable public listening again. If a friend forwarded the link, ask them to pass the request along. Once public listening is enabled, refresh this page to listen."
+                                : "请联系这首歌的发布者，请对方重新启用公开试听。如果链接是朋友转发的，可以请朋友代为转告。启用后，刷新本页即可继续收听。");
+                case MISSING -> throw failure;
+            };
         }
         String languageQuery = englishShare ? "?lang=en" : "";
         String shareUrl = publicUrl + languageQuery;
@@ -198,18 +209,16 @@ public class PublicSongController {
                 .body(render(xPlayerTemplate, fields, Map.of()));
     }
 
-    private static ResponseEntity<String> expiredSharePage(boolean english) throws IOException {
+    private static ResponseEntity<String> unavailableSharePage(boolean english, String title, String guidance) throws IOException {
         var fields = Map.of(
                 "lang", english ? "en" : "zh-CN",
-                "title", english ? "This song link has expired" : "歌曲分享链接已过期",
-                "guidance", english
-                        ? "Ask the person who published this song to enable public listening again. If a friend forwarded the link, ask them to pass the request along. Once public listening is enabled, refresh this page to listen."
-                        : "请联系这首歌的发布者，请对方重新启用公开试听。如果链接是朋友转发的，可以请朋友代为转告。启用后，刷新本页即可继续收听。",
+                "title", title,
+                "guidance", guidance,
                 "refresh", english ? "Refresh page" : "刷新页面");
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
                 .cacheControl(CacheControl.noStore())
-                .body(render(EXPIRED_TEMPLATE, fields, Map.of()));
+                .body(render(UNAVAILABLE_TEMPLATE, fields, Map.of()));
     }
 
     private static String render(Resource template, Map<String, String> fields, Map<String, String> markup) throws IOException {

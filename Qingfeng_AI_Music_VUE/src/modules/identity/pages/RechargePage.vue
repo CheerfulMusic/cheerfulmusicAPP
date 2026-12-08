@@ -57,6 +57,8 @@ const approvedPayPalOrder = ref('')
 const recoveryOrders = computed(() => [...pendingStripeOrders.value, ...otherPendingOrders.value])
 let initializedOwner = '', manualMethod = false
 let refreshRun = 0
+let backgroundCheck: Promise<void> | undefined
+let checkoutWaiting = false
 const methods = computed(() => stripeMethods(stripeCatalog.value))
 const recommendation = computed(() => recommendedPayment(environment.value, methods.value, paypalAvailable.value, paypalCatalog.value))
 const paymentOptions = computed(() => [
@@ -196,7 +198,7 @@ function availabilityMessage(reason?: string) {
 }
 async function refreshMembershipBalance() {
   announceCreditsChanged()
-  if (memberPackMode.value && !loading.value) { await refresh(); return }
+  if (memberPackMode.value && !loading.value && !busy.value && !backgroundCheck) { await refreshInBackground(); return }
   try {
     const credits = await requestJson<{ enabled: boolean; balance: number }>('app/credits')
     if (credits.enabled) balance.value = credits.balance
@@ -234,14 +236,30 @@ function rememberOrder(owner: string, orderId: string, provider: 'stripe' | 'pay
     savePendingOrders(localStorage,owner,finished?ids.filter(id=>id!==orderId):[...ids,orderId],provider)
   } catch { /* Server order history remains authoritative when browser storage is unavailable. */ }
 }
-async function refresh() {
+function refreshInBackground() {
+  if (loading.value || busy.value) return Promise.resolve()
+  if (!backgroundCheck) {
+    const check = refresh(true).finally(() => { if (backgroundCheck === check) backgroundCheck = undefined })
+    backgroundCheck = check
+  }
+  return backgroundCheck
+}
+async function refresh(silent = false) {
+  if (!silent) backgroundCheck = undefined
   const run=++refreshRun
-  loading.value=true; error.value=''; blocked.value=false
-  pendingStripeOrders.value=[]; otherPendingOrders.value=[]; balance.value=null
-  musicCost.value=null; lyricsRewriteCost.value=null; descriptionRewriteCost.value=null; downloadCost.value=null
+  const previousOwner=loadedOwner.value
+  let keepVisible=silent && !!previousOwner && previousOwner===currentCreatorId()
+  function resetVisible() {
+    loading.value=true; error.value=''
+    pendingStripeOrders.value=[]; otherPendingOrders.value=[]; balance.value=null
+    musicCost.value=null; lyricsRewriteCost.value=null; descriptionRewriteCost.value=null; downloadCost.value=null
+  }
+  if (!keepVisible) resetVisible()
   try {
     await ensureCreator(); await Promise.all([refreshAccountState().catch(() => undefined), refreshLogtoState().catch(() => undefined)])
+    if(run!==refreshRun) return
     const owner = currentCreatorId()
+    if (keepVisible && (owner!==previousOwner || !signedIn.value)) { keepVisible=false; resetVisible() }
     const [p,s,b] = await Promise.allSettled([
       requestJson<PaymentCatalog>('app/paypal/catalog'),requestJson<StripeCatalog>('app/stripe/catalog'),requestJson<{enabled:boolean;balance:number;musicCost:number;lyricsCost?:number;rewriteCost?:number;downloadCost?:number;perAudioDownload?:boolean}>('app/credits')
     ])
@@ -250,10 +268,12 @@ async function refresh() {
     if (loadedOwner.value!==owner) sdk.value=null
     loadedOwner.value=owner!
     quoteReadFailed.value={paypal:p.status==='rejected',stripe:s.status==='rejected'}
-    paypalQuote.value=p.status==='fulfilled'?p.value:undefined
-    paypalAvailable.value=p.status==='fulfilled'&&p.value.enabled
-    paypalCatalog.value=p.status==='fulfilled'?p.value.packages.filter(pack=>pack.currency==='USD'):[]
-    stripeCatalog.value=s.status==='fulfilled'?s.value:{enabled:false,packages:[]}
+    if (p.status==='fulfilled' || !keepVisible) {
+      paypalQuote.value=p.status==='fulfilled'?p.value:undefined
+      paypalAvailable.value=p.status==='fulfilled'&&p.value.enabled
+      paypalCatalog.value=p.status==='fulfilled'?p.value.packages.filter(pack=>pack.currency==='USD'):[]
+    }
+    if (s.status==='fulfilled' || !keepVisible) stripeCatalog.value=s.status==='fulfilled'?s.value:{enabled:false,packages:[]}
     quoteNow.value=Date.now()
     applyInitialSelection(owner!)
     if(!paypalAvailable.value && paymentChoice.value==='paypal' && !manualMethod) {
@@ -261,13 +281,14 @@ async function refresh() {
       if(first)selectPayment(first.id, false)
     }
     updateSelectedTier()
+    let confirmedBalance = keepVisible ? balance.value : null
     if(b.status==='fulfilled') {
       musicCost.value=validCost(b.value.musicCost)
       lyricsRewriteCost.value=validCost(b.value.lyricsCost)
       descriptionRewriteCost.value=validCost(b.value.rewriteCost)
       downloadCost.value=validCost(b.value.downloadCost)
       perAudioDownload.value=b.value.perAudioDownload === true
-      if(b.value.enabled) balance.value=b.value.balance
+      confirmedBalance=b.value.enabled?b.value.balance:null
     }
     let returned: Omit<Order, 'provider'> | undefined
     if (wechatReturnOwner && wechatReturnOwner !== owner) {
@@ -300,7 +321,7 @@ async function refresh() {
         wechatReturnNotice.value = en.value ? 'Could not verify this WeChat payment. Check the original order.' : '暂时无法核对微信付款，请查看原订单。'
       }
     }
-    if(signedIn.value && (returned||memberPackMode.value||paypalAvailable.value||methods.value.some(method => method.enabled))) {
+    if(signedIn.value && (returned||memberPackMode.value||paypalAvailable.value||methods.value.some(method => method.enabled)||keepVisible&&blocked.value)) {
       const endpoints=['app/paypal/orders','app/stripe/orders','app/payments/orders']
       const histories=await Promise.allSettled(endpoints.map(url=>requestJson<{orders:(Omit<Order,'provider'> & {legacyReadOnly?:boolean})[]}>(url)))
       if(run!==refreshRun) return
@@ -315,7 +336,12 @@ async function refresh() {
       }
       for(let i=0;i<histories.length;i++) {
         const history=histories[i]
-        if(history.status==='rejected'){hasUnresolved=true;continue}
+        if(history.status==='rejected') {
+          hasUnresolved=true
+          if (keepVisible && i===1) unresolvedStripe.push(...pendingStripeOrders.value.filter(order=>order.orderId!==returned?.orderId))
+          if (keepVisible && i!==1) unresolvedOther.push(...otherPendingOrders.value.filter(order=>order.provider===(i===0?'paypal':'airwallex')))
+          continue
+        }
         for(const order of history.value.orders.filter(order=>isPendingOrder(order.status as OrderStatus))) {
           // Only an explicit server-side old-channel isolation decision releases this block.
           // A new Stripe order still needs its own authoritative status, regardless of other channels.
@@ -329,7 +355,11 @@ async function refresh() {
               if(current.orderId!==order.orderId) throw new Error('Payment order changed')
               if(current.status==='PAID') otherStripePaid=true
               else if(isPendingOrder(current.status)) { hasUnresolved=true; unresolvedStripe.push({...order,...current,provider:'stripe'}) }
-            } catch { hasUnresolved=true; unresolvedStripe.push({...order,status:'UNKNOWN',provider:'stripe'}) }
+            } catch {
+              hasUnresolved=true
+              const previous = keepVisible && pendingStripeOrders.value.find(item=>item.orderId===order.orderId)
+              unresolvedStripe.push(previous || {...order,status:'UNKNOWN',provider:'stripe'})
+            }
           } else {
             hasUnresolved=true
             unresolvedOther.push({...order, provider: i===0 ? 'paypal' : 'airwallex'})
@@ -337,16 +367,32 @@ async function refresh() {
         }
       }
       assertOwner(owner)
+      // Read the balance again after verification, which may have just settled the order.
+      try {
+        const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits')
+        if(fresh.enabled)confirmedBalance=fresh.balance
+      } catch { /* Keep the last confirmed balance if the follow-up read fails. */ }
+      if(run!==refreshRun) return
+      assertOwner(owner)
       pendingStripeOrders.value=unresolvedStripe
       otherPendingOrders.value=unresolvedOther
       blocked.value=hasUnresolved
+      balance.value=confirmedBalance
       if(stripePaid || otherStripePaid) announceCreditsChanged()
-      // Credits and membership must be read after reconciliation, regardless of whether
-      // the webhook or the status lookup confirmed payment first.
-      try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}
       if(run===refreshRun) await monthlyMembership.value?.refresh()
+    } else {
+      blocked.value=keepVisible && signedIn.value && blocked.value
+      balance.value=confirmedBalance
     }
-  } catch { if(run===refreshRun){blocked.value=true; pendingStripeOrders.value=[]; otherPendingOrders.value=[]; balance.value=null; quoteReadFailed.value={paypal:true,stripe:true}} }
+  } catch {
+    if(run===refreshRun) {
+      blocked.value=true
+      if (!keepVisible || currentCreatorId()!==previousOwner || !signedIn.value) {
+        pendingStripeOrders.value=[]; otherPendingOrders.value=[]; balance.value=null
+      }
+      quoteReadFailed.value={paypal:true,stripe:true}
+    }
+  }
   finally {
     if(run===refreshRun){
       loading.value=false
@@ -422,6 +468,8 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check' 
   if (busy.value || loading.value) return
   const owner=currentCreatorId()
   if (!owner || owner!==loadedOwner.value) { blocked.value=true; pendingStripeOrders.value=[]; balance.value=null; error.value=en.value?'Your account changed. Refresh order status to continue.':'账号已变更，请刷新订单状态后继续。'; return }
+  ++refreshRun
+  backgroundCheck=undefined
   busy.value=true; error.value=''; recoveryMessage.value=''
   try {
     if (order.provider==='airwallex') { await recheckOrders(); return }
@@ -473,8 +521,17 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check' 
   finally { busy.value=false }
 }
 async function checkout() {
-  if(loading.value || busy.value || !signedIn.value) return
+  if(loading.value || busy.value || checkoutWaiting || !signedIn.value) return
   if(blocked.value) { openGuidance(); return }
+  if(backgroundCheck) {
+    const owner=currentCreatorId(), method=paymentChoice.value, pack=purchase.value
+    const period=topupPeriod.value?.reference
+    checkoutWaiting=true
+    try { await backgroundCheck } finally { checkoutWaiting=false }
+    if(loading.value || busy.value || !signedIn.value || currentCreatorId()!==owner || paymentChoice.value!==method
+      || purchase.value?.id!==pack?.id || purchase.value?.amount!==pack?.amount || topupPeriod.value?.reference!==period) return
+    if(blocked.value) { openGuidance(); return }
+  }
   if((provider.value==='paypal' && paypalPreparing.value) || !available.value || !purchase.value) return
   if(paymentChoice.value==='wechat_pay' && memberPackMode.value) {
     await wechatDialog.value?.open({kind:'TOPUP',packageId:purchase.value.id,periodRef:topupPeriod.value?.reference})
@@ -532,10 +589,10 @@ async function checkout() {
   }
   finally { busy.value=false }
 }
-function restoredPage(event: PageTransitionEvent) { if(event.persisted && !busy.value && !loading.value) void refresh() }
+function restoredPage(event: PageTransitionEvent) { if(event.persisted) void refreshInBackground() }
 usePaymentRefresh({ enabled: () => signedIn.value, busy: () => busy.value || loading.value || !!monthlyMembership.value?.isBusy,
   pending: () => blocked.value || ['open','creating','processing','incomplete'].includes(membershipState.value?.status ?? ''),
-  refresh: () => refresh(),
+  refresh: refreshInBackground,
 })
 onMounted(() => { quoteTimer=setInterval(() => {quoteNow.value=Date.now()},1000); window.addEventListener('pageshow',restoredPage); void refresh() })
 onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)clearInterval(quoteTimer); window.removeEventListener('pageshow',restoredPage) })
@@ -627,7 +684,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
             </div>
             <p v-if="paymentChoice==='wechat_pay' && currencyOptions.some(option=>option.currency==='USD'&&!option.enabled)" class="currency-note" data-testid="wechat-usd-unavailable">{{ memberPackMode ? (en?'WeChat Pay cannot process these USD packs for this merchant. Choose another available method.':'当前商户不支持微信美元付款，请选择其他已开放的方式。') : (en?'WeChat Pay in USD is not supported for this merchant account. Choose an available CNY or GBP quote instead.':'当前商户账户不支持微信美元付款，可选择已开放的人民币或英镑报价；美元套餐仍可使用银行卡或 Apple Pay。') }}</p>
             <div v-if="!available" class="notice">{{ loading ? (en?'Checking payment availability…':'正在检查支付状态…') : availabilityMessage(currentMethod?.reason) }}
-              <button v-if="!loading && selectedStatus === 'quote-error'" type="button" class="refresh-payment" data-testid="quote-retry" :disabled="busy" @click="refresh">{{ en ? 'Refresh quote' : '刷新报价' }}</button>
+              <button v-if="!loading && selectedStatus === 'quote-error'" type="button" class="refresh-payment" data-testid="quote-retry" :disabled="busy" @click="refresh()">{{ en ? 'Refresh quote' : '刷新报价' }}</button>
             </div>
             <div v-if="acceptancePack" class="notice" data-testid="acceptance-offer">
               <strong>{{ en?'Temporary payment verification':'临时收款验收套餐' }}</strong>
@@ -695,7 +752,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
           <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
           <button v-else v-show="!blocked" type="button" class="pay-button" :disabled="!available || !purchase || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?methodStatusLabel(paymentChoice):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Pay by card':'使用银行卡支付') }}</button>
           <button v-if="signedIn && blocked" type="button" class="resolve-payment" :disabled="busy || loading" @click="openGuidance">{{ en?'Resolve payment and continue':'处理付款后继续' }}</button>
-          <p v-if="blocked" class="warning">{{ recoveryOrders.length ? (en?'An order needs checking before you can pay again.':'有订单需要核对，处理完成后可继续付款。') : (en?'Order status could not be confirmed.':'暂时无法确认订单状态。') }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
+          <p v-if="blocked" class="warning">{{ recoveryOrders.length ? (en?'An order needs checking before you can pay again.':'有订单需要核对，处理完成后可继续付款。') : (en?'Order status could not be confirmed.':'暂时无法确认订单状态。') }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh()">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
           <p v-if="error" class="warning" role="alert">{{ error }}</p>
         </aside>
       </div>

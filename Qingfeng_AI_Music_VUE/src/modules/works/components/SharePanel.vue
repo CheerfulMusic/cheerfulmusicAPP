@@ -69,7 +69,9 @@ const shareClient = platform.kind === 'web'
   : platform.kind
 const mobileVideoShare = platform.kind === 'web' && shareClient !== 'desktop'
 const desktopWeb = platform.kind === 'web' && !mobileVideoShare
+const desktopWechat = desktopWeb && insideWechat
 const iosPosterShare = mobileVideoShare && shareClient === 'ios' && !insideWechat
+const usePosterShareMenu = (insideWechat && !desktopWechat) || iosPosterShare
 const videoVisible = computed(() => videoMode.value || videoTarget.value === 'instagram'
   || (videoTarget.value === 'youtube' && desktopWeb))
 const androidIntent = platform.kind === 'web' && shareClient === 'android'
@@ -86,6 +88,7 @@ const channelRoutes = computed(() => visibleChannels.map(channel => {
 }))
 const webFallback = computed(() => channelRoutes.value.find(channel => channel.id === fallbackChannel.value))
 const instagramHref = computed(() => channelRoutes.value.find(channel => channel.id === 'instagram')?.href)
+const instagramDirectUrl = 'https://www.instagram.com/direct/new/'
 const desktopUploadHref = computed(() => {
   if (!desktopWeb) return
   if (videoTarget.value === 'youtube') return youtubeUploadUrl
@@ -177,6 +180,7 @@ function clearPoster() {
 }
 function clearDestination() {
   if (!videoMode.value) videoTarget.value = undefined
+  if (desktopWechat) cardCopyStatus.value = undefined
   qrRequest++
   if (wechatDialog.value?.open) {
     if (wechatDialog.value.close) wechatDialog.value.close()
@@ -383,7 +387,7 @@ async function makeShareCard() {
       cardFailed.value = true
       return
     }
-    const url = insideWechat ? await readWechatPoster(image) : URL.createObjectURL(image)
+    const url = insideWechat && !desktopWechat ? await readWechatPoster(image) : URL.createObjectURL(image)
     if (current()) shareCard.value = { image, url }
   } catch {
     if (current()) cardFailed.value = true
@@ -408,7 +412,9 @@ function focusCardControls() {
 async function copyForInstagram() {
   if (!checkLink()) return
   const address = shareLink.value, card = cardGeneration, mode = cardMode.value
+  const request = qrRequest
   const current = () => card === cardGeneration && cardMode.value === mode && shareLink.value === address && valid()
+    && (!desktopWechat || (request === qrRequest && videoTarget.value === 'instagram'))
   const copied = await copyInternationalShareLink(address, cardCopyInput.value ?? linkInput.value, current)
   if (!current()) return
   cardCopyStatus.value = copied ? 'instagram' : 'manual'
@@ -606,7 +612,7 @@ async function makePoster() {
       tagline: invitation.value, quote: quote.value, signature: signature.value.trim(), scanLabel: t('扫码试听'),
     })
     if (turn !== posterGeneration || before !== generation || !props.open || !valid()) return
-    const url = insideWechat ? await readWechatPoster(blob) : URL.createObjectURL(blob)
+    const url = insideWechat && !desktopWechat ? await readWechatPoster(blob) : URL.createObjectURL(blob)
     if (turn !== posterGeneration || before !== generation || !props.open || !valid()) return
     posterUrl.value = url
     posterBlob.value = blob
@@ -643,7 +649,7 @@ async function sharePoster() {
 }
 function revoke(all: boolean) {
   const asset = props.asset, work = props.workId, oldTrack = track.value?.id
-  const prompt = all ? '将关闭这个作品创建过的所有礼物链接，是否继续？' : '撤销这个歌曲版本的公开试听？'
+  const prompt = all ? '将撤销本作品所有版本的公开试听和已创建的礼物链接。是否继续？' : '撤销这个歌曲版本的公开试听？'
   if (!asset || busy.value || !window.confirm(t(prompt))) return
   return refresh({
     change: () => all ? revokeShares(work) : revokeSongShare(work, asset.id),
@@ -716,29 +722,32 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             <p v-if="cardFailed" class="notice error" role="alert">{{ t('分享图卡生成失败。') }}</p>
             <p v-if="cardHandoffUnavailable" role="status">{{ t('系统分享未能接收图片。请下载海报并复制链接。') }}</p>
             <div class="international-card-share-actions">
-              <button v-if="cardShareData" type="button" class="international-card-primary" :disabled="sharing"
+              <button v-if="cardShareData && (!desktopWeb || cardMode === 'instagram')" type="button" class="international-card-primary" :disabled="sharing"
                 @click="sendShareCard">{{ t(cardMode === 'instagram' ? '分享快拍图片' : '分享图卡') }}</button>
               <button v-else-if="cardFailed" type="button" class="international-card-primary" @click="makeShareCard">{{ t('重试') }}</button>
-              <button v-if="shareCard && (insideWechat || iosPosterShare)" type="button" class="international-card-primary" :disabled="sharing"
+              <button v-if="shareCard && usePosterShareMenu" type="button" class="international-card-primary" :disabled="sharing"
                 @click="savePosterToPhotos(shareCard.image)">{{ t('下载海报') }}</button>
               <a v-else-if="shareCard" class="international-secondary" :class="{ 'international-card-primary': !cardShareData }"
                 :href="shareCard.url" :download="shareCardFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('下载海报') }}</a>
-              <a class="international-secondary" href="https://www.instagram.com/direct/new/"
+              <a v-if="!desktopWechat" class="international-secondary" :href="instagramDirectUrl"
                 target="_blank" rel="noopener noreferrer"
                 @click="checkLink() ? copyForInstagram() : $event.preventDefault()">{{ t('复制链接并打开 IG 私信') }}</a>
             </div>
             <p v-if="shareCard && iosPosterShare" class="international-story-guide">{{ t('在系统分享菜单中选择保存图片，即可存到相册。') }}</p>
+            <p v-else-if="shareCard && desktopWechat" class="international-story-guide">{{ t('如果下载没有开始，请从微信右上角菜单用默认浏览器打开此页后再下载。') }}</p>
             <p v-else-if="shareCard && (cardMode === 'instagram' || insideWechat)" class="international-story-guide">{{ t('也可以长按图片保存。') }}</p>
             <p v-if="cardMode === 'instagram' && shareCard && !cardShareData && instagramHref" class="international-story-guide">
               <a :href="instagramHref" :target="shareClient === 'desktop' ? '_blank' : undefined"
                 rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('打开 Instagram') }}</a>
             </p>
-            <p v-if="cardCopyStatus === 'instagram'" role="status">{{ t('歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。') }}</p>
-            <template v-else-if="cardCopyStatus === 'manual'">
-              <p role="status">{{ t('请选中链接手动复制。') }}</p>
-              <input ref="cardCopyInput" :value="shareLink" :aria-label="t('歌曲分享链接')"
-                readonly spellcheck="false" @focus="($event.target as HTMLInputElement).select()">
+            <template v-if="!desktopWechat">
+              <p v-if="cardCopyStatus === 'instagram'" role="status">{{ t('歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。') }}</p>
+              <template v-else-if="cardCopyStatus === 'manual'">
+                <p role="status">{{ t('请选中链接手动复制。') }}</p>
+                <input ref="cardCopyInput" :value="shareLink" :aria-label="t('歌曲分享链接')"
+                  readonly spellcheck="false" @focus="($event.target as HTMLInputElement).select()">
+              </template>
             </template>
           </div>
         </section>
@@ -773,7 +782,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
               {{ english ? channel.label : channel.chineseLabel }}
             </a>
           </template>
-          <button v-if="!mobileVideoShare" type="button" :disabled="sharing" @click="openCardOptions">
+          <button v-if="!mobileVideoShare && !desktopWechat" type="button" :disabled="sharing" @click="openCardOptions">
             <span class="international-channel-icon international-more-icon">
               <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/></svg>
             </span>
@@ -803,6 +812,17 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           <button type="button" class="international-secondary" @click="openInstagramStoryImage">
             {{ t('分享快拍图片') }}
           </button>
+          <template v-if="desktopWechat">
+            <a class="international-secondary instagram-direct-action" :href="instagramDirectUrl"
+              target="_blank" rel="noopener noreferrer"
+              @click="checkLink() ? copyForInstagram() : $event.preventDefault()">{{ t('复制链接并打开 IG 私信') }}</a>
+            <p v-if="cardCopyStatus === 'instagram'" role="status">{{ t('歌曲链接已复制。选择 IG 好友后，粘贴链接并发送。') }}</p>
+            <template v-else-if="cardCopyStatus === 'manual'">
+              <p role="status">{{ t('请选中链接手动复制。') }}</p>
+              <input ref="cardCopyInput" :value="shareLink" :aria-label="t('歌曲分享链接')"
+                readonly spellcheck="false" @focus="($event.target as HTMLInputElement).select()">
+            </template>
+          </template>
         </div>
         <button v-if="canUseMobileShareSheet && !wechatGuideOpen" class="wechat-qr-entry"
           type="button" :disabled="sharing" @click="showWechatGuide(true)">{{ t('微信扫码发送歌曲卡片') }}</button>
@@ -897,7 +917,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             <p v-if="posterBusy" role="status">{{ t('正在制作海报…') }}</p>
             <p v-if="posterError" class="notice error" role="alert">{{ t(posterError) }}</p>
             <div class="international-poster-actions">
-              <button v-if="posterBlob && (insideWechat || iosPosterShare)" type="button" class="international-secondary" :disabled="sharing"
+              <button v-if="posterBlob && usePosterShareMenu" type="button" class="international-secondary" :disabled="sharing"
                 @click="savePosterToPhotos(posterBlob)">{{ t('保存海报') }}</button>
               <a v-else-if="posterUrl" class="international-secondary" :href="posterUrl" :download="posterFilename(song.title)"
                 @click="!checkLink() && $event.preventDefault()">{{ t('保存海报') }}</a>
@@ -907,6 +927,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
           </div>
           <img v-if="posterUrl" :src="posterUrl" :alt="t('带试听二维码的歌曲海报')">
           <p v-if="posterUrl && iosPosterShare">{{ t('在系统分享菜单中选择保存图片，即可存到相册。') }}</p>
+          <p v-else-if="posterUrl && desktopWechat">{{ t('如果下载没有开始，请从微信右上角菜单用默认浏览器打开此页后再下载。') }}</p>
           <p v-else-if="posterUrl && insideWechat">{{ t('也可以长按图片保存。') }}</p>
         </section>
       </template>
@@ -922,8 +943,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         </template>
         <p>{{ t('撤销后未购买者无法继续访问；已付费解锁者仍可下载已购买音频。') }}</p>
         <button v-if="!busy && canCreate && summary && !song" class="text-button share-management-action" type="button" @click="create">{{ t('启用公开试听') }}</button>
-        <button v-if="song" class="text-button" type="button" :disabled="busy || !canCreate" @click="create">{{ t('更新分享卡片') }}</button>
-        <button v-if="song" class="text-button" type="button" :disabled="busy" @click="revoke(false)">{{ t('撤销此版本分享') }}</button>
+        <button v-if="song" class="text-button share-management-action share-management-update" type="button" :disabled="busy || !canCreate" @click="create">{{ t('更新分享卡片') }}</button>
+        <button v-if="song" class="text-button share-management-action" type="button" :disabled="busy" @click="revoke(false)">{{ t('撤销此版本分享') }}</button>
         <button class="text-button share-management-action" type="button" :disabled="busy" @click="revoke(true)">{{ t('撤销本作品全部分享') }}</button>
       </details>
     </section>
@@ -946,6 +967,8 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
 .song-share-manage .text-button { min-height: 44px; }
 .share-management-action { display: block; }
 .share-management-action + .share-management-action { margin-block-start: 16px; }
+.song-share-manage .share-management-update { color: #0a533a; }
+.instagram-direct-action { margin-inline-start: 8px; }
 .destination-guide .wechat-open { display: inline-flex; align-items: center; min-height: 44px; }
 .wechat-qr-dialog { position: fixed; inset: 0; width: min(24rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); margin: auto; padding: 1.25rem; border: 1px solid #d9e8df; border-radius: 1rem; background: #fff; color: #192820; }
 .wechat-qr-dialog::backdrop { background: #182c24aa; }

@@ -185,7 +185,8 @@ async function saveTitle() {
           <button class="button secondary" type="button" @click="download()">{{ t('下载') }}</button>
           <details v-if="!draft" ref="moreActions" class="song-more-actions" @focusout="leaveActions" @keydown.esc.stop.prevent="closeMore(true)">
             <summary class="button secondary">{{ t('更多') }} <span aria-hidden="true">⌄</span></summary>
-            <div class="song-more-panel" @click="closeMore(true)">
+            <!-- WebKit can move focus outside the menu before delivering the click. -->
+            <div class="song-more-panel" @mousedown.prevent @click="closeMore(true)">
               <button type="button" :disabled="publicationBusy || (publicationAction !== '设为私密' && publicationBlocked)" :aria-busy="publicationBusy" @click="$emit('publish')">{{ t(publicationBusy ? '正在处理…' : publicationAction) }}</button>
               <button v-if="canReplacePublication" type="button" :disabled="publicationBusy || publicationBlocked" @click="$emit('replacePublication')">{{ t('发布当前版本') }}</button>
             </div>

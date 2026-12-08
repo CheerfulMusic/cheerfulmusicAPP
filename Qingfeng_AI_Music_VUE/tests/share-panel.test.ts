@@ -460,6 +460,42 @@ describe('share panel state and poster lifecycle', () => {
     expect(share).not.toHaveBeenCalled()
     expect(fetch).not.toHaveBeenCalled()
   })
+  it.each(['Windows NT 10.0 WindowsWechat/4.1', 'Macintosh MacWechat/4.1'])(
+    'uses desktop poster downloads and keeps both video flows in %s', async userAgent => {
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      const share = vi.fn()
+      vi.stubGlobal('navigator', { userAgent, clipboard: { writeText }, share, canShare: () => true })
+      mocks.get.mockResolvedValue(active())
+      mocks.createVideo.mockResolvedValue({ id: 'clip', state: 'READY' })
+      mount(); await flush()
+
+      expect(richCard().querySelector('a[download]')?.getAttribute('href')).toBe('blob:share-card')
+      expect(richCard().textContent).toContain('用默认浏览器打开此页后再下载')
+      expect(richCard().textContent).not.toContain('长按')
+      expect(button('更多选项', channelGrid())).toBeUndefined()
+      expect(document.querySelector('.instagram-direct-action')).toBeNull()
+
+      openPosterCustomization(); await flush()
+      const custom = document.querySelector('.international-poster-workspace')!
+      expect(custom.querySelector('a[download]')?.getAttribute('href')).toBe('blob:poster')
+      expect(custom.textContent).not.toContain('长按')
+
+      clickChannel('youtube'); await flush()
+      expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith('work-a', 'audio-a', 0, false, cardImage)
+      expect(document.querySelector('.instagram-direct-action')).toBeNull()
+      clickChannel('instagram'); await flush()
+      const composer = document.querySelector('#share-video-composer')!
+      expect(composer.querySelector('video')?.getAttribute('src')).toBe('/fake-video.mp4')
+      expect(composer.querySelector('a[href="https://www.instagram.com/"]')).not.toBeNull()
+      const direct = document.querySelector<HTMLAnchorElement>('.instagram-direct-action')!
+      expect(composer.nextElementSibling?.contains(direct)).toBe(true)
+      expect(direct.href).toBe('https://www.instagram.com/direct/new/')
+      expect(clickAnchor(direct)).toBe(true)
+      await flush()
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(shareLink()?.value)
+      expect(direct.parentElement?.textContent).toContain('歌曲链接已复制')
+      expect(share).not.toHaveBeenCalled()
+    })
   it.each(['iPhone', 'Android'])('hands the prepared MP4 to the system picker on the original %s tap and allows retry after cancellation', async userAgent => {
     const share = vi.fn().mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError')).mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { userAgent, share, canShare: () => true })
@@ -520,12 +556,16 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
   })
 
-  it('shares the real image and full short link when More Options is used', async () => {
+  it('keeps desktop poster and Instagram DM links without a duplicate card share button', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     const canShare = vi.fn(() => true)
-    vi.stubGlobal('navigator', { share, canShare })
+    vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0', share, canShare })
     mocks.get.mockResolvedValue(active(token, '米仓山', shortCode))
     mount(); await flush()
+    expect(button('分享图卡', richCard())).toBeUndefined()
+    expect(richCard().querySelector('a[download]')?.textContent?.trim()).toBe('下载海报')
+    expect(richCard().querySelector('a[href="https://www.instagram.com/direct/new/"]')?.textContent?.trim())
+      .toBe('复制链接并打开 IG 私信')
     button('更多选项', channelGrid()).click()
     const expected = {
       title: '米仓山 · 公开艺名',
@@ -752,22 +792,23 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
   })
 
   it.each(['iPhone', 'Android Chrome/130.0', 'iPhone MicroMessenger/8.0.60', 'WindowsWechat/test', 'X11; Linux x86_64'])(
-    'keeps the poster on %s and offers More Options in the desktop grid', async userAgent => {
+    'keeps the poster and separates share management actions on %s', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
     const entries = channelGrid().querySelectorAll(':scope > :is(a, button)')
-    const desktop = userAgent.startsWith('X11') || userAgent.includes('WindowsWechat')
-    expect(entries).toHaveLength(desktop ? 8 : 5)
+    const desktopWechat = userAgent.includes('WindowsWechat')
+    const desktop = userAgent.startsWith('X11') || desktopWechat
+    expect(entries).toHaveLength(desktopWechat ? 7 : desktop ? 8 : 5)
     expect(headerActions()).toHaveLength(1)
     const more = button(language === 'en' ? 'More Options' : '更多选项', channelGrid())
-    if (desktop) expect(entries[entries.length - 1]).toBe(more)
+    if (desktop && !desktopWechat) expect(entries[entries.length - 1]).toBe(more)
     else expect(more).toBeUndefined()
     expect(channelGrid().querySelector('img[src$="/email.svg"]')).toBeNull()
     const downloads = document.querySelectorAll('a[download]')
     const posterLabel = language === 'en' ? 'Download Poster' : '下载海报'
     const insideWechat = /MicroMessenger|WindowsWechat/.test(userAgent)
-    if (insideWechat || userAgent.includes('iPhone')) {
+    if (!desktopWechat && (insideWechat || userAgent.includes('iPhone'))) {
       expect(downloads).toHaveLength(0)
       expect(button(posterLabel, richCard())).toBeDefined()
       expect(richCard().querySelector('img.international-share-card-image')?.getAttribute('src'))
@@ -779,7 +820,12 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
       expect(download.textContent?.trim()).toBe(posterLabel)
       expect(download.getAttribute('href')).toBe('blob:share-card')
     }
-    if (desktop) {
+    const manage = document.querySelector('.song-share-manage')!
+    expect([...manage.querySelectorAll('.share-management-action')].map(item => item.textContent?.trim()))
+      .toEqual(language === 'en'
+        ? ['Update share card', 'Revoke sharing for this version', 'Revoke all shares for this song']
+        : ['更新分享卡片', '撤销此版本分享', '撤销本作品全部分享'])
+    if (desktop && !desktopWechat) {
       more.click(); await flush()
       expect(document.activeElement).toBe(richCard().querySelector('#rich-share-heading'))
     }
@@ -911,7 +957,7 @@ describe('share panel system actions', () => {
     vi.stubGlobal('navigator', { share, canShare: () => true, clipboard: { writeText } })
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    button('Share card', richCard()).click(); await flush()
+    button('More Options', channelGrid()).click(); await flush()
     expect(share).toHaveBeenCalledOnce()
     expect(writeText).not.toHaveBeenCalled()
     expect(button('Share card', richCard())).toBeUndefined()
