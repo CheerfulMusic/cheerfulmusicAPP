@@ -128,3 +128,9 @@ python3 scripts/release_profile.py --live "$LIVE_SHA" --candidate "$CANDIDATE_SH
 窗口的 `public-canary.py` 通过协调器提供的 `QF_LOGIN_CANARY_RUNNER` 调用已核对版本的脚本，传入 `WINDOW AFFINITY_FILE`。使用窗口内选定的 A 节点匿名 `SERVERID` 文件，权限需为 0600。探针只访问 HTTPS 和 GET，无真实验证码或 Google 授权写入。A 节点验收报文须核对实际打开的候选 JAR、见证同一请求 ID 的 `begin`、`google`、`hosted`、`protected`、`end`，分别核对官网原生邮箱状态、Google 状态、Cloud 托管状态、受保护积分入口和原生邮箱状态。见证以官方请求及其上游状态为依据。A 和 B 的版本验收报文分别核对共享登录状态、Cloud 分流、自建邮件能力、Google 配置以及 Redis 实际注册比例为 0。
 
 A/B 上线后按授权的测试账号手工完成真实验证码及 Google 授权，独立核对身份归属和幂等后再改变注册比例。首次向新用户开放后，暂停注册须保留支持自建用户继续登录的版本；旧制品回退需要具备同等能力的兼容路径。
+
+本模式只接受双方均已登记 V87、迁移史一致、守卫保持现役且无需 DDL 的窗口。计划固定两端现网的 `paymentNewOrders` 和 `generationNewRequests` 状态。只滚动 API；B Worker 保持原 PID、systemd invocation ID 和原 JAR，不排空或切换。窗口提前固定 `unchangedWorker` 的 `mainPid`、`invocationId` 和 `jarSha256`，同时固定已绑定自建业务身份集合的 `selfHostedOwnerBaselineSha256`。
+
+评审并生成新窗口报文。报文实测 `paymentPaused` 和 `newWorkIntakePaused`，B 同时实测原 Worker 进程、JAR 开启句柄、提交、健康和取单状态。保留 A 的真实隔离数据库恢复、已安装守卫、完整迁移史和两库水位检查，迁移计划为空。A/B 验收确认 Redis 注册比例仍为 0。复用业务回执时重新核对当前窗口和制品，应用切换后的报文禁止替换为旧窗口脚本。
+
+A 验收失败时，只在 B 健康、支付和生成接单保持基线、已绑定自建身份集合未变且注册比例为 0 时恢复 A。已经向新用户开放后，关闭注册比例并保留兼容自建用户的应用。旧版回退报文需实测 Redis 注册比例为 0，且自建身份集合与批准的原快照一致。

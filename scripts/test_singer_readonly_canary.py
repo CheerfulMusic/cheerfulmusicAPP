@@ -150,7 +150,11 @@ class ReadOnlyReleaseTest(unittest.TestCase):
     def test_strict_login_plan_needs_exact_isolated_auth_evidence(self):
         plan = dict(self.plan, publicCanaryMode=check.LOGIN, releaseMode='strict',
                     operatorCommit='a' * 40, candidateRef='refs/tags/singer-production-' + self.plan['sourceCommit'],
-                    localGoogleEnabled=False, loginCanaryAsset=dict(path='/assets/main.js', sha256='e'*64))
+                    localGoogleEnabled=False, loginCanaryAsset=dict(path='/assets/main.js', sha256='e'*64),
+                    writerGuardMode='registered-v87', observedSchemaVersion='87', requiresExclusiveDdl=False,
+                    generationNewRequests=True, selfHostedOwnerBaselineSha256='b'*64,
+                    unchangedWorker=dict(mainPid=100, invocationId='d'*32, jarSha256='c'*64),
+                    rollback={'B': {'worker': {'previousJarSha256': 'c'*64}}})
         log_path = 'evidence/login-tests.log'
         log = b'isolated auth test output\n'
         (self.root / log_path).write_bytes(log)
@@ -214,6 +218,40 @@ class ReadOnlyReleaseTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 check.verify_login_node(plan, {**node, field: invalid})
 
+
+    def test_continuous_login_window_requires_known_v87_guard_and_running_worker(self):
+        worker = dict(mainPid=100, invocationId='a' * 32, jarSha256='b' * 64)
+        plan = dict(self.plan, writerGuardMode='registered-v87', observedSchemaVersion='87',
+                    requiresExclusiveDdl=False, generationNewRequests=True, unchangedWorker=worker,
+                    selfHostedOwnerBaselineSha256='c' * 64, productionCommit='a' * 40,
+                    rollback={'B': {'worker': {'previousJarSha256': 'b' * 64}}})
+        check.verify_login_window(plan)
+        for field, invalid in (('requiresExclusiveDdl', True), ('observedSchemaVersion', '86'),
+                               ('writerGuardMode', 'transition-v86-v87'), ('workerBeforePublicA', True),
+                               ('generationNewRequests', 'true'), ('unchangedWorker', {'mainPid': 1})):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check.verify_login_window({**plan, field: invalid})
+        node = dict(paymentPaused=False, newWorkIntakePaused=False, registrationPercentage=0,
+                    selfHostedOwnerSha256=plan['selfHostedOwnerBaselineSha256'],
+                    unchangedWorker=dict(worker, healthy=True, openedJar=True, accepting=True, sourceCommit='a'*40))
+        check.verify_login_continuity(plan, node, 'A')
+        check.verify_login_continuity(plan, node, 'B', rollback=True)
+        for field, invalid in (('paymentPaused', True), ('newWorkIntakePaused', True),
+                               ('registrationPercentage', 5), ('selfHostedOwnerSha256', 'd'*64),
+                               ('unchangedWorker', dict(node['unchangedWorker'], invocationId='e'*32)),
+                               ('unchangedWorker', dict(node['unchangedWorker'], accepting=False))):
+            with self.subTest(field=field, invalid=invalid), self.assertRaises(ValueError):
+                check.verify_login_continuity(plan, {**node, field: invalid}, 'B', rollback=True)
+
+    def test_login_backup_requires_isolated_restore_without_production_socket(self):
+        plan = dict(rollback={'A': {'api': {'previousJarSha256': 'b' * 64}}})
+        seen = dict(appSha256='b'*64, runtimeBackup='/data/f9-snapshot',
+                    databaseRestore=dict(stage='ISOLATED_RESTORE_PASS', allRowValuesExact=True,
+                                         productionSocketAccess=False, manifestSha256='a'*64, cipherSha256='b'*64))
+        check.verify_login_backup(plan, seen, 'A')
+        for field, value in (('allRowValuesExact', False), ('productionSocketAccess', True), ('cipherSha256', None)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check.verify_login_backup(plan, dict(seen, databaseRestore={**seen['databaseRestore'], field:value}), 'A')
 
     def test_probe_keeps_public_request_scope_and_witness_order(self):
         asset_path = '/assets/main.js'

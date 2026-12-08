@@ -428,6 +428,35 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertLess(early_worker.index('verify-public-a'), early_worker.index('switch-api-b'))
         self.assertEqual(set(early_worker), set(order))
 
+    def test_login_only_phases_preserve_paid_intake_and_leave_worker_untouched(self):
+        plan = {'publicCanaryMode': 'read-only-login', 'releaseMode': 'strict'}
+        phases = singer.window_phases('deploy', plan)
+        self.assertEqual(phases, tuple(phase for phase in singer.PHASES['deploy'] if phase not in
+                         ('hold-new-requests', 'quiesce-writers', 'drain-worker', 'switch-worker-b', 'verify-worker-b')))
+        rollback = singer.window_phases('rollback', plan)
+        self.assertEqual(rollback, tuple(phase for phase in singer.PHASES['rollback'] if phase not in
+                         ('pause-new-requests', 'drain-worker', 'restore-worker-b', 'verify-old-worker-b')))
+        for phase in ('backup-and-restore-drill', 'verify-writer-guards', 'migration-and-replica',
+                      'verify-post-migration-guards', 'verify-public-a', 'verify-b', 'accept'):
+            self.assertIn(phase, phases)
+        with self.assertRaisesRegex(ValueError, 'cannot pause'):
+            singer.window_phases('pause', plan)
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            singer.execute_phase('deploy', 'hold-new-requests', plan, self.root, 'token')
+
+    def test_login_only_failed_a_verifies_peer_before_restoring_only_a(self):
+        alb = self.root / 'alb'
+        alb.write_text('# tested controller')
+        plan = {'publicCanaryMode':'read-only-login', 'albController':str(alb), 'albSha256':singer.digest(alb)}
+        with patch.object(singer, 'owner', return_value='token'), patch.object(singer, 'execute_phase') as execute, \
+                patch.object(singer, 'require_drained', side_effect=[RuntimeError('still warm'), None]), \
+                patch.object(singer.subprocess, 'run') as run:
+            singer.revert_failed_a(plan, self.root, self.root, 'token', None, False)
+            self.assertEqual([c.args[1] for c in execute.call_args_list], [
+                'drain-a', 'verify-rollback-compatibility', 'restore-api-and-web-a', 'verify-old-a'])
+            self.assertTrue(execute.call_args_list[1].kwargs['recovery_peer_only'])
+            self.assertEqual([c.args[0][-2:] for c in run.call_args_list], [['dry-restore', 'A'], ['restore', 'A']])
+
     def test_canary_requires_all_business_results_from_this_window(self):
         runner = self.root / 'public-canary.py'
         runner.write_text('# pinned test runner')

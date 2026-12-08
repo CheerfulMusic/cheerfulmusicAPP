@@ -167,6 +167,15 @@ def verify_registered_guard(directory, plan, guard, history, previous_jar):
 
 def window_phases(action, plan):
     phases = PHASES[action]
+    if readonly_canary.mode(plan) == readonly_canary.LOGIN:
+        excluded = {
+            'prestage': set(),
+            'deploy': {'hold-new-requests', 'quiesce-writers', 'drain-worker', 'switch-worker-b', 'verify-worker-b'},
+            'rollback': {'pause-new-requests', 'drain-worker', 'restore-worker-b', 'verify-old-worker-b'},
+        }
+        if action not in excluded:
+            raise ValueError('Login release plan cannot pause unrelated production services')
+        return tuple(phase for phase in phases if phase not in excluded[action])
     if action == 'deploy' and plan.get('releaseMode') in ('fast', 'standard'):
         if plan.get('writerGuardMode') not in ('registered-v86', 'registered-v87') or plan.get('requiresExclusiveDdl') is not False:
             raise ValueError('Fast and standard releases require a registered, unchanged database')
@@ -340,7 +349,8 @@ def recovery_database(action, phase, guard):
     return pair
 
 
-def check_transition_observations(phase, node, obs, guard, primary_gtid, *, action=None, payment_new_orders=False):
+def check_transition_observations(phase, node, obs, guard, primary_gtid, *, action=None,
+                                  payment_new_orders=False, login_only=False):
     if type(payment_new_orders) is not bool:
         raise ValueError('paymentNewOrders must be a boolean')
     start = int(guard['windowStartVersion'])
@@ -363,7 +373,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
             if before or (recovered and version == 86):
                 expected = {**expected, 'liveFlywaySha256': guard['baselineHistorySha256']}
             check_database_observation(node, obs, expected, version)
-            if (guard.get('installedBaseline') or recovered) and phase in ('verify-writer-guards','verify-post-migration-guards','verify-rollback-compatibility'):
+            if (login_only or guard.get('installedBaseline') or recovered) and phase in ('verify-writer-guards','verify-post-migration-guards','verify-rollback-compatibility'):
                 if obs.get('executedGuardRoles') != (['api'] if node == 'A' else ['api','worker']) or obs.get('executedGuardSha256') != role_guard['newGuardSha256']:
                     raise RuntimeError(f'{node}: expected writer guard was not executed with each role')
         if phase == 'verify-post-release-records':
@@ -396,7 +406,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
         if (obs.get('history') != role_history
                 or obs.get('guardSha256') != role_guard['newGuardSha256']
                 or obs.get('guardManifestSha256') != role_guard['manifestSha256']
-                or obs.get('verifiedRoles') != roles or obs.get('paymentPaused') is not True
+                or obs.get('verifiedRoles') != roles or obs.get('paymentPaused') is not (not (login_only and payment_new_orders))
                 or obs.get('lyricsModel') != 'gpt-6.1-sol'):
             raise RuntimeError(f'{node} {phase}: role guard, schema or operating mode does not match')
     elif phase == 'migration-and-replica':
@@ -419,19 +429,20 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
                 or obs.get('migratedVersions') != []):
             raise RuntimeError('Replica has not applied the exact primary migration watermark')
     elif phase in ('verify-a', 'verify-b', 'verify-worker-b', 'verify-old-a', 'verify-old-b', 'verify-old-worker-b', 'accept'):
-        reopened = payment_new_orders and action == 'deploy' and phase in ('verify-b', 'accept')
+        reopened = payment_new_orders and (login_only or (action == 'deploy' and phase in ('verify-b', 'accept')))
         if obs.get('paymentPaused') is not (not reopened) or obs.get('lyricsModel') != 'gpt-6.1-sol':
             raise RuntimeError(f'{node} {phase}: operating mode changed')
     return primary_gtid
 
 
 
-def require_drained(alb, node):
+def require_drained(alb, node, *, allow_unhealthy_target=False):
     result = subprocess.check_output([sys.executable, '-B', str(alb), 'status'], text=True)
     m = re.search(r'^members (.+?) unhealthy (.+?) unused-at-zero ', result, re.MULTILINE)
     peer = 'B' if node == 'A' else 'A'
+    allowed_faults = {node} if allow_unhealthy_target else set()
     if (not m or ast.literal_eval(m[1]) != {node: (0, 'Available'), peer: (100, 'Available')}
-            or ast.literal_eval(m[2])):
+            or set(ast.literal_eval(m[2])) - allowed_faults):
         raise RuntimeError('Target must be drained and peer healthy before service changes')
 
 
@@ -480,8 +491,13 @@ def public_canary(folder, plan, token):
     return receipt
 
 
-def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only=False):
+def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only=False, recovery_peer_only=False):
     recovered = recovery_database(action, phase, guard)
+    login_only = readonly_canary.mode(plan) == readonly_canary.LOGIN
+    if login_only and phase not in window_phases(action, plan):
+        raise ValueError('Phase is outside the continuous login release scope')
+    if recovery_peer_only and (not login_only or action != 'rollback' or phase != 'verify-rollback-compatibility'):
+        raise ValueError('Peer-only recovery check is restricted to login rollback')
     hooks = {'stage-both': ('stage-upload.py', 'stageUploadSha256'),
              'drain-a': ('seed-affinity.py', 'seedAffinitySha256')} if action in ('prestage', 'deploy') else {}
     if phase in hooks:
@@ -503,6 +519,8 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         jobs = [(node, role_packet(plan, node, phase)) for node in TARGETS[phase]]
     else:
         jobs = [(node, path.read_text()) for node, path in packets(folder, action, phase, plan)]
+    if recovery_peer_only:
+        jobs = [(node, body) for node, body in jobs if node == 'B']
     canary = public_canary(folder, plan, token) if phase == 'verify-public-a' else None
     watermark = None
     primary_gtid = None
@@ -521,7 +539,10 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         elif phase in RESTORE or phase.startswith(('switch-', 'drain-worker')):
             alb = Path(plan['albController'])
             checked_file(alb, plan['albSha256'])
-            require_drained(alb, node)
+            if login_only and phase in RESTORE:
+                require_drained(alb, node, allow_unhealthy_target=True)
+            else:
+                require_drained(alb, node)
         # Only validated identifiers are interpolated. Credentials are resolved by Workbench.
         if canary:
             mode = readonly_canary.mode(plan)
@@ -549,6 +570,10 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         observations = receipt.get('observations')
         if not isinstance(observations, dict) or not observations:
             raise RuntimeError(f'{node} {phase}: empty observation evidence')
+        if login_only and phase not in RESTORE and phase not in SWITCH:
+            readonly_canary.verify_login_continuity(plan, observations, node, rollback=action == 'rollback')
+            if phase == 'backup-and-restore-drill':
+                readonly_canary.verify_login_backup(plan, observations, node)
         if phase == 'backup-and-restore-drill' and plan.get('releaseMode') in ('fast', 'standard'):
             if observations.get('appSha256') != plan['rollback'][node]['api']['previousJarSha256'] or not observations.get('runtimeBackup'):
                 raise RuntimeError(f'{node}: missing backup of the observed runtime')
@@ -564,7 +589,7 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         if canary and (observations.get('requestId') != canary['requestId']
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
-        if phase in ('verify-a', 'verify-b') and readonly_canary.mode(plan) == readonly_canary.LOGIN:
+        if phase in ('verify-a', 'verify-b', 'accept') and login_only:
             readonly_canary.verify_login_runtime(plan, observations)
         if canary and readonly_canary.mode(plan) == readonly_canary.LOGIN:
             readonly_canary.verify_login_node(plan, observations)
@@ -576,20 +601,34 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
                 raise RuntimeError('Candidate A did not witness the public smoke requests')
         if guard is not None:
             primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid,
-                                                        action=action, payment_new_orders=plan.get('paymentNewOrders', False))
+                                                        action=action, payment_new_orders=plan.get('paymentNewOrders', False),
+                                                        login_only=login_only)
         print(json.dumps({**expected, 'observations': observations}), flush=True)
 
 def revert_failed_a(plan, folder, repo, token, guard, worker_was_switched):
-    steps = ('pause-new-requests',)
+    login_only = readonly_canary.mode(plan) == readonly_canary.LOGIN
+    steps = () if login_only else ('pause-new-requests',)
+    if login_only and worker_was_switched:
+        raise RuntimeError('Login release must never switch the worker')
     if worker_was_switched:
         steps += ('drain-worker', 'restore-worker-b', 'verify-old-worker-b')
-    steps += ('drain-a', 'restore-api-and-web-a', 'verify-old-a')
+    steps += ('drain-a',)
+    if login_only:
+        steps += ('verify-rollback-compatibility',)
+    steps += ('restore-api-and-web-a', 'verify-old-a')
+    alb = Path(plan['albController'])
+    checked_file(alb, plan['albSha256'])
     for phase in steps:
         if owner(repo) != token:
             raise RuntimeError('Lost release lock before A rollback')
-        execute_phase('rollback', phase, plan, folder, token, guard, worker_only=worker_was_switched)
-    alb = Path(plan['albController'])
-    checked_file(alb, plan['albSha256'])
+        if login_only and phase == 'drain-a':
+            try:
+                require_drained(alb, 'A', allow_unhealthy_target=True)
+                continue
+            except RuntimeError:
+                pass
+        recovery = {'recovery_peer_only': True} if login_only and phase == 'verify-rollback-compatibility' else {}
+        execute_phase('rollback', phase, plan, folder, token, guard, worker_only=worker_was_switched, **recovery)
     require_drained(alb, 'A')
     for command in ('dry-restore', 'restore'):
         subprocess.run([sys.executable, '-B', str(alb), command, 'A'], check=True)
@@ -680,6 +719,10 @@ def run(args):
     if type(plan.get('paymentNewOrders', False)) is not bool:
         raise ValueError('paymentNewOrders must be a boolean')
     folder = args.plan.resolve().parent
+    login_only = readonly_canary.mode(plan) == readonly_canary.LOGIN
+    phases = window_phases(args.action, plan)
+    if login_only:
+        readonly_canary.verify_login_window(plan)
     guard = None
     if args.action in ('deploy', 'prestage'):
         readonly_canary.verify_plan(folder, plan)
@@ -689,13 +732,17 @@ def run(args):
         checked_file(folder / 'seed-affinity.py', plan['seedAffinitySha256'])
         if 'rollback' not in plan['approvedActions']:
             raise ValueError('A deploy window must include compatible rollback')
-        for phase in ('pause-new-requests', 'verify-old-a'):
+        recovery = (('verify-rollback-compatibility', 'verify-old-a') if login_only else ('pause-new-requests', 'verify-old-a'))
+        for phase in recovery:
             list(packets(folder, 'rollback', phase, plan))
     if args.action in ('prestage', 'deploy'):
         checked_file(folder / 'stage-upload.py', plan['stageUploadSha256'])
-    if args.action in ('deploy', 'rollback') or (args.action == 'prestage' and contract['migrationContract'].get('paypalCheckoutCancellationVersion') == '86'):
+    if login_only or args.action in ('deploy', 'rollback') or (args.action == 'prestage' and contract['migrationContract'].get('paypalCheckoutCancellationVersion') == '86'):
         guard = verify_writer_transition(folder, plan, contract, pkg / 'app.jar')
         verify_rollback_proof(folder, plan, guard)
+        if login_only and (guard['windowStartVersion'] != '87' or guard['targetVersion'] != '87'
+                           or guard.get('installedGuard') is not True or guard.get('installedBaseline')):
+            raise ValueError('A continuous login release cannot change writer guards or migrate data')
         if args.action == 'rollback' and guard['windowStartVersion'] != guard['targetVersion']:
             if not guard.get('installedBaseline'):
                 raise ValueError('Rollback must preserve the canonical target schema and its records')
@@ -703,7 +750,7 @@ def run(args):
             guard = {**guard, 'windowStartVersion':guard['targetVersion']}
     # Reject missing, stale or partial packets before a lock or any production operation.
     checked_file(Path(plan['workbench']), plan['workbenchSha256'])
-    for phase in window_phases(args.action, plan):
+    for phase in phases:
         if phase in ALB_STEPS:
             checked_file(Path(plan['albController']), plan['albSha256'])
         elif phase in RESTORE or phase in SWITCH:
@@ -719,7 +766,7 @@ def run(args):
         if 'productionCommit' in plan or 'releaseMode' in plan:
             requested = plan['releaseMode']
             classification = profile(repo, plan['productionCommit'], commit)
-            if readonly_canary.mode(plan) == readonly_canary.LOGIN:
+            if login_only:
                 readonly_canary.verify_login_artifact_scope(classification)
             if requested not in LEVELS or LEVELS.index(requested) < LEVELS.index(classification['mode']):
                 raise ValueError('Approved release mode is below the calculated minimum')
@@ -742,7 +789,7 @@ def run(args):
                     raise ValueError('Fast and standard releases require a current verified database backup and no schema changes')
             print(json.dumps({'releaseProfile': classification, 'approvedMode': requested}), flush=True)
     with window(repo, commit, args.action) as token:
-        for phase in window_phases(args.action, plan):
+        for phase in phases:
             if owner(repo) != token:
                 raise RuntimeError('Production lock lost')
             if args.action in ('deploy', 'prestage'):
@@ -759,7 +806,9 @@ def run(args):
                 if args.action == 'deploy' and phase in ('verify-a', 'verify-public-a'):
                     revert_failed_a(plan, folder, repo, token, guard,
                                     phase == 'verify-public-a' and plan.get('workerBeforePublicA') is True)
-                    raise RuntimeError('A acceptance stopped. Compatible A restored, new requests remain paused.') from error
+                    outcome = ('A acceptance stopped. Compatible A restored.' if login_only else
+                               'A acceptance stopped. Compatible A restored, new requests remain paused.')
+                    raise RuntimeError(outcome) from error
                 raise
             finally:
                 print(json.dumps({'phaseTiming': phase, 'status': 'PASS' if passed else 'FAIL',

@@ -82,8 +82,52 @@ def verify_login_artifact_scope(classification):
             'strict login window has unrelated or database changes')
 
 
+def verify_login_window(plan):
+    require(plan.get('writerGuardMode') == 'registered-v87' and plan.get('observedSchemaVersion') == '87'
+            and plan.get('requiresExclusiveDdl') is False and plan.get('workerBeforePublicA', False) is False,
+            'continuous login release requires the unmodified registered V87 schema')
+    require(type(plan.get('paymentNewOrders')) is bool and type(plan.get('generationNewRequests')) is bool,
+            'live payment and generation admission baselines must be explicit')
+    require(is_hash(plan.get('selfHostedOwnerBaselineSha256')), 'missing pre-expansion owner snapshot')
+    worker = plan.get('unchangedWorker', {})
+    require(type(worker.get('mainPid')) is int and worker['mainPid'] > 1
+            and isinstance(worker.get('invocationId'), str) and re.fullmatch(r'[0-9a-f]{32}', worker['invocationId'])
+            and is_hash(worker.get('jarSha256')) and worker['jarSha256'] == plan['rollback']['B']['worker']['previousJarSha256'],
+            'missing planned baseline for the existing generation worker')
+
+
+def verify_login_continuity(plan, observations, node, *, rollback=False):
+    require(observations.get('paymentPaused') is (not plan['paymentNewOrders'])
+            and observations.get('newWorkIntakePaused') is (not plan['generationNewRequests']),
+            'payment or generation admission changed')
+    if node == 'B':
+        worker = observations.get('unchangedWorker', {})
+        expected = plan['unchangedWorker']
+        require(all(worker.get(key) == expected[key] for key in ('mainPid', 'invocationId', 'jarSha256'))
+                and worker.get('sourceCommit') == plan['productionCommit'] and worker.get('healthy') is True
+                and worker.get('openedJar') is True and worker.get('accepting') is True,
+                'active generation worker changed or no longer accepts work')
+    if rollback:
+        require(is_count(observations.get('registrationPercentage'), 0)
+                and observations.get('selfHostedOwnerSha256') == plan['selfHostedOwnerBaselineSha256'],
+                'application rollback is only safe before admitting additional self-hosted identities')
+
+
+def verify_login_backup(plan, observations, node):
+    require(observations.get('appSha256') == plan['rollback'][node]['api']['previousJarSha256']
+            and isinstance(observations.get('runtimeBackup'), str) and bool(observations['runtimeBackup']),
+            'missing backup of the observed API runtime')
+    if node == 'A':
+        snapshot = observations.get('databaseRestore', {})
+        require(snapshot.get('stage') == 'ISOLATED_RESTORE_PASS' and snapshot.get('allRowValuesExact') is True
+                and snapshot.get('productionSocketAccess') is False
+                and all(is_hash(snapshot.get(key)) for key in ('manifestSha256', 'cipherSha256')),
+                'missing isolated database snapshot restoration proof')
+
+
 def verify_plan(folder, plan):
     if mode(plan) == LOGIN:
+        verify_login_window(plan)
         require(plan.get('releaseMode') == 'strict' and is_count(plan.get('canaryMaxCredits'), 0),
                 'login canary requires strict release and zero credits')
         require(plan.get('candidateRef') == 'refs/tags/singer-production-' + plan['sourceCommit']
