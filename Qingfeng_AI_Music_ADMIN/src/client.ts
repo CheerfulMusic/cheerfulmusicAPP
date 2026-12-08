@@ -2,6 +2,7 @@ import { publicSongMediaUrl } from './model'
 import { sessionExpiredEvent } from './session-activity'
 import { managedSongPath, managedRecordingPath } from './song-management'
 import brandCover from '../../Qingfeng_AI_Music_VUE/public/media/brand-cover-light.svg?url'
+import summitCover from '../../Qingfeng_AI_Music_VUE/public/brand/events/new-york-2026/skyline.webp?url'
 import type { AccessEmployee, AccessRole, AccessSnapshot, AudienceReview, AuditPage } from './model'
 import type { MembershipFinancePage, MembershipFinanceReview, MembershipRecoveryCase } from './model'
 import type { ChannelSettings, Distribution, DistributionFinance, DistributionPage, DistributionTodos, Employee, FailedDeliveryPage, Layout, LibraryPage, LibrarySong, MailDraft, OperationsClient, Payment, PaymentTodos, PendingImageReview, PendingTextReview, Placement, PublicationReview, Ref, Release, SongMetric, SongMetricChange, SongMetricPage, SongStorage, SongUploadProgress, Track, Version } from './model'
@@ -89,7 +90,8 @@ export function serverClient(): OperationsClient {
   const previewUrl = (path: string) => publicSongMediaUrl(path, window.location.hostname,
     import.meta.env.VITE_EDITORIAL_SOURCE_ORIGIN || undefined)
   function previewMedia<T extends { cover: string; audio: string }>(track: T): T {
-    return { ...track, cover: track.cover === '/media/brand-cover-light.svg' ? brandCover : previewUrl(track.cover),
+    return { ...track, cover: track.cover === '/media/brand-cover-light.svg' ? brandCover
+      : track.cover === '/brand/events/new-york-2026/skyline.webp' ? summitCover : previewUrl(track.cover),
       audio: previewUrl(track.audio) }
   }
   const previewAudience = (audience: AudienceReview | null) =>

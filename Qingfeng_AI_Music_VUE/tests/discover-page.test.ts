@@ -210,16 +210,11 @@ it('shows up to 32 public summit songs in the compact shelf with a dedicated pla
     .toEqual(summit.slice(0, 32).map(entry => entry.song.id))
 })
 
-it('opens Discover on the summit slide and keeps ranked public songs in the music queue', async () => {
+it('keeps the summit out of the carousel until an event banner is explicitly published', async () => {
   const wrapper = await open(true)
-  expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+  expect(wrapper.find('.discover-event-slide').exists()).toBe(false)
+  expect(wrapper.findAll('.discover-hero-dots button').some(button => button.attributes('aria-label')?.includes('Sounds of New York'))).toBe(false)
   expect(wrapper.get('.discover-hero-dots button').attributes('aria-pressed')).toBe('true')
-  await wrapper.get('[aria-label="下一张推荐"]').trigger('click')
-  expect(wrapper.get('.discover-hero h2').text()).toBe('歌曲popular')
-  await wrapper.get('.discover-hero-listen').trigger('click')
-  expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id)).not.toContain('/newyork')
-  await wrapper.get('[aria-label="上一张推荐"]').trigger('click')
-  expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
 })
 
 it('restores a shared browse URL and updates it as filters change', async () => {
@@ -236,6 +231,29 @@ it('restores a shared browse URL and updates it as filters change', async () => 
 })
 
 describe('Discover editorial layout with real content', () => {
+  it.each([true, false])('renders only the published carousel order and cover, with managed events (publicEntry=%s)', async publicEntry => {
+    const release = song('managed-song')
+    mocks.list.mockResolvedValue(page([release]))
+    mocks.editorial.mockResolvedValue({ 'discover.carousel': { enabled: true, version: 5, tracks: [
+      { title: '峰会活动', artist: '纽约 AI 峰会', audio: '', cover: '/brand/events/new-york-2026/skyline.webp',
+        ref: { source: 'EVENT', id: 'new-york-summit', version: 0,
+          banner: { jump: 'URL', url: '/newyork', desktopImage: 'event-desktop', mobileImage: 'event-mobile' } } },
+      { title: '后台正式歌名', artist: '歌手', audio: '/managed.mp3', cover: '/published-cover.jpg', artistId: 'artist',
+        ref: { source: 'PUBLIC_RELEASE', id: release.song.id, version: 1, artwork: 'slot-0' } },
+    ] } })
+    const wrapper = await open(publicEntry)
+    expect(wrapper.findAll('.discover-hero-dots button').map(button => button.attributes('aria-label')))
+      .toEqual(['查看推荐：峰会活动', '查看推荐：后台正式歌名'])
+    expect(wrapper.get('.discover-hero-background').attributes('src')).toContain('/banner-images/event-desktop')
+    expect(wrapper.get('.discover-hero-main source').attributes('srcset')).toContain('/banner-images/event-mobile')
+    expect(wrapper.get('a.discover-hero-listen').attributes('href')).toBe('/newyork')
+    expect(wrapper.find('button.discover-hero-listen').exists()).toBe(false)
+    await wrapper.get('.discover-hero-next').trigger('click')
+    expect(wrapper.get('.discover-hero-background').attributes('src')).toBe('/published-cover.jpg')
+    await wrapper.get('button.discover-hero-listen').trigger('click')
+    expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id)).toEqual([release.song.id])
+  })
+
   it('updates the public banner at both schedule boundaries without reloading the page', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const before = '2026-11-26T12:00:00Z'
@@ -252,17 +270,15 @@ describe('Discover editorial layout with real content', () => {
     const wrapper = await open(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.editorial.mock.calls.map(call => call.slice(0, 2))).toEqual([['discover', true]])
-    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    expect(wrapper.find('.discover-hero-main').exists()).toBe(false)
     expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
     await vi.advanceTimersByTimeAsync(1100)
-    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
-    await wrapper.get('.discover-hero-next').trigger('click')
     expect(wrapper.get('.discover-hero-main img').attributes('src')).toContain('/editorial/banner-images/desktop-id')
     expect(wrapper.get('.discover-hero-main source').attributes('srcset')).toContain('/editorial/banner-images/mobile-id')
     expect(wrapper.get('.discover-hero-link').attributes('href')).toMatch(/\/discover\/songs\/release-id\/1$/)
     expect(wrapper.find('.discover-hero-listen').exists()).toBe(true)
     await vi.advanceTimersByTimeAsync(2100)
-    expect(wrapper.get('.discover-event-slide').attributes('href')).toBe('/newyork')
+    expect(wrapper.find('.discover-hero-main').exists()).toBe(false)
     expect(wrapper.find('.discover-hero-next').exists()).toBe(false)
   })
 

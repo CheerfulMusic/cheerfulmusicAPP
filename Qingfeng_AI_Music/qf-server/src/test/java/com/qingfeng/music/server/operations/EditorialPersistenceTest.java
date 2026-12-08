@@ -48,6 +48,8 @@ class EditorialPersistenceTest {
         catalog = new EditorialCatalog() {
             @Override public List<Track> search(String query) { return find(SONG).stream().toList(); }
             @Override public Optional<Track> find(TrackRef ref) {
+                if (ref.source() == Source.EVENT && ref.id().equals("new-york-summit"))
+                    return Optional.of(new Track(ref, "Sounds of New York", "", "", "/brand/events/new-york-2026/skyline.webp", null, null, null));
                 return available && !hiddenVersions.contains(ref.id() + ":" + ref.version())
                         && (ref.id().equals(SONG.id()) || ref.id().equals(PUBLIC.id()) || ref.id().equals(PUBLIC_EXTRA.id()) || ref.id().equals(UPLOAD.id()))
                         ? Optional.of(new Track(ref, "song", "artist", "/media/test.mp3", "/media/test.jpg", null, null, "pop"))
@@ -213,31 +215,81 @@ class EditorialPersistenceTest {
 
         var review = at(start).checkPublication(slot, 3, 1, 0L);
         assertNull(review.error());
-        assertTrue(review.guest().fallback());
+        assertFalse(review.guest().fallback());
         assertFalse(review.requiresEmptyConfirmation());
         var restored = at(start).publish(slot, 3, 1, UUID.randomUUID(), "employee", 0L, false);
         assertNull(restored.layout().items().get(0).banner());
-        assertTrue(at(start).published("discover", true).isEmpty());
+        assertEquals(1, at(start).published("discover", true).get(slot).tracks().size());
         assertTrue(at(start).banner(desktop, true).isEmpty());
         assertArrayEquals(new byte[]{1, 2, 3}, at(start).banner(desktop, false).orElseThrow());
     }
 
-    @Test void publishesThePublicCarouselInItsOwnOrderAndKeepsItThroughOlderDraftEditsAndRestore() {
+    @Test void legacyCarouselReadsOnePublishedListAndDraftChangesWaitForExplicitPublication() {
         String slot = "discover.carousel";
-        var invited = List.of(SONG, PUBLIC);
-        var publicItems = List.of(PUBLIC_EXTRA, PUBLIC);
-        assertThrows(EditorialService.Rejected.class, () -> service.importBaseline(slot, 0,
-                new EditorialService.Layout(true, invited, List.of(SONG)), "employee"));
-        var imported = service.importBaseline(slot, 0, new EditorialService.Layout(true, invited, publicItems), "employee");
-        var edited = service.save(slot, imported.revision(), 0, new EditorialService.Layout(true, List.of(PUBLIC, SONG)));
-        assertEquals(publicItems, edited.draft().publicItems());
-        assertFalse(service.published("discover", true).containsKey(slot));
-        service.publish(slot, edited.revision(), 0, UUID.randomUUID(), "employee", null, false);
-        assertEquals(List.of(PUBLIC, SONG), service.published("discover").get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
-        assertEquals(publicItems, service.published("discover", true).get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
-        service.publish(slot, edited.revision() + 1, 1, UUID.randomUUID(), "employee", 0L, false);
-        assertEquals(invited, service.published("discover").get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
-        assertEquals(publicItems, service.published("discover", true).get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        UUID cover = service.uploadBanner("employee", new byte[]{1, 2, 3});
+        var main = new EditorialCatalog.TrackRef(SONG.source(), SONG.id(), 0, null, null, null, "已发布名称", cover);
+        var legacy = new EditorialService.Layout(true, List.of(main, PUBLIC), List.of(PUBLIC_EXTRA, PUBLIC));
+        service.importBaseline(slot, 0, legacy, "employee");
+        // Persist an old two-list release to verify compatibility without mutating its history.
+        repository.insert(new EditorialService.Release(slot, 1, "employee", NOW, legacy, null, UUID.randomUUID(), 1, 0));
+        repository.save(new EditorialService.Placement(slot, 2, 1, legacy));
+        var visible = service.published("discover", true).get(slot);
+        assertEquals(service.published("discover", false).get(slot), visible);
+        assertEquals(List.of(main, PUBLIC), visible.tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertEquals("已发布名称", visible.tracks().get(0).title());
+        assertArrayEquals(new byte[]{1, 2, 3}, service.banner(cover, true, true).orElseThrow());
+        var edited = service.save(slot, 2, 1, new EditorialService.Layout(true, List.of(PUBLIC, SONG), legacy.publicItems()));
+        assertNull(edited.draft().publicItems());
+        assertEquals(visible, service.published("discover", true).get(slot));
+        var review = service.checkPublication(slot, edited.revision(), 1, null);
+        assertEquals(review.invited(), review.guest());
+        service.publish(slot, edited.revision(), 1, UUID.randomUUID(), "employee", null, false);
+        assertEquals(List.of(PUBLIC, SONG), service.published("discover", true).get(slot).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertTrue(service.banner(cover, true, true).isEmpty());
+        var restored = service.publish(slot, edited.revision() + 1, 2, UUID.randomUUID(), "employee", 1L, false);
+        assertNull(restored.layout().publicItems());
+        assertEquals(visible.tracks(), service.published("discover", true).get(slot).tracks());
+        assertEquals(legacy, repository.release(slot, 1).orElseThrow().layout());
+    }
+
+    @Test void legacyCarouselReferenceRepairRemainsIdempotentAfterListNormalization() {
+        String key = "discover.carousel";
+        var legacy = new EditorialService.Layout(true, List.of(SONG, PUBLIC), List.of(PUBLIC_EXTRA));
+        service.importBaseline(key, 0, legacy, "employee");
+        repository.insert(new EditorialService.Release(key, 1, "employee", NOW, legacy, null, UUID.randomUUID(), 1, 0));
+        repository.save(new EditorialService.Placement(key, 2, 1, legacy));
+        hiddenVersions.add(PUBLIC.id() + ":1");
+        UUID request = UUID.randomUUID();
+        var repaired = service.repairReference(key, 2, 1, request, "employee", PUBLIC.id(), 1, 2);
+        assertNull(repaired.layout().publicItems());
+        assertEquals(repaired, service.repairReference(key, 2, 1, request, "employee", PUBLIC.id(), 1, 2));
+        assertEquals(legacy, repository.release(key, 1).orElseThrow().layout());
+    }
+
+    @Test void eventBannersUseTheSameExplicitPublicationAndSchedulingAsSongs() {
+        String key = "discover.carousel";
+        var event = new EditorialCatalog.TrackRef(EditorialCatalog.Source.EVENT, "new-york-summit", 0);
+        assertThrows(EditorialService.Rejected.class, () -> service.save(SLOT, 0, 0, new EditorialService.Layout(true, List.of(event))));
+        var start = NOW.plusSeconds(60);
+        var end = NOW.plusSeconds(120);
+        UUID cover = service.uploadBanner("employee", new byte[]{4, 5});
+        var scheduled = new EditorialCatalog.TrackRef(event.source(), event.id(), 0, null, null,
+                new EditorialCatalog.Banner(cover, null, EditorialCatalog.Jump.URL, "/newyork", start, end));
+        service.importBaseline(key, 0, new EditorialService.Layout(true, List.of(SONG)), "employee");
+        service.publish(key, 1, 0, UUID.randomUUID(), "employee", null, false);
+        var draft = service.save(key, 2, 1, new EditorialService.Layout(true, List.of(scheduled, SONG)));
+        assertEquals(1, service.published("discover", true).get(key).tracks().size());
+        service.publish(key, draft.revision(), 1, UUID.randomUUID(), "employee", null, false);
+        assertEquals(start, service.published("discover", true).get(key).nextChangeAt());
+        assertEquals(List.of(scheduled, SONG), at(start).published("discover", true).get(key).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertEquals(at(start).published("discover", false), at(start).published("discover", true));
+        assertArrayEquals(new byte[]{4, 5}, at(start).banner(cover, true, true).orElseThrow());
+        assertEquals(List.of(SONG), at(end).published("discover", true).get(key).tracks().stream().map(EditorialCatalog.Track::ref).toList());
+        assertTrue(at(end).banner(cover, true, true).isEmpty());
+        var removal = service.save(key, 4, 2, new EditorialService.Layout(true, List.of(SONG)));
+        assertEquals(2, at(start).published("discover", true).get(key).tracks().size());
+        service.publish(key, removal.revision(), 2, UUID.randomUUID(), "employee", null, false);
+        assertEquals(1, at(start).published("discover", true).get(key).tracks().size());
     }
 
     @Test void publishesIdempotentlyAndRestoresAnOlderReleaseWithoutOverwritingDraft() {

@@ -687,7 +687,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(401, get(staff, "/api/admin/session").statusCode());
     }
 
-    @Test void carouselKeepsInvitedArtworkPrivateAndSupportsStaffReviewAfterPublicOpening() throws Exception {
+    @Test void carouselPublishesSongsAndManagedEventsForEveryVisitorWithoutPublishingDrafts() throws Exception {
         String key = "/api/admin/placements/discover.carousel";
         var visitor = browser();
         var staff = loginStaff();
@@ -714,23 +714,31 @@ class OperationsWorkflowHttpTest {
         assertEquals(200, get(staff, upload + "/" + desktop).statusCode());
         assertEquals(401, get(visitor, upload + "/" + desktop).statusCode());
         assertEquals(404, get(visitor, publicImage + desktop).statusCode());
-        var settings = Map.of("desktopImage", desktop, "mobileImage", mobile, "jump", "URL", "url", "/discover");
-        var replacement = Map.of("source", "SAMPLE", "id", "tomorrow-rock", "version", 0, "banner", settings);
+        var settings = Map.of("desktopImage", desktop, "mobileImage", mobile, "jump", "URL", "url", "/newyork");
+        var events = ok(get(staff, "/api/admin/catalog/tracks?q=new-york-summit&placement=discover.carousel"));
+        assertEquals("EVENT", events.get(0).path("ref").path("source").asText());
+        assertTrue(events.get(0).path("audio").asText().isEmpty());
+        assertEquals("/newyork", events.get(0).path("ref").path("banner").path("url").asText());
+        var replacement = Map.of("source", "EVENT", "id", "new-york-summit", "version", 0, "banner", settings);
         var edit = Map.of("expectedDraftRevision", 1, "expectedPublishedVersion", 0,
                 "layout", Map.of("enabled", true, "items", List.of(first, replacement, last)));
         ok(send(staff, "PUT", key + "/draft", edit, "X-CSRF-TOKEN", csrf));
         ok(send(staff, "POST", key + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
-        assertTrue(ok(get(visitor, PUBLIC)).path("discover.carousel").isMissingNode());
+        var published = ok(get(visitor, PUBLIC)).path("discover.carousel");
+        assertEquals(3, published.path("tracks").size());
+        assertEquals("new-york-summit", published.path("tracks").get(1).path("ref").path("id").asText());
+        assertEquals(published.path("tracks"), ok(get(visitor, PUBLIC + "&publicAudience=true")).path("discover.carousel").path("tracks"));
+
         var managed = ok(get(staff, key + "/publication-check?expectedDraftRevision=3&expectedPublishedVersion=1&targetVersion=1"))
                 .path("invited").path("entries");
         assertEquals(3, managed.size());
         assertEquals("walked-far", managed.get(0).path("ref").path("artwork").asText());
-        assertEquals("tomorrow-rock", managed.get(1).path("ref").path("id").asText());
-        assertEquals("/discover", managed.get(1).path("ref").path("banner").path("url").asText());
+        assertEquals("new-york-summit", managed.get(1).path("ref").path("id").asText());
+        assertEquals("/newyork", managed.get(1).path("ref").path("banner").path("url").asText());
         assertEquals(mobile, managed.get(1).path("ref").path("banner").path("mobileImage").asText());
         assertEquals("image/jpeg", get(staff, upload + "/" + desktop).headers().firstValue("Content-Type").orElseThrow());
-        assertEquals(404, get(visitor, publicImage + desktop).statusCode());
-        assertEquals(404, get(visitor, publicImage + mobile).statusCode());
+        assertEquals(200, get(visitor, publicImage + desktop).statusCode());
+        assertEquals(200, get(visitor, publicImage + mobile).statusCode());
         assertEquals("prayer", managed.get(2).path("ref").path("artwork").asText());
 
         ok(send(staff, "POST", key + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));

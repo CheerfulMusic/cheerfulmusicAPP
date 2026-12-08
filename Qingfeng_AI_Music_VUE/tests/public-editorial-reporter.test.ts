@@ -61,10 +61,11 @@ it('keeps unrelated invited columns out of the public verification flow',()=>{
   expect(requestEditorialPage).not.toHaveBeenCalled()
 })
 
-it('does not report a public release as an invited release after formal opening', async () => {
+it('verifies the same carousel for legacy invited requests without checking an invite', async () => {
   const send = channel('discover.carousel', 'invited')
-  vi.mocked(readInviteStatus).mockResolvedValue({ enabled: false, admitted: true, csrfToken: '', expiresAt: '' })
+  vi.mocked(requestEditorialPage).mockResolvedValue({ 'discover.carousel': { enabled: true, version: 5, tracks: [] } })
   await editorialPublicationReporter('discover')!()
-  expect(requestEditorialPage).not.toHaveBeenCalled()
-  expect(send).toHaveBeenCalledWith(expect.objectContaining({ status: 'unavailable' }), replyTo)
+  expect(readInviteStatus).not.toHaveBeenCalled()
+  expect(requestEditorialPage).toHaveBeenCalledWith('discover', true)
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ status: 'loaded', version: 5 }), replyTo)
 })
