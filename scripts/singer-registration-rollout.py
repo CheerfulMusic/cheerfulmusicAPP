@@ -87,6 +87,8 @@ def stage_decision(stats, current, now):
     attempts, successes, provider_errors, ownership_rejected = (counts[key] for key in COUNTERS)
     if ownership_rejected:
         return "pause", 0
+    if stats.get("complete") is not True:
+        return "hold", current["percent"]
     if successes + provider_errors > attempts:
         raise ValueError("Metrics contain outcomes outside the measured registration attempts.")
     if provider_errors >= 3 and provider_errors * 10 >= attempts:
@@ -193,6 +195,7 @@ def main():
         decision = options.command
         if options.command == "pause":
             policy = f"v1|paused|0|{revision}|"
+            activated_at = int(time.time())
             if redis_call(options, "SET", KEY, payload=policy) != "OK":
                 raise ValueError("Redis did not confirm the emergency pause.")
         else:
@@ -219,9 +222,10 @@ def main():
                     if options.allowlist_file else []
                 )
                 policy = f"v1|open|{options.percent}|{revision}|{','.join(allowlist)}"
+            activated_at = int(time.time())
             if redis_call(options, "EVAL", COMPARE_AND_SET, "1", KEY, options.expect, payload=policy) != 1:
                 raise ValueError("Registration policy changed. Read its current revision before retrying.")
-        print(json.dumps({**status(policy), "decision": decision}))
+        print(json.dumps({**status(policy), "decision": decision, "activatedAt": activated_at}))
     except ValueError as error:
         parser.exit(1, f"{error}\n")
     except OSError:
