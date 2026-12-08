@@ -83,9 +83,14 @@ const androidIntent = platform.kind === 'web' && shareClient === 'android'
   && /Chrome\//i.test(navigator.userAgent) && !insideWechat
 const visibleChannels = internationalShareChannels.filter(channel => channel.id !== 'email'
   && (!mobileVideoShare || (channel.id !== 'youtube' && channel.id !== 'instagram')))
-const channelRoutes = computed(() => visibleChannels.map(channel => ({
-  ...channel, ...internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent),
-})))
+const channelRoutes = computed(() => visibleChannels.map(channel => {
+  const route = internationalAppShareRoute(channel.id, sharePayload.value, shareClient, androidIntent)
+  if (mobileVideoShare && insideWechat && route.fallback && (channel.id === 'whatsapp' || channel.id === 'telegram')) {
+    return { ...channel, href: route.fallback, target: '_blank', fallback: undefined }
+  }
+  const target = shareClient === 'desktop' && channel.id !== 'wechat' && /^https?:/.test(route.href) ? '_blank' : undefined
+  return { ...channel, ...route, target }
+}))
 const webFallback = computed(() => channelRoutes.value.find(channel => channel.id === fallbackChannel.value))
 const instagramHref = computed(() => channelRoutes.value.find(channel => channel.id === 'instagram')?.href)
 const desktopUploadHref = computed(() => {
@@ -795,7 +800,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             <a v-else :href="channelHref(channel)"
               :class="{ 'international-wechat': channel.id === 'wechat', 'share-channel-selected': videoVisible && videoTarget === channel.id }"
               :aria-current="(videoVisible ? videoTarget === channel.id : channel.id === 'wechat' && wechatGuideOpen) || undefined"
-              :target="shareClient === 'desktop' && /^https?:/.test(channelHref(channel)) && channel.id !== 'wechat' ? '_blank' : undefined"
+              :target="channel.target"
               rel="noopener noreferrer" @click="chooseShareChannel($event, channel)">
               <span class="international-channel-icon"><img :src="channel.icon" alt=""></span>
               {{ english ? channel.label : channel.chineseLabel }}
