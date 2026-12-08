@@ -98,7 +98,7 @@ public class LogtoConfiguration {
             env.getProperty(ROUTING+"historical-phone-coverage-confirmed",Boolean.class,false),
             env.getProperty(ROUTING+"registration-enabled",Boolean.class,false),
             env.getProperty(ROUTING+"canary-recovery-pin",""),canary.getIfAvailable(),
-            rollout==null?hash->true:rollout::allows);
+            rollout==null?hash->"":rollout::allowedRevision);
     }
 
     private static LogtoDirectory.CloudPolicy cloudPolicy(Environment env,ObjectProvider<StringRedisTemplate> redis) {

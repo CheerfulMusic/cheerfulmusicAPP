@@ -10,7 +10,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
+import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -75,7 +76,7 @@ public final class LogtoAccountRouter {
     private final byte[] contactKey;
     private final boolean historicalPhoneCoverage;
     private final boolean registrationEnabled;
-    private final Predicate<String> newRegistration;
+    private final Function<String,String> newRegistration;
     private final RecoveryPin recoveryPin;
     private final LogtoCanary recoveryCanary;
 
@@ -84,13 +85,13 @@ public final class LogtoAccountRouter {
             String contactKey,boolean historicalPhoneCoverage,boolean registrationEnabled,
             String recoverySetting,LogtoCanary recoveryCanary) {
         this(cloudIssuer,localIssuer,cloud,local,db,tx,identities,bridge,localClient,contactKey,historicalPhoneCoverage,
-            registrationEnabled,recoverySetting,recoveryCanary,hash->true);
+            registrationEnabled,recoverySetting,recoveryCanary,hash->"");
     }
 
     public LogtoAccountRouter(String cloudIssuer,String localIssuer,Directory cloud,Directory local,JdbcTemplate db,
             TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,LogtoNativeClient localClient,
             String contactKey,boolean historicalPhoneCoverage,boolean registrationEnabled,
-            String recoverySetting,LogtoCanary recoveryCanary,Predicate<String> newRegistration) {
+            String recoverySetting,LogtoCanary recoveryCanary,Function<String,String> newRegistration) {
         if(cloudIssuer.equals(localIssuer) || !bridge.compatibleWithRouting(cloudIssuer,localIssuer))
             throw new IllegalStateException("Inconsistent Logto routing issuers");
         this.cloudIssuer=cloudIssuer;this.localIssuer=localIssuer;this.cloud=cloud;this.local=local;this.db=db;
@@ -143,21 +144,22 @@ public final class LogtoAccountRouter {
             if(!verifiedMigration)throw failure(Kind.REVIEW);
         }
         checkRegistrationAdmission(locator,choice);
-        var flow=localClient.begin("SignIn");
+        var flow=localClient.beginGoogle(credential);
         String verification=localClient.verifyGoogle(flow,connectorId,credential);
         try {
             localClient.identify(flow,verification);
             if(choice.newAccount())throw failure(Kind.REVIEW);
         } catch(LogtoNativeClient.ProviderFailure error) {
-            if(!choice.newAccount()||!"user.user_not_exist".equals(error.code()))throw error;
+            if(!choice.newAccount()||!"user.identity_not_exist".equals(error.code()))throw error;
             var latest=cloud.google(subject);
             if(!latest.complete())throw failure(Kind.UNKNOWN);
             if(!latest.subjects().isEmpty())throw failure(Kind.REVIEW);
             confirmNew(locator,choice);
             localClient.switchToRegister(flow);
-            localClient.identify(flow,verification);
+            return register(locator,choice,()->localClient.identify(flow,verification),()->localClient.complete(flow),
+                user->complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name()));
         }
-        var user=submit(locator,choice,()->localClient.complete(flow));
+        var user=localClient.complete(flow);
         return complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name());
     }
     public LogtoNativeClient client(Choice choice,LogtoNativeClient cloudClient) {
@@ -282,34 +284,51 @@ public final class LogtoAccountRouter {
 
     private boolean isRegistration(Choice choice) { return choice.newAccount() && choice.owner()==null; }
 
-    private void checkRegistrationAdmission(Locator contact,Choice selected) {
-        if(isRegistration(selected) && !newRegistration.test(locatorHash(contact)))
+    private String checkRegistrationAdmission(Locator contact,Choice selected) {
+        if(!isRegistration(selected))return "";
+        String revision=newRegistration.apply(locatorHash(contact));
+        if(revision==null)
             throw new DomainException("LOGIN_REGISTRATION_CLOSED","新用户注册暂未开放，请稍后再试");
+        return revision;
     }
 
-    /** Recheck immediately before the interaction can create a provider user. */
-    public LogtoNativeClient.VerifiedUser submit(Locator locator,Choice choice,Supplier<LogtoNativeClient.VerifiedUser> wire) {
-        if(!isRegistration(choice))return wire.get();
-        checkRegistrationAdmission(locator,choice);
-        LOG.info("logto_signup_attempt");
+    /** Logto 1.45 creates the provider user when it identifies a Register interaction. */
+    public IdentityApi.Session register(Locator locator,Choice choice,Runnable identify,
+            Supplier<LogtoNativeClient.VerifiedUser> token,Function<LogtoNativeClient.VerifiedUser,IdentityApi.Session> bind) {
+        if(!isRegistration(choice))throw failure(Kind.REVIEW);
+        String revision=checkRegistrationAdmission(locator,choice);
+        String attempt=UUID.randomUUID().toString().replace("-", "");
+        enrollment("attempt",revision,attempt);
         try {
-            return wire.get();
+            identify.run();
+        } catch(LogtoNativeClient.ProviderFailure failed) {
+            // A missing or 5xx response cannot tell us whether Logto created the account.
+            enrollment(failed.status()>=500?"ownership_rejected":"provider_error",revision,attempt);
+            throw failed;
         } catch(RuntimeException failed) {
-            LOG.warn("logto_signup_provider_error");
+            enrollment("ownership_rejected",revision,attempt);
             throw failed;
         }
+        try {
+            var result=bind.apply(token.get());
+            enrollment("success",revision,attempt);
+            return result;
+        } catch(RuntimeException failed) {
+            enrollment("ownership_rejected",revision,attempt);
+            throw failed;
+        }
+    }
+
+    private static void enrollment(String event,String revision,String attempt) {
+        if(revision.isEmpty())return;
+        if("attempt".equals(event)||"success".equals(event))
+            LOG.info("logto_signup_{} revision={} attempt={}",event,revision,attempt);
+        else LOG.warn("logto_signup_{} revision={} attempt={}",event,revision,attempt);
     }
 
     public IdentityApi.Session complete(Locator locator,Choice choice,String token,String browser,
                                          String subject,String email,String phone,String name) {
-        try {
-            var result=bindVerified(locator,choice,token,browser,subject,email,phone,name);
-            if(isRegistration(choice))LOG.info("logto_signup_success");
-            return result;
-        } catch(RuntimeException failed) {
-            if(isRegistration(choice))LOG.warn("logto_signup_ownership_rejected");
-            throw failed;
-        }
+        return bindVerified(locator,choice,token,browser,subject,email,phone,name);
     }
 
     private IdentityApi.Session bindVerified(Locator locator,Choice choice,String token,String browser,

@@ -186,6 +186,8 @@ public class NativeAuthController {
                 }
                 confirmNew(slot,pending);
                 client.registrationPassword(pending.flow,input.password);
+                if(pending.route!=null)
+                    return finishRegistration(request,response,slot,client,pending);
                 client.identify(pending.flow,pending.verification);
                 return finish(request,response,slot,client,pending.flow,"email",value,pending.route);
             }catch(LogtoNativeClient.ProviderFailure error){throw failure(error,true);}
@@ -273,7 +275,10 @@ public class NativeAuthController {
                     client.verifyCode(pending.flow,channel,value,pending.verification,code);
                     if(pending.route!=null&&(pending.route.newAccount()||pending.route.recovery()))pending.codeVerified=true;
                 }
-                if(pending.route!=null&&pending.route.newAccount())confirmNew(slot,pending);
+                if(pending.route!=null&&pending.route.newAccount()){
+                    confirmNew(slot,pending);
+                    return finishRegistration(request,response,slot,client,pending);
+                }
                 try{client.identify(pending.flow,pending.verification);}
                 catch(LogtoNativeClient.ProviderFailure missing){
                     if(pending.route!=null||!"user.user_not_exist".equals(missing.code()))throw missing;
@@ -287,25 +292,41 @@ public class NativeAuthController {
     private ResponseEntity<Map<String,Object>> finish(HttpServletRequest request,HttpServletResponse response,Slot slot,
             LogtoNativeClient client,LogtoNativeClient.Interaction flow,String channel,String value,LogtoAccountRouter.Choice route){
         String creator=boundCreator(request);
-        LogtoNativeClient.VerifiedUser verified;
+        var signed=bind(request,slot,channel,value,route,creator,client.complete(flow));
+        return signedIn(request,response,slot,creator,signed);
+    }
+
+    private ResponseEntity<Map<String,Object>> finishRegistration(HttpServletRequest request,HttpServletResponse response,
+            Slot slot,LogtoNativeClient client,Pending pending){
+        String creator=boundCreator(request);
+        var locator=LogtoAccountRouter.Locator.of(pending.channel,pending.value);
+        slot.ensureOwned();
         try {
-            if(route!=null && route.newAccount())slot.ensureOwned();
-            verified=route==null?client.complete(flow)
-                :slot.router.submit(LogtoAccountRouter.Locator.of(channel,value),route,()->client.complete(flow));
+            var signed=slot.router.register(locator,pending.route,()->client.identify(pending.flow,pending.verification),
+                ()->client.complete(pending.flow),
+                verified->bind(request,slot,pending.channel,pending.value,pending.route,creator,verified));
+            return signedIn(request,response,slot,creator,signed);
         } catch(DomainException error) {
-            if("LOGIN_REGISTRATION_CLOSED".equals(error.code()))slot.pending.attempts--;
+            if("LOGIN_REGISTRATION_CLOSED".equals(error.code()))pending.attempts--;
             throw routeFailure(error);
         }
+    }
+
+    private IdentityApi.Session bind(HttpServletRequest request,Slot slot,String channel,String value,
+            LogtoAccountRouter.Choice route,String creator,LogtoNativeClient.VerifiedUser verified){
         // The verified token/userinfo must prove the exact identifier entered in this browser flow.
         if("email".equals(channel)?verified.email()==null||!value.equalsIgnoreCase(verified.email()):verified.phone()==null||!value.equals("+"+verified.phone().replaceFirst("^\\+","")))throw new Failure(401,"LOGIN_INVALID_CREDENTIALS","身份验证未通过，请重试");
-        IdentityApi.Session signed;
         slot.ensureOwned();
         try{
             String token=CreatorSessionFilter.token(request);
-            signed=route==null?identities.signIn(token,creator,issuer,verified.subject(),verified.email(),verified.phone(),verified.name())
+            return route==null?identities.signIn(token,creator,issuer,verified.subject(),verified.email(),verified.phone(),verified.name())
                 :slot.router.complete(LogtoAccountRouter.Locator.of(channel,value),route,token,creator,verified.subject(),
                     verified.email(),verified.phone(),verified.name());
         } catch(DomainException conflict){throw routeFailure(conflict);}
+    }
+
+    private ResponseEntity<Map<String,Object>> signedIn(HttpServletRequest request,HttpServletResponse response,Slot slot,
+            String creator,IdentityApi.Session signed){
         slot.pending=null;
         GuestDraftAssociation.prepare(request,creator,signed.creatorId(),signed.token(),shared);
         GuestDraftAssociation.rotate(request);

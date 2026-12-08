@@ -60,6 +60,8 @@ class NativeAuthenticationIntegrationTest {
     private static volatile String unavailableVenueContact="";
     private static volatile String busyVenueContact;
     private static volatile boolean venueRegistrationOpen=true;
+    private static final String TEST_REGISTRATION_REVISION="a".repeat(32);
+    private static final AtomicInteger VENUE_ADMISSIONS_BEFORE_PAUSE=new AtomicInteger(-1);
     private record VenueMigration(String cloudHash,String localHash,String owner) {}
     private static volatile VenueMigration venueMigration;
     private static final AtomicInteger SENT=new AtomicInteger();
@@ -74,7 +76,7 @@ class NativeAuthenticationIntegrationTest {
     private static final HttpServer PROVIDER, VENUE_LOCAL;
     private static final String REDIRECT="http://127.0.0.1:8081/api/public/auth/logto/callback";
     private static final class Flow {
-        volatile String id,state,nonce,challenge,event,channel,value,verification;
+        volatile String id,state,nonce,challenge,event,channel,value,verification,googleCredential;
         volatile boolean verified,identified,redeemed;
     }
     static {
@@ -211,7 +213,8 @@ class NativeAuthenticationIntegrationTest {
             }
             return new LogtoAccountRouter(issuer(),local,cloud,contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
                 Base64.getEncoder().encodeToString(new byte[32]),true,true,recoveryPin,canary.getIfAvailable(),
-                hash->venueRegistrationOpen);
+                hash->venueRegistrationOpen && VENUE_ADMISSIONS_BEFORE_PAUSE.getAndUpdate(left->left<0?left:Math.max(0,left-1))!=0
+                    ?TEST_REGISTRATION_REVISION:null);
         }
         private static LogtoAccountRouter.Lookup directoryLookup(LogtoAccountRouter.Locator contact,Set<String> users){
             try{Thread.sleep(50);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return LogtoAccountRouter.Lookup.unknown();}
@@ -488,18 +491,24 @@ class NativeAuthenticationIntegrationTest {
         var router=routers.getObject();
         var guest=identity.create();
         String address="new-google@gmail.com";
+        String credential="fixture.google.proof";
         assertEquals("LOGIN_ACCOUNT_REVIEW",assertThrows(com.qingfeng.music.common.exception.DomainException.class,
-            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"cloud-google",address,address,"fixture-google")).code());
+            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"cloud-google",address,credential,"fixture-google")).code());
         assertEquals("LOGIN_UNAVAILABLE",assertThrows(com.qingfeng.music.common.exception.DomainException.class,
-            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"unknown-google",address,address,"fixture-google")).code());
+            ()->router.signInWithGoogle(guest.token(),guest.creatorId(),"unknown-google",address,credential,"fixture-google")).code());
         assertFalse(VENUE_LOCAL_USERS.contains(address));
-        var signed=router.signInWithGoogle(guest.token(),guest.creatorId(),"new-google",address,address,"fixture-google");
+        var signed=router.signInWithGoogle(guest.token(),guest.creatorId(),"new-google",address,credential,"fixture-google");
         assertEquals(guest.creatorId(),signed.creatorId());
         assertTrue(VENUE_LOCAL_USERS.contains(address));
         assertFalse(USERS.contains(address));
         var returning=identity.create();
-        assertEquals(signed.creatorId(),router.signInWithGoogle(returning.token(),returning.creatorId(),
-            "new-google",address,address,"fixture-google").creatorId());
+        venueRegistrationOpen=false;
+        try {
+            assertEquals(signed.creatorId(),router.signInWithGoogle(returning.token(),returning.creatorId(),
+                "new-google",address,credential,"fixture-google").creatorId());
+        } finally {
+            venueRegistrationOpen=true;
+        }
         assertEquals(19,credits.balance(signed.creatorId()));
     }
 
@@ -609,6 +618,7 @@ class NativeAuthenticationIntegrationTest {
     @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
     void pausingNewRegistrationPreservesBothExistingProvidersAndAllowsSafeResume()throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(venueSettings().containsKey("spring.data.redis.port"));
         var client=HttpClient.newHttpClient();
         String local="rollout-local-returning@example.test";
         String cloud="rollout-cloud-returning@example.test";
@@ -621,6 +631,8 @@ class NativeAuthenticationIntegrationTest {
         var pending=venueBrowser(client,waiting);
         venueCode(client,pending,200);
 
+        String localHash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(local.getBytes(StandardCharsets.UTF_8)));
+        fixtureRedis.delete("qingfeng:{native-login-budget}:cooldown:"+localHash);
         venueRegistrationOpen=false;
         try {
             var returning=venueBrowser(client,local);
@@ -651,6 +663,16 @@ class NativeAuthenticationIntegrationTest {
             assertEquals(0,credits.balance(pending.creator));
         } finally {
             venueRegistrationOpen=true;
+        }
+        VENUE_ADMISSIONS_BEFORE_PAUSE.set(1);
+        try {
+            var blocked=capacitySend(client,pending,"POST","/api/public/auth/native/email/sign-in",
+                Map.of("email",waiting,"code","123456"),null);
+            venueHttp("pause on final gate before provider writes the account",blocked,503);
+            assertEquals("LOGIN_REGISTRATION_CLOSED",JSON.readTree(blocked.body()).path("code").asText());
+            assertFalse(VENUE_LOCAL_USERS.contains(waiting));
+        } finally {
+            VENUE_ADMISSIONS_BEFORE_PAUSE.set(-1);
         }
         venueCheck(client,pending,waiting,pending.creator,19);
         var replay=capacitySend(client,pending,"POST","/api/public/auth/native/email/sign-in",
@@ -1060,9 +1082,19 @@ class NativeAuthenticationIntegrationTest {
             "signIn",Map.of("methods",List.of(Map.of("identifier","email","password",true,"verificationCode",true),Map.of("identifier","phone","verificationCode",true))),
             "forgotPassword",Map.of("email",true)));return;}
         if(path.equals("/oidc/auth")){
-            var query=query(x.getRequestURI().getRawQuery());var f=new Flow();f.id=UUID.randomUUID().toString();f.state=query.get("state");f.nonce=query.get("nonce");f.challenge=query.get("code_challenge");FLOWS.put(f.id,f);
+            boolean googleStart="POST".equals(x.getRequestMethod());
+            var parameters=googleStart?new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8):x.getRequestURI().getRawQuery();
+            var query=query(parameters);var f=new Flow();f.id=UUID.randomUUID().toString();f.state=query.get("state");f.nonce=query.get("nonce");f.challenge=query.get("code_challenge");FLOWS.put(f.id,f);
             assertEquals("S256",query.get("code_challenge_method"));assertFalse(query.containsKey("code_verifier"));
-            x.getResponseHeaders().add("Set-Cookie","interaction="+f.id+"; Path=/; HttpOnly");redirect(x,"/sign-in");return;
+            x.getResponseHeaders().add("Set-Cookie","interaction="+f.id+"; Path=/; HttpOnly");
+            if(googleStart){
+                f.googleCredential=query.get("google_one_tap_credential");
+                assertNotNull(f.googleCredential);
+                String expires=java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                    java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(10));
+                x.getResponseHeaders().add("Set-Cookie","_logto_google_one_tap_credential="+f.googleCredential+"; Path=/; Expires="+expires+"; HttpOnly");
+            }
+            redirect(x,googleStart?"/direct/social/google":"/sign-in");return;
         }
         if(path.equals("/sign-in")){reply(x,200,Map.of("page","provider-ui-not-shown-to-user"));return;}
         if(path.equals("/oidc/token")){
@@ -1088,8 +1120,13 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/api/experience")){f.event=body.path("interactionEvent").asText();reply(x,204,null);return;}
         if(path.equals("/api/experience/verification/social/fixture-google/verify")){
             f.channel="email";
-            f.value=body.path("connectorData").path("credential").asText();
-            if(!"new-google@gmail.com".equals(f.value)){reply(x,400,Map.of("code","fixture.invalid_credential"));return;}
+            f.value="new-google@gmail.com";
+            String credential=body.path("connectorData").path("credential").asText();
+            if(!"fixture.google.proof".equals(credential)||!credential.equals(f.googleCredential)
+                ||!x.getRequestHeaders().getOrDefault("Cookie",List.of()).stream()
+                    .anyMatch(cookie->cookie.contains("_logto_google_one_tap_credential="+credential))){
+                reply(x,400,Map.of("code","fixture.invalid_credential"));return;
+            }
             f.verified=true;
             f.verification="v-"+f.id;
             reply(x,200,Map.of("verificationId",f.verification));return;
@@ -1127,7 +1164,7 @@ class NativeAuthenticationIntegrationTest {
                 byte[] created="Created".getBytes(StandardCharsets.UTF_8);x.getResponseHeaders().set("Content-Type","text/plain; charset=utf-8");
                 x.sendResponseHeaders(201,created.length);x.getResponseBody().write(created);x.close();return;
             }
-            if(!users.contains(f.value)){reply(x,404,Map.of("code","user.user_not_exist"));return;}
+            if(!users.contains(f.value)){reply(x,404,Map.of("code",f.googleCredential==null?"user.user_not_exist":"user.identity_not_exist"));return;}
             f.identified=true;reply(x,204,null);return;
         }
         if(path.equals("/api/experience/profile/password")){assertTrue(f.identified);assertEquals("ForgotPassword",f.event);reply(x,204,null);return;}
